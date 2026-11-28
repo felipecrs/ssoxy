@@ -17,7 +17,7 @@ pub use install::{HostArgs, install, uninstall};
 
 use crate::{
     config::SourceArgs,
-    cookies::{Cookie, NoCookies, select_cookies},
+    cookies::{Cookie, Found, NoCookies, select_cookies},
 };
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -97,7 +97,7 @@ struct PartitionKey {
 
 /// Asks the extension for the cookies it would send to `target`, then applies the same RFC 6265
 /// selection as the cookie-database path. Blocking; call from `spawn_blocking`.
-pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Vec<Cookie>> {
+pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
     if src.profile.is_some() {
         bail!(
             "--profile does not apply to --browser extension: the extension answers from the \
@@ -123,7 +123,10 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Vec<Cookie>> {
         ))
         .into());
     }
-    Ok(selected)
+    Ok(Found {
+        profile: "the ssoxy browser extension".to_owned(),
+        cookies: selected,
+    })
 }
 
 fn ask(target: &Url) -> Result<Reply> {

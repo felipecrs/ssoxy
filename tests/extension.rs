@@ -68,12 +68,21 @@ impl FakeExtension {
     }
 }
 
-/// Starts `ssoxy run <target> --browser extension -- ssoxy probe` without waiting for it.
+/// Starts `ssoxy run <target> --browser extension --token-env ... -- ssoxy probe` without waiting.
 fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir) -> Child {
     Command::new(BIN)
         .args(["run", target, "--browser", "extension", "--no-open"])
+        .args(["--token-env", "SSOXY_TOKEN"])
         .args(["--env", &format!("SSOXY_PROBE_URL={target}")])
-        .args(["--", BIN, "probe", "--path", "/echo"])
+        .args([
+            "--",
+            BIN,
+            "probe",
+            "--bearer-env",
+            "SSOXY_TOKEN",
+            "--path",
+            "/echo",
+        ])
         .env("SSOXY_ENDPOINT", endpoint)
         .env("SSOXY_STATE_DIR", state.path())
         .stdin(Stdio::null())

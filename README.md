@@ -8,8 +8,8 @@ to the real site with your browser session attached, so you need no API token an
 copied cookies.
 
 It was built for MCP servers: tool servers for AI agents that call a web API behind a
-browser-only login (Google IAP, Cloudflare Access, Okta, or the app's own login page)
-when no API token is available or allowed.
+browser login, such as single sign-on in front of an internal app or the app's own login
+page, when no API token is available or allowed.
 
 ssoxy gives the command the access you already have in your browser on this machine, and
 nothing more. See [SECURITY.md](SECURITY.md).
@@ -22,75 +22,93 @@ Install it with [mise](https://mise.jdx.dev):
 mise use -g github:felipecrs/ssoxy
 ```
 
-Give the site's URL first, then the command after `--`, with the same URL wherever the
-command expects it:
+Name the site, the browser to read, and an environment variable for the token, then give
+the command after `--`, with the site's URL wherever the command expects it:
 
 ```sh
-ssoxy run https://ci.example.com -- some-mcp-server --url https://ci.example.com
+ssoxy run https://app.example.org --browser chrome --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
 ```
 
-ssoxy replaces that URL in the command's arguments with `http://127.0.0.1:<port>`, the
-proxy it just started. When a tool reads its URL from an environment variable, set the
-variable with `--env`, and ssoxy replaces the URL there too:
+When it starts, ssoxy:
+
+1. reads the cookies Chrome would send to `https://app.example.org`, and prints which profile
+   it used and the cookie names (never values);
+2. starts a proxy on `http://127.0.0.1:<port>` and replaces the site's URL in the command's
+   arguments with it;
+3. puts a random token in `APP_TOKEN` and starts the command.
+
+The command has to send that token on every request, the way it would send an API token:
+as `Authorization: Bearer <token>`, as `Authorization: <scheme> <token>` with another
+scheme, or as the password of `Authorization: Basic`. ssoxy rejects requests without it and
+removes the header before forwarding, so the site sees only your cookies and other programs
+on your machine cannot use the proxy.
+
+When a tool reads its URL, user name or token from environment variables, set them with
+`--env`. ssoxy replaces the site's URL in those values too:
 
 ```sh
-ssoxy run https://ci.example.com --env SOME_URL=https://ci.example.com -- some-mcp-server
+ssoxy run https://app.example.org --browser chrome --token-env APP_TOKEN --env APP_URL=https://app.example.org -- some-mcp-server
 ```
 
-If the URL appears in neither place, ssoxy exits before it reads any cookie, because the
-command would never reach the proxy. The match is exact: `https://ci.example.com` is
-replaced in `https://ci.example.com/api`, and left alone in `https://ci.example.com.evil.net`
-and `https://ci.example.com:8443`.
+ssoxy stops before it starts the command, with an error that says what to do, when:
 
-To see which cookies would be sent (names only, never values):
+- the site's URL appears in neither the command's arguments nor an `--env` value, so the
+  command would never reach the proxy. The match is exact: `https://app.example.org` is
+  replaced in `https://app.example.org/api`, and left alone in
+  `https://app.example.org.evil.net` and `https://app.example.org:8443`;
+- the browser has no cookies for the site, its cookie store cannot be read, or more than one
+  of its profiles has cookies for the site (choose one with `--profile`). The error lists
+  every profile it checked.
+
+To see which cookies would be sent, names only:
 
 ```sh
-ssoxy cookies https://ci.example.com
+ssoxy cookies https://app.example.org --browser chrome
 ```
 
-## Example: ci.jenkins.io
+## Try it with Wikipedia
 
-[ci.jenkins.io](https://ci.jenkins.io) is the Jenkins project's own CI server, and it asks
-you to log in, so it is a convenient place to try ssoxy.
+Wikipedia's API accepts the session cookie of a logged-in user, and anyone can create an
+account, so it is a quick way to check that ssoxy works.
 
-1. Log in at <https://ci.jenkins.io> in your browser.
-2. Check that ssoxy picks up the session. Jenkins should answer with your user name and
-   `"authenticated": true`:
+1. Log in at <https://en.wikipedia.org> in your browser. On Windows, quit the browser
+   afterwards (see [Supported browsers](#supported-browsers)).
+2. Ask the API who you are. curl 8.3 or later can read the token from the environment:
 
    ```sh
-   ssoxy run https://ci.jenkins.io -- curl -s https://ci.jenkins.io/whoAmI/api/json
+   ssoxy run https://en.wikipedia.org --browser brave --token-env TOKEN -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" "https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json"
    ```
 
-3. Add [`mcp-jenkins`](https://github.com/lanbaoshen/mcp-jenkins) to your MCP host. Started
-   without a username or password, it sends no credentials of its own, so Jenkins sees only
-   your browser session. It also fetches the CSRF crumb for that session by itself.
-   `--read-only` keeps it from starting or stopping builds.
+   The answer has your user name. If it says `"anon"`, the browser had cookies for
+   Wikipedia but no logged-in session.
 
-   ```json
-   {
-     "mcpServers": {
-       "jenkins": {
-         "command": "ssoxy",
-         "args": [
-           "run", "https://ci.jenkins.io", "--",
-           "mise", "x", "pipx:mcp-jenkins", "--",
-           "mcp-jenkins", "--jenkins-url", "https://ci.jenkins.io", "--read-only"
-         ]
-       }
-     }
-   }
-   ```
+## Use it from an MCP host
 
-`mise x` installs the server on first use and runs it, as `npx` or `uvx` would. On Windows
-it also avoids a problem: `npx` is a `.cmd` script there, and ssoxy starts commands
-directly, which only finds `.exe` files by name.
+Put ssoxy in front of the server's command in the host's configuration:
 
-Jenkins also has an official MCP Server plugin, served at `/mcp-server/mcp`. It exempts a
-POST from the CSRF crumb only when the request carries an `Authorization` header, so it
-rejects session-cookie clients such as ssoxy. Use a REST API server like `mcp-jenkins`,
-which asks Jenkins for the crumb itself.
+```json
+{
+  "mcpServers": {
+    "app": {
+      "command": "ssoxy",
+      "args": [
+        "run", "https://app.example.org", "--browser", "chrome", "--token-env", "APP_TOKEN", "--",
+        "mise", "x", "npm:some-mcp-server", "--",
+        "some-mcp-server", "--url", "https://app.example.org"
+      ]
+    }
+  }
+}
+```
 
-On Windows, read the notes under [Supported browsers](#supported-browsers) before step 2.
+The server must send `APP_TOKEN` as its API token, as described above. `mise x` installs the
+server on first use and runs it, as `npx` or `uvx` would (`mise x pipx:<package>` for Python
+servers). On Windows it also avoids a problem: `npx` is a `.cmd` script there, and ssoxy
+starts commands directly, which only finds `.exe` files by name.
+
+Some apps refuse cookie-only calls to their API, for example by answering anything under
+their API path without an `Authorization` header with an empty result. ssoxy cannot help with
+those, because it sends only your cookies.
 
 ## How it works
 
@@ -99,12 +117,12 @@ sequenceDiagram
     participant Tool as MCP server (child)
     participant Proxy as ssoxy on 127.0.0.1
     participant Store as Browser cookie store
-    participant Site as https://ci.example.com
+    participant Site as https://app.example.org
 
-    Proxy->>Store: Read the cookies for the site (once, at start)
-    Proxy->>Tool: Start the command with the local URL
-    Tool->>Proxy: GET /api/json
-    Proxy->>Site: GET /api/json with Cookie, Origin and Referer set for the site
+    Proxy->>Store: Read the named browser's cookies for the site (once, at start)
+    Proxy->>Tool: Start the command with the local URL and a token
+    Tool->>Proxy: GET /api/json with the token in Authorization
+    Proxy->>Site: GET /api/json with your cookies, Origin and Referer set for the site, no token
     Site-->>Proxy: 200, maybe with Set-Cookie
     Proxy-->>Tool: 200 (Set-Cookie stays in ssoxy's memory)
     Note over Proxy,Site: The site answers 401, 403 or redirects to a login page
@@ -137,9 +155,11 @@ ssoxy defends against callers that do not share your access:
 - Web pages open in your browser could try to reach the proxy (CSRF, DNS rebinding). ssoxy
   accepts only a loopback `Host` and rejects any request that carries a browser `Origin` or
   `Sec-Fetch-Site` header.
-- Other users on the same machine can reach `127.0.0.1` too. With `--token-env VAR`, ssoxy
-  gives the command a random secret in `VAR` and accepts only requests that send it as
-  `Authorization: Bearer <secret>`. It removes the header before forwarding.
+- Other programs and users on the same machine can reach `127.0.0.1` too, so every request
+  must carry the random token ssoxy put in the `--token-env` variable. ssoxy removes it
+  before forwarding.
+- ssoxy reads only the browser you name with `--browser`, and sends cookies only to the site
+  you name.
 - Cookie values never go to disk, logs or error messages, and the command never sees the
   site's `Set-Cookie` headers.
 
@@ -182,7 +202,8 @@ cargo install --locked --git https://github.com/felipecrs/ssoxy --features app-b
 cannot be read even with that build.
 
 When ssoxy finds no session, it stops and lists every profile it checked and what went
-wrong with each. Run `ssoxy cookies <url>` to see that list without starting anything.
+wrong with each. Run `ssoxy cookies <url> --browser <browser>` to see that list without
+starting anything.
 
 ## Browser extension (experimental)
 
@@ -207,13 +228,17 @@ in any store yet, so you load it unpacked.
    the checkout, click the extension's reload button on that page: the browser keeps running
    the old code until then.
 3. Open the site, click the ssoxy extension icon and allow the site. If the site keeps its
-   session cookie on a parent domain, allow that domain (`*.example.com`) too. The popup
+   session cookie on a parent domain, allow that domain (`*.example.org`) too. The popup
    also shows whether ssoxy is connected.
 4. Run ssoxy with `--browser extension`:
 
    ```sh
-   ssoxy run https://ci.example.com --browser extension -- some-mcp-server --url https://ci.example.com
+   ssoxy run https://app.example.org --browser extension --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
    ```
+
+   `ssoxy cookies https://app.example.org --browser extension` lists the cookie names the
+   extension would hand over. `--profile` does not apply: the extension answers from the
+   profile it runs in.
 
 The extension reads cookies only for the sites you allowed. While the browser runs, any
 program running as your user can ask ssoxy's local endpoint for those cookies, so allow only

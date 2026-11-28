@@ -41,13 +41,12 @@ const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
 struct State {
     args: RunArgs,
     target: Url,
-    /// Origin of the target, e.g. "https://ci.example.com".
+    /// Origin of the target, e.g. "https://app.example.org".
     target_origin: String,
     /// Host[:port] of the target, for cross-host redirect detection.
     target_host: String,
     local_url: String,
     secret: String,
-    token_check: bool,
     jar: Arc<Mutex<Jar>>,
     client: reqwest::Client,
 }
@@ -81,7 +80,7 @@ pub async fn start(args: &RunArgs, seed: Vec<Cookie>, secret: String) -> Result<
         target_origin,
         target_host,
         local_url,
-        token_check: args.token_env.is_some(),
+
         secret: secret.clone(),
         jar: Arc::new(Mutex::new(Jar::new(seed))),
         client,
@@ -163,20 +162,48 @@ fn security_reject(state: &State, req: &Request<Incoming>) -> Option<Response<Re
             "ssoxy: browser-originated requests are not allowed\n",
         ));
     }
-    // Per-run secret, when exported via --token-env.
-    if state.token_check {
-        let ok = req
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|h| h.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(|t| t == state.secret)
-            .unwrap_or(false);
-        if !ok {
-            return Some(full(StatusCode::FORBIDDEN, "ssoxy: missing or bad token\n"));
-        }
+    // The per-run secret from --token-env, on every request.
+    let auth = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok());
+    if !token_ok(auth, &state.secret) {
+        return Some(full(
+            StatusCode::FORBIDDEN,
+            "ssoxy: missing or wrong token: send the value of the --token-env variable in \
+             Authorization, as `Bearer <token>`, `<scheme> <token>` or the Basic auth password\n",
+        ));
     }
     None
+}
+
+/// The secret as `Bearer <secret>`, any other `<scheme> <secret>` (such as `Token`), or the
+/// password of `Basic` with any user name, since tools differ in which one they can send.
+fn token_ok(authorization: Option<&str>, secret: &str) -> bool {
+    use base64::Engine;
+    let Some((scheme, credentials)) = authorization.and_then(|v| v.trim().split_once(' ')) else {
+        return false;
+    };
+    let credentials = credentials.trim();
+    if scheme.eq_ignore_ascii_case("basic") {
+        let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(credentials) else {
+            return false;
+        };
+        return std::str::from_utf8(&decoded)
+            .ok()
+            .and_then(|s| s.split_once(':'))
+            .is_some_and(|(_, password)| same(password, secret));
+    }
+    same(credentials, secret)
+}
+
+/// Constant-time comparison, so another local user cannot time their way to the secret.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<RespBody>, BoxErr> {
@@ -353,9 +380,7 @@ fn build_upstream_headers(state: &State, inbound: &header::HeaderMap) -> header:
     h.remove("sec-fetch-mode");
     h.remove("sec-fetch-dest");
     h.remove("sec-fetch-user");
-    if state.token_check {
-        h.remove(header::AUTHORIZATION); // strip the per-run secret; never forward it
-    }
+    h.remove(header::AUTHORIZATION); // the per-run secret; the site only gets the cookies
     if let Ok(v) = HeaderValue::from_str(&state.target_origin) {
         h.insert(header::ORIGIN, v);
     }
@@ -444,7 +469,32 @@ async fn reload_cookies(state: &State) -> Result<Vec<Cookie>> {
     }
     let args = state.args.source.clone();
     let target = state.target.clone();
-    tokio::task::spawn_blocking(move || cookies::load_for(&target, &args))
+    tokio::task::spawn_blocking(move || cookies::load_for(&target, &args).map(|f| f.cookies))
         .await
         .context("cookie re-read task panicked")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::token_ok;
+
+    #[test]
+    fn accepts_the_secret_in_each_authorization_form() {
+        let s = "s3cret";
+        assert!(token_ok(Some("Bearer s3cret"), s));
+        assert!(token_ok(Some("bearer  s3cret "), s));
+        assert!(token_ok(Some("Token s3cret"), s));
+        assert!(token_ok(Some("Basic c3NveHk6czNjcmV0"), s), "ssoxy:s3cret");
+        assert!(token_ok(Some("Basic OnMzY3JldA=="), s), "empty user name");
+        assert!(!token_ok(None, s));
+        assert!(!token_ok(Some("s3cret"), s), "no scheme");
+        assert!(!token_ok(Some("Bearer s3cre"), s));
+        assert!(!token_ok(Some("Bearer s3cretX"), s));
+        assert!(!token_ok(Some("Basic c3NveHk6d3Jvbmc="), s), "ssoxy:wrong");
+        assert!(
+            !token_ok(Some("Basic czNjcmV0"), s),
+            "secret as the user, no colon"
+        );
+        assert!(!token_ok(Some("Basic !!!"), s));
+    }
 }

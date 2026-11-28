@@ -26,12 +26,13 @@ pub enum Command {
 
 #[derive(Args, Debug, Clone)]
 pub struct SourceArgs {
-    /// Target origin, e.g. https://ci.example.com
+    /// Target origin, e.g. https://app.example.org
     pub target: Url,
-    /// Browser to read cookies from (default: auto-detect the most recently used profile with cookies for the target).
+    /// Browser to read cookies from. ssoxy reads only this browser.
     #[arg(long, value_enum)]
-    pub browser: Option<BrowserKind>,
-    /// Browser profile directory name, e.g. "Default" or "Profile 2".
+    pub browser: BrowserKind,
+    /// Profile to read, by directory name ("Default", "Profile 2") or full path. Needed when
+    /// more than one profile of the browser has cookies for the target.
     #[arg(long)]
     pub profile: Option<String>,
 }
@@ -55,9 +56,10 @@ pub struct RunArgs {
     /// like in the command's arguments. Repeatable.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
-    /// Env var set to the per-run secret. Clients that send it as `Authorization: Bearer` make it the lock.
+    /// Env var that receives a random per-run secret. The command must send it on every request
+    /// in `Authorization`: as `Bearer <secret>`, another `<scheme> <secret>`, or the Basic password.
     #[arg(long = "token-env", value_name = "VAR")]
-    pub token_env: Option<String>,
+    pub token_env: String,
     /// URL opened in the browser on session expiry (default: the target root).
     #[arg(long)]
     pub login_url: Option<Url>,
@@ -96,6 +98,9 @@ pub struct ProbeArgs {
     /// Send `Authorization: Bearer <value of this env var>` (used to carry the per-run secret).
     #[arg(long, value_name = "VAR")]
     pub bearer_env: Option<String>,
+    /// Send Basic auth with user `ssoxy` and the value of this env var as the password.
+    #[arg(long, value_name = "VAR")]
+    pub basic_env: Option<String>,
     /// Sleep this many seconds instead of making a request (for signal-propagation tests).
     #[arg(long)]
     pub sleep_secs: Option<u64>,
@@ -121,15 +126,59 @@ fn parse_env(s: &str) -> Result<(String, String), String> {
 mod tests {
     use super::*;
 
+    /// `ssoxy run https://a.test --browser chrome --token-env T <rest>`
+    fn run_with(rest: &[&str]) -> Result<Cli, clap::Error> {
+        let head = [
+            "ssoxy",
+            "run",
+            "https://a.test",
+            "--browser",
+            "chrome",
+            "--token-env",
+            "T",
+        ];
+        Cli::try_parse_from(head.iter().chain(rest))
+    }
+
+    #[test]
+    fn requires_browser_and_token_env() {
+        assert!(run_with(&["--", "x"]).is_ok());
+        let no_browser = [
+            "ssoxy",
+            "run",
+            "https://a.test",
+            "--token-env",
+            "T",
+            "--",
+            "x",
+        ];
+        assert!(Cli::try_parse_from(no_browser).is_err());
+        let no_token = [
+            "ssoxy",
+            "run",
+            "https://a.test",
+            "--browser",
+            "chrome",
+            "--",
+            "x",
+        ];
+        assert!(Cli::try_parse_from(no_token).is_err());
+        assert!(Cli::try_parse_from(["ssoxy", "cookies", "https://a.test"]).is_err());
+    }
+
     #[test]
     fn keeps_nested_double_dash_for_the_child() {
         // `mise x pkg -- cmd` must reach the child untouched (the README example relies on it).
         let cli = Cli::try_parse_from([
             "ssoxy",
             "run",
-            "https://ci.example.com",
+            "https://app.example.org",
+            "--browser",
+            "brave",
+            "--token-env",
+            "TOKEN",
             "--env",
-            "URL=https://ci.example.com",
+            "URL=https://app.example.org",
             "--",
             "mise",
             "x",
@@ -137,13 +186,13 @@ mod tests {
             "--",
             "tool",
             "--url",
-            "https://ci.example.com",
+            "https://app.example.org",
         ])
         .unwrap();
         let Command::Run(args) = cli.command else {
             panic!("not run")
         };
-        assert_eq!(args.env, [("URL".into(), "https://ci.example.com".into())]);
+        assert_eq!(args.env, [("URL".into(), "https://app.example.org".into())]);
         assert_eq!(
             args.command,
             [
@@ -153,20 +202,15 @@ mod tests {
                 "--",
                 "tool",
                 "--url",
-                "https://ci.example.com"
+                "https://app.example.org"
             ]
         );
     }
 
     #[test]
     fn rejects_env_without_equals() {
-        assert!(
-            Cli::try_parse_from(["ssoxy", "run", "https://a.test", "--env", "NOPE", "--", "x"])
-                .is_err()
-        );
-        assert!(
-            Cli::try_parse_from(["ssoxy", "run", "https://a.test", "--env", "=v", "--", "x"])
-                .is_err()
-        );
+        assert!(run_with(&["--env", "K=v", "--", "x"]).is_ok());
+        assert!(run_with(&["--env", "NOPE", "--", "x"]).is_err());
+        assert!(run_with(&["--env", "=v", "--", "x"]).is_err());
     }
 }

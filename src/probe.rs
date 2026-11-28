@@ -31,6 +31,11 @@ pub async fn run(args: ProbeArgs) -> Result<u8> {
     {
         rb = rb.header(reqwest::header::AUTHORIZATION, format!("Bearer {secret}"));
     }
+    if let Some(var) = &args.basic_env
+        && let Ok(secret) = std::env::var(var)
+    {
+        rb = rb.basic_auth("ssoxy", Some(secret));
+    }
     let resp = rb.send().await.context("probe request failed")?;
     println!("STATUS {}", resp.status().as_u16());
     if let Some(loc) = resp.headers().get(reqwest::header::LOCATION) {

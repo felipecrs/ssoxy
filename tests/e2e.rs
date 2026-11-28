@@ -18,21 +18,37 @@ fn run(args: &[&str]) -> (Output, tempfile::TempDir) {
     (out, state)
 }
 
-/// `ssoxy run <up> --env SSOXY_PROBE_URL=<up> --no-open --seed-cookie s=1 <extra> -- ssoxy probe <probe>`
+/// The flags every `run` needs. `--browser` is required even though `--seed-cookie` skips it.
+const REQUIRED: [&str; 7] = [
+    "--browser",
+    "chrome",
+    "--token-env",
+    "SSOXY_TOKEN",
+    "--no-open",
+    "--seed-cookie",
+    "s=1",
+];
+
+/// `ssoxy run <up> --env SSOXY_PROBE_URL=<up> <REQUIRED> <extra> -- ssoxy probe --bearer-env
+/// SSOXY_TOKEN <probe>`: the probe sends the token as a Bearer, as most clients would.
 fn run_probe(up: &common::Upstream, extra: &[&str], probe: &[&str]) -> (Output, tempfile::TempDir) {
+    run_probe_with(up, extra, &["--bearer-env", "SSOXY_TOKEN"], probe)
+}
+
+/// Like [`run_probe`], with `auth` choosing how (or whether) the probe sends the token.
+fn run_probe_with(
+    up: &common::Upstream,
+    extra: &[&str],
+    auth: &[&str],
+    probe: &[&str],
+) -> (Output, tempfile::TempDir) {
     let target = up.origin();
     let env = format!("SSOXY_PROBE_URL={target}");
-    let mut args = vec![
-        "run",
-        &target,
-        "--env",
-        &env,
-        "--no-open",
-        "--seed-cookie",
-        "s=1",
-    ];
+    let mut args = vec!["run", &target, "--env", &env];
+    args.extend_from_slice(&REQUIRED);
     args.extend_from_slice(extra);
     args.extend_from_slice(&["--", BIN, "probe"]);
+    args.extend_from_slice(auth);
     args.extend_from_slice(probe);
     run(&args)
 }
@@ -95,12 +111,18 @@ fn rewrites_target_url_in_child_args() {
     let (out, _s) = run(&[
         "run",
         &target,
+        "--browser",
+        "chrome",
+        "--token-env",
+        "SSOXY_TOKEN",
         "--no-open",
         "--seed-cookie",
         "session=xyz",
         "--",
         BIN,
         "probe",
+        "--bearer-env",
+        "SSOXY_TOKEN",
         "--url",
         &target,
         "--path",
@@ -116,18 +138,11 @@ fn rewrites_target_url_in_child_args() {
 #[test]
 fn fails_early_when_target_is_not_in_the_command() {
     let up = common::start();
-    let (out, _s) = run(&[
-        "run",
-        &up.origin(),
-        "--no-open",
-        "--seed-cookie",
-        "s=1",
-        "--",
-        BIN,
-        "probe",
-        "--path",
-        "/echo",
-    ]);
+    let target = up.origin();
+    let mut args = vec!["run", target.as_str()];
+    args.extend_from_slice(&REQUIRED);
+    args.extend_from_slice(&["--", BIN, "probe", "--path", "/echo"]);
+    let (out, _s) = run(&args);
     assert_eq!(out.status.code(), Some(70), "stderr: {}", stderr(&out));
     assert!(
         stderr(&out).contains("does not appear"),
@@ -164,25 +179,26 @@ fn rejects_bad_host_header() {
 }
 
 #[test]
-fn checks_and_strips_secret() {
+fn requires_the_token_as_bearer_or_basic_and_strips_it() {
     let up = common::start();
-    // With the right bearer the request goes through, and Authorization is stripped before upstream.
-    let (out, _s) = run_probe(
-        &up,
-        &["--token-env", "SSOXY_TOKEN"],
-        &["--path", "/echo", "--bearer-env", "SSOXY_TOKEN"],
-    );
-    assert!(out.status.success(), "stderr: {}", stderr(&out));
-    let (head, body) = parse(&out);
-    assert!(has(&head, "STATUS 200"), "head: {head:?}");
-    let v: serde_json::Value = serde_json::from_str(body.trim()).unwrap();
-    assert_eq!(
-        v["authorization"], "",
-        "the per-run secret must not reach upstream"
-    );
+    // Bearer and Basic (token as the password) both go through, and the site never sees them.
+    for auth in [
+        ["--bearer-env", "SSOXY_TOKEN"],
+        ["--basic-env", "SSOXY_TOKEN"],
+    ] {
+        let (out, _s) = run_probe_with(&up, &[], &auth, &["--path", "/echo"]);
+        assert!(out.status.success(), "{auth:?} stderr: {}", stderr(&out));
+        let (head, body) = parse(&out);
+        assert!(has(&head, "STATUS 200"), "{auth:?} head: {head:?}");
+        let v: serde_json::Value = serde_json::from_str(body.trim()).unwrap();
+        assert_eq!(
+            v["authorization"], "",
+            "{auth:?}: the token reached upstream"
+        );
+    }
 
-    // Without the bearer, the proxy rejects the request.
-    let (out, _s) = run_probe(&up, &["--token-env", "SSOXY_TOKEN"], &["--path", "/echo"]);
+    // Without the token, the proxy rejects the request.
+    let (out, _s) = run_probe_with(&up, &[], &[], &["--path", "/echo"]);
     assert!(
         has(&parse(&out).0, "STATUS 403"),
         "stdout: {}",
@@ -272,21 +288,11 @@ fn forwards_shutdown_signal_to_child() {
     let target = up.origin();
     let env = format!("SSOXY_PROBE_URL={target}");
     let start = Instant::now();
+    let mut args = vec!["run", target.as_str(), "--env", env.as_str()];
+    args.extend_from_slice(&REQUIRED);
+    args.extend_from_slice(&["--", BIN, "probe", "--sleep-secs", "30"]);
     let mut child = Command::new(BIN)
-        .args([
-            "run",
-            &target,
-            "--env",
-            &env,
-            "--no-open",
-            "--seed-cookie",
-            "s=1",
-            "--",
-            BIN,
-            "probe",
-            "--sleep-secs",
-            "30",
-        ])
+        .args(args)
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
