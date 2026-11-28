@@ -1,91 +1,95 @@
 # Security model
 
-## What ssoxy is
+## What ssoxy does
 
-`ssoxy` lets a local tool use a web service that the **same user** can already use in
-their **own browser** on the **same machine**. It reads the cookies that browser would
-send to the target and attaches them to requests the local tool makes through a loopback
-reverse proxy.
+ssoxy lets a local tool use a web service that you can already use in your browser on the
+same machine. It reads the cookies that browser would send to the site and attaches them to
+the requests the tool makes through a reverse proxy on `127.0.0.1`.
 
-It adds **no privilege**. Everything it does, the user could do by hand: open the site in
-their browser, copy the session, paste requests. `ssoxy` only automates those steps so a
-local tool (typically an MCP server for an AI agent) can make the calls instead of the
-human. The grant is exactly "the access this OS user already has through their browser",
-scoped to one target per run, held in memory only for the life of that one command.
+Everything it does, you could do by hand: open the site, copy the session cookie, and send
+requests with it. ssoxy automates those steps so a local tool, usually an MCP server for an
+AI agent, can make the calls. The tool gets the access your OS user already has through the
+browser, for one site per run, and only while the command runs. The cookies stay in memory.
 
-## Honest framing: this is the infostealer mechanism
+## Infostealers use the same mechanism
 
-Reading a browser's cookie store and replaying the session cookies is **the same
-mechanism infostealer malware uses**. We do not hide that. The difference is entirely in
-*who runs it and against whom*:
+Infostealer malware also reads a browser's cookie store and replays the session. What
+differs is who runs it and where the cookies go. An infostealer runs as an attacker's code,
+copies the cookies off the machine, and replays them later from somewhere else. ssoxy runs
+as your own command, keeps the cookies in memory on your machine, sends them only to the
+site you named, and exits with the command.
 
-- An infostealer runs as an attacker's code, **exfiltrates** cookies off the machine, and
-  replays them **elsewhere, later, as a different principal**.
-- `ssoxy` runs as **the user's own command**, keeps cookies **in memory on the same
-  machine**, replays them **only to the target the user named**, and dies with the
-  command. Nothing leaves the host.
+The capability is the same, so the protections below are about callers that do not already
+have your access. Running ssoxy should never give anyone more than your browser already
+gives you.
 
-Because the capability is identical, the threat model below is about defending against
-**callers who do *not* already share the user's privileges**, so that `ssoxy` never widens
-the blast radius beyond "what this user's browser can already do".
+## Threats and protections
 
-## Threat model and mitigations
+### Web pages in your browser
 
-### 1. Web pages in the user's browser (CSRF, DNS rebinding)
+A page you visit could send requests to the proxy port and ride your session (CSRF), or
+point its own domain at `127.0.0.1` (DNS rebinding).
 
-A malicious web page the user visits could try to reach the loopback proxy port and ride
-the attached session.
+- Every request must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`. A rebinding
+  attack still sends the attacker's host name, so ssoxy rejects it.
+- ssoxy rejects any request that carries an `Origin` or `Sec-Fetch-Site` header. Browsers
+  send these on cross-origin requests and on most same-origin ones, and the tools ssoxy
+  runs do not.
 
-- **Host allow-list.** Every request must carry `Host: 127.0.0.1:<port>` or
-  `localhost:<port>`. A DNS-rebinding attack resolves an attacker domain to `127.0.0.1`
-  but the browser still sends the attacker's `Host`, so it is rejected.
-- **Reject browser-origin requests.** Any request that carries an `Origin` or a
-  `Sec-Fetch-Site` header is rejected. Browsers always attach these on cross-origin (and
-  most same-origin) fetches; the legitimate non-browser client does not. This blocks the
-  CSRF path even if `Host` somehow matched.
+### Other users on the same machine
 
-### 2. Other OS users on the same machine
+Every local user can connect to `127.0.0.1`, so listening on loopback only is not enough on
+a shared machine.
 
-Loopback is reachable by every local user, so binding to `127.0.0.1` is not enough on a
-shared machine.
+ssoxy generates a 256-bit random secret at startup. With `--token-env VAR`, it puts the
+secret in `VAR` for the command only, and every request must send it as
+`Authorization: Bearer <secret>`. Most API clients already send a token in that header, so
+the token setting becomes the lock. ssoxy checks the secret on every request and removes it
+before forwarding, so the site sees only the cookies.
 
-- **Per-run secret.** A 256-bit random secret is generated at startup. With
-  `--token-env VAR`, it is exported to the child only, and every request must present it
-  as `Authorization: Bearer <secret>`. Most API clients already send their token in that
-  header, so the dummy token becomes the lock. The secret is **checked on every request
-  and stripped before forwarding** (the real credential is the cookie, never the token).
-- Without `--token-env`, only the Host/Origin checks above apply; use the flag on
-  shared machines.
+Without `--token-env`, only the Host and Origin checks apply. Use the flag on shared
+machines.
 
-### 3. Cookie values must never leak
+### Leaking cookie values
 
-- Cookie **values** are never written to disk, logs, or error messages. The `Cookie`
-  type's `Debug` is redacted; only cookie **names** are ever logged.
-- The in-memory jar lives only for the life of the run. Nothing is persisted. The status
-  file written for health checks contains only `{target, state, since_unix, pid}` — no
-  cookie data.
-- `Set-Cookie` headers from upstream are captured into the in-memory jar and **stripped**
-  from responses handed to the child, so rotated session cookies are not exposed to it.
+- Cookie values never go to disk, logs or error messages. The `Debug` output of the
+  `Cookie` type leaves the value out, and logs name cookies only.
+- The cookie jar lives in memory for one run. The status file that health checks can read
+  holds `{target, state, since_unix, pid}` and no cookie data.
+- ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
+  responses the command sees, so a rotated session cookie never reaches the command.
 
-### 4. Transport
+### Transport
 
-- Upstream TLS uses the **OS trust store** (`reqwest` with rustls + native roots), so
-  corporate TLS-inspecting proxies that inject their own CA keep working. `HTTPS_PROXY`
-  and `NO_PROXY` are honoured.
-- `Origin` and `Referer` are rewritten to the target so cookie-authenticated writes pass
-  the app's CSRF checks. `Location` headers pointing back at the target are rewritten to
-  the local proxy URL.
+ssoxy checks the site's TLS certificate against the operating system's trust store (rustls
+with native roots), so a corporate TLS-inspection proxy that installs its own CA keeps
+working. It honours `HTTPS_PROXY` and `NO_PROXY`.
 
-## macOS release signing (required for the no-prompt experience)
+## Windows App-Bound Encryption
 
-macOS Keychain "Always Allow" binds to the binary's **Designated Requirement**. Ship
-macOS releases signed with a **stable identity** (self-signed is enough for persistence;
-a Developer ID also clears the Gatekeeper warning). Ad-hoc signing changes the designated
-requirement on every build, so each upgrade re-prompts. The cookie key is read in-process
-via Security.framework (through `rookie-cookies`), **not** by shelling out to
-`/usr/bin/security` — so "Always Allow" grants `ssoxy` specifically and does not open the
-key to every caller of `security`. See ADR 0001.
+Chrome 127 and later encrypt cookies on Windows with a key that only Chrome's elevation
+service can unwrap. `rookie-cookies` gets that key by enabling `SeDebugPrivilege` and
+impersonating SYSTEM with a token taken from `lsass.exe` or `winlogon.exe`. That needs an
+elevated process, and endpoint security products flag it.
 
-## Reporting
+ssoxy builds `rookie-cookies` without its `appbound` feature, so the default binary does not
+contain that code at all. To opt in, build ssoxy with its `app-bound` feature
+(`cargo install ... --features app-bound`) and run it from an elevated terminal.
+
+## macOS Keychain prompts
+
+On macOS, Chromium encrypts cookies with a key stored in the login Keychain ("Chrome Safe
+Storage" and similar). `rookie-cookies` reads that key in-process through Security.framework
+instead of running `/usr/bin/security`, so choosing Always Allow grants ssoxy and no other
+caller of `security`.
+
+macOS ties that grant to the binary's designated requirement. With ad-hoc signing, the
+requirement is the hash of one build, so every update looks like a new program and macOS
+asks again. A release signed with a stable identity keeps the same requirement across
+updates, so one Always Allow lasts. A self-signed certificate is enough for that, and a
+Developer ID also clears the Gatekeeper warning. Releases are not signed with a stable
+identity yet, so expect the prompt after each update.
+
+## Reporting a vulnerability
 
 Open a private security advisory on the GitHub repository. There is no bug bounty.

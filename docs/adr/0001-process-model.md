@@ -1,81 +1,74 @@
-# ADR 0001: Process model — ad hoc wrapper, not a system service
+# ADR 0001: Run as a wrapper per command, not as a background service
 
 Status: accepted (2026-11-27)
 
 ## Context
 
-`ssoxy` lets a local tool reach a web service that is behind browser-only SSO, by
-reading the current user's own browser cookies and attaching them to a loopback
-reverse proxy the tool talks to. The question is *how the tool runs*: a short-lived
-wrapper launched per command, or a long-lived background service (daemon) that
-proxies for many clients.
+ssoxy lets a local tool reach a web service behind a browser-only login. It reads the
+current user's browser cookies and attaches them to the requests the tool sends through a
+reverse proxy on loopback. This record decides how ssoxy runs: as a short-lived wrapper
+started for each command, or as a long-running background service (a daemon) that proxies
+for many clients.
 
-The main consumer is MCP (Model Context Protocol) stdio servers configured inside an
-AI host (Claude Desktop, VS Code, etc.). The host spawns the server as a child
-process and supervises it.
+Most users will run MCP stdio servers configured in an AI host such as Claude Desktop or
+VS Code. The host starts each server as a child process and supervises it.
 
 ## Decision
 
-**Ad hoc wrapper only.** `ssoxy run --target <url> -- <command>` reads cookies, starts
-a loopback proxy, spawns the command with the proxy URL injected, forwards the child's
-exit, and goes away. No daemon, no tray, no service registration, no autostart.
+ssoxy is a wrapper only. `ssoxy run <url> -- <command>` reads the cookies, starts a loopback
+proxy, starts the command pointed at it, passes on the command's exit code, and exits. There
+is no daemon, tray icon, service registration or autostart entry.
 
-## Why
+## Reasons
 
-### A daemon's cost is mostly cross-platform lifecycle UI
+### Most of a daemon's cost is lifecycle work on each OS
 
-A background service needs a lifecycle surface on every OS: a tray icon or menu bar
-item, a login item / autostart entry, service registration (launchd, systemd user
-units, Windows services or Task Scheduler), plus start/stop/status/upgrade handling.
-That is the bulk of the cross-platform engineering and the bulk of the bug surface,
-and it exists only to keep a process alive that the MCP host is already willing to
-spawn on demand.
+A background service needs a way to be started, stopped and seen on every OS: a tray or menu
+bar icon, a login item, a service definition (launchd, systemd user units, Windows services
+or Task Scheduler), and upgrade handling. That is most of the cross-platform work and most of
+the places for bugs, and it would only keep alive a process that the MCP host already starts
+on demand.
 
-### The host already supervises lifecycle
+### The host already supervises the process
 
-MCP hosts spawn and restart their servers. So expiry can be a *clean exit*: open the
-browser at the login URL, print one actionable line to stderr (which hosts surface in
-their server status), and exit non-zero. On restart the wrapper re-reads fresh cookies.
-No resident process is required to "watch" the session.
+MCP hosts start and restart their servers, so an expired session can end in a clean exit:
+open the login page, print one line to stderr (hosts show it in the server's status), and
+exit non-zero. On restart, ssoxy reads fresh cookies. Nothing has to stay resident to watch
+the session.
 
-### Counterpoints — verified before deciding
+### Counterpoints checked before deciding
 
-- **macOS Keychain prompts.** Chromium cookies on macOS are AES-128-CBC encrypted with
-  a key stored in the login keychain ("<Browser> Safe Storage"). Each new process that
-  reads it gets an Allow / Always Allow prompt. A per-command wrapper would prompt every
-  run *unless* "Always Allow" persists. Research (developer reports, not Apple docs)
-  confirms: Keychain "Always Allow" binds to the app's **Designated Requirement**. An
-  **ad-hoc** signature's requirement is the hash of that exact build, so every rebuild/
-  upgrade is a stranger and prompts again; a build signed with a **stable identity**
-  (even self-signed) has a requirement that survives upgrades, so one "Always Allow"
-  holds. This only works if the key is read **in-process** through Security.framework
-  (which is how the `rookie-cookies` crate does it), not by shelling out to
-  `/usr/bin/security` (which would grant *every* caller of `security`). **Conclusion:**
-  the prompt is a release-signing problem, not a reason for a daemon — sign macOS
-  releases with a stable identity (see SECURITY.md). This removes the strongest daemon
-  argument.
-- **Several wrappers at once.** A user may run 5+ wrapped servers against the same
-  target. One expiry must not open 5 browser tabs. Handled without a daemon: browser
-  opens are deduped per target via a timestamp file under the OS cache dir
-  (`src/expiry/login.rs`, `open_once`).
-- **Cost of re-reading cookies.** We seed an in-memory jar once at startup and only
-  re-read + decrypt the cookie DB on an auth failure (then retry once). Steady-state
-  requests pay nothing for cookie I/O. So per-request DB reads — the thing that would
-  argue for a caching daemon — do not happen.
+- macOS Keychain prompts. On macOS, Chromium encrypts cookies with AES-128-CBC and a key from
+  the login Keychain ("Chrome Safe Storage" and similar), and each new program that reads the key
+  gets an Allow / Always Allow prompt. A wrapper started per command would prompt on every
+  run unless Always Allow sticks. Developer reports (Apple's documentation does not cover
+  it) agree that Always Allow is tied to the program's designated requirement. An ad-hoc
+  signature's requirement is the hash of one build, so each rebuild or update prompts again.
+  A stable signing identity, even a self-signed one, keeps the requirement across updates,
+  so one Always Allow lasts. That holds only if the key is read in-process through
+  Security.framework, which is what `rookie-cookies` does; shelling out to `/usr/bin/security`
+  would grant every caller of that tool. The prompt is therefore a release-signing problem,
+  and a daemon would not solve it any better.
+- Several wrappers at once. A user can run five or more wrapped servers against the same
+  site, and one expiry must not open five browser tabs. ssoxy dedupes login pages per site
+  with a timestamp file in the OS cache directory (`src/expiry/login.rs`, `open_once`),
+  which needs no daemon.
+- Cost of reading cookies again. ssoxy fills an in-memory jar once at startup and reads and
+  decrypts the cookie database again only after an authentication failure, then retries
+  once. Normal requests do no cookie I/O, so a cache in a daemon would save nothing. The cost
+  of one read has not been measured; the design keeps it off the request path either way.
 
-## Consequences / chosen defaults
+## Consequences
 
-- `--on-expiry=fail` is the **default**: on confirmed expiry the proxy answers the child
-  a clear `401` and keeps running, so the next client call re-reads cookies after the
-  user logs in — no host restart needed, no lost process. `--on-expiry=exit` is offered
-  for hosts that prefer a restart (the wrapper exits `75`/`EX_TEMPFAIL`).
-- A machine-readable per-target status file is written under the OS cache dir
-  (`src/expiry/status.rs`) so external health checks can read session state without a
-  daemon or an API.
-- One target per `run`. Multiple targets per run were considered and rejected: it would
-  force path-prefix routing on the proxy, but clients build URLs with `new URL(path,
-  base)` which drops path prefixes, so prefix routing is unreliable. Run one wrapper per
-  target instead.
-- If a headless daemon is ever justified (e.g. a client that cannot tolerate any restart
-  and needs a warm session pool), keep it **optional and headless** — no tray, reusing
-  these same modules — rather than making it the default.
+- `--on-expiry=fail` is the default. After a confirmed expiry, the proxy answers the command
+  with a `401` and keeps running, so the next call reads cookies again once the user has
+  logged in. The host restarts nothing and the process keeps its state. `--on-expiry=exit`
+  exits with `75` (`EX_TEMPFAIL`) for hosts that prefer to restart the server.
+- ssoxy writes a small status file per site in the OS cache directory
+  (`src/expiry/status.rs`), so health checks can read the session state without a daemon or
+  an API.
+- One site per `run`. Several sites in one run would need routing by path prefix on the
+  proxy, and clients that build URLs with `new URL(path, base)` drop the prefix, so that
+  routing would break. Run one wrapper per site.
+- If a daemon ever becomes necessary, for example for a client that cannot tolerate a
+  restart, it should be optional and headless (no tray) and reuse these modules.

@@ -1,137 +1,221 @@
 # ssoxy
 
-**Run any local tool with your browser's logged-in session.**
+Run a local tool with the session you are already logged in to in your browser.
 
-`ssoxy` makes "I can use this web service in my browser" imply "my local tools can use
-it too". It reads the cookies your browser would send to a target, starts a loopback
-reverse proxy, and runs your command pointed at that proxy — which attaches your session
-to every request. No API token, no copy-pasting cookies.
+ssoxy reads the cookies your browser would send to a site, starts a reverse proxy on
+`127.0.0.1`, and runs your command against that proxy. Each request the command makes goes
+to the real site with your browser session attached, so you need no API token and no
+copied cookies.
 
-The main use case is **MCP servers**: AI-agent tool servers that need to call a web API
-behind browser-only SSO (Google IAP, Cloudflare Access, Okta, an app's own login page),
-where no API token is available or allowed.
+It was built for MCP servers: tool servers for AI agents that call a web API behind a
+browser-only login (Google IAP, Cloudflare Access, Okta, or the app's own login page)
+when no API token is available or allowed.
 
-> It grants a local process exactly the access you already have through your own browser,
-> on your own machine. It adds no privilege — it automates what you could do by hand. See
-> [SECURITY.md](SECURITY.md).
+ssoxy gives the command the access you already have in your browser on this machine, and
+nothing more. See [SECURITY.md](SECURITY.md).
 
 ## Quick start
 
-One line in your MCP host's config:
+Install it with [mise](https://mise.jdx.dev):
 
 ```sh
-ssoxy run https://ci.example.com --url-env SOME_TOOL_URL -- some-mcp-server
+mise use -g github:felipecrs/ssoxy
 ```
 
-`ssoxy` starts a proxy on `127.0.0.1:<random-port>`, sets `SOME_TOOL_URL` to it, and runs
-`some-mcp-server` as a child. The server talks to `http://127.0.0.1:<port>`; `ssoxy`
-forwards every request to `https://ci.example.com` with your browser's session attached.
-
-**No env var?** `ssoxy` also rewrites the target URL where it appears in the child's
-arguments and inherited environment, so this works too — the `--url` the tool receives is
-silently pointed at the local proxy:
+Give the site's URL first, then the command after `--`, with the same URL wherever the
+command expects it:
 
 ```sh
 ssoxy run https://ci.example.com -- some-mcp-server --url https://ci.example.com
 ```
 
-Disable that with `--no-rewrite`. Lock the proxy to the child on a shared machine with
-`--token-env VAR` (the child gets a per-run secret it must send as `Authorization:
-Bearer`).
+ssoxy replaces that URL in the command's arguments with `http://127.0.0.1:<port>`, the
+proxy it just started. When a tool reads its URL from an environment variable, set the
+variable with `--env`, and ssoxy replaces the URL there too:
 
-Check what cookies would be used (names only, never values):
+```sh
+ssoxy run https://ci.example.com --env SOME_URL=https://ci.example.com -- some-mcp-server
+```
+
+If the URL appears in neither place, ssoxy exits before it reads any cookie, because the
+command would never reach the proxy. The match is exact: `https://ci.example.com` is
+replaced in `https://ci.example.com/api`, and left alone in `https://ci.example.com.evil.net`
+and `https://ci.example.com:8443`.
+
+To see which cookies would be sent (names only, never values):
 
 ```sh
 ssoxy cookies https://ci.example.com
 ```
 
+## Example: ci.jenkins.io
+
+[ci.jenkins.io](https://ci.jenkins.io) is the Jenkins project's own CI server, and it asks
+you to log in, so it is a convenient place to try ssoxy.
+
+1. Log in at <https://ci.jenkins.io> in your browser.
+2. Check that ssoxy picks up the session. Jenkins should answer with your user name and
+   `"authenticated": true`:
+
+   ```sh
+   ssoxy run https://ci.jenkins.io -- curl -s https://ci.jenkins.io/whoAmI/api/json
+   ```
+
+3. Add [`mcp-jenkins`](https://github.com/lanbaoshen/mcp-jenkins) to your MCP host. Started
+   without a username or password, it sends no credentials of its own, so Jenkins sees only
+   your browser session. It also fetches the CSRF crumb for that session by itself.
+   `--read-only` keeps it from starting or stopping builds.
+
+   ```json
+   {
+     "mcpServers": {
+       "jenkins": {
+         "command": "ssoxy",
+         "args": [
+           "run", "https://ci.jenkins.io", "--",
+           "mise", "x", "pipx:mcp-jenkins", "--",
+           "mcp-jenkins", "--jenkins-url", "https://ci.jenkins.io", "--read-only"
+         ]
+       }
+     }
+   }
+   ```
+
+`mise x` installs the server on first use and runs it, as `npx` or `uvx` would. On Windows
+it also avoids a problem: `npx` is a `.cmd` script there, and ssoxy starts commands
+directly, which only finds `.exe` files by name.
+
+Jenkins also has an official MCP Server plugin, served at `/mcp-server/mcp`. It exempts a
+POST from the CSRF crumb only when the request carries an `Authorization` header, so it
+rejects session-cookie clients such as ssoxy. Use a REST API server like `mcp-jenkins`,
+which asks Jenkins for the crumb itself.
+
+On Windows, read the notes under [Supported browsers](#supported-browsers) before step 2.
+
 ## How it works
 
+```mermaid
+sequenceDiagram
+    participant Tool as MCP server (child)
+    participant Proxy as ssoxy on 127.0.0.1
+    participant Store as Browser cookie store
+    participant Site as https://ci.example.com
+
+    Proxy->>Store: Read the cookies for the site (once, at start)
+    Proxy->>Tool: Start the command with the local URL
+    Tool->>Proxy: GET /api/json
+    Proxy->>Site: GET /api/json with Cookie, Origin and Referer set for the site
+    Site-->>Proxy: 200, maybe with Set-Cookie
+    Proxy-->>Tool: 200 (Set-Cookie stays in ssoxy's memory)
+    Note over Proxy,Site: The site answers 401, 403 or redirects to a login page
+    Proxy->>Store: Read the cookies again, retry once
+    Proxy-->>Tool: Still failing: 401, and the login page opens in your browser
 ```
-  some-mcp-server                 ssoxy                      ci.example.com
-  (child process)          127.0.0.1:<port>                 (behind SSO)
-        │   http  ──request──▶  │                                 │
-        │                       │  reads your browser cookies     │
-        │                       │  for ci.example.com             │
-        │                       │  ──request + Cookie: … ──TLS──▶ │
-        │                       │                                 │
-        │   ◀──response────────  │  ◀───────── response ────────── │
-```
 
-- Cookies are read once at startup into an in-memory jar, and re-read only on an auth
-  failure (then the request is retried once — Chromium writes cookies to disk lazily).
-- `Host`, `Origin` and `Referer` are rewritten to the target so cookie-authenticated
-  writes pass the app's CSRF checks. `Location` headers pointing at the target are
-  rewritten back to the local URL. Response bodies stream (SSE / long-poll /
-  streamable-HTTP work).
-- On session expiry the proxy opens your browser at the login page (deduped across
-  several wrappers), prints one line to stderr, and either answers `401` and keeps
-  running (`--on-expiry=fail`, default) or exits `75` so the host restarts it
-  (`--on-expiry=exit`). See [ADR 0001](docs/adr/0001-process-model.md).
+ssoxy keeps the cookies in memory and reads the browser's store again only after an
+authentication failure. Chromium writes cookies to disk lazily, so a session you just
+refreshed can take a moment to appear there.
 
-Because it's a plain HTTP reverse proxy on a local URL, the same trick works for **remote
-HTTP MCP servers** behind browser SSO: point any MCP HTTP client at the local URL.
+It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
+cookie-authenticated writes, and it turns `Location` headers that point at the site back
+into local URLs. Response bodies stream through, so SSE, long polling and streamable HTTP
+MCP work.
 
-## Security model (summary)
+When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
+the server's status, and opens the login page once even if several ssoxy processes hit the
+same site. By default it then answers `401` and keeps running, so the next call works once
+you have logged in again. With `--on-expiry=exit` it exits with code `75` instead, for hosts
+that restart a server that exits. [ADR 0001](docs/adr/0001-process-model.md) explains why
+ssoxy is a wrapper you run per command and not a background service.
 
-`ssoxy` defends against callers that do *not* share your privileges:
+The proxy is plain HTTP on a local URL, so a remote HTTP MCP server behind a browser login
+can work the same way: point any MCP HTTP client at the local URL.
 
-- **Web pages in your browser** (CSRF / DNS rebinding): requests must carry a loopback
-  `Host`, and any request with a browser `Origin` / `Sec-Fetch-Site` header is rejected.
-- **Other OS users**: loopback-only bind plus an optional per-run secret (`--token-env`).
-- **Cookie values** are never written to disk, logs, or errors — names only. Upstream
-  `Set-Cookie` is captured into the in-memory jar and stripped from the child's view.
+## Security
 
-Reading and replaying browser cookies is the same mechanism infostealers use; the
-difference is who runs it and that nothing ever leaves your machine. Full discussion,
-including macOS release-signing requirements, in [SECURITY.md](SECURITY.md).
+ssoxy defends against callers that do not share your access:
+
+- Web pages open in your browser could try to reach the proxy (CSRF, DNS rebinding). ssoxy
+  accepts only a loopback `Host` and rejects any request that carries a browser `Origin` or
+  `Sec-Fetch-Site` header.
+- Other users on the same machine can reach `127.0.0.1` too. With `--token-env VAR`, ssoxy
+  gives the command a random secret in `VAR` and accepts only requests that send it as
+  `Authorization: Bearer <secret>`. It removes the header before forwarding.
+- Cookie values never go to disk, logs or error messages, and the command never sees the
+  site's `Set-Cookie` headers.
+
+Reading a browser's cookies and replaying them is also how infostealer malware works. The
+difference is who runs it and where the cookies go: here, nowhere off your machine.
+[SECURITY.md](SECURITY.md) covers this in full.
 
 ## Supported browsers
 
-Chromium-family only. Cookie reading uses
+Chromium-based browsers only. ssoxy reads cookies with
 [`rookie-cookies`](https://github.com/teng-lin/rookie-cookies).
 
 | Browser  | Linux | macOS | Windows |
 |----------|:-----:|:-----:|:-------:|
-| Chrome   |  ✅   |  ✅¹  | ⚠️²     |
-| Edge     |  ✅   |  ✅¹  | ⚠️²     |
-| Brave    |  ✅   |  ✅¹  | ⚠️²     |
-| Chromium |  ✅   |  ✅¹  | ⚠️²     |
-| Vivaldi  |  ✅   |  ✅¹  | ⚠️²     |
+| Chrome   | yes   | yes¹  | build with `app-bound`²³ |
+| Edge     | yes   | yes¹  | yes²    |
+| Brave    | yes   | yes¹  | yes²    |
+| Chromium | yes   | yes¹  | yes²    |
+| Vivaldi  | yes   | yes¹  | yes²    |
 
-¹ macOS reads the cookie key from the login Keychain in-process; the first run prompts for
-access. Sign releases with a stable identity so "Always Allow" survives updates
-(see SECURITY.md / ADR 0001).
-² Windows Chrome 127+ uses App-Bound Encryption (v20). Decrypting it requires injecting
-into a browser process, which endpoint-security tools may flag, so it is **off by default**
-and enabled only with `--allow-abe-injection`. Older cookies decrypt without the flag.
+¹ macOS asks for access to the browser's key in the login Keychain on the first run. Choose
+Always Allow. Releases are not yet signed with a stable identity, so macOS asks again after
+each update (see [SECURITY.md](SECURITY.md#macos-keychain-prompts)).
+
+² Chrome and Edge on Windows keep the cookie database locked while they run, and without
+admin rights ssoxy cannot read it then. Close the browser first, or run ssoxy from an
+elevated terminal. Closing the browser deletes session-only cookies unless the browser is
+set to continue where you left off, so use the site's "remember me" option if it has one.
+
+³ Chrome 127 and later encrypt cookies on Windows with App-Bound Encryption ("v20").
+Decrypting them means impersonating SYSTEM through `lsass.exe`, which endpoint security
+products flag, so the default build cannot do it. To opt in, build with the `app-bound`
+feature and run from an elevated terminal:
+
+```sh
+cargo install --locked --git https://github.com/felipecrs/ssoxy --features app-bound
+```
+
+`rookie-cookies` holds the App-Bound keys for Google Chrome only. Another browser that turns
+on App-Bound Encryption will fail with a decryption error.
 
 ## Exit codes
 
 | Code | Meaning |
 |------|---------|
-| child's code | normal: the child's own exit code is propagated |
-| `128+signo` (unix) | the child was terminated by a signal |
-| `75` | `--on-expiry=exit`: session expired, restart the wrapper |
-| `70` | ssoxy internal error (see stderr) |
+| the command's own code | the command exited on its own |
+| `128` + signal number | the command was killed by a signal (Linux and macOS) |
+| `75` | the session expired and `--on-expiry=exit` was set |
+| `70` | ssoxy failed before or while running the command (details on stderr) |
 
 ## Install
 
+With mise, from GitHub Releases:
+
 ```sh
-cargo install ssoxy
+mise use -g github:felipecrs/ssoxy
 ```
 
-Prebuilt binaries are on the [GitHub Releases](https://github.com/felipecrs/ssoxy/releases)
-page; a Homebrew tap is planned.
-
-## Build from source
-
-Uses [mise](https://mise.jdx.dev):
+With Cargo, from source:
 
 ```sh
-mise run check   # fmt + clippy + tests
+cargo install --locked --git https://github.com/felipecrs/ssoxy
+```
+
+## Development
+
+The toolchain and tasks are in `mise.toml`:
+
+```sh
+mise run check   # fmt, clippy and tests
 mise run build   # release binary
 ```
+
+The end-to-end tests run the real binary against a fake upstream server and never read a
+real browser.
 
 ## License
 
