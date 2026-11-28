@@ -5,7 +5,7 @@ use crate::{
     cookies::{self, Cookie},
     probe, proxy,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::sync::Arc;
 use tokio::sync::Notify;
 use url::Url;
@@ -54,6 +54,21 @@ pub fn parse_seed_cookies(specs: &[String], target: &Url) -> Vec<Cookie> {
 
 async fn run(args: RunArgs) -> Result<u8> {
     let target = args.source.target.clone();
+    let origin = target.origin().ascii_serialization();
+
+    // Fail before touching any cookie if the command would never reach the proxy.
+    let hits: usize = args.command[1..]
+        .iter()
+        .chain(args.env.iter().map(|(_, v)| v))
+        .map(|s| replace_origin(s, &origin, "").1)
+        .sum();
+    if hits == 0 {
+        bail!(
+            "{origin} does not appear in the command's arguments or in any --env value, so the \
+             command would never use the proxy. Pass it where the tool takes its URL, for example \
+             `--env SOME_URL={origin}` or `-- some-tool --url {origin}`"
+        );
+    }
 
     // Seed the jar: either the test/seed cookies, or the browser's cookies for the target.
     // An empty browser result is fine (first request triggers the login flow); an *error* is fatal.
@@ -72,7 +87,7 @@ async fn run(args: RunArgs) -> Result<u8> {
     let proxy = proxy::start(&args, seed, secret.clone(), exit_notify.clone()).await?;
     let local_url = format!("http://127.0.0.1:{}", proxy.port);
 
-    let mut child = build_child(&args, &local_url, &secret, &target)
+    let mut child = build_child(&args, &origin, &local_url, &secret)
         .spawn()
         .with_context(|| format!("spawning child: {}", args.command.join(" ")))?;
 
@@ -94,40 +109,45 @@ async fn run(args: RunArgs) -> Result<u8> {
 
 fn build_child(
     args: &RunArgs,
+    origin: &str,
     local_url: &str,
     secret: &str,
-    target: &Url,
 ) -> tokio::process::Command {
-    let origin = target.origin().ascii_serialization();
-    let rewrite = |s: &str| -> String {
-        if args.no_rewrite {
-            s.to_string()
-        } else {
-            // Replace the target origin (with or without trailing slash) by the local URL.
-            s.replace(&format!("{origin}/"), &format!("{local_url}/"))
-                .replace(&origin, local_url)
-        }
-    };
-
     let mut cmd = tokio::process::Command::new(&args.command[0]);
     for arg in &args.command[1..] {
-        cmd.arg(rewrite(arg));
+        cmd.arg(replace_origin(arg, origin, local_url).0);
     }
-    // Rewrite target-origin occurrences in inherited env values too (e.g. a preset TEAMCITY_URL).
-    if !args.no_rewrite {
-        for (k, v) in std::env::vars() {
-            if v.contains(&origin) {
-                cmd.env(k, rewrite(&v));
-            }
-        }
-    }
-    for var in &args.url_env {
-        cmd.env(var, local_url);
+    for (k, v) in &args.env {
+        cmd.env(k, replace_origin(v, origin, local_url).0);
     }
     if let Some(var) = &args.token_env {
         cmd.env(var, secret);
     }
     cmd
+}
+
+/// Replaces each `origin` in `s` that is not followed by more host or port characters, so
+/// `https://a.test` matches `https://a.test/x` but not `https://a.test.evil` or `https://a.test:8443`.
+/// Returns the new string and how many occurrences were replaced.
+fn replace_origin(s: &str, origin: &str, with: &str) -> (String, usize) {
+    let (mut out, mut count, mut rest) = (String::with_capacity(s.len()), 0, s);
+    while let Some(i) = rest.find(origin) {
+        let after = &rest[i + origin.len()..];
+        let continues_host = after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_'));
+        out.push_str(&rest[..i]);
+        if continues_host {
+            out.push_str(origin);
+        } else {
+            out.push_str(with);
+            count += 1;
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    (out, count)
 }
 
 fn exit_code(status: std::process::ExitStatus) -> u8 {
@@ -170,4 +190,58 @@ fn random_secret() -> String {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).expect("OS RNG");
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace_origin;
+
+    const O: &str = "https://ci.example.com";
+    const L: &str = "http://127.0.0.1:5555";
+
+    #[test]
+    fn replaces_origin_on_a_boundary_only() {
+        let cases = [
+            ("https://ci.example.com", "http://127.0.0.1:5555", 1),
+            ("https://ci.example.com/", "http://127.0.0.1:5555/", 1),
+            (
+                "https://ci.example.com/job/x?a=1",
+                "http://127.0.0.1:5555/job/x?a=1",
+                1,
+            ),
+            (
+                "--url=https://ci.example.com",
+                "--url=http://127.0.0.1:5555",
+                1,
+            ),
+            (
+                "https://ci.example.com.evil.com",
+                "https://ci.example.com.evil.com",
+                0,
+            ),
+            (
+                "https://ci.example.com:8443/x",
+                "https://ci.example.com:8443/x",
+                0,
+            ),
+            (
+                "https://ci.example.community",
+                "https://ci.example.community",
+                0,
+            ),
+            (
+                "a https://ci.example.com b https://ci.example.com/",
+                "a http://127.0.0.1:5555 b http://127.0.0.1:5555/",
+                2,
+            ),
+            ("no target here", "no target here", 0),
+        ];
+        for (input, want, n) in cases {
+            assert_eq!(
+                replace_origin(input, O, L),
+                (want.to_owned(), n),
+                "input: {input}"
+            );
+        }
+    }
 }

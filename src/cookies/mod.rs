@@ -79,12 +79,19 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Vec<Cookie>> {
         );
     }
 
-    // Nothing to send and a source failed to decrypt → on Windows this is the Chrome 127+
-    // App-Bound (v20) wall. Injection/elevation is opt-in; never silent.
-    if best.is_empty() && report_has_decrypt_failure(&report) && !src.allow_abe_injection {
+    // Nothing to send and a source failed to decrypt: on Windows this is the Chrome 127+
+    // App-Bound (v20) wall. Decrypting it impersonates SYSTEM, so it is a build-time opt-in.
+    if best.is_empty() && report_has_decrypt_failure(&report) {
+        if cfg!(feature = "app-bound") {
+            bail!(
+                "could not decrypt cookies for {host}. App-Bound (v20) cookies need an elevated \
+                 terminal; or pick another browser with --browser."
+            );
+        }
         bail!(
             "could not decrypt cookies for {host} (likely Chrome 127+ App-Bound / v20 encryption). \
-             Re-run with --allow-abe-injection, or use a different browser with --browser."
+             This build cannot read those; pick another browser with --browser, or build ssoxy \
+             with `--features app-bound` and run it from an elevated terminal."
         );
     }
 

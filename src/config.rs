@@ -30,9 +30,6 @@ pub struct SourceArgs {
     /// Browser profile directory name, e.g. "Default" or "Profile 2".
     #[arg(long)]
     pub profile: Option<String>,
-    /// Windows only: allow Chrome 127+ App-Bound (v20) cookie decryption, which injects into a browser process. Off by default.
-    #[arg(long)]
-    pub allow_abe_injection: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -56,9 +53,10 @@ pub enum OnExpiry {
 pub struct RunArgs {
     #[command(flatten)]
     pub source: SourceArgs,
-    /// Env var(s) set to the local proxy URL (http://127.0.0.1:PORT) for the child. Repeatable.
-    #[arg(long = "url-env", value_name = "VAR")]
-    pub url_env: Vec<String>,
+    /// Set an env var for the child. The target URL inside VALUE is replaced with the local proxy URL,
+    /// like in the command's arguments. Repeatable.
+    #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
+    pub env: Vec<(String, String)>,
     /// Env var set to the per-run secret. Clients that send it as `Authorization: Bearer` make it the lock.
     #[arg(long = "token-env", value_name = "VAR")]
     pub token_env: Option<String>,
@@ -67,9 +65,6 @@ pub struct RunArgs {
     pub login_url: Option<Url>,
     #[arg(long, value_enum, default_value = "fail")]
     pub on_expiry: OnExpiry,
-    /// Do not replace occurrences of the target origin in the child's args and env with the local URL.
-    #[arg(long)]
-    pub no_rewrite: bool,
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
@@ -93,7 +88,7 @@ pub struct RunArgs {
 /// Hidden diagnostic client used by the end-to-end tests (and handy for manual debugging).
 #[derive(Args, Debug, Clone)]
 pub struct ProbeArgs {
-    /// Base URL of the proxy to talk to (usually injected via --url-env).
+    /// Base URL of the proxy to talk to (usually injected via `ssoxy run --env`).
     #[arg(long, env = "SSOXY_PROBE_URL")]
     pub url: Url,
     /// Path to GET (default "/echo").
@@ -120,4 +115,65 @@ pub struct ProbeArgs {
     /// Exit with this code after the request.
     #[arg(long, default_value_t = 0)]
     pub exit_code: u8,
+}
+
+fn parse_env(s: &str) -> Result<(String, String), String> {
+    match s.split_once('=') {
+        Some((k, v)) if !k.is_empty() => Ok((k.to_owned(), v.to_owned())),
+        _ => Err(format!("expected KEY=VALUE, got {s:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_nested_double_dash_for_the_child() {
+        // `mise x pkg -- cmd` must reach the child untouched (the README example relies on it).
+        let cli = Cli::try_parse_from([
+            "ssoxy",
+            "run",
+            "https://ci.example.com",
+            "--env",
+            "URL=https://ci.example.com",
+            "--",
+            "mise",
+            "x",
+            "pipx:tool",
+            "--",
+            "tool",
+            "--url",
+            "https://ci.example.com",
+        ])
+        .unwrap();
+        let Command::Run(args) = cli.command else {
+            panic!("not run")
+        };
+        assert_eq!(args.env, [("URL".into(), "https://ci.example.com".into())]);
+        assert_eq!(
+            args.command,
+            [
+                "mise",
+                "x",
+                "pipx:tool",
+                "--",
+                "tool",
+                "--url",
+                "https://ci.example.com"
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_env_without_equals() {
+        assert!(
+            Cli::try_parse_from(["ssoxy", "run", "https://a.test", "--env", "NOPE", "--", "x"])
+                .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["ssoxy", "run", "https://a.test", "--env", "=v", "--", "x"])
+                .is_err()
+        );
+    }
 }

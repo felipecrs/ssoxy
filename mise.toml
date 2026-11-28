@@ -13,7 +13,7 @@ run = "cargo fmt"
 
 [tasks.lint]
 description = "Run Clippy linter"
-run = "cargo clippy --locked --all-targets"
+run = "cargo clippy --locked --all-targets --all-features"
 
 [tasks.test]
 description = "Run tests (unit + integration against the fake upstream)"

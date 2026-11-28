@@ -30,7 +30,13 @@ dirs = "6"
 # RFC 6265 cookie jar: request-value selection and Set-Cookie parsing.
 cookie_store = "0.22"
 # Cross-platform Chromium cookie extraction + decryption (maintained fork of rookie).
-rookie-cookies = "0.5"
+# Default features off: its `appbound` feature decrypts Windows Chrome 127+ (v20) cookies by
+# impersonating SYSTEM through lsass.exe, which must never run unless the user opted in at build time.
+rookie-cookies = { version = "0.5", default-features = false }
+
+[features]
+# Windows Chrome 127+ App-Bound (v20) cookies. Needs an elevated terminal at run time.
+app-bound = ["rookie-cookies/appbound"]
 
 [dev-dependencies]
 tempfile = "3"
