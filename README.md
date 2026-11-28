@@ -154,32 +154,35 @@ Chromium-based browsers only. ssoxy reads cookies with
 
 | Browser  | Linux | macOS | Windows |
 |----------|:-----:|:-----:|:-------:|
-| Chrome   | yes   | yes¹  | build with `app-bound`²³ |
-| Edge     | yes   | yes¹  | yes²    |
-| Brave    | yes   | yes¹  | yes²    |
-| Chromium | yes   | yes¹  | yes²    |
-| Vivaldi  | yes   | yes¹  | yes²    |
+| Chrome   | yes   | yes¹  | only closed, `app-bound` build, elevated²³ |
+| Edge     | yes   | yes¹  | no³     |
+| Brave    | yes   | yes¹  | only closed² |
+| Chromium | yes   | yes¹  | only closed² |
+| Vivaldi  | yes   | yes¹  | only closed² |
 
 ¹ macOS asks for access to the browser's key in the login Keychain on the first run. Choose
 Always Allow. Releases are not yet signed with a stable identity, so macOS asks again after
 each update (see [SECURITY.md](SECURITY.md#macos-keychain-prompts)).
 
-² Chrome and Edge on Windows keep the cookie database locked while they run, and without
-admin rights ssoxy cannot read it then. Close the browser first, or run ssoxy from an
-elevated terminal. Closing the browser deletes session-only cookies unless the browser is
-set to continue where you left off, so use the site's "remember me" option if it has one.
+² On Windows, a running Chromium browser keeps its cookie database locked, so ssoxy can only
+read it while that browser is closed. ssoxy stops with an error saying so. Closing the
+browser also deletes session-only cookies unless it is set to continue where you left off,
+so use the site's "remember me" option if it has one.
 
-³ Chrome 127 and later encrypt cookies on Windows with App-Bound Encryption ("v20").
-Decrypting them means impersonating SYSTEM through `lsass.exe`, which endpoint security
-products flag, so the default build cannot do it. To opt in, build with the `app-bound`
-feature and run from an elevated terminal:
+³ Chrome 127 and later, and Edge, encrypt cookies on Windows with App-Bound Encryption
+("v20"). Decrypting them means impersonating SYSTEM through `lsass.exe`, which endpoint
+security products flag, so the default build cannot do it. For Chrome you can opt in: build
+with the `app-bound` feature and run ssoxy from an elevated terminal.
 
 ```sh
 cargo install --locked --git https://github.com/felipecrs/ssoxy --features app-bound
 ```
 
-`rookie-cookies` holds the App-Bound keys for Google Chrome only. Another browser that turns
-on App-Bound Encryption will fail with a decryption error.
+`rookie-cookies` holds the App-Bound keys for Google Chrome only, so Edge cookies on Windows
+cannot be read even with that build.
+
+When ssoxy finds no session, it stops and lists every profile it checked and what went
+wrong with each. Run `ssoxy cookies <url>` to see that list without starting anything.
 
 ## Exit codes
 

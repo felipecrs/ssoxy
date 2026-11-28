@@ -3,6 +3,7 @@
 use crate::{
     config::{Cli, Command, RunArgs},
     cookies::{self, Cookie},
+    expiry::login,
     probe, proxy,
 };
 use anyhow::{Context, Result, bail};
@@ -68,16 +69,26 @@ async fn run(args: RunArgs) -> Result<u8> {
         );
     }
 
-    // Seed the jar: either the test/seed cookies, or the browser's cookies for the target.
-    // An empty browser result is fine (first request triggers the login flow); an *error* is fatal.
+    // Seed the jar from the test/seed cookies or the browser. No session means nothing to do, so
+    // fail now; when the user is simply not logged in, open the login page first.
     let seed = if !args.seed_cookie.is_empty() {
         parse_seed_cookies(&args.seed_cookie, &target)
     } else {
         let src = args.source.clone();
         let t = target.clone();
-        tokio::task::spawn_blocking(move || cookies::load_for(&t, &src))
+        let loaded = tokio::task::spawn_blocking(move || cookies::load_for(&t, &src))
             .await
-            .context("cookie read task panicked")??
+            .context("cookie read task panicked")?;
+        match loaded {
+            Ok(cookies) => cookies,
+            Err(e) => {
+                if e.is::<cookies::NoCookies>() {
+                    let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
+                    login::open_once(&target, &login_url, args.state_dir.as_deref(), args.no_open);
+                }
+                return Err(e);
+            }
+        }
     };
 
     let secret = random_secret();
