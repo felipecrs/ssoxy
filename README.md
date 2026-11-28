@@ -184,6 +184,45 @@ cannot be read even with that build.
 When ssoxy finds no session, it stops and lists every profile it checked and what went
 wrong with each. Run `ssoxy cookies <url>` to see that list without starting anything.
 
+## Browser extension (experimental)
+
+ssoxy can also ask the running browser for the cookies, through a companion extension in
+[`extension/`](extension). That works while the browser runs, on Windows too, with Chrome,
+Edge and Brave, and needs no elevated terminal and no decryption.
+[ADR 0002](docs/adr/0002-browser-extension.md) explains the trade-offs. The extension is not
+in any store yet, so you load it unpacked.
+
+1. Register the native messaging host with your browser (`chrome`, `edge` or `brave`):
+
+   ```sh
+   ssoxy install-native-host --browser chrome
+   ```
+
+   The registration names the ssoxy binary by its path, so run it again after an upgrade
+   that moves the binary.
+
+2. Open `chrome://extensions` (`edge://extensions` in Edge, `brave://extensions` in Brave),
+   turn on Developer mode, choose Load unpacked and select the `extension` folder of a ssoxy
+   checkout. The extension's ID must be `mgdfnbnppokoknjioeopghebffgomfjk`. After you update
+   the checkout, click the extension's reload button on that page: the browser keeps running
+   the old code until then.
+3. Open the site, click the ssoxy extension icon and allow the site. If the site keeps its
+   session cookie on a parent domain, allow that domain (`*.example.com`) too. The popup
+   also shows whether ssoxy is connected.
+4. Run ssoxy with `--browser extension`:
+
+   ```sh
+   ssoxy run https://ci.example.com --browser extension -- some-mcp-server --url https://ci.example.com
+   ```
+
+The extension reads cookies only for the sites you allowed. While the browser runs, any
+program running as your user can ask ssoxy's local endpoint for those cookies, so allow only
+the sites you use with ssoxy. See [SECURITY.md](SECURITY.md#browser-extension-experimental).
+
+One browser profile serves ssoxy at a time. If the extension also runs in another browser or
+profile, that one's popup says the endpoint is taken. To undo step 1, run
+`ssoxy uninstall-native-host --browser chrome`.
+
 ## Exit codes
 
 | Code | Meaning |

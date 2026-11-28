@@ -21,6 +21,8 @@ pub fn main(cli: Cli) -> Result<u8> {
         }
         Command::Run(args) => runtime()?.block_on(run(args)),
         Command::Probe(args) => runtime()?.block_on(probe::run(args)),
+        Command::InstallNativeHost(args) => crate::extension::install(args),
+        Command::UninstallNativeHost(args) => crate::extension::uninstall(args),
     }
 }
 

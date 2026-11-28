@@ -55,7 +55,8 @@ machines.
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the
   `Cookie` type leaves the value out, and logs name cookies only.
 - The cookie jar lives in memory for one run. The only file ssoxy writes is a timestamp per
-  site in the OS cache directory, used to open the login page once.
+  site in the OS cache directory, used to open the login page once. The browser extension
+  adds a host manifest and a socket, neither of which holds cookies (see below).
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
 
@@ -74,7 +75,8 @@ elevated process, and endpoint security products flag it.
 
 ssoxy builds `rookie-cookies` without its `appbound` feature, so the default binary does not
 contain that code at all. To opt in, build ssoxy with its `app-bound` feature
-(`cargo install ... --features app-bound`) and run it from an elevated terminal.
+(`cargo install ... --features app-bound`) and run it from an elevated terminal. The browser
+extension described below needs neither.
 
 ## macOS Keychain prompts
 
@@ -89,6 +91,48 @@ asks again. A release signed with a stable identity keeps the same requirement a
 updates, so one Always Allow lasts. A self-signed certificate is enough for that, and a
 Developer ID also clears the Gatekeeper warning. Releases are not signed with a stable
 identity yet, so expect the prompt after each update.
+
+## Browser extension (experimental)
+
+With `--browser extension`, ssoxy gets the cookies from the running browser through the
+companion extension in `extension/` and a native messaging host, which is ssoxy started by
+the browser. [ADR 0002](docs/adr/0002-browser-extension.md) explains why.
+
+### What the extension can read
+
+- The extension has no access to any site when installed. It reads cookies only for the sites
+  you allow from its popup. You can remove a site there or on the browser's extensions page.
+- It reads cookies only when the host asks, and answers a site you did not allow with an
+  error.
+- It returns the cookies the browser would send to the URL ssoxy asked for. ssoxy then applies
+  its own cookie selection and drops partitioned cookies that belong to other top-level sites.
+
+### Who can ask
+
+The browser starts only the program named in the host manifest, and only for the extension ID
+listed in it. The host then listens on a local endpoint:
+
+- Linux and macOS: a Unix socket with mode 0600, in a directory with mode 0700 under
+  `$XDG_RUNTIME_DIR` or the user's cache directory.
+- Windows: a named pipe that your user owns and whose ACL allows only your user. It rejects
+  remote clients. Before `ssoxy run` sends anything, it checks that your user owns the pipe,
+  so another user who creates a pipe with that name first cannot answer it.
+
+Other users on the machine cannot connect. Any program running as your user can, and while the
+browser runs it can get the cookies of every site you allowed. On Linux and macOS such a
+program could already read the cookie database. On Windows it could not, because of App-Bound
+Encryption, so for the allowed sites the extension gives programs running as you more than they
+had. Allow only the sites you use with ssoxy, and remove them when you are done.
+
+The extension ID comes from a fixed key in the extension manifest, so anyone can load a copy
+with the same ID. Loading an extension takes developer mode and your own action in the browser,
+and a program that can do that already controls your browser.
+
+### Cookie values
+
+The host relays messages in memory and never logs, prints or stores them. Its errors name
+sites, never cookies. `install-native-host` writes the host manifest, which holds the path to
+ssoxy and the extension ID, and on Windows a registry key under `HKCU` that points to it.
 
 ## Reporting a vulnerability
 

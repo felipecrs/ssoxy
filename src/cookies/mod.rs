@@ -34,6 +34,9 @@ impl std::fmt::Debug for Cookie {
 ///
 /// Blocking (SQLite + decryption); call from `spawn_blocking`. Chromium browsers only.
 pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Vec<Cookie>> {
+    if src.browser == Some(BrowserKind::Extension) {
+        return crate::extension::load_for(target, src);
+    }
     let host = match target.host() {
         Some(Host::Domain(d)) => d.to_owned(),
         Some(h) => h.to_string(), // IP literal: exact host only
@@ -121,7 +124,7 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Vec<Cookie>> {
 
 /// No profile had cookies for the target and nothing failed to read: the user is not logged in.
 #[derive(Debug)]
-pub struct NoCookies(String);
+pub struct NoCookies(pub(crate) String);
 
 impl std::fmt::Display for NoCookies {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -312,6 +315,7 @@ fn browser_id(kind: BrowserKind) -> &'static str {
         BrowserKind::Brave => "brave",
         BrowserKind::Chromium => "chromium",
         BrowserKind::Vivaldi => "vivaldi",
+        BrowserKind::Extension => unreachable!("load_for hands the extension to crate::extension"),
     }
 }
 

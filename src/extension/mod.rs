@@ -1,0 +1,311 @@
+//! Cookies from the running browser, through the ssoxy browser extension (`extension/`).
+//!
+//! The browser starts `ssoxy chrome-extension://<id>/` as the extension's native messaging host
+//! ([`host`]). The host listens on a local endpoint only the current user can open: a Unix socket
+//! in a 0700 directory, or a named pipe whose ACL names only that user. `ssoxy run --browser
+//! extension` connects there with the target URL; the host asks the extension, and relays the
+//! extension's `chrome.cookies.getAll` answer back. One request per connection.
+//!
+//! Both hops use the native messaging framing: a 32-bit length in native byte order, then that
+//! many bytes of UTF-8 JSON. Cookie values pass through memory only; nothing here logs them.
+pub mod host;
+mod install;
+#[cfg(windows)]
+mod win;
+
+pub use install::{HostArgs, install, uninstall};
+
+use crate::{
+    config::SourceArgs,
+    cookies::{Cookie, NoCookies, select_cookies},
+};
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use std::io::{self, Read, Write};
+use url::Url;
+
+/// The native messaging host name the extension connects to.
+pub const HOST_NAME: &str = "io.github.felipecrs.ssoxy";
+/// Derived from the `key` in `extension/manifest.json`, so it is the same wherever it is loaded.
+pub const EXTENSION_ID: &str = "mgdfnbnppokoknjioeopghebffgomfjk";
+/// Largest message accepted in either direction (what Chrome allows towards a host).
+const MAX_FRAME: usize = 64 * 1024 * 1024;
+
+/// Frames `msg` as one native messaging message.
+pub fn encode(msg: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + msg.len());
+    out.extend_from_slice(&(msg.len() as u32).to_ne_bytes());
+    out.extend_from_slice(msg);
+    out
+}
+
+/// The body length a 4-byte prefix announces, refusing anything over [`MAX_FRAME`].
+pub fn frame_len(prefix: [u8; 4]) -> io::Result<usize> {
+    let len = u32::from_ne_bytes(prefix) as usize;
+    if len > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("message of {len} bytes is over the {MAX_FRAME}-byte limit"),
+        ));
+    }
+    Ok(len)
+}
+
+/// Reads one message. `None` when the stream ends before a new message starts.
+pub fn read_frame(r: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+    let mut prefix = [0; 4];
+    match r.read_exact(&mut prefix) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let mut body = vec![0; frame_len(prefix)?];
+    r.read_exact(&mut body)?;
+    Ok(Some(body))
+}
+
+/// The extension's answer, relayed by the host. The host's own errors use the same shape.
+#[derive(Deserialize)]
+struct Reply {
+    #[serde(default)]
+    cookies: Vec<ExtCookie>,
+    error: Option<String>,
+}
+
+/// A `chrome.cookies.Cookie`, with the fields ssoxy uses. No `Debug`: it holds the value.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtCookie {
+    name: String,
+    value: String,
+    domain: String,
+    host_only: bool,
+    path: String,
+    secure: bool,
+    http_only: bool,
+    expiration_date: Option<f64>,
+    partition_key: Option<PartitionKey>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PartitionKey {
+    top_level_site: Option<String>,
+    #[serde(default)]
+    has_cross_site_ancestor: bool,
+}
+
+/// Asks the extension for the cookies it would send to `target`, then applies the same RFC 6265
+/// selection as the cookie-database path. Blocking; call from `spawn_blocking`.
+pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Vec<Cookie>> {
+    if src.profile.is_some() {
+        bail!(
+            "--profile does not apply to --browser extension: the extension answers from the \
+             browser profile it runs in"
+        );
+    }
+    let host = target.host_str().context("target URL has no host")?;
+    let reply = ask(target)?;
+    if let Some(e) = reply.error {
+        bail!("the ssoxy browser extension could not read the cookies: {e}");
+    }
+    let mapped = reply
+        .cookies
+        .into_iter()
+        .filter_map(|c| map(host, c))
+        .collect();
+    let selected = select_cookies(target, mapped);
+    if selected.is_empty() {
+        return Err(NoCookies(format!(
+            "the browser has no cookies for {host}. Log in to {target} in the browser that runs \
+             the ssoxy extension, then run ssoxy again. If the site keeps its session cookie on a \
+             parent domain, allow that domain in the extension too."
+        ))
+        .into());
+    }
+    Ok(selected)
+}
+
+fn ask(target: &Url) -> Result<Reply> {
+    let mut conn = connect().map_err(not_connected)?;
+    let request = serde_json::json!({ "url": target.as_str() }).to_string();
+    conn.write_all(&encode(request.as_bytes()))
+        .context("sending the request to the ssoxy native host")?;
+    let body = read_frame(&mut conn)
+        .context("reading the answer of the ssoxy native host")?
+        .context("the ssoxy native host closed the connection without answering")?;
+    serde_json::from_slice(&body).context("the ssoxy native host sent a malformed answer")
+}
+
+/// Why nothing is listening, as precisely as ssoxy can tell from outside the browser.
+fn not_connected(e: io::Error) -> anyhow::Error {
+    if !install::any_installed() {
+        return anyhow::anyhow!(
+            "the ssoxy native messaging host is not installed. Run \
+             `ssoxy install-native-host --browser <chrome|edge|brave>` once, then start the \
+             browser with the ssoxy extension loaded ({e})"
+        );
+    }
+    anyhow::anyhow!(
+        "could not reach the ssoxy browser extension ({e}). Start the browser that has the ssoxy \
+         extension. If it is already running, click the extension's icon: it reconnects and shows \
+         what went wrong"
+    )
+}
+
+/// Where the host listens. `SSOXY_ENDPOINT` replaces it, so tests can run their own host.
+fn endpoint() -> io::Result<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("SSOXY_ENDPOINT") {
+        return Ok(p.into());
+    }
+    #[cfg(unix)]
+    {
+        // XDG_RUNTIME_DIR on Linux; the per-user cache directory on macOS or without it.
+        let base = dirs::runtime_dir()
+            .or_else(dirs::cache_dir)
+            .ok_or_else(|| io::Error::other("no runtime or cache directory for this user"))?;
+        Ok(base.join("ssoxy-extension").join("host.sock"))
+    }
+    #[cfg(windows)]
+    {
+        // Pipe names are global to the machine; the SID keeps each user's apart.
+        Ok(format!(
+            r"\\.\pipe\ssoxy-extension-{}",
+            win::UserSid::current()?.string()?
+        )
+        .into())
+    }
+}
+
+#[cfg(unix)]
+fn connect() -> io::Result<std::os::unix::net::UnixStream> {
+    let conn = std::os::unix::net::UnixStream::connect(endpoint()?)?;
+    conn.set_read_timeout(Some(std::time::Duration::from_secs(60)))?;
+    Ok(conn)
+}
+
+#[cfg(windows)]
+fn connect() -> io::Result<std::fs::File> {
+    let name = endpoint()?;
+    let mut tries = 0;
+    let pipe = loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+        {
+            // ERROR_PIPE_BUSY: the host is between two pipe instances.
+            Err(e) if e.raw_os_error() == Some(231) && tries < 20 => tries += 1,
+            r => break r?,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    // Another user could create the pipe name before the host does; only talk to our own.
+    win::check_owner(&pipe)?;
+    Ok(pipe)
+}
+
+/// Maps one extension cookie into ours, dropping partitioned cookies that a top-level visit to
+/// `host` would not send.
+fn map(host: &str, c: ExtCookie) -> Option<Cookie> {
+    if let Some(pk) = &c.partition_key
+        && let Some(site) = pk.top_level_site.as_deref().filter(|s| !s.is_empty())
+    {
+        // ssoxy acts as a top-level visit to the target: only same-site, first-party partitions.
+        let site = site.rsplit("://").next().unwrap_or(site);
+        let same_site = host == site || host.ends_with(&format!(".{site}"));
+        if pk.has_cross_site_ancestor || !same_site {
+            return None;
+        }
+    }
+    // Ours marks a domain cookie with a leading dot, as browsers store them.
+    let bare = c.domain.trim_start_matches('.');
+    Some(Cookie {
+        domain: if c.host_only {
+            bare.to_owned()
+        } else {
+            format!(".{bare}")
+        },
+        name: c.name,
+        value: c.value,
+        path: c.path,
+        secure: c.secure,
+        http_only: c.http_only,
+        expires: c.expiration_date.map(|d| d as i64),
+        // Kept partitioned cookies belong to this site, so they select like unpartitioned ones.
+        partition_key: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_round_trip_with_a_native_endian_length() {
+        let framed = encode(br#"{"a":1}"#);
+        assert_eq!(&framed[..4], &7u32.to_ne_bytes());
+        let mut r = &framed[..];
+        assert_eq!(read_frame(&mut r).unwrap().unwrap(), br#"{"a":1}"#);
+        assert_eq!(read_frame(&mut r).unwrap(), None, "clean end of stream");
+    }
+
+    #[test]
+    fn rejects_truncated_and_oversized_frames() {
+        let mut short = &encode(b"hello")[..6];
+        assert!(read_frame(&mut short).is_err());
+        let huge = ((MAX_FRAME + 1) as u32).to_ne_bytes();
+        assert!(read_frame(&mut &huge[..]).is_err());
+        assert_eq!(
+            frame_len((MAX_FRAME as u32).to_ne_bytes()).unwrap(),
+            MAX_FRAME
+        );
+    }
+
+    fn cookie(json: serde_json::Value) -> ExtCookie {
+        let mut base = serde_json::json!({
+            "name": "s", "value": "v", "domain": "ci.example.com", "hostOnly": true,
+            "path": "/", "secure": true, "httpOnly": true,
+        });
+        base.as_object_mut()
+            .unwrap()
+            .extend(json.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn maps_host_only_and_domain_cookies() {
+        let host_only = map("ci.example.com", cookie(serde_json::json!({}))).unwrap();
+        assert_eq!(host_only.domain, "ci.example.com");
+        assert_eq!(host_only.expires, None);
+        let domain = map(
+            "ci.example.com",
+            cookie(serde_json::json!({
+                "domain": "example.com", "hostOnly": false, "expirationDate": 1999999999.5
+            })),
+        )
+        .unwrap();
+        assert_eq!(domain.domain, ".example.com");
+        assert_eq!(domain.expires, Some(1999999999));
+    }
+
+    #[test]
+    fn keeps_only_partitioned_cookies_of_the_target_site() {
+        let pk = |site: &str, cross: bool| {
+            cookie(serde_json::json!({
+                "partitionKey": { "topLevelSite": site, "hasCrossSiteAncestor": cross }
+            }))
+        };
+        assert!(map("ci.example.com", pk("https://example.com", false)).is_some());
+        assert!(map("ci.example.com", pk("https://other.test", false)).is_none());
+        assert!(map("ci.example.com", pk("https://example.com", true)).is_none());
+        assert!(map("ci.example.com", pk("https://ample.com", false)).is_none());
+    }
+
+    #[test]
+    fn parses_an_error_reply() {
+        let r: Reply = serde_json::from_str(r#"{"error":"not allowed"}"#).unwrap();
+        assert!(r.cookies.is_empty());
+        assert_eq!(r.error.as_deref(), Some("not allowed"));
+    }
+}

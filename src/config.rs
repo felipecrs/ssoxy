@@ -18,6 +18,10 @@ pub enum Command {
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
     Probe(ProbeArgs),
+    /// Register the native messaging host that the ssoxy browser extension talks to.
+    InstallNativeHost(crate::extension::HostArgs),
+    /// Remove what install-native-host registered.
+    UninstallNativeHost(crate::extension::HostArgs),
 }
 
 #[derive(Args, Debug, Clone)]
@@ -39,6 +43,8 @@ pub enum BrowserKind {
     Brave,
     Chromium,
     Vivaldi,
+    /// The ssoxy browser extension, in whichever browser runs it (see extension/).
+    Extension,
 }
 
 #[derive(Args, Debug, Clone)]

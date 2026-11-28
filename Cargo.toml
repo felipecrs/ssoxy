@@ -11,7 +11,7 @@ keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "io-util", "time", "sync", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "io-util", "io-std", "time", "sync", "fs"] }
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 http-body-util = "0.1"
@@ -31,6 +31,14 @@ cookie_store = "0.22"
 # Default features off: its `appbound` feature decrypts Windows Chrome 127+ (v20) cookies by
 # impersonating SYSTEM through lsass.exe, which must never run unless the user opted in at build time.
 rookie-cookies = { version = "0.5", default-features = false }
+# Messages to and from the browser extension (both already in the tree through cookie_store).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The extension's named pipe: an ACL naming only the current user, the owner check, and the
+# registry key the browser reads. Already in the tree through tokio and dirs.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Registry", "Win32_System_Threading"] }
 
 [features]
 # Windows Chrome 127+ App-Bound (v20) cookies. Needs an elevated terminal at run time.
@@ -38,7 +46,6 @@ app-bound = ["rookie-cookies/appbound"]
 
 [dev-dependencies]
 tempfile = "3"
-serde_json = "1"
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 http-body-util = "0.1"
