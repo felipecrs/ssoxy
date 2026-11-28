@@ -123,9 +123,8 @@ MCP work.
 
 When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
 the server's status, and opens the login page once even if several ssoxy processes hit the
-same site. By default it then answers `401` and keeps running, so the next call works once
-you have logged in again. With `--on-expiry=exit` it exits with code `75` instead, for hosts
-that restart a server that exits. [ADR 0001](docs/adr/0001-process-model.md) explains why
+same site. It then answers `401` and keeps running, so the next call works once you have
+logged in again, with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
 ssoxy is a wrapper you run per command and not a background service.
 
 The proxy is plain HTTP on a local URL, so a remote HTTP MCP server behind a browser login
@@ -188,7 +187,6 @@ on App-Bound Encryption will fail with a decryption error.
 |------|---------|
 | the command's own code | the command exited on its own |
 | `128` + signal number | the command was killed by a signal (Linux and macOS) |
-| `75` | the session expired and `--on-expiry=exit` was set |
 | `70` | ssoxy failed before or while running the command (details on stderr) |
 
 ## Install

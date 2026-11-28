@@ -8,9 +8,8 @@ use crate::{
     config::RunArgs,
     cookies::{self, Cookie},
     expiry::{
-        adapters::{Adapter, Upstream},
         detect::{self, Observed},
-        login, status,
+        login,
     },
     jar::Jar,
 };
@@ -26,20 +25,14 @@ use hyper::{
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::{
     net::SocketAddr,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU8, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
-use tokio::{net::TcpListener, sync::Notify};
+use tokio::net::TcpListener;
 use url::Url;
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 type RespBody = BoxBody<Bytes, BoxErr>;
 
-const STATE_UNKNOWN: u8 = 0;
-const STATE_OK: u8 = 1;
-const STATE_EXPIRED: u8 = 2;
 /// Cap on a buffered request body; larger ones are rejected rather than held in memory.
 /// shortcut: 16 MiB request-body cap to keep retry-once simple; raise if a target needs big uploads.
 const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
@@ -57,8 +50,6 @@ struct State {
     token_check: bool,
     jar: Arc<Mutex<Jar>>,
     client: reqwest::Client,
-    exit_notify: Arc<Notify>,
-    last_state: AtomicU8,
 }
 
 pub struct Proxy {
@@ -68,12 +59,7 @@ pub struct Proxy {
 }
 
 /// Bind 127.0.0.1:args.port, seed the jar, spawn the accept loop, return once listening.
-pub async fn start(
-    args: &RunArgs,
-    seed: Vec<Cookie>,
-    secret: String,
-    exit_notify: Arc<Notify>,
-) -> Result<Proxy> {
+pub async fn start(args: &RunArgs, seed: Vec<Cookie>, secret: String) -> Result<Proxy> {
     let target = args.source.target.clone();
     let target_origin = origin_of(&target);
     let target_host = host_of(&target);
@@ -99,8 +85,6 @@ pub async fn start(
         secret: secret.clone(),
         jar: Arc::new(Mutex::new(Jar::new(seed))),
         client,
-        exit_notify,
-        last_state: AtomicU8::new(STATE_UNKNOWN),
     });
 
     let task = tokio::spawn(async move {
@@ -283,30 +267,13 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<Re
                     .is_some_and(|c| c.contains("text/html")));
 
         if !suspicious {
-            // Fast path: success / normal response — stream the body straight through.
-            set_state(&state, STATE_OK);
+            // Fast path: a normal response streams straight through.
             return Ok(build_streaming_response(&state, resp));
         }
 
-        // Buffer this (error/redirect) response so we can inspect and maybe retry.
+        // Buffer this (error or redirect) response so we can inspect it and maybe retry.
         let resp_headers = resp.headers().clone();
         let body = resp.bytes().await.unwrap_or_default();
-
-        // App adapters: let an app drive its own session refresh, then retry once.
-        if attempt == 0 {
-            for adapter in Adapter::all() {
-                if adapter.detect(status.as_u16(), &body[..body.len().min(4096)]) {
-                    let up = JarUpstream {
-                        state: state.clone(),
-                    };
-                    if adapter.refresh(&state.target, &up).await.unwrap_or(false) {
-                        log::info!("adapter {} refreshed the session", adapter.name());
-                        attempt += 1;
-                        continue;
-                    }
-                }
-            }
-        }
 
         let observed = Observed {
             status: status.as_u16(),
@@ -333,8 +300,7 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<Re
                     continue;
                 }
             }
-            // Confirmed expired.
-            set_state(&state, STATE_EXPIRED);
+            // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.
             let login_url = state
                 .args
                 .login_url
@@ -346,24 +312,11 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<Re
                 state.args.state_dir.as_deref(),
                 state.args.no_open,
             );
-            if let Err(e) = status::write(
-                &state.target,
-                status::State::Expired,
-                state.args.state_dir.as_deref(),
-            ) {
-                log::warn!("could not write status file: {e}");
-            }
             eprintln!(
                 "ssoxy: session for {} expired: log in in your browser{}, then retry",
                 state.target_origin,
                 if opened { " (opened for you)" } else { "" }
             );
-            match state.args.on_expiry {
-                crate::config::OnExpiry::Exit => {
-                    state.exit_notify.notify_one();
-                }
-                crate::config::OnExpiry::Fail => {}
-            }
             return Ok(full(
                 StatusCode::UNAUTHORIZED,
                 "ssoxy: upstream session expired; log in in your browser and retry\n",
@@ -371,7 +324,6 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<Re
         }
 
         // Not expired: an ordinary 401/403/redirect/html. Return it, with rewrites applied.
-        set_state(&state, STATE_OK);
         return Ok(build_buffered_response(&state, status, &resp_headers, body));
     }
 }
@@ -381,16 +333,6 @@ impl State {
         // target_origin + path for cookie selection; falls back to the bare target.
         Url::parse(&format!("{}{}", self.target_origin, path_q))
             .unwrap_or_else(|_| self.target.clone())
-    }
-}
-
-fn set_state(state: &State, new: u8) {
-    if state.last_state.swap(new, Ordering::Relaxed) != new && new == STATE_OK {
-        let _ = status::write(
-            &state.target,
-            status::State::Ok,
-            state.args.state_dir.as_deref(),
-        );
     }
 }
 
@@ -505,49 +447,4 @@ async fn reload_cookies(state: &State) -> Result<Vec<Cookie>> {
     tokio::task::spawn_blocking(move || cookies::load_for(&target, &args))
         .await
         .context("cookie re-read task panicked")?
-}
-
-/// `Upstream` the app adapters use to issue their own refresh request and update the shared jar.
-struct JarUpstream {
-    state: Arc<State>,
-}
-
-impl Upstream for JarUpstream {
-    async fn request(
-        &self,
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: Bytes,
-    ) -> Result<(u16, Bytes)> {
-        let url = format!("{}{}", self.state.target_origin, path);
-        let m = reqwest::Method::from_bytes(method.as_bytes()).context("bad method")?;
-        let cookie = self
-            .state
-            .jar
-            .lock()
-            .unwrap()
-            .header_for(&self.state.target_url_for(path));
-        let mut rb = self.state.client.request(m, &url).body(body);
-        if let Some(c) = cookie {
-            rb = rb.header(header::COOKIE, c);
-        }
-        for (k, v) in headers {
-            rb = rb.header(*k, *v);
-        }
-        rb = rb.header(header::ORIGIN, &self.state.target_origin);
-        let resp = rb.send().await.context("adapter upstream request failed")?;
-        let status = resp.status().as_u16();
-        for sc in resp.headers().get_all(header::SET_COOKIE) {
-            if let Ok(sc) = sc.to_str() {
-                self.state
-                    .jar
-                    .lock()
-                    .unwrap()
-                    .store_set_cookie(&self.state.target, sc);
-            }
-        }
-        let bytes = resp.bytes().await.unwrap_or_default();
-        Ok((status, bytes))
-    }
 }

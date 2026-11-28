@@ -241,13 +241,9 @@ fn rereads_and_retries_on_expiry() {
 }
 
 #[test]
-fn on_expiry_fail_returns_401_and_keeps_child() {
+fn expiry_returns_401_and_keeps_the_child_running() {
     let up = common::start();
-    let (out, _s) = run_probe(
-        &up,
-        &["--on-expiry", "fail"],
-        &["--path", "/always401", "--exit-code", "7"],
-    );
+    let (out, _s) = run_probe(&up, &[], &["--path", "/always401", "--exit-code", "7"]);
     assert!(
         has(&parse(&out).0, "STATUS 401"),
         "stdout: {}",
@@ -256,32 +252,9 @@ fn on_expiry_fail_returns_401_and_keeps_child() {
     assert_eq!(
         out.status.code(),
         Some(7),
-        "the child's own exit code propagates in fail mode"
+        "the child decides when to exit; its code propagates"
     );
     assert!(stderr(&out).contains("expired"), "stderr: {}", stderr(&out));
-}
-
-#[test]
-fn on_expiry_exit_kills_child_and_exits_75() {
-    // The child holds after its request, so the proxy's exit path wins the race.
-    let up = common::start();
-    let (out, _s) = run_probe(
-        &up,
-        &["--on-expiry", "exit"],
-        &[
-            "--path",
-            "/always401",
-            "--hold-secs",
-            "30",
-            "--exit-code",
-            "7",
-        ],
-    );
-    assert_eq!(
-        out.status.code(),
-        Some(75),
-        "exit mode exits 75 (EX_TEMPFAIL)"
-    );
 }
 
 #[test]

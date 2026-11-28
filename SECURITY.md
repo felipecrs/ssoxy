@@ -54,8 +54,8 @@ machines.
 
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the
   `Cookie` type leaves the value out, and logs name cookies only.
-- The cookie jar lives in memory for one run. The status file that health checks can read
-  holds `{target, state, since_unix, pid}` and no cookie data.
+- The cookie jar lives in memory for one run. The only file ssoxy writes is a timestamp per
+  site in the OS cache directory, used to open the login page once.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
 

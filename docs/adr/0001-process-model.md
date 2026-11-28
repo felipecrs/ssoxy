@@ -29,12 +29,13 @@ or Task Scheduler), and upgrade handling. That is most of the cross-platform wor
 the places for bugs, and it would only keep alive a process that the MCP host already starts
 on demand.
 
-### The host already supervises the process
+### Nothing has to stay resident
 
-MCP hosts start and restart their servers, so an expired session can end in a clean exit:
-open the login page, print one line to stderr (hosts show it in the server's status), and
-exit non-zero. On restart, ssoxy reads fresh cookies. Nothing has to stay resident to watch
-the session.
+MCP hosts start their servers on demand and restart one that crashes, so ssoxy only needs to
+live as long as the command. An expired session needs no resident watcher either: ssoxy
+answers the command with a `401`, prints one line to stderr (hosts show it in the server's
+status), and opens the login page. The next call reads the cookies again, so once the user
+has logged in it works without a restart.
 
 ### Counterpoints checked before deciding
 
@@ -60,13 +61,10 @@ the session.
 
 ## Consequences
 
-- `--on-expiry=fail` is the default. After a confirmed expiry, the proxy answers the command
-  with a `401` and keeps running, so the next call reads cookies again once the user has
-  logged in. The host restarts nothing and the process keeps its state. `--on-expiry=exit`
-  exits with `75` (`EX_TEMPFAIL`) for hosts that prefer to restart the server.
-- ssoxy writes a small status file per site in the OS cache directory
-  (`src/expiry/status.rs`), so health checks can read the session state without a daemon or
-  an API.
+- After a confirmed expiry the proxy answers `401` and keeps running, so the process keeps
+  its state and the host restarts nothing. Amended 2026-11-27: the first version also had an
+  `--on-expiry=exit` mode and a per-site status file for health checks. Both were removed
+  because the `401` and the stderr line already cover recovery, and no host needed either.
 - One site per `run`. Several sites in one run would need routing by path prefix on the
   proxy, and clients that build URLs with `new URL(path, base)` drop the prefix, so that
   routing would break. Run one wrapper per site.

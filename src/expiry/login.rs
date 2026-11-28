@@ -1,5 +1,6 @@
-//! Open the login page in the browser, deduped across wrappers. OWNER: expiry worker.
-use super::status::{cache_base, encode_origin, now_unix};
+//! Open the login page in the browser, deduped across wrappers.
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 
 const COOLDOWN_SECS: i64 = 60;
@@ -7,13 +8,8 @@ const COOLDOWN_SECS: i64 = 60;
 /// Opens `login_url` unless another wrapper opened one for `target` within the cooldown
 /// (timestamp file under the OS cache dir; `dir` overrides it for tests).
 /// Returns true if this call won the dedupe (and, unless `no_open`, opened the browser).
-pub fn open_once(
-    target: &Url,
-    login_url: &Url,
-    dir: Option<&std::path::Path>,
-    no_open: bool,
-) -> bool {
-    let Ok(base) = cache_base(dir) else {
+pub fn open_once(target: &Url, login_url: &Url, dir: Option<&Path>, no_open: bool) -> bool {
+    let Some(base) = cache_base(dir) else {
         return false;
     };
     if std::fs::create_dir_all(&base).is_err() {
@@ -36,4 +32,29 @@ pub fn open_once(
         let _ = open::that(login_url.as_str());
     }
     true
+}
+
+/// `dir` if given, else `<cache>/ssoxy`.
+fn cache_base(dir: Option<&Path>) -> Option<PathBuf> {
+    match dir {
+        Some(d) => Some(d.to_path_buf()),
+        None => Some(dirs::cache_dir()?.join("ssoxy")),
+    }
+}
+
+/// Filesystem-safe encoding of the target origin, so distinct targets get distinct files.
+fn encode_origin(target: &Url) -> String {
+    target
+        .origin()
+        .ascii_serialization()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }

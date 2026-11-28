@@ -1,6 +1,3 @@
-//! Session-expiry detection, status file, deduped browser login, app adapters. OWNER: expiry worker.
-//! Pure/side-effect modules the proxy calls; no dependency on proxy internals.
-pub mod adapters;
+//! Session-expiry detection and the deduped browser login.
 pub mod detect;
 pub mod login;
-pub mod status;

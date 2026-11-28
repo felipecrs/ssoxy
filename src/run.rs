@@ -6,8 +6,6 @@ use crate::{
     probe, proxy,
 };
 use anyhow::{Context, Result, bail};
-use std::sync::Arc;
-use tokio::sync::Notify;
 use url::Url;
 
 /// Returns the process exit code.
@@ -83,22 +81,16 @@ async fn run(args: RunArgs) -> Result<u8> {
     };
 
     let secret = random_secret();
-    let exit_notify = Arc::new(Notify::new());
-    let proxy = proxy::start(&args, seed, secret.clone(), exit_notify.clone()).await?;
+    let proxy = proxy::start(&args, seed, secret.clone()).await?;
     let local_url = format!("http://127.0.0.1:{}", proxy.port);
 
     let mut child = build_child(&args, &origin, &local_url, &secret)
         .spawn()
         .with_context(|| format!("spawning child: {}", args.command.join(" ")))?;
 
-    // Wait for: the child to exit, a confirmed expiry in `exit` mode, or Ctrl-C/SIGTERM.
+    // Wait for the child to exit, or for Ctrl-C/SIGTERM to stop it.
     let code = tokio::select! {
         status = child.wait() => exit_code(status.context("waiting on child")?),
-        _ = exit_notify.notified() => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            75 // EX_TEMPFAIL: tell a supervising host to restart us
-        }
         _ = shutdown_signal() => {
             let _ = child.start_kill();
             exit_code(child.wait().await.context("waiting on child after signal")?)

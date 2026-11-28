@@ -43,8 +43,5 @@ pub async fn run(args: ProbeArgs) -> Result<u8> {
     let body = resp.text().await.unwrap_or_default();
     print!("{body}");
 
-    if let Some(secs) = args.hold_secs {
-        tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
-    }
     Ok(args.exit_code)
 }

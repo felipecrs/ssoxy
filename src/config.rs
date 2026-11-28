@@ -41,14 +41,6 @@ pub enum BrowserKind {
     Vivaldi,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
-pub enum OnExpiry {
-    /// Answer the child with a 401 and keep running; the next request re-reads cookies.
-    Fail,
-    /// Exit non-zero so the supervising host restarts the wrapper.
-    Exit,
-}
-
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
     #[command(flatten)]
@@ -63,8 +55,6 @@ pub struct RunArgs {
     /// URL opened in the browser on session expiry (default: the target root).
     #[arg(long)]
     pub login_url: Option<Url>,
-    #[arg(long, value_enum, default_value = "fail")]
-    pub on_expiry: OnExpiry,
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
@@ -77,7 +67,7 @@ pub struct RunArgs {
     /// Test hook: never open a real browser on expiry. Hidden.
     #[arg(long, hide = true)]
     pub no_open: bool,
-    /// Test hook: directory for status/lock files instead of the OS cache dir. Hidden.
+    /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
     #[arg(long, hide = true, env = "SSOXY_STATE_DIR")]
     pub state_dir: Option<std::path::PathBuf>,
     /// The command to run, after `--`.
@@ -103,9 +93,6 @@ pub struct ProbeArgs {
     /// Sleep this many seconds instead of making a request (for signal-propagation tests).
     #[arg(long)]
     pub sleep_secs: Option<u64>,
-    /// After the request, sleep this many seconds before exiting (for on-expiry=exit tests).
-    #[arg(long)]
-    pub hold_secs: Option<u64>,
     /// Send a bogus `Origin` header (should be rejected by the proxy).
     #[arg(long)]
     pub send_origin: bool,

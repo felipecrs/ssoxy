@@ -1,10 +1,6 @@
-//! Tests for session-expiry detection, status file, login dedupe, and app adapters.
-use bytes::Bytes;
-use ssoxy::expiry::adapters::{Adapter, Upstream};
+//! Tests for session-expiry detection and the login dedupe.
 use ssoxy::expiry::detect::{Observed, is_expired};
 use ssoxy::expiry::login::open_once;
-use ssoxy::expiry::status::{State, write};
-use std::sync::Mutex;
 use url::Url;
 
 fn obs<'a>(
@@ -79,32 +75,6 @@ fn is_expired_table() {
 }
 
 #[test]
-fn status_write_roundtrip_and_no_secrets() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = Url::parse("https://app.example.com/grafana").unwrap();
-    let path = write(&target, State::Expired, Some(dir.path())).unwrap();
-
-    let text = std::fs::read_to_string(&path).unwrap();
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["target"], "https://app.example.com/grafana");
-    assert_eq!(v["state"], "expired");
-    assert!(v["since_unix"].as_i64().unwrap() > 0);
-    assert!(v["pid"].as_u64().unwrap() > 0);
-    // No cookie-like content leaked.
-    let lower = text.to_ascii_lowercase();
-    assert!(!lower.contains("cookie"));
-    assert!(!lower.contains("set-cookie"));
-    assert!(!lower.contains("session="));
-
-    // A second distinct target produces a second file.
-    let other = Url::parse("https://other.example.com/").unwrap();
-    let path2 = write(&other, State::Ok, Some(dir.path())).unwrap();
-    assert_ne!(path, path2);
-    let count = std::fs::read_dir(dir.path()).unwrap().count();
-    assert_eq!(count, 2);
-}
-
-#[test]
 fn login_open_once_dedupes_within_cooldown() {
     let dir = tempfile::tempdir().unwrap();
     let target = Url::parse("https://app.example.com/").unwrap();
@@ -126,58 +96,4 @@ fn login_open_once_dedupes_within_cooldown() {
         .as_secs() as i64;
     std::fs::write(&file, (now - 120).to_string()).unwrap();
     assert!(open_once(&target, &login, Some(dir.path()), true));
-}
-
-#[test]
-fn grafana_detect() {
-    let g = Adapter::Grafana;
-    assert!(g.detect(401, br#"{"messageId":"session.token.rotate"}"#));
-    assert!(!g.detect(401, br#"{"message":"Unauthorized"}"#));
-    assert!(!g.detect(200, br#"{"messageId":"session.token.rotate"}"#));
-}
-
-#[test]
-fn adapter_all_and_name() {
-    assert_eq!(Adapter::all(), &[Adapter::Grafana]);
-    assert_eq!(Adapter::Grafana.name(), "grafana");
-}
-
-/// Records the method+path of the last request and returns a canned (status, body).
-struct MockUpstream {
-    status: u16,
-    seen: Mutex<Option<(String, String)>>,
-}
-
-impl Upstream for MockUpstream {
-    async fn request(
-        &self,
-        method: &str,
-        path: &str,
-        _headers: &[(&str, &str)],
-        _body: Bytes,
-    ) -> anyhow::Result<(u16, Bytes)> {
-        *self.seen.lock().unwrap() = Some((method.to_string(), path.to_string()));
-        Ok((self.status, Bytes::from_static(b"{}")))
-    }
-}
-
-#[tokio::test]
-async fn grafana_refresh_rotates() {
-    let target = Url::parse("https://app.example.com/").unwrap();
-
-    let ok = MockUpstream {
-        status: 200,
-        seen: Mutex::new(None),
-    };
-    assert!(Adapter::Grafana.refresh(&target, &ok).await.unwrap());
-    assert_eq!(
-        *ok.seen.lock().unwrap(),
-        Some(("POST".into(), "/api/user/auth-tokens/rotate".into()))
-    );
-
-    let bad = MockUpstream {
-        status: 401,
-        seen: Mutex::new(None),
-    };
-    assert!(!Adapter::Grafana.refresh(&target, &bad).await.unwrap());
 }

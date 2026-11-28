@@ -2598,7 +2598,6 @@ dependencies = [
  "open",
  "reqwest",
  "rookie-cookies",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",
