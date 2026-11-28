@@ -1,6 +1,6 @@
 //! Tests for session-expiry detection and the login dedupe.
 use ssoxy::expiry::detect::{Observed, is_expired};
-use ssoxy::expiry::login::open_once;
+use ssoxy::expiry::login::{Opener, open_once};
 use url::Url;
 
 fn obs<'a>(
@@ -81,8 +81,18 @@ fn login_open_once_dedupes_within_cooldown() {
     let login = Url::parse("https://sso.example.com/login").unwrap();
 
     // First wins, immediate second loses.
-    assert!(open_once(&target, &login, Some(dir.path()), true));
-    assert!(!open_once(&target, &login, Some(dir.path()), true));
+    assert!(open_once(
+        &target,
+        &login,
+        Some(dir.path()),
+        Opener::Nowhere
+    ));
+    assert!(!open_once(
+        &target,
+        &login,
+        Some(dir.path()),
+        Opener::Nowhere
+    ));
 
     // Backdate the timestamp file past the cooldown -> wins again.
     let file = std::fs::read_dir(dir.path())
@@ -95,5 +105,10 @@ fn login_open_once_dedupes_within_cooldown() {
         .unwrap()
         .as_secs() as i64;
     std::fs::write(&file, (now - 120).to_string()).unwrap();
-    assert!(open_once(&target, &login, Some(dir.path()), true));
+    assert!(open_once(
+        &target,
+        &login,
+        Some(dir.path()),
+        Opener::Nowhere
+    ));
 }

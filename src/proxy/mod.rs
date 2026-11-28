@@ -337,7 +337,7 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<Re
                 &state.target,
                 &login_url,
                 state.args.state_dir.as_deref(),
-                state.args.no_open,
+                login::Opener::for_run(&state.args),
             );
             eprintln!(
                 "ssoxy: session for {} expired: log in in your browser{}, then retry",

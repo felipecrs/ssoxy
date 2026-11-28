@@ -3,6 +3,7 @@
 use crate::{
     config::{Cli, Command, RunArgs},
     cookies::{self, Cookie},
+    devtools,
     expiry::login,
     probe, proxy,
 };
@@ -20,6 +21,7 @@ pub fn main(cli: Cli) -> Result<u8> {
             }
             Ok(0)
         }
+        Command::Login(args) => devtools::login(&args),
         Command::Run(args) => runtime()?.block_on(run(args)),
         Command::Probe(args) => runtime()?.block_on(probe::run(args)),
     }
@@ -94,7 +96,12 @@ async fn run(args: RunArgs) -> Result<u8> {
             Err(e) => {
                 if e.is::<cookies::NoCookies>() {
                     let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
-                    login::open_once(&target, &login_url, args.state_dir.as_deref(), args.no_open);
+                    login::open_once(
+                        &target,
+                        &login_url,
+                        args.state_dir.as_deref(),
+                        login::Opener::for_run(&args),
+                    );
                 }
                 return Err(e);
             }

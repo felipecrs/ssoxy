@@ -205,6 +205,59 @@ When ssoxy finds no session, it stops and lists every profile it checked and wha
 wrong with each. Run `ssoxy cookies <url> --browser <browser>` to see that list without
 starting anything.
 
+On Windows, `--devtools` (next section) avoids both the lock and App-Bound Encryption.
+
+## Read cookies through DevTools
+
+Instead of reading the cookie database, ssoxy can ask the browser for the cookies over the
+DevTools protocol, the one the browser's developer tools use. The browser answers from
+memory, so this works while it runs and whatever encryption it uses on disk. There are two
+ways, and you pick one with `--devtools`; ssoxy never switches between them, or back to the
+database, on its own. [ADR 0003](docs/adr/0003-devtools-cookie-sources.md) has the research
+and sources.
+
+### Your running browser: `--devtools running`
+
+Needs Chrome 144 or later. Edge and Brave have the same page at `edge://inspect` and
+`brave://inspect`.
+
+1. In Chrome, open `chrome://inspect/#remote-debugging` and allow remote debugging. It stays
+   on until you turn it off there.
+2. Run ssoxy with `--devtools running`:
+
+   ```sh
+   ssoxy run https://app.example.org --browser chrome --devtools running --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
+   ```
+
+3. Chrome asks "Allow remote debugging?". Click Allow. ssoxy reads the cookies and
+   disconnects, and Chrome's "controlled by automated test software" bar goes away.
+
+Chrome asks every time ssoxy reads, including the second read after a failed request.
+ssoxy reads the profile Chrome started with.
+
+### A separate profile: `--devtools dedicated`
+
+ssoxy keeps its own profile of the browser and starts that browser itself, over a private
+pipe that no other program can connect to.
+
+1. Log in once. This opens a window on ssoxy's profile; log in there, then close the window:
+
+   ```sh
+   ssoxy login https://app.example.org --browser chrome
+   ```
+
+2. Run ssoxy with `--devtools dedicated`. It starts the profile with no window, reads the
+   cookies, and quits it. The login window has to be closed first.
+
+You log in to this profile separately from your everyday one, MFA included, and again when
+the site's session ends; ssoxy opens the window for you then. Chrome and Edge keep session
+cookies across these restarts. Brave deletes them by design, so with Brave this mode works
+only for sites that keep you logged in with a persistent ("remember me") cookie.
+
+Both modes stop with an error when your organization disables remote debugging or DevTools
+by policy, and ssoxy does not try anything else. If the browser is not installed in its
+standard location, set `SSOXY_BROWSER_PATH` to its executable.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -236,8 +289,9 @@ mise run check   # fmt, clippy and tests
 mise run build   # release binary
 ```
 
-The end-to-end tests run the real binary against a fake upstream server and never read a
-real browser.
+The end-to-end tests run the real binary against a fake upstream server and never read your
+browser. The `--devtools` tests in `tests/devtools.rs` start Chrome on temporary profiles,
+and skip when it is not installed (CI sets `SSOXY_REQUIRE_BROWSER` so they cannot skip).
 
 ## License
 

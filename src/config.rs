@@ -15,6 +15,9 @@ pub enum Command {
     Run(RunArgs),
     /// Print the names (never values) of the cookies the browser would send to TARGET.
     Cookies(SourceArgs),
+    /// Open ssoxy's own profile of a browser at URL, for `--devtools dedicated`. Log in, then
+    /// close the window.
+    Login(LoginArgs),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
     Probe(ProbeArgs),
@@ -31,6 +34,27 @@ pub struct SourceArgs {
     /// more than one profile of the browser has cookies for the target.
     #[arg(long)]
     pub profile: Option<String>,
+    /// Ask the browser for its cookies over the DevTools protocol instead of reading its cookie
+    /// files. `running`: your running browser, once you allow remote debugging at
+    /// chrome://inspect/#remote-debugging; it asks you to approve each connection.
+    /// `dedicated`: a separate profile that ssoxy starts; log in to it with `ssoxy login`.
+    #[arg(long, value_enum, value_name = "MODE", conflicts_with = "profile")]
+    pub devtools: Option<DevtoolsMode>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum DevtoolsMode {
+    Running,
+    Dedicated,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct LoginArgs {
+    /// Page to open, usually the site's login page.
+    pub url: Url,
+    /// Browser whose ssoxy profile to open.
+    #[arg(long, value_enum)]
+    pub browser: BrowserKind,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]

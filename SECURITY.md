@@ -54,7 +54,9 @@ in constant time and removes the header before forwarding, so the site sees only
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the
   `Cookie` type leaves the value out, and logs name cookies only.
 - The cookie jar lives in memory for one run. The only file ssoxy writes is a timestamp per
-  site in the OS cache directory, used to open the login page once.
+  site in the OS cache directory, used to open the login page once. With
+  `--devtools dedicated`, the browser also keeps its own profile for ssoxy, as described
+  below.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
 
@@ -63,6 +65,35 @@ in constant time and removes the header before forwarding, so the site sees only
 ssoxy checks the site's TLS certificate against the operating system's trust store (rustls
 with native roots), so a corporate TLS-inspection proxy that installs its own CA keeps
 working. It honours `HTTPS_PROXY` and `NO_PROXY`.
+
+## DevTools (`--devtools`)
+
+With `--devtools`, ssoxy asks the browser for its cookies over the DevTools protocol and
+does not read the cookie files. It uses only the two channels the browser offers for that,
+and never attaches a debugging switch to your everyday profile. Chrome 136 and later refuse
+that anyway, because it is how infostealers got around App-Bound Encryption.
+
+- `--devtools running` uses the browser's own consent flow. You turn remote debugging on at
+  `chrome://inspect/#remote-debugging`, and the browser asks you to allow each connection and
+  shows a banner while one is open. Any program running as you can ask while the setting is
+  on, so turn it off when you no longer need it, and click Allow only when you just started
+  ssoxy.
+- `--devtools dedicated` starts a separate profile that ssoxy owns, over a pipe between ssoxy
+  and the browser. A pipe has no port, so no other program or user can connect to it. That
+  profile holds a login session on disk, like any browser profile, and anyone who can read
+  your files can read it. On Windows it is protected with DPAPI, not App-Bound Encryption,
+  which Chrome applies only to the default profile. Delete
+  `%LOCALAPPDATA%\ssoxy\profiles` (macOS: `~/Library/Application Support/ssoxy/profiles`,
+  Linux: `~/.local/share/ssoxy/profiles`) to log out of everything there.
+
+In both modes the browser answers with the profile's whole cookie jar. ssoxy keeps only the
+cookies it would send to the site and drops the rest at once, without logging or saving any.
+
+ssoxy respects the policies with which an organization turns this off: `RemoteDebuggingAllowed`
+and `DeveloperToolsAvailability`, for Chrome and Edge. Before each read it starts the browser
+headless on a throwaway profile, which shows whether either is set, and stops with an error
+naming the policy if so. It does not fall back to reading the cookie files or try anything
+else.
 
 ## Windows App-Bound Encryption
 

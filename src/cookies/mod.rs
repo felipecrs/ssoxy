@@ -43,6 +43,9 @@ pub struct Found {
 ///
 /// Blocking (SQLite + decryption); call from `spawn_blocking`.
 pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
+    if let Some(mode) = src.devtools {
+        return crate::devtools::load_for(target, src.browser, mode);
+    }
     let host = match target.host() {
         Some(Host::Domain(d)) => d.to_owned(),
         Some(h) => h.to_string(), // IP literal: exact host only
@@ -137,7 +140,7 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
 
 /// No profile had cookies for the target and nothing failed to read: the user is not logged in.
 #[derive(Debug)]
-pub struct NoCookies(String);
+pub struct NoCookies(pub(crate) String);
 
 impl std::fmt::Display for NoCookies {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

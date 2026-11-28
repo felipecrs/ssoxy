@@ -17,12 +17,24 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
+      # The runners ship Chrome; fail instead of skipping the `--devtools` tests without it.
+      SSOXY_REQUIRE_BROWSER: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       - run: mise run fmt
       - run: mise run lint
-      - run: mise run test
+      # Linux runners have no display, and the `--devtools` tests open browser windows.
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}mise run test
+      - name: Policies that disable remote debugging or DevTools stop `--devtools`
+        if: runner.os == 'Linux'
+        run: |
+          policy=/etc/opt/chrome/policies/managed/ssoxy-test.json
+          sudo mkdir -p "$(dirname "$policy")"
+          echo '{"RemoteDebuggingAllowed": false}' | sudo tee "$policy"
+          xvfb-run -a mise exec -- cargo test --locked --test devtools -- --ignored remote_debugging
+          echo '{"DeveloperToolsAvailability": 2}' | sudo tee "$policy"
+          xvfb-run -a mise exec -- cargo test --locked --test devtools -- --ignored devtools_stops
 
   # Release archives are named by target triple so `mise use github:felipecrs/ssoxy` finds the
   # right one per OS and architecture.

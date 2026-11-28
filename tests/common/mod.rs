@@ -12,6 +12,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 
+/// Cookie values set by `/login`, distinct enough to search for in output. Only
+/// `tests/devtools.rs` reads them.
+#[allow(dead_code)]
+pub const SESSION_VALUE: &str = "sid-7c1f0e";
+#[allow(dead_code)]
+pub const PERSISTENT_VALUE: &str = "keep-91ad4b";
+
 pub struct Upstream {
     pub port: u16,
 }
@@ -111,6 +118,20 @@ async fn serve(
             }
         }
         (&Method::GET, "/always401") => body(StatusCode::UNAUTHORIZED, "nope"),
+        // A login that a real browser performs in the `--devtools` tests: one session cookie
+        // (gone after a restart unless the browser restores the session) and one persistent.
+        (&Method::GET, "/login") => Response::builder()
+            .status(200)
+            .header(
+                header::SET_COOKIE,
+                format!("sid={SESSION_VALUE}; Path=/; HttpOnly"),
+            )
+            .header(
+                header::SET_COOKIE,
+                format!("keep={PERSISTENT_VALUE}; Path=/; Max-Age=3600"),
+            )
+            .body(Full::new(Bytes::from("logged in")))
+            .unwrap(),
         _ => body(StatusCode::NOT_FOUND, "not found"),
     })
 }
