@@ -3,5 +3,6 @@ pub mod config;
 pub mod cookies;
 pub mod expiry;
 pub mod jar;
+pub mod probe;
 pub mod proxy;
 pub mod run;
