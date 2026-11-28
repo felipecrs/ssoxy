@@ -13,8 +13,9 @@ use url::Url;
 pub fn main(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Cookies(src) => {
-            let cookies = cookies::load_for(&src.target, &src)?;
-            for name in cookies.iter().map(|c| &c.name) {
+            let found = cookies::load_for(&src.target, &src)?;
+            eprintln!("ssoxy: from {}", found.profile);
+            for name in found.cookies.iter().map(|c| &c.name) {
                 println!("{name}");
             }
             Ok(0)
@@ -80,7 +81,16 @@ async fn run(args: RunArgs) -> Result<u8> {
             .await
             .context("cookie read task panicked")?;
         match loaded {
-            Ok(cookies) => cookies,
+            Ok(found) => {
+                let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
+                eprintln!(
+                    "ssoxy: sending {} cookie(s) from {} to {origin}: {}",
+                    names.len(),
+                    found.profile,
+                    names.join(", ")
+                );
+                found.cookies
+            }
             Err(e) => {
                 if e.is::<cookies::NoCookies>() {
                     let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
@@ -123,9 +133,7 @@ fn build_child(
     for (k, v) in &args.env {
         cmd.env(k, replace_origin(v, origin, local_url).0);
     }
-    if let Some(var) = &args.token_env {
-        cmd.env(var, secret);
-    }
+    cmd.env(&args.token_env, secret);
     cmd
 }
 
@@ -199,41 +207,41 @@ fn random_secret() -> String {
 mod tests {
     use super::replace_origin;
 
-    const O: &str = "https://ci.example.com";
+    const O: &str = "https://app.example.org";
     const L: &str = "http://127.0.0.1:5555";
 
     #[test]
     fn replaces_origin_on_a_boundary_only() {
         let cases = [
-            ("https://ci.example.com", "http://127.0.0.1:5555", 1),
-            ("https://ci.example.com/", "http://127.0.0.1:5555/", 1),
+            ("https://app.example.org", "http://127.0.0.1:5555", 1),
+            ("https://app.example.org/", "http://127.0.0.1:5555/", 1),
             (
-                "https://ci.example.com/job/x?a=1",
+                "https://app.example.org/job/x?a=1",
                 "http://127.0.0.1:5555/job/x?a=1",
                 1,
             ),
             (
-                "--url=https://ci.example.com",
+                "--url=https://app.example.org",
                 "--url=http://127.0.0.1:5555",
                 1,
             ),
             (
-                "https://ci.example.com.evil.com",
-                "https://ci.example.com.evil.com",
+                "https://app.example.org.evil.com",
+                "https://app.example.org.evil.com",
                 0,
             ),
             (
-                "https://ci.example.com:8443/x",
-                "https://ci.example.com:8443/x",
+                "https://app.example.org:8443/x",
+                "https://app.example.org:8443/x",
                 0,
             ),
             (
-                "https://ci.example.community",
-                "https://ci.example.community",
+                "https://app.example.organization",
+                "https://app.example.organization",
                 0,
             ),
             (
-                "a https://ci.example.com b https://ci.example.com/",
+                "a https://app.example.org b https://app.example.org/",
                 "a http://127.0.0.1:5555 b http://127.0.0.1:5555/",
                 2,
             ),

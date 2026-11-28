@@ -8,8 +8,8 @@ to the real site with your browser session attached, so you need no API token an
 copied cookies.
 
 It was built for MCP servers: tool servers for AI agents that call a web API behind a
-browser-only login (Google IAP, Cloudflare Access, Okta, or the app's own login page)
-when no API token is available or allowed.
+browser login, such as single sign-on in front of an internal app or the app's own login
+page, when no API token is available or allowed.
 
 ssoxy gives the command the access you already have in your browser on this machine, and
 nothing more. See [SECURITY.md](SECURITY.md).
@@ -26,7 +26,7 @@ Give the site's URL first, then the command after `--`, with the same URL wherev
 command expects it:
 
 ```sh
-ssoxy run https://ci.example.com -- some-mcp-server --url https://ci.example.com
+ssoxy run https://app.example.org -- some-mcp-server --url https://app.example.org
 ```
 
 ssoxy replaces that URL in the command's arguments with `http://127.0.0.1:<port>`, the
@@ -34,18 +34,18 @@ proxy it just started. When a tool reads its URL from an environment variable, s
 variable with `--env`, and ssoxy replaces the URL there too:
 
 ```sh
-ssoxy run https://ci.example.com --env SOME_URL=https://ci.example.com -- some-mcp-server
+ssoxy run https://app.example.org --env SOME_URL=https://app.example.org -- some-mcp-server
 ```
 
 If the URL appears in neither place, ssoxy exits before it reads any cookie, because the
-command would never reach the proxy. The match is exact: `https://ci.example.com` is
-replaced in `https://ci.example.com/api`, and left alone in `https://ci.example.com.evil.net`
-and `https://ci.example.com:8443`.
+command would never reach the proxy. The match is exact: `https://app.example.org` is
+replaced in `https://app.example.org/api`, and left alone in `https://app.example.org.evil.net`
+and `https://app.example.org:8443`.
 
 To see which cookies would be sent (names only, never values):
 
 ```sh
-ssoxy cookies https://ci.example.com
+ssoxy cookies https://app.example.org
 ```
 
 ## Example: ci.jenkins.io
@@ -99,7 +99,7 @@ sequenceDiagram
     participant Tool as MCP server (child)
     participant Proxy as ssoxy on 127.0.0.1
     participant Store as Browser cookie store
-    participant Site as https://ci.example.com
+    participant Site as https://app.example.org
 
     Proxy->>Store: Read the cookies for the site (once, at start)
     Proxy->>Tool: Start the command with the local URL
