@@ -5,6 +5,8 @@ on:
     tags: ["v*.*.*"]
   pull_request:
     branches: [master]
+  # Builds the release archives without publishing them, to check every target before a tag.
+  workflow_dispatch:
 jobs:
   ci:
     strategy:
@@ -25,7 +27,7 @@ jobs:
   # Release archives are named by target triple so `mise use github:felipecrs/ssoxy` finds the
   # right one per OS and architecture.
   build:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: ci
     strategy:
       fail-fast: false
@@ -43,6 +45,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       - name: Stamp the version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -68,6 +71,7 @@ jobs:
           path: ssoxy-${{ matrix.target }}.*
 
   release:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
