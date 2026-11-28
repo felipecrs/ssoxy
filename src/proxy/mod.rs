@@ -443,14 +443,14 @@ fn response_headers(state: &State, src: &header::HeaderMap, dst: &mut header::He
             }
             continue; // stripped from the child's view
         }
-        if name == header::LOCATION {
-            if let Ok(loc) = value.to_str() {
-                let rewritten = loc.replace(&state.target_origin, &state.local_url);
-                if let Ok(v) = HeaderValue::from_str(&rewritten) {
-                    dst.insert(header::LOCATION, v);
-                }
-                continue;
+        if name == header::LOCATION
+            && let Ok(loc) = value.to_str()
+        {
+            let rewritten = loc.replace(&state.target_origin, &state.local_url);
+            if let Ok(v) = HeaderValue::from_str(&rewritten) {
+                dst.insert(header::LOCATION, v);
             }
+            continue;
         }
         if name == header::CONTENT_LENGTH || name == header::TRANSFER_ENCODING {
             continue; // let the outgoing body framing set these

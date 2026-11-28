@@ -26,10 +26,10 @@ pub async fn run(args: ProbeArgs) -> Result<u8> {
     if args.bad_host {
         rb = rb.header(reqwest::header::HOST, "evil.example");
     }
-    if let Some(var) = &args.bearer_env {
-        if let Ok(secret) = std::env::var(var) {
-            rb = rb.header(reqwest::header::AUTHORIZATION, format!("Bearer {secret}"));
-        }
+    if let Some(var) = &args.bearer_env
+        && let Ok(secret) = std::env::var(var)
+    {
+        rb = rb.header(reqwest::header::AUTHORIZATION, format!("Bearer {secret}"));
     }
     let resp = rb.send().await.context("probe request failed")?;
     println!("STATUS {}", resp.status().as_u16());

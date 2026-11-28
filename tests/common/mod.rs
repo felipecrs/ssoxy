@@ -52,7 +52,7 @@ pub fn start() -> Upstream {
     }
 }
 
-fn h<'a>(req: &'a Request<Incoming>, name: header::HeaderName) -> &'a str {
+fn h(req: &Request<Incoming>, name: header::HeaderName) -> &str {
     req.headers()
         .get(name)
         .and_then(|v| v.to_str().ok())
