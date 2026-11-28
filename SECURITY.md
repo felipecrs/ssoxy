@@ -41,14 +41,13 @@ point its own domain at `127.0.0.1` (DNS rebinding).
 Every local user can connect to `127.0.0.1`, so listening on loopback only is not enough on
 a shared machine.
 
-ssoxy generates a 256-bit random secret at startup. With `--token-env VAR`, it puts the
-secret in `VAR` for the command only, and every request must send it as
-`Authorization: Bearer <secret>`. Most API clients already send a token in that header, so
-the token setting becomes the lock. ssoxy checks the secret on every request and removes it
-before forwarding, so the site sees only the cookies.
-
-Without `--token-env`, only the Host and Origin checks apply. Use the flag on shared
-machines.
+ssoxy generates a 256-bit random secret at startup and puts it in the environment variable
+named by `--token-env`, which is required. Only the command ssoxy starts gets it, and every
+request must send it in `Authorization`: as `Bearer <secret>`, as `<scheme> <secret>` with
+another scheme, or as the password of `Basic` with any user name, because API clients differ
+in which of these they can send. The secret goes through the environment, never the command
+line, since other users can read a process's command line on most systems. ssoxy compares it
+in constant time and removes the header before forwarding, so the site sees only the cookies.
 
 ### Leaking cookie values
 
