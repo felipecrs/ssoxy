@@ -167,6 +167,10 @@ Reading a browser's cookies and replaying them is also how infostealer malware w
 difference is who runs it and where the cookies go: here, nowhere off your machine.
 [SECURITY.md](SECURITY.md) covers this in full.
 
+ssoxy reads the cookie store directly and does not drive the browser's developer-tools UI to
+read the session. [ADR 0004](docs/adr/0004-screen-automation.md) explains why that approach is
+not reliable enough to trust a login to.
+
 ## Supported browsers
 
 Chromium-based browsers only. ssoxy reads cookies with

@@ -89,6 +89,18 @@ updates, so one Always Allow lasts. A self-signed certificate is enough for that
 Developer ID also clears the Gatekeeper warning. Releases are not signed with a stable
 identity yet, so expect the prompt after each update.
 
+## Why ssoxy does not drive the browser UI
+
+ssoxy reads the browser's cookie store directly. It does not drive the browser's on-screen
+developer tools to read the session, even though that panel is the one browser window where an
+`HttpOnly` session cookie is shown. Copying a real session token out of that panel is not
+reliable: the value is truncated in the table, and selecting it to copy breaks on the
+delimiter characters tokens are full of, so the approach could send a wrong or truncated
+cookie with no sign that it had. It would also need screen-capture and input permission on
+macOS and Wayland, the platforms where it would work least well, for no stronger guarantee
+than reading the store in memory already gives.
+[ADR 0004](docs/adr/0004-screen-automation.md) records the research and the decision.
+
 ## Reporting a vulnerability
 
 Open a private security advisory on the GitHub repository. There is no bug bounty.
