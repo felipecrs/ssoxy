@@ -96,8 +96,24 @@ impl Upstream for BrowserUpstream {
         // launch of the same browser opens a tab in the already-running one.
         match cdp::executable(self.relay.browser()) {
             Ok(exe) => {
-                let _ = std::process::Command::new(exe)
+                let mut cmd = std::process::Command::new(exe);
+                // Match the profile ssoxy connected to (the test/override dir), so the tab lands in
+                // that browser instance and not the user's default one.
+                if let Some(dir) = std::env::var_os(cdp::USER_DATA_DIR_ENV) {
+                    cmd.arg(format!(
+                        "--user-data-dir={}",
+                        std::path::Path::new(&dir).display()
+                    ));
+                }
+                // Silence the browser's stdio: on Linux a hand-off to an already-running Chrome
+                // prints "Opening in existing browser session." which would otherwise land in the
+                // wrapped command's stdout, i.e. an MCP server's JSON-RPC channel. open::that nulls
+                // it too.
+                let _ = cmd
                     .arg(login_url.as_str())
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
                     .spawn();
             }
             Err(_) => {

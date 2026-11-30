@@ -386,13 +386,20 @@ impl Socket {
         session: Option<&str>,
         timeout: Duration,
     ) -> Result<Value> {
-        // The connection is gone; do not register a request that nothing will ever answer.
-        if self.closed.load(Ordering::Relaxed) {
-            return Err(cdp::Stop::Closed.into());
-        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
-        lock(&self.pending).insert(id, tx);
+        {
+            // Check `closed` while holding the pending lock, before inserting. The reader sets
+            // `closed` and then clears the map under this same lock, so either we observe it closed
+            // and bail, or our sender is in the map the reader is about to drop (which wakes `rx`).
+            // Checking outside the lock would let a request register after the clear and hang until
+            // its full timeout.
+            let mut pending = lock(&self.pending);
+            if self.closed.load(Ordering::Relaxed) {
+                return Err(cdp::Stop::Closed.into());
+            }
+            pending.insert(id, tx);
+        }
         let mut msg = json!({ "id": id, "method": method, "params": params });
         if let Some(s) = session {
             msg["sessionId"] = json!(s);
