@@ -100,8 +100,10 @@ async fn serve<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
 }
 
 /// Fail before starting the command if the target origin appears in neither the command's arguments
-/// nor any --env value, so the command would never reach the proxy.
-fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
+/// nor any --env value, so the command would never reach the proxy. Public so a method that must
+/// touch the browser before [`run`] (the browser backend opens a consented connection first) can
+/// bail on a misconfigured command before prompting the user.
+pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
     let origin = args.target.origin().ascii_serialization();
     let hits: usize = args.command[1..]
         .iter()

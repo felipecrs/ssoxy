@@ -9,8 +9,10 @@
 //!
 //! Both fail when an enterprise policy disables remote debugging, and never try anything else.
 //! The cookies are replayed through core's [`ssoxy_core::upstream::CookieReplayUpstream`] via
-//! [`DevtoolsSource`]. Cookie values never reach logs, errors or disk.
-use anyhow::{Context, Result, anyhow, bail};
+//! [`DevtoolsSource`]. Cookie values never reach logs, errors or disk. The browser-reaching
+//! pieces (executable, endpoint, policy check) live in [`ssoxy_cdp`], shared with the browser
+//! method.
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use ssoxy_cdp as cdp;
 use ssoxy_core::config::BrowserKind;
@@ -20,14 +22,11 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use url::Url;
 
-/// How long the user has to answer the browser's "Allow remote debugging?" dialog.
-const APPROVAL: Duration = Duration::from_secs(120);
+// Re-exported so the end-to-end tests can point ssoxy at a test browser and read its own path.
+pub use ssoxy_cdp::{BROWSER_PATH_ENV, executable};
+
 /// How long a started browser has to come up and answer (cold starts can be slow).
 const ANSWER: Duration = Duration::from_secs(60);
-
-/// Hidden overrides for tests and unusual installs.
-const USER_DATA_DIR_ENV: &str = "SSOXY_USER_DATA_DIR";
-pub const BROWSER_PATH_ENV: &str = "SSOXY_BROWSER_PATH";
 
 /// Which DevTools endpoint to read cookies from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -67,7 +66,7 @@ impl CookieSource for DevtoolsSource {
 
 /// The cookies `browser` would send to `target`, read through the DevTools protocol.
 pub fn load_for(target: &Url, browser: BrowserKind, mode: DevtoolsMode) -> Result<Found> {
-    let name = name(browser);
+    let name = cdp::name(browser);
     let host = target.host_str().unwrap_or_default();
     let (profile, all, not_logged_in) = match mode {
         DevtoolsMode::Running => (
@@ -112,7 +111,7 @@ pub fn load_for(target: &Url, browser: BrowserKind, mode: DevtoolsMode) -> Resul
 
 /// `ssoxy-devtools login`: opens the dedicated profile at `url` and waits until the user closes it.
 pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
-    let name = name(browser);
+    let name = cdp::name(browser);
     let dir = dedicated_dir(browser)?;
     let mut cmd = login_command(browser, &dir, url)?;
     eprintln!(
@@ -156,44 +155,21 @@ fn login_command(browser: BrowserKind, dir: &Path, url: &Url) -> Result<Command>
 
 /// Mode `running`: connect to the running browser, wait for the user's approval, read, leave.
 fn running(browser: BrowserKind) -> Result<Vec<Cookie>> {
-    let name = name(browser);
-    let dir = user_data_dir(browser)?;
-    check_policies(browser)?;
-    // Chromium writes the port and path of its debugging server here while it listens
-    // (chrome/browser/devtools/remote_debugging_server.cc). The file can outlive the server.
-    let endpoint = std::fs::read_to_string(dir.join("DevToolsActivePort"))
-        .ok()
-        .and_then(|s| parse_active_port(&s));
-    let off = || {
-        anyhow!(
-            "{name} is not accepting DevTools connections: it is not running, or remote debugging \
-             is off. In {name}, open {}://inspect/#remote-debugging and allow remote debugging, \
-             then run ssoxy again.",
-            scheme(browser)
-        )
-    };
-    let Some((port, path)) = endpoint else {
-        return Err(off());
-    };
+    cdp::check_policies(browser)?;
+    let (port, path) = cdp::endpoint(browser)?;
     eprintln!(
-        "ssoxy: asking {name} for the cookies. Click Allow in its \"Allow remote debugging?\" dialog."
+        "ssoxy: asking {} for the cookies. Click Allow in its \"Allow remote debugging?\" dialog.",
+        cdp::name(browser)
     );
-    let mut session = match cdp::Session::connect(port, &path, APPROVAL) {
-        Ok(s) => s,
-        Err(cdp::ConnectError::NotListening) => return Err(off()),
-        Err(cdp::ConnectError::Refused(e)) => bail!(
-            "{name} did not allow the DevTools connection: Deny was clicked, or nobody answered \
-             within {} seconds ({e})",
-            APPROVAL.as_secs()
-        ),
-    };
+    let mut session = cdp::Session::connect(port, &path, cdp::APPROVAL)
+        .map_err(|e| cdp::connect_error(browser, e))?;
     read_cookies(&mut session)
 }
 
 /// Mode `dedicated`: start the profile with no window, read, quit.
 fn dedicated(browser: BrowserKind, dir: &Path) -> Result<Vec<Cookie>> {
-    let name = name(browser);
-    check_policies(browser)?;
+    let name = cdp::name(browser);
+    cdp::check_policies(browser)?;
     // Session cookies are on disk, but Chromium drops them at startup unless it restores the
     // last session (ProfileImpl::ShouldRestoreOldSessionCookies). With no startup window it
     // restores them without reopening any tab.
@@ -208,7 +184,9 @@ fn dedicated(browser: BrowserKind, dir: &Path) -> Result<Vec<Cookie>> {
         .err()
         .and_then(|e| e.downcast_ref::<cdp::Stop>())
     {
-        Some(cdp::Stop::PolicyBlocked) => return Err(policy_error(browser, REMOTE_DEBUGGING)),
+        Some(cdp::Stop::PolicyBlocked) => {
+            return Err(cdp::policy_error(browser, cdp::REMOTE_DEBUGGING));
+        }
         Some(cdp::Stop::Closed) => bail!(
             "{name} exited before answering. If the ssoxy {name} window is still open, close it \
              and run ssoxy again; ssoxy can only start that profile when nothing else has it \
@@ -267,180 +245,13 @@ fn map_cookie(c: &Value) -> Option<Cookie> {
     })
 }
 
-/// Line 1 is the port, line 2 the browser endpoint path (`/devtools/browser/<id>`).
-fn parse_active_port(s: &str) -> Option<(u16, String)> {
-    let mut lines = s.lines().map(str::trim).filter(|l| !l.is_empty());
-    let port = lines.next()?.parse().ok().filter(|p| *p != 0)?;
-    let path = lines.next().filter(|p| p.starts_with('/'))?.to_owned();
-    Some((port, path))
-}
-
-const REMOTE_DEBUGGING: &str = "RemoteDebuggingAllowed";
-const DEVTOOLS: &str = "DeveloperToolsAvailability";
-
-/// Fails when an enterprise policy disables remote debugging or DevTools for `browser`.
-///
-/// A throwaway headless profile shows both. With remote debugging disallowed the browser prints
-/// a line and opens no pipe. With DevTools disallowed it still serves the browser endpoint,
-/// which can read every cookie, but refuses to attach to a page; ssoxy treats that refusal as
-/// the answer, since the policy covers CDP access (DeveloperToolsAvailability.yaml). A
-/// DevTools policy set only for a signed-in account's profile is not seen here.
-fn check_policies(browser: BrowserKind) -> Result<()> {
-    let exe = executable(browser)?;
-    let dir = std::env::temp_dir().join(format!("ssoxy-policy-check-{}", std::process::id()));
-    let checked = cdp::Browser::launch(&exe, &dir, &["--headless"]).and_then(|mut b| {
-        let t = Duration::from_secs(20);
-        let page = b
-            .session
-            .call("Target.createTarget", json!({ "url": "about:blank" }), t)?;
-        let attach = json!({ "targetId": page["targetId"], "flatten": true });
-        let allowed = b.session.call("Target.attachToTarget", attach, t).is_ok();
-        b.close();
-        Ok(allowed)
-    });
-    let _ = std::fs::remove_dir_all(&dir);
-    match checked {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(policy_error(browser, DEVTOOLS)),
-        Err(e) if e.downcast_ref() == Some(&cdp::Stop::PolicyBlocked) => {
-            Err(policy_error(browser, REMOTE_DEBUGGING))
-        }
-        Err(e) => Err(e.context(format!(
-            "checking {} policies in a throwaway profile",
-            name(browser)
-        ))),
-    }
-}
-
-fn policy_error(browser: BrowserKind, policy: &str) -> anyhow::Error {
-    anyhow!(
-        "your organization disallows {} in {} (the {policy} policy), so ssoxy cannot read cookies \
-         through DevTools, and does not work around it. See {}://policy.",
-        if policy == DEVTOOLS {
-            "DevTools"
-        } else {
-            "remote debugging"
-        },
-        name(browser),
-        scheme(browser)
-    )
-}
-
 /// Where ssoxy keeps its own profile of `browser`.
 pub fn dedicated_dir(browser: BrowserKind) -> Result<PathBuf> {
-    if let Some(d) = std::env::var_os(USER_DATA_DIR_ENV) {
+    if let Some(d) = std::env::var_os(cdp::USER_DATA_DIR_ENV) {
         return Ok(d.into());
     }
     let base = dirs::data_local_dir().context("no local data directory for this user")?;
     Ok(base.join("ssoxy").join("profiles").join(flag(browser)))
-}
-
-/// The browser's default user data directory, where its `DevToolsActivePort` file appears.
-fn user_data_dir(browser: BrowserKind) -> Result<PathBuf> {
-    if let Some(d) = std::env::var_os(USER_DATA_DIR_ENV) {
-        return Ok(d.into());
-    }
-    use BrowserKind::*;
-    let (base, rel) = if cfg!(windows) {
-        let rel = match browser {
-            Chrome => r"Google\Chrome\User Data",
-            Edge => r"Microsoft\Edge\User Data",
-            Brave => r"BraveSoftware\Brave-Browser\User Data",
-            Chromium => r"Chromium\User Data",
-            Vivaldi => r"Vivaldi\User Data",
-        };
-        (dirs::data_local_dir(), rel)
-    } else if cfg!(target_os = "macos") {
-        let rel = match browser {
-            Chrome => "Google/Chrome",
-            Edge => "Microsoft Edge",
-            Brave => "BraveSoftware/Brave-Browser",
-            Chromium => "Chromium",
-            Vivaldi => "Vivaldi",
-        };
-        (dirs::data_dir(), rel)
-    } else {
-        let rel = match browser {
-            Chrome => "google-chrome",
-            Edge => "microsoft-edge",
-            Brave => "BraveSoftware/Brave-Browser",
-            Chromium => "chromium",
-            Vivaldi => "vivaldi",
-        };
-        (dirs::config_dir(), rel)
-    };
-    Ok(base.context("no data directory for this user")?.join(rel))
-}
-
-/// The browser's executable: `SSOXY_BROWSER_PATH`, else the standard install locations.
-pub fn executable(browser: BrowserKind) -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os(BROWSER_PATH_ENV) {
-        return Ok(p.into());
-    }
-    use BrowserKind::*;
-    let candidates: Vec<PathBuf> = if cfg!(windows) {
-        let rel = match browser {
-            Chrome => r"Google\Chrome\Application\chrome.exe",
-            Edge => r"Microsoft\Edge\Application\msedge.exe",
-            Brave => r"BraveSoftware\Brave-Browser\Application\brave.exe",
-            Chromium => r"Chromium\Application\chrome.exe",
-            Vivaldi => r"Vivaldi\Application\vivaldi.exe",
-        };
-        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
-            .iter()
-            .filter_map(std::env::var_os)
-            .map(|base| PathBuf::from(base).join(rel))
-            .collect()
-    } else if cfg!(target_os = "macos") {
-        let app = match browser {
-            Chrome => "Google Chrome",
-            Edge => "Microsoft Edge",
-            Brave => "Brave Browser",
-            Chromium => "Chromium",
-            Vivaldi => "Vivaldi",
-        };
-        let rel = format!("{app}.app/Contents/MacOS/{app}");
-        [
-            Some(PathBuf::from("/Applications")),
-            dirs::home_dir().map(|h| h.join("Applications")),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|base| base.join(&rel))
-        .collect()
-    } else {
-        let names: &[&str] = match browser {
-            Chrome => &["google-chrome", "google-chrome-stable"],
-            Edge => &["microsoft-edge", "microsoft-edge-stable"],
-            Brave => &["brave-browser", "brave"],
-            Chromium => &["chromium", "chromium-browser"],
-            Vivaldi => &["vivaldi", "vivaldi-stable"],
-        };
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path)
-            .flat_map(|d| names.iter().map(move |n| d.join(n)))
-            .collect()
-    };
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .with_context(|| {
-            format!(
-                "{} is not installed in a standard location. Install it, or set {BROWSER_PATH_ENV} \
-             to its executable.",
-                name(browser)
-            )
-        })
-}
-
-fn name(browser: BrowserKind) -> &'static str {
-    match browser {
-        BrowserKind::Chrome => "Chrome",
-        BrowserKind::Edge => "Edge",
-        BrowserKind::Brave => "Brave",
-        BrowserKind::Chromium => "Chromium",
-        BrowserKind::Vivaldi => "Vivaldi",
-    }
 }
 
 /// The value of `--browser` for `browser`.
@@ -454,36 +265,9 @@ fn flag(browser: BrowserKind) -> &'static str {
     }
 }
 
-/// The scheme of the browser's internal pages, as in `edge://inspect`.
-fn scheme(browser: BrowserKind) -> &'static str {
-    match browser {
-        BrowserKind::Edge => "edge",
-        BrowserKind::Brave => "brave",
-        BrowserKind::Vivaldi => "vivaldi",
-        BrowserKind::Chrome | BrowserKind::Chromium => "chrome",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_devtools_active_port() {
-        let ok = "54321\n/devtools/browser/0b8c-41\n";
-        assert_eq!(
-            parse_active_port(ok),
-            Some((54321, "/devtools/browser/0b8c-41".to_owned()))
-        );
-        assert_eq!(
-            parse_active_port("\r\n9222\r\n/devtools/browser/x\r\n").map(|e| e.0),
-            Some(9222)
-        );
-        assert_eq!(parse_active_port(""), None);
-        assert_eq!(parse_active_port("0\n/devtools/browser/x"), None);
-        assert_eq!(parse_active_port("9222\n"), None);
-        assert_eq!(parse_active_port("x\n/devtools/browser/x"), None);
-    }
 
     #[test]
     fn maps_cdp_cookies() {

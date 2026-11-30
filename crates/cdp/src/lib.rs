@@ -1,5 +1,11 @@
 //! A minimal DevTools protocol (CDP) client: JSON commands to a browser that ssoxy starts, over a
 //! private pipe, or to a running browser, over the WebSocket it opens for approved clients.
+//!
+//! [`browser`] adds the pieces both CDP methods share around the raw client: finding the
+//! executable and user data directory, the running endpoint, and the enterprise policy check.
+mod browser;
+pub use browser::*;
+
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
