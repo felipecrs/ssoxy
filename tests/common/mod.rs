@@ -102,6 +102,7 @@ async fn serve(
                 "cookie": h(&req, header::COOKIE),
                 "authorization": h(&req, header::AUTHORIZATION),
                 "accept": h(&req, header::ACCEPT),
+                "query": req.uri().query().unwrap_or_default(),
             });
             Response::builder()
                 .status(200)

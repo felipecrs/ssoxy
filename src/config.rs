@@ -121,6 +121,10 @@ pub struct ProbeArgs {
     /// POST this JSON body instead of a GET.
     #[arg(long)]
     pub data: Option<String>,
+    /// Send N requests at once, each with `?i=<n>`, and print one `STATUS <code> MATCH` line per
+    /// request whose answer echoes its own `i`.
+    #[arg(long, value_name = "N")]
+    pub concurrent: Option<usize>,
     /// Send `Authorization: Bearer <value of this env var>` (used to carry the per-run secret).
     #[arg(long, value_name = "VAR")]
     pub bearer_env: Option<String>,

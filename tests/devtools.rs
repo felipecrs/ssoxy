@@ -248,6 +248,17 @@ fn browser_makes_the_requests() {
     let sid = format!("sid={}", common::SESSION_VALUE);
     assert!(post["cookie"].as_str().unwrap().contains(&sid), "{post}");
 
+    // Requests in flight at the same time share the one connection, and each caller gets its
+    // own answer back.
+    let many = run_probe(&up, &exe, dir.path(), &relay, &["--concurrent", "12"]);
+    let lines = text(&many.stdout);
+    assert!(many.status.success(), "stderr: {}", text(&many.stderr));
+    assert_eq!(
+        lines.lines().filter(|l| *l == "STATUS 200 MATCH").count(),
+        12,
+        "{lines}"
+    );
+
     // With no tab on the site, ssoxy opens one in the background and closes it afterwards.
     let blank = json!({ "url": "about:blank" });
     let t = Duration::from_secs(10);
@@ -258,8 +269,19 @@ fn browser_makes_the_requests() {
             .unwrap();
     }
     assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), &relay, &[]));
-    let left = pages_on(&mut session, &up.origin());
-    assert!(left.is_empty(), "ssoxy left its tab open: {left:?}");
+    // Target.closeTarget answers before the tab is gone from the list.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = pages_on(&mut session, &up.origin());
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ssoxy left its tab open: {left:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]

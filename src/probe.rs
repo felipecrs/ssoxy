@@ -42,6 +42,29 @@ pub async fn run(args: ProbeArgs) -> Result<u8> {
     {
         rb = rb.basic_auth("ssoxy", Some(secret));
     }
+    if let Some(n) = args.concurrent {
+        // Request `i` asks for `?i=<i>`; an answer routed to the wrong caller prints MISMATCH.
+        let mut set = tokio::task::JoinSet::new();
+        for i in 0..n {
+            let rb = rb.try_clone().context("cloning the probe request")?;
+            set.spawn(async move {
+                let r = rb.query(&[("i", i)]).send().await?;
+                let status = r.status().as_u16();
+                let ok = r.text().await?.contains(&format!("\"query\":\"i={i}\""));
+                Ok::<_, reqwest::Error>((i, status, ok))
+            });
+        }
+        let mut answers = set
+            .join_all()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        answers.sort_unstable();
+        for (_, status, ok) in answers {
+            println!("STATUS {status} {}", if ok { "MATCH" } else { "MISMATCH" });
+        }
+        return Ok(args.exit_code);
+    }
     let resp = rb.send().await.context("probe request failed")?;
     println!("STATUS {}", resp.status().as_u16());
     if let Some(loc) = resp.headers().get(reqwest::header::LOCATION) {

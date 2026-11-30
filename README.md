@@ -258,6 +258,38 @@ Both modes stop with an error when your organization disables remote debugging o
 by policy, and ssoxy does not try anything else. If the browser is not installed in its
 standard location, set `SSOXY_BROWSER_PATH` to its executable.
 
+## Let the browser make the requests
+
+With `--fetch-in-browser`, ssoxy reads no cookies at all. It keeps one DevTools connection to
+your running browser for the whole run and has a tab on the site make each request, the way
+the site's own pages call its API. The browser attaches the session, and keeps any cookie
+the site refreshes. [ADR 0004](docs/adr/0004-browser-makes-the-requests.md) explains how it
+works and where it stops.
+
+1. Allow remote debugging at `chrome://inspect/#remote-debugging`, as for
+   `--devtools running` (Chrome 144 or later).
+2. Run ssoxy with `--fetch-in-browser`:
+
+   ```sh
+   ssoxy run https://app.example.org --browser chrome --fetch-in-browser --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
+   ```
+
+3. Click Allow when Chrome asks. It asks once per run.
+
+ssoxy uses a tab you already have open on the site, or opens one in the background and closes
+it when the command exits. Keep the browser open while the command runs; Chrome shows its
+"controlled by automated test software" bar the whole time.
+
+What to expect:
+
+- Responses arrive whole, so streaming responses, such as a server-sent event stream that
+  stays open, do not work.
+- The browser's rules apply. A redirect to another site, such as a login page after your
+  session expired, fails inside the browser, and the command gets a 502 that says so. Log in
+  again in the browser and retry.
+- Each request runs in the site's page, where the site's own scripts and service worker can
+  see it.
+
 ## Exit codes
 
 | Code | Meaning |

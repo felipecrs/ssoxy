@@ -95,6 +95,19 @@ headless on a throwaway profile, which shows whether either is set, and stops wi
 naming the policy if so. It does not fall back to reading the cookie files or try anything
 else.
 
+### `--fetch-in-browser`
+
+This method shares the consent flow and the policy check above, but ssoxy never receives a
+cookie: a tab on the site makes each request and returns only the response. Nothing about
+the session can leak from ssoxy, and the browser keeps any cookie the site rotates.
+
+The DevTools connection, though, stays open for the whole run, where `--devtools running`
+holds it for one read, and while it is open it could do anything the protocol allows in that
+browser. ssoxy
+uses it only to find, open or close one tab on the site and to run `fetch` in it. Chrome
+shows its "controlled by automated test software" bar while the connection is open, so you
+can see when it is.
+
 ## Windows App-Bound Encryption
 
 Chrome 127 and later encrypt cookies on Windows with a key that only Chrome's elevation
