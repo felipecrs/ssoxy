@@ -2729,6 +2729,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssoxy-extension"
+version = "0.0.0-development"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dirs",
+ "serde",
+ "serde_json",
+ "ssoxy-core",
+ "tempfile",
+ "tokio",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
