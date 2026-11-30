@@ -106,8 +106,12 @@ fn origin_of(u: &Url) -> String {
     u.origin().ascii_serialization()
 }
 
+/// Host[:port] of the target for cross-host redirect detection. Keeps an explicit non-default port
+/// and drops a default one, the same shape `expiry::detect::redirect_host` derives from a Location,
+/// so a same-host redirect to the default port (e.g. an `http://` upstream on :80) is not mistaken
+/// for a cross-host SSO bounce.
 fn host_of(u: &Url) -> String {
-    match (u.host_str(), u.port_or_known_default()) {
+    match (u.host_str(), u.port()) {
         (Some(h), Some(p)) => format!("{h}:{p}"),
         (Some(h), None) => h.to_string(),
         _ => String::new(),

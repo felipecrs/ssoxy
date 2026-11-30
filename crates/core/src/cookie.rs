@@ -19,7 +19,9 @@ pub struct Cookie {
     pub http_only: bool,
     /// Unix seconds; None = session cookie.
     pub expires: Option<i64>,
-    /// CHIPS: top-level site the cookie is partitioned under, if any.
+    /// CHIPS: the top-level site the cookie is partitioned under, if any, stored in the same form
+    /// as `domain` — a leading '.' domain-matches that site and its subdomains, otherwise it is
+    /// host-only. The cookie is sent only when the target top-level site matches it.
     pub partition_key: Option<String>,
 }
 

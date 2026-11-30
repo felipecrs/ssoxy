@@ -65,6 +65,10 @@ pub trait Upstream: Send + Sync + 'static {
     }
 }
 
+/// How long a successful or failed [`CookieReplayUpstream::refresh`] is reused before another is
+/// allowed, so a burst of auth failures shares one browser read instead of each starting its own.
+const REFRESH_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Core's built-in [`Upstream`]: replay cookies from a [`CookieSource`] through a normal HTTP
 /// client. Shared by every cookie-extracting method; the method differs only in the source.
 pub struct CookieReplayUpstream {
@@ -74,6 +78,8 @@ pub struct CookieReplayUpstream {
     jar: Mutex<Jar>,
     client: reqwest::Client,
     source: Arc<dyn CookieSource>,
+    /// Single-flight gate for [`refresh`](Self::refresh): the time and outcome of the last one.
+    last_refresh: tokio::sync::Mutex<Option<(std::time::Instant, bool)>>,
 }
 
 impl CookieReplayUpstream {
@@ -90,6 +96,7 @@ impl CookieReplayUpstream {
             jar: Mutex::new(Jar::new(seed)),
             client,
             source,
+            last_refresh: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -142,9 +149,19 @@ impl Upstream for CookieReplayUpstream {
     }
 
     async fn refresh(&self) -> bool {
+        // Single-flight + a short cooldown. The proxy calls this on every auth failure; with a
+        // browser-driven source each call launches a browser and may pop an Allow dialog, so a
+        // burst of concurrent or rapid failures must not each start one. The mutex serializes the
+        // reads, and within the cooldown later callers reuse the last outcome instead of re-reading.
+        let mut last = self.last_refresh.lock().await;
+        if let Some((when, outcome)) = *last
+            && when.elapsed() < REFRESH_COOLDOWN
+        {
+            return outcome;
+        }
         let source = self.source.clone();
         let target = self.target.clone();
-        match tokio::task::spawn_blocking(move || source.load(&target)).await {
+        let outcome = match tokio::task::spawn_blocking(move || source.load(&target)).await {
             Ok(Ok(found)) => {
                 let names = {
                     let mut jar = self.jar.lock().unwrap();
@@ -158,7 +175,9 @@ impl Upstream for CookieReplayUpstream {
                 true
             }
             _ => false,
-        }
+        };
+        *last = Some((std::time::Instant::now(), outcome));
+        outcome
     }
 
     fn open_login(&self, login_url: &Url) {

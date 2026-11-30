@@ -126,12 +126,13 @@ fn expiry_is_enforced_and_session_cookies_kept() {
 
 #[test]
 fn chips_partitioned_cookie_requires_matching_top_level_site() {
+    // Stored like `domain`: the dotted form the real sources (DevTools, the extension) produce.
     let under_target = Cookie {
-        partition_key: Some("https://example.com".into()),
+        partition_key: Some(".example.com".into()),
         ..c("chips_here", "example.com", "/")
     };
     let under_other = Cookie {
-        partition_key: Some("https://other.com".into()),
+        partition_key: Some(".other.com".into()),
         ..c("chips_elsewhere", "example.com", "/")
     };
     let cookies = vec![under_target, under_other];
