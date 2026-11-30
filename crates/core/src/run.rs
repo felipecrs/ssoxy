@@ -27,7 +27,7 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     // Fail before touching any cookie if the command would never reach the proxy.
     ensure_target_reachable(&args)?;
 
-    let target = args.source.target.clone();
+    let target = args.target.clone();
     let origin = target.origin().ascii_serialization();
 
     // The hidden --seed-cookie test hook stands in for the real source (no browser read).
@@ -75,7 +75,7 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
 
 /// Start the proxy, spawn the child pointed at it, and wait for it to exit or for a shutdown signal.
 async fn serve<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
-    let target = args.source.target.clone();
+    let target = args.target.clone();
     let origin = target.origin().ascii_serialization();
 
     let secret = random_secret();
@@ -100,7 +100,7 @@ async fn serve<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
 /// Fail before starting the command if the target origin appears in neither the command's arguments
 /// nor any --env value, so the command would never reach the proxy.
 fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
-    let origin = args.source.target.origin().ascii_serialization();
+    let origin = args.target.origin().ascii_serialization();
     let hits: usize = args.command[1..]
         .iter()
         .chain(args.env.iter().map(|(_, v)| v))

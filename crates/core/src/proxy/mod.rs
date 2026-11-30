@@ -52,7 +52,7 @@ pub struct Proxy {
 
 /// Bind 127.0.0.1:args.port, spawn the accept loop, return once listening.
 pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> Result<Proxy> {
-    let target = args.source.target.clone();
+    let target = args.target.clone();
     let target_origin = origin_of(&target);
     let target_host = host_of(&target);
 

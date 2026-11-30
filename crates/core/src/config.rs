@@ -1,38 +1,11 @@
-//! CLI definition and the resolved run configuration. Owned by the lead.
-use clap::{Args, Parser, Subcommand, ValueEnum};
+//! Reusable CLI argument groups, shared by every method binary. Each binary defines its own
+//! `Cli`/`Command` (its method's subcommands and flags differ) and flattens these groups into it.
+//! Owned by the lead.
+use clap::{Args, ValueEnum};
 use url::Url;
 
-#[derive(Parser, Debug)]
-#[command(version, about)]
-pub struct Cli {
-    #[command(subcommand)]
-    pub command: Command,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum Command {
-    /// Run a command with a loopback proxy that attaches your browser session for TARGET.
-    Run(RunArgs),
-    /// Print the names (never values) of the cookies the browser would send to TARGET.
-    Cookies(SourceArgs),
-    /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
-    #[command(hide = true)]
-    Probe(ProbeArgs),
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct SourceArgs {
-    /// Target origin, e.g. https://app.example.org
-    pub target: Url,
-    /// Browser to read cookies from. ssoxy reads only this browser.
-    #[arg(long, value_enum)]
-    pub browser: BrowserKind,
-    /// Profile to read, by directory name ("Default", "Profile 2") or full path. Needed when
-    /// more than one profile of the browser has cookies for the target.
-    #[arg(long)]
-    pub profile: Option<String>,
-}
-
+/// A Chromium-based browser ssoxy can read or drive. Methods that do not target a specific browser
+/// (the extension runs in whichever browser loads it) define their own selector instead.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum BrowserKind {
     Chrome,
@@ -42,10 +15,13 @@ pub enum BrowserKind {
     Vivaldi,
 }
 
+/// The method-independent `run` arguments: the target, how the child is wired to the proxy, and the
+/// hidden test hooks. A binary flattens this and adds its own method flags (which browser, which
+/// mode, ...) alongside it.
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
-    #[command(flatten)]
-    pub source: SourceArgs,
+    /// Target origin, e.g. https://app.example.org
+    pub target: Url,
     /// Set an env var for the child. The target URL inside VALUE is replaced with the local proxy URL,
     /// like in the command's arguments. Repeatable.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
@@ -89,6 +65,13 @@ pub struct ProbeArgs {
     /// Send `Accept: application/json`.
     #[arg(long)]
     pub accept_json: bool,
+    /// POST this JSON body instead of a GET.
+    #[arg(long)]
+    pub data: Option<String>,
+    /// Send N requests at once, each with `?i=<n>`, and print one `STATUS <code> MATCH` line per
+    /// request whose answer echoes its own `i`.
+    #[arg(long, value_name = "N")]
+    pub concurrent: Option<usize>,
     /// Send `Authorization: Bearer <value of this env var>` (used to carry the per-run secret).
     #[arg(long, value_name = "VAR")]
     pub bearer_env: Option<String>,
@@ -113,98 +96,5 @@ fn parse_env(s: &str) -> Result<(String, String), String> {
     match s.split_once('=') {
         Some((k, v)) if !k.is_empty() => Ok((k.to_owned(), v.to_owned())),
         _ => Err(format!("expected KEY=VALUE, got {s:?}")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `ssoxy run https://a.test --browser chrome --token-env T <rest>`
-    fn run_with(rest: &[&str]) -> Result<Cli, clap::Error> {
-        let head = [
-            "ssoxy",
-            "run",
-            "https://a.test",
-            "--browser",
-            "chrome",
-            "--token-env",
-            "T",
-        ];
-        Cli::try_parse_from(head.iter().chain(rest))
-    }
-
-    #[test]
-    fn requires_browser_and_token_env() {
-        assert!(run_with(&["--", "x"]).is_ok());
-        let no_browser = [
-            "ssoxy",
-            "run",
-            "https://a.test",
-            "--token-env",
-            "T",
-            "--",
-            "x",
-        ];
-        assert!(Cli::try_parse_from(no_browser).is_err());
-        let no_token = [
-            "ssoxy",
-            "run",
-            "https://a.test",
-            "--browser",
-            "chrome",
-            "--",
-            "x",
-        ];
-        assert!(Cli::try_parse_from(no_token).is_err());
-        assert!(Cli::try_parse_from(["ssoxy", "cookies", "https://a.test"]).is_err());
-    }
-
-    #[test]
-    fn keeps_nested_double_dash_for_the_child() {
-        // `mise x pkg -- cmd` must reach the child untouched (the README example relies on it).
-        let cli = Cli::try_parse_from([
-            "ssoxy",
-            "run",
-            "https://app.example.org",
-            "--browser",
-            "brave",
-            "--token-env",
-            "TOKEN",
-            "--env",
-            "URL=https://app.example.org",
-            "--",
-            "mise",
-            "x",
-            "pipx:tool",
-            "--",
-            "tool",
-            "--url",
-            "https://app.example.org",
-        ])
-        .unwrap();
-        let Command::Run(args) = cli.command else {
-            panic!("not run")
-        };
-        assert_eq!(args.env, [("URL".into(), "https://app.example.org".into())]);
-        assert_eq!(
-            args.command,
-            [
-                "mise",
-                "x",
-                "pipx:tool",
-                "--",
-                "tool",
-                "--url",
-                "https://app.example.org"
-            ]
-        );
-    }
-
-    #[test]
-    fn rejects_env_without_equals() {
-        assert!(run_with(&["--env", "K=v", "--", "x"]).is_ok());
-        assert!(run_with(&["--env", "NOPE", "--", "x"]).is_err());
-        assert!(run_with(&["--env", "=v", "--", "x"]).is_err());
     }
 }

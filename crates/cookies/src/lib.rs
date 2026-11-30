@@ -11,11 +11,27 @@
 //! keeping it here keeps that code and its dependencies out of every other method binary.
 //! Cookie values must never reach logs/Debug output/errors/disk.
 use anyhow::{Context, Result, bail};
+use clap::Args;
 use ssoxy_core::{
-    config::{BrowserKind, SourceArgs},
+    config::BrowserKind,
     cookie::{Cookie, CookieSource, Found, NoCookies, select_cookies},
 };
 use url::{Host, Url};
+
+/// Which browser and profile to read. The `cookies` subcommand parses this directly; `run` builds
+/// it from its own flags.
+#[derive(Args, Debug, Clone)]
+pub struct SourceArgs {
+    /// Target origin, e.g. https://app.example.org
+    pub target: Url,
+    /// Browser to read cookies from. ssoxy reads only this browser.
+    #[arg(long, value_enum)]
+    pub browser: BrowserKind,
+    /// Profile to read, by directory name ("Default", "Profile 2") or full path. Needed when
+    /// more than one profile of the browser has cookies for the target.
+    #[arg(long)]
+    pub profile: Option<String>,
+}
 
 /// The cookie-database method as a [`CookieSource`]: read and decrypt the named browser's store.
 pub struct RookieSource {
