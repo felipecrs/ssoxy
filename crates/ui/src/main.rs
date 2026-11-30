@@ -27,14 +27,21 @@ enum Command {
 /// How ssoxy drives the browser for the screen method.
 #[derive(Args, Debug)]
 struct ScreenCli {
-    /// Browser to drive. ssoxy drives only this browser.
+    /// Browser to use. With --launch, which browser to start. With --attach it only names the
+    /// browser in messages and matches its window title: attach types into whatever window is
+    /// focused, which may not be this browser.
     #[arg(long, value_enum)]
     browser: BrowserKind,
     /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
     #[arg(long, default_value_t = 20)]
     timeout: u64,
-    /// Open an isolated browser profile and navigate it, instead of driving your running browser.
-    /// For demos and tests: it injects no keystrokes and does not touch your real session.
+    /// Drive your focused browser window: type Ctrl+L, the URL and Enter into it. Opt-in and
+    /// risky (read the warning it prints). Mutually exclusive with --launch.
+    #[arg(long)]
+    attach: bool,
+    /// Open a browser window on the URL instead of typing into a focused one. Pass --user-data-dir
+    /// for a throwaway profile; without it this uses your normal profile. Mutually exclusive with
+    /// --attach.
     #[arg(long)]
     launch: bool,
     /// With --launch: the (throwaway) profile directory to use.
@@ -69,12 +76,30 @@ fn main() -> std::process::ExitCode {
 fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Run(cmd) => {
+            let s = cmd.screen;
+            // Attach mode is not the default: it injects keystrokes into the focused window, which
+            // in an MCP setup is usually a terminal or chat app, where the URL would run as a
+            // command or be sent as a message. Require an explicit choice and warn loudly.
+            if s.attach == s.launch {
+                anyhow::bail!(
+                    "choose exactly one of --attach (drive your focused browser window) or \
+                     --launch (open a window on the URL)"
+                );
+            }
+            if s.attach {
+                eprintln!(
+                    "ssoxy-ui: WARNING: --attach types Ctrl+L, the URL and Enter into whatever \
+                     window is focused. If that is your terminal or chat app, the URL runs as a \
+                     command or is sent as a message. Focus the target browser window and keep it \
+                     focused while ssoxy runs."
+                );
+            }
             let opts = ScreenOptions {
-                browser: cmd.screen.browser,
-                timeout: cmd.screen.timeout,
-                launch: cmd.screen.launch,
-                user_data_dir: cmd.screen.user_data_dir,
-                window: cmd.screen.window,
+                browser: s.browser,
+                timeout: s.timeout,
+                launch: s.launch,
+                user_data_dir: s.user_data_dir,
+                window: s.window,
             };
             let upstream = ScreenUpstream::new(&cmd.run.target, opts);
             runtime()?.block_on(ssoxy_core::run::run(cmd.run, upstream))

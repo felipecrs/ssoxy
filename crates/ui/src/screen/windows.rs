@@ -62,8 +62,9 @@ fn drive_address_bar(url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Start an isolated browser profile on `url` with web accessibility forced on. Used by launch mode
-/// only; the throwaway `user_data_dir` keeps it clear of the user's real profile and session.
+/// Open a browser window on `url` with web accessibility forced on (launch mode). With a
+/// `user_data_dir` it is a throwaway profile clear of the real session; without one it opens the
+/// user's normal profile.
 fn launch(kind: BrowserKind, url: &str, user_data_dir: Option<&std::path::Path>) -> Result<Child> {
     let exe = browser_exe(kind)?;
     let mut cmd = std::process::Command::new(&exe);
