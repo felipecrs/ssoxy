@@ -221,8 +221,8 @@ ssoxy is a gallery of methods for borrowing your browser's session, one per bina
 ships and runs on its own, so you install only the methods you want, and one method's code and
 dependencies never load inside another. That matters because the approaches differ in what they do
 on your machine, and your environment's security software may object to one while leaving the rest
-alone. Today the released method is `ssoxy-cookies` (read the browser's cookie store directly); more
-are planned (see [below](#planned-methods)).
+alone. `ssoxy-cookies` (read the browser's cookie store directly) is the friendly default; the five
+methods are listed [below](#methods).
 
 [mise](https://mise.jdx.dev) is the primary path. Its github backend picks the release asset whose
 name contains the `matching` substring, per OS and architecture.
@@ -239,10 +239,16 @@ give each method an alias and point every alias at the same source with its own 
 ```toml
 [alias]
 ssoxy-cookies = "github:felipecrs/ssoxy"
-# ssoxy-extension = "github:felipecrs/ssoxy"   # uncomment once a method is released
+ssoxy-devtools = "github:felipecrs/ssoxy"
+ssoxy-browser = "github:felipecrs/ssoxy"
+ssoxy-extension = "github:felipecrs/ssoxy"
+ssoxy-ui = "github:felipecrs/ssoxy"
 [tools]
 ssoxy-cookies = { version = "latest", matching = "ssoxy-cookies" }
-# ssoxy-extension = { version = "latest", matching = "ssoxy-extension" }
+ssoxy-devtools = { version = "latest", matching = "ssoxy-devtools" }
+ssoxy-browser = { version = "latest", matching = "ssoxy-browser" }
+ssoxy-extension = { version = "latest", matching = "ssoxy-extension" }
+ssoxy-ui = { version = "latest", matching = "ssoxy-ui" }
 ```
 
 With Cargo, from source, name the method's crate:
@@ -251,17 +257,18 @@ With Cargo, from source, name the method's crate:
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
 
-### Planned methods
+### Methods
 
 Each method borrows the session a different way, with different trade-offs in reliability and in
-what it does on your machine. One binary is released so far; the rest are being built and will land
-as their own binaries:
+what it does on your machine, and each is its own binary. The release packages all of them, so
+`matching=` picks the one you want:
 
-- `ssoxy-cookies` (released): read and decrypt the browser's own cookie store.
+- `ssoxy-cookies` (default): read and decrypt the browser's own cookie store.
 - `ssoxy-extension`: a browser extension and a small native helper hand the cookies over.
 - `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
-- `ssoxy-ui`: drive the browser's own windows as a last resort.
+- `ssoxy-ui` (experimental): drive the browser's own windows as a last resort. Windows only, GET
+  only, and does not yet work on Chrome; see [ADR 0006](docs/adr/0006-screen-automation.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
 binaries and how a method plugs in.

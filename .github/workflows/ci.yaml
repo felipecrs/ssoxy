@@ -17,12 +17,23 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
+      # The DevTools and browser-backend e2e tests drive a real browser on throwaway profiles
+      # against the fake upstream. Without this they skip, so a developer's `mise run check` never
+      # launches a browser; CI sets it so those methods are actually exercised.
+      SSOXY_REQUIRE_BROWSER: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      # Chrome is preinstalled on the Linux and Windows runners; the macOS runner has none.
+      - if: runner.os == 'macOS'
+        run: brew install --cask google-chrome
       - run: mise run fmt
       - run: mise run lint
-      - run: mise run test
+      # The dedicated-profile test opens a real browser window, so Linux needs a virtual display.
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a mise run test
+      - if: runner.os != 'Linux'
+        run: mise run test
 
   # One release asset per method per target, named `ssoxy-<method>-<target>.<ext>`, so mise's github
   # backend picks the right one per method (its `matching` substring) and per OS/architecture (the
@@ -63,7 +74,7 @@ jobs:
         run: |
           # Add a method by listing its binary name here. `cargo build` above already built the
           # whole workspace, so every method's binary is in target/<triple>/release.
-          methods="ssoxy-cookies"
+          methods="ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui"
           cd "target/${{ matrix.target }}/release"
           for bin in $methods; do
             asset="${bin}-${{ matrix.target }}"
