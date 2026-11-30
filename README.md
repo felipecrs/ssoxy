@@ -16,17 +16,18 @@ nothing more. See [SECURITY.md](SECURITY.md).
 
 ## Quick start
 
-Install it with [mise](https://mise.jdx.dev):
+ssoxy ships as one binary per method (see [Install](#install)). The cookie-database method,
+`ssoxy-cookies`, is the friendly default. Install it with [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g github:felipecrs/ssoxy
+mise use -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'
 ```
 
 Name the site, the browser to read, and an environment variable for the token, then give
 the command after `--`, with the site's URL wherever the command expects it:
 
 ```sh
-ssoxy run https://app.example.org --browser chrome --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
+ssoxy-cookies run https://app.example.org --browser chrome --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
 ```
 
 When it starts, ssoxy:
@@ -47,7 +48,7 @@ When a tool reads its URL, user name or token from environment variables, set th
 `--env`. ssoxy replaces the site's URL in those values too:
 
 ```sh
-ssoxy run https://app.example.org --browser chrome --token-env APP_TOKEN --env APP_URL=https://app.example.org -- some-mcp-server
+ssoxy-cookies run https://app.example.org --browser chrome --token-env APP_TOKEN --env APP_URL=https://app.example.org -- some-mcp-server
 ```
 
 ssoxy stops before it starts the command, with an error that says what to do, when:
@@ -63,7 +64,7 @@ ssoxy stops before it starts the command, with an error that says what to do, wh
 To see which cookies would be sent, names only:
 
 ```sh
-ssoxy cookies https://app.example.org --browser chrome
+ssoxy-cookies cookies https://app.example.org --browser chrome
 ```
 
 ## Try it with Wikipedia
@@ -76,7 +77,7 @@ account, so it is a quick way to check that ssoxy works.
 2. Ask the API who you are. curl 8.3 or later can read the token from the environment:
 
    ```sh
-   ssoxy run https://en.wikipedia.org --browser brave --token-env TOKEN -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" "https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json"
+   ssoxy-cookies run https://en.wikipedia.org --browser brave --token-env TOKEN -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" "https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json"
    ```
 
    The answer has your user name. If it says `"anon"`, the browser had cookies for
@@ -90,7 +91,7 @@ Put ssoxy in front of the server's command in the host's configuration:
 {
   "mcpServers": {
     "app": {
-      "command": "ssoxy",
+      "command": "ssoxy-cookies",
       "args": [
         "run", "https://app.example.org", "--browser", "chrome", "--token-env", "APP_TOKEN", "--",
         "mise", "x", "npm:some-mcp-server", "--",
@@ -192,18 +193,19 @@ so use the site's "remember me" option if it has one.
 ³ Chrome 127 and later, and Edge, encrypt cookies on Windows with App-Bound Encryption
 ("v20"). Decrypting them means impersonating SYSTEM through `lsass.exe`, which endpoint
 security products flag, so the default build cannot do it. For Chrome you can opt in: build
-with the `app-bound` feature and run ssoxy from an elevated terminal.
+with the `app-bound` feature and run ssoxy from an elevated terminal. The feature lives only
+in `ssoxy-cookies`, so no other method's binary carries that code.
 
 ```sh
-cargo install --locked --git https://github.com/felipecrs/ssoxy --features app-bound
+cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies --features app-bound
 ```
 
 `rookie-cookies` holds the App-Bound keys for Google Chrome only, so Edge cookies on Windows
 cannot be read even with that build.
 
 When ssoxy finds no session, it stops and lists every profile it checked and what went
-wrong with each. Run `ssoxy cookies <url> --browser <browser>` to see that list without
-starting anything.
+wrong with each. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
+without starting anything.
 
 ## Exit codes
 
@@ -215,17 +217,54 @@ starting anything.
 
 ## Install
 
-With mise, from GitHub Releases:
+ssoxy is a gallery of methods for borrowing your browser's session, one per binary. Each binary
+ships and runs on its own, so you install only the methods you want, and one method's code and
+dependencies never load inside another. That matters because the approaches differ in what they do
+on your machine, and your environment's security software may object to one while leaving the rest
+alone. Today the released method is `ssoxy-cookies` (read the browser's cookie store directly); more
+are planned (see [below](#planned-methods)).
+
+[mise](https://mise.jdx.dev) is the primary path. Its github backend picks the release asset whose
+name contains the `matching` substring, per OS and architecture.
+
+For one method:
 
 ```sh
-mise use -g github:felipecrs/ssoxy
+mise use -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'
 ```
 
-With Cargo, from source:
+For several at once, use a `mise.toml`. You cannot repeat the `github:felipecrs/ssoxy` tools key, so
+give each method an alias and point every alias at the same source with its own `matching`:
+
+```toml
+[alias]
+ssoxy-cookies = "github:felipecrs/ssoxy"
+# ssoxy-extension = "github:felipecrs/ssoxy"   # uncomment once a method is released
+[tools]
+ssoxy-cookies = { version = "latest", matching = "ssoxy-cookies" }
+# ssoxy-extension = { version = "latest", matching = "ssoxy-extension" }
+```
+
+With Cargo, from source, name the method's crate:
 
 ```sh
-cargo install --locked --git https://github.com/felipecrs/ssoxy
+cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
+
+### Planned methods
+
+Each method borrows the session a different way, with different trade-offs in reliability and in
+what it does on your machine. One binary is released so far; the rest are being built and will land
+as their own binaries:
+
+- `ssoxy-cookies` (released): read and decrypt the browser's own cookie store.
+- `ssoxy-extension`: a browser extension and a small native helper hand the cookies over.
+- `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
+- `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
+- `ssoxy-ui`: drive the browser's own windows as a last resort.
+
+[ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
+binaries and how a method plugs in.
 
 ## Development
 

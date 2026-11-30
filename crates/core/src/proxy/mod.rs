@@ -1,44 +1,38 @@
 //! Loopback reverse proxy. OWNER: proxy worker (lead).
 //!
-//! Server side is hyper; the upstream client is reqwest (rustls + OS trust roots, env proxy,
-//! streaming). Request bodies are buffered so a request can be retried once after a cookie
-//! re-read (MCP request bodies are small JSON-RPC messages); response bodies stream through so
-//! SSE / streamable-HTTP work.
+//! Server side is hyper. How each request is fulfilled is the [`Upstream`] seam: core buffers the
+//! request body so it can retry once, runs the security and expiry checks, rewrites headers and
+//! `Location`, strips `Set-Cookie` from the child's view, and streams response bodies through so
+//! SSE / streamable-HTTP work. The cookie-replay backend lives behind the seam, so a method that
+//! proxies through the browser plugs in without touching this loop.
 use crate::{
     config::RunArgs,
-    cookies::{self, Cookie},
     expiry::{
         detect::{self, Observed},
         login,
     },
-    jar::Jar,
+    upstream::{BoxErr, RespBody, Upstream, UpstreamRequest},
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
+use http_body_util::{BodyExt, Full};
 use hyper::{
     Request, Response, StatusCode,
-    body::{Frame, Incoming},
+    body::Incoming,
     header::{self, HeaderValue},
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use std::{
-    net::SocketAddr,
-    sync::{Arc, Mutex},
-};
+use std::{net::SocketAddr, sync::Arc};
 use tokio::net::TcpListener;
 use url::Url;
-
-type BoxErr = Box<dyn std::error::Error + Send + Sync>;
-type RespBody = BoxBody<Bytes, BoxErr>;
 
 /// Cap on a buffered request body; larger ones are rejected rather than held in memory.
 /// shortcut: 16 MiB request-body cap to keep retry-once simple; raise if a target needs big uploads.
 const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
 
 /// Shared state cloned into every request handler.
-struct State {
+struct State<U> {
     args: RunArgs,
     target: Url,
     /// Origin of the target, e.g. "https://app.example.org".
@@ -47,8 +41,7 @@ struct State {
     target_host: String,
     local_url: String,
     secret: String,
-    jar: Arc<Mutex<Jar>>,
-    client: reqwest::Client,
+    upstream: U,
 }
 
 pub struct Proxy {
@@ -57,16 +50,11 @@ pub struct Proxy {
     _task: tokio::task::JoinHandle<()>,
 }
 
-/// Bind 127.0.0.1:args.port, seed the jar, spawn the accept loop, return once listening.
-pub async fn start(args: &RunArgs, seed: Vec<Cookie>, secret: String) -> Result<Proxy> {
+/// Bind 127.0.0.1:args.port, spawn the accept loop, return once listening.
+pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> Result<Proxy> {
     let target = args.source.target.clone();
     let target_origin = origin_of(&target);
     let target_host = host_of(&target);
-
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .context("building upstream HTTP client")?;
 
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], args.port)))
         .await
@@ -80,10 +68,8 @@ pub async fn start(args: &RunArgs, seed: Vec<Cookie>, secret: String) -> Result<
         target_origin,
         target_host,
         local_url,
-
         secret: secret.clone(),
-        jar: Arc::new(Mutex::new(Jar::new(seed))),
-        client,
+        upstream,
     });
 
     let task = tokio::spawn(async move {
@@ -141,7 +127,7 @@ fn full(status: StatusCode, body: &str) -> Response<RespBody> {
 }
 
 /// Reject requests that are not clearly from the local non-browser client.
-fn security_reject(state: &State, req: &Request<Incoming>) -> Option<Response<RespBody>> {
+fn security_reject<U>(state: &State<U>, req: &Request<Incoming>) -> Option<Response<RespBody>> {
     // Host must be the loopback address we advertised.
     let host_ok = req
         .headers()
@@ -206,7 +192,10 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
-async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<RespBody>, BoxErr> {
+async fn handle<U: Upstream>(
+    state: Arc<State<U>>,
+    req: Request<Incoming>,
+) -> Result<Response<RespBody>, BoxErr> {
     if let Some(rej) = security_reject(&state, &req) {
         return Ok(rej);
     }
@@ -243,44 +232,35 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<Re
         ));
     }
 
-    // Build the upstream header set from the inbound headers, rewriting what the app needs.
-    let upstream_headers = build_upstream_headers(&state, &parts.headers);
+    // One request template, built once and cloned per attempt. Headers are sanitized here; the
+    // upstream backend adds whatever it needs (the cookie-replay backend adds the Cookie header).
+    let request = UpstreamRequest {
+        method,
+        path_and_query: path_q,
+        headers: build_upstream_headers(&state, &parts.headers),
+        body: collected,
+    };
 
     let mut attempt = 0u8;
     loop {
-        let upstream_url = format!("{}{}", state.target_origin, path_q);
-        let cookie_header = {
-            let jar = state.jar.lock().unwrap();
-            jar.header_for(&state.target_url_for(&path_q))
-        };
-
-        let mut rb = state
-            .client
-            .request(method.clone(), &upstream_url)
-            .headers(upstream_headers.clone())
-            .body(collected.clone());
-        if let Some(c) = &cookie_header {
-            rb = rb.header(header::COOKIE, c);
-        }
-
-        let resp = match rb.send().await {
+        let resp = match state.upstream.send(request.clone()).await {
             Ok(r) => r,
             Err(e) => {
                 return Ok(full(
                     StatusCode::BAD_GATEWAY,
-                    &format!("ssoxy: upstream request failed: {e}\n"),
+                    &format!("ssoxy: upstream request failed: {e:#}\n"),
                 ));
             }
         };
 
-        let status = resp.status();
+        let status = resp.status;
         let location = resp
-            .headers()
+            .headers
             .get(header::LOCATION)
             .and_then(|h| h.to_str().ok())
             .map(|s| s.to_string());
         let content_type = resp
-            .headers()
+            .headers
             .get(header::CONTENT_TYPE)
             .and_then(|h| h.to_str().ok())
             .map(|s| s.to_string());
@@ -295,12 +275,17 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<Re
 
         if !suspicious {
             // Fast path: a normal response streams straight through.
-            return Ok(build_streaming_response(&state, resp));
+            return Ok(build_response(&state, status, &resp.headers, resp.body));
         }
 
         // Buffer this (error or redirect) response so we can inspect it and maybe retry.
-        let resp_headers = resp.headers().clone();
-        let body = resp.bytes().await.unwrap_or_default();
+        let resp_headers = resp.headers.clone();
+        let body = resp
+            .body
+            .collect()
+            .await
+            .map(|c| c.to_bytes())
+            .unwrap_or_default();
 
         let observed = Observed {
             status: status.as_u16(),
@@ -311,21 +296,10 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<Re
         };
 
         if detect::is_expired(&observed) {
-            if attempt == 0 {
-                // Chromium writes cookies to disk lazily; re-read once before giving up.
-                if let Ok(fresh) = reload_cookies(&state).await {
-                    let names = {
-                        let mut jar = state.jar.lock().unwrap();
-                        jar.reseed(fresh);
-                        jar.names()
-                    };
-                    log::info!(
-                        "re-read browser cookies ({} present), retrying",
-                        names.len()
-                    );
-                    attempt += 1;
-                    continue;
-                }
+            // The upstream backend re-reads its session once before we give up.
+            if attempt == 0 && state.upstream.refresh().await {
+                attempt += 1;
+                continue;
             }
             // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.
             let login_url = state
@@ -355,16 +329,8 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<Re
     }
 }
 
-impl State {
-    fn target_url_for(&self, path_q: &str) -> Url {
-        // target_origin + path for cookie selection; falls back to the bare target.
-        Url::parse(&format!("{}{}", self.target_origin, path_q))
-            .unwrap_or_else(|_| self.target.clone())
-    }
-}
-
 /// Headers forwarded upstream: inbound minus hop-by-hop/host/auth, plus Origin/Referer/XHR rewrites.
-fn build_upstream_headers(state: &State, inbound: &header::HeaderMap) -> header::HeaderMap {
+fn build_upstream_headers<U>(state: &State<U>, inbound: &header::HeaderMap) -> header::HeaderMap {
     let mut h = inbound.clone();
     for k in [
         header::HOST,
@@ -396,18 +362,12 @@ fn build_upstream_headers(state: &State, inbound: &header::HeaderMap) -> header:
     h
 }
 
-/// Copy response headers to the child, capturing Set-Cookie into the jar (and stripping it) and
-/// rewriting any Location that points at the target back to the local proxy URL.
-fn response_headers(state: &State, src: &header::HeaderMap, dst: &mut header::HeaderMap) {
+/// Copy response headers to the child, dropping `Set-Cookie` (the child never sees the site's
+/// cookies; the upstream backend already captured them) and rewriting any `Location` that points at
+/// the target back to the local proxy URL.
+fn response_headers<U>(state: &State<U>, src: &header::HeaderMap, dst: &mut header::HeaderMap) {
     for (name, value) in src.iter() {
         if name == header::SET_COOKIE {
-            if let Ok(sc) = value.to_str() {
-                state
-                    .jar
-                    .lock()
-                    .unwrap()
-                    .store_set_cookie(&state.target, sc);
-            }
             continue; // stripped from the child's view
         }
         if name == header::LOCATION
@@ -426,23 +386,23 @@ fn response_headers(state: &State, src: &header::HeaderMap, dst: &mut header::He
     }
 }
 
-fn build_streaming_response(state: &State, resp: reqwest::Response) -> Response<RespBody> {
-    let status = resp.status();
+/// Stream an upstream body straight through to the child (the fast path).
+fn build_response<U>(
+    state: &State<U>,
+    status: StatusCode,
+    headers: &header::HeaderMap,
+    body: RespBody,
+) -> Response<RespBody> {
     let mut builder = Response::builder().status(status);
     if let Some(h) = builder.headers_mut() {
-        response_headers(state, resp.headers(), h);
+        response_headers(state, headers, h);
     }
-    use futures_util::StreamExt;
-    let stream = resp
-        .bytes_stream()
-        .map(|r| r.map(Frame::data).map_err(|e| -> BoxErr { Box::new(e) }));
-    builder
-        .body(BodyExt::boxed(StreamBody::new(stream)))
-        .unwrap()
+    builder.body(body).unwrap()
 }
 
-fn build_buffered_response(
-    state: &State,
+/// Return a body that was buffered for inspection (error / redirect responses).
+fn build_buffered_response<U>(
+    state: &State<U>,
     status: StatusCode,
     headers: &header::HeaderMap,
     body: Bytes,
@@ -458,20 +418,6 @@ fn build_buffered_response(
                 .boxed(),
         )
         .unwrap()
-}
-
-async fn reload_cookies(state: &State) -> Result<Vec<Cookie>> {
-    if !state.args.seed_cookie.is_empty() {
-        return Ok(crate::run::parse_seed_cookies(
-            &state.args.seed_cookie,
-            &state.target,
-        ));
-    }
-    let args = state.args.source.clone();
-    let target = state.target.clone();
-    tokio::task::spawn_blocking(move || cookies::load_for(&target, &args).map(|f| f.cookies))
-        .await
-        .context("cookie re-read task panicked")?
 }
 
 #[cfg(test)]

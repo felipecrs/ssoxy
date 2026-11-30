@@ -1,39 +1,135 @@
-//! `run`, `cookies` and `probe` entry points: start the proxy, spawn the child, propagate exit.
-//! OWNER: proxy worker (lead).
+//! Core run entry points: validate, start the proxy, spawn the child, propagate the exit code.
+//! A method binary parses its CLI, builds its [`Upstream`] (or [`CookieSource`]) and hands off
+//! here. OWNER: proxy worker (lead).
 use crate::{
-    config::{Cli, Command, RunArgs},
-    cookies::{self, Cookie},
+    config::RunArgs,
+    cookie::{Cookie, CookieSource, Found, NoCookies},
     expiry::login,
-    probe, proxy,
+    proxy,
+    upstream::{CookieReplayUpstream, Upstream},
 };
 use anyhow::{Context, Result, bail};
+use std::sync::Arc;
 use url::Url;
 
-/// Returns the process exit code.
-pub fn main(cli: Cli) -> Result<u8> {
-    match cli.command {
-        Command::Cookies(src) => {
-            let found = cookies::load_for(&src.target, &src)?;
-            eprintln!("ssoxy: from {}", found.profile);
-            for name in found.cookies.iter().map(|c| &c.name) {
-                println!("{name}");
+/// Run a command against a loopback proxy fulfilled by `upstream`. For methods that proxy through
+/// the browser directly; cookie-extracting methods use [`run_with_cookie_source`] instead. Returns
+/// the process exit code.
+pub async fn run<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
+    ensure_target_reachable(&args)?;
+    serve(args, upstream).await
+}
+
+/// Run a command against a loopback proxy that replays the cookies `source` supplies. The startup
+/// read prints which profile was used and the cookie names (never values); with no session it
+/// opens the login page and returns the error. Returns the process exit code.
+pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>) -> Result<u8> {
+    // Fail before touching any cookie if the command would never reach the proxy.
+    ensure_target_reachable(&args)?;
+
+    let target = args.source.target.clone();
+    let origin = target.origin().ascii_serialization();
+
+    // The hidden --seed-cookie test hook stands in for the real source (no browser read).
+    let seeded = !args.seed_cookie.is_empty();
+    let source: Arc<dyn CookieSource> = if seeded {
+        Arc::new(SeedSource(args.seed_cookie.clone()))
+    } else {
+        source
+    };
+
+    // Seed the jar once. No session means nothing to do, so fail now; when the user is simply not
+    // logged in, open the login page first.
+    let seed = {
+        let s = source.clone();
+        let t = target.clone();
+        let loaded = tokio::task::spawn_blocking(move || s.load(&t))
+            .await
+            .context("cookie read task panicked")?;
+        match loaded {
+            Ok(found) => {
+                if !seeded {
+                    let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
+                    eprintln!(
+                        "ssoxy: sending {} cookie(s) from {} to {origin}: {}",
+                        names.len(),
+                        found.profile,
+                        names.join(", ")
+                    );
+                }
+                found.cookies
             }
-            Ok(0)
+            Err(e) => {
+                if e.is::<NoCookies>() {
+                    let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
+                    login::open_once(&target, &login_url, args.state_dir.as_deref(), args.no_open);
+                }
+                return Err(e);
+            }
         }
-        Command::Run(args) => runtime()?.block_on(run(args)),
-        Command::Probe(args) => runtime()?.block_on(probe::run(args)),
+    };
+
+    let upstream = CookieReplayUpstream::new(target, seed, source)?;
+    serve(args, upstream).await
+}
+
+/// Start the proxy, spawn the child pointed at it, and wait for it to exit or for a shutdown signal.
+async fn serve<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
+    let target = args.source.target.clone();
+    let origin = target.origin().ascii_serialization();
+
+    let secret = random_secret();
+    let proxy = proxy::start(&args, upstream, secret.clone()).await?;
+    let local_url = format!("http://127.0.0.1:{}", proxy.port);
+
+    let mut child = build_child(&args, &origin, &local_url, &secret)
+        .spawn()
+        .with_context(|| format!("spawning child: {}", args.command.join(" ")))?;
+
+    // Wait for the child to exit, or for Ctrl-C/SIGTERM to stop it.
+    let code = tokio::select! {
+        status = child.wait() => exit_code(status.context("waiting on child")?),
+        _ = shutdown_signal() => {
+            let _ = child.start_kill();
+            exit_code(child.wait().await.context("waiting on child after signal")?)
+        }
+    };
+    Ok(code)
+}
+
+/// Fail before starting the command if the target origin appears in neither the command's arguments
+/// nor any --env value, so the command would never reach the proxy.
+fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
+    let origin = args.source.target.origin().ascii_serialization();
+    let hits: usize = args.command[1..]
+        .iter()
+        .chain(args.env.iter().map(|(_, v)| v))
+        .map(|s| replace_origin(s, &origin, "").1)
+        .sum();
+    if hits == 0 {
+        bail!(
+            "{origin} does not appear in the command's arguments or in any --env value, so the \
+             command would never use the proxy. Pass it where the tool takes its URL, for example \
+             `--env SOME_URL={origin}` or `-- some-tool --url {origin}`"
+        );
+    }
+    Ok(())
+}
+
+/// The --seed-cookie test hook as a [`CookieSource`]: host-scope each `name=value` to the target.
+struct SeedSource(Vec<String>);
+
+impl CookieSource for SeedSource {
+    fn load(&self, target: &Url) -> Result<Found> {
+        Ok(Found {
+            profile: "seed cookies".to_string(),
+            cookies: parse_seed_cookies(&self.0, target),
+        })
     }
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("starting tokio runtime")
-}
-
 /// Parse `--seed-cookie name=value` into cookies host-scoped to the target (test/seed path).
-pub fn parse_seed_cookies(specs: &[String], target: &Url) -> Vec<Cookie> {
+fn parse_seed_cookies(specs: &[String], target: &Url) -> Vec<Cookie> {
     let host = target.host_str().unwrap_or("localhost").to_string();
     let secure = target.scheme() == "https";
     specs
@@ -50,74 +146,6 @@ pub fn parse_seed_cookies(specs: &[String], target: &Url) -> Vec<Cookie> {
             partition_key: None,
         })
         .collect()
-}
-
-async fn run(args: RunArgs) -> Result<u8> {
-    let target = args.source.target.clone();
-    let origin = target.origin().ascii_serialization();
-
-    // Fail before touching any cookie if the command would never reach the proxy.
-    let hits: usize = args.command[1..]
-        .iter()
-        .chain(args.env.iter().map(|(_, v)| v))
-        .map(|s| replace_origin(s, &origin, "").1)
-        .sum();
-    if hits == 0 {
-        bail!(
-            "{origin} does not appear in the command's arguments or in any --env value, so the \
-             command would never use the proxy. Pass it where the tool takes its URL, for example \
-             `--env SOME_URL={origin}` or `-- some-tool --url {origin}`"
-        );
-    }
-
-    // Seed the jar from the test/seed cookies or the browser. No session means nothing to do, so
-    // fail now; when the user is simply not logged in, open the login page first.
-    let seed = if !args.seed_cookie.is_empty() {
-        parse_seed_cookies(&args.seed_cookie, &target)
-    } else {
-        let src = args.source.clone();
-        let t = target.clone();
-        let loaded = tokio::task::spawn_blocking(move || cookies::load_for(&t, &src))
-            .await
-            .context("cookie read task panicked")?;
-        match loaded {
-            Ok(found) => {
-                let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
-                eprintln!(
-                    "ssoxy: sending {} cookie(s) from {} to {origin}: {}",
-                    names.len(),
-                    found.profile,
-                    names.join(", ")
-                );
-                found.cookies
-            }
-            Err(e) => {
-                if e.is::<cookies::NoCookies>() {
-                    let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
-                    login::open_once(&target, &login_url, args.state_dir.as_deref(), args.no_open);
-                }
-                return Err(e);
-            }
-        }
-    };
-
-    let secret = random_secret();
-    let proxy = proxy::start(&args, seed, secret.clone()).await?;
-    let local_url = format!("http://127.0.0.1:{}", proxy.port);
-
-    let mut child = build_child(&args, &origin, &local_url, &secret)
-        .spawn()
-        .with_context(|| format!("spawning child: {}", args.command.join(" ")))?;
-
-    // Wait for the child to exit, or for Ctrl-C/SIGTERM to stop it.
-    let code = tokio::select! {
-        status = child.wait() => exit_code(status.context("waiting on child")?),
-        _ = shutdown_signal() => {
-            let _ = child.start_kill();
-            exit_code(child.wait().await.context("waiting on child after signal")?)
-        }
-    };
-    Ok(code)
 }
 
 fn build_child(

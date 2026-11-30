@@ -1,6 +1,6 @@
 //! Tests for session-expiry detection and the login dedupe.
-use ssoxy::expiry::detect::{Observed, is_expired};
-use ssoxy::expiry::login::open_once;
+use ssoxy_core::expiry::detect::{Observed, is_expired};
+use ssoxy_core::expiry::login::open_once;
 use url::Url;
 
 fn obs<'a>(

@@ -1,39 +1,37 @@
-//! Browser cookie extraction. OWNER: cookies worker.
-//! `load_for` reads+decrypts the browser store (blocking; call from spawn_blocking) and returns exactly
-//! the cookies the browser would send to `target` (RFC 6265 selection, incl. CHIPS partitioned).
+//! ssoxy, method 1: read and decrypt the browser's own cookie store, then replay those cookies.
+//! OWNER: cookies worker.
+//!
+//! [`load_for`] reads+decrypts the store (blocking; core calls it from a blocking thread) and
+//! returns exactly the cookies the browser would send to `target` (RFC 6265 selection via
+//! [`ssoxy_core::cookie::select_cookies`], incl. CHIPS partitioned). [`RookieSource`] wraps it as a
+//! [`CookieSource`] so core can replay the cookies and re-read them after an auth failure.
+//!
+//! This is the only crate that links `rookie-cookies`, and the only one with the `app-bound`
+//! feature: its Windows v20 path decrypts cookies by impersonating SYSTEM through `lsass.exe`, and
+//! keeping it here keeps that code and its dependencies out of every other method binary.
 //! Cookie values must never reach logs/Debug output/errors/disk.
-use crate::config::{BrowserKind, SourceArgs};
 use anyhow::{Context, Result, bail};
-use std::time::{SystemTime, UNIX_EPOCH};
+use ssoxy_core::{
+    config::{BrowserKind, SourceArgs},
+    cookie::{Cookie, CookieSource, Found, NoCookies, select_cookies},
+};
 use url::{Host, Url};
 
-/// A cookie as stored by a browser. `Debug` redacts `value`.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Cookie {
-    pub name: String,
-    pub value: String,
-    /// As stored: a leading '.' means a domain cookie, otherwise host-only.
-    pub domain: String,
-    pub path: String,
-    pub secure: bool,
-    pub http_only: bool,
-    /// Unix seconds; None = session cookie.
-    pub expires: Option<i64>,
-    /// CHIPS: top-level site the cookie is partitioned under, if any.
-    pub partition_key: Option<String>,
+/// The cookie-database method as a [`CookieSource`]: read and decrypt the named browser's store.
+pub struct RookieSource {
+    src: SourceArgs,
 }
 
-impl std::fmt::Debug for Cookie {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Cookie({} @ {}{})", self.name, self.domain, self.path)
+impl RookieSource {
+    pub fn new(src: SourceArgs) -> Self {
+        Self { src }
     }
 }
 
-/// The cookies to send, and the browser profile they came from.
-pub struct Found {
-    /// `<browser> <profile path>`, for the message ssoxy prints at startup.
-    pub profile: String,
-    pub cookies: Vec<Cookie>,
+impl CookieSource for RookieSource {
+    fn load(&self, target: &Url) -> Result<Found> {
+        load_for(target, &self.src)
+    }
 }
 
 /// Reads the cookie store of the browser named in `src` and returns exactly the cookies it would
@@ -41,7 +39,7 @@ pub struct Found {
 /// or more than one, has cookies for the target: ssoxy never runs without a session, and never
 /// guesses which profile you meant.
 ///
-/// Blocking (SQLite + decryption); call from `spawn_blocking`.
+/// Blocking (SQLite + decryption); core calls it from a blocking thread.
 pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
     let host = match target.host() {
         Some(Host::Domain(d)) => d.to_owned(),
@@ -135,18 +133,6 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
     .into())
 }
 
-/// No profile had cookies for the target and nothing failed to read: the user is not logged in.
-#[derive(Debug)]
-pub struct NoCookies(String);
-
-impl std::fmt::Display for NoCookies {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for NoCookies {}
-
 /// One line per profile rookie scanned, with the issues it reported (never cookie values).
 fn diagnose(report: &rookie_cookies::report::ExtractionReport, browser: &str) -> String {
     let issue = |i: &rookie_cookies::report::ExtractionIssue| {
@@ -189,98 +175,6 @@ fn label(p: &rookie_cookies::report::ProfileExtraction) -> String {
 /// reported as an error, but nothing failed.
 fn relevant(i: &rookie_cookies::report::ExtractionIssue) -> bool {
     i.code.as_str() != "profile_excluded_service_directory"
-}
-
-/// RFC 6265 request-selection over an arbitrary cookie set: the cookies the browser would attach to
-/// a top-level request to `target`. Pure and deterministic — the unit-tested core of `load_for`
-/// (which cannot itself be fixture-tested, see `tests/cookie_selection.rs`).
-pub fn select_cookies(target: &Url, cookies: Vec<Cookie>) -> Vec<Cookie> {
-    let host = target.host_str().unwrap_or_default().to_ascii_lowercase();
-    let path = match target.path() {
-        "" => "/",
-        p => p,
-    };
-    let secure_req = matches!(target.scheme(), "https" | "wss");
-    let now = now_unix();
-
-    cookies
-        .into_iter()
-        .filter(|c| {
-            if let Some(exp) = c.expires
-                && exp <= now
-            {
-                return false; // expired; session cookies (None) stay
-            }
-            if c.secure && !secure_req {
-                return false;
-            }
-            if !domain_match(&host, &c.domain) {
-                return false;
-            }
-            if !path_match(path, &c.path) {
-                return false;
-            }
-            // CHIPS: a partitioned cookie is only sent when the top-level site matches its
-            // partition. ssoxy proxies `target` as the top-level site, so compare against `host`.
-            if let Some(pk) = &c.partition_key
-                && !domain_match(&host, site_host(pk))
-            {
-                return false;
-            }
-            true
-        })
-        .collect()
-}
-
-/// RFC 6265 domain-match. `cookie_domain` keeps its stored form: a leading '.' marks a domain
-/// (subdomain) cookie, otherwise it is host-only (exact host only).
-fn domain_match(host: &str, cookie_domain: &str) -> bool {
-    let host_only = !cookie_domain.starts_with('.');
-    let dom = cookie_domain.trim_start_matches('.').to_ascii_lowercase();
-    if host_only {
-        return host == dom;
-    }
-    host == dom || (host.len() > dom.len() && host.ends_with(&format!(".{dom}")))
-}
-
-/// RFC 6265 path-match of a request path against a cookie's Path.
-fn path_match(req_path: &str, cookie_path: &str) -> bool {
-    let cp = if cookie_path.is_empty() {
-        "/"
-    } else {
-        cookie_path
-    };
-    if req_path == cp {
-        return true;
-    }
-    if let Some(rest) = req_path.strip_prefix(cp) {
-        return cp.ends_with('/') || rest.starts_with('/');
-    }
-    false
-}
-
-/// Host portion of a CHIPS partition site, e.g. "https://sub.example.com" → "sub.example.com".
-fn site_host(site: &str) -> &str {
-    site.rsplit("://")
-        .next()
-        .unwrap_or(site)
-        .split('/')
-        .next()
-        .unwrap_or(site)
-}
-
-/// Domain hints passed to rookie to narrow the DB scan. We give every suffix of `host` down to two
-/// labels so rookie returns the target's cookies AND any parent-domain cookies; `select_cookies`
-/// then filters authoritatively. (rookie's own filter keeps a cookie whose host equals or is a
-/// subdomain of a hint, so a broader-than-needed hint only over-fetches — never under-fetches.)
-fn domain_hints(host: &str) -> Vec<String> {
-    let labels: Vec<&str> = host.split('.').collect();
-    if labels.len() <= 2 {
-        return vec![host.to_owned()];
-    }
-    (0..=labels.len() - 2)
-        .map(|i| labels[i..].join("."))
-        .collect()
 }
 
 /// Maps one rookie cookie into ours.
@@ -348,9 +242,16 @@ fn issues(
         .filter(|i| relevant(i))
 }
 
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+/// Domain hints passed to rookie to narrow the DB scan. We give every suffix of `host` down to two
+/// labels so rookie returns the target's cookies AND any parent-domain cookies; `select_cookies`
+/// then filters authoritatively. (rookie's own filter keeps a cookie whose host equals or is a
+/// subdomain of a hint, so a broader-than-needed hint only over-fetches — never under-fetches.)
+fn domain_hints(host: &str) -> Vec<String> {
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() <= 2 {
+        return vec![host.to_owned()];
+    }
+    (0..=labels.len() - 2)
+        .map(|i| labels[i..].join("."))
+        .collect()
 }

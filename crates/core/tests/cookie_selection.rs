@@ -6,8 +6,8 @@
 //! OS-specific (Windows requires a Local State key even for the plaintext read path), so per the
 //! task we factor selection into `select_cookies` and test that directly; there is no
 //! `tests/fixtures/`.
-use ssoxy::cookies::{Cookie, select_cookies};
-use ssoxy::jar::Jar;
+use ssoxy_core::cookie::{Cookie, select_cookies};
+use ssoxy_core::jar::Jar;
 use url::Url;
 
 const FAR_FUTURE: i64 = 4_102_444_800; // 2100-01-01

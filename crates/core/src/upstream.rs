@@ -1,0 +1,157 @@
+//! The method seam: how a proxied request is fulfilled.
+//!
+//! Core's proxy loop is generic over [`Upstream`]. Cookie-replay methods (read cookies, send them
+//! with a normal HTTP client) reuse the built-in [`CookieReplayUpstream`], fed by a
+//! [`CookieSource`]. Methods that proxy through the browser itself implement [`Upstream`] directly.
+use crate::{
+    cookie::{Cookie, CookieSource},
+    jar::Jar,
+};
+use anyhow::{Context, Result};
+use bytes::Bytes;
+use futures_util::StreamExt;
+use http_body_util::{BodyExt, StreamBody, combinators::BoxBody};
+use hyper::{
+    Method, StatusCode,
+    body::Frame,
+    header::{self, HeaderMap},
+};
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+};
+use url::Url;
+
+pub type BoxErr = Box<dyn std::error::Error + Send + Sync>;
+pub type RespBody = BoxBody<Bytes, BoxErr>;
+
+/// One request to fulfill upstream. Headers are already sanitized by core (hop-by-hop, `Host`, the
+/// client's `Origin`/`Cookie`/`Authorization` removed; the target `Origin`/`Referer` and the XHR
+/// header set). `path_and_query` is appended to the target origin.
+#[derive(Clone)]
+pub struct UpstreamRequest {
+    pub method: Method,
+    pub path_and_query: String,
+    pub headers: HeaderMap,
+    pub body: Bytes,
+}
+
+/// One upstream response. `body` streams; core buffers it only when the response looks like an
+/// expired session (to inspect and maybe retry). `headers` may still carry `Set-Cookie`; core
+/// strips it from the child's view.
+pub struct UpstreamResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: RespBody,
+}
+
+/// How a proxied request is fulfilled. Core's proxy loop is generic over this.
+pub trait Upstream: Send + Sync + 'static {
+    /// Fulfill one proxied request.
+    fn send(&self, req: UpstreamRequest) -> impl Future<Output = Result<UpstreamResponse>> + Send;
+
+    /// Try to recover a possibly-expired session before the proxy retries once, returning whether a
+    /// retry is worth attempting. Cookie-replay re-reads the browser (Chromium writes cookies to
+    /// disk lazily, so a session just refreshed can take a moment to appear); the default does
+    /// nothing, which suits a backend that always proxies through a live browser.
+    fn refresh(&self) -> impl Future<Output = bool> + Send {
+        async { false }
+    }
+}
+
+/// Core's built-in [`Upstream`]: replay cookies from a [`CookieSource`] through a normal HTTP
+/// client. Shared by every cookie-extracting method; the method differs only in the source.
+pub struct CookieReplayUpstream {
+    target: Url,
+    /// `scheme://host[:port]` of the target, with no trailing slash.
+    target_origin: String,
+    jar: Mutex<Jar>,
+    client: reqwest::Client,
+    source: Arc<dyn CookieSource>,
+}
+
+impl CookieReplayUpstream {
+    /// `seed` is the cookies read at startup; `source` re-reads them after an auth failure.
+    pub fn new(target: Url, seed: Vec<Cookie>, source: Arc<dyn CookieSource>) -> Result<Self> {
+        let target_origin = target.origin().ascii_serialization();
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .context("building upstream HTTP client")?;
+        Ok(Self {
+            target,
+            target_origin,
+            jar: Mutex::new(Jar::new(seed)),
+            client,
+            source,
+        })
+    }
+
+    fn target_url_for(&self, path_q: &str) -> Url {
+        // target_origin + path for cookie selection; falls back to the bare target.
+        Url::parse(&format!("{}{}", self.target_origin, path_q))
+            .unwrap_or_else(|_| self.target.clone())
+    }
+}
+
+impl Upstream for CookieReplayUpstream {
+    async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
+        let upstream_url = format!("{}{}", self.target_origin, req.path_and_query);
+        let cookie_header = {
+            let jar = self.jar.lock().unwrap();
+            jar.header_for(&self.target_url_for(&req.path_and_query))
+        };
+
+        let mut rb = self
+            .client
+            .request(req.method, &upstream_url)
+            .headers(req.headers)
+            .body(req.body);
+        if let Some(c) = cookie_header {
+            rb = rb.header(header::COOKIE, c);
+        }
+        let resp = rb.send().await.context("upstream request failed")?;
+
+        // Capture every Set-Cookie into the jar so session changes persist; core strips them from
+        // the child's view.
+        {
+            let mut jar = self.jar.lock().unwrap();
+            for v in resp.headers().get_all(header::SET_COOKIE) {
+                if let Ok(sc) = v.to_str() {
+                    jar.store_set_cookie(&self.target, sc);
+                }
+            }
+        }
+
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let stream = resp
+            .bytes_stream()
+            .map(|r| r.map(Frame::data).map_err(|e| -> BoxErr { Box::new(e) }));
+        Ok(UpstreamResponse {
+            status,
+            headers,
+            body: BodyExt::boxed(StreamBody::new(stream)),
+        })
+    }
+
+    async fn refresh(&self) -> bool {
+        let source = self.source.clone();
+        let target = self.target.clone();
+        match tokio::task::spawn_blocking(move || source.load(&target)).await {
+            Ok(Ok(found)) => {
+                let names = {
+                    let mut jar = self.jar.lock().unwrap();
+                    jar.reseed(found.cookies);
+                    jar.names()
+                };
+                log::info!(
+                    "re-read browser cookies ({} present), retrying",
+                    names.len()
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+}

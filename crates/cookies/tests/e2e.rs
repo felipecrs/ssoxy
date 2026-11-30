@@ -1,10 +1,11 @@
-//! End-to-end tests: the real `ssoxy` binary wraps the hidden `probe` client, pointed at the local
-//! fake upstream in `common`. No browser is involved: the jar is seeded with `--seed-cookie`.
-mod common;
+//! End-to-end tests: the real `ssoxy-cookies` binary wraps the hidden `probe` client, pointed at
+//! the fake upstream from core's shared test harness. No browser is involved: the jar is seeded
+//! with `--seed-cookie`.
+use ssoxy_core::testkit as common;
 
 use std::process::{Command, Output, Stdio};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-cookies");
 
 /// Run `ssoxy <args>` with an isolated state dir.
 fn run(args: &[&str]) -> (Output, tempfile::TempDir) {
@@ -31,13 +32,17 @@ const REQUIRED: [&str; 7] = [
 
 /// `ssoxy run <up> --env SSOXY_PROBE_URL=<up> <REQUIRED> <extra> -- ssoxy probe --bearer-env
 /// SSOXY_TOKEN <probe>`: the probe sends the token as a Bearer, as most clients would.
-fn run_probe(up: &common::Upstream, extra: &[&str], probe: &[&str]) -> (Output, tempfile::TempDir) {
+fn run_probe(
+    up: &common::FakeUpstream,
+    extra: &[&str],
+    probe: &[&str],
+) -> (Output, tempfile::TempDir) {
     run_probe_with(up, extra, &["--bearer-env", "SSOXY_TOKEN"], probe)
 }
 
 /// Like [`run_probe`], with `auth` choosing how (or whether) the probe sends the token.
 fn run_probe_with(
-    up: &common::Upstream,
+    up: &common::FakeUpstream,
     extra: &[&str],
     auth: &[&str],
     probe: &[&str],

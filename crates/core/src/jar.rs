@@ -1,6 +1,6 @@
 //! In-memory per-run cookie jar. OWNER: cookies worker.
 //! Seeded from the browser, updated from upstream Set-Cookie, re-seedable after a browser re-read.
-use crate::cookies::Cookie;
+use crate::cookie::Cookie;
 use cookie_store::CookieStore;
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;

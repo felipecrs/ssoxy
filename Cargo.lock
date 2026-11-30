@@ -2580,7 +2580,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "ssoxy"
+name = "ssoxy-cookies"
+version = "0.0.0-development"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "rookie-cookies",
+ "serde_json",
+ "ssoxy-core",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "ssoxy-core"
 version = "0.0.0-development"
 dependencies = [
  "anyhow",
@@ -2594,11 +2609,9 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "libc",
  "log",
  "open",
  "reqwest",
- "rookie-cookies",
  "serde_json",
  "tempfile",
  "tokio",

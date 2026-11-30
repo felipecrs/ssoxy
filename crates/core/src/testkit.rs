@@ -12,17 +12,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 
-pub struct Upstream {
+pub struct FakeUpstream {
     pub port: u16,
 }
 
-impl Upstream {
+impl FakeUpstream {
     pub fn origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 }
 
-pub fn start() -> Upstream {
+pub fn start() -> FakeUpstream {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -47,7 +47,7 @@ pub fn start() -> Upstream {
             }
         });
     });
-    Upstream {
+    FakeUpstream {
         port: rx.recv().unwrap(),
     }
 }

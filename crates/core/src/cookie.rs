@@ -1,0 +1,145 @@
+//! Method-independent cookie types and RFC 6265 request-selection.
+//!
+//! A cookie-extracting method (reading the browser store, DevTools, ...) supplies cookies through
+//! the [`CookieSource`] seam; core replays them with [`crate::upstream::CookieReplayUpstream`].
+//! Cookie values must never reach logs, `Debug` output, errors or disk.
+use anyhow::Result;
+use std::time::{SystemTime, UNIX_EPOCH};
+use url::Url;
+
+/// A cookie as stored by a browser. `Debug` redacts `value`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+    /// As stored: a leading '.' means a domain cookie, otherwise host-only.
+    pub domain: String,
+    pub path: String,
+    pub secure: bool,
+    pub http_only: bool,
+    /// Unix seconds; None = session cookie.
+    pub expires: Option<i64>,
+    /// CHIPS: top-level site the cookie is partitioned under, if any.
+    pub partition_key: Option<String>,
+}
+
+impl std::fmt::Debug for Cookie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Cookie({} @ {}{})", self.name, self.domain, self.path)
+    }
+}
+
+/// The cookies to send, and the profile they came from.
+pub struct Found {
+    /// A human label for the source, for the message ssoxy prints at startup (e.g.
+    /// `<browser> <profile path>`). Never contains cookie values.
+    pub profile: String,
+    pub cookies: Vec<Cookie>,
+}
+
+/// A method that supplies the cookies to send to a target. Implemented per method (method 1 reads
+/// the browser store; method 3 will read DevTools); core replays whatever it returns. Blocking
+/// (DB read + decryption): core calls it from a blocking thread. Return a [`NoCookies`] error when
+/// there is simply no session yet, so core can open the login page instead of failing hard.
+pub trait CookieSource: Send + Sync + 'static {
+    fn load(&self, target: &Url) -> Result<Found>;
+}
+
+/// No profile had cookies for the target and nothing failed to read: the user is not logged in.
+/// Core treats this specially (open the login page) rather than as a plain error.
+#[derive(Debug)]
+pub struct NoCookies(pub String);
+
+impl std::fmt::Display for NoCookies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoCookies {}
+
+/// RFC 6265 request-selection over an arbitrary cookie set: the cookies the browser would attach to
+/// a top-level request to `target`. Pure and deterministic — the unit-tested core of every cookie
+/// source (sources that read a real browser cannot themselves be fixture-tested; see
+/// `tests/cookie_selection.rs`).
+pub fn select_cookies(target: &Url, cookies: Vec<Cookie>) -> Vec<Cookie> {
+    let host = target.host_str().unwrap_or_default().to_ascii_lowercase();
+    let path = match target.path() {
+        "" => "/",
+        p => p,
+    };
+    let secure_req = matches!(target.scheme(), "https" | "wss");
+    let now = now_unix();
+
+    cookies
+        .into_iter()
+        .filter(|c| {
+            if let Some(exp) = c.expires
+                && exp <= now
+            {
+                return false; // expired; session cookies (None) stay
+            }
+            if c.secure && !secure_req {
+                return false;
+            }
+            if !domain_match(&host, &c.domain) {
+                return false;
+            }
+            if !path_match(path, &c.path) {
+                return false;
+            }
+            // CHIPS: a partitioned cookie is only sent when the top-level site matches its
+            // partition. ssoxy proxies `target` as the top-level site, so compare against `host`.
+            if let Some(pk) = &c.partition_key
+                && !domain_match(&host, site_host(pk))
+            {
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
+/// RFC 6265 domain-match. `cookie_domain` keeps its stored form: a leading '.' marks a domain
+/// (subdomain) cookie, otherwise it is host-only (exact host only).
+fn domain_match(host: &str, cookie_domain: &str) -> bool {
+    let host_only = !cookie_domain.starts_with('.');
+    let dom = cookie_domain.trim_start_matches('.').to_ascii_lowercase();
+    if host_only {
+        return host == dom;
+    }
+    host == dom || (host.len() > dom.len() && host.ends_with(&format!(".{dom}")))
+}
+
+/// RFC 6265 path-match of a request path against a cookie's Path.
+fn path_match(req_path: &str, cookie_path: &str) -> bool {
+    let cp = if cookie_path.is_empty() {
+        "/"
+    } else {
+        cookie_path
+    };
+    if req_path == cp {
+        return true;
+    }
+    if let Some(rest) = req_path.strip_prefix(cp) {
+        return cp.ends_with('/') || rest.starts_with('/');
+    }
+    false
+}
+
+/// Host portion of a CHIPS partition site, e.g. "https://sub.example.com" → "sub.example.com".
+fn site_host(site: &str) -> &str {
+    site.rsplit("://")
+        .next()
+        .unwrap_or(site)
+        .split('/')
+        .next()
+        .unwrap_or(site)
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
