@@ -2788,6 +2788,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "hyper",
+ "open",
  "serde_json",
  "ssoxy-cdp",
  "ssoxy-core",
@@ -2806,6 +2807,7 @@ dependencies = [
  "libc",
  "serde_json",
  "ssoxy-core",
+ "tempfile",
  "tungstenite",
  "windows-sys 0.61.2",
 ]

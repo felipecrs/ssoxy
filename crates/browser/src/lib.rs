@@ -16,6 +16,7 @@ use hyper::{
     StatusCode,
     header::{self, HeaderMap, HeaderName, HeaderValue},
 };
+use ssoxy_cdp as cdp;
 use ssoxy_core::cookie::NoCookies;
 use ssoxy_core::upstream::{BoxErr, RespBody, Upstream, UpstreamRequest, UpstreamResponse};
 use std::sync::Arc;
@@ -87,6 +88,22 @@ impl Upstream for BrowserUpstream {
             headers,
             body: full(fetched.body),
         })
+    }
+
+    fn open_login(&self, login_url: &Url) {
+        // Open the login page in the browser ssoxy drives, not the system default: this method's
+        // session lives in that browser, so logging in anywhere else does not fix it. A second
+        // launch of the same browser opens a tab in the already-running one.
+        match cdp::executable(self.relay.browser()) {
+            Ok(exe) => {
+                let _ = std::process::Command::new(exe)
+                    .arg(login_url.as_str())
+                    .spawn();
+            }
+            Err(_) => {
+                let _ = open::that(login_url.as_str());
+            }
+        }
     }
 }
 

@@ -13,7 +13,7 @@ use ssoxy_cdp::{self as cdp, APPROVAL};
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::NoCookies;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -165,6 +165,11 @@ impl Relay {
         unreachable!("the loop returns on its second pass")
     }
 
+    /// The browser this relay drives, so the caller can open the login page in the same one.
+    pub fn browser(&self) -> BrowserKind {
+        self.browser
+    }
+
     /// Closes the tab if ssoxy opened it, or detaches from the user's tab. Dropping the relay
     /// then closes the connection, and the browser's "controlled" banner goes away.
     pub async fn close(&self) {
@@ -314,6 +319,9 @@ struct Socket {
     out: mpsc::UnboundedSender<Message>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     next_id: AtomicU64,
+    /// Set once the reader task sees the connection end, so a later request fails fast instead of
+    /// waiting out the full request timeout against a browser that is no longer there.
+    closed: Arc<AtomicBool>,
 }
 
 impl Socket {
@@ -344,7 +352,9 @@ impl Socket {
             let _ = sink.close().await; // the relay was dropped
         });
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>> = Arc::default();
+        let closed: Arc<AtomicBool> = Arc::default();
         let waiting = pending.clone();
+        let reader_closed = closed.clone();
         tokio::spawn(async move {
             while let Some(Ok(msg)) = stream.next().await {
                 let Message::Text(text) = msg else { continue };
@@ -358,12 +368,14 @@ impl Socket {
                     let _ = tx.send(v);
                 }
             }
+            reader_closed.store(true, Ordering::Relaxed); // later calls bail at once
             lock(&waiting).clear(); // every caller still waiting gets `Closed`
         });
         Ok(Socket {
             out,
             pending,
             next_id: AtomicU64::new(0),
+            closed,
         })
     }
 
@@ -374,6 +386,10 @@ impl Socket {
         session: Option<&str>,
         timeout: Duration,
     ) -> Result<Value> {
+        // The connection is gone; do not register a request that nothing will ever answer.
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(cdp::Stop::Closed.into());
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
         lock(&self.pending).insert(id, tx);

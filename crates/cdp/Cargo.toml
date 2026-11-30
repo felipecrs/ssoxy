@@ -18,6 +18,8 @@ serde_json = "1"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # Locating the browser's executable and default user data directory.
 dirs = "6"
+# A private, uniquely named throwaway profile for the policy check.
+tempfile = "3"
 
 # Passing the DevTools pipe to the browser: fds 3 and 4 on Unix, inheritable handles on Windows.
 [target.'cfg(unix)'.dependencies]

@@ -56,8 +56,11 @@ pub fn connect_error(browser: BrowserKind, e: ConnectError) -> anyhow::Error {
 /// DevTools policy set only for a signed-in account's profile is not seen here.
 pub fn check_policies(browser: BrowserKind) -> Result<()> {
     let exe = executable(browser)?;
-    let dir = std::env::temp_dir().join(format!("ssoxy-policy-check-{}", std::process::id()));
-    let checked = Browser::launch(&exe, &dir, &["--headless"]).and_then(|mut b| {
+    // A uniquely named, private temp dir removed on drop: two concurrent checks never share a
+    // directory, and nothing can pre-create a guessable path under the system temp dir.
+    let dir =
+        tempfile::TempDir::new().context("creating a temporary profile for the policy check")?;
+    let checked = Browser::launch(&exe, dir.path(), &["--headless"]).and_then(|mut b| {
         let t = Duration::from_secs(20);
         let page = b
             .session
@@ -67,7 +70,6 @@ pub fn check_policies(browser: BrowserKind) -> Result<()> {
         b.close();
         Ok(allowed)
     });
-    let _ = std::fs::remove_dir_all(&dir);
     match checked {
         Ok(true) => Ok(()),
         Ok(false) => Err(policy_error(browser, DEVTOOLS)),

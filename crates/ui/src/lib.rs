@@ -28,6 +28,9 @@ use url::Url;
 pub struct ScreenUpstream {
     target_origin: String,
     opts: ScreenOptions,
+    /// One request at a time: attach mode types into the focused window and reads a single window,
+    /// so two in flight would interleave keystrokes and read each other's page.
+    gate: tokio::sync::Mutex<()>,
 }
 
 impl ScreenUpstream {
@@ -35,6 +38,7 @@ impl ScreenUpstream {
         Self {
             target_origin: target.origin().ascii_serialization(),
             opts,
+            gate: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -51,6 +55,8 @@ impl Upstream for ScreenUpstream {
         }
         let url = Url::parse(&format!("{}{}", self.target_origin, req.path_and_query))
             .map_err(|e| anyhow!("building the target URL: {e}"))?;
+        // Held across the whole browser interaction so requests never interleave.
+        let _serial = self.gate.lock().await;
         let opts = self.opts.clone();
         // fetch drives the browser and reads UIA; both block, so run it off the async runtime. An
         // error (logged-out, unreadable) propagates as an upstream failure, which the proxy answers

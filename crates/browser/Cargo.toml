@@ -33,6 +33,8 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 # Response bodies travel base64-encoded in one CDP message.
 base64 = "0.22"
+# Opening the login page in the selected browser falls back to the system opener.
+open = "5"
 
 [dev-dependencies]
 ssoxy-core = { path = "../core", features = ["testkit"] }

@@ -132,15 +132,50 @@ pub fn load_for(target: &Url) -> Result<Found> {
     })
 }
 
+/// How long to wait for the host's answer before giving up, so a wedged host never hangs ssoxy
+/// forever. The Unix socket enforces it with a read timeout; the Windows named-pipe client has no
+/// read timeout, so [`read_answer`] bounds the read itself.
+const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn ask(target: &Url) -> Result<Reply> {
     let mut conn = connect().map_err(not_connected)?;
     let request = serde_json::json!({ "url": target.as_str() }).to_string();
     conn.write_all(&encode(request.as_bytes()))
         .context("sending the request to the ssoxy native host")?;
-    let body = read_frame(&mut conn)
-        .context("reading the answer of the ssoxy native host")?
-        .context("the ssoxy native host closed the connection without answering")?;
+    let body = read_answer(conn)?;
     serde_json::from_slice(&body).context("the ssoxy native host sent a malformed answer")
+}
+
+#[cfg(unix)]
+fn read_answer(mut conn: std::os::unix::net::UnixStream) -> Result<Vec<u8>> {
+    read_frame(&mut conn)
+        .context("reading the answer of the ssoxy native host")?
+        .context("the ssoxy native host closed the connection without answering")
+}
+
+#[cfg(windows)]
+fn read_answer(conn: std::fs::File) -> Result<Vec<u8>> {
+    // A std File on a named pipe has no read timeout, so read on a worker thread and give up after
+    // the same window the Unix socket uses, rather than hanging forever on a host that never
+    // answers or closes. ssoxy is short-lived, so a blocked reader thread goes with the process.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut conn = conn;
+        let _ = tx.send(read_frame(&mut conn));
+    });
+    match rx.recv_timeout(ANSWER_TIMEOUT) {
+        Ok(Ok(Some(body))) => Ok(body),
+        Ok(Ok(None)) => {
+            anyhow::bail!("the ssoxy native host closed the connection without answering")
+        }
+        Ok(Err(e)) => {
+            Err(anyhow::Error::new(e)).context("reading the answer of the ssoxy native host")
+        }
+        Err(_) => anyhow::bail!(
+            "the ssoxy native host did not answer within {}s",
+            ANSWER_TIMEOUT.as_secs()
+        ),
+    }
 }
 
 /// Why nothing is listening, as precisely as ssoxy can tell from outside the browser.
@@ -186,7 +221,7 @@ fn endpoint() -> io::Result<std::path::PathBuf> {
 #[cfg(unix)]
 fn connect() -> io::Result<std::os::unix::net::UnixStream> {
     let conn = std::os::unix::net::UnixStream::connect(endpoint()?)?;
-    conn.set_read_timeout(Some(std::time::Duration::from_secs(60)))?;
+    conn.set_read_timeout(Some(ANSWER_TIMEOUT))?;
     Ok(conn)
 }
 
