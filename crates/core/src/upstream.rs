@@ -159,6 +159,12 @@ impl Upstream for CookieReplayUpstream {
         {
             return outcome;
         }
+        // Record the attempt before the read, while still holding the guard. If the request that
+        // triggered this refresh is cancelled mid-read (hyper drops the handler ~13 ms after the
+        // client hangs up), the guard is released but this entry stays, so the next failure within
+        // the cooldown reuses it instead of starting a second browser read and a second Allow
+        // dialog. The cancelled read keeps running to completion detached; its result is discarded.
+        *last = Some((std::time::Instant::now(), false));
         let source = self.source.clone();
         let target = self.target.clone();
         let outcome = match tokio::task::spawn_blocking(move || source.load(&target)).await {
