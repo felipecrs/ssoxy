@@ -279,7 +279,8 @@ fn check_policies(browser: BrowserKind) -> Result<()> {
 
 fn policy_error(browser: BrowserKind, policy: &str) -> anyhow::Error {
     anyhow!(
-        "your organization disallows {} in {} (the {policy} policy), so ssoxy cannot read cookies          through DevTools, and does not work around it. See {}://policy.",
+        "your organization disallows {} in {} (the {policy} policy), so ssoxy cannot read cookies \
+         through DevTools, and does not work around it. See {}://policy.",
         if policy == DEVTOOLS {
             "DevTools"
         } else {
