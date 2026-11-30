@@ -5,10 +5,11 @@ use url::Url;
 
 const COOLDOWN_SECS: i64 = 60;
 
-/// Opens `login_url` unless another wrapper opened one for `target` within the cooldown
-/// (timestamp file under the OS cache dir; `dir` overrides it for tests).
-/// Returns true if this call won the dedupe (and, unless `no_open`, opened the browser).
-pub fn open_once(target: &Url, login_url: &Url, dir: Option<&Path>, no_open: bool) -> bool {
+/// Runs `open` to open the login page unless another wrapper opened one for `target` within the
+/// cooldown (timestamp file under the OS cache dir; `dir` overrides it for tests). The method
+/// supplies `open` (which browser, which profile); `no_open` suppresses it for tests.
+/// Returns true if this call won the dedupe (and, unless `no_open`, ran `open`).
+pub fn open_once(target: &Url, dir: Option<&Path>, no_open: bool, open: impl FnOnce()) -> bool {
     let Some(base) = cache_base(dir) else {
         return false;
     };
@@ -29,7 +30,7 @@ pub fn open_once(target: &Url, login_url: &Url, dir: Option<&Path>, no_open: boo
         return false;
     }
     if !no_open {
-        let _ = open::that(login_url.as_str());
+        open();
     }
     true
 }

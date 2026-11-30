@@ -3,7 +3,7 @@
 //! simulate redirects, Set-Cookie, a lazily-recovering session (flaky), and a permanently expired
 //! one. Runs on its own thread + runtime so it stays up while the external `ssoxy` process runs.
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, header};
@@ -11,6 +11,11 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
+
+/// Cookie values set by `/login`, distinct enough to search for in output. Read by the
+/// cookie-extracting methods' end-to-end tests.
+pub const SESSION_VALUE: &str = "sid-7c1f0e";
+pub const PERSISTENT_VALUE: &str = "keep-91ad4b";
 
 pub struct FakeUpstream {
     pub port: u16,
@@ -70,6 +75,21 @@ async fn serve(
             .body(Full::new(Bytes::from(b.to_owned())))
             .unwrap()
     };
+    if req.method() == Method::POST && req.uri().path() == "/echo" {
+        // Echoes the request body too, for the tests that check a POST makes it through.
+        let cookie = h(&req, header::COOKIE).to_owned();
+        let sent = req.into_body().collect().await.map(|b| b.to_bytes());
+        let json = serde_json::json!({
+            "method": "POST",
+            "cookie": cookie,
+            "body": String::from_utf8_lossy(&sent.unwrap_or_default()),
+        });
+        return Ok(Response::builder()
+            .status(200)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(json.to_string())))
+            .unwrap());
+    }
     Ok(match (req.method(), req.uri().path()) {
         (&Method::GET, "/echo") => {
             let json = serde_json::json!({
@@ -80,6 +100,7 @@ async fn serve(
                 "cookie": h(&req, header::COOKIE),
                 "authorization": h(&req, header::AUTHORIZATION),
                 "accept": h(&req, header::ACCEPT),
+                "query": req.uri().query().unwrap_or_default(),
             });
             Response::builder()
                 .status(200)
@@ -111,6 +132,20 @@ async fn serve(
             }
         }
         (&Method::GET, "/always401") => body(StatusCode::UNAUTHORIZED, "nope"),
+        // A login that a real browser performs in the `--devtools` tests: one session cookie
+        // (gone after a restart unless the browser restores the session) and one persistent.
+        (&Method::GET, "/login") => Response::builder()
+            .status(200)
+            .header(
+                header::SET_COOKIE,
+                format!("sid={SESSION_VALUE}; Path=/; HttpOnly"),
+            )
+            .header(
+                header::SET_COOKIE,
+                format!("keep={PERSISTENT_VALUE}; Path=/; Max-Age=3600"),
+            )
+            .body(Full::new(Bytes::from("logged in")))
+            .unwrap(),
         _ => body(StatusCode::NOT_FOUND, "not found"),
     })
 }

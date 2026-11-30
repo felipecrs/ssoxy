@@ -1,0 +1,24 @@
+[package]
+name = "ssoxy-cdp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Minimal Chrome DevTools Protocol client, shared by ssoxy's DevTools and browser-backend methods"
+
+[lib]
+name = "ssoxy_cdp"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+# The DevTools protocol is JSON; for a running browser it travels over a WebSocket (loopback, no TLS).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+# Passing the DevTools pipe to the browser: fds 3 and 4 on Unix, inheritable handles on Windows.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }

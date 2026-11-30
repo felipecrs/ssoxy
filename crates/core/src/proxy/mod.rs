@@ -309,9 +309,9 @@ async fn handle<U: Upstream>(
                 .unwrap_or_else(|| state.target.clone());
             let opened = login::open_once(
                 &state.target,
-                &login_url,
                 state.args.state_dir.as_deref(),
                 state.args.no_open,
+                || state.upstream.open_login(&login_url),
             );
             eprintln!(
                 "ssoxy: session for {} expired: log in in your browser{}, then retry",

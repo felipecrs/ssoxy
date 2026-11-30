@@ -43,6 +43,13 @@ pub struct Found {
 /// there is simply no session yet, so core can open the login page instead of failing hard.
 pub trait CookieSource: Send + Sync + 'static {
     fn load(&self, target: &Url) -> Result<Found>;
+
+    /// Open `login_url` so the user can re-authenticate. Core dedupes the call across wrappers;
+    /// this only performs the open. The default opens the system's default browser; a method that
+    /// owns a dedicated browser profile opens that instead.
+    fn open_login(&self, login_url: &Url) {
+        let _ = open::that(login_url.as_str());
+    }
 }
 
 /// No profile had cookies for the target and nothing failed to read: the user is not logged in.

@@ -57,6 +57,12 @@ pub trait Upstream: Send + Sync + 'static {
     fn refresh(&self) -> impl Future<Output = bool> + Send {
         async { false }
     }
+
+    /// Open `login_url` so the user can re-authenticate (core dedupes the call). The default opens
+    /// the system's default browser; a backend with its own browser profile opens that instead.
+    fn open_login(&self, login_url: &url::Url) {
+        let _ = open::that(login_url.as_str());
+    }
 }
 
 /// Core's built-in [`Upstream`]: replay cookies from a [`CookieSource`] through a normal HTTP
@@ -153,5 +159,9 @@ impl Upstream for CookieReplayUpstream {
             }
             _ => false,
         }
+    }
+
+    fn open_login(&self, login_url: &Url) {
+        self.source.open_login(login_url);
     }
 }

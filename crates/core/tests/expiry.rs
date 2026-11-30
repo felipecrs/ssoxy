@@ -78,11 +78,10 @@ fn is_expired_table() {
 fn login_open_once_dedupes_within_cooldown() {
     let dir = tempfile::tempdir().unwrap();
     let target = Url::parse("https://app.example.com/").unwrap();
-    let login = Url::parse("https://sso.example.com/login").unwrap();
 
     // First wins, immediate second loses.
-    assert!(open_once(&target, &login, Some(dir.path()), true));
-    assert!(!open_once(&target, &login, Some(dir.path()), true));
+    assert!(open_once(&target, Some(dir.path()), true, || {}));
+    assert!(!open_once(&target, Some(dir.path()), true, || {}));
 
     // Backdate the timestamp file past the cooldown -> wins again.
     let file = std::fs::read_dir(dir.path())
@@ -95,5 +94,5 @@ fn login_open_once_dedupes_within_cooldown() {
         .unwrap()
         .as_secs() as i64;
     std::fs::write(&file, (now - 120).to_string()).unwrap();
-    assert!(open_once(&target, &login, Some(dir.path()), true));
+    assert!(open_once(&target, Some(dir.path()), true, || {}));
 }

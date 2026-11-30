@@ -62,7 +62,9 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
             Err(e) => {
                 if e.is::<NoCookies>() {
                     let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
-                    login::open_once(&target, &login_url, args.state_dir.as_deref(), args.no_open);
+                    login::open_once(&target, args.state_dir.as_deref(), args.no_open, || {
+                        source.open_login(&login_url)
+                    });
                 }
                 return Err(e);
             }
