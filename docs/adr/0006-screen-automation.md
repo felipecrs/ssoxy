@@ -295,7 +295,8 @@ not expose the page body in testing, so it waits on an IAccessible2 reader or a 
   reads a cookie and takes no screen-capture dependency.
 - It does not work yet. Anyone turning it on should expect the read to come back empty on Chrome
   until the read step is rebuilt on IAccessible2 (or the window is kept foreground, or a browser that
-  exposes UI Automation content is used). The code and `tests/screen_fetch.rs` say so plainly.
+  exposes UI Automation content is used). The `read_once` doc comment in
+  `crates/ui/src/screen/windows.rs` says so plainly.
 - Shape to keep if it goes further. The method is a separate axis from `--browser`: it drives one of
   the existing browsers, so which browser and which method are different questions. The prototype
   reflects this with a `--browser` plus a dedicated subcommand, rather than a `BrowserKind::Screen`

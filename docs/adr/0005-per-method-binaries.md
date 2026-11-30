@@ -4,10 +4,12 @@ Status: accepted (2026-11-30)
 
 ## Context
 
-ssoxy is becoming a gallery of methods for borrowing the session you are already logged in to in
-your browser. The first method reads the browser's cookie store directly. Others are in progress: a
-browser extension with a native helper, the browser's official developer-tools interface, letting
-the browser itself make each request, and driving the browser's windows as a last resort.
+ssoxy is a gallery of methods for borrowing the session you are already logged in to in your
+browser. One reads the browser's cookie store directly. A browser extension with a native helper
+asks the running browser for the cookies. The browser's developer-tools interface reads them over a
+debugging port. A fourth lets the browser itself make each request. The last drives the browser's
+windows and reads the page back from the accessibility tree; it is an experimental, Windows-only
+prototype (see ADR 0006).
 
 ssoxy started as one crate with one binary. That does not fit a gallery. The methods differ a lot in
 what they do on the machine and in what they pull in. The cookie-store method's Windows path
@@ -22,7 +24,8 @@ ssoxy is a Cargo workspace. `ssoxy-core` is a library crate that holds everythin
 method-independent: the loopback reverse proxy and its security checks, the cookie jar, expiry
 detection, the login-page open, the shared CLI, the hidden `probe` client, and the test harness.
 Each method is its own binary crate that depends on `ssoxy-core` and adds only its own cookie source
-or request backend plus a thin `main`. Phase 1 ships `ssoxy-core` and `ssoxy-cookies`. There is no
+or request backend plus a thin `main`. The workspace ships `ssoxy-core` and five method binaries:
+`ssoxy-cookies`, `ssoxy-extension`, `ssoxy-devtools`, `ssoxy-browser` and `ssoxy-ui`. There is no
 bare `ssoxy` binary; `ssoxy-cookies` is the friendly default.
 
 ### The seam
@@ -31,29 +34,28 @@ bare `ssoxy` binary; `ssoxy-cookies` is the friendly default.
 loop is generic over it. A method that reads cookies and replays them with a normal HTTP client
 reuses core's built-in `CookieReplayUpstream`. That backend is fed by a `CookieSource`: the one
 method-specific piece, which hands core the cookies to send and re-reads them after an auth failure.
-Method 1 supplies a source that reads the browser store; the coming developer-tools method supplies
-one that reads cookies over the browser's debugging interface, and reuses the same request path
-unchanged. A method that proxies through the browser itself has no cookie to extract, so it
-implements `Upstream` directly and skips the jar.
+The cookie-store method supplies a source that reads the browser store; the developer-tools method
+supplies one that reads cookies over the browser's debugging interface (a shared `ssoxy-cdp`
+library), and reuses the same request path unchanged. A method that proxies through the browser
+itself has no cookie to extract, so it implements `Upstream` directly and skips the jar.
 
 ```mermaid
 graph TD
     cookies["ssoxy-cookies (bin)"] --> core["ssoxy-core (lib)"]
-    extension["ssoxy-extension (bin)"] -.-> core
-    devtools["ssoxy-devtools (bin)"] -.-> core
-    browser["ssoxy-browser (bin)"] -.-> core
-    ui["ssoxy-ui (bin)"] -.-> core
+    extension["ssoxy-extension (bin)"] --> core
+    devtools["ssoxy-devtools (bin)"] --> core
+    browser["ssoxy-browser (bin)"] --> core
+    ui["ssoxy-ui (bin)"] --> core
 
     cookies --> rookie["rookie-cookies + app-bound feature"]
+    devtools --> cdp["ssoxy-cdp (lib)"]
+    browser --> cdp
     core --> parts["proxy, security, jar, expiry, login, probe"]
     core --> seam["Upstream / CookieSource seam"]
-
-    classDef planned stroke-dasharray: 5 5;
-    class extension,devtools,browser,ui planned;
 ```
 
-Dashed boxes are planned. Only `ssoxy-cookies` depends on `rookie-cookies` and carries the
-`app-bound` feature.
+Only `ssoxy-cookies` depends on `rookie-cookies` and carries the `app-bound` feature; only
+`ssoxy-devtools` and `ssoxy-browser` depend on `ssoxy-cdp`.
 
 ## Reasons
 
@@ -82,8 +84,10 @@ Adding another cookie method is a `CookieSource` plus a thin `main`, not a secon
   backend picks the right asset by a `matching` substring (the method) and the target triple (the
   OS and architecture). Adding a method is one crate and one entry in the CI packaging list.
 - The shared test harness (a fake session-protected upstream and the hidden `probe` client) lives in
-  core behind a `testkit` feature. Every method's end-to-end tests drive the same fake server and
-  never touch a real browser. The feature is off in release builds.
+  core behind a `testkit` feature. Every method's end-to-end tests drive that same fake server. The
+  browser-backed methods launch a real browser on a throwaway profile to reach it, so those tests
+  run only when `SSOXY_REQUIRE_BROWSER` is set (CI sets it); a routine check starts no browser, and
+  no test ever reads a real session. The feature is off in release builds.
 - One version for the workspace. A release tag stamps the workspace package version and the lock
   file in one place, and every binary inherits it.
 - Build profiles live at the workspace root; member crates do not set their own.

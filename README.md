@@ -282,8 +282,10 @@ mise run check   # fmt, clippy and tests
 mise run build   # release binary
 ```
 
-The end-to-end tests run the real binary against a fake upstream server and never read a
-real browser.
+The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
+launch a real browser on a throwaway profile to reach that server, so those tests run only when
+`SSOXY_REQUIRE_BROWSER` is set (CI sets it); `mise run check` starts no browser, and no test ever
+reads your real session.
 
 ## License
 
