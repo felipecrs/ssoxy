@@ -3,7 +3,7 @@
 //! simulate redirects, Set-Cookie, a lazily-recovering session (flaky), and a permanently expired
 //! one. Runs on its own thread + runtime so it stays up while the external `ssoxy` process runs.
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, header};
@@ -77,6 +77,21 @@ async fn serve(
             .body(Full::new(Bytes::from(b.to_owned())))
             .unwrap()
     };
+    if req.method() == Method::POST && req.uri().path() == "/echo" {
+        // Echoes the request body too, for the tests that check a POST makes it through.
+        let cookie = h(&req, header::COOKIE).to_owned();
+        let sent = req.into_body().collect().await.map(|b| b.to_bytes());
+        let json = serde_json::json!({
+            "method": "POST",
+            "cookie": cookie,
+            "body": String::from_utf8_lossy(&sent.unwrap_or_default()),
+        });
+        return Ok(Response::builder()
+            .status(200)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(json.to_string())))
+            .unwrap());
+    }
     Ok(match (req.method(), req.uri().path()) {
         (&Method::GET, "/echo") => {
             let json = serde_json::json!({

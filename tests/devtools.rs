@@ -42,15 +42,25 @@ fn ssoxy(exe: &Path, dir: &Path, args: &[&str]) -> Output {
         .expect("spawn ssoxy")
 }
 
-/// `ssoxy run <up> --devtools <mode>` around the probe, which echoes what reached upstream.
-fn run_probe(up: &common::Upstream, exe: &Path, dir: &Path, mode: &str) -> Output {
+/// `ssoxy run <up> --browser chrome <source>` around the probe, which echoes what reached
+/// upstream.
+fn run_probe(
+    up: &common::Upstream,
+    exe: &Path,
+    dir: &Path,
+    source: &[&str],
+    probe: &[&str],
+) -> Output {
     let target = up.origin();
     let env = format!("SSOXY_PROBE_URL={target}");
+    let mut args = vec!["run", &target, "--browser", "chrome"];
+    args.extend_from_slice(source);
     #[rustfmt::skip]
-    let args = [
-        "run", &target, "--browser", "chrome", "--devtools", mode, "--token-env", "SSOXY_TOKEN",
-        "--no-open", "--env", &env, "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN",
-    ];
+    args.extend_from_slice(&[
+        "--token-env", "SSOXY_TOKEN", "--no-open", "--env", &env,
+        "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN",
+    ]);
+    args.extend_from_slice(probe);
     ssoxy(exe, dir, &args)
 }
 
@@ -58,11 +68,17 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-fn assert_session_reached_upstream(out: &Output) {
-    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
-    assert!(out.status.success(), "stderr: {stderr}");
+/// What the fake upstream echoed back through the probe.
+fn echoed(out: &Output) -> Value {
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
     let body = stdout.split_once("\n\n").map_or("", |(_, b)| b);
-    let v: Value = serde_json::from_str(body.trim()).expect(&stdout);
+    serde_json::from_str(body.trim()).expect(&stdout)
+}
+
+fn assert_session_reached_upstream(out: &Output) {
+    let v = echoed(out);
+    let stderr = text(&out.stderr);
     let cookie = v["cookie"].as_str().unwrap_or_default();
     for want in [
         format!("sid={}", common::SESSION_VALUE),
@@ -124,7 +140,8 @@ fn dedicated_profile_session_reaches_upstream() {
     drop(b);
 
     // The session cookie is still sent: ssoxy restarts the profile restoring the last session.
-    assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), "dedicated"));
+    let dedicated = ["--devtools", "dedicated"];
+    assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), &dedicated, &[]));
 }
 
 struct KillOnDrop(Child);
@@ -136,35 +153,48 @@ impl Drop for KillOnDrop {
     }
 }
 
-#[test]
-fn running_browser_session_reaches_upstream() {
-    let Some(exe) = browser() else { return };
-    let up = common::start();
-    let dir = tempfile::tempdir().unwrap();
-    let _browser = KillOnDrop(
-        Command::new(&exe)
-            .arg(format!("--user-data-dir={}", dir.path().display()))
+/// A throwaway headless browser on `dir` at `url`, with a debugging port: it stands in for a
+/// browser with remote debugging allowed at chrome://inspect, minus the dialog. Returns once it
+/// has written `DevToolsActivePort`, with the test's own connection to it.
+fn debuggable_browser(exe: &Path, dir: &Path, url: &str) -> (KillOnDrop, cdp::Session) {
+    let browser = KillOnDrop(
+        Command::new(exe)
+            .arg(format!("--user-data-dir={}", dir.display()))
             .args([
                 "--remote-debugging-port=0",
                 "--headless",
                 "--no-first-run",
                 "--no-default-browser-check",
+                url,
             ])
-            .arg(format!("{}/login", up.origin()))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(30);
-    let port_file = dir.path().join("DevToolsActivePort");
-    while !port_file.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "the browser never wrote DevToolsActivePort"
-        );
+    let port_file = dir.join("DevToolsActivePort");
+    let (port, path) = loop {
+        let lines = std::fs::read_to_string(&port_file).unwrap_or_default();
+        let mut lines = lines.lines();
+        if let (Some(Ok(port)), Some(path)) = (lines.next().map(str::parse), lines.next()) {
+            break (port, path.to_owned());
+        }
+        assert!(Instant::now() < deadline, "no DevToolsActivePort");
         std::thread::sleep(Duration::from_millis(100));
-    }
+    };
+    let session = cdp::Session::connect(port, &path, Duration::from_secs(10)).unwrap();
+    (browser, session)
+}
+
+#[test]
+fn running_browser_session_reaches_upstream() {
+    let Some(exe) = browser() else { return };
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let login = format!("{}/login", up.origin());
+    let (_browser, _session) = debuggable_browser(&exe, dir.path(), &login);
+    let deadline = Instant::now() + Duration::from_secs(30);
     // `ssoxy cookies` lists both once the page has loaded.
     let args = [
         "cookies",
@@ -183,7 +213,53 @@ fn running_browser_session_reaches_upstream() {
         assert!(Instant::now() < deadline, "stderr: {}", text(&out.stderr));
         std::thread::sleep(Duration::from_millis(300));
     }
-    assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), "running"));
+    let running = ["--devtools", "running"];
+    assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), &running, &[]));
+}
+
+/// Target ids of the pages open on `origin`.
+fn pages_on(session: &mut cdp::Session, origin: &str) -> Vec<String> {
+    let t = session
+        .call("Target.getTargets", json!({}), Duration::from_secs(10))
+        .unwrap();
+    let pages = t["targetInfos"].as_array().unwrap().iter();
+    pages
+        .filter(|p| p["type"] == "page" && p["url"].as_str().unwrap().starts_with(origin))
+        .map(|p| p["targetId"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn browser_makes_the_requests() {
+    let Some(exe) = browser() else { return };
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let login = format!("{}/login", up.origin());
+    let (_browser, mut session) = debuggable_browser(&exe, dir.path(), &login);
+    wait_for_login(&mut session);
+    let relay = ["--fetch-in-browser"];
+
+    // Through the tab already on the site: the browser attaches its own cookies.
+    assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), &relay, &[]));
+    let rpc = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let post = echoed(&run_probe(&up, &exe, dir.path(), &relay, &["--data", rpc]));
+    assert_eq!(post["method"], "POST");
+    assert_eq!(post["body"], rpc);
+    let sid = format!("sid={}", common::SESSION_VALUE);
+    assert!(post["cookie"].as_str().unwrap().contains(&sid), "{post}");
+
+    // With no tab on the site, ssoxy opens one in the background and closes it afterwards.
+    let blank = json!({ "url": "about:blank" });
+    let t = Duration::from_secs(10);
+    session.call("Target.createTarget", blank, t).unwrap();
+    for id in pages_on(&mut session, &up.origin()) {
+        session
+            .call("Target.closeTarget", json!({ "targetId": id }), t)
+            .unwrap();
+    }
+    assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), &relay, &[]));
+    let left = pages_on(&mut session, &up.origin());
+    assert!(left.is_empty(), "ssoxy left its tab open: {left:?}");
 }
 
 #[test]
@@ -210,10 +286,18 @@ fn dedicated_profile_not_logged_in_yet() {
     assert!(stderr.contains("ssoxy login"), "{stderr}");
 }
 
-/// Both modes refuse with a message naming `policy`. Needs a browser.
+/// Both `--devtools` modes and `--fetch-in-browser` refuse with a message naming `policy`.
 fn assert_policy_refuses(policy: &str) {
     let exe = browser().expect("a browser");
     let dir = tempfile::tempdir().unwrap();
+    let up = common::start();
+    let out = run_probe(&up, &exe, dir.path(), &["--fetch-in-browser"], &[]);
+    let stderr = text(&out.stderr);
+    assert!(!out.status.success(), "fetch-in-browser: {stderr}");
+    assert!(
+        stderr.contains(&format!("(the {policy} policy)")),
+        "fetch-in-browser: {stderr}"
+    );
     for mode in ["dedicated", "running"] {
         let args = [
             "cookies",

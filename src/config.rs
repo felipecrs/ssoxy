@@ -78,6 +78,11 @@ pub struct RunArgs {
     /// in `Authorization`: as `Bearer <secret>`, another `<scheme> <secret>`, or the Basic password.
     #[arg(long = "token-env", value_name = "VAR")]
     pub token_env: String,
+    /// Read no cookies: keep the session in your running browser and have a tab on TARGET's
+    /// origin make every request, over one DevTools connection that you allow at
+    /// chrome://inspect/#remote-debugging. Responses arrive whole, not streamed.
+    #[arg(long, conflicts_with_all = ["devtools", "profile", "seed_cookie"])]
+    pub fetch_in_browser: bool,
     /// URL opened in the browser on session expiry (default: the target root).
     #[arg(long)]
     pub login_url: Option<Url>,
@@ -113,6 +118,9 @@ pub struct ProbeArgs {
     /// Send `Accept: application/json`.
     #[arg(long)]
     pub accept_json: bool,
+    /// POST this JSON body instead of a GET.
+    #[arg(long)]
+    pub data: Option<String>,
     /// Send `Authorization: Bearer <value of this env var>` (used to carry the per-run secret).
     #[arg(long, value_name = "VAR")]
     pub bearer_env: Option<String>,

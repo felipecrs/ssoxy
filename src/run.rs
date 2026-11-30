@@ -74,25 +74,38 @@ async fn run(args: RunArgs) -> Result<u8> {
 
     // Seed the jar from the test/seed cookies or the browser. No session means nothing to do, so
     // fail now; when the user is simply not logged in, open the login page first.
+    // With --fetch-in-browser there are no cookies: the browser keeps the session and makes
+    // every request, over a connection opened (and approved) here, before the command starts.
+    let mut relay = None;
     let seed = if !args.seed_cookie.is_empty() {
         parse_seed_cookies(&args.seed_cookie, &target)
     } else {
-        let src = args.source.clone();
-        let t = target.clone();
-        let loaded = tokio::task::spawn_blocking(move || cookies::load_for(&t, &src))
-            .await
-            .context("cookie read task panicked")?;
+        let loaded = if args.fetch_in_browser {
+            devtools::relay::connect(args.source.browser, &target)
+                .await
+                .map(|r| {
+                    relay = Some(std::sync::Arc::new(r));
+                    Vec::new()
+                })
+        } else {
+            let src = args.source.clone();
+            let t = target.clone();
+            tokio::task::spawn_blocking(move || cookies::load_for(&t, &src))
+                .await
+                .context("cookie read task panicked")?
+                .map(|found| {
+                    let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
+                    eprintln!(
+                        "ssoxy: sending {} cookie(s) from {} to {origin}: {}",
+                        names.len(),
+                        found.profile,
+                        names.join(", ")
+                    );
+                    found.cookies
+                })
+        };
         match loaded {
-            Ok(found) => {
-                let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
-                eprintln!(
-                    "ssoxy: sending {} cookie(s) from {} to {origin}: {}",
-                    names.len(),
-                    found.profile,
-                    names.join(", ")
-                );
-                found.cookies
-            }
+            Ok(cookies) => cookies,
             Err(e) => {
                 if e.is::<cookies::NoCookies>() {
                     let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
@@ -109,7 +122,7 @@ async fn run(args: RunArgs) -> Result<u8> {
     };
 
     let secret = random_secret();
-    let proxy = proxy::start(&args, seed, secret.clone()).await?;
+    let proxy = proxy::start(&args, seed, secret.clone(), relay.clone()).await?;
     let local_url = format!("http://127.0.0.1:{}", proxy.port);
 
     let mut child = build_child(&args, &origin, &local_url, &secret)
@@ -124,6 +137,9 @@ async fn run(args: RunArgs) -> Result<u8> {
             exit_code(child.wait().await.context("waiting on child after signal")?)
         }
     };
+    if let Some(relay) = relay {
+        relay.close().await;
+    }
     Ok(code)
 }
 

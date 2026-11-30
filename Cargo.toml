@@ -19,7 +19,7 @@ bytes = "1"
 # Upstream client: rustls + OS trust store (survives corporate TLS inspection), HTTP/1+2,
 # env proxy (HTTPS_PROXY/NO_PROXY), and streaming bodies. Redirects disabled so we can see 3xx.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream", "http2"] }
-futures-util = { version = "0.3", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 url = "2"
 log = "0.4"
 open = "5"
@@ -36,6 +36,8 @@ rookie-cookies = { version = "0.5", default-features = false }
 # `--devtools`: the DevTools protocol is JSON, over a pipe or (for a running browser) a WebSocket.
 serde_json = "1"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# `--fetch-in-browser` keeps one connection open for the whole run and multiplexes requests on it.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 # Passing the DevTools pipe to the browser: fds 3 and 4 on Unix, inheritable handles on Windows.
 [target.'cfg(unix)'.dependencies]

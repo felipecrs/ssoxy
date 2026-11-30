@@ -9,7 +9,11 @@
 //!
 //! Both fail when an enterprise policy disables remote debugging, and never try anything else.
 //! Cookie values never reach logs, errors or disk.
+//!
+//! [`relay`] is a separate method on the same consented connection: the browser makes every
+//! request and ssoxy never reads a cookie (`--fetch-in-browser`, ADR 0004).
 pub mod cdp;
+pub mod relay;
 
 use crate::config::{BrowserKind, DevtoolsMode, LoginArgs};
 use crate::cookies::{Cookie, Found, NoCookies, select_cookies};
@@ -121,38 +125,43 @@ fn login_command(browser: BrowserKind, dir: &Path, url: &Url) -> Result<Command>
 
 /// Mode `running`: connect to the running browser, wait for the user's approval, read, leave.
 fn running(browser: BrowserKind) -> Result<Vec<Cookie>> {
-    let name = name(browser);
-    let dir = user_data_dir(browser)?;
     check_policies(browser)?;
-    // Chromium writes the port and path of its debugging server here while it listens
-    // (chrome/browser/devtools/remote_debugging_server.cc). The file can outlive the server.
-    let endpoint = std::fs::read_to_string(dir.join("DevToolsActivePort"))
+    let (port, path) = endpoint(browser)?;
+    eprintln!(
+        "ssoxy: asking {} for the cookies. Click Allow in its \"Allow remote debugging?\" dialog.",
+        name(browser)
+    );
+    let mut session =
+        cdp::Session::connect(port, &path, APPROVAL).map_err(|e| connect_error(browser, e))?;
+    read_cookies(&mut session)
+}
+
+/// The running browser's debugging server, from the `DevToolsActivePort` file Chromium writes
+/// while it listens (chrome/browser/devtools/remote_debugging_server.cc). The file can outlive
+/// the server, so a refused connection means the same as a missing file.
+fn endpoint(browser: BrowserKind) -> Result<(u16, String)> {
+    let dir = user_data_dir(browser)?;
+    std::fs::read_to_string(dir.join("DevToolsActivePort"))
         .ok()
-        .and_then(|s| parse_active_port(&s));
-    let off = || {
-        anyhow!(
+        .and_then(|s| parse_active_port(&s))
+        .ok_or_else(|| connect_error(browser, cdp::ConnectError::NotListening))
+}
+
+fn connect_error(browser: BrowserKind, e: cdp::ConnectError) -> anyhow::Error {
+    let name = name(browser);
+    match e {
+        cdp::ConnectError::NotListening => anyhow!(
             "{name} is not accepting DevTools connections: it is not running, or remote debugging \
              is off. In {name}, open {}://inspect/#remote-debugging and allow remote debugging, \
              then run ssoxy again.",
             scheme(browser)
-        )
-    };
-    let Some((port, path)) = endpoint else {
-        return Err(off());
-    };
-    eprintln!(
-        "ssoxy: asking {name} for the cookies. Click Allow in its \"Allow remote debugging?\" dialog."
-    );
-    let mut session = match cdp::Session::connect(port, &path, APPROVAL) {
-        Ok(s) => s,
-        Err(cdp::ConnectError::NotListening) => return Err(off()),
-        Err(cdp::ConnectError::Refused(e)) => bail!(
+        ),
+        cdp::ConnectError::Refused(e) => anyhow!(
             "{name} did not allow the DevTools connection: Deny was clicked, or nobody answered \
              within {} seconds ({e})",
             APPROVAL.as_secs()
         ),
-    };
-    read_cookies(&mut session)
+    }
 }
 
 /// Mode `dedicated`: start the profile with no window, read, quit.
@@ -259,11 +268,17 @@ fn check_policies(browser: BrowserKind) -> Result<()> {
             .session
             .call("Target.createTarget", json!({ "url": "about:blank" }), t)?;
         let attach = json!({ "targetId": page["targetId"], "flatten": true });
-        let allowed = b.session.call("Target.attachToTarget", attach, t).is_ok();
-        b.close();
-        Ok(allowed)
+        // Dropping `b` kills the browser: a throwaway profile has nothing to save, and a
+        // graceful quit took up to 3 s more on Windows.
+        Ok(b.session.call("Target.attachToTarget", attach, t).is_ok())
     });
-    let _ = std::fs::remove_dir_all(&dir);
+    // Its child processes can hold files for a moment after it dies.
+    for _ in 0..20 {
+        if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     match checked {
         Ok(true) => Ok(()),
         Ok(false) => Err(policy_error(browser, DEVTOOLS)),
@@ -279,7 +294,8 @@ fn check_policies(browser: BrowserKind) -> Result<()> {
 
 fn policy_error(browser: BrowserKind, policy: &str) -> anyhow::Error {
     anyhow!(
-        "your organization disallows {} in {} (the {policy} policy), so ssoxy cannot read cookies          through DevTools, and does not work around it. See {}://policy.",
+        "your organization disallows {} in {} (the {policy} policy), so ssoxy cannot read cookies \
+         through DevTools, and does not work around it. See {}://policy.",
         if policy == DEVTOOLS {
             "DevTools"
         } else {

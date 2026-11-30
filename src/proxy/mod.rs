@@ -7,6 +7,7 @@
 use crate::{
     config::RunArgs,
     cookies::{self, Cookie},
+    devtools::relay::Relay,
     expiry::{
         detect::{self, Observed},
         login,
@@ -49,6 +50,8 @@ struct State {
     secret: String,
     jar: Arc<Mutex<Jar>>,
     client: reqwest::Client,
+    /// `--fetch-in-browser`: the browser makes the requests, and the jar stays empty.
+    relay: Option<Arc<Relay>>,
 }
 
 pub struct Proxy {
@@ -58,7 +61,12 @@ pub struct Proxy {
 }
 
 /// Bind 127.0.0.1:args.port, seed the jar, spawn the accept loop, return once listening.
-pub async fn start(args: &RunArgs, seed: Vec<Cookie>, secret: String) -> Result<Proxy> {
+pub async fn start(
+    args: &RunArgs,
+    seed: Vec<Cookie>,
+    secret: String,
+    relay: Option<Arc<Relay>>,
+) -> Result<Proxy> {
     let target = args.source.target.clone();
     let target_origin = origin_of(&target);
     let target_host = host_of(&target);
@@ -84,6 +92,7 @@ pub async fn start(args: &RunArgs, seed: Vec<Cookie>, secret: String) -> Result<
         secret: secret.clone(),
         jar: Arc::new(Mutex::new(Jar::new(seed))),
         client,
+        relay,
     });
 
     let task = tokio::spawn(async move {
@@ -245,6 +254,19 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<Re
 
     // Build the upstream header set from the inbound headers, rewriting what the app needs.
     let upstream_headers = build_upstream_headers(&state, &parts.headers);
+    if let Some(relay) = &state.relay {
+        let url = format!("{}{}", state.target_origin, path_q);
+        return Ok(relay_request(
+            &state,
+            relay,
+            method.as_str(),
+            &url,
+            upstream_headers,
+            &collected,
+            client_accepts_json,
+        )
+        .await);
+    }
 
     let mut attempt = 0u8;
     loop {
@@ -328,31 +350,102 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Response<Re
                 }
             }
             // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.
-            let login_url = state
-                .args
-                .login_url
-                .clone()
-                .unwrap_or_else(|| state.target.clone());
-            let opened = login::open_once(
-                &state.target,
-                &login_url,
-                state.args.state_dir.as_deref(),
-                login::Opener::for_run(&state.args),
-            );
-            eprintln!(
-                "ssoxy: session for {} expired: log in in your browser{}, then retry",
-                state.target_origin,
-                if opened { " (opened for you)" } else { "" }
-            );
-            return Ok(full(
-                StatusCode::UNAUTHORIZED,
-                "ssoxy: upstream session expired; log in in your browser and retry\n",
-            ));
+            return Ok(expired(&state));
         }
 
         // Not expired: an ordinary 401/403/redirect/html. Return it, with rewrites applied.
         return Ok(build_buffered_response(&state, status, &resp_headers, body));
     }
+}
+
+/// Answers 401 for an expired session, opens the login page once, and keeps running.
+fn expired(state: &State) -> Response<RespBody> {
+    let login_url = state
+        .args
+        .login_url
+        .clone()
+        .unwrap_or_else(|| state.target.clone());
+    let opened = login::open_once(
+        &state.target,
+        &login_url,
+        state.args.state_dir.as_deref(),
+        login::Opener::for_run(&state.args),
+    );
+    eprintln!(
+        "ssoxy: session for {} expired: log in in your browser{}, then retry",
+        state.target_origin,
+        if opened { " (opened for you)" } else { "" }
+    );
+    full(
+        StatusCode::UNAUTHORIZED,
+        "ssoxy: upstream session expired; log in in your browser and retry\n",
+    )
+}
+
+/// `--fetch-in-browser`: the browser's tab makes the request. It sets `Origin`, `Referer` and
+/// the cookies itself and ignores those headers from a script, and it has already decoded the
+/// body and followed any redirect.
+async fn relay_request(
+    state: &State,
+    relay: &Relay,
+    method: &str,
+    url: &str,
+    mut headers: header::HeaderMap,
+    body: &[u8],
+    client_accepts_json: bool,
+) -> Response<RespBody> {
+    headers.remove(header::ORIGIN);
+    headers.remove(header::REFERER);
+    let pairs = headers
+        .iter()
+        .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+        .collect();
+    let fetched = match relay.fetch(method, url, pairs, body).await {
+        Ok(f) => f,
+        Err(e) if e.is::<cookies::NoCookies>() => {
+            eprintln!("ssoxy: {e}");
+            return expired(state);
+        }
+        Err(e) => {
+            return full(
+                StatusCode::BAD_GATEWAY,
+                &format!("ssoxy: the browser could not make the request: {e:#}\n"),
+            );
+        }
+    };
+    let mut map = header::HeaderMap::new();
+    for (k, v) in &fetched.headers {
+        if let (Ok(k), Ok(v)) = (
+            header::HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) && k != header::CONTENT_ENCODING
+        {
+            map.append(k, v);
+        }
+    }
+    let content_type = map.get(header::CONTENT_TYPE).and_then(|h| h.to_str().ok());
+    // A redirect the browser followed to another host is a login bounce, as with a 3xx.
+    let observed = Observed {
+        status: if fetched.redirected {
+            302
+        } else {
+            fetched.status
+        },
+        location: fetched.redirected.then_some(fetched.url.as_str()),
+        content_type,
+        client_accepts_json,
+        target_host: &state.target_host,
+    };
+    if detect::is_expired(&observed) {
+        return expired(state);
+    }
+    let Ok(status) = StatusCode::from_u16(fetched.status) else {
+        return full(
+            StatusCode::BAD_GATEWAY,
+            "ssoxy: the browser returned no HTTP status\n",
+        );
+    };
+    build_buffered_response(state, status, &map, fetched.body)
 }
 
 impl State {

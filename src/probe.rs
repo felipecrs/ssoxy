@@ -16,7 +16,13 @@ pub async fn run(args: ProbeArgs) -> Result<u8> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let mut rb = client.get(url);
+    let mut rb = match &args.data {
+        Some(body) => client
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body.clone()),
+        None => client.get(url),
+    };
     if args.accept_json {
         rb = rb.header(reqwest::header::ACCEPT, "application/json");
     }
