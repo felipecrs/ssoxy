@@ -20,7 +20,7 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<String> {
     let window_match = opts.window.clone().unwrap_or_else(|| host.clone());
 
     // In attach mode (the real method) type `view-source:<url>` into the running browser's address
-    // bar. In launch mode (demo and tests) open an isolated profile on the plain URL: Chrome blocks
+    // bar. In launch mode (demo and tests) open a launched window on the plain URL: Chrome blocks
     // `view-source:` passed as a command-line argument, and launch mode injects no keystrokes.
     let mut child: Option<Child> = None;
     if opts.launch {
@@ -35,6 +35,9 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<String> {
 
     let body = read_body(&window_match, opts.timeout, &host, opts.browser);
 
+    // Launch mode cleans up the window it opened. With a throwaway --user-data-dir this closes only
+    // that profile's window; without one it opened your normal profile, so this closes a window of
+    // your real browser. Attach mode launches nothing and touches no window here.
     if let Some(mut c) = child {
         let _ = c.kill();
         let _ = c.wait();

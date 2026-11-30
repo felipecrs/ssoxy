@@ -242,14 +242,16 @@ ssoxy-cookies = "github:felipecrs/ssoxy"
 ssoxy-devtools = "github:felipecrs/ssoxy"
 ssoxy-browser = "github:felipecrs/ssoxy"
 ssoxy-extension = "github:felipecrs/ssoxy"
-ssoxy-ui = "github:felipecrs/ssoxy"
 [tools]
 ssoxy-cookies = { version = "latest", matching = "ssoxy-cookies" }
 ssoxy-devtools = { version = "latest", matching = "ssoxy-devtools" }
 ssoxy-browser = { version = "latest", matching = "ssoxy-browser" }
 ssoxy-extension = { version = "latest", matching = "ssoxy-extension" }
-ssoxy-ui = { version = "latest", matching = "ssoxy-ui" }
 ```
+
+`ssoxy-ui` is packaged for Windows only, so it is left out above (on any other OS mise would find no
+matching asset and fail). On Windows, add it the same way, with an `ssoxy-ui` alias and an
+`ssoxy-ui = { version = "latest", matching = "ssoxy-ui" }` entry.
 
 With Cargo, from source, name the method's crate:
 

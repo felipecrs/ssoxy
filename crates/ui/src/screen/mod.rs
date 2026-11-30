@@ -24,12 +24,17 @@ mod windows;
 /// How the screen method drives the browser. Shared by [`fetch`] and the Upstream that calls it.
 #[derive(Clone, Debug)]
 pub struct ScreenOptions {
-    /// Browser to drive. ssoxy drives only this browser.
+    /// Browser to use. In launch mode, which browser to start. In attach mode it only names the
+    /// browser in messages and matches its window title; attach types into whatever window is
+    /// focused, which may not be this browser.
     pub browser: BrowserKind,
     /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
     pub timeout: u64,
-    /// Open an isolated browser profile and navigate it, instead of driving the running browser.
-    /// For demos and tests: it injects no keystrokes and does not touch the real session.
+    /// Open a browser window on the URL and read it back, instead of typing into the focused one.
+    /// For demos and tests, and it injects no keystrokes. With `user_data_dir` the window is a
+    /// throwaway profile clear of the real session; without one it opens your normal profile. Either
+    /// way the window ssoxy launched is killed after each GET, so without `user_data_dir` this closes
+    /// a window of your real browser.
     pub launch: bool,
     /// With `launch`: the (throwaway) profile directory to use.
     pub user_data_dir: Option<PathBuf>,

@@ -56,6 +56,10 @@ impl Upstream for ScreenUpstream {
         let url = Url::parse(&format!("{}{}", self.target_origin, req.path_and_query))
             .map_err(|e| anyhow!("building the target URL: {e}"))?;
         // Held across the whole browser interaction so requests never interleave.
+        // shortcut: if a request is cancelled while it holds the gate, the spawn_blocking below
+        // keeps driving the browser while the gate frees, so a second request can interleave
+        // keystrokes. Harmless until the Chrome read-blocker is solved and ssoxy-ui is real; fix
+        // then with the detached-task pattern used for CookieReplayUpstream::refresh.
         let _serial = self.gate.lock().await;
         let opts = self.opts.clone();
         // fetch drives the browser and reads UIA; both block, so run it off the async runtime. An

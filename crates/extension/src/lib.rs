@@ -158,6 +158,8 @@ fn read_answer(conn: std::fs::File) -> Result<Vec<u8>> {
     // A std File on a named pipe has no read timeout, so read on a worker thread and give up after
     // the same window the Unix socket uses, rather than hanging forever on a host that never
     // answers or closes. ssoxy is short-lived, so a blocked reader thread goes with the process.
+    // shortcut: a timed-out read leaks this worker thread until the process exits; upgrade to
+    // overlapped I/O with a cancellable timeout if ssoxy ever becomes long-lived on Windows.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut conn = conn;
