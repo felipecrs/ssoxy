@@ -126,7 +126,8 @@ fn expiry_is_enforced_and_session_cookies_kept() {
 
 #[test]
 fn chips_partitioned_cookie_requires_matching_top_level_site() {
-    // Stored like `domain`: the dotted form the real sources (DevTools, the extension) produce.
+    // Stored like `domain`: the dotted form DevTools produces. The extension, the cookie store and
+    // the seed leave partition_key empty (None), so only DevTools cookies are ever partition-matched.
     let under_target = Cookie {
         partition_key: Some(".example.com".into()),
         ..c("chips_here", "example.com", "/")

@@ -426,7 +426,28 @@ fn build_buffered_response<U>(
 
 #[cfg(test)]
 mod tests {
-    use super::token_ok;
+    use super::{host_of, token_ok};
+
+    #[test]
+    fn host_of_drops_the_default_port() {
+        use url::Url;
+        // A default-port target compares equal to a same-host redirect (which carries no port), so
+        // the bounce is not mistaken for a cross-host SSO redirect and the session is not falsely
+        // expired.
+        assert_eq!(
+            host_of(&Url::parse("https://app.example.com/").unwrap()),
+            "app.example.com"
+        );
+        assert_eq!(
+            host_of(&Url::parse("http://app.example.com/").unwrap()),
+            "app.example.com"
+        );
+        // A non-default port is kept, so a redirect to a different port still counts as cross-host.
+        assert_eq!(
+            host_of(&Url::parse("https://app.example.com:8443/").unwrap()),
+            "app.example.com:8443"
+        );
+    }
 
     #[test]
     fn accepts_the_secret_in_each_authorization_form() {
