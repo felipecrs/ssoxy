@@ -165,6 +165,7 @@ fn pages_on(session: &mut cdp::Session, origin: &str) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 fn browser_makes_the_requests() {
     let Some(exe) = browser() else { return };
     let up = common::start();

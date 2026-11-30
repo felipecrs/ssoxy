@@ -29,11 +29,14 @@ jobs:
         run: brew install --cask google-chrome
       - run: mise run fmt
       - run: mise run lint
-      # The dedicated-profile test opens a real browser window, so Linux needs a virtual display.
+      # One run: the normal suite plus the #[ignore] browser e2e (a real browser on throwaway
+      # profiles against the fake upstream), minus the policy tests, which need enterprise-policy
+      # files this job does not set up. Linux needs a virtual display for the test that opens a
+      # window.
       - if: runner.os == 'Linux'
-        run: xvfb-run -a mise run test
+        run: xvfb-run -a mise exec -- cargo test --locked --workspace -- --include-ignored --skip policy
       - if: runner.os != 'Linux'
-        run: mise run test
+        run: mise exec -- cargo test --locked --workspace -- --include-ignored --skip policy
 
   # One release asset per method per target, named `ssoxy-<method>-<target>.<ext>`, so mise's github
   # backend picks the right one per method (its `matching` substring) and per OS/architecture (the
@@ -74,7 +77,10 @@ jobs:
         run: |
           # Add a method by listing its binary name here. `cargo build` above already built the
           # whole workspace, so every method's binary is in target/<triple>/release.
-          methods="ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui"
+          methods="ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension"
+          # ssoxy-ui is a Windows-only experiment (the screen method); on Linux and macOS it builds
+          # but every request 502s, so package it only on Windows.
+          if [ "$RUNNER_OS" = Windows ]; then methods="$methods ssoxy-ui"; fi
           cd "target/${{ matrix.target }}/release"
           for bin in $methods; do
             asset="${bin}-${{ matrix.target }}"

@@ -105,6 +105,7 @@ fn wait_for_login(session: &mut cdp::Session) {
 }
 
 #[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 fn dedicated_profile_session_reaches_upstream() {
     let Some(exe) = browser() else { return };
     let up = common::start();
@@ -139,6 +140,7 @@ impl Drop for KillOnDrop {
 }
 
 #[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 fn running_browser_session_reaches_upstream() {
     let Some(exe) = browser() else { return };
     let up = common::start();
