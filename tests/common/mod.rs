@@ -87,6 +87,27 @@ async fn serve(
                 .body(Full::new(Bytes::from(json.to_string())))
                 .unwrap()
         }
+        // Same body as /echo but text/plain, so a browser renders it as raw text (no JSON viewer).
+        // Used by the screen-method test, which reads it back from the accessibility tree.
+        (&Method::GET, "/echotext") => {
+            let json = serde_json::json!({ "cookie": h(&req, header::COOKIE) });
+            Response::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .body(Full::new(Bytes::from(json.to_string())))
+                .unwrap()
+        }
+        // Sets a persistent cookie, then meta-refreshes to /echotext. One browser navigation plants
+        // the cookie and the next carries it, so the screen-method test proves cookie-carrying and
+        // the accessibility read in a single isolated window, with no cookie-persistence across runs.
+        (&Method::GET, "/plant") => Response::builder()
+            .status(200)
+            .header(header::SET_COOKIE, "up=1; Path=/; Max-Age=3600")
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .body(Full::new(Bytes::from(
+                "<!doctype html><meta http-equiv=\"refresh\" content=\"0;url=/echotext\">planting",
+            )))
+            .unwrap(),
         (&Method::GET, "/stream") => Response::builder()
             .status(200)
             .header(header::CONTENT_TYPE, "text/event-stream")

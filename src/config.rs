@@ -18,6 +18,31 @@ pub enum Command {
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
     Probe(ProbeArgs),
+    /// Fetch one URL through your browser's logged-in session and print the body. GET only, body
+    /// only. Prototype of the screen method (ADR 0004); Windows only for now.
+    Screen(ScreenArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct ScreenArgs {
+    /// URL to GET through your browser's logged-in session.
+    pub target: Url,
+    /// Browser to drive. ssoxy drives only this browser.
+    #[arg(long, value_enum)]
+    pub browser: BrowserKind,
+    /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
+    #[arg(long, default_value_t = 20)]
+    pub timeout: u64,
+    /// Open an isolated browser profile and navigate it, instead of driving your running browser.
+    /// For demos and tests: it injects no keystrokes and does not touch your real session.
+    #[arg(long)]
+    pub launch: bool,
+    /// With --launch: the (throwaway) profile directory to use.
+    #[arg(long)]
+    pub user_data_dir: Option<std::path::PathBuf>,
+    /// Substring to match the browser window's title when reading (default: the target host). Hidden.
+    #[arg(long, hide = true)]
+    pub window: Option<String>,
 }
 
 #[derive(Args, Debug, Clone)]

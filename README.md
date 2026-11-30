@@ -167,9 +167,12 @@ Reading a browser's cookies and replaying them is also how infostealer malware w
 difference is who runs it and where the cookies go: here, nowhere off your machine.
 [SECURITY.md](SECURITY.md) covers this in full.
 
-ssoxy reads the cookie store directly and does not drive the browser's developer-tools UI to
-read the session. [ADR 0004](docs/adr/0004-screen-automation.md) explains why that approach is
-not reliable enough to trust a login to.
+ssoxy never reads a cookie value off the screen. A prototype `screen` method (Windows only) does
+something different: it types `view-source:<url>` into your browser's address bar so the browser
+sends the session cookie itself, then reads the response body from the accessibility tree, without
+touching the cookie. It is a GET-only last resort for when the cookie store, an extension and remote
+debugging are all unavailable; its read step does not work on Chrome yet.
+[ADR 0004](docs/adr/0004-screen-automation.md) has the research, the envelope and the open problem.
 
 ## Supported browsers
 

@@ -22,6 +22,11 @@ pub fn main(cli: Cli) -> Result<u8> {
         }
         Command::Run(args) => runtime()?.block_on(run(args)),
         Command::Probe(args) => runtime()?.block_on(probe::run(args)),
+        Command::Screen(args) => {
+            let body = crate::screen::fetch(&args)?;
+            println!("{body}");
+            Ok(0)
+        }
     }
 }
 

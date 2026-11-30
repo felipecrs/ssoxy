@@ -89,17 +89,23 @@ updates, so one Always Allow lasts. A self-signed certificate is enough for that
 Developer ID also clears the Gatekeeper warning. Releases are not signed with a stable
 identity yet, so expect the prompt after each update.
 
-## Why ssoxy does not drive the browser UI
+## Reading the cookie off the screen, and the method that does not
 
-ssoxy reads the browser's cookie store directly. It does not drive the browser's on-screen
-developer tools to read the session, even though that panel is the one browser window where an
-`HttpOnly` session cookie is shown. Copying a real session token out of that panel is not
-reliable: the value is truncated in the table, and selecting it to copy breaks on the
-delimiter characters tokens are full of, so the approach could send a wrong or truncated
-cookie with no sign that it had. It would also need screen-capture and input permission on
-macOS and Wayland, the platforms where it would work least well, for no stronger guarantee
-than reading the store in memory already gives.
-[ADR 0004](docs/adr/0004-screen-automation.md) records the research and the decision.
+ssoxy never reads a cookie value off the screen. The one browser window that shows an `HttpOnly`
+session cookie is the developer-tools panel, but copying the value out of it is not reliable: it is
+truncated in the table, and selecting it to copy breaks on the delimiter characters tokens are full
+of, so the approach could send a wrong or truncated cookie with no sign that it had. That idea is
+rejected.
+
+The `screen` method (a Windows prototype, see [ADR 0004](docs/adr/0004-screen-automation.md)) is a
+different thing and is careful about the same risk: it never reads the cookie at all. It types
+`view-source:<url>` into your browser's address bar, the browser sends the session cookie itself the
+way it would for any navigation, and ssoxy reads the response body back from the accessibility tree
+and checks it parses. Because it reads the tree and not pixels, it needs no screen-recording
+permission, only the permission to type (macOS Accessibility, the Wayland RemoteDesktop portal); on
+Windows and X11 there is no such gate, so the control is that the window stays visible and you watch
+it work. It is GET only, body only, and slow, so it is a last resort for when the cookie store, an
+extension and remote debugging are all unavailable, not a default.
 
 ## Reporting a vulnerability
 

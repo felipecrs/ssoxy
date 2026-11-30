@@ -33,6 +33,7 @@ cookie_store = "0.22"
 # Default features off: its `appbound` feature decrypts Windows Chrome 127+ (v20) cookies by
 # impersonating SYSTEM through lsass.exe, which must never run unless the user opted in at build time.
 rookie-cookies = { version = "0.5", default-features = false }
+serde_json = "1"
 
 [features]
 # Windows Chrome 127+ App-Bound (v20) cookies. Needs an elevated terminal at run time.
@@ -49,6 +50,14 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
+
+# The `screen` cookie source (ADR 0004) drives the browser's address bar and reads the rendered
+# body from the OS accessibility tree. Prototype is Windows only: `enigo` injects the keystrokes
+# (built-in SendInput backend, so no X11 default feature), `uiautomation` reads the body via UIA
+# TextPattern. No screen-capture dependency: it reads the a11y tree, never pixels.
+[target."cfg(windows)".dependencies]
+enigo = { version = "0.6.1", default-features = false }
+uiautomation = "0.25.3"
 
 [profile.release]
 opt-level = "z"
