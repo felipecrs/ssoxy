@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cdp", "crates/cookies", "crates/devtools", "crates/browser", "crates/extension"]
+members = ["crates/core", "crates/cdp", "crates/cookies", "crates/devtools", "crates/browser", "crates/extension", "crates/ui"]
 
 # One binary per cookie-source method, each a crate under `crates/`. `core` holds everything that
 # is method-independent; a method crate adds only its own cookie source or request backend plus a

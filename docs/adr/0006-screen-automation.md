@@ -1,0 +1,348 @@
+# ADR 0006: Screen and UI automation to fetch through the browser
+
+Status: proposed (2026-11-28), revised (2026-11-30). Folded into the workspace as the experimental
+`ssoxy-ui` method binary, wired through core's Upstream seam (`ScreenUpstream`), with the read step
+left exactly as the prototype found it. A draft record for the owner to accept or reject. The
+verdict changed on review: reading the cookie off the screen stays rejected, and a different method
+that never reads the cookie (fetch the response, read the body from the
+accessibility tree) is prototyped on this branch. Its idea holds, but the one measurement that
+matters came back negative: on Chrome, UI Automation did not expose the page body, so the read step
+is not yet working. Details below.
+
+## Context
+
+ssoxy attaches the current user's browser session to a local tool. It needs the real cookies
+the browser would send to a site, including the session cookie, which is almost always
+`HttpOnly`. Four ways to get those cookies have been considered, each meant to be an explicit
+choice the user makes, with no silent fallback between them:
+
+1. Read and decrypt the browser's cookie store in process. This is what ssoxy does today
+   (`src/cookies/mod.rs`, via `rookie-cookies`).
+2. A companion browser extension that calls the browser's own cookies API and hands the
+   result to ssoxy over native messaging. On its own branch.
+3. A client that speaks the browser's DevTools Protocol and calls the cookie APIs. On its own
+   branch.
+4. Drive the user's own browser through screen capture and synthetic input, so the user can
+   watch the extraction happen. This record evaluates method 4.
+
+Method 4 is attractive for one reason: oversight. The work is on the screen in front of the user,
+in their own browser window, rather than a silent file read or a background protocol call. The
+question is whether screen and UI automation can actually obtain the session, and at what cost.
+
+The answer splits in two, and it is worth keeping the two apart. Reading the cookie value off the
+screen does not work (the next section). But a reframing does: never read the cookie, fetch what the
+cookie buys. That one is viable inside a narrow envelope, and the rest of the record is mostly about
+it.
+
+## Decision
+
+Split the question, because the answer differs for the two halves.
+
+Do not read the cookie off the screen. Driving the developer-tools panel to copy a session cookie
+value, by OCR or by the clipboard, is not reliable (the next section), so pixel or panel cookie
+extraction stays rejected.
+
+Prototype, as an explicit last resort, a method that never reads the cookie at all: drive the
+browser's address bar to GET `view-source:<url>`, let the browser send the session cookie itself,
+and read the response body back from the accessibility tree. Its idea is sound and its distinct
+value is real, but the prototype's read step does not yet work on Chrome: in testing, UI Automation
+exposed the browser frame and not the page body (measurement below). So this is recorded as a
+promising direction with a known blocker to clear, not as a finished method. The prototype is
+Windows only, shipped as its own `ssoxy-ui` binary (marked experimental), and it does not change
+the other methods.
+
+## Why reading the cookie off the screen does not work
+
+### Only one on-screen surface shows a real HttpOnly value
+
+Session cookies are set `HttpOnly` by almost every framework (`connect.sid`, `PHPSESSID`,
+`JSESSIONID`, Django's `sessionid`, Rails' `_session_id`), which is a deliberate defence
+against cross-site scripting. Page JavaScript cannot read them: `document.cookie` and the
+Cookie Store API both omit them, so no amount of driving an ordinary web page yields the
+value, and cookies are not drawn on any page to be read off the screen.
+
+The browser's own developer tools are the exception. Chrome's documentation says the cookie
+value is shown in DevTools under Application, Storage, Cookies, and that to view a value you
+select the row, which shows it in a detail pane below the table; the Network panel shows it in
+a request's `Cookie` header. The documentation is explicit that `HttpOnly` cookies appear in
+the Application and Network panels even though they are hidden from the console. So the only
+on-screen surface that renders a real session cookie value is the developer tools panel. The
+browser's settings pages show cookie metadata, not values.
+
+### Getting the value out of the panel is the problem, and it is not reliable
+
+Reading the value off the panel has two routes, and both are weak for real tokens.
+
+Optical character recognition of the value on screen fails on the kind of string a session
+cookie is: long, high-entropy, opaque (base64, JWTs, random ids). The table truncates long
+values, the detail pane wraps and scrolls, and one misread character silently invalidates the
+whole cookie because there is no checksum to catch it. This is not something a better
+screenshot fixes; the string carries no redundancy for recognition to lean on.
+
+Selecting the value and copying it to the clipboard is lossless when it works, but copying
+from the DevTools cookie table is a long-standing sore point. The most-viewed Stack Overflow
+answer on the subject lists a handful of workarounds (double-click then copy, triple-click for
+values with delimiters, hold Shift and right-click, or "Copy as cURL" from the Network panel),
+and reports that a plain right-click copy "sometimes works, but not if there are delimiter
+characters." Session tokens routinely contain `.`, `-`, `_`, `|` and `%`, which are exactly
+the characters that break cell selection. Making the copy reliable means scripting the exact
+panel layout: where the row is, how many clicks select the full value, which detail field
+holds it. That layout is undocumented, changes between browser versions, and differs across
+the Chromium forks ssoxy supports (Edge, Brave, Chromium, Vivaldi). A cookie source built on
+it is brittle by construction, and when it breaks it can break silently, sending a truncated
+or wrong value.
+
+Note that the lossless route, clipboard copy, is also the one whose actual read is not on the
+screen. What the user watches is the clicking; the value moves through the clipboard, which is
+no more visible than a protocol call. So the route that works best is the one that delivers
+the least of the oversight that motivated method 4.
+
+### It does not simply collapse into the DevTools Protocol, but that does not rescue it
+
+A first reaction is that driving the DevTools panel is a worse way to do what method 3 already
+does, because the panel is itself a DevTools Protocol client. On current browsers that is not
+quite true, and the difference is worth recording.
+
+From Chrome 136 (March 2025), `--remote-debugging-port` and `--remote-debugging-pipe` are
+ignored for the default profile unless paired with a non-standard `--user-data-dir`. Google
+added this specifically because infostealers had moved to remote debugging to extract cookies
+after App-Bound Encryption made the cookie store harder to read. A non-standard data directory
+has a different encryption key and no logged-in session, so an external DevTools Protocol
+client launched with those flags no longer sees the user's cookies; the user would have to log
+in again first. The documented paths back to the real profile are to inject into the running
+browser process and start the debugging server from inside it, which is malware tradecraft
+ssoxy must never do, or to relaunch the browser in a way that abandons the session.
+
+The in-browser developer tools panel (F12) is not subject to this restriction. It is the
+browser's own window talking to its own in-process inspector, and it shows the logged-in
+default profile's cookies as it always has. So on Chrome 136 and later, screen automation of
+the F12 panel reaches a channel that an external DevTools Protocol client cannot reach on the
+default profile without process injection or a forced re-login. That is a real, distinct
+capability, not a duplicate of method 3.
+
+It still does not make method 4 viable. The capability is only as good as the extraction, and
+the extraction is the unreliable panel-copy above. The narrow niche it uniquely serves (a
+current browser's default profile, where the Windows App-Bound wall blocks method 1 and the
+Chrome 136 change blocks method 3) is served far better by method 2: a browser extension's
+cookies API returns the value as structured data, losslessly, and reads that same logged-in
+default profile. Method 4's one exclusive advantage over method 3 is matched, without the
+fragility, by method 2.
+
+### It carries the heaviest permission and maturity cost, exactly where it is weakest
+
+Screen automation needs to capture the screen and inject input. The operating systems gate
+those capabilities unevenly, and the gate is strongest where the Rust tooling is least mature.
+
+On macOS both actions are gated by the privacy framework (TCC). Screen capture needs Screen
+Recording, which a program checks with `CGPreflightScreenCaptureAccess` and requests with
+`CGRequestScreenCaptureAccess`; input injection needs Accessibility, checked with
+`AXIsProcessTrusted` and requested with `AXIsProcessTrustedWithOptions`. After a denial the
+request call silently does nothing and the user has to grant it by hand in System Settings. On
+Wayland both actions go through desktop portals, the ScreenCast portal for capture and the
+RemoteDesktop portal for input (over libei), each of which shows a consent dialog on use; the
+portal design states plainly that it is "not a way around user consent." On Windows and X11
+there is no such gate, so a visible window and observable motion are the only honest controls
+there, and the binary must not invent a fake prompt that it could also skip.
+
+The maturity of the Rust building blocks runs opposite to the gates. For capture, `xcap`
+supports Windows, macOS and X11 but marks Wayland as not fully supported. For input, `enigo`
+is solid on Windows, macOS (requiring the Accessibility grant, which it can prompt for) and
+X11, and marks both its Wayland and its libei backends experimental. So the two platforms with
+the strongest consent story, macOS and Wayland, are where a screen-automation build would be
+most permission-heavy and, on Wayland, least likely to work at all.
+
+### The oversight it adds is thin
+
+The case for method 4 is that the user watches the extraction. ssoxy's actual trust
+guarantees do not come from watching: they come from keeping cookies in memory, never writing
+values to disk or logs, logging names only, and sending them to one named site. A user
+watching a browser be driven for a few seconds cannot audit which bytes were captured or where
+they went; those come from the same disciplines every method already follows. And as noted
+above, the reliable extraction route moves the value through the clipboard, off screen. The
+oversight is real for the unreliable route and thin for the reliable one, so it does not buy a
+guarantee the other methods lack.
+
+## The viable refinement: fetch the response, not the cookie
+
+Everything above is about reading the cookie. Step around it: do not read the cookie, read what the
+cookie buys. `HttpOnly` stops page script from reading a cookie; it does not stop the browser from
+sending it. So when the browser navigates to the target URL, it attaches the session cookie itself,
+exactly as it does for any click. What is left is to get the response body back out, and the
+accessibility tree already carries it as text, with no cookie ever read.
+
+The method in full:
+
+1. Focus the user's own browser and type into the address bar: `Ctrl+L`, then `view-source:<url>`,
+   then Enter. `view-source:` makes the browser render the raw response bytes as text and skips
+   Chrome's JSON viewer, so the body is present verbatim.
+2. The browser issues an authenticated GET and renders the body.
+3. Read the body from the accessibility tree (UI Automation `TextPattern` on the document element),
+   not from pixels, and validate it with a JSON parse. A partial or decorated read fails to parse and
+   is rejected, so a bad read is caught rather than trusted.
+
+```mermaid
+sequenceDiagram
+    participant You as You, watching
+    participant Browser as Your browser, logged in
+    participant Site as The site
+    participant Tree as Accessibility tree
+    participant ssoxy
+
+    ssoxy->>Browser: Ctrl+L, type view-source:<url>, Enter
+    Browser->>Site: GET <url> with your session cookie
+    Site-->>Browser: 200, the response body
+    Browser->>Tree: Render the raw body as document text
+    ssoxy->>Tree: Read the document text (not pixels)
+    ssoxy->>ssoxy: Parse as JSON to check it arrived whole
+    Note over You,Browser: You see every navigation in your own window
+```
+
+### Why this is worth having
+
+- It is the zero-install last resort. It keeps working when both of the other remote paths are shut
+  off by policy: remote debugging disabled (`RemoteDebuggingAllowed=false`, or the Chrome 136
+  default-profile block above) and extensions blocked. To the browser and the site it is
+  indistinguishable from the user working the address bar, because that is what it is.
+- It gives the most oversight of any method. The user watches every navigation happen in their own
+  window and can stop it. This is genuine here, unlike the clipboard route above, because the body is
+  on the screen as it is read.
+- It needs the least privilege of the screen approaches. Reading the accessibility tree is not screen
+  capture, so it needs no Screen Recording grant on macOS and no ScreenCast portal on Wayland, only
+  the input-control grant (macOS Accessibility, the Wayland RemoteDesktop portal) to type the URL. On
+  Windows and X11 there is no gate; the honest control is that the window stays visible and the
+  typing watchable.
+
+### The envelope, stated plainly
+
+- GET only. The address bar cannot POST, set headers, or send a body. Writes and custom headers need
+  the other methods.
+- Body only. There is no status line and no response headers, so expiry is inferred the way ssoxy
+  already does it: the expected JSON fails to parse because a login page came back instead.
+- One request at a time, and slow: a navigation, a lazy accessibility build, and a poll per call.
+- JSON bodies in this prototype, because the parse is the integrity check. A non-JSON body has no such
+  check and is out of scope for now.
+
+### It is a different shape from the other sources
+
+Methods 1 to 3 hand ssoxy a set of cookies, which the proxy attaches to whatever requests the tool
+makes. This method hands back a response body for one GET and cannot attach a cookie to an arbitrary
+request, so it does not plug into a cookie source or the jar. Instead `ssoxy-ui` implements core's
+Upstream seam directly (`ScreenUpstream`): the proxy drives the browser once per GET it receives,
+answering non-GET requests with 405, since the address bar sends no method, headers or body. It is
+GET-only and slow by nature, and on Chrome the read step still returns no body, so it is marked
+experimental.
+
+### Risks settled, and what stays unverified
+
+- Chromium builds web-content accessibility lazily, only once it detects an assistive client, so the
+  first read can come back empty. In attach mode the UI Automation query is itself the trigger and the
+  poll loop covers the delay; launch mode passes `--force-renderer-accessibility` to force it on at
+  start. (Chromium accessibility docs.)
+- `view-source:` of a large page builds an enormous accessibility tree (reported at ~97k nodes for a
+  1 MB page) and is slow, which bounds this to small bodies, the API-response case. (Chromium
+  accessibility list.)
+- Chrome ignores `view-source:` passed as a command-line argument, a separate hardening. So the real
+  method must type it into the address bar, where it is allowed; the launch mode used for the test
+  navigates to the plain URL of a `text/plain` endpoint instead.
+- The read step did not work on Chrome, and that is the headline result. An isolated Chrome profile
+  was launched with `--force-renderer-accessibility` on a `text/plain` JSON endpoint, and the UI
+  Automation tree was dumped. The window was found by title, but under it UI Automation exposed only
+  the browser frame (`Pane` and the Find `Edit`), with no `Document` and no page text at all. The
+  same held with Chrome's native UI Automation provider forced on. The body never appeared, so the
+  read returned nothing. This matches Chromium's own note that its UI Automation support is "very
+  limited"; Chrome serves web content over IAccessible2 (MSAA/IA2), not as a UI Automation
+  `TextPattern` document. A second factor is that the launched window was in the background while the
+  user's own browser had focus, and Chrome throttles accessibility for background windows.
+- So the read needs one of: an IAccessible2 reader instead of UI Automation `TextPattern`; the target
+  window kept in the foreground; or a browser that exposes web content to UI Automation (Edge may; not
+  tested, to avoid stealing focus on an in-use machine). None of these is done. This is the blocker to
+  clear before the method is usable.
+- What is verified: the code compiles on Windows with `fmt`, `clippy` and the test suite green; the
+  platform-independent logic (the `view-source:` URL, the JSON-parse integrity check, the login-page
+  detection) is unit-tested; the browser is launched and the window located. Cookie-carrying was not
+  separately demonstrated because the read failed first, but it is not in doubt: a browser attaches
+  the session cookie to any navigation, which is the whole basis of the method.
+- Not attempted here: the address-bar drive against a real running browser (firing global keystrokes
+  into whatever window is focused is not safe to do unattended), and the macOS and Linux paths, which
+  are not built.
+
+## How the four methods compare
+
+| Method | How it reads the session | What enforces consent | OS screen or input gate | Robustness | On-screen to the user |
+|---|---|---|---|---|---|
+| 1. Cookie-store reader (today) | Decrypts the cookie database in process | OS file permissions; macOS Keychain Allow; Windows v20 needs elevation | none | high, structured | no |
+| 2. Companion extension | The browser's cookies API, sent over native messaging | the browser's extension install and permission prompt | none | high, structured | partly; install and icon are visible, the read is not |
+| 3. DevTools Protocol client | Calls the cookie APIs over the protocol | a debug endpoint and its own consent step; blocked on the default profile from Chrome 136 | none | high, structured | can be, with a visible window |
+| 4a. Read the cookie off the screen | OCR or clipboard-copy the value from the DevTools panel | OS screen-capture and input grants | macOS and Wayland yes; Windows and X11 no | not viable; OCR lossy, panel copy unreliable, per-version UI | yes |
+| 4b. Fetch the response via the address bar | Type `view-source:<url>`, read the body from the accessibility tree | OS input-control grant only, no screen capture | macOS and Wayland (input only); Windows and X11 no | envelope is narrow (GET, body only, slow) and the read is not yet working on Chrome | yes, every navigation |
+
+Method 1 is the most robust and the least visible, and hits the Windows App-Bound wall and the
+locked-database problem. Method 2 is robust and reaches the live logged-in profile, at the cost of an
+install. Method 3 is robust where it can attach, but Chrome 136 cut it off from the default profile.
+Method 4a does not work. Method 4b is the only one that is on screen end to end, the only one that
+reaches the default profile with neither an install nor a remote-debugging switch, and the only
+screen approach that needs no Screen Recording grant. Its price is the narrow envelope (GET only,
+body only, one at a time, slow), and on Chrome its read step is not yet working: UI Automation did
+not expose the page body in testing, so it waits on an IAccessible2 reader or a foreground window.
+
+## Consequences
+
+- Reading the cookie off the screen (4a) is not built and should not be. ssoxy keeps the three
+  cookie-source methods as its real options.
+- The 4b prototype ships as its own experimental `ssoxy-ui` binary, so it is off every other
+  method's path. `enigo` and `uiautomation` sit behind `[target.'cfg(windows)'.dependencies]` and
+  link into no other binary, so other platforms and the other methods are unaffected. It never
+  reads a cookie and takes no screen-capture dependency.
+- It does not work yet. Anyone turning it on should expect the read to come back empty on Chrome
+  until the read step is rebuilt on IAccessible2 (or the window is kept foreground, or a browser that
+  exposes UI Automation content is used). The code and `tests/screen_fetch.rs` say so plainly.
+- Shape to keep if it goes further. The method is a separate axis from `--browser`: it drives one of
+  the existing browsers, so which browser and which method are different questions. The prototype
+  reflects this with a `--browser` plus a dedicated subcommand, rather than a `BrowserKind::Screen`
+  value that would lose the browser.
+- The hard limits still bind any future work: go through the macOS TCC and Wayland portal prompts and
+  never suppress, auto-approve or hide them; add no fake prompt on Windows or X11 where the OS has
+  none; keep the window visible and the typing watchable; never log, print or persist a cookie value.
+  This method helps there: it reads the accessibility tree, not pixels, so it needs the input-control
+  grant only, not Screen Recording.
+- Next step to clear the blocker, and the one worth doing before anything else: read the body over
+  IAccessible2 (its `IAccessibleText`) rather than UI Automation `TextPattern`, and confirm it against
+  a foreground `view-source:` document across the supported Chromium forks. Only then is the envelope
+  proven end to end.
+
+## Sources
+
+- Chrome DevTools, "View, edit, and delete cookies":
+  <https://developer.chrome.com/docs/devtools/application/cookies>
+  (the cookie value is shown by selecting the row; the panel shows HttpOnly cookies).
+- "How to copy cookies in Google Chrome?", Stack Overflow:
+  <https://stackoverflow.com/questions/12908881/how-to-copy-cookies-in-google-chrome>
+  (copying a value from the cookie table is unreliable, especially with delimiter characters).
+- Chrome for Developers blog, "Changes to the Chrome user data directory and remote debugging",
+  Will Harris, 17 March 2025:
+  <https://developer.chrome.com/blog/remote-debugging-port>
+  (from Chrome 136, remote debugging switches are ignored on the default data directory;
+  motivated by infostealers using remote debugging for cookie theft).
+- SpecterOps, "Return of the Cookie Monster", 13 August 2026:
+  <https://specterops.io/blog/2026/08/13/chrome-devtools-protocol-cookie-theft/>
+  (reaching the default profile over the protocol after Chrome 136 requires in-process
+  injection or a relaunch that drops the session).
+- `xcap` screen-capture crate (platform support, Wayland not fully supported):
+  <https://github.com/nashaofu/xcap>
+- `enigo` input-simulation crate (platform support; Wayland and libei experimental; macOS
+  Accessibility permission): <https://github.com/enigo-rs/enigo> and
+  <https://docs.rs/crate/enigo/latest/source/Permissions.md>
+- Apple Developer, `CGPreflightScreenCaptureAccess` and `CGRequestScreenCaptureAccess`:
+  <https://developer.apple.com/documentation/coregraphics/cgrequestscreencaptureaccess()>
+  (Screen Recording check and request). Accessibility uses `AXIsProcessTrusted` and
+  `AXIsProcessTrustedWithOptions`.
+- XDG Desktop Portal, RemoteDesktop interface (Wayland input injection over libei, behind a
+  consent dialog):
+  <https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop>
+- `uiautomation` crate (the Windows UI Automation `TextPattern` read used by the prototype):
+  <https://docs.rs/uiautomation>
+- Chromium accessibility, technical documentation (web-content accessibility is built lazily once an
+  assistive client is detected, and "IAccessibleEx and UI Automation (very limited)" on Windows):
+  <https://www.chromium.org/developers/design-documents/accessibility/>
+- Chromium accessibility list, view-source generates an enormous accessibility tree:
+  <https://groups.google.com/a/chromium.org/g/chromium-accessibility/c/wRwiEHeMAwA>

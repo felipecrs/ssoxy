@@ -1,0 +1,41 @@
+[package]
+name = "ssoxy-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ssoxy, screen method (experimental): drive the browser's address bar and read the body from the accessibility tree, never touching the cookie store"
+categories = ["command-line-utilities", "web-programming::http-server"]
+keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
+
+[lib]
+name = "ssoxy_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ssoxy-ui"
+path = "src/main.rs"
+
+[dependencies]
+ssoxy-core = { path = "../core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+url = "2"
+# The seam exposes hyper types; a direct Upstream builds its responses with them.
+hyper = "1"
+http-body-util = "0.1"
+bytes = "1"
+# The screen read is validated as JSON before it is trusted.
+serde_json = "1"
+
+# The screen method drives the address bar and reads the rendered body from the OS accessibility
+# tree. Prototype is Windows only: `enigo` injects the keystrokes (built-in SendInput backend, so
+# no X11 default feature), `uiautomation` reads the body via UIA TextPattern. No screen-capture
+# dependency: it reads the accessibility tree, never pixels.
+[target."cfg(windows)".dependencies]
+enigo = { version = "0.6.1", default-features = false }
+uiautomation = "0.25.3"
+
+[dev-dependencies]
+ssoxy-core = { path = "../core", features = ["testkit"] }
