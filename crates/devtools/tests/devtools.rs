@@ -111,9 +111,10 @@ fn dedicated_profile_session_reaches_upstream() {
     let up = common::start();
     let dir = tempfile::tempdir().unwrap();
 
-    // Log in as a user would in `ssoxy-devtools login`, with the browser itself loading the login
-    // page in a window, then quitting normally, as when the user closes the window.
-    let mut b = cdp::Browser::launch(&exe, dir.path(), &[]).unwrap();
+    // Log in as `ssoxy-devtools login` seeds the profile, then quit normally so the session is
+    // saved for restore. Headless: a windowed browser wedges on the Windows CI runner (no usable
+    // display), while the cookie write and session save are the same either way.
+    let mut b = cdp::Browser::launch(&exe, dir.path(), &["--headless"]).unwrap();
     let login = format!("{}/login", up.origin());
     b.session
         .call(
