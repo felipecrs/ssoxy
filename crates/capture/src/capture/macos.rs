@@ -155,6 +155,8 @@ fn copy_first_row(
     let app = app(front.pid);
     let points: Vec<_> = scan_points(area).collect();
     let mut recopied = false;
+    // What each menu the scan opened started with, for the error if no row turns up.
+    let mut seen: Vec<String> = Vec::new();
     let mut i = 0;
     while let Some(&(x, y)) = points.get(i) {
         front.ensure()?;
@@ -172,6 +174,16 @@ fn copy_first_row(
             .iter()
             .find(|e| title(e).as_deref() == Some("Copy") && !children(e).is_empty())
         else {
+            seen.push(format!(
+                "y={y}: {}",
+                items
+                    .iter()
+                    .filter_map(|e| title(e))
+                    .filter(|t| !t.is_empty())
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join("/")
+            ));
             // Close it through AX: Escape with no menu open would toggle DevTools' drawer.
             if let Some(any) = items.first() {
                 // SAFETY: a plain action call on a live element.
@@ -223,8 +235,13 @@ fn copy_first_row(
         }
     }
     bail!(
-        "found no request in DevTools' Network panel for {}",
-        opts.capture_url
+        "found no request in DevTools' Network panel for {} after {} right-clicks from y={} to \
+         y={}; the menus that opened: [{}]",
+        opts.capture_url,
+        points.len(),
+        area.top,
+        area.bottom,
+        seen.join("; ")
     )
 }
 
