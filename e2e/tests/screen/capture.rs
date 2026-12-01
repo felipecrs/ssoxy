@@ -19,11 +19,20 @@ fn bin() -> PathBuf {
         .expect("SSOXY_CAPTURE_BIN is not set; run the e2e via `mise run e2e`")
 }
 
-/// The Chrome the attach case starts itself: the one the VM image installs, or the runner's.
+/// The Chrome the attach case starts itself: the one the VM image installs, the runner's, or on
+/// Linux the one the desktop image installs (Chromium on KDE).
 #[cfg(windows)]
 const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+#[cfg(target_os = "linux")]
+fn chrome() -> &'static str {
+    if super::browser() == "chromium" {
+        "/usr/bin/chromium"
+    } else {
+        "/usr/bin/google-chrome-stable"
+    }
+}
 
 /// Wait until the Chrome the attach case started shows its logged-in `/login` page.
 #[cfg(windows)]
@@ -58,13 +67,14 @@ fn wait_for_login_window() {
 fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
     let probe_url = format!("SSOXY_PROBE_URL={origin}");
     let capture_url = format!("{origin}{capture_path}");
+    let browser = super::browser();
     let bin = bin();
     let bin_str = bin.to_str().expect("ssoxy-capture path is not UTF-8");
     let mut args = vec![
         "run",
         origin,
         "--browser",
-        "chrome",
+        &browser,
         "--capture-url",
         &capture_url,
     ];
@@ -210,7 +220,14 @@ fn attach_captures_from_the_running_browser_in_a_new_window() {
     // The user's side: a running browser that is logged in. The session cookie lives only in this
     // browser's memory, which is the case attach mode is for.
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
-    let mut chrome = Command::new(CHROME)
+    #[cfg(not(target_os = "linux"))]
+    let exe = CHROME;
+    #[cfg(target_os = "linux")]
+    let exe = chrome();
+    let mut chrome = Command::new(exe)
+        // On Linux attach mode reads the browser over AT-SPI, which it joins only when
+        // accessibility is on at its start; a user who runs attach mode has turned it on.
+        .env("ACCESSIBILITY_ENABLED", "1")
         .arg(format!("--user-data-dir={}", profile.path().display()))
         .args(["--no-first-run", "--no-default-browser-check"])
         .arg(format!("{origin}/login"))
@@ -271,4 +288,48 @@ fn a_browser_with_no_session_stops_with_a_clear_error() {
         !String::from_utf8_lossy(&out.stdout).contains("STATUS"),
         "the command must not have run"
     );
+}
+
+/// `/slow` answers after 3 seconds. The capture must wait for the page to load and read its request,
+/// not judge the blank page the window opened on, which would read as a redirect to another origin.
+/// The page sets no cookies, so a fresh profile ends with the no-session error. Linux only for now:
+/// the Windows and macOS drivers have not been run against it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_page_is_read_once_it_loads() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let out = capture_and_post(&up.origin(), "/slow", &["--launch", "--user-data-dir", dir]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("sent no cookies"),
+        "expected the no-session message for the loaded page:\n{stderr}"
+    );
+}
+
+/// `/refetch` logs in like `/login`, then fetches its own URL once without credentials, so the
+/// Network log shows two requests of the same name, one with the session and one without. The
+/// capture must copy the navigation's, so the POST arrives with the session. Linux only for now: the
+/// Windows and macOS drivers have not been run against it.
+#[cfg(target_os = "linux")]
+#[test]
+fn launch_copies_the_navigation_not_a_fetch_of_the_same_url() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let out = capture_and_post(
+        &up.origin(),
+        "/refetch",
+        &["--launch", "--user-data-dir", dir],
+    );
+    assert_replayed(&out);
 }

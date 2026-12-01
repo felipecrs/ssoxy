@@ -31,12 +31,176 @@ const REGISTER_LOGON_SCRIPT: &str = r#"reg add HKLM\Software\Microsoft\Windows\C
 
 fn main() -> Result {
     let mut args = env::args().skip(1);
-    match args.next().as_deref() {
-        Some("e2e") => {
-            let code = e2e(&args.collect::<Vec<_>>())?;
-            std::process::exit(code)
+    let code = match (args.next().as_deref(), args.next()) {
+        (Some("e2e"), first) => e2e(&first.into_iter().chain(args).collect::<Vec<_>>())?,
+        (Some("e2e-wayland"), Some(desktop)) => e2e_wayland(&desktop, &args.collect::<Vec<_>>())?,
+        _ => {
+            return Err(
+                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments]"
+                    .into(),
+            );
         }
-        _ => Err("usage: cargo xtask e2e [test arguments]".into()),
+    };
+    std::process::exit(code)
+}
+
+/// Runs the screen-method tests in a Wayland desktop container (`e2e/linux/<desktop>.Dockerfile`)
+/// and returns their exit code. The binaries are Linux builds: native on a Linux host, built in WSL
+/// with the repository's mise toolchain on Windows, where Docker runs too. See docs/e2e-tests.md.
+fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
+    let sh = Shell::new()?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    sh.change_dir(root);
+    let linux = Linux::new(&sh)?;
+    let repo = match &linux.wsl {
+        Some(_) => linux
+            .cmd("wslpath")
+            .args([
+                "-a",
+                root.to_str().ok_or("the repository path is not UTF-8")?,
+            ])
+            .read()?,
+        None => root.display().to_string(),
+    };
+    let cargo = |args: &str| -> Cmd<'_> {
+        match &linux.wsl {
+            // A target directory of its own on WSL's disk: one in the Windows checkout would be slow
+            // and shared with the Windows builds.
+            Some(_) => linux.cmd("bash").args([
+                "-lc",
+                &format!(
+                    "cd '{repo}' && CARGO_TARGET_DIR=\"$HOME/.cache/ssoxy-e2e/linux-target\" \
+                     mise exec -- cargo {args} --message-format=json-render-diagnostics"
+                ),
+            ]),
+            None => sh
+                .cmd("cargo")
+                .args(args.split(' '))
+                .arg("--message-format=json-render-diagnostics"),
+        }
+    };
+    let ui = built_executable(cargo("build --package ssoxy-ui --locked"), "ssoxy-ui")?;
+    let capture = built_executable(
+        cargo("build --package ssoxy-capture --locked"),
+        "ssoxy-capture",
+    )?;
+    let tests = built_executable(
+        cargo("test --package ssoxy-e2e --locked --no-run"),
+        "screen",
+    )?;
+
+    let image = format!("ssoxy-e2e-{desktop}");
+    let context = format!("{repo}/e2e/linux");
+    // An Ubuntu mirror for the GNOME image, if the default archive is slow or unreachable here.
+    let mirror = format!(
+        "UBUNTU_MIRROR={}",
+        env::var("SSOXY_E2E_UBUNTU_MIRROR").unwrap_or_default()
+    );
+    linux
+        .cmd("docker")
+        .args(["build", "--progress=plain", "--tag", &image])
+        .args(["--build-arg", &mirror])
+        .args([
+            "--file",
+            &format!("{context}/{desktop}.Dockerfile"),
+            &context,
+        ])
+        .run()?;
+    // The image's entrypoint starts the desktop and keeps it running; the tests then run inside its
+    // session through in-session.sh.
+    let desktop = Container::new(&linux, &image);
+    let mount = |from: &Path, to: &str| format!("{}:{to}:ro", from.display());
+    linux
+        .cmd("docker")
+        .args([
+            "run",
+            "--detach",
+            "--name",
+            &desktop.name,
+            "--shm-size",
+            "1g",
+        ])
+        // Chrome's sandbox needs the namespaces a default seccomp profile blocks in a container.
+        .args(["--security-opt", "seccomp=unconfined"])
+        .args(["--volume", &mount(&ui, "/e2e/ssoxy-ui")])
+        .args(["--volume", &mount(&capture, "/e2e/ssoxy-capture")])
+        .args(["--volume", &mount(&tests, "/e2e/screen")])
+        .arg(&image)
+        .ignore_stdout()
+        .run()?;
+    let exec = linux
+        .cmd("docker")
+        .args([
+            "exec",
+            "--env",
+            "CI=1",
+            "--env",
+            "SSOXY_UI_BIN=/e2e/ssoxy-ui",
+        ])
+        .args(["--env", "SSOXY_CAPTURE_BIN=/e2e/ssoxy-capture"])
+        .args([&desktop.name, "/usr/local/bin/in-session.sh", "/e2e/screen"])
+        .args(test_args);
+    let code = Command::from(exec).status()?.code().unwrap_or(1);
+    if code != 0 {
+        // The desktop's own log and the stand-in user's errors, kept for CI to upload: the
+        // container goes when the guard drops.
+        let dir = root.join("target/e2e-wayland-logs").join(&image);
+        fs::create_dir_all(&dir)?;
+        let save = |file: &str, out: std::process::Output| {
+            fs::write(dir.join(file), [out.stdout, out.stderr].concat())
+        };
+        let logs = linux.cmd("docker").args(["logs", &desktop.name]);
+        save("desktop.log", logs.ignore_status().quiet().output()?)?;
+        // The session's own logs: user.py's errors, and on GNOME the shell's and the session's
+        // (gnome-session.sh writes them there); `docker logs` has only the entrypoint's.
+        for file in ["user.err", "shell.log", "session.log"] {
+            let read = linux.cmd("docker").args([
+                "exec",
+                &desktop.name,
+                "/usr/local/bin/in-session.sh",
+                "sh",
+                "-c",
+                &format!("cat \"$XDG_RUNTIME_DIR/{file}\""),
+            ]);
+            save(file, read.ignore_status().quiet().output()?)?;
+        }
+        eprintln!("the desktop's logs are in {}", dir.display());
+    }
+    Ok(code)
+}
+
+/// A desktop container, named after its image and removed on drop (and before it starts, in case an
+/// interrupted run left it behind).
+struct Container<'a> {
+    linux: &'a Linux<'a>,
+    name: String,
+}
+
+impl<'a> Container<'a> {
+    fn new(linux: &'a Linux<'a>, name: &str) -> Self {
+        let container = Self {
+            linux,
+            name: name.to_owned(),
+        };
+        container.remove();
+        container
+    }
+
+    fn remove(&self) {
+        let _ = self
+            .linux
+            .cmd("docker")
+            .args(["rm", "--force", &self.name])
+            .quiet()
+            .ignore_stdout()
+            .ignore_stderr()
+            .run();
+    }
+}
+
+impl Drop for Container<'_> {
+    fn drop(&mut self) {
+        self.remove();
     }
 }
 

@@ -30,3 +30,7 @@ run = "cargo build --release --frozen"
 [tasks.e2e]
 description = "Run the screen-method end-to-end tests in a Windows VM. Arguments go to the tests."
 run = "cargo xtask e2e"
+
+[tasks."e2e:wayland"]
+description = "Run the screen-method end-to-end tests in a Wayland desktop container. Name the desktop (gnome or kde) first; other arguments go to the tests."
+run = "cargo xtask e2e-wayland"

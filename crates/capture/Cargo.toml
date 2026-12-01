@@ -47,3 +47,8 @@ enigo = { version = "0.6.1", default-features = false }
 arboard = { version = "3", default-features = false }
 objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXError", "AXValue", "libc"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFArray", "CFURL", "CFCGTypes"] }
+
+# Linux, on Wayland: ssoxy-ui's portal keyboard and AT-SPI reader drive the browser and DevTools, so
+# this crate adds nothing of its own beyond the runtime's timer.
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio = { version = "1", features = ["time"] }

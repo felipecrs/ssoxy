@@ -19,6 +19,9 @@ use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use url::Url;
 
+/// The Linux driver, for Wayland desktops: the RemoteDesktop portal types, AT-SPI reads.
+#[cfg(target_os = "linux")]
+pub mod linux;
 /// The macOS driver. [`macos::browser_pids`] is public because `ssoxy-capture` finds the browser
 /// the same way.
 #[cfg(target_os = "macos")]
@@ -74,12 +77,16 @@ pub fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     {
         macos::fetch(target, opts)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::fetch(target, opts)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (target, opts);
         anyhow::bail!(
-            "the screen method is only implemented on Windows and macOS in this prototype (see \
-             ADR 0006); use one of the other methods on this platform"
+            "the screen method is only implemented on Windows, macOS and Linux (see ADR 0006); \
+             use one of the other methods on this platform"
         )
     }
 }

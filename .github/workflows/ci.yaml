@@ -100,10 +100,7 @@ jobs:
         run: |
           # Add a method by listing its binary name here. `cargo build` above already built the
           # whole workspace, so every method's binary is in target/<triple>/release.
-          methods="ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension"
-          # ssoxy-ui and ssoxy-capture are experiments that drive a browser on screen, with Windows
-          # and macOS backends; on Linux they build but cannot, so they are not packaged there.
-          if [ "$RUNNER_OS" != Linux ]; then methods="$methods ssoxy-ui ssoxy-capture"; fi
+          methods="ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui ssoxy-capture"
           cd "target/${{ matrix.target }}/release"
           for bin in $methods; do
             asset="${bin}-${{ matrix.target }}"
@@ -151,9 +148,10 @@ jobs:
             README shows.
 
             **Verified.** CI exercises every method against a fake upstream. The experimental on-screen
-            methods (`ssoxy-ui`, `ssoxy-capture`) have end-to-end tests in a Windows VM and on a hosted
-            macOS runner, run on the pull requests that touch them (the Windows ones also with
-            `mise run e2e` locally); a tagged release is not re-run through them. Using any method against your own
+            methods (`ssoxy-ui`, `ssoxy-capture`) have end-to-end tests in a Windows VM, on a hosted
+            macOS runner and in GNOME and KDE Plasma Wayland containers, run on the pull requests that
+            touch them (the Windows and Linux ones also with `mise run e2e` and `mise run e2e:wayland`
+            locally); a tagged release is not re-run through them. Using any method against your own
             authenticated services is yours to confirm.
 
             **Integrity.** Every asset carries a build-provenance attestation (Sigstore keyless); verify

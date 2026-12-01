@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "ssoxy, screen method (experimental): drive the browser's address bar and read the body off the clipboard, never touching the cookie store"
+description = "ssoxy, screen method (experimental): drive the browser's address bar and read the body back (off the clipboard on Windows and macOS, over AT-SPI on Linux), never touching the cookie store"
 categories = ["command-line-utilities", "web-programming::http-server"]
 keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 
@@ -63,3 +63,15 @@ objc2-application-services = { version = "0.3.2", default-features = false, feat
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber"] }
 # Attach mode lists the named browser's processes with libproc (proc_listallpids, proc_pidpath).
 libc = "0.2"
+
+# Linux, on Wayland: the desktop's RemoteDesktop portal types (`ashpd`, keyboard only), and the
+# browser's accessibility tree over AT-SPI is read with a few hand-written `zbus` proxies, on the
+# same zbus major `ashpd` uses, so the binary carries one D-Bus stack. Nothing goes through the
+# clipboard, and nothing needs X11.
+[target.'cfg(target_os = "linux")'.dependencies]
+# ashpd's `remote_desktop` feature does not build alone: its remote_desktop.rs imports
+# `screencast::Stream`, which only the `screencast` feature compiles.
+# TODO: drop "screencast" once https://github.com/bilelmoussaoui/ashpd/issues/514 is fixed and released
+ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "remote_desktop", "screencast"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+tokio = { version = "1", features = ["sync", "time"] }

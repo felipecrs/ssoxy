@@ -11,8 +11,8 @@ screen methods, which need a real desktop.
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
 `cargo build` never touches them and their dependencies stay out of every shipping binary. The screen
 read launches Chrome and injects `Ctrl+L` / `Ctrl+A` / `Ctrl+C` (Cmd on macOS), so it steals keyboard
-focus and needs an interactive desktop: Windows in a VM, or macOS on a hosted runner
-([below](#macos)). The tests refuse to run unless `CI` is set, so a stray
+focus and needs an interactive desktop: Windows in a VM, macOS on a hosted runner
+([below](#macos)), or a Wayland desktop in a container on Linux ([below](#linux-wayland)). The tests refuse to run unless `CI` is set, so a stray
 `cargo test -p ssoxy-e2e` on your desktop cannot hijack your keyboard.
 
 ## How it works
@@ -79,6 +79,12 @@ All of them drive a real Chrome against the fake upstream (`crates/core/src/test
   page and its title until the new one commits. Each read must wait for the page it asked for: the
   first `/slow` must not read as logged out because the tab still shows `/plant`, and the second must
   not return the first one's body.
+- `attach_types_past_a_completion_from_history` (Linux only) reads `/plant?from=history`, then
+  `/plant`, in one attach-mode tab. The address bar completes the second URL inline from the first,
+  so the read must drop the completion and press Enter on `/plant` alone.
+- `attach_refuses_when_the_browser_is_not_the_active_window` (Linux only) starts Chrome, then a
+  second Chrome on a profile of its own and without accessibility, which takes the focus and stands
+  in for a terminal. `ssoxy-ui --attach` must refuse with a 502 rather than type the URL there.
 - `attach_refuses_when_the_browser_is_not_frontmost` (macOS only) starts Chrome, puts Finder in front,
   and runs `ssoxy-ui --attach`. It must refuse with a 502 rather than type the URL into Finder.
 
@@ -104,6 +110,13 @@ the cookies and method it received:
 - `capture::a_browser_with_no_session_stops_with_a_clear_error` captures on `/echo` with a fresh
   profile. The copied request carries no cookies, so ssoxy must stop with its failure code and say so
   rather than start the command with an empty jar.
+- `capture::launch_copies_the_navigation_not_a_fetch_of_the_same_url` (Linux only) captures on
+  `/refetch`, which logs in like `/login` and then fetches its own URL once without credentials. Both
+  requests show in the log under the same name, and the capture must copy the navigation's, so the
+  POST arrives with the session.
+- `capture::a_slow_page_is_read_once_it_loads` (Linux only) captures on `/slow`, which answers after
+  3 seconds and sets no cookies. The capture must wait for the page, not judge the blank page the
+  window opened on, so it ends with the no-session error, not as a redirect to another origin.
 
 Each capture case prints how long `ssoxy-capture` ran, browser start included, next to its stderr
 (`--- ssoxy-capture stderr (/login, 5.4s) ---`); pass `--nocapture` to see it on a passing run.
@@ -120,7 +133,6 @@ cases; keep them on these helpers, and take the lock before anything else that m
 
 ## Limitations
 
-- The screen methods run on Windows and macOS only, so these tests do too.
 - They read small JSON bodies only; `view-source:` of a large page is slow, and the read is validated
   by a JSON parse.
 - Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
@@ -192,3 +204,55 @@ above, was considered for local runs and rejected:
   (`csr-active-config` zeroed) and no setting to change it.
 
 A hosted macOS runner has none of these problems, so that is where the macOS drivers are verified.
+
+## Linux (Wayland)
+
+On Linux the same cases, `ssoxy-capture`'s included, run in a Wayland desktop container, one image
+per desktop, with the test binary and the binaries under test mounted in. No VM or KVM is needed: a
+Wayland desktop runs in an ordinary container.
+
+```sh
+mise run e2e:wayland gnome   # or kde; arguments after the desktop go to the tests
+```
+
+On Windows the task builds the Linux binaries in WSL, with the repository's mise toolchain and a
+target directory in `~/.cache/ssoxy-e2e/linux-target` there, and drives Docker in WSL; on Linux it
+builds and runs them directly. CI runs both desktops in the e2e-wayland workflow on an Ubuntu runner.
+
+- `e2e/linux/gnome.Dockerfile` is Ubuntu 26.04's GNOME Shell, headless on a virtual monitor, with
+  xdg-desktop-portal-gnome and Google Chrome. linuxserver.io's webtop has no GNOME flavour, so this
+  image is ours. Its entrypoint starts a system bus and the session; GNOME Shell asks logind for the
+  session only when `/run/systemd/seats` exists, which the systemd package leaves behind with no
+  logind running, so the entrypoint removes it.
+- `e2e/linux/kde.Dockerfile` is linuxserver.io's webtop (`ubuntu-kde`), as the owner suggested:
+  Plasma 6.6 with KWin on Wayland and xdg-desktop-portal-kde. Its own entrypoint starts the desktop.
+  The cases drive the image's Chromium 156, xtradeb's build (`SSOXY_E2E_BROWSER=chromium`), because
+  Google Chrome 158 aborts at start on that Plasma: its Qt 6 shim cannot load Qt 6.10's Wayland
+  platform plugin. The browser keeps its cookie key in the profile (`--password-store=basic`, set in
+  the package's `/etc/chromium.d`), because nothing unlocks KDE's secret service in a container and
+  the first page load would wait for it forever.
+- `e2e/linux/in-session.sh` runs a command inside the desktop session as its user: the xtask starts
+  the container, then `docker exec`s the tests through it.
+- `e2e/linux/user.py` stands in for the user at the desktop. On GNOME it first leaves the Activities
+  overview a new session opens in, whose search box would otherwise have the keyboard. On both it
+  answers the RemoteDesktop portal's dialog through the dialog's accessibility tree, as a screen
+  reader user would: GNOME's needs "Allow Remote Interaction" turned on before "Share", KDE's has
+  "Approve". It logs every dialog it answers, and the output ends with that log, so a run shows the
+  dialog came up once per binary (`ssoxy-ui`, `ssoxy-capture`) and the restore token covered every
+  later read or capture.
+- Chrome's sandbox needs namespaces that Docker's default seccomp profile blocks, so the containers
+  run with `--security-opt seccomp=unconfined`. Without it, Chrome died at start and the typed URL
+  went to whatever had the focus, which in the KDE image was KRunner.
+- Accessibility stays off for the session, as on a desktop with no screen reader, so a browser
+  joins the accessibility bus only the way ssoxy or the case makes it: launch mode starts it with
+  `ACCESSIBILITY_ENABLED=1`, and the attach-mode cases, `ssoxy-ui`'s and `ssoxy-capture`'s, start
+  their browser that way, standing in for a user who turned accessibility on. Only KDE's portal gets
+  it on, through Qt's `QT_LINUX_ACCESSIBILITY_ALWAYS_ON`, so `user.py` can read its dialog:
+  `in-session.sh` stops the portal, which is already running, and D-Bus starts it again with that
+  variable on the first portal request. GNOME's portal dialog (GTK 4) is on the bus anyway.
+- When a case fails, the xtask saves the desktop's log and `user.py`'s errors to
+  `target/e2e-wayland-logs/<image>/` before the container goes, and CI uploads them. Neither
+  desktop lets an ordinary client take a screenshot.
+- `SSOXY_E2E_UBUNTU_MIRROR` points the GNOME image at another Ubuntu mirror. On 2026-12-01
+  `archive.ubuntu.com` timed out from containers, locally and on GitHub's runners, so CI passes the
+  Azure mirror the runner itself uses.
