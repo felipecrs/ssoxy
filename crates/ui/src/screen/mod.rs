@@ -31,7 +31,9 @@ pub struct ScreenOptions {
     /// browser in messages and matches its window title; attach types into whatever window is
     /// focused, which may not be this browser. Attach mode's contract is that the caller has focused
     /// the browser window and keeps it focused for the whole read: ssoxy neither owns nor re-asserts
-    /// focus there, so it cannot guard against the keystrokes landing in another window.
+    /// focus there. On Windows it cannot guard against the keystrokes landing in another window; on
+    /// macOS it checks before each keystroke burst that this browser is the frontmost app, and
+    /// stops if it is not.
     pub browser: BrowserKind,
     /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
     pub timeout: u64,
@@ -46,6 +48,7 @@ pub struct ScreenOptions {
     /// With `launch`: the (throwaway) profile directory to use.
     pub user_data_dir: Option<PathBuf>,
     /// Substring to match the browser window's title when reading (default: the target host).
+    /// Windows only: on macOS the window is found by its process.
     pub window: Option<String>,
 }
 

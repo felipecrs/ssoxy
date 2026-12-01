@@ -302,13 +302,22 @@ experimental.
     uses the foreground dance.
   - The grant belongs to the app that runs ssoxy-ui, usually the terminal, not to ssoxy-ui: macOS
     attributes a command-line tool to its responsible app. On the runner, ssoxy-ui had no grant of its
-    own and inherited the runner's. `enigo` shows the system prompt the first time; until the user
-    allows it, ssoxy-ui stops with a message saying where to allow it, and it never edits TCC itself.
-  - Attach mode finds the running instance of the named browser by its bundle ID and types only if
-    that instance is frontmost, so on macOS it refuses rather than typing the URL into a terminal.
-    The end-to-end test covers launch mode only, on both systems.
-  - The clipboard caveat on macOS: ssoxy clears the clipboard after the read, but with Handoff on,
-    Universal Clipboard may already have offered the body to the user's other Apple devices.
+    own and inherited the runner's. So the grant also covers everything else that app runs, which the
+    user should know before allowing it. `enigo` shows the system prompt the first time; until the
+    user allows it, ssoxy-ui stops with a message saying where to allow it, and it never edits TCC
+    itself.
+  - Attach mode lists the named browser's processes by executable path and checks, before every
+    keystroke burst, that one of them is the frontmost app. So on macOS it refuses rather than type
+    the URL into a terminal, and stops if the user switches apps mid-read. The end-to-end test covers
+    that refusal; a successful attach-mode read is not tested on either system.
+  - The shortcuts need a Latin keyboard layout. `enigo` turns `l`, `a` and `c` into key codes through
+    the active layout, and when that layout has no such key (Russian, Greek and other non-Latin
+    layouts) it falls back to the A key, so Cmd+L and Cmd+C both become Cmd+A. Launch mode then
+    times out; attach mode could type the URL into whatever field has focus in the page. Not tested
+    live; read from `enigo` 0.6.1's source.
+  - The clipboard caveat on macOS: ssoxy clears the clipboard after the read, even a failed one, but
+    a clipboard history or manager may already hold a copy, and with Handoff on, Universal Clipboard
+    may already have offered the body to the user's other Apple devices.
   - A local macOS VM was considered and rejected. dockur/macos runs macOS in a container, but its
     own documentation permits it only on Apple hardware, its install is manual (Disk Utility, the
     installer, Setup Assistant), and its OpenCore configuration keeps SIP on, which blocks pre-seeding

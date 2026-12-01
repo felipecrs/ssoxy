@@ -10,23 +10,27 @@ name: e2e-macos
 on:
   pull_request:
     paths:
+      - crates/core/**
       - crates/ui/**
       - e2e/**
+      - Cargo.lock
       - .github/workflows/e2e-macos.yml
   workflow_dispatch:
 jobs:
   e2e:
     runs-on: macos-latest
+    timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      # Launch mode looks for Chrome in /Applications. The current image already has it; this keeps
-      # the job working if an image drops it, and logs the version the read ran against.
-      - run: brew install --cask google-chrome
-      - run: '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version'
+      # Launch mode looks for Chrome in /Applications. The current image already has it; install it
+      # only if an image drops it, and log the version the read ran against.
+      - run: |
+          test -d "/Applications/Google Chrome.app" || brew install --cask google-chrome
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
       - run: mise exec -- cargo build --package ssoxy-ui --locked
       # GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
       - name: Run the screen-method read

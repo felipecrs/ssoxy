@@ -206,7 +206,10 @@ cannot be read even with that build.
 The table is about reading the cookie store. The screen method (`ssoxy-ui`) never reads cookies. It
 runs on Windows and macOS, not Linux, and can drive any of these browsers, though its end-to-end
 test drives only Chrome. On macOS it needs the Accessibility permission for the app you run it from
-(your terminal), and macOS asks for it the first time.
+(your terminal, or the app that starts ssoxy-ui), and macOS asks for it the first time. That grant
+covers everything the app runs, not only ssoxy-ui. The shortcuts it sends (Cmd+L, Cmd+A, Cmd+C)
+need a keyboard layout with Latin letters; with a Russian, Greek or other non-Latin layout active,
+switch layouts first.
 
 When ssoxy finds no session, it stops and lists every profile it checked and what went
 wrong with each. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
@@ -279,9 +282,9 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
 - `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
   off the clipboard with the browser's own copy. Windows and macOS only, GET only, reads small JSON
-  bodies, steals keyboard focus while it runs, and leaves the response on the clipboard (Windows
-  keeps it in clipboard history if that is on; macOS can hand it to your other Apple devices through
-  Universal Clipboard). Verified end to end in a Windows VM, locally and on CI, and on a hosted macOS
+  bodies, steals keyboard focus while it runs, and passes the response through the clipboard. It
+  clears the clipboard afterward, but Windows clipboard history (Win+V), a macOS clipboard history
+  or manager, and Universal Clipboard (to your other Apple devices) can keep a copy. Verified end to end in a Windows VM, locally and on CI, and on a hosted macOS
   runner; see [ADR 0006](docs/adr/0006-screen-automation.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method

@@ -28,9 +28,9 @@ enum Command {
 /// How ssoxy drives the browser for the screen method.
 #[derive(Args, Debug)]
 struct ScreenCli {
-    /// Browser to use. With --launch, which browser to start. With --attach it only names the
-    /// browser in messages and matches its window title: attach types into whatever window is
-    /// focused, which may not be this browser.
+    /// Browser to use. With --launch, which browser to start. With --attach it names the browser in
+    /// messages: on Windows attach types into whatever window is focused, which may not be this
+    /// browser; on macOS it types only while this browser is the frontmost app.
     #[arg(long, value_enum)]
     browser: BrowserKind,
     /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
@@ -48,7 +48,8 @@ struct ScreenCli {
     /// With --launch: the (throwaway) profile directory to use.
     #[arg(long)]
     user_data_dir: Option<PathBuf>,
-    /// Substring to match the browser window's title when reading (default: the target host). Hidden.
+    /// Substring to match the browser window's title when reading (default: the target host).
+    /// Windows only. Hidden.
     #[arg(long, hide = true)]
     window: Option<String>,
 }
@@ -91,8 +92,9 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 eprintln!(
                     "ssoxy-ui: WARNING: --attach types Ctrl+L (Cmd+L on macOS), the URL and Enter \
                      into whatever window is focused. If that is your terminal or chat app, the URL \
-                     runs as a command or is sent as a message. Focus the target browser window and \
-                     keep it focused while ssoxy runs."
+                     runs as a command or is sent as a message (macOS refuses unless the --browser \
+                     browser is the frontmost app). Focus the target browser window and keep it \
+                     focused while ssoxy runs."
                 );
             }
             let opts = ScreenOptions {

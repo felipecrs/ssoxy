@@ -8,8 +8,8 @@ ssoxy is a gallery of methods for borrowing the session you are already logged i
 browser. One reads the browser's cookie store directly. A browser extension with a native helper
 asks the running browser for the cookies. The browser's developer-tools interface reads them over a
 debugging port. A fourth lets the browser itself make each request. The last drives the browser's
-windows and reads the page back from the accessibility tree; it is an experimental, Windows-only
-prototype (see ADR 0006).
+windows and reads the page back off the clipboard; it is an experimental prototype for Windows and
+macOS (see ADR 0006).
 
 ssoxy started as one crate with one binary. That does not fit a gallery. The methods differ a lot in
 what they do on the machine and in what they pull in. The cookie-store method's Windows path

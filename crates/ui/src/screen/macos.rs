@@ -4,20 +4,21 @@
 //! clipboard (`arboard`). See ADR 0006.
 //!
 //! The title is read through the Accessibility API (AXUIElement), which needs only the
-//! Accessibility grant that typing needs anyway. It is the same accessible title UI Automation reports
-//! on Windows (`view-source:<host/path> - Google Chrome`), so [`title_shows`] checks both. The page
-//! body is never read from the accessibility tree: the clipboard read is the one Windows verified,
-//! and it does not depend on how a browser exposes its web content.
+//! Accessibility grant that typing needs anyway. It is Chrome's accessible window title, the one UI
+//! Automation reports on Windows too (`view-source:<host/path> - Google Chrome`), and [`title_shows`]
+//! checks it. The page body is never read from the accessibility tree: the clipboard read is the one
+//! Windows verified, and it does not depend on how a browser exposes its web content.
+//!
+//! The browser window is always found by its process, never by title, so `--window` does not apply
+//! here.
 use crate::screen::{
     Fetched, Read, ScreenOptions, clipboard_sentinel, interpret, title_shows, view_source_url,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
 use enigo::{Direction, Enigo, Key, Keyboard, NewConError, Settings};
-use objc2_app_kit::NSRunningApplication;
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType};
-use objc2_foundation::NSString;
 use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
@@ -34,32 +35,32 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
         .host_str()
         .ok_or_else(|| anyhow!("target URL has no host"))?
         .to_owned();
-    let window_match = opts.window.clone().unwrap_or_else(|| host.clone());
     // Without the Accessibility grant macOS drops synthetic keystrokes silently and hides window
     // titles, so stop here, before opening or typing into anything.
     input()?;
 
     let mut child: Option<Child> = None;
     let result = (|| -> Result<Fetched> {
-        // In launch mode we own the browser and re-confirm it is frontmost before each keystroke
-        // burst. In attach mode the caller owns focus (see `ScreenOptions::browser`); we only
-        // find which running instance of the browser that is, and refuse to type if none is.
-        let owned = if opts.launch {
+        // Launch mode owns the browser it opened: it brings it to the front and reclaims the front
+        // if something takes it. Attach mode drives the instance of the browser that is frontmost
+        // now, and before each keystroke burst only checks that it still is (see
+        // `ScreenOptions::browser`).
+        let front = if opts.launch {
             let c = launch(opts.browser, opts.user_data_dir.as_deref())?;
             let pid = i32::try_from(c.id()).context("browser PID out of range")?;
             child = Some(c);
-            // Let the new window come up before we bring it to the front.
+            // Let the new window come up before we bring it to the front. Polling for the window
+            // alone is not enough: on the hosted runner the tab was still "Untitled" by then.
             std::thread::sleep(Duration::from_millis(1500));
             focus_launched_app(pid, &host, opts.timeout)?;
-            Some(pid)
+            Front { pid, reclaim: true }
         } else {
-            None
+            Front {
+                pid: frontmost_instance(opts.browser)?,
+                reclaim: false,
+            }
         };
-        let app = match owned {
-            Some(pid) => pid,
-            None => frontmost_instance(opts.browser)?,
-        };
-        drive_and_read(target, &window_match, &host, opts, app, owned)
+        drive_and_read(target, &host, opts, front)
     })();
 
     // Launch mode cleans up the browser it opened; attach mode touches no window here.
@@ -71,22 +72,15 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
 }
 
 /// Navigate to the view-source page, confirm the browser settled on it, then copy the body.
-fn drive_and_read(
-    target: &Url,
-    window_match: &str,
-    host: &str,
-    opts: &ScreenOptions,
-    app: i32,
-    owned: Option<i32>,
-) -> Result<Fetched> {
+fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) -> Result<Fetched> {
     let timeout_secs = opts.timeout;
-    ensure_frontmost(owned)?;
+    front.ensure()?;
     drive_address_bar(&view_source_url(target))?;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
 
     // No page-load event is visible from outside, so a title that holds steady across two reads
     // is the heuristic for "the navigation finished", as on Windows.
-    let Some(settled) = wait_for_stable_title(target, app, window_match, deadline) else {
+    let Some(settled) = wait_for_stable_title(target, front.pid, deadline) else {
         bail!(
             "{host}: could not read {}'s window title to confirm the page loaded within \
              {timeout_secs}s. Is the browser window focused?",
@@ -100,10 +94,12 @@ fn drive_and_read(
     }
 
     let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
-    let read = copy_until_complete(&mut clip, owned, deadline)?;
-    // Don't leave this session-gated body on the clipboard. Universal Clipboard may already have
-    // offered it to the user's other Apple devices; clearing cannot retract that.
+    let read = copy_until_complete(&mut clip, front, deadline);
+    // Don't leave this session-gated body on the clipboard, even when the read failed partway.
+    // Universal Clipboard or a clipboard history may already have taken a copy; clearing cannot
+    // retract that.
     let _ = clip.clear();
+    let read = read?;
 
     match read {
         Read::Body(body) => Ok(Fetched::Body(body)),
@@ -119,16 +115,12 @@ fn drive_and_read(
 /// Select-all + copy, then read the clipboard, retrying until the copied text is a complete body or
 /// a login page, or the deadline passes. Each attempt arms a fresh sentinel so a copy that silently
 /// does nothing cannot pass a previous request's body off as this one.
-fn copy_until_complete(
-    clip: &mut Clipboard,
-    owned: Option<i32>,
-    deadline: Instant,
-) -> Result<Read> {
+fn copy_until_complete(clip: &mut Clipboard, front: Front, deadline: Instant) -> Result<Read> {
     loop {
         let sentinel = clipboard_sentinel();
         clip.set_text(sentinel.as_str())
             .context("could not arm the clipboard sentinel")?;
-        ensure_frontmost(owned)?;
+        front.ensure()?;
         select_all_copy()?;
         if let Some(copied) = wait_for_clipboard(clip, &sentinel, deadline) {
             match interpret(&copied) {
@@ -237,45 +229,66 @@ fn focus_launched_app(pid: i32, host: &str, timeout_secs: u64) -> Result<()> {
     }
 }
 
-/// Make sure the app we are about to type into is still frontmost before each keystroke burst. In
-/// launch mode a transient focus steal is reclaimed once before giving up; in attach mode (`None`)
-/// the caller owns focus, so this is a no-op.
-fn ensure_frontmost(owned: Option<i32>) -> Result<()> {
-    let Some(pid) = owned else { return Ok(()) };
-    if is_frontmost(pid) {
-        return Ok(());
-    }
-    bring_to_front(pid);
-    std::thread::sleep(POLL);
-    if is_frontmost(pid) {
-        return Ok(());
-    }
-    bail!(
-        "the launched browser lost the front and could not reclaim it before the keystrokes were \
-         sent; aborted rather than typing into another app"
-    );
+/// The browser app the keystrokes go to, and whether ssoxy may bring it back to the front.
+#[derive(Clone, Copy)]
+struct Front {
+    pid: i32,
+    /// Launch mode owns the browser it opened, so it may take the front back after a transient
+    /// focus steal. Attach mode never moves focus itself.
+    reclaim: bool,
 }
 
-/// Ask app `pid` to become frontmost.
-fn bring_to_front(pid: i32) {
-    // SAFETY: AXUIElementCreateApplication accepts any PID; a dead one just yields an element whose
-    // calls fail. The value is a CFBoolean, the type AXFrontmost takes.
-    unsafe {
-        let app = AXUIElement::new_application(pid);
-        let _ = app.set_attribute_value(
-            &CFString::from_static_str("AXFrontmost"),
-            CFBoolean::new(true),
+impl Front {
+    /// Make sure the browser is still frontmost before a keystroke burst, so the keys cannot land in
+    /// another app. Launch mode reclaims the front once before giving up; attach mode just stops.
+    fn ensure(self) -> Result<()> {
+        if is_frontmost(self.pid) {
+            return Ok(());
+        }
+        if self.reclaim {
+            bring_to_front(self.pid);
+            std::thread::sleep(POLL);
+            if is_frontmost(self.pid) {
+                return Ok(());
+            }
+        }
+        bail!(
+            "the browser is no longer the frontmost app, so ssoxy stopped rather than send \
+             keystrokes to another app"
         );
     }
 }
 
+/// The accessibility object for app `pid`. Its messaging timeout is cut to one second, so a busy
+/// browser cannot hold a poll past its deadline for the system default of several seconds.
+fn app(pid: i32) -> CFRetained<AXUIElement> {
+    // SAFETY: AXUIElementCreateApplication accepts any PID; a dead one just yields an element whose
+    // calls fail. Setting the timeout on that element is a plain setter.
+    unsafe {
+        let app = AXUIElement::new_application(pid);
+        let _ = app.set_messaging_timeout(1.0);
+        app
+    }
+}
+
+/// Ask app `pid` to become frontmost by setting its `AXFrontmost`. On the hosted runner this took
+/// the front back from Finder.
+fn bring_to_front(pid: i32) {
+    // SAFETY: AXFrontmost takes a CFBoolean.
+    let _ = unsafe {
+        app(pid).set_attribute_value(
+            &CFString::from_static_str("AXFrontmost"),
+            CFBoolean::new(true),
+        )
+    };
+}
+
 /// Whether app `pid` is the frontmost app, the one that gets keystrokes, asked of the app itself
-/// through its `AXFrontmost` attribute. The system-wide `AXFocusedApplication` is no substitute: on
-/// a hosted macOS runner it had no value even while Chrome was frontmost.
+/// through its `AXFrontmost` attribute. Measured on a hosted runner, the alternatives fail: the
+/// system-wide `AXFocusedApplication` returned `kAXErrorCannotComplete`, and
+/// `NSWorkspace.frontmostApplication` went stale in this process, which never runs a main run loop.
 fn is_frontmost(pid: i32) -> bool {
-    // SAFETY: see `bring_to_front`.
-    let app = unsafe { AXUIElement::new_application(pid) };
-    copy_attr(&app, "AXFrontmost")
+    copy_attr(&app(pid), "AXFrontmost")
         .and_then(|v| v.downcast::<CFBoolean>().ok())
         .is_some_and(|v| v.as_bool())
 }
@@ -284,10 +297,8 @@ fn is_frontmost(pid: i32) -> bool {
 /// the frontmost app, so if that is not the named browser (a terminal, a chat app) this refuses
 /// rather than typing the URL into it.
 fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
-    let id = NSString::from_str(bundle_id(kind));
-    NSRunningApplication::runningApplicationsWithBundleIdentifier(&id)
-        .iter()
-        .map(|app| app.processIdentifier())
+    browser_pids(kind)
+        .into_iter()
         .find(|&pid| is_frontmost(pid))
         .with_context(|| {
             format!(
@@ -298,11 +309,31 @@ fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
         })
 }
 
+/// The PIDs of running `kind` browser processes, by the path of their executable. The kernel lists
+/// them fresh on every call, so a browser restarted while ssoxy runs is still found; AppKit's
+/// running-application lists update only on a main run loop, which this process never runs.
+fn browser_pids(kind: BrowserKind) -> Vec<i32> {
+    let exe = format!("/{0}.app/Contents/MacOS/{0}", app_name(kind));
+    // SAFETY: with a null buffer, proc_listallpids returns how many processes there are.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    // Room for processes started between the two calls.
+    let mut pids = vec![0i32; usize::try_from(count).unwrap_or(0) + 64];
+    let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(i32::MAX);
+    // SAFETY: the buffer is `bytes` long, and the call writes at most that many.
+    let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(listed).unwrap_or(0));
+    pids.retain(|&pid| {
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the buffer is PROC_PIDPATHINFO_MAXSIZE long, as proc_pidpath requires.
+        let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        usize::try_from(len).is_ok_and(|len| path[..len].ends_with(exe.as_bytes()))
+    });
+    pids
+}
+
 /// The title of app `pid`'s focused window, or `None` if it has none (yet).
 fn window_title(pid: i32) -> Option<String> {
-    // SAFETY: see `bring_to_front`.
-    let app = unsafe { AXUIElement::new_application(pid) };
-    let window = copy_attr(&app, "AXFocusedWindow")?
+    let window = copy_attr(&app(pid), "AXFocusedWindow")?
         .downcast::<AXUIElement>()
         .ok()?;
     let title = copy_attr(&window, "AXTitle")?.downcast::<CFString>().ok()?;
@@ -325,17 +356,12 @@ fn copy_attr(element: &AXUIElement, name: &'static str) -> Option<CFRetained<CFT
 
 /// Poll app `pid`'s window title until it shows a view-source page and holds steady across two
 /// reads, or time runs out. Returns the last such title seen, so a timed-out poll still lets the
-/// caller judge where the browser ended up.
-fn wait_for_stable_title(
-    target: &Url,
-    pid: i32,
-    window_match: &str,
-    deadline: Instant,
-) -> Option<String> {
+/// caller judge where the browser ended up. Any view-source page counts, including one on another
+/// host, so a redirect to a login page settles and reads as logged out instead of timing out.
+fn wait_for_stable_title(target: &Url, pid: i32, deadline: Instant) -> Option<String> {
     let mut prev: Option<String> = None;
     loop {
-        let shown = window_title(pid)
-            .filter(|t| t.contains(window_match) && title_shows(target, t).is_some());
+        let shown = window_title(pid).filter(|t| title_shows(target, t).is_some());
         if let Some(title) = shown {
             if prev.as_deref() == Some(title.as_str()) {
                 return Some(title);
@@ -373,16 +399,6 @@ fn app_name(kind: BrowserKind) -> &'static str {
         BrowserKind::Brave => "Brave Browser",
         BrowserKind::Chromium => "Chromium",
         BrowserKind::Vivaldi => "Vivaldi",
-    }
-}
-
-fn bundle_id(kind: BrowserKind) -> &'static str {
-    match kind {
-        BrowserKind::Chrome => "com.google.Chrome",
-        BrowserKind::Edge => "com.microsoft.edgemac",
-        BrowserKind::Brave => "com.brave.Browser",
-        BrowserKind::Chromium => "org.chromium.Chromium",
-        BrowserKind::Vivaldi => "com.vivaldi.Vivaldi",
     }
 }
 

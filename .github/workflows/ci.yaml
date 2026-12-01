@@ -24,7 +24,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      # Chrome is preinstalled on the Linux and Windows runners; the macOS runner has none.
+      # Chrome is preinstalled on all three runners today; on macOS this keeps the job working if an
+      # image drops it (brew leaves an installed Chrome as it is).
       - if: runner.os == 'macOS'
         run: brew install --cask google-chrome
       - run: mise run fmt
