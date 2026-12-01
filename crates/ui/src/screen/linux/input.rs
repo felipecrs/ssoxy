@@ -15,6 +15,7 @@ use std::path::PathBuf;
 
 /// X keysyms (`xkbcommon-keysyms.h`). Printable ASCII is its own keysym.
 pub const CONTROL: i32 = 0xffe3;
+pub const SHIFT: i32 = 0xffe1;
 pub const RETURN: i32 = 0xff0d;
 pub const ESCAPE: i32 = 0xff1b;
 pub const DELETE: i32 = 0xffff;
@@ -63,7 +64,15 @@ impl Keyboard {
         if let (Some(token), Some(path)) = (started.restore_token(), token_path()) {
             let _ = save_token(&path, token);
         }
-        Ok(Self { portal, session })
+        let keyboard = Self { portal, session };
+        // GNOME drops the first key a new session sends (measured on GNOME 50: the first `a` of
+        // a session never reached the page, every later key did, and a Shift tap first fixed it).
+        // Losing the Control of Ctrl+L would type a bare `l` into the page, so spend that first
+        // key on Shift, which types nothing.
+        // TODO: link the GNOME issue once it is filed, and drop this when the fix ships.
+        keyboard.tap(SHIFT).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        Ok(keyboard)
     }
 
     pub async fn key(&self, keysym: i32, pressed: bool) -> Result<()> {
