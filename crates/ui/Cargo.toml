@@ -29,7 +29,7 @@ bytes = "1"
 # The screen read is validated as JSON before it is trusted.
 serde_json = "1"
 
-# The screen method drives the address bar and reads the raw body back. Prototype is Windows only:
+# The screen method drives the address bar and reads the raw body back. On Windows:
 # `enigo` injects the keystrokes (built-in SendInput backend, so no X11 default feature), `arboard`
 # reads the body off the clipboard after the browser's own select-all + copy, and `uiautomation`
 # reads the omnibox URL from the browser frame (the page body is not on UIA for Chrome; the frame
@@ -46,3 +46,16 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Threading",
 ] }
+
+# macOS mirrors Windows: `enigo` types (it needs the Accessibility grant and shows the system prompt
+# when it is missing), `arboard` reads the clipboard, and the Accessibility API (AXUIElement, from
+# `objc2-application-services`) reads the browser window's title and brings the launched browser to
+# the front. The title comes from AX rather than CGWindowListCopyWindowInfo, which since macOS 10.15
+# omits other apps' window titles without the Screen Recording grant this method avoids.
+[target.'cfg(target_os = "macos")'.dependencies]
+enigo = { version = "0.6.1", default-features = false }
+arboard = { version = "3", default-features = false }
+objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXError", "libc"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber"] }
+# Attach mode lists the named browser's processes with libproc (proc_listallpids, proc_pidpath).
+libc = "0.2"
