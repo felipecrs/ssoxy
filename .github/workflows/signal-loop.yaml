@@ -8,7 +8,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     env:
-      RUNS: "150"
+      RUNS: "200"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -19,7 +19,7 @@ jobs:
           git worktree add ../before origin/master
           mise exec -- cargo test --locked --manifest-path ../before/Cargo.toml -p ssoxy-cookies --test e2e --no-run
           mise exec -- cargo test --locked -p ssoxy-cookies --test e2e --no-run
-      - name: Loop both, interleaved, at three load levels
+      - name: Loop both, interleaved, under CPU hogs, the test deprioritized
         run: |
           before=$(ls ../before/target/debug/deps/e2e-* | grep -v '\.d$')
           after=$(ls target/debug/deps/e2e-* | grep -v '\.d$')
@@ -30,13 +30,13 @@ jobs:
           if out=$("$@" "$bin" forwards_shutdown_signal_to_child --exact 2>&1); then
             echo "$side pass"
           else
-            echo "$side fail: $(grep -m1 -E 'exit code|never started|promptly|panicked' <<<"$out")"
+            echo "$side fail: $(grep -m1 -oE 'exit code: [A-Za-z0-9()]+|never started|did not shut down promptly' <<<"$out")"
           fi
           EOF
           chmod +x one.sh
           ncpu=$(sysctl -n hw.ncpu)
           echo "cpus: $ncpu, runs per side per level: $RUNS, 6 at a time"
-          hogs() { for _ in $(seq $((2 * ncpu))); do yes > /dev/null & done; }
+          hogs() { for _ in $(seq $(($1 * ncpu))); do yes > /dev/null & done; }
           level() { # level <name> [prefix...]
             name=$1; shift
             start=$SECONDS
@@ -47,9 +47,10 @@ jobs:
             done | tee -a summary.txt
             grep fail "$name.txt" | sort | uniq -c | head -5
           }
-          level idle
-          hogs
-          level cpu-hogs
-          level cpu-hogs+nice nice -n 20
+          hogs 2
+          level 2x-hogs+nice nice -n 20
+          level 2x-hogs+background taskpolicy -b
+          hogs 4
+          level 6x-hogs+nice nice -n 20
           kill $(jobs -p) 2>/dev/null || true
           { echo '```'; cat summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
