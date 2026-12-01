@@ -69,6 +69,8 @@ fn main() -> std::process::ExitCode {
 fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Run(cmd) => {
+            // Before the checks below, so their failure is shown too.
+            ssoxy_core::notify::init(cmd.run.notify);
             let s = cmd.screen;
             // Attach mode is not the default: it injects keystrokes into the focused window, which
             // in an MCP setup is usually a terminal or chat app, where the URL would run as a

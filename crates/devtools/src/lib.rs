@@ -157,9 +157,12 @@ fn login_command(browser: BrowserKind, dir: &Path, url: &Url) -> Result<Command>
 fn running(browser: BrowserKind) -> Result<Vec<Cookie>> {
     cdp::check_policies(browser)?;
     let (port, path) = cdp::endpoint(browser)?;
-    eprintln!(
-        "ssoxy: asking {} for the cookies. Click Allow in its \"Allow remote debugging?\" dialog.",
-        cdp::name(browser)
+    ssoxy_core::notify::tell(
+        "needs you to click Allow",
+        &format!(
+            "click Allow in {}'s \"Allow remote debugging?\" dialog so ssoxy can read the cookies",
+            cdp::name(browser)
+        ),
     );
     let mut session = cdp::Session::connect(port, &path, cdp::APPROVAL)
         .map_err(|e| cdp::connect_error(browser, e))?;
