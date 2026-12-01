@@ -304,11 +304,17 @@ fn forwards_shutdown_signal_to_child() {
         .spawn()
         .unwrap();
     // ssoxy listens for signals before it spawns the child, so once the child runs it forwards.
+    // Read on a thread so a ssoxy that hangs before the spawn fails the test instead of hanging it.
     let stdout = BufReader::new(child.stdout.take().unwrap());
-    assert!(
-        stdout.lines().any(|l| l.unwrap() == "SLEEPING"),
-        "the child never started"
-    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(stdout.lines().any(|l| l.is_ok_and(|l| l == "SLEEPING")));
+    });
+    let started = rx.recv_timeout(Duration::from_secs(10)) == Ok(true);
+    if !started {
+        let _ = child.kill();
+    }
+    assert!(started, "the child did not print SLEEPING within 10 s");
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     let status = child.wait().unwrap();
     assert!(
