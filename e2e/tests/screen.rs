@@ -188,6 +188,13 @@ fn foreground(pid: u32) {
     panic!("could not bring Chrome to the foreground for the attach-mode read");
 }
 
+/// Fail if the Chrome an attach-mode read drove has exited: a read must not take the browser down.
+fn still_running(chrome: &mut Child, path: &str) {
+    if let Ok(Some(status)) = chrome.try_wait() {
+        panic!("Chrome exited ({status}) during the attach-mode read of {path}");
+    }
+}
+
 /// The body the probe printed: everything after its blank line.
 fn body(stdout: &str) -> &str {
     stdout
@@ -268,10 +275,12 @@ fn attach_reads_the_page_it_asked_for_not_the_one_already_shown() {
     let port = upstream::start().port;
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
     let mut chrome = start_chrome(profile.path(), &["about:blank"]);
-    let reads: Vec<String> = ["/plant", "/slow", "/slow"]
-        .into_iter()
-        .map(|path| String::from_utf8_lossy(&read_as(port, "127.0.0.1", path, false).stdout).into())
-        .collect();
+    let mut reads = Vec::new();
+    for path in ["/plant", "/slow", "/slow"] {
+        let out = read_as(port, "127.0.0.1", path, false);
+        reads.push(String::from_utf8_lossy(&out.stdout).into_owned());
+        still_running(&mut chrome, path);
+    }
     let _ = chrome.kill();
     let _ = chrome.wait();
     assert!(
@@ -337,6 +346,7 @@ fn attach_refuses_a_window_without_an_address_bar() {
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
     let mut chrome = start_chrome(profile.path(), &["--app=about:blank"]);
     let out = read_as(upstream::start().port, "127.0.0.1", "/plant", false);
+    still_running(&mut chrome, "/plant");
     let _ = chrome.kill();
     let _ = chrome.wait();
     let stdout = String::from_utf8_lossy(&out.stdout);
