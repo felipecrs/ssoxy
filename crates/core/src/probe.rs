@@ -12,6 +12,12 @@ pub async fn run(args: ProbeArgs) -> Result<u8> {
         tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
         return Ok(args.exit_code);
     }
+    if let Some(secs) = args.delay_secs {
+        use std::io::Write;
+        println!("WAITING");
+        let _ = std::io::stdout().flush();
+        tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+    }
 
     let url = args.url.join(&args.path).context("joining probe path")?;
     let client = reqwest::Client::builder()

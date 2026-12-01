@@ -33,10 +33,13 @@ Every such message stays a line on stderr and is also shown as a desktop notific
   where ssoxy's errors name the fix), and a session that expired, once per site and minute across all
   wrappers (the same dedupe that opens the login page once). When re-reading the session fails for
   another reason than a logged-out session (a locked keychain, a dialog to allow, a browser to
-  quit), ssoxy prints why each time and notifies it at most once a minute. `ssoxy-browser`, and
+  quit), ssoxy prints why each time, notifies the fix with the same once-a-minute dedupe, and
+  leaves the login page shut, since logging in would not help. `ssoxy-browser`, and
   `ssoxy-devtools --devtools running`, also ask the user to click Allow in the browser's "Allow
-  remote debugging?" dialog. Background methods show nothing when things work.
-- `--notify auto|always|never` (or `SSOXY_NOTIFY`) controls it. `auto`, the default, turns
+  remote debugging?" dialog, and `ssoxy-browser` says once when it loses the browser, since every
+  request fails from then on. Background methods show nothing when things work.
+- `--notify auto|always|never` (or `SSOXY_NOTIFY`, which also takes `on`/`off`, `true`/`false` and
+  `1`/`0`, since an unknown value stops ssoxy where only the hidden stderr says why) controls it. `auto`, the default, turns
   notifications off when `CI` is set, and the repository's tests pass `never` to the binaries they
   start, so `cargo test` never pops one on a developer's desktop. Only `run` notifies; the
   diagnostic subcommands run in a terminal that already shows stderr.
@@ -53,7 +56,7 @@ seconds apart, and the report should not lag the last read by much more than tha
 |----|-----------|-----|
 | Windows | WinRT toast (`ToastNotificationManager`, through the `windows` crate) under the AppUserModelID `felipecrs.ssoxy`, registered in `HKCU\Software\Classes\AppUserModelId` with `DisplayName` `ssoxy` | The shell drops toasts from an AppUserModelID it does not know, and an unpackaged console program has none. The Windows App SDK registers unpackaged apps with exactly this key (`RegisterAssets` in [AppNotificationUtility.cpp](https://github.com/microsoft/WindowsAppSDK/blob/main/dev/AppNotifications/AppNotificationUtility.cpp)); the SDK itself needs its runtime package, so ssoxy writes the key and calls WinRT directly. The common fallback, PowerShell's AppUserModelID, would label every toast "Windows PowerShell" and tie muting it to PowerShell. |
 | macOS | AppleScript `display notification` through `osascript`, with the text passed as arguments | `UNUserNotificationCenter`, the current API, works only from an app bundle, and ssoxy is a bare binary. The deprecated `NSUserNotificationCenter` that `notify-rust` uses by default needs a borrowed bundle identifier, and on the hosted macOS 26 runner borrowing Terminal's made `usernoted` ask the user for a new permission for the binary instead of showing anything. `osascript`'s notifications are Script Editor's, which macOS 26 showed as banners with no prompt. Apple documents the command in the [Mac Automation Scripting Guide](https://developer.apple.com/library/archive/documentation/LanguagesUtilities/Conceptual/MacAutomationScriptingGuide/DisplayNotifications.html). |
-| Linux, BSD | `org.freedesktop.Notifications` on the session D-Bus ([Desktop Notifications spec](https://specifications.freedesktop.org/notification-spec/latest/)), through `notify-rust` on `zbus` | Every desktop's notification daemon implements it, and an unsandboxed program needs no app ID for it, unlike the portal's notification interface. `zbus` is pure Rust. With its tokio feature it does its I/O through tokio, which core already links, and runs its blocking calls on a small current-thread runtime of its own. |
+| Linux, BSD | `org.freedesktop.Notifications` on the session D-Bus ([Desktop Notifications spec](https://specifications.freedesktop.org/notification-spec/latest/)), through `notify-rust` on `zbus` | Every desktop's notification daemon implements it, and an unsandboxed program needs no app ID for it, unlike the portal's notification interface. The body is escaped, since the spec lets a server read it as markup. `zbus` is pure Rust. With its tokio feature it does its I/O through tokio, which core already links, and runs its blocking calls on a small current-thread runtime of its own. |
 
 Each notification goes out on its own thread, so a slow or missing notification service never
 holds up a request; a failure prints one line to stderr, once per run. Each message opens with
@@ -85,8 +88,8 @@ reach the desktop portals (RemoteDesktop, ScreenCast) over the same D-Bus.
 
 - On Windows ssoxy writes one registry key, `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`,
   which is also the "ssoxy" entry under Settings > System > Notifications, where the user can mute
-  it. Removing ssoxy leaves it; `reg delete HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy /f`
-  removes it.
+  it. Muted, ssoxy sees it (`ToastNotifier.Setting`) and skips the heads-up's wait. Removing ssoxy
+  leaves the key; `reg delete HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy /f` removes it.
 - On macOS the notifications show as Script Editor's. On the hosted macOS 26 runner they showed with
   no prompt. On macOS 15, users report that `osascript`'s notifications stay silent until Script
   Editor is allowed to notify (run `display notification "x"` once in Script Editor to get the

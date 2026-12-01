@@ -101,6 +101,10 @@ pub struct ProbeArgs {
     /// signal-propagation tests).
     #[arg(long)]
     pub sleep_secs: Option<u64>,
+    /// Print `WAITING` and wait this many seconds before the request, so a test can change the
+    /// world (stop the browser) under a running proxy.
+    #[arg(long)]
+    pub delay_secs: Option<u64>,
     /// Send a bogus `Origin` header (should be rejected by the proxy).
     #[arg(long)]
     pub send_origin: bool,

@@ -220,6 +220,60 @@ fn browser_makes_the_requests() {
     }
 }
 
+#[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn a_browser_that_quits_is_reported_once() {
+    use std::io::{BufRead, BufReader, Read};
+    let Some(exe) = browser() else { return };
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let login = format!("{}/login", up.origin());
+    let (browser, mut session) = debuggable_browser(&exe, dir.path(), &login);
+    wait_for_login(&mut session);
+    let target = up.origin();
+    let env = format!("SSOXY_PROBE_URL={target}");
+    #[rustfmt::skip]
+    let args = [
+        "run", &target, "--browser", "chrome", "--token-env", "SSOXY_TOKEN", "--no-open",
+        "--env", &env, "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN", "--delay-secs", "3",
+        "--concurrent", "3",
+    ];
+    let mut ssoxy = Command::new(BIN)
+        .args(args)
+        .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+        .env(cdp::BROWSER_PATH_ENV, &exe)
+        .env("SSOXY_USER_DATA_DIR", dir.path())
+        .env("SSOXY_STATE_DIR", state.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ssoxy-browser");
+    // The probe says it is waiting once ssoxy is connected and its proxy is up: quit the browser.
+    let mut stdout = BufReader::new(ssoxy.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "WAITING");
+    drop(session);
+    drop(browser);
+
+    let out = ssoxy.wait_with_output().unwrap();
+    let mut probe = String::new();
+    stdout.read_to_string(&mut probe).unwrap();
+    let stderr = text(&out.stderr);
+    assert_eq!(
+        probe.matches("STATUS 502").count(),
+        3,
+        "{probe}\nstderr: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("lost its connection to Chrome").count(),
+        1,
+        "three failed requests, one notice: {stderr}"
+    );
+}
+
 /// `--browser chrome` refuses with a message naming `policy`. Needs a browser.
 fn assert_policy_refuses(policy: &str) {
     let exe = browser().expect("a browser");
