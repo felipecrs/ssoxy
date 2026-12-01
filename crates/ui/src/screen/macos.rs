@@ -495,19 +495,17 @@ pub fn browser_pids(kind: BrowserKind) -> Vec<i32> {
         let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // SAFETY: the buffer is PROC_PIDPATHINFO_MAXSIZE long, as proc_pidpath requires.
         let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-        match usize::try_from(len) {
-            Ok(len) if len > 0 => path[..len].ends_with(exe.as_bytes()),
-            // The path is gone once an update replaces the browser's executable on disk, which
-            // leaves the running browser waiting for a relaunch (seen on the hosted runner, where
-            // Chrome updated itself mid-run). Fall back to the process name then.
-            _ => {
-                let mut name = [0u8; 64];
-                // SAFETY: the buffer is `name.len()` long, and the call writes at most that many.
-                let len =
-                    unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
-                usize::try_from(len).is_ok_and(|len| name[..len] == *app_name(kind).as_bytes())
-            }
+        if usize::try_from(len).is_ok_and(|len| path[..len].ends_with(exe.as_bytes())) {
+            return true;
         }
+        // An update that replaces the browser's bundle on disk leaves the running browser's
+        // executable path gone or pointing at the old bundle wherever it was moved (seen on the
+        // hosted runner, whose Chrome updated itself mid-run). The main process is still named
+        // after the app, which its helpers ("… Helper (Renderer)") are not.
+        let mut name = [0u8; 64];
+        // SAFETY: the buffer is `name.len()` long, and the call writes at most that many.
+        let len = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+        usize::try_from(len).is_ok_and(|len| name[..len] == *app_name(kind).as_bytes())
     });
     pids
 }
