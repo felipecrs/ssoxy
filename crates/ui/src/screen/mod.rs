@@ -30,11 +30,11 @@ pub struct ScreenOptions {
     /// Browser to use. In launch mode, which browser to start. In attach mode it names the browser
     /// in messages, and on Windows attach types into whatever window is focused, which may not be
     /// this browser. Attach mode's contract is that the caller has focused the browser window and
-    /// keeps it focused for the whole read: ssoxy neither owns nor re-asserts focus there. Before
-    /// each keystroke burst it checks that the window focused at the start is still in front, and
-    /// stops if it is not. On macOS it also checks that this browser is the frontmost app and that
-    /// `Cmd+L` focused its address bar, so it refuses a terminal, an installed web app's window or
-    /// DevTools; on Windows it cannot tell those from the browser.
+    /// keeps it focused for the whole read: ssoxy neither owns nor re-asserts focus there, and stops
+    /// if focus moves. On Windows it checks before each keystroke burst that the window focused at
+    /// the start is still in the foreground, but cannot tell whether that window is the browser. On
+    /// macOS it checks that this browser is the frontmost app and that `Cmd+L` focused its address
+    /// bar, so it refuses a terminal, an installed web app's window or DevTools.
     pub browser: BrowserKind,
     /// Seconds to wait for the page to load and its body to be copied.
     pub timeout: u64,

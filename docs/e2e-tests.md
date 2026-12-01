@@ -28,9 +28,9 @@ focus and needs an interactive desktop: Windows in a VM, or macOS on a hosted ru
 - `xtask/` boots the VM with QEMU's `-snapshot`, so whatever a run writes to disk is discarded and
   every run starts clean, from the image that already has Chrome.
 - The tests run `ssoxy-ui` in launch mode with a throwaway `--user-data-dir`, so each case opens and
-  closes its own Chrome window on a clean profile (the one attach-mode case starts its own Chrome the
-  same way). The fake upstream runs in the test process, so the
-  whole exchange stays on the VM's loopback.
+  closes its own Chrome window on a clean profile (the attach-mode cases start their own Chrome the
+  same way). The fake upstream runs in the test process, so the whole exchange stays on the VM's
+  loopback.
 
 ## Running them
 
@@ -69,18 +69,27 @@ All of them drive a real Chrome against the fake upstream (`crates/core/src/test
   left the requested page and report a logged-out 401, never pass `/echo`'s body off as the answer.
 - `reports_logged_out_when_the_page_redirects_to_another_host` reaches the fake upstream as
   `localhost`, so `/redirect` lands on another host (`127.0.0.1`), the way an expired session lands on
-  a login page elsewhere. It must read as logged out, not time out. Skipped on Windows until
-  [#7](https://github.com/felipecrs/ssoxy/issues/7), because the Windows read finds its window by the
-  target host.
+  a login page elsewhere. It must read as logged out, not time out.
+- `attach_reads_the_page_it_asked_for_not_the_one_already_shown` starts Chrome, brings it to the
+  front, and runs three `ssoxy-ui --attach` reads in its one tab: `/plant`, then `/slow` twice.
+  `/slow` answers after 3 seconds with a body that changes on every request, and Chrome keeps the old
+  page and its title until the new one commits. Each read must wait for the page it asked for: the
+  first `/slow` must not read as logged out because the tab still shows `/plant`, and the second must
+  not return the first one's body.
 - `attach_refuses_when_the_browser_is_not_frontmost` (macOS only) starts Chrome, puts Finder in front,
   and runs `ssoxy-ui --attach`. It must refuse with a 502 rather than type the URL into Finder.
+- `attach_refuses_a_window_without_an_address_bar` (macOS only) starts Chrome with only an `--app`
+  window, the kind an installed web app opens, and runs `ssoxy-ui --attach`. The window passes the
+  frontmost check but has no address bar, so it must refuse with a 502 rather than type the URL into
+  the page.
 
 ## Adding a case
 
 Add a `#[test]` to `e2e/tests/screen.rs`. Call `require_harness()` first (it returns early off the
 harness), then read a path through `read_through_browser()`, which starts the fake upstream, runs
 `ssoxy-ui`, and returns the probe's output. For another host name or attach mode, take `SCREEN_LOCK`
-and call `read_as()` instead. The probe prints `STATUS <code>`, a blank line, then the
+and call `read_as()` with a fake upstream's port instead; `start_chrome()` starts the Chrome an
+attach-mode read drives and waits for it to be in front. The probe prints `STATUS <code>`, a blank line, then the
 body, so assert on that. The screen read steals global focus, so a module-wide lock serializes the
 cases; keep them on these helpers, and take the lock before anything else that moves focus.
 
@@ -113,7 +122,7 @@ missing.
 
 ## macOS
 
-On macOS the same cases, plus the macOS-only attach case, run directly on a hosted GitHub macOS
+On macOS the same cases, plus the two macOS-only attach cases, run directly on a hosted GitHub macOS
 runner on Apple silicon (`.github/workflows/e2e-macos.yml`), with no VM. That runner is a real Mac
 with a logged-in desktop,
 and its image already grants Accessibility to the runner agent and `/bin/bash` in the TCC database
