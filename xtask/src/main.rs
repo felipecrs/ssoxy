@@ -1,8 +1,10 @@
 //! Project tasks, run through mise.
 //!
-//! `cargo xtask e2e [test arguments]` builds `ssoxy-ui` and the screen-method end-to-end tests, then
-//! runs the tests in a disposable Windows VM, building its image first if there isn't one. With `CI`
-//! set, it runs them directly on the current machine instead. See docs/e2e-tests.md.
+//! `cargo xtask e2e [test arguments]` runs the screen-method end-to-end tests in a disposable Windows
+//! VM, building its image first if there isn't one. On Windows it drives Docker through WSL; on Linux
+//! it uses the system Docker directly. It builds `ssoxy-ui` and the tests itself, unless
+//! `SSOXY_E2E_UI_EXE` and `SSOXY_E2E_TEST_EXE` point at prebuilt Windows binaries, which is how CI
+//! passes in exes cross-built on a Windows runner. See docs/e2e-tests.md.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -42,25 +44,25 @@ fn e2e(test_args: &[String]) -> Result<i32> {
     let sh = Shell::new()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     sh.change_dir(root);
-    let app = built_executable(
-        cmd!(sh, "cargo build --package ssoxy-ui --release --locked"),
-        "ssoxy-ui",
-    )?;
-    // CI runners are throwaway Windows machines with a real desktop session and Chrome preinstalled,
-    // so the tests run there directly instead of in the VM. They find the binary through SSOXY_UI_BIN.
-    if env::var_os("CI").is_some() {
-        cmd!(
-            sh,
-            "cargo test --package ssoxy-e2e --locked -- {test_args...}"
-        )
-        .env("SSOXY_UI_BIN", &app)
-        .run()?;
-        return Ok(0);
-    }
-    let tests = built_executable(
-        cmd!(sh, "cargo test --package ssoxy-e2e --locked --no-run"),
-        "screen",
-    )?;
+    // The tests run inside the Windows VM, so they need Windows binaries. On a Linux host the xtask
+    // can't build those, so CI cross-builds them on a Windows runner and passes them in; everywhere
+    // else the xtask builds them itself.
+    let (app, tests) = match (
+        env::var_os("SSOXY_E2E_UI_EXE"),
+        env::var_os("SSOXY_E2E_TEST_EXE"),
+    ) {
+        (Some(ui), Some(test)) => (PathBuf::from(ui), PathBuf::from(test)),
+        _ => (
+            built_executable(
+                cmd!(sh, "cargo build --package ssoxy-ui --release --locked"),
+                "ssoxy-ui",
+            )?,
+            built_executable(
+                cmd!(sh, "cargo test --package ssoxy-e2e --locked --no-run"),
+                "screen",
+            )?,
+        ),
+    };
 
     let linux = Linux::new(&sh)?;
     // Runs share the container, its port and the cache, so only one can run at a time.
@@ -71,12 +73,19 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         .read()?
         .is_empty()
     {
+        let docker = if cfg!(windows) {
+            "wsl.exe docker"
+        } else {
+            "docker"
+        };
         return Err(format!(
-            "Another run is using the VM. If none is, remove it with: wsl.exe docker rm --force {CONTAINER}"
+            "Another run is using the VM. If none is, remove it with: {docker} rm --force {CONTAINER}"
         )
         .into());
     }
-    let cache = format!("{}/.cache/ssoxy-e2e", linux.home);
+    // CI points this at a roomy scratch mount; local runs use the home cache.
+    let cache =
+        env::var("SSOXY_E2E_CACHE").unwrap_or_else(|_| format!("{}/.cache/ssoxy-e2e", linux.home));
     let storage = format!("{cache}/windows");
     linux.cmd("mkdir").args(["-p", &cache]).run()?;
     // Remove what interrupted runs left behind.
@@ -197,18 +206,33 @@ fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> Result<bo
     Ok(())
 }
 
-/// WSL, where Docker and the VM's files live.
+/// The Linux side, where Docker and the VM's files live. On Windows that is WSL, reached through
+/// `wsl.exe`; on Linux it is the host itself, used directly.
 struct Linux<'a> {
     sh: &'a Shell,
     home: String,
-    /// How Windows reaches WSL's files.
+    /// The Windows-to-WSL bridge, or `None` on a Linux host, where paths and Docker are local.
+    wsl: Option<Wsl>,
+}
+
+/// How a Windows host reaches WSL, where Docker runs.
+struct Wsl {
+    /// The UNC prefix that reaches WSL's files from Windows.
     root: PathBuf,
-    /// WSL powers off when its last `wsl.exe` exits, taking Docker with it.
+    /// WSL powers off when its last `wsl.exe` exits, taking Docker with it, so hold one open.
     _keep_alive: KillOnDrop,
 }
 
 impl<'a> Linux<'a> {
     fn new(sh: &'a Shell) -> Result<Self> {
+        // On a Linux host, Docker and the files are local, so there is no WSL bridge.
+        if !cfg!(windows) {
+            return Ok(Self {
+                sh,
+                home: env::var("HOME")?,
+                wsl: None,
+            });
+        }
         let keep_alive = Command::new("wsl.exe")
             .args(["--exec", "sleep", "infinity"])
             .stdin(Stdio::null())
@@ -219,19 +243,28 @@ impl<'a> Linux<'a> {
         Ok(Self {
             sh,
             home: home.trim().to_owned(),
-            root: PathBuf::from(format!(r"\\wsl.localhost\{distro}")),
-            _keep_alive: keep_alive,
+            wsl: Some(Wsl {
+                root: PathBuf::from(format!(r"\\wsl.localhost\{distro}")),
+                _keep_alive: keep_alive,
+            }),
         })
     }
 
-    /// A command that runs in WSL. `--exec` skips WSL's shell, which would mangle arguments.
+    /// A command on the Linux side. On Windows it runs through WSL, where `--exec` skips WSL's shell,
+    /// which would mangle arguments.
     fn cmd(&self, program: &str) -> Cmd<'a> {
-        self.sh.cmd("wsl.exe").args(["--exec", program])
+        match &self.wsl {
+            Some(_) => self.sh.cmd("wsl.exe").args(["--exec", program]),
+            None => self.sh.cmd(program),
+        }
     }
 
-    /// How Windows reaches a path in WSL.
+    /// How this machine reaches a path on the Linux side.
     fn host_path(&self, linux_path: &str) -> PathBuf {
-        self.root.join(linux_path.trim_start_matches('/'))
+        match &self.wsl {
+            Some(wsl) => wsl.root.join(linux_path.trim_start_matches('/')),
+            None => PathBuf::from(linux_path),
+        }
     }
 }
 
@@ -260,10 +293,14 @@ impl Vm<'_> {
         self.remove_container();
         // Every boot must pass the same VERSION, or dockur moves the image to backups/ and reinstalls.
         let (storage, shared) = (self.storage, self.shared);
+        // CI keeps the disk small to fit the scratch mount; local runs get a roomier default.
+        let disk = env::var("SSOXY_E2E_DISK_SIZE").unwrap_or_else(|_| "32G".into());
+        let disk_env = format!("DISK_SIZE={disk}");
         self.docker()
             .args(["run", "--detach", "--name", CONTAINER])
             .args(["--env", "VERSION=11l", "--env", "RAM_SIZE=4G"])
-            .args(["--env", "CPU_CORES=4", "--env", "DISK_SIZE=32G"])
+            .args(["--env", "CPU_CORES=4"])
+            .args(["--env", &disk_env])
             .args(["--publish", "127.0.0.1:8006:8006"])
             .args([
                 "--device",

@@ -32,7 +32,8 @@ needs an interactive Windows desktop. The tests refuse to run unless `CI` is set
 
 ## Running them
 
-You need Docker running inside WSL.
+You need Docker. On Windows the xtask drives it through WSL; on Linux it uses the system Docker
+directly.
 
 Run the tests. Each run boots a VM with 4 GB of RAM and takes a few minutes, and you can watch it at
 <http://localhost:8006>.
@@ -42,8 +43,8 @@ mise run e2e
 ```
 
 The first run also builds the VM's Windows image, which takes 10 to 30 minutes and about 7 GB of disk
-in `~/.cache/ssoxy-e2e` in WSL. To rebuild it (for example to pick up a newer Chrome), delete that
-folder. Every boot must pass dockur the same `VERSION`: if it changes, dockur moves the image to a
+in `~/.cache/ssoxy-e2e` (inside WSL on Windows). To rebuild it (for example to pick up a newer
+Chrome), delete that folder. `SSOXY_E2E_CACHE` moves the cache elsewhere. Every boot must pass dockur the same `VERSION`: if it changes, dockur moves the image to a
 `backups` folder and installs Windows again.
 
 The task runs `cargo xtask e2e`, which builds `ssoxy-ui` and the tests, then runs the tests in the
@@ -81,16 +82,21 @@ cases; keep them using `read_through_browser()` rather than launching Chrome ano
 - Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
   rebuilt-rarely cache, so this is reproducible enough.
 - Only one local run can go at a time, since runs share the VM's container and cache.
-- Docker in WSL only stays up while a `wsl.exe` process is open. The xtask keeps one open while it
-  runs, but a container started by hand dies shortly after the command returns.
-- With `CI` set, `mise run e2e` runs the tests directly on the current machine instead of in the VM,
-  for a real interactive desktop that already has Chrome.
+- On Windows, Docker in WSL only stays up while a `wsl.exe` process is open. The xtask keeps one open
+  while it runs, but a container started by hand dies shortly after the command returns.
 
-## Why CI does not run the live read
+## How CI runs the live read
 
-The read injects keystrokes into a launched Chrome window. A GitHub-hosted Windows runner will not
-deliver them: even after the window is brought to the foreground (which the method confirms), the
-synthetic input does not reach it, so the navigation never happens and the read times out. So CI only
-compiles and lints `e2e`/`xtask` (which the default-members build skips) to catch build breaks and
-warnings; it does not run the live read. Run the read on a real interactive desktop — locally with
-`mise run e2e`, which boots the VM.
+A hosted GitHub Windows runner cannot run this read: it injects keystrokes into the launched Chrome
+window, and the runner will not deliver them even once the window is foregrounded (which the method
+confirms). So the normal CI only compiles and lints `e2e`/`xtask` on Windows.
+
+The live read runs instead in the same Windows VM, on an Ubuntu runner
+(`.github/workflows/e2e-windows-vm.yml`). GitHub's hosted x64 Linux runners expose `/dev/kvm`, so the
+VM gets a real console session where the keystrokes land. A Windows runner cross-builds the two
+binaries (so no Windows-automation crate has to compile for Linux); the Ubuntu job enables KVM, puts
+the VM's disk on the `/mnt` scratch mount (the runner's `/` is too small), and runs `mise run e2e`,
+which takes the prebuilt binaries through `SSOXY_E2E_UI_EXE` and `SSOXY_E2E_TEST_EXE`. It is gated to
+changes under `crates/ui/`, `e2e/` and `xtask/`, plus manual dispatch, because each run rebuilds the
+Windows image. The KVM capability is undocumented and x64-only, so the job fails fast if `/dev/kvm` is
+missing.

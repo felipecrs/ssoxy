@@ -6,9 +6,8 @@ pub const DOCKUR_IMAGE: &str = "docker.io/dockurr/windows:6.06@sha256:16fd7c39a3
 
 /// Google Chrome's enterprise MSI. The screen method drives whatever Chrome it finds in a standard
 /// install location, so the VM image bakes Chrome in at build time. This is the "latest" installer,
-/// not version-pinned: the image is a rebuilt-rarely dev cache, and CI runs the read on the Windows
-/// runner's own preinstalled Chrome, which floats the same way. Downloaded once to the WSL cache,
-/// then installed while building the image.
+/// not version-pinned: the image is a rebuilt-rarely cache, so this is reproducible enough.
+/// Downloaded once to the cache, then installed while building the image.
 pub const CHROME_MSI_URL: &str =
     "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi";
 
