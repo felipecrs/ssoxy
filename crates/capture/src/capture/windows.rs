@@ -6,14 +6,14 @@
 //! a menu with a "Copy" submenu opens; "Copy as cURL (bash)" is then chosen by name and the command
 //! read off the clipboard.
 use crate::capture::{
-    CaptureOptions, Rect, browser_name, clipboard_history_on, clipboard_sentinel, devtools_area,
+    CaptureOptions, Captured, Rect, browser_name, clipboard_history_on, devtools_area,
     is_browser_process, is_copy_as_curl_bash, scan_points,
 };
 use crate::curl;
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
 use enigo::{Button, Direction, Enigo, Key, Keyboard, Mouse, Settings};
-use ssoxy_ui::screen::windows as ui;
+use ssoxy_ui::screen::{clipboard_sentinel, windows as ui};
 use std::collections::HashSet;
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -22,7 +22,7 @@ use uiautomation::patterns::{UIExpandCollapsePattern, UIInvokePattern};
 use uiautomation::types::{TreeScope, UIProperty};
 use uiautomation::variants::Variant;
 use uiautomation::{UIAutomation, UIElement};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
 };
@@ -33,9 +33,9 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetCursorPos,
-    WM_CLOSE,
+    EnumChildWindows, EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+    SetCursorPos, WM_CLOSE, WindowFromPoint,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
@@ -43,7 +43,7 @@ const POLL: Duration = Duration::from_millis(300);
 /// How long a right-click gets to open a menu before the scan moves on.
 const MENU_WAIT: Duration = Duration::from_millis(700);
 
-pub(crate) fn capture(opts: &CaptureOptions) -> Result<Option<String>> {
+pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
     if clipboard_history_on(
         reg_dword(
             HKEY_LOCAL_MACHINE,
@@ -74,7 +74,7 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Option<String>> {
         .to_owned();
     let mut child: Option<Child> = None;
     let mut opened: Option<HWND> = None;
-    let result = (|| -> Result<Option<String>> {
+    let result = (|| -> Result<Captured> {
         let window = if opts.launch {
             let c = ui::launch(opts.browser, opts.user_data_dir.as_deref())?;
             let pid = c.id();
@@ -83,9 +83,7 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Option<String>> {
             std::thread::sleep(Duration::from_millis(1500));
             ui::focus_launched_window(pid, &host, opts.timeout)?
         } else {
-            let w = open_window_in_running_browser(opts)?;
-            opened = Some(w);
-            w
+            open_window_in_running_browser(opts, &mut opened)?
         };
         drive(window, opts)
     })();
@@ -103,15 +101,33 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Option<String>> {
     result
 }
 
+/// Confirm `w` is in the foreground before a burst of input. Launch mode owns its window and
+/// reclaims the foreground once if something took it. Attach mode runs on the user's desktop, where
+/// a lost foreground means the user is working elsewhere: it stops rather than pull the focus back
+/// under their typing.
+fn confirm_foreground(w: HWND, opts: &CaptureOptions) -> Result<()> {
+    if opts.launch {
+        return ui::ensure_foreground(Some(w));
+    }
+    if !ui::is_foreground(w) {
+        bail!(
+            "{}'s capture window lost the foreground, so ssoxy stopped rather than send keys or \
+             clicks elsewhere; leave the window alone while the capture runs",
+            browser_name(opts.browser)
+        );
+    }
+    Ok(())
+}
+
 /// Navigate `window` to the capture URL, open DevTools on the Network panel, reload so the request
 /// is recorded with the headers actually sent, and copy that request as cURL.
-fn drive(window: HWND, opts: &CaptureOptions) -> Result<Option<String>> {
+fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
     let name = browser_name(opts.browser);
     let step = Duration::from_secs(opts.timeout.max(1));
     let pid = window_pid(window);
 
     let before = window_title(window);
-    ui::ensure_foreground(Some(window))?;
+    confirm_foreground(window, opts)?;
     ui::drive_address_bar(opts.capture_url.as_str())?;
     wait_for_new_stable_title(window, &before, Instant::now() + step).ok_or_else(|| {
         anyhow!(
@@ -121,14 +137,30 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Option<String>> {
         )
     })?;
 
-    // DevTools gets a render-widget window of its own, docked or not: the one that is new after F12.
-    let known: Vec<isize> = render_widgets(pid).iter().map(|w| w.hwnd).collect();
-    ui::ensure_foreground(Some(window))?;
+    // DevTools gets a render-widget window of its own: a new one in the capture window when docked,
+    // or a new top-level "DevTools" window of the browser when not. Only those two places count, so
+    // a widget appearing in one of the user's other windows (a tab switch) is never taken for it.
+    let known: Vec<isize> = render_widgets(window).iter().map(|w| w.0).collect();
+    let windows_before: HashSet<isize> =
+        top_level_windows().iter().map(|w| w.0.0 as isize).collect();
+    confirm_foreground(window, opts)?;
     press(Key::F12)?;
-    let devtools = wait_for(Instant::now() + step, || {
-        render_widgets(pid)
+    let (devtools_window, devtools_widget) = wait_for(Instant::now() + step, || {
+        if let Some(w) = render_widgets(window)
             .into_iter()
-            .find(|w| !known.contains(&w.hwnd))
+            .find(|w| !known.contains(&w.0))
+        {
+            return Some((window, w.0));
+        }
+        let undocked = top_level_windows().into_iter().find(|&(w, p)| {
+            p == pid
+                && !windows_before.contains(&(w.0 as isize))
+                && window_title(w).starts_with("DevTools")
+        })?;
+        render_widgets(undocked.0)
+            .into_iter()
+            .next()
+            .map(|w| (undocked.0, w.0))
     })
     .ok_or_else(|| {
         anyhow!(
@@ -137,12 +169,10 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Option<String>> {
             opts.timeout
         )
     })?;
-    // Keys go to the window DevTools is in: the browser window when docked, its own when not.
-    let keys_to = Some(HWND(devtools.top as _));
     std::thread::sleep(Duration::from_millis(2000));
 
     // The command menu's "Show Network" opens the Network panel wherever DevTools was left.
-    ui::ensure_foreground(keys_to)?;
+    confirm_foreground(devtools_window, opts)?;
     chord(&[Key::Control, Key::Shift], Key::Unicode('p'))?;
     std::thread::sleep(Duration::from_millis(800));
     type_text("Show Network")?;
@@ -150,50 +180,63 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Option<String>> {
     press(Key::Return)?;
     std::thread::sleep(Duration::from_millis(1500));
     // F5 in DevTools reloads the inspected page, so the request is recorded from its start, with
-    // the headers the browser sent rather than provisional ones.
-    ui::ensure_foreground(keys_to)?;
+    // the headers the browser sent rather than provisional ones. After a redirect that is the page
+    // the capture URL led to.
+    confirm_foreground(devtools_window, opts)?;
     press(Key::F5)?;
     std::thread::sleep(Duration::from_millis(2500));
 
     // The reload can replace the page's widget, so measure DevTools' area only now.
-    let widgets = render_widgets(pid);
+    let widgets = render_widgets(devtools_window);
     let dt = widgets
         .iter()
-        .find(|w| w.hwnd == devtools.hwnd)
+        .find(|w| w.0 == devtools_widget)
+        .map(|w| w.1)
         .ok_or_else(|| anyhow!("DevTools closed during the capture"))?;
     let page = widgets
         .iter()
-        .filter(|w| w.hwnd != dt.hwnd && w.top == dt.top)
-        .map(|w| w.rect)
+        .filter(|w| w.0 != devtools_widget)
+        .map(|w| w.1)
         .max_by_key(|r| i64::from(r.right - r.left) * i64::from(r.bottom - r.top));
-    let area = devtools_area(dt.rect, page);
+    let area = devtools_area(dt, page);
 
     let auto = UIAutomation::new().map_err(|e| anyhow!("UI Automation unavailable: {e}"))?;
     let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
-    let result = find_and_copy(&auto, &mut clip, keys_to, pid, area, opts, step);
+    let result = copy_first_row(&auto, &mut clip, devtools_window, pid, area, opts, step);
     // The command holds the session cookies: never leave it on the clipboard.
     let _ = clip.clear();
     result
 }
 
-/// Right-click down the Name column until a request row's menu opens, copy that row as cURL, and
-/// carry on down until the copied request is the capture URL's. Returns its `Cookie` header
-/// (`None` if it carried none).
-fn find_and_copy(
+/// Right-click down the Name column until a request row's menu opens and copy that row, the
+/// reloaded page's request, as cURL. Its cookies are the capture if it stayed on the capture URL's
+/// site; if the site sent the browser elsewhere, the session is logged out.
+fn copy_first_row(
     auto: &UIAutomation,
     clip: &mut Clipboard,
-    keys_to: Option<HWND>,
+    devtools_window: HWND,
     pid: u32,
     area: Rect,
     opts: &CaptureOptions,
     step: Duration,
-) -> Result<Option<String>> {
+) -> Result<Captured> {
     let points: Vec<_> = scan_points(area).collect();
-    let mut seen: Vec<String> = Vec::new();
     let mut recopied = false;
     let mut i = 0;
     while let Some(&(x, y)) = points.get(i) {
-        ui::ensure_foreground(keys_to)?;
+        confirm_foreground(devtools_window, opts)?;
+        // Only click where DevTools' own window is on top: never into an overlay or another app. A
+        // menu of the browser's that opened late can sit there; close it once before giving up.
+        let on_top = || unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+        let mut hit = on_top();
+        if hit != devtools_window && window_pid(hit) == pid {
+            press(Key::Escape)?;
+            std::thread::sleep(Duration::from_millis(300));
+            hit = on_top();
+        }
+        if hit != devtools_window {
+            bail!("another window covers DevTools, so ssoxy stopped rather than click into it");
+        }
         right_click(x, y)?;
         let Some(items) = wait_for(Instant::now() + MENU_WAIT, || menu_items(auto, pid)) else {
             // Nothing there to open a menu (toolbar, blank space): keep going down.
@@ -239,85 +282,79 @@ fn find_and_copy(
         })
         .ok_or_else(|| anyhow!("DevTools' Copy as cURL put nothing on the clipboard"))?;
         let request = curl::parse(&copied)?;
-        if curl::is_request_for(&request, &opts.capture_url) {
+        if !curl::is_same_origin(&request, &opts.capture_url) {
+            return Ok(Captured::Redirected(request.url.origin()));
+        }
+        match request.cookie_header {
+            Some(header) => return Ok(Captured::Cookies(header)),
             // DevTools shows provisional headers, without the cookies, until the network stack
             // reports what it sent. Copy the same row once more before concluding there are none.
-            if request.cookie_header.is_none() && !recopied {
+            None if !recopied => {
                 recopied = true;
                 std::thread::sleep(Duration::from_secs(1));
-                continue;
             }
-            return Ok(request.cookie_header);
+            None => return Ok(Captured::NoCookies),
         }
-        let url = request.url.to_string();
-        if !seen.contains(&url) {
-            seen.push(url);
-        }
-        i += 1;
     }
     bail!(
-        "could not find the request for {} in DevTools' Network panel{}",
-        opts.capture_url,
-        if seen.is_empty() {
-            String::new()
-        } else {
-            format!("; it listed only: {}", seen.join(", "))
-        }
+        "found no request in DevTools' Network panel for {}",
+        opts.capture_url
     )
 }
 
 /// The menu items open on screen that belong to the browser's process, or `None` if there are
-/// none: another app's menu is never touched. UIA's own descendant search, since Chrome's popup
-/// menu items sit deeper than the crate's tree-walking matcher looks by default (it found none in
-/// the VM, while this query found them).
+/// none: another app's menu is never touched. It searches only the browser's top-level elements
+/// with UIA's own descendant search: the `uiautomation` crate's tree-walking matcher stops at depth
+/// 7 and found none of Chrome's menu items in the VM.
 fn menu_items(auto: &UIAutomation, pid: u32) -> Option<Vec<UIElement>> {
-    let condition = auto
-        .create_and_condition(
-            auto.create_property_condition(
-                UIProperty::ControlType,
-                Variant::from(ControlType::MenuItem as i32),
-                None,
-            )
-            .ok()?,
-            auto.create_property_condition(UIProperty::ProcessId, Variant::from(pid as i32), None)
-                .ok()?,
+    let mine = auto
+        .create_property_condition(UIProperty::ProcessId, Variant::from(pid as i32), None)
+        .ok()?;
+    let item = auto
+        .create_property_condition(
+            UIProperty::ControlType,
+            Variant::from(ControlType::MenuItem as i32),
+            None,
         )
         .ok()?;
-    let items = auto
+    let items: Vec<UIElement> = auto
         .get_root_element()
         .ok()?
-        .find_all(TreeScope::Descendants, &condition)
-        .ok()?;
+        .find_all(TreeScope::Children, &mine)
+        .ok()?
+        .into_iter()
+        .filter_map(|top| top.find_all(TreeScope::Descendants, &item).ok())
+        .flatten()
+        .collect();
     (!items.is_empty()).then_some(items)
 }
 
-/// Attach mode: bring the running browser's most recent window to the front and open a new window
-/// there (Ctrl+N, a key pages cannot intercept). Returns the new window, which ssoxy then owns.
-fn open_window_in_running_browser(opts: &CaptureOptions) -> Result<HWND> {
+/// Attach mode: ask the running browser for a new window by starting it again with
+/// `--new-window` (and the same `--user-data-dir`, if it runs on one), which hands the request to the
+/// running instance. No key goes into any window of the user's. Returns the new window, which ssoxy
+/// then owns; `opened` is set as soon as it exists so the caller closes it whatever happens next.
+fn open_window_in_running_browser(
+    opts: &CaptureOptions,
+    opened: &mut Option<HWND>,
+) -> Result<HWND> {
     let name = browser_name(opts.browser);
     let existing = browser_windows(opts);
-    let Some(&(first, pid)) = existing.first() else {
+    if existing.is_empty() {
         bail!("{name} is not running with a window open; start it and log in, or use --launch");
-    };
-    let deadline = Instant::now() + Duration::from_secs(opts.timeout.max(1));
-    wait_for(deadline, || {
-        ui::bring_to_foreground(first);
-        ui::is_foreground(first).then_some(())
-    })
-    .ok_or_else(|| {
-        anyhow!("could not bring {name}'s window to the foreground, so no keys were sent")
-    })?;
+    }
     let known: HashSet<isize> = existing.iter().map(|w| w.0.0 as isize).collect();
-    ui::ensure_foreground(Some(first))?;
-    chord(&[Key::Control], Key::Unicode('n'))?;
+    let mut handoff = ui::launch(opts.browser, opts.user_data_dir.as_deref())?;
+    let deadline = Instant::now() + Duration::from_secs(opts.timeout.max(1));
     let new = wait_for(deadline, || {
         browser_windows(opts)
             .into_iter()
-            .find(|w| w.1 == pid && !known.contains(&(w.0.0 as isize)))
+            .find(|w| !known.contains(&(w.0.0 as isize)))
             .map(|w| w.0)
-    })
-    .ok_or_else(|| anyhow!("{name} did not open a new window for the capture"))?;
-    // A new browser window takes the foreground; confirm before typing into it.
+    });
+    let _ = handoff.wait();
+    let new = new.ok_or_else(|| anyhow!("{name} did not open a new window for the capture"))?;
+    *opened = Some(new);
+    // The new window should take the foreground on its own; make sure before typing into it.
     wait_for(deadline, || {
         ui::bring_to_foreground(new);
         ui::is_foreground(new).then_some(())
@@ -354,49 +391,39 @@ fn top_level_windows() -> Vec<(HWND, u32)> {
     out
 }
 
-/// A Chromium render widget: the child window one page or DevTools view draws into.
-struct RenderWidget {
-    hwnd: isize,
-    /// The top-level window it sits in.
-    top: isize,
-    rect: Rect,
-}
-
-/// The visible render widgets in `pid`'s top-level windows.
-fn render_widgets(pid: u32) -> Vec<RenderWidget> {
+/// The visible Chromium render widgets in `window`, the child windows each page or DevTools view
+/// draws into, with their screen rectangles.
+fn render_widgets(window: HWND) -> Vec<(isize, Rect)> {
     unsafe extern "system" fn each(w: HWND, l: LPARAM) -> BOOL {
         // SAFETY: `l` carries the &mut Vec kept alive across the EnumChildWindows call below.
-        let out = unsafe { &mut *(l.0 as *mut Vec<(isize, RECT)>) };
+        let out = unsafe { &mut *(l.0 as *mut Vec<(isize, Rect)>) };
         let mut class = [0u16; 64];
         let n = unsafe { GetClassNameW(w, &mut class) } as usize;
-        let mut rect = RECT::default();
+        let mut r = RECT::default();
         if String::from_utf16_lossy(&class[..n]) == "Chrome_RenderWidgetHostHWND"
             && unsafe { IsWindowVisible(w) }.as_bool()
-            && unsafe { GetWindowRect(w, &mut rect) }.is_ok()
-            && rect.right > rect.left
+            && unsafe { GetWindowRect(w, &mut r) }.is_ok()
+            && r.right > r.left
         {
-            out.push((w.0 as isize, rect));
-        }
-        BOOL(1)
-    }
-    let mut widgets = Vec::new();
-    for (top, _) in top_level_windows().into_iter().filter(|w| w.1 == pid) {
-        let mut kids: Vec<(isize, RECT)> = Vec::new();
-        let _ = unsafe {
-            EnumChildWindows(Some(top), Some(each), LPARAM(&mut kids as *mut _ as isize))
-        };
-        widgets.extend(kids.into_iter().map(|(hwnd, r)| RenderWidget {
-            hwnd,
-            top: top.0 as isize,
-            rect: Rect {
+            let rect = Rect {
                 left: r.left,
                 top: r.top,
                 right: r.right,
                 bottom: r.bottom,
-            },
-        }));
+            };
+            out.push((w.0 as isize, rect));
+        }
+        BOOL(1)
     }
-    widgets
+    let mut out = Vec::new();
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(window),
+            Some(each),
+            LPARAM(&mut out as *mut _ as isize),
+        )
+    };
+    out
 }
 
 fn window_pid(w: HWND) -> u32 {

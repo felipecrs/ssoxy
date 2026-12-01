@@ -4,44 +4,81 @@
 //!
 //! The cookie DB method reads the browser's store behind the user's back; this one gets the same
 //! cookies from the browser's own UI. It opens the capture URL in a browser window, opens DevTools
-//! on the Network panel, reloads, and uses DevTools' "Copy as cURL (bash)" on that request. DevTools
-//! builds that command from the headers the browser actually sent, so the `Cookie` header in it
-//! includes `HttpOnly` cookies, which page script can never see. The command is read off the
-//! clipboard, checked to be for exactly the capture URL, and its cookies handed to core, which
-//! replays them for every method, headers and body (unlike `ssoxy-ui`, which is GET only).
+//! on the Network panel, reloads, and uses DevTools' "Copy as cURL (bash)" on the page's request.
+//! DevTools builds that command from the headers the browser actually sent, so the `Cookie` header
+//! in it includes `HttpOnly` cookies, which page script can never see. The command is read off the
+//! clipboard, checked to be for the capture URL's site, and its cookies handed to core, which replays
+//! them for every method, headers and body (unlike `ssoxy-ui`, which is GET only).
 //!
-//! It captures what the browser sends to the capture URL, nothing more: cookies scoped to another
-//! path are missed, which is why the capture URL can be set. Windows only for now.
+//! It captures what the browser sends to the page the capture URL leads to, nothing more: cookies
+//! scoped to another path are missed, which is why the capture URL can be set. Windows only for now.
 pub mod capture;
 pub mod curl;
 
 pub use capture::CaptureOptions;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
+use capture::{Captured, browser_name};
 use ssoxy_core::cookie::{CookieSource, Found, NoCookies};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use url::Url;
 
+/// The least time between two captures. A capture takes the keyboard and mouse for about half a
+/// minute, and core asks for a new one on every auth failure past its own 3 s cooldown, so without
+/// this a logged-out session would take the desktop back again and again.
+const RECAPTURE_AFTER: Duration = Duration::from_secs(60);
+
 /// The visible capture as a core [`CookieSource`]: each load drives the browser once.
-pub struct UiCookieSource {
+pub struct CaptureSource {
     opts: CaptureOptions,
+    /// When the last capture ended. The lock also keeps two captures from ever running at once:
+    /// core lets a refresh run on detached when its request is cancelled.
+    last: Mutex<Option<Instant>>,
 }
 
-impl UiCookieSource {
+impl CaptureSource {
     pub fn new(opts: CaptureOptions) -> Self {
-        Self { opts }
+        Self {
+            opts,
+            last: Mutex::new(None),
+        }
     }
 }
 
-impl CookieSource for UiCookieSource {
+impl CookieSource for CaptureSource {
     fn load(&self, target: &Url) -> Result<Found> {
-        let Some(header) = capture::capture(&self.opts)? else {
-            return Err(NoCookies(format!(
-                "{} sent no cookies to {}: log in there in {}, then try again",
-                capture::browser_name(self.opts.browser),
-                self.opts.capture_url,
-                capture::browser_name(self.opts.browser),
-            ))
-            .into());
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = *last
+            && at.elapsed() < RECAPTURE_AFTER
+        {
+            bail!(
+                "the session was copied {}s ago and still fails; ssoxy waits {}s between captures \
+                 so it does not keep taking the keyboard and mouse",
+                at.elapsed().as_secs(),
+                RECAPTURE_AFTER.as_secs()
+            );
+        }
+        let captured = capture::capture(&self.opts);
+        *last = Some(Instant::now());
+        let name = browser_name(self.opts.browser);
+        let header = match captured? {
+            Captured::Cookies(header) => header,
+            Captured::NoCookies => {
+                return Err(NoCookies(format!(
+                    "{name} sent no cookies to {}: log in there, then try again",
+                    self.opts.capture_url
+                ))
+                .into());
+            }
+            Captured::Redirected(to) => {
+                return Err(NoCookies(format!(
+                    "{} sent {name} to {}, so the session is logged out: log in, then try again",
+                    self.opts.capture_url,
+                    to.ascii_serialization()
+                ))
+                .into());
+            }
         };
         let cookies = curl::cookies_from_header(&header, target);
         if cookies.is_empty() {
@@ -53,11 +90,34 @@ impl CookieSource for UiCookieSource {
         }
         Ok(Found {
             profile: format!(
-                "{} (copied on screen from DevTools, {})",
-                capture::browser_name(self.opts.browser),
+                "{name} (copied on screen from DevTools, {})",
                 self.opts.capture_url
             ),
             cookies,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ssoxy_core::config::BrowserKind;
+
+    #[test]
+    fn a_second_capture_within_the_minute_is_refused_without_driving_the_browser() {
+        let target = Url::parse("http://127.0.0.1:1/").unwrap();
+        let source = CaptureSource {
+            opts: CaptureOptions {
+                browser: BrowserKind::Chrome,
+                capture_url: target.clone(),
+                timeout: 1,
+                launch: true,
+                user_data_dir: None,
+            },
+            last: Mutex::new(Some(Instant::now())),
+        };
+        // Refused before any browser is touched: the error names the wait, not a browser step.
+        let err = source.load(&target).err().expect("refused").to_string();
+        assert!(err.contains("waits 60s between captures"), "{err}");
     }
 }

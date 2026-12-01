@@ -79,7 +79,8 @@ the cookies and method it received:
 - `capture::attach_captures_from_the_running_browser_in_a_new_window` starts Chrome itself, logs in,
   and then runs `--attach`, which opens a new window in that running browser, captures there and
   closes it. The session cookie lives only in that browser's memory, which is the case attach mode
-  is for.
+  is for. It captures on `/redirect`, which bounces to `/echo` on the same site, so it also checks
+  that a capture URL that redirects still works.
 - `capture::a_browser_with_no_session_stops_with_a_clear_error` captures on `/echo` with a fresh
   profile. The copied request carries no cookies, so ssoxy must stop with its failure code and say so
   rather than start the command with an empty jar.

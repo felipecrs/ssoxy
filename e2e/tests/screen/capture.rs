@@ -150,7 +150,11 @@ fn attach_captures_from_the_running_browser_in_a_new_window() {
         .status()
         .expect("run powershell");
     assert!(shown.success(), "Chrome never showed the /login window");
-    let out = capture_and_post(&origin, "/login", &["--attach"]);
+    // Capture on /redirect, which bounces to /echo on the same site: the capture copies the page
+    // it landed on, so a redirecting capture URL (often the site root) still works. The running
+    // Chrome uses a throwaway profile, so attach names it, as a user on a non-default one would.
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let out = capture_and_post(&origin, "/redirect", &["--attach", "--user-data-dir", dir]);
     let _ = chrome.kill();
     let _ = chrome.wait();
     assert_replayed(&out);

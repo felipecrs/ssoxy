@@ -105,55 +105,66 @@ sequenceDiagram
     Browser->>Site: GET again, recorded with the real headers
     ssoxy->>DevTools: Right-click down the Name column until a row's menu opens
     ssoxy->>DevTools: Copy, then "Copy as cURL (bash)", both found by name on UIA
-    ssoxy->>ssoxy: Read the clipboard, check the URL, keep the Cookie header, clear the clipboard
+    ssoxy->>ssoxy: Read the clipboard, check the site, keep the Cookie header, clear the clipboard
     Note over You,DevTools: Every step happens in a window on your screen
 ```
 
-1. Get a window ssoxy owns. `--launch` starts the browser. `--attach` brings the running browser's
-   most recent window to the front, after checking that it belongs to the named browser's process,
-   and opens a new window with Ctrl+N, which pages cannot intercept. That window is closed afterwards,
-   so the user's own tabs are never typed into.
+1. Get a window ssoxy owns. `--launch` starts the browser. `--attach` checks that the named browser
+   is running, then starts it again with `--new-window` (and the running instance's `--user-data-dir`,
+   if it is not the default), which hands the request to the running browser and opens a new window
+   in it. No key is sent into the user's windows, and the new window is closed afterwards.
 2. Ctrl+L, the capture URL, Enter, then wait until the window title moves off the old page and holds.
-3. F12. DevTools gets a `Chrome_RenderWidgetHostHWND` child window of its own, docked or not; ssoxy
-   waits for the new one to appear, which also tells it DevTools is allowed. Docked, that window spans
-   the whole content area with the page inset over it (measured: DevTools 18,97 to 1052,734, page
-   18,97 to 497,734), so DevTools is the strip the page leaves uncovered.
+3. F12. DevTools gets a `Chrome_RenderWidgetHostHWND` child window of its own: a new one in the
+   capture window when docked, or in a new top-level "DevTools" window when not. ssoxy looks only in
+   those two places, so a widget appearing in another of the user's windows is never taken for it,
+   and DevTools appearing at all tells it DevTools is allowed. Docked, the widget spans the whole
+   content area with the page inset over it (measured: DevTools 18,97 to 1052,734, page 18,97 to
+   497,734), so DevTools is the strip the page leaves uncovered.
 4. Ctrl+Shift+P opens DevTools' command menu; "Show Network" and Enter open the Network panel
    wherever DevTools was left.
 5. F5 inside DevTools reloads the inspected page (`inspector-main.reload`), so the request is recorded
-   from its start with the headers actually sent.
+   from its start with the headers actually sent. If the capture URL redirected, that is the page it
+   landed on.
 6. Find the request row. DevTools content is not on UIA, and the keyboard route does not work: with a
    row selected, Shift+F10 in Chrome 158 opens only the table's menu ("Sort by", "Header options"),
    because DevTools' data grid builds the row menu only when the event targets a row. So ssoxy
    right-clicks down DevTools' Name column, 12 px at a time, and stops at the first native menu whose
    "Copy" item has a submenu. Only request rows have that. A text field's menu has a plain item named
    "Copy Ctrl+C", and the header's menu has no Copy at all. Any other menu is closed with Escape, and
-   only when one is open, because Escape with no menu toggles DevTools' console drawer.
+   only when one is open, because Escape with no menu toggles DevTools' console drawer. Before each
+   click ssoxy checks that the window under the point is DevTools' own.
 7. Expand "Copy" and invoke "Copy as cURL (bash)" through UIA's ExpandCollapse and Invoke patterns.
    Chrome's native menus are on UIA (`MenuItem`, framework "Chrome") even though DevTools' content is
    not. Menu items from any other process are ignored.
 8. Read the clipboard. A sentinel put there first catches a copy that did nothing. The command must
-   parse as curl and name exactly the capture URL; if it names another request (a favicon sorted
-   first), the scan carries on down. A matching request with no cookies is copied once more after a
-   second, in case DevTools was still showing provisional headers. The clipboard is cleared.
+   parse as curl. The first row is the reloaded page; if it is on the capture URL's site, its `Cookie`
+   header is the capture, and after a same-site redirect (`/` to `/app`) that is still the site's
+   session. If it is on another origin, the site sent the browser away, usually to its login page,
+   and the capture reports the session as logged out. A same-site request with no cookies is copied
+   once more after a second, in case DevTools was still showing provisional headers. The clipboard is
+   cleared.
 9. Hand the `Cookie` header to core, which prints the cookie names (never values) and replays them.
-   On an auth failure core asks for a fresh copy, which runs the same steps again.
+   On an auth failure core asks for a fresh copy, which runs the same steps again, but never two at
+   once and never within a minute of the last one, so a logged-out session does not keep taking the
+   desktop.
 
 The guards:
 
 | Guard | What it prevents |
 |---|---|
-| Attach mode types only into a window of the named browser's process, verified by its image name | typing a URL into a terminal or chat window |
-| Every key and click burst re-confirms the target window is in the foreground | input landing in a window that took focus meanwhile |
-| DevTools must open (its render widget appears) before anything is typed into it | typing "Show Network" into the page when DevTools is disabled |
+| Attach mode opens its window through the browser's own command line and types only into that window | typing a URL into a terminal, a chat window, a web app or one of the user's tabs |
+| Every key and click burst re-confirms the capture window is in the foreground; in attach mode a lost foreground stops the capture instead of being taken back | input landing in a window that took focus, or pulling focus from under the user's typing |
+| DevTools must open in the capture window or its own new window before anything is typed into it | typing "Show Network" into the page when DevTools is disabled |
+| Each right-click is aimed only where DevTools' window is on top | clicking into an overlay or another app |
 | Menu items are acted on only by exact name and only from the browser's process | choosing "Clear browser cookies" or touching another app's menu |
-| The copied URL must equal the capture URL | replaying another request's cookies |
+| The copied request must be on the capture URL's site | replaying a login page's cookies, or another site's |
 | Clipboard history must be off, or the capture refuses to run | Windows keeping (and syncing) the cookies after ssoxy clears the clipboard |
 
 ## What it captures, and what it does not
 
-It captures exactly the `Cookie` header the browser sent to the capture URL: `HttpOnly` and `Secure`
-cookies, domain cookies set on a parent domain, and partitioned cookies for that top-level site.
+It captures exactly the `Cookie` header the browser sent to the page the capture URL leads to:
+`HttpOnly` and `Secure` cookies, domain cookies set on a parent domain, and partitioned cookies for
+that top-level site.
 Nothing is decrypted and the cookie store is never opened.
 
 It does not capture:
@@ -161,12 +172,14 @@ It does not capture:
 - Cookies scoped to a path the capture URL is not under. `--capture-url` picks the page, so point it
   at a page under the path the session cookie is scoped to.
 - Cookie attributes. The header carries names and values only, so cookies are replayed host-only on
-  `/`, without an expiry, and only to the target's origin. Core's jar still takes `Set-Cookie` from
+  `/`, without an expiry, and only to the target's origin. When two cookies share a name (scoped to
+  different paths), the first, the most specific, is kept. Core's jar still takes `Set-Cookie` from
   responses, so a rotated session is followed.
 - Sessions that are not cookies, such as a bearer token held in page script or local storage. No
   cookie method can carry those.
-- Anything when the browser sends no cookies: ssoxy then stops with a not-logged-in error and opens the
-  login page, rather than starting the command with an empty jar.
+- Anything when the browser sends no cookies, or the site redirects it to another origin: ssoxy then
+  stops with a not-logged-in error and opens the login page, rather than starting the command with an
+  empty jar.
 
 It never silently drops the session cookie: the header is what the browser sent, `HttpOnly` included,
 and a copy without cookies is treated as not logged in, never as success.
@@ -181,6 +194,10 @@ and a copy without cookies is treated as not logged in, never as success.
   e2e case, browser start included, took about 30 seconds in the VM), much of it the right-click
   scan. Typing or clicking elsewhere meanwhile can break the capture; the
   foreground checks then stop it rather than type into the wrong window.
+- After a failed capture it waits a minute before driving the browser again, so for that minute an
+  expired session answers 401 even if you have just logged in.
+- Attach mode needs `--user-data-dir` when the running browser was started on a profile directory
+  other than its default; otherwise the browser starts a second instance on the default one.
 - It leaves DevTools set to the Network panel (DevTools remembers the last panel).
 - The command passes through the clipboard for a moment. ssoxy refuses to run while clipboard history
   is on and clears the clipboard after reading it, but any program watching the clipboard during the
@@ -201,7 +218,8 @@ and a copy without cookies is treated as not logged in, never as success.
   decision, the DevTools area for each dock side, and the scan points.
 - The end-to-end cases in `e2e/tests/screen/capture.rs` run the real binary in the VM against the fake
   upstream: launch mode and attach mode each capture the `HttpOnly` session cookie and replay a POST
-  with it, and a browser with no session stops with the not-logged-in error. They pass locally with
+  with it (attach through a capture URL that redirects within the site), and a browser with no
+  session stops with the not-logged-in error. They pass locally with
   `mise run e2e`, alongside `ssoxy-ui`'s two cases. They have not run on the Ubuntu KVM CI runner
   yet.
 

@@ -10,8 +10,8 @@ use anyhow::{Result, bail};
 use ssoxy_core::cookie::Cookie;
 use url::Url;
 
-/// What one copied request says: where it went and the cookies it carried.
-#[derive(Debug, PartialEq, Eq)]
+/// What one copied request says: where it went and the cookies it carried. No `Debug`: it holds
+/// cookie values, which must never reach logs or error messages.
 pub struct CopiedRequest {
     pub url: Url,
     /// The raw `Cookie` header value, or `None` when the request carried no cookies.
@@ -88,24 +88,27 @@ pub fn parse(text: &str) -> Result<CopiedRequest> {
     })
 }
 
-/// Whether the copied request went to exactly `expected` (fragment aside, which is never sent).
-/// This is the check that the right request was copied, not a neighbour in the network log.
-pub fn is_request_for(copied: &CopiedRequest, expected: &Url) -> bool {
-    let mut want = expected.clone();
-    want.set_fragment(None);
-    copied.url == want
+/// Whether the copied request went to the capture URL's site (same scheme, host and port). The
+/// capture reloads whatever page the capture URL led to, so after a same-site redirect the copied
+/// request is that page's, carrying the cookies the browser sends there. A request on another
+/// origin means the site sent the browser away, to a login page, so its cookies are not the site's.
+pub fn is_same_origin(copied: &CopiedRequest, capture_url: &Url) -> bool {
+    copied.url.origin() == capture_url.origin()
 }
 
 /// The cookies of a `Cookie` header, host-scoped to `target` for replay. The header carries only
 /// names and values, so every cookie is replayed host-only on `/`: the browser chose them for
-/// `target`, and ssoxy sends them only to `target`'s origin.
+/// `target`, and ssoxy sends them only to `target`'s origin. When a name repeats (cookies of the same
+/// name scoped to different paths or domains), the first one wins: browsers list the most specific
+/// first (RFC 6265, section 5.4) and servers read the first, while the jar would keep the last.
 pub fn cookies_from_header(header: &str, target: &Url) -> Vec<Cookie> {
     let host = target.host_str().unwrap_or_default().to_owned();
     let secure = target.scheme() == "https";
+    let mut seen = std::collections::HashSet::new();
     header
         .split(';')
         .filter_map(|pair| pair.trim().split_once('='))
-        .filter(|(name, _)| !name.is_empty())
+        .filter(|(name, _)| !name.is_empty() && seen.insert(*name))
         .map(|(name, value)| Cookie {
             name: name.to_owned(),
             value: value.to_owned(),
@@ -276,16 +279,15 @@ mod tests {
     }
 
     #[test]
-    fn checks_the_request_went_to_the_capture_url() {
-        let copied = parse("curl --url 'https://a.test/app/' -b 'sid=1'").unwrap();
-        assert!(is_request_for(&copied, &url("https://a.test/app/")));
-        assert!(is_request_for(&copied, &url("https://a.test/app/#top")));
-        assert!(!is_request_for(
-            &copied,
-            &url("https://a.test/app/favicon.ico")
-        ));
-        assert!(!is_request_for(&copied, &url("https://sso.a.test/app/")));
-        assert!(!is_request_for(&copied, &url("http://a.test/app/")));
+    fn checks_the_request_stayed_on_the_capture_url_site() {
+        let copied = parse("curl --url 'https://a.test/app/home' -b 'sid=1'").unwrap();
+        // The capture URL itself, or the page it redirected to on the same site.
+        assert!(is_same_origin(&copied, &url("https://a.test/app/home")));
+        assert!(is_same_origin(&copied, &url("https://a.test/")));
+        // A login page elsewhere, or the same host on another scheme or port, is not the site.
+        assert!(!is_same_origin(&copied, &url("https://sso.a.test/")));
+        assert!(!is_same_origin(&copied, &url("http://a.test/")));
+        assert!(!is_same_origin(&copied, &url("https://a.test:8443/")));
     }
 
     #[test]
@@ -297,6 +299,13 @@ mod tests {
             .map(|c| (c.name.as_str(), c.value.as_str()))
             .collect();
         assert_eq!(pairs, [("sid", "a=b"), ("keep", "2")]);
+        // Same-name cookies: the first (most specific) is the one replayed.
+        let twins = cookies_from_header("JSESSIONID=app; JSESSIONID=root; x=1", &target);
+        let pairs: Vec<_> = twins
+            .iter()
+            .map(|c| (c.name.as_str(), c.value.as_str()))
+            .collect();
+        assert_eq!(pairs, [("JSESSIONID", "app"), ("x", "1")]);
         assert!(cookies.iter().all(|c| c.domain == "app.example.org"
             && c.path == "/"
             && c.secure

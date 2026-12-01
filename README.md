@@ -282,8 +282,8 @@ what it does on your machine, and each is its own binary. The release packages a
   DevTools ("Copy as cURL" on the page's request), then replay it for every method, not only GET. It
   gets `HttpOnly` cookies without reading the cookie store, but only the ones the browser sends to the
   capture URL, and it needs DevTools allowed and in English. Windows only, takes the keyboard and
-  mouse for a few seconds at start and on expiry, and refuses to run while clipboard history is on;
-  see [ADR 0007](docs/adr/0007-visible-cookie-capture.md).
+  mouse for about half a minute at start and on expiry, and refuses to run while clipboard history is
+  on; see [ADR 0007](docs/adr/0007-visible-cookie-capture.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
 binaries and how a method plugs in.

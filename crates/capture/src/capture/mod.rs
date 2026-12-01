@@ -20,13 +20,23 @@ pub struct CaptureOptions {
     pub timeout: u64,
     /// Open a browser window of our own instead of using the running browser (tests and demos).
     pub launch: bool,
-    /// With `launch`: the (throwaway) profile directory to use.
+    /// The browser's profile directory: with `launch` the one to start on, otherwise the one the
+    /// running browser uses (`None` for the browser's default).
     pub user_data_dir: Option<PathBuf>,
 }
 
-/// Capture the `Cookie` header the browser sends to `opts.capture_url`. `Ok(None)` means the
-/// browser sent no cookies there (not logged in). Blocking.
-pub fn capture(opts: &CaptureOptions) -> Result<Option<String>> {
+/// What one capture found.
+pub enum Captured {
+    /// The `Cookie` header the browser sent to the capture URL's site.
+    Cookies(String),
+    /// The browser sent that site no cookies: not logged in.
+    NoCookies,
+    /// The site sent the browser to another origin, usually its login page: logged out.
+    Redirected(url::Origin),
+}
+
+/// Capture the `Cookie` header the browser sends to `opts.capture_url`. Blocking.
+pub fn capture(opts: &CaptureOptions) -> Result<Captured> {
     #[cfg(windows)]
     {
         windows::capture(opts)
@@ -93,21 +103,6 @@ pub fn is_copy_as_curl_bash(name: &str) -> bool {
 /// after ssoxy clears the clipboard, so the capture refuses to run while it is on.
 pub fn clipboard_history_on(policy_allow: Option<u32>, user_enabled: Option<u32>) -> bool {
     policy_allow != Some(0) && user_enabled == Some(1)
-}
-
-/// A unique marker put on the clipboard before each copy, so a copy that silently did nothing is
-/// caught rather than reading whatever was there before.
-pub fn clipboard_sentinel() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!(
-        "ssoxy-cookie-capture-pending-{nanos}-{}",
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    )
 }
 
 /// A screen rectangle in physical pixels.
@@ -276,12 +271,5 @@ mod tests {
         assert!(!clipboard_history_on(None, Some(0)));
         assert!(!clipboard_history_on(Some(0), Some(1))); // policy disables it
         assert!(clipboard_history_on(Some(1), Some(1)));
-    }
-
-    #[test]
-    fn sentinel_is_unique_and_never_parses_as_curl() {
-        let (a, b) = (clipboard_sentinel(), clipboard_sentinel());
-        assert_ne!(a, b);
-        assert!(crate::curl::parse(&a).is_err());
     }
 }

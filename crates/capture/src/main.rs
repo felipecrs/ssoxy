@@ -2,7 +2,7 @@
 //! on-screen cookie source, and hand off to core's cookie-replay proxy.
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
-use ssoxy_capture::{CaptureOptions, UiCookieSource, capture::check_capture_url};
+use ssoxy_capture::{CaptureOptions, CaptureSource, capture::check_capture_url};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,22 +27,29 @@ enum Command {
     Probe(ProbeArgs),
 }
 
+/// Which browser instance the capture uses: exactly one of the two.
+#[derive(Args, Debug)]
+#[group(required = true, multiple = false)]
+struct Mode {
+    /// Use your running browser: open a new window in it for the capture, closed again afterwards.
+    #[arg(long)]
+    attach: bool,
+    /// Start the browser for the capture instead. Pass --user-data-dir for a throwaway profile; your
+    /// normal profile only works this way when the browser is not already running.
+    #[arg(long)]
+    launch: bool,
+}
+
 /// How ssoxy drives the browser to copy the session.
 #[derive(Args, Debug)]
 struct CaptureCli {
     /// Browser to copy the session from.
     #[arg(long, value_enum)]
     browser: BrowserKind,
-    /// Use your running browser: bring its most recent window to the front and open a new window
-    /// there for the capture, closed again afterwards. Mutually exclusive with --launch.
-    #[arg(long)]
-    attach: bool,
-    /// Start the browser for the capture instead. Pass --user-data-dir for a throwaway profile; your
-    /// normal profile only works this way when the browser is not already running. Mutually
-    /// exclusive with --attach.
-    #[arg(long)]
-    launch: bool,
-    /// With --launch: the (throwaway) profile directory to use.
+    #[command(flatten)]
+    mode: Mode,
+    /// The browser's profile directory. With --launch, a throwaway one to start the browser on;
+    /// with --attach, the one the running browser was started with, if it was not the default.
     #[arg(long)]
     user_data_dir: Option<PathBuf>,
     /// The page whose request is copied (default: the target). Its cookies are the ones replayed,
@@ -80,19 +87,13 @@ fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Run(cmd) => {
             let RunCmd { run, capture: c } = cmd;
-            if c.attach == c.launch {
-                anyhow::bail!(
-                    "choose exactly one of --attach (use your running browser) or --launch (start \
-                     the browser for the capture)"
-                );
-            }
             let capture_url = c.capture_url.unwrap_or_else(|| run.target.clone());
             check_capture_url(&run.target, &capture_url)?;
-            let source = Arc::new(UiCookieSource::new(CaptureOptions {
+            let source = Arc::new(CaptureSource::new(CaptureOptions {
                 browser: c.browser,
                 capture_url,
                 timeout: c.timeout,
-                launch: c.launch,
+                launch: c.mode.launch,
                 user_data_dir: c.user_data_dir,
             }));
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
@@ -106,4 +107,39 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .enable_all()
         .build()
         .context("starting tokio runtime")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(extra: &[&str]) -> Result<Cli, clap::Error> {
+        let mut args = vec![
+            "ssoxy-capture",
+            "run",
+            "https://app.example.org",
+            "--browser",
+            "chrome",
+        ];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["--token-env", "T", "--", "tool"]);
+        Cli::try_parse_from(args)
+    }
+
+    #[test]
+    fn exactly_one_mode_and_the_other_flags_alongside() {
+        for mode in ["--attach", "--launch"] {
+            let cli = parse(&[
+                mode,
+                "--capture-url",
+                "https://app.example.org/a",
+                "--timeout",
+                "5",
+            ]);
+            assert!(cli.is_ok(), "{mode}: {:?}", cli.err());
+        }
+        assert!(parse(&["--attach", "--user-data-dir", "p"]).is_ok());
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--attach", "--launch"]).is_err());
+    }
 }
