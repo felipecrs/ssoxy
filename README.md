@@ -271,7 +271,9 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
 - `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
   off the clipboard with the browser's own copy. Windows only, GET only, reads small JSON bodies,
-  and steals keyboard focus while it runs; see [ADR 0006](docs/adr/0006-screen-automation.md).
+  steals keyboard focus while it runs, and leaves the response on the clipboard (Windows keeps it in
+  clipboard history if that is on). Implemented but not yet verified by a passing end-to-end run; see
+  [ADR 0006](docs/adr/0006-screen-automation.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
 binaries and how a method plugs in.
@@ -293,8 +295,9 @@ reads your real session.
 
 The screen method (`ssoxy-ui`) drives a real Chrome and injects keystrokes, so its end-to-end test
 runs apart from the rest: `mise run e2e` runs it in a disposable Windows VM, never against your own
-browser. A hosted CI runner won't deliver the keystrokes, so CI only compiles and lints the harness.
-See [docs/e2e-tests.md](docs/e2e-tests.md).
+browser. A hosted Windows runner won't deliver the keystrokes to a launched window, so the live read
+runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles and lints the harness.
+The read has not yet been observed passing. See [docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License
 

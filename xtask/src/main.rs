@@ -124,13 +124,30 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         // The screen method needs Chrome in a standard install location, so bake it into the image.
         // Downloaded once to the cache and copied into the shared folder for logon.ps1 to install.
         let chrome = format!("{cache}/{}", consts::CHROME_MSI_NAME);
-        if !linux.host_path(&chrome).exists() {
+        // The URL serves the latest Chrome, so pin the image: verify the hash and reuse the cache
+        // only while it still matches, rather than silently baking a new Chrome into the image.
+        let cached_ok = linux.host_path(&chrome).exists()
+            && sha256(&linux, &chrome)? == consts::CHROME_MSI_SHA256;
+        if !cached_ok {
             let partial = format!("{chrome}.partial");
             linux
                 .cmd("curl")
                 .args(["--fail", "--location", "--silent", "--show-error"])
                 .args(["--output", &partial, consts::CHROME_MSI_URL])
                 .run()?;
+            let got = sha256(&linux, &partial)?;
+            if got != consts::CHROME_MSI_SHA256 {
+                linux.cmd("rm").args(["-f", &partial]).run()?;
+                return Err(format!(
+                    "the Chrome MSI at {} has SHA-256 {got}, not the pinned {} (Chrome {}). Chrome \
+                     likely rolled forward; download it, re-hash it, and bump CHROME_MSI_VERSION and \
+                     CHROME_MSI_SHA256 in e2e/src/consts.rs",
+                    consts::CHROME_MSI_URL,
+                    consts::CHROME_MSI_SHA256,
+                    consts::CHROME_MSI_VERSION,
+                )
+                .into());
+            }
             linux.cmd("mv").args([&partial, &chrome]).run()?;
         }
         fs::copy(linux.host_path(&chrome), vm.file(consts::CHROME_MSI_NAME))?;
@@ -190,6 +207,15 @@ fn built_executable(cargo: Cmd, name: &str) -> Result<PathBuf> {
         .filter(|message| message["target"]["name"] == name)
         .find_map(|message| message["executable"].as_str().map(PathBuf::from))
         .ok_or_else(|| format!("cargo didn't build {name}").into())
+}
+
+/// The lowercase-hex SHA-256 of a file on the Linux side.
+fn sha256(linux: &Linux, path: &str) -> Result<String> {
+    let out = linux.cmd("sha256sum").arg(path).read()?;
+    out.split_whitespace()
+        .next()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("sha256sum printed nothing for {path}").into())
 }
 
 /// Polls `done` until it returns true.

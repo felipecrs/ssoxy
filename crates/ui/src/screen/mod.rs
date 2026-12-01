@@ -26,15 +26,19 @@ mod windows;
 pub struct ScreenOptions {
     /// Browser to use. In launch mode, which browser to start. In attach mode it only names the
     /// browser in messages and matches its window title; attach types into whatever window is
-    /// focused, which may not be this browser.
+    /// focused, which may not be this browser. Attach mode's contract is that the caller has focused
+    /// the browser window and keeps it focused for the whole read: ssoxy neither owns nor re-asserts
+    /// focus there, so it cannot guard against the keystrokes landing in another window.
     pub browser: BrowserKind,
     /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
     pub timeout: u64,
-    /// Open a browser window on the URL and read it back, instead of typing into the focused one.
-    /// For demos and tests, and it injects no keystrokes. With `user_data_dir` the window is a
-    /// throwaway profile clear of the real session; without one it opens your normal profile. Either
-    /// way the window ssoxy launched is killed after each GET, so without `user_data_dir` this closes
-    /// a window of your real browser.
+    /// Open a browser window and drive that, instead of typing into whatever window the user focused
+    /// (attach mode). For demos and tests. With `user_data_dir` the window is a throwaway profile
+    /// clear of the real session; without one it opens your normal profile. Either way the window
+    /// ssoxy launched is killed after each GET, so without `user_data_dir` this closes a window of
+    /// your real browser. Without `user_data_dir`, launch also fails when that browser is already
+    /// running: the new process hands the URL to the existing instance and exits, so the window has a
+    /// different PID and focusing it times out (it fails safe, but launch is unusable then).
     pub launch: bool,
     /// With `launch`: the (throwaway) profile directory to use.
     pub user_data_dir: Option<PathBuf>,

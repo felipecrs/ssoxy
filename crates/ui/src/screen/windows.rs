@@ -43,6 +43,9 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     // as a command-line argument, so it has to go through the omnibox either way.
     let mut child: Option<Child> = None;
     let result = (|| -> Result<Fetched> {
+        // In launch mode we own the window and keep its handle to re-confirm focus before each
+        // keystroke burst. In attach mode there is no handle: the caller owns focus (see `browser`).
+        let mut target_hwnd = None;
         if opts.launch {
             let c = launch(opts.browser, opts.user_data_dir.as_deref())?;
             let pid = c.id();
@@ -51,7 +54,7 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
             std::thread::sleep(Duration::from_millis(1500));
             // enigo types into the foreground window, so bring ours there and confirm it, rather
             // than typing into whatever else had focus (which is why the read timed out on CI).
-            focus_launched_window(pid, &host, opts.timeout)?;
+            target_hwnd = Some(focus_launched_window(pid, &host, opts.timeout)?);
         }
         drive_and_read(
             target,
@@ -60,6 +63,7 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
             &host,
             opts.timeout,
             opts.browser,
+            target_hwnd,
         )
     })();
 
@@ -81,7 +85,9 @@ fn drive_and_read(
     host: &str,
     timeout_secs: u64,
     kind: BrowserKind,
+    target_hwnd: Option<HWND>,
 ) -> Result<Fetched> {
+    ensure_foreground(target_hwnd)?;
     drive_address_bar(view_source)?;
     let auto = UIAutomation::new().map_err(|e| anyhow!("UI Automation unavailable: {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
@@ -102,29 +108,51 @@ fn drive_and_read(
         return Ok(Fetched::LoggedOut);
     }
 
-    // Copy the raw body off the view-source page: mark the clipboard with a sentinel, select-all +
-    // copy, then wait for the clipboard to change from the sentinel. If the copy silently does
-    // nothing, the sentinel is still there and we fail rather than return a previous body.
+    // Copy the raw body off the view-source page. A stable omnibox does not mean the body finished
+    // streaming, and a large body can copy partially, so retry select-all + copy and re-read until
+    // the clipboard parses as a complete body (or a login page), or time runs out.
     let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
-    let sentinel = clipboard_sentinel();
-    let _ = clip.set_text(sentinel.as_str());
-    select_all_copy()?;
-    let Some(copied) = wait_for_clipboard(&mut clip, &sentinel, deadline) else {
-        bail!(
-            "{host}: the browser's copy produced nothing within {timeout_secs}s. The page may still \
-             be loading, or its window may not have kept focus for the copy."
-        );
-    };
+    let read = copy_until_complete(&mut clip, target_hwnd, deadline)?;
+    // Don't leave this session-gated body on the clipboard for clipboard history (Win+V) to keep.
+    let _ = clip.clear();
 
-    match interpret(&copied) {
+    match read {
         Read::Body(body) => Ok(Fetched::Body(body)),
         Read::LoggedOut => Ok(Fetched::LoggedOut),
         Read::Incomplete => bail!(
-            "{host}: read a non-JSON or incomplete body from {} ({} characters). The body may not be \
-             JSON, or the copy was partial.",
-            browser_name(kind),
-            copied.len()
+            "{host}: could not read a complete JSON body from {} within {timeout_secs}s. The body may \
+             not be JSON, or the window did not keep focus for the copy.",
+            browser_name(kind)
         ),
+    }
+}
+
+/// Select-all + copy, then read the clipboard, retrying until the copied text is a complete body or
+/// a login page, or the deadline passes (then the last reading, `Incomplete`, is returned). Each
+/// attempt arms a fresh sentinel so a copy that silently does nothing cannot pass a previous
+/// request's body off as this one, and re-confirms focus so the keystrokes land in the right window.
+fn copy_until_complete(
+    clip: &mut Clipboard,
+    target_hwnd: Option<HWND>,
+    deadline: Instant,
+) -> Result<Read> {
+    loop {
+        let sentinel = clipboard_sentinel();
+        clip.set_text(sentinel.as_str())
+            .context("could not arm the clipboard sentinel")?;
+        ensure_foreground(target_hwnd)?;
+        select_all_copy()?;
+        if let Some(copied) = wait_for_clipboard(clip, &sentinel, deadline) {
+            match interpret(&copied) {
+                // A partial copy mid-stream: let the body finish and try again.
+                Read::Incomplete => {}
+                done => return Ok(done),
+            }
+        }
+        if Instant::now() >= deadline {
+            return Ok(Read::Incomplete);
+        }
+        std::thread::sleep(POLL);
     }
 }
 
@@ -196,7 +224,7 @@ fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<
 /// whatever else had focus and the navigation never happens (the read then times out reading the
 /// omnibox). Fails with a clear error if the window cannot be foregrounded, rather than typing into
 /// the void; a headless or locked desktop session (as on a hosted CI runner) is where that happens.
-fn focus_launched_window(pid: u32, host: &str, timeout_secs: u64) -> Result<()> {
+fn focus_launched_window(pid: u32, host: &str, timeout_secs: u64) -> Result<HWND> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     // Match by PID: before we navigate, the window title is "about:blank"/"New Tab", not the host.
     let hwnd = loop {
@@ -213,7 +241,7 @@ fn focus_launched_window(pid: u32, host: &str, timeout_secs: u64) -> Result<()> 
     loop {
         bring_to_foreground(hwnd);
         if is_foreground(hwnd) {
-            return Ok(());
+            return Ok(hwnd);
         }
         if Instant::now() >= deadline {
             bail!(
@@ -277,6 +305,27 @@ fn bring_to_foreground(hwnd: HWND) {
 
 fn is_foreground(hwnd: HWND) -> bool {
     unsafe { GetForegroundWindow() == hwnd }
+}
+
+/// Make sure the window we are about to type into still has the foreground before each keystroke
+/// burst. enigo injects into whatever is foregrounded, so a focus change between steps would send
+/// keystrokes to the wrong window. In launch mode `target` is the window ssoxy opened, and a
+/// transient focus steal on a real desktop is reclaimed once before giving up. In attach mode it is
+/// `None`: the caller owns focus (see [`ScreenOptions::browser`]), so this is a no-op.
+fn ensure_foreground(target: Option<HWND>) -> Result<()> {
+    let Some(hwnd) = target else { return Ok(()) };
+    if is_foreground(hwnd) {
+        return Ok(());
+    }
+    bring_to_foreground(hwnd);
+    std::thread::sleep(POLL);
+    if is_foreground(hwnd) {
+        return Ok(());
+    }
+    bail!(
+        "the launched browser window lost foreground focus and could not reclaim it before the \
+         keystrokes were sent; aborted rather than typing into another window"
+    );
 }
 
 /// Poll the omnibox until its URL holds steady across two reads, or time runs out. Returns the last
