@@ -228,20 +228,23 @@ fn copy_first_row(
     )
 }
 
-/// The items of the context menus the browser has open, or `None` if it has none. Context menus
-/// are AX menus directly under the app; the menu bar and the windows (where page content lives) are
-/// never searched.
+/// The items of the context menus the browser has open, or `None` if it has none. They are not
+/// direct children of the app (measured: a search there found none on the runner), so this walks the
+/// app's tree as the probe did, but never into the menu bar or a web area, where page content lives,
+/// so a page's own menu items are never mistaken for the browser's.
 fn menu_items(app: &AXUIElement) -> Option<Vec<CFRetained<AXUIElement>>> {
     let mut items = Vec::new();
-    let mut stack: Vec<_> = children(app)
-        .into_iter()
-        .filter(|c| role(c).as_deref() == Some("AXMenu"))
-        .collect();
-    while let Some(e) = stack.pop() {
-        if role(&e).as_deref() == Some("AXMenuItem") {
-            items.push(e.clone());
+    let mut stack: Vec<(CFRetained<AXUIElement>, u32)> =
+        children(app).into_iter().map(|c| (c, 1)).collect();
+    while let Some((e, depth)) = stack.pop() {
+        match role(&e).as_deref() {
+            Some("AXMenuBar" | "AXWebArea") => continue,
+            Some("AXMenuItem") => items.push(e.clone()),
+            _ => {}
         }
-        stack.extend(children(&e));
+        if depth < 12 {
+            stack.extend(children(&e).into_iter().map(|c| (c, depth + 1)));
+        }
     }
     (!items.is_empty()).then_some(items)
 }
