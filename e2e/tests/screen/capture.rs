@@ -135,7 +135,21 @@ fn attach_captures_from_the_running_browser_in_a_new_window() {
         .stderr(Stdio::null())
         .spawn()
         .expect("start Chrome");
-    std::thread::sleep(std::time::Duration::from_secs(5));
+    // A cold Chrome in a fresh VM can take well over 5 s to show its window, so wait for the
+    // logged-in page's window rather than a fixed time.
+    let shown = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "$end = (Get-Date).AddSeconds(60); \
+             while ((Get-Date) -lt $end) { \
+               if (Get-Process chrome -ErrorAction SilentlyContinue | \
+                   Where-Object { $_.MainWindowTitle -like '*/login*' }) { exit 0 }; \
+               Start-Sleep -Milliseconds 500 }; exit 1",
+        ])
+        .status()
+        .expect("run powershell");
+    assert!(shown.success(), "Chrome never showed the /login window");
     let out = capture_and_post(&origin, "/login", &["--attach"]);
     let _ = chrome.kill();
     let _ = chrome.wait();

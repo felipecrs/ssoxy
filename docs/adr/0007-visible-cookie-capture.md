@@ -177,8 +177,9 @@ and a copy without cookies is treated as not logged in, never as success.
   menus are on the Accessibility API there too), but it is not built.
 - The menu items are found by their English names ("Copy", "Copy as cURL (bash)"). DevTools follows the
   browser's UI language, so a localized DevTools fails with an error that says so.
-- It takes the keyboard and mouse for about 15 to 40 seconds at start and again on each refresh, most
-  of it the right-click scan. Typing or clicking elsewhere meanwhile can break the capture; the
+- It takes the keyboard and mouse for about half a minute at start and again on each refresh (each
+  e2e case, browser start included, took about 30 seconds in the VM), much of it the right-click
+  scan. Typing or clicking elsewhere meanwhile can break the capture; the
   foreground checks then stop it rather than type into the wrong window.
 - It leaves DevTools set to the Network panel (DevTools remembers the last panel).
 - The command passes through the clipboard for a moment. ssoxy refuses to run while clipboard history
@@ -200,7 +201,9 @@ and a copy without cookies is treated as not logged in, never as success.
   decision, the DevTools area for each dock side, and the scan points.
 - The end-to-end cases in `e2e/tests/screen/capture.rs` run the real binary in the VM against the fake
   upstream: launch mode and attach mode each capture the `HttpOnly` session cookie and replay a POST
-  with it, and a browser with no session stops with the not-logged-in error.
+  with it, and a browser with no session stops with the not-logged-in error. They pass locally with
+  `mise run e2e`, alongside `ssoxy-ui`'s two cases. They have not run on the Ubuntu KVM CI runner
+  yet.
 
 ## Sources
 
