@@ -77,10 +77,15 @@ pub fn tell(status: &str, msg: &str) {
 pub fn heads_up(msg: &str) {
     eprintln!("ssoxy: {msg}");
     let status = format!("takes the keyboard in {} seconds", COUNTDOWN.as_secs());
-    if let Some(shown) = send(&status, msg)
-        && shown.recv_timeout(COUNTDOWN) == Ok(true)
+    if let Some(sent) = send(&status, msg)
+        && let Ok(Some(shown)) = sent.recv_timeout(COUNTDOWN)
     {
         std::thread::sleep(COUNTDOWN);
+        // Its job is done, so take it down before the keyboard is taken: it then covers nothing
+        // during the takeover, and on Windows it cannot be the window the shell focuses when the
+        // browser window ssoxy drove closes, a focus ssoxy cannot take back to bring a browser window
+        // forward. On a thread of its own: zbus sets no timeout on the D-Bus call.
+        std::thread::spawn(move || shown.hide());
     }
 }
 
@@ -118,17 +123,18 @@ pub fn flush() {
     }
 }
 
-/// Start showing a notification; the receiver gets whether it reached the desktop.
-fn send(status: &str, msg: &str) -> Option<mpsc::Receiver<bool>> {
+/// Start showing a notification; the receiver gets it once it is on the desktop, or `None` if it
+/// could not be shown.
+fn send(status: &str, msg: &str) -> Option<mpsc::Receiver<Option<Shown>>> {
     if !ON.load(Ordering::Relaxed) {
         return None;
     }
     let title = format!("{} {status}", program());
     let body = capitalized(msg);
-    let (shown, rx) = mpsc::channel();
+    let (sent, rx) = mpsc::channel();
     let thread = std::thread::spawn(move || {
-        let result = show(&title, &body);
-        if let Err(e) = &result
+        let shown = show(&title, &body);
+        if let Err(e) = &shown
             // Once: a machine with no notification service would otherwise repeat it every time.
             && !WARNED.swap(true, Ordering::Relaxed)
         {
@@ -137,7 +143,7 @@ fn send(status: &str, msg: &str) -> Option<mpsc::Receiver<bool>> {
                  trying"
             );
         }
-        let _ = shown.send(result.is_ok());
+        let _ = sent.send(shown.ok());
     });
     let mut sending = lock(&SENDING);
     sending.retain(|t| !t.is_finished());
@@ -176,9 +182,25 @@ fn capitalized(msg: &str) -> String {
         .unwrap_or_default()
 }
 
+/// A toast on the desktop, which [`Shown::hide`] takes down.
 #[cfg(windows)]
-fn show(title: &str, body: &str) -> anyhow::Result<()> {
-    use tauri_winrt_notification::Toast;
+struct Shown {
+    notifier: windows::UI::Notifications::ToastNotifier,
+    toast: windows::UI::Notifications::ToastNotification,
+}
+
+#[cfg(windows)]
+impl Shown {
+    fn hide(self) {
+        let _ = self.notifier.Hide(&self.toast);
+    }
+}
+
+#[cfg(windows)]
+fn show(title: &str, body: &str) -> anyhow::Result<Shown> {
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::core::HSTRING;
     // The Windows App SDK registers an unpackaged app for notifications with this key and a
     // DisplayName, the name the toast shows (RegisterAssets in
     // https://github.com/microsoft/WindowsAppSDK/blob/main/dev/AppNotifications/AppNotificationUtility.cpp).
@@ -187,12 +209,38 @@ fn show(title: &str, body: &str) -> anyhow::Result<()> {
     windows_registry::CURRENT_USER
         .create(format!(r"Software\Classes\AppUserModelId\{AUMID}"))?
         .set_string("DisplayName", "ssoxy")?;
-    Toast::new(AUMID).title(title).text1(body).show()?;
-    Ok(())
+    // The generic toast template: a bold title line and the body under it. Built as elements, so
+    // the text is never parsed as XML.
+    let xml = XmlDocument::new()?;
+    let binding = xml.CreateElement(&HSTRING::from("binding"))?;
+    binding.SetAttribute(&HSTRING::from("template"), &HSTRING::from("ToastGeneric"))?;
+    for line in [title, body] {
+        let text = xml.CreateElement(&HSTRING::from("text"))?;
+        text.SetInnerText(&HSTRING::from(line))?;
+        binding.AppendChild(&text)?;
+    }
+    let visual = xml.CreateElement(&HSTRING::from("visual"))?;
+    visual.AppendChild(&binding)?;
+    let toast = xml.CreateElement(&HSTRING::from("toast"))?;
+    toast.AppendChild(&visual)?;
+    xml.AppendChild(&toast)?;
+    let toast = ToastNotification::CreateToastNotification(&xml)?;
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?;
+    notifier.Show(&toast)?;
+    Ok(Shown { notifier, toast })
+}
+
+/// `osascript` leaves nothing to take a banner down with; macOS hides it after about 5 seconds.
+#[cfg(target_os = "macos")]
+struct Shown;
+
+#[cfg(target_os = "macos")]
+impl Shown {
+    fn hide(self) {}
 }
 
 #[cfg(target_os = "macos")]
-fn show(title: &str, body: &str) -> anyhow::Result<()> {
+fn show(title: &str, body: &str) -> anyhow::Result<Shown> {
     use std::process::{Command, Stdio};
     // The text goes in as arguments, never into the script, so no message can break out of it.
     let out = Command::new("osascript")
@@ -213,17 +261,28 @@ fn show(title: &str, body: &str) -> anyhow::Result<()> {
         "osascript failed: {}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
-    Ok(())
+    Ok(Shown)
+}
+
+/// A notification on the desktop, which [`Shown::hide`] closes.
+#[cfg(all(unix, not(target_os = "macos")))]
+struct Shown(notify_rust::NotificationHandle);
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl Shown {
+    fn hide(self) {
+        self.0.close();
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn show(title: &str, body: &str) -> anyhow::Result<()> {
-    notify_rust::Notification::new()
+fn show(title: &str, body: &str) -> anyhow::Result<Shown> {
+    let handle = notify_rust::Notification::new()
         .appname("ssoxy")
         .summary(title)
         .body(body)
         .show()?;
-    Ok(())
+    Ok(Shown(handle))
 }
 
 #[cfg(test)]

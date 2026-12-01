@@ -21,8 +21,9 @@ Every such message stays a line on stderr and is also shown as a desktop notific
 `ssoxy-core`'s `notify` module, since every method needs the failure notices:
 
 - Before a screen method takes the keyboard, a heads-up, then, once it is on screen, a 5-second
-  wait so the user can let go. `ssoxy-capture` announces each capture (at start and on refresh, at
-  most one a minute).
+  wait so the user can let go, and then ssoxy takes the heads-up down (macOS takes its banners down
+  by itself). `ssoxy-capture` announces each capture (at start and on refresh, at most one a
+  minute).
   `ssoxy-ui` drives the browser once per request, so it announces the first read of a run and reports
   when the screen has been idle for 10 seconds, or when ssoxy exits if that comes first: one heads-up
   and one report per run of reads, not one each per request.
@@ -48,7 +49,7 @@ seconds apart, and the report should not lag the last read by much more than tha
 
 | OS | Mechanism | Why |
 |----|-----------|-----|
-| Windows | WinRT toast (`tauri-winrt-notification`) under the AppUserModelID `felipecrs.ssoxy`, registered in `HKCU\Software\Classes\AppUserModelId` with `DisplayName` `ssoxy` | The shell drops toasts from an AppUserModelID it does not know, and an unpackaged console program has none. The Windows App SDK registers unpackaged apps with exactly this key (`RegisterAssets` in [AppNotificationUtility.cpp](https://github.com/microsoft/WindowsAppSDK/blob/main/dev/AppNotifications/AppNotificationUtility.cpp)); the SDK itself needs its runtime package, so ssoxy writes the key and calls WinRT directly. The common fallback, PowerShell's AppUserModelID, would label every toast "Windows PowerShell" and tie muting it to PowerShell. |
+| Windows | WinRT toast (`ToastNotificationManager`, through the `windows` crate) under the AppUserModelID `felipecrs.ssoxy`, registered in `HKCU\Software\Classes\AppUserModelId` with `DisplayName` `ssoxy` | The shell drops toasts from an AppUserModelID it does not know, and an unpackaged console program has none. The Windows App SDK registers unpackaged apps with exactly this key (`RegisterAssets` in [AppNotificationUtility.cpp](https://github.com/microsoft/WindowsAppSDK/blob/main/dev/AppNotifications/AppNotificationUtility.cpp)); the SDK itself needs its runtime package, so ssoxy writes the key and calls WinRT directly. The common fallback, PowerShell's AppUserModelID, would label every toast "Windows PowerShell" and tie muting it to PowerShell. |
 | macOS | AppleScript `display notification` through `osascript`, with the text passed as arguments | `UNUserNotificationCenter`, the current API, works only from an app bundle, and ssoxy is a bare binary. The deprecated `NSUserNotificationCenter` that `notify-rust` uses by default needs a borrowed bundle identifier, and on the hosted macOS 26 runner borrowing Terminal's made `usernoted` ask the user for a new permission for the binary instead of showing anything. `osascript`'s notifications are Script Editor's, which macOS 26 showed as banners with no prompt. Apple documents the command in the [Mac Automation Scripting Guide](https://developer.apple.com/library/archive/documentation/LanguagesUtilities/Conceptual/MacAutomationScriptingGuide/DisplayNotifications.html). |
 | Linux, BSD | `org.freedesktop.Notifications` on the session D-Bus ([Desktop Notifications spec](https://specifications.freedesktop.org/notification-spec/latest/)), through `notify-rust` on `zbus` | Every desktop's notification daemon implements it, and an unsandboxed program needs no app ID for it, unlike the portal's notification interface. `zbus` is pure Rust. With its tokio feature it does its I/O through tokio, which core already links, and runs its blocking calls on a small current-thread runtime of its own. |
 
@@ -62,8 +63,9 @@ drop them, and zbus sets no timeout on a D-Bus call, so a stuck daemon must not 
 ### Dependencies
 
 They live in `ssoxy-core`, since every method notifies, and only on the OS that uses them. On
-Windows, `tauri-winrt-notification` and `windows-registry` add the `windows` crate family the screen
-methods already use. On Linux, `notify-rust` with `zbus` on tokio adds 19 crates (`cargo tree`
+Windows, the `windows` crate (the version the screen methods already use, with its notification
+and XML APIs) and `windows-registry`. A wrapper such as `tauri-winrt-notification` cannot take a
+toast down, which the heads-up needs. On Linux, `notify-rust` with `zbus` on tokio adds 19 crates (`cargo tree`
 against core), without zbus's default `async-io` stack. macOS adds none. Release binaries from CI,
 v0.2.0 against this change:
 
