@@ -26,3 +26,7 @@ depends = ["fmt", "lint", "test"]
 [tasks.build]
 description = "Build release binary"
 run = "cargo build --release --frozen"
+
+[tasks.e2e]
+description = "Run the screen-method end-to-end tests in a Windows VM. Arguments go to the tests."
+run = "cargo xtask e2e"
