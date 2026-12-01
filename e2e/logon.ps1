@@ -21,6 +21,7 @@ Set-Content "$share\started" 'started'
 New-Item -ItemType Directory C:\e2e -Force | Out-Null
 Copy-Item "$share\*.exe" C:\e2e\
 $env:CI = 'true'
+$env:SSOXY_NOTIFY = 'always' # TEMPORARY (notify branch): show the toasts in the VM
 $env:RUST_BACKTRACE = '1'
 # The tests launch this; the proxy and the probe client are the same binary.
 $env:SSOXY_UI_BIN = 'C:\e2e\ssoxy-ui.exe'
