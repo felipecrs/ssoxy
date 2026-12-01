@@ -278,7 +278,8 @@ and a copy without cookies is treated as not logged in, never as success.
 - It takes the keyboard for a few seconds at start and again on each refresh: about 5 seconds per
   capture in the VM on Windows, browser start included, where the right-click scan took about 30
   (numbers under [Verification](#verification)). Typing or clicking elsewhere meanwhile can break the
-  capture; the foreground checks then stop it rather than type into the wrong window.
+  capture; the foreground checks then stop it rather than type into the wrong window. A
+  notification warns 5 seconds before each capture and reports what it copied (ADR 0008).
 - After a capture it waits a minute before driving the browser again, so for that minute an expired
   session answers 401 even if you have just logged in. Past that minute, a session that stays logged
   out is captured again, one capture a minute, while the tool keeps getting 401s.
