@@ -18,74 +18,135 @@
 //!
 //! See docs/adr/0008-notifications.md.
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whether ssoxy shows desktop notifications.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Notify {
     /// On, except when the `CI` environment variable is set.
-    #[default]
     Auto,
     Always,
     Never,
 }
 
-/// How long a heads-up gives the user to let go of the keyboard and mouse. Windows shows a
-/// notification for 5 seconds by default, so the heads-up has usually left the screen before ssoxy
-/// starts clicking, and cannot catch a click meant for the browser.
+/// How long a heads-up gives the user to let go of the keyboard and mouse, counted from when it is on
+/// screen. Windows shows a notification for 5 seconds by default, so the heads-up has usually left
+/// the screen before ssoxy starts typing, and cannot catch a click meant for the browser.
 pub const COUNTDOWN: Duration = Duration::from_secs(5);
+
+/// The longest [`flush`] waits for notifications still going out when ssoxy exits. zbus sets no
+/// timeout on a D-Bus call, so a stuck notification daemon would otherwise hold the exit forever.
+pub const FLUSH: Duration = Duration::from_secs(5);
 
 static ON: AtomicBool = AtomicBool::new(false);
 static WARNED: AtomicBool = AtomicBool::new(false);
+/// The threads showing notifications, so [`flush`] can wait for them before the process exits.
+static SENDING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+/// A report waiting for its moment (see [`hold`]), as (status, message).
+static HELD: Mutex<Option<(String, String)>> = Mutex::new(None);
 
-/// Turn desktop notifications on or off for this process. Core's run entry points call it.
+/// Turn desktop notifications on or off for this process. Core's run entry points call it, and a
+/// method that can fail before reaching them calls it first, so that failure is shown too.
 pub fn init(mode: Notify) {
-    let on = match mode {
+    ON.store(
+        enabled(mode, std::env::var_os("CI").is_some()),
+        Ordering::Relaxed,
+    );
+}
+
+fn enabled(mode: Notify, ci: bool) -> bool {
+    match mode {
         Notify::Always => true,
         Notify::Never => false,
-        Notify::Auto => std::env::var_os("CI").is_none(),
-    };
-    ON.store(on, Ordering::Relaxed);
+        Notify::Auto => !ci,
+    }
 }
 
 /// Print `msg` to stderr and, when notifications are on, show it on the desktop under a title made of
-/// the program's name and `status`, such as `ssoxy-capture is done`. Returns the thread that shows it
-/// (see [`desktop`]).
-pub fn tell(status: &str, msg: &str) -> Option<JoinHandle<()>> {
+/// the program's name and `status`, such as `ssoxy-capture is done`.
+pub fn tell(status: &str, msg: &str) {
     eprintln!("ssoxy: {msg}");
-    desktop(status, msg)
+    desktop(status, msg);
 }
 
-/// Warn that ssoxy is about to take the keyboard, then, when the warning went to the
-/// desktop, wait [`COUNTDOWN`] so the user can let go. Blocking.
+/// Warn that ssoxy is about to take the keyboard, then, once the warning is on the desktop, wait
+/// [`COUNTDOWN`] so the user can let go. Blocking. With notifications off, or when the warning could
+/// not be shown, it does not wait: stderr has the line and nobody saw a countdown.
 pub fn heads_up(msg: &str) {
+    eprintln!("ssoxy: {msg}");
     let status = format!("takes the keyboard in {} seconds", COUNTDOWN.as_secs());
-    if tell(&status, msg).is_some() {
+    if let Some(shown) = send(&status, msg)
+        && shown.recv_timeout(COUNTDOWN) == Ok(true)
+    {
         std::thread::sleep(COUNTDOWN);
     }
 }
 
 /// Show `msg` on the desktop only, when notifications are on. It goes out on a thread of its own, so
-/// a slow or missing notification service never holds up the caller; a caller about to exit joins
-/// the returned thread so the notification is not lost.
-pub fn desktop(status: &str, msg: &str) -> Option<JoinHandle<()>> {
+/// a slow or missing notification service never holds up the caller; [`flush`] waits for it.
+pub fn desktop(status: &str, msg: &str) {
+    send(status, msg);
+}
+
+/// Keep a report to show later: when the method calls [`release`], or at exit through [`flush`],
+/// whichever comes first. It replaces a report already held. For a summary that waits for a run of
+/// work to settle, which the process may end before.
+pub fn hold(status: &str, msg: String) {
+    *lock(&HELD) = Some((status.to_owned(), msg));
+}
+
+/// Show the held report now, if one is held (see [`hold`]).
+pub fn release() {
+    let held = lock(&HELD).take();
+    if let Some((status, msg)) = held {
+        tell(&status, &msg);
+    }
+}
+
+/// Before the process exits: show the held report, then give the notifications still going out up
+/// to [`FLUSH`] to reach the desktop, since exiting would drop them.
+pub fn flush() {
+    release();
+    let deadline = Instant::now() + FLUSH;
+    let sending = std::mem::take(&mut *lock(&SENDING));
+    for thread in sending {
+        while !thread.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// Start showing a notification; the receiver gets whether it reached the desktop.
+fn send(status: &str, msg: &str) -> Option<mpsc::Receiver<bool>> {
     if !ON.load(Ordering::Relaxed) {
         return None;
     }
     let title = format!("{} {status}", program());
     let body = capitalized(msg);
-    Some(std::thread::spawn(move || {
-        if let Err(e) = show(&title, &body) {
+    let (shown, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let result = show(&title, &body);
+        if let Err(e) = &result
             // Once: a machine with no notification service would otherwise repeat it every time.
-            if !WARNED.swap(true, Ordering::Relaxed) {
-                eprintln!(
-                    "ssoxy: could not show a desktop notification ({e:#}); pass --notify never to \
-                     stop trying"
-                );
-            }
+            && !WARNED.swap(true, Ordering::Relaxed)
+        {
+            eprintln!(
+                "ssoxy: could not show a desktop notification ({e:#}); pass --notify never to stop \
+                 trying"
+            );
         }
-    }))
+        let _ = shown.send(result.is_ok());
+    });
+    let mut sending = lock(&SENDING);
+    sending.retain(|t| !t.is_finished());
+    sending.push(thread);
+    Some(rx)
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// An error's message up to its first line break: ssoxy's errors name the fix there and put details
@@ -167,7 +228,15 @@ fn show(title: &str, body: &str) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::capitalized;
+    use super::*;
+
+    #[test]
+    fn auto_turns_notifications_off_on_ci_only() {
+        assert!(enabled(Notify::Auto, false));
+        assert!(!enabled(Notify::Auto, true));
+        assert!(enabled(Notify::Always, true));
+        assert!(!enabled(Notify::Never, false));
+    }
 
     #[test]
     fn capitalizes_the_first_letter_only() {

@@ -81,28 +81,30 @@ impl Takeover {
         self.seq
     }
 
-    /// The done report, if no read came after the one that scheduled it at `seq`. It resets the
-    /// tally, so the next read announces itself again.
-    fn done(&mut self, seq: u64, site: &str) -> Option<String> {
-        if self.seq != seq || self.reads == 0 {
-            return None;
-        }
-        let t = std::mem::replace(
-            self,
-            Self {
-                seq,
-                ..Self::default()
-            },
-        );
-        let plural = if t.reads == 1 { "" } else { "s" };
-        let outcome = match t.last_error {
-            None => format!("read {} page{plural} of {site}", t.reads),
+    /// The done report for the reads so far, takeaway first, since a notification cuts long text.
+    fn report(&self, site: &str) -> String {
+        let plural = if self.reads == 1 { "" } else { "s" };
+        let outcome = match &self.last_error {
+            None => format!("read {} page{plural} of {site}", self.reads),
             Some(e) => format!(
                 "{} of {} read{plural} of {site} failed: {e}",
-                t.failed, t.reads
+                self.failed, self.reads
             ),
         };
-        Some(format!("{outcome}; the keyboard and mouse are yours again"))
+        format!("the keyboard and mouse are yours again; {outcome}")
+    }
+
+    /// Whether the run of reads ended at `seq`, with no read after it. If so it resets the tally,
+    /// so the next read announces itself again.
+    fn settle(&mut self, seq: u64) -> bool {
+        if self.seq != seq || self.reads == 0 {
+            return false;
+        }
+        *self = Self {
+            seq,
+            ..Self::default()
+        };
+        true
     }
 }
 
@@ -146,13 +148,16 @@ impl Upstream for ScreenUpstream {
             eprintln!("ssoxy: could not read {}: {e:#}", req.path_and_query);
         }
         let seq = takeover.record(fetched.as_ref().err());
+        // Held, not sent: it goes out once the screen has been quiet a while, or at exit if the
+        // command ends first, which drops this task.
+        notify::hold("is done", takeover.report(&self.site()));
         drop(takeover);
-        let (gate, site) = (self.gate.clone(), self.site());
+        let gate = self.gate.clone();
         tokio::spawn(async move {
             tokio::time::sleep(QUIET).await;
-            let report = gate.lock().await.done(seq, &site);
-            if let Some(msg) = report {
-                notify::tell("is done", &msg);
+            let mut takeover = gate.lock().await;
+            if takeover.settle(seq) {
+                notify::release();
             }
         });
         Ok(match fetched? {
@@ -223,23 +228,22 @@ mod tests {
         let second = t.record(Some(&anyhow!(
             "grant Accessibility to the app\nthat runs ssoxy"
         )));
-        assert_eq!(
-            t.done(first, "S"),
-            None,
+        assert!(
+            !t.settle(first),
             "a later read stands the first report down"
         );
         assert_eq!(
-            t.done(second, "S").as_deref(),
-            Some(
-                "1 of 2 reads of S failed: grant Accessibility to the app; the keyboard and \
-                 mouse are yours again"
-            )
+            t.report("S"),
+            "the keyboard and mouse are yours again; 1 of 2 reads of S failed: grant \
+             Accessibility to the app"
         );
+        assert!(t.settle(second));
         assert_eq!(t.reads, 0, "so the next read announces itself again");
         let third = t.record(None);
         assert_eq!(
-            t.done(third, "S").as_deref(),
-            Some("read 1 page of S; the keyboard and mouse are yours again")
+            t.report("S"),
+            "the keyboard and mouse are yours again; read 1 page of S"
         );
+        assert!(t.settle(third));
     }
 }

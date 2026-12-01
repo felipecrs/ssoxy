@@ -15,18 +15,19 @@ use url::Url;
 
 /// A method binary's exit: the command's own code, or for an error the message on stderr and 70. The
 /// error's first line also goes to the desktop when notifications are on, since an MCP host hides
-/// stderr and the user would otherwise not learn why their server stopped.
+/// stderr and the user would otherwise not learn why their server stopped. Either way it first lets
+/// the notifications still pending reach the desktop (see [`notify::flush`]).
 pub fn exit(result: Result<u8>) -> ExitCode {
-    match result {
-        Ok(code) => ExitCode::from(code),
+    let code = match result {
+        Ok(code) => code,
         Err(e) => {
             eprintln!("ssoxy: {e:#}");
-            if let Some(shown) = notify::desktop("stopped", &notify::first_line(&e)) {
-                let _ = shown.join();
-            }
-            ExitCode::from(70)
+            notify::desktop("stopped", &notify::first_line(&e));
+            70
         }
-    }
+    };
+    notify::flush();
+    ExitCode::from(code)
 }
 
 /// Run a command against a loopback proxy fulfilled by `upstream`. For methods that proxy through
@@ -130,10 +131,11 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
         .map(|s| replace_origin(s, &origin, "").1)
         .sum();
     if hits == 0 {
+        // The fix first: a notification shows only the first line.
         bail!(
-            "{origin} does not appear in the command's arguments or in any --env value, so the \
-             command would never use the proxy. Pass it where the tool takes its URL, for example \
-             `--env SOME_URL={origin}` or `-- some-tool --url {origin}`"
+            "pass {origin} where the command takes its URL, for example `--env SOME_URL={origin}` \
+             or `-- some-tool --url {origin}`\n{origin} does not appear in the command's arguments \
+             or in any --env value, so the command would never use the proxy"
         );
     }
     Ok(())
