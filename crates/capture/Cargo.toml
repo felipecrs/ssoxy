@@ -43,10 +43,9 @@ windows = { version = "0.62", features = [
 # macOS mirrors Windows: `enigo` types and clicks (it needs the Accessibility grant and shows the
 # system prompt when it is missing), `arboard` reads what DevTools copies, and the Accessibility API
 # (AXUIElement, from `objc2-application-services`) brings the browser to the front, reads its window
-# title and web areas, and finds the context-menu items by name. libc lists the browser's processes.
+# title and web areas, and finds the context-menu items by name.
 [target.'cfg(target_os = "macos")'.dependencies]
 enigo = { version = "0.6.1", default-features = false }
 arboard = { version = "3", default-features = false }
 objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXError", "AXValue", "libc"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFArray", "CFURL", "CFCGTypes"] }
-libc = "0.2"

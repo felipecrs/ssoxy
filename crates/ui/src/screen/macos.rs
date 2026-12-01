@@ -475,7 +475,7 @@ fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
 /// The PIDs of running `kind` browser processes, by the path of their executable. The kernel lists
 /// them fresh on every call, so a browser restarted while ssoxy runs is still found; AppKit's
 /// running-application lists update only on a main run loop, which this process never runs.
-fn browser_pids(kind: BrowserKind) -> Vec<i32> {
+pub fn browser_pids(kind: BrowserKind) -> Vec<i32> {
     let exe = format!("/{0}.app/Contents/MacOS/{0}", app_name(kind));
     // Grow the buffer until the list fits, rather than trusting a sizing call first: sized that way,
     // the running browser was missing from the list in some runs on the hosted runner.

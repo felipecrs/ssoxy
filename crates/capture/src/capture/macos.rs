@@ -24,6 +24,8 @@ use objc2_core_foundation::{
 };
 use ssoxy_core::config::BrowserKind;
 use ssoxy_ui::screen::clipboard_sentinel;
+// Shared with the screen method, which also handles a browser that updated itself mid-run.
+use ssoxy_ui::screen::macos::browser_pids;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::ptr::NonNull;
@@ -741,32 +743,6 @@ fn focused_window(pid: i32) -> Option<CFRetained<AXUIElement>> {
     copy_attr(&app(pid), "AXFocusedWindow")?
         .downcast::<AXUIElement>()
         .ok()
-}
-
-/// The PIDs of running `kind` browser processes, by the path of their executable (libproc).
-fn browser_pids(kind: BrowserKind) -> Vec<i32> {
-    let exe = format!("/{0}.app/Contents/MacOS/{0}", app_name(kind));
-    // Grow the buffer until the list fits, rather than trusting a sizing call first: sized that way,
-    // the running browser was missing from the list in some runs on the hosted runner.
-    let mut pids = vec![0i32; 4096];
-    loop {
-        let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(i32::MAX);
-        // SAFETY: the buffer is `bytes` long, and the call writes at most that many.
-        let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-        let listed = usize::try_from(listed).unwrap_or(0);
-        if listed < pids.len() {
-            pids.truncate(listed);
-            break;
-        }
-        pids.resize(pids.len() * 2, 0);
-    }
-    pids.retain(|&pid| {
-        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-        // SAFETY: the buffer is PROC_PIDPATHINFO_MAXSIZE long, as proc_pidpath requires.
-        let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-        usize::try_from(len).is_ok_and(|len| path[..len].ends_with(exe.as_bytes()))
-    });
-    pids
 }
 
 /// The page finished loading when the window title has moved off `before` and holds across two
