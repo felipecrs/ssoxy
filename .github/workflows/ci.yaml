@@ -98,9 +98,9 @@ jobs:
           # Add a method by listing its binary name here. `cargo build` above already built the
           # whole workspace, so every method's binary is in target/<triple>/release.
           methods="ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension"
-          # ssoxy-ui and ssoxy-ui-cookies are Windows-only experiments (screen methods); on Linux
+          # ssoxy-ui and ssoxy-capture are Windows-only experiments (screen methods); on Linux
           # and macOS they build but cannot drive a browser, so package them only on Windows.
-          if [ "$RUNNER_OS" = Windows ]; then methods="$methods ssoxy-ui ssoxy-ui-cookies"; fi
+          if [ "$RUNNER_OS" = Windows ]; then methods="$methods ssoxy-ui ssoxy-capture"; fi
           cd "target/${{ matrix.target }}/release"
           for bin in $methods; do
             asset="${bin}-${{ matrix.target }}"

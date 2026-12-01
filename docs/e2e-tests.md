@@ -1,10 +1,12 @@
 # End-to-end tests
 
-The tests in `e2e/` run the real `ssoxy-ui` binary against the fake upstream and drive a real Chrome,
-so they check the screen method's clipboard read from the outside: navigate the address bar to
-`view-source:<url>`, copy the body with the browser's own select-all, and read it back through the
-proxy. The other methods' browser end-to-end tests live with their crates and run in the normal
-suite; this harness is only for the screen method, which needs a real desktop.
+The tests in `e2e/` run the real `ssoxy-ui` and `ssoxy-capture` binaries against the fake upstream
+and drive a real Chrome. For `ssoxy-ui` they check the clipboard read from the outside: navigate the
+address bar to `view-source:<url>`, copy the body with the browser's own select-all, and read it back
+through the proxy. For `ssoxy-capture` they check the DevTools capture: copy the page's request as
+cURL, read the `Cookie` header off the clipboard, and replay it. The other methods' browser
+end-to-end tests live with their crates and run in the normal suite; this harness is only for the
+screen methods, which need a real desktop.
 
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
 `cargo build` never touches them and their dependencies stay out of every shipping binary. The screen
@@ -47,8 +49,8 @@ in `~/.cache/ssoxy-e2e` (inside WSL on Windows). To rebuild it (for example to p
 Chrome), delete that folder. `SSOXY_E2E_CACHE` moves the cache elsewhere. Every boot must pass dockur the same `VERSION`: if it changes, dockur moves the image to a
 `backups` folder and installs Windows again.
 
-The task runs `cargo xtask e2e`, which builds `ssoxy-ui` and the tests, then runs the tests in the
-VM. Arguments after `--` go to the tests, so this runs only the planted-body case:
+The task runs `cargo xtask e2e`, which builds `ssoxy-ui`, `ssoxy-capture` and the tests, then runs
+the tests in the VM. Arguments after `--` go to the tests, so this runs only the planted-body case:
 
 ```sh
 mise run e2e -- reads_the_planted_body
@@ -58,13 +60,29 @@ mise run e2e -- reads_the_planted_body
 
 ## The cases
 
-Both drive a real Chrome against the fake upstream (`crates/core/src/testkit.rs`):
+All of them drive a real Chrome against the fake upstream (`crates/core/src/testkit.rs`). For
+`ssoxy-ui`:
 
 - `reads_the_planted_body` fetches `/plant` and asserts the proxy returns a 200 and the planted JSON,
   so the whole chain works: address bar, `view-source`, the browser's copy, the clipboard read.
 - `reports_logged_out_when_the_page_redirects_away` fetches `/redirect`, which bounces to `/echo`, a
   different resource that itself returns valid JSON. The settled-URL guard must notice the browser
   left the requested page and report a logged-out 401, never pass `/echo`'s body off as the answer.
+
+For `ssoxy-capture` (in `e2e/tests/screen/capture.rs`), each case captures on `/login`, which sets an
+`HttpOnly` session cookie and a persistent one, then POSTs through the proxy to `/echo`, which echoes
+the cookies and method it received:
+
+- `capture::launch_captures_the_httponly_session_and_replays_a_post` starts Chrome on a throwaway
+  profile, so the capture's reload of `/login` carries both cookies. The POST must arrive with both,
+  `HttpOnly` one included, and stderr must name the cookies without printing their values.
+- `capture::attach_captures_from_the_running_browser_in_a_new_window` starts Chrome itself, logs in,
+  and then runs `--attach`, which opens a new window in that running browser, captures there and
+  closes it. The session cookie lives only in that browser's memory, which is the case attach mode
+  is for.
+- `capture::a_browser_with_no_session_stops_with_a_clear_error` captures on `/echo` with a fresh
+  profile. The copied request carries no cookies, so ssoxy must stop with its failure code and say so
+  rather than start the command with an empty jar.
 
 ## Adding a case
 
@@ -76,7 +94,7 @@ cases; keep them using `read_through_browser()` rather than launching Chrome ano
 
 ## Limitations
 
-- The screen method is Windows only, so these tests are too.
+- The screen methods are Windows only, so these tests are too.
 - They read small JSON bodies only; `view-source:` of a large page is slow, and the read is validated
   by a JSON parse.
 - Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
@@ -96,7 +114,8 @@ The live read runs instead in the same Windows VM, on an Ubuntu runner
 VM gets a real console session where the keystrokes land. A Windows runner cross-builds the two
 binaries (so no Windows-automation crate has to compile for Linux); the Ubuntu job enables KVM, puts
 the VM's disk on the `/mnt` scratch mount (the runner's `/` is too small), and runs `mise run e2e`,
-which takes the prebuilt binaries through `SSOXY_E2E_UI_EXE` and `SSOXY_E2E_TEST_EXE`. It is gated to
-changes under `crates/ui/`, `e2e/` and `xtask/`, plus manual dispatch, because each run rebuilds the
+which takes the prebuilt binaries through `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE_EXE` and
+`SSOXY_E2E_TEST_EXE`. It is gated to changes under `crates/ui/`, `crates/capture/`, `e2e/` and
+`xtask/`, plus manual dispatch, because each run rebuilds the
 Windows image. The KVM capability is undocumented and x64-only, so the job fails fast if `/dev/kvm` is
 missing.

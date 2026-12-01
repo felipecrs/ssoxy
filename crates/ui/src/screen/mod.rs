@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use url::Url;
 
 /// The Windows driver. Its launch, focus and address-bar helpers are public because
-/// `ssoxy-ui-cookies` drives the browser the same way.
+/// `ssoxy-capture` drives the browser the same way.
 #[cfg(windows)]
 pub mod windows;
 

@@ -12,7 +12,7 @@ on:
     # Each run rebuilds the ~7 GB Windows image, so gate to the code the read exercises, not every push.
     paths:
       - crates/ui/**
-      - crates/ui-cookies/**
+      - crates/capture/**
       - e2e/**
       - xtask/**
       - .github/workflows/e2e-windows-vm.yml
@@ -32,13 +32,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-ui-cookies --release --locked
+      - run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-capture --release --locked
       - run: mise exec -- cargo test --package ssoxy-e2e --locked --no-run
       - name: Collect the binaries
         shell: bash
         run: |
           mkdir prebuilt
-          cp target/release/ssoxy-ui.exe target/release/ssoxy-ui-cookies.exe prebuilt/
+          cp target/release/ssoxy-ui.exe target/release/ssoxy-capture.exe prebuilt/
           cp "$(find target/debug/deps -maxdepth 1 -name 'screen-*.exe' | head -n1)" prebuilt/e2e.exe
       - uses: actions/upload-artifact@v7
         with:
@@ -84,7 +84,7 @@ jobs:
       - name: Run the screen-method read in the VM
         env:
           SSOXY_E2E_UI_EXE: ${{ github.workspace }}/prebuilt/ssoxy-ui.exe
-          SSOXY_E2E_UI_COOKIES_EXE: ${{ github.workspace }}/prebuilt/ssoxy-ui-cookies.exe
+          SSOXY_E2E_CAPTURE_EXE: ${{ github.workspace }}/prebuilt/ssoxy-capture.exe
           SSOXY_E2E_TEST_EXE: ${{ github.workspace }}/prebuilt/e2e.exe
           # The disk lives on /mnt (tens of GB); dockur requires at least 32G for Windows 11, so leave
           # the xtask default rather than sizing it down.

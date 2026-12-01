@@ -1,9 +1,9 @@
-//! `ssoxy-ui-cookies`: the visible-capture method binary (experimental). Parse its CLI, build the
+//! `ssoxy-capture`: the visible-capture method binary (experimental). Parse its CLI, build the
 //! on-screen cookie source, and hand off to core's cookie-replay proxy.
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
+use ssoxy_capture::{CaptureOptions, UiCookieSource, capture::check_capture_url};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
-use ssoxy_ui_cookies::{CaptureOptions, UiCookieSource, capture::check_capture_url};
 use std::path::PathBuf;
 use std::sync::Arc;
 use url::Url;

@@ -1,4 +1,4 @@
-//! Live end-to-end checks for `ssoxy-ui-cookies`, the visible-capture method: drive a real Chrome's
+//! Live end-to-end checks for `ssoxy-capture`, the visible-capture method: drive a real Chrome's
 //! DevTools to copy the session's `Cookie` header, then replay it through the proxy. Same harness
 //! and guards as the screen read next door (a VM, `CI` set, one browser drive at a time).
 //!
@@ -10,23 +10,23 @@ use ssoxy_core::testkit as upstream;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-/// Where xtask put the `ssoxy-ui-cookies` binary under test.
+/// Where xtask put the `ssoxy-capture` binary under test.
 fn bin() -> PathBuf {
-    std::env::var_os("SSOXY_UI_COOKIES_BIN")
+    std::env::var_os("SSOXY_CAPTURE_BIN")
         .map(PathBuf::from)
-        .expect("SSOXY_UI_COOKIES_BIN is not set; run the e2e via `mise run e2e`")
+        .expect("SSOXY_CAPTURE_BIN is not set; run the e2e via `mise run e2e`")
 }
 
 /// The Chrome the VM image installs, for the attach case to start itself.
 const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
 
-/// Run `ssoxy-ui-cookies run <origin>` with `mode` flags, capturing on `capture_path`, and POST
+/// Run `ssoxy-capture run <origin>` with `mode` flags, capturing on `capture_path`, and POST
 /// through the proxy with the probe so the reply shows the cookies and the method that arrived.
 fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
     let probe_url = format!("SSOXY_PROBE_URL={origin}");
     let capture_url = format!("{origin}{capture_path}");
     let bin = bin();
-    let bin_str = bin.to_str().expect("ssoxy-ui-cookies path is not UTF-8");
+    let bin_str = bin.to_str().expect("ssoxy-capture path is not UTF-8");
     let mut args = vec![
         "run",
         origin,
@@ -55,9 +55,9 @@ fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
         .env("SSOXY_TOKEN", "e2e-token")
         .stdin(Stdio::null())
         .output()
-        .expect("spawn ssoxy-ui-cookies");
+        .expect("spawn ssoxy-capture");
     eprintln!(
-        "--- ssoxy-ui-cookies stderr ({capture_path}) ---\n{}",
+        "--- ssoxy-capture stderr ({capture_path}) ---\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     eprintln!(

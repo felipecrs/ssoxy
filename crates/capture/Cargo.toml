@@ -1,5 +1,5 @@
 [package]
-name = "ssoxy-ui-cookies"
+name = "ssoxy-capture"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,11 +9,11 @@ categories = ["command-line-utilities", "web-programming::http-server"]
 keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 
 [lib]
-name = "ssoxy_ui_cookies"
+name = "ssoxy_capture"
 path = "src/lib.rs"
 
 [[bin]]
-name = "ssoxy-ui-cookies"
+name = "ssoxy-capture"
 path = "src/main.rs"
 
 [dependencies]

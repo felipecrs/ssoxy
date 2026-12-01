@@ -10,11 +10,11 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 
-/// `ssoxy-ui-cookies`, the visible-capture method, drives the same browser the same way, so its
+/// `ssoxy-capture`, the visible-capture method, drives the same browser the same way, so its
 /// cases share this test binary, the harness guard and the lock. It sits in a subfolder so Cargo
 /// does not build it as a second test binary.
-#[path = "screen/ui_cookies.rs"]
-mod ui_cookies;
+#[path = "screen/capture.rs"]
+mod capture;
 
 /// The screen read steals global keyboard focus, so only one read can run at a time. cargo runs
 /// tests in parallel by default; this serializes them whatever the invocation.
