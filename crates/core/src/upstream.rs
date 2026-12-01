@@ -4,8 +4,9 @@
 //! with a normal HTTP client) reuse the built-in [`CookieReplayUpstream`], fed by a
 //! [`CookieSource`]. Methods that proxy through the browser itself implement [`Upstream`] directly.
 use crate::{
-    cookie::{Cookie, CookieSource},
+    cookie::{Cookie, CookieSource, NoCookies},
     jar::Jar,
+    notify,
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -50,12 +51,12 @@ pub trait Upstream: Send + Sync + 'static {
     /// Fulfill one proxied request.
     fn send(&self, req: UpstreamRequest) -> impl Future<Output = Result<UpstreamResponse>> + Send;
 
-    /// Try to recover a possibly-expired session before the proxy retries once, returning whether a
-    /// retry is worth attempting. Cookie-replay re-reads the browser (Chromium writes cookies to
-    /// disk lazily, so a session just refreshed can take a moment to appear); the default does
-    /// nothing, which suits a backend that always proxies through a live browser.
-    fn refresh(&self) -> impl Future<Output = bool> + Send {
-        async { false }
+    /// Try to recover a possibly-expired session before the proxy retries once. Cookie-replay
+    /// re-reads the browser (Chromium writes cookies to disk lazily, so a session just refreshed
+    /// can take a moment to appear); the default does nothing and calls the session logged out,
+    /// which suits a backend that always proxies through a live browser.
+    fn refresh(&self) -> impl Future<Output = Refresh> + Send {
+        async { Refresh::LoggedOut }
     }
 
     /// Open `login_url` so the user can re-authenticate (core dedupes the call). The default opens
@@ -63,6 +64,18 @@ pub trait Upstream: Send + Sync + 'static {
     fn open_login(&self, login_url: &url::Url) {
         let _ = open::that(login_url.as_str());
     }
+}
+
+/// What [`Upstream::refresh`] found, which decides what the proxy does about an expired session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refresh {
+    /// The session was read again: retry the request.
+    Renewed,
+    /// The session is logged out: the user must log in, so the proxy opens the login page.
+    LoggedOut,
+    /// Reading it failed for another reason (a locked keychain, a dialog to allow, a browser to
+    /// quit), which the login page would not fix. Holds the error's first line, which names the fix.
+    Failed(String),
 }
 
 /// How long a successful or failed [`CookieReplayUpstream::refresh`] is reused before another is
@@ -79,7 +92,7 @@ pub struct CookieReplayUpstream {
     client: reqwest::Client,
     source: Arc<dyn CookieSource>,
     /// Single-flight gate for [`refresh`](Self::refresh): the time and outcome of the last one.
-    last_refresh: tokio::sync::Mutex<Option<(std::time::Instant, bool)>>,
+    last_refresh: tokio::sync::Mutex<Option<(std::time::Instant, Refresh)>>,
 }
 
 impl CookieReplayUpstream {
@@ -148,23 +161,23 @@ impl Upstream for CookieReplayUpstream {
         })
     }
 
-    async fn refresh(&self) -> bool {
+    async fn refresh(&self) -> Refresh {
         // Single-flight + a short cooldown. The proxy calls this on every auth failure; with a
         // browser-driven source each call launches a browser and may pop an Allow dialog, so a
         // burst of concurrent or rapid failures must not each start one. The mutex serializes the
         // reads, and within the cooldown later callers reuse the last outcome instead of re-reading.
         let mut last = self.last_refresh.lock().await;
-        if let Some((when, outcome)) = *last
+        if let Some((when, outcome)) = &*last
             && when.elapsed() < REFRESH_COOLDOWN
         {
-            return outcome;
+            return outcome.clone();
         }
         // Record the attempt before the read, while still holding the guard. If the request that
         // triggered this refresh is cancelled mid-read (hyper drops the handler ~13 ms after the
         // client hangs up), the guard is released but this entry stays, so the next failure within
         // the cooldown reuses it instead of starting a second browser read and a second Allow
         // dialog. The cancelled read keeps running to completion detached; its result is discarded.
-        *last = Some((std::time::Instant::now(), false));
+        *last = Some((std::time::Instant::now(), Refresh::LoggedOut));
         let source = self.source.clone();
         let target = self.target.clone();
         let outcome = match tokio::task::spawn_blocking(move || source.load(&target)).await {
@@ -178,15 +191,52 @@ impl Upstream for CookieReplayUpstream {
                     "re-read browser cookies ({} present), retrying",
                     names.len()
                 );
-                true
+                Refresh::Renewed
             }
-            _ => false,
+            Ok(Err(e)) => {
+                eprintln!(
+                    "ssoxy: could not re-read the session for {}: {e:#}",
+                    self.target_origin
+                );
+                if e.is::<NoCookies>() {
+                    Refresh::LoggedOut
+                } else {
+                    Refresh::Failed(notify::first_line(&e))
+                }
+            }
+            Err(e) => Refresh::Failed(format!("re-reading the session stopped unexpectedly: {e}")),
         };
-        *last = Some((std::time::Instant::now(), outcome));
+        *last = Some((std::time::Instant::now(), outcome.clone()));
         outcome
     }
 
     fn open_login(&self, login_url: &Url) {
         self.source.open_login(login_url);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Failing(fn() -> anyhow::Error);
+
+    impl CookieSource for Failing {
+        fn load(&self, _: &Url) -> Result<crate::cookie::Found> {
+            Err((self.0)())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_tells_a_logged_out_session_from_another_failure() {
+        let target = Url::parse("https://app.test/").unwrap();
+        let upstream = |e| CookieReplayUpstream::new(target.clone(), vec![], Arc::new(Failing(e)));
+        let locked = upstream(|| anyhow::anyhow!("unlock the keychain\nthe details")).unwrap();
+        assert_eq!(
+            locked.refresh().await,
+            Refresh::Failed("unlock the keychain".into())
+        );
+        let logged_out = upstream(|| NoCookies("log in".into()).into()).unwrap();
+        assert_eq!(logged_out.refresh().await, Refresh::LoggedOut);
     }
 }

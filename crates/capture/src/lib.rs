@@ -17,9 +17,10 @@ pub mod curl;
 
 pub use capture::CaptureOptions;
 
-use anyhow::{Result, bail};
-use capture::{Captured, browser_name};
+use anyhow::Result;
+use capture::Captured;
 use ssoxy_core::cookie::{CookieSource, Found, NoCookies};
+use ssoxy_core::notify;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use url::Url;
@@ -53,17 +54,58 @@ impl CookieSource for CaptureSource {
         if let Some(at) = *last
             && at.elapsed() < RECAPTURE_AFTER
         {
-            bail!(
+            // A session copied this recently that still fails is logged out, as far as the user can
+            // fix it: core's expiry notice says to log in.
+            return Err(NoCookies(format!(
                 "the session was copied {}s ago and still fails; ssoxy waits {}s between captures \
                  so it does not keep taking the keyboard",
                 at.elapsed().as_secs(),
                 RECAPTURE_AFTER.as_secs()
-            );
+            ))
+            .into());
         }
-        let captured = capture::capture(&self.opts);
+        let first = last.is_none();
+        let site = self.opts.capture_url.origin().ascii_serialization();
+        let name = self.opts.browser.name();
+        notify::heads_up(&format!(
+            "about to type into {name} for a few seconds to copy your {site} session; leave the \
+             keyboard and mouse alone until ssoxy says it is done"
+        ));
+        let found = self.copy(target);
         *last = Some(Instant::now());
-        let name = browser_name(self.opts.browser);
-        let header = match captured? {
+        match &found {
+            // At start core prints the same names on stderr ("sending N cookie(s)"), so only the
+            // desktop gets this one.
+            Ok(found) if first => notify::desktop("is done", &copied(found, &site, name)),
+            Ok(found) => notify::tell("is done", &copied(found, &site, name)),
+            // Core reports a failure: the first one stops ssoxy, and a later one is a failed
+            // refresh, which it prints and, unless the session is just logged out, notifies.
+            Err(_) => {}
+        }
+        found
+    }
+
+    fn open_login(&self, login_url: &Url) {
+        capture::open_login(&self.opts, login_url);
+    }
+}
+
+/// The done report: the takeaway first, since a notification cuts long text, then the cookie names,
+/// never their values.
+fn copied(found: &Found, site: &str, browser: &str) -> String {
+    let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
+    format!(
+        "the keyboard and mouse are yours again; copied {} cookie(s) for {site} from {browser}: {}",
+        names.len(),
+        names.join(", ")
+    )
+}
+
+impl CaptureSource {
+    /// Drive the browser once and turn what DevTools copied into cookies for `target`.
+    fn copy(&self, target: &Url) -> Result<Found> {
+        let name = self.opts.browser.name();
+        let header = match capture::capture(&self.opts)? {
             Captured::Cookies(header) => header,
             Captured::NoCookies => {
                 return Err(NoCookies(format!(
@@ -97,10 +139,6 @@ impl CookieSource for CaptureSource {
             cookies,
         })
     }
-
-    fn open_login(&self, login_url: &Url) {
-        capture::open_login(&self.opts, login_url);
-    }
 }
 
 #[cfg(test)]
@@ -124,5 +162,21 @@ mod tests {
         // Refused before any browser is touched: the error names the wait, not a browser step.
         let err = source.load(&target).err().expect("refused").to_string();
         assert!(err.contains("waits 60s between captures"), "{err}");
+    }
+
+    #[test]
+    fn the_done_report_names_cookies_and_never_shows_values() {
+        let target = Url::parse("https://app.test/").unwrap();
+        let found = Found {
+            profile: "Chrome".into(),
+            cookies: curl::cookies_from_header("sid=s3cr3t; theme=dark-v4lue", &target),
+        };
+        let msg = copied(&found, "https://app.test", "Chrome");
+        assert!(
+            msg.starts_with("the keyboard and mouse are yours again"),
+            "{msg}"
+        );
+        assert!(msg.ends_with(": sid, theme"), "{msg}");
+        assert!(!msg.contains("s3cr3t") && !msg.contains("v4lue"), "{msg}");
     }
 }

@@ -6,17 +6,29 @@ use url::Url;
 const COOLDOWN_SECS: i64 = 60;
 
 /// Runs `open` to open the login page unless another wrapper opened one for `target` within the
-/// cooldown (timestamp file under the OS cache dir; `dir` overrides it for tests). The method
-/// supplies `open` (which browser, which profile); `no_open` suppresses it for tests.
-/// Returns true if this call won the dedupe (and, unless `no_open`, ran `open`).
+/// cooldown. The method supplies `open` (which browser, which profile); `no_open` suppresses it
+/// for tests. Returns true if this call won the dedupe (and, unless `no_open`, ran `open`).
 pub fn open_once(target: &Url, dir: Option<&Path>, no_open: bool, open: impl FnOnce()) -> bool {
+    if !claim(target, dir, "login") {
+        return false;
+    }
+    if !no_open {
+        open();
+    }
+    true
+}
+
+/// Whether this wrapper is the first to do `what` for `target` within the cooldown, across every
+/// wrapper of the same user: a timestamp file per site and `what` under the OS cache dir (`dir`
+/// overrides it for tests). Records the claim when it wins.
+pub fn claim(target: &Url, dir: Option<&Path>, what: &str) -> bool {
     let Some(base) = cache_base(dir) else {
         return false;
     };
     if std::fs::create_dir_all(&base).is_err() {
         return false;
     }
-    let path = base.join(format!("{}.login", encode_origin(target)));
+    let path = base.join(format!("{}.{what}", encode_origin(target)));
     let now = now_unix();
     // shortcut: best-effort read-then-write dedupe (same-user, same-machine). A rare concurrent
     // interleaving may open two tabs; harmless. Upgrade to O_EXCL claiming if that ever bites.
@@ -26,13 +38,7 @@ pub fn open_once(target: &Url, dir: Option<&Path>, no_open: bool, open: impl FnO
     {
         return false;
     }
-    if std::fs::write(&path, now.to_string()).is_err() {
-        return false;
-    }
-    if !no_open {
-        open();
-    }
-    true
+    std::fs::write(&path, now.to_string()).is_ok()
 }
 
 /// `dir` if given, else `<cache>/ssoxy`.

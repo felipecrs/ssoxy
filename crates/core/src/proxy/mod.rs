@@ -11,7 +11,8 @@ use crate::{
         detect::{self, Observed},
         login,
     },
-    upstream::{BoxErr, RespBody, Upstream, UpstreamRequest},
+    notify,
+    upstream::{BoxErr, Refresh, RespBody, Upstream, UpstreamRequest},
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -301,9 +302,33 @@ async fn handle<U: Upstream>(
 
         if detect::is_expired(&observed) {
             // The upstream backend re-reads its session once before we give up.
-            if attempt == 0 && state.upstream.refresh().await {
-                attempt += 1;
-                continue;
+            let refreshed = if attempt == 0 {
+                state.upstream.refresh().await
+            } else {
+                Refresh::LoggedOut
+            };
+            match refreshed {
+                Refresh::Renewed => {
+                    attempt += 1;
+                    continue;
+                }
+                // Something other than the login stands in the way (the source printed it in
+                // full): say so, and leave the login page shut. Once a minute across wrappers,
+                // like the expiry notice below.
+                Refresh::Failed(why) => {
+                    let msg = format!(
+                        "could not re-read the session for {}: {why}",
+                        state.target_origin
+                    );
+                    if login::claim(&state.target, state.args.state_dir.as_deref(), "failed") {
+                        notify::desktop("failed", &msg);
+                    }
+                    return Ok(full(
+                        StatusCode::UNAUTHORIZED,
+                        &format!("ssoxy: the upstream session expired, and ssoxy {msg}\n"),
+                    ));
+                }
+                Refresh::LoggedOut => {}
             }
             // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.
             let login_url = state
@@ -317,11 +342,18 @@ async fn handle<U: Upstream>(
                 state.args.no_open,
                 || state.upstream.open_login(&login_url),
             );
-            eprintln!(
-                "ssoxy: session for {} expired: log in in your browser{}, then retry",
+            let msg = format!(
+                "session for {} expired: log in in your browser{}, then retry",
                 state.target_origin,
                 if opened { " (opened for you)" } else { "" }
             );
+            // Only the wrapper that won the login dedupe notifies, so one expiry is one
+            // notification however many requests and wrappers hit it.
+            if opened {
+                notify::tell("needs you to log in", &msg);
+            } else {
+                eprintln!("ssoxy: {msg}");
+            }
             return Ok(full(
                 StatusCode::UNAUTHORIZED,
                 "ssoxy: upstream session expired; log in in your browser and retry\n",
@@ -427,6 +459,96 @@ fn build_buffered_response<U>(
 #[cfg(test)]
 mod tests {
     use super::{host_of, token_ok};
+
+    /// Answers every request 401 (expired), so the proxy asks it to refresh.
+    struct Expired {
+        refresh: crate::upstream::Refresh,
+        logins: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::upstream::Upstream for Expired {
+        async fn send(
+            &self,
+            _: crate::upstream::UpstreamRequest,
+        ) -> anyhow::Result<crate::upstream::UpstreamResponse> {
+            use http_body_util::BodyExt;
+            Ok(crate::upstream::UpstreamResponse {
+                status: hyper::StatusCode::UNAUTHORIZED,
+                headers: hyper::HeaderMap::new(),
+                body: http_body_util::Full::new(bytes::Bytes::new())
+                    .map_err(|e| -> crate::upstream::BoxErr { Box::new(e) })
+                    .boxed(),
+            })
+        }
+
+        async fn refresh(&self) -> crate::upstream::Refresh {
+            self.refresh.clone()
+        }
+
+        fn open_login(&self, _: &url::Url) {
+            self.logins
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// One request through a real proxy whose upstream is expired and refreshes to `refresh`:
+    /// the status and body the command gets, and how many login pages were opened.
+    async fn expired_request(refresh: crate::upstream::Refresh) -> (u16, String, usize) {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: crate::config::RunArgs,
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().to_str().unwrap();
+        let cli = Cli::try_parse_from([
+            "t",
+            "http://app.test",
+            "--token-env",
+            "T",
+            "--state-dir",
+            state,
+            "--",
+            "x",
+        ])
+        .unwrap();
+        let logins = std::sync::Arc::default();
+        let upstream = Expired {
+            refresh,
+            logins: std::sync::Arc::clone(&logins),
+        };
+        let proxy = super::start(&cli.run, upstream, "s3cret".into())
+            .await
+            .unwrap();
+        let resp = reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap();
+        (
+            status,
+            body,
+            logins.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    #[tokio::test]
+    async fn only_a_logged_out_session_opens_the_login_page() {
+        use crate::upstream::Refresh;
+        let (status, body, logins) =
+            expired_request(Refresh::Failed("unlock the keychain".into())).await;
+        assert_eq!(status, 401);
+        assert!(body.contains("unlock the keychain"), "{body}");
+        assert_eq!(logins, 0, "logging in would not fix a locked keychain");
+        let (status, body, logins) = expired_request(Refresh::LoggedOut).await;
+        assert_eq!(status, 401);
+        assert!(body.contains("log in"), "{body}");
+        assert_eq!(logins, 1);
+    }
 
     #[test]
     fn host_of_drops_the_default_port() {

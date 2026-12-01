@@ -277,8 +277,9 @@ experimental.
   and for another process's window the call returns the stored caption without sending the browser
   a message, so `uiautomation` is no longer a dependency.
 - Its limits: it steals keyboard focus while it runs (the `Ctrl+A`/`Ctrl+C` go to the focused
-  window), so it cannot run unattended; GET and text/JSON bodies only; and `view-source:` of a large
-  page is slow, so it is bounded to small bodies, the API-response case. The body also passes through
+  window), so it cannot run unattended (ADR 0008 adds a notification before a run of reads and a
+  report after it); GET and text/JSON bodies only; and `view-source:` of a large page is slow, so
+  it is bounded to small bodies, the API-response case. The body also passes through
   the Windows clipboard. The browser writes that copy, and Chrome marks only password and incognito
   copies to stay out of clipboard history, so with history (Win+V) on, Windows records it. ssoxy
   clears the clipboard after the read and then asks history to delete that entry through WinRT's
