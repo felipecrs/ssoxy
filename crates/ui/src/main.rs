@@ -30,14 +30,16 @@ enum Command {
 struct ScreenCli {
     /// Browser to use. With --launch, which browser to start. With --attach it names the browser in
     /// messages: on Windows attach types into whatever window is focused, which may not be this
-    /// browser; on macOS it types only while this browser is the frontmost app.
+    /// browser; on macOS it types only while this browser is the frontmost app and, except for
+    /// Vivaldi, Cmd+L has focused its address bar.
     #[arg(long, value_enum)]
     browser: BrowserKind,
     /// Seconds to wait for the page to load and its body to be copied.
     #[arg(long, default_value_t = 20)]
     timeout: u64,
     /// Drive your focused browser window: type Ctrl+L (Cmd+L on macOS), the URL and Enter into it.
-    /// Opt-in and risky (read the warning it prints). Mutually exclusive with --launch.
+    /// A tab that shows a view-source page leaves it first. Opt-in and risky (read the warning it
+    /// prints). Mutually exclusive with --launch.
     #[arg(long)]
     attach: bool,
     /// Open a browser window on the URL instead of typing into a focused one. Pass --user-data-dir
@@ -48,10 +50,6 @@ struct ScreenCli {
     /// With --launch: the (throwaway) profile directory to use.
     #[arg(long)]
     user_data_dir: Option<PathBuf>,
-    /// Substring to match the browser window's title when reading (default: the target host).
-    /// Windows only. Hidden.
-    #[arg(long, hide = true)]
-    window: Option<String>,
 }
 
 /// `run` plus the screen method's own flags.
@@ -102,7 +100,6 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 timeout: s.timeout,
                 launch: s.launch,
                 user_data_dir: s.user_data_dir,
-                window: s.window,
             };
             let upstream = ScreenUpstream::new(&cmd.run.target, opts);
             runtime()?.block_on(ssoxy_core::run::run(cmd.run, upstream))

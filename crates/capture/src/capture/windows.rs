@@ -107,7 +107,11 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
 /// under their typing.
 fn confirm_foreground(w: HWND, opts: &CaptureOptions) -> Result<()> {
     if opts.launch {
-        return ui::ensure_foreground(Some(w));
+        return ui::Front {
+            hwnd: w,
+            reclaim: true,
+        }
+        .ensure();
     }
     if !ui::is_foreground(w) {
         bail!(
@@ -128,7 +132,13 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
 
     let before = window_title(window);
     confirm_foreground(window, opts)?;
-    ui::drive_address_bar(opts.capture_url.as_str())?;
+    // It checks the address bar holds the exact URL before pressing Enter, and the foreground
+    // before each burst: reclaimed in launch mode, a stop in attach mode.
+    let front = ui::Front {
+        hwnd: window,
+        reclaim: opts.launch,
+    };
+    ui::drive_address_bar(opts.capture_url.as_str(), front)?;
     wait_for_new_stable_title(window, &before, Instant::now() + step).ok_or_else(|| {
         anyhow!(
             "{name} did not finish loading {} within {}s",

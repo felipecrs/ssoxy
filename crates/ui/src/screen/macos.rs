@@ -4,15 +4,17 @@
 //! clipboard (`arboard`). See ADR 0006.
 //!
 //! The title is read through the Accessibility API (AXUIElement), which needs only the
-//! Accessibility grant that typing needs anyway. It is Chrome's accessible window title, the one UI
-//! Automation reports on Windows too (`view-source:<host/path> - Google Chrome`), and [`title_shows`]
-//! checks it. The page body is never read from the accessibility tree: the clipboard read is the one
-//! Windows verified, and it does not depend on how a browser exposes its web content.
+//! Accessibility grant that typing needs anyway. It is Chrome's accessible window title, the same
+//! text as the window caption the Windows read uses (`view-source:<host/path> - Google Chrome`), and
+//! [`title_shows`] checks it. The page body is never read from the accessibility tree: the
+//! clipboard read is the one Windows verified, and it does not depend on how a browser exposes its
+//! web content.
 //!
-//! The browser window is always found by its process, never by title, so `--window` does not apply
-//! here.
+//! The browser window is always found by its process, never by title, so a redirect to a login page
+//! on another host reads as logged out instead of timing out.
 use crate::screen::{
-    Fetched, Read, ScreenOptions, clipboard_sentinel, interpret, title_shows, view_source_url,
+    Fetched, LEAVE_URL, Read, ScreenOptions, clipboard_sentinel, interpret, title_shows,
+    view_source_url,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
@@ -54,11 +56,16 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
             // alone is not enough: on the hosted runner the tab was still "Untitled" by then.
             std::thread::sleep(Duration::from_millis(1500));
             focus_launched_app(pid, &host, opts.timeout)?;
-            Front { pid, reclaim: true }
+            Front {
+                pid,
+                reclaim: true,
+                browser: opts.browser,
+            }
         } else {
             Front {
                 pid: frontmost_instance(opts.browser)?,
                 reclaim: false,
+                browser: opts.browser,
             }
         };
         drive_and_read(target, &host, opts, front)
@@ -75,17 +82,21 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
 /// Navigate to the view-source page, confirm the browser settled on it, then copy the body.
 fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) -> Result<Fetched> {
     let timeout_secs = opts.timeout;
-    front.ensure()?;
-    drive_address_bar(&view_source_url(target), front)?;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    if !opts.launch {
+        leave_page(target, front, deadline)?;
+    }
+    front.ensure()?;
+    drive_address_bar(&view_source_url(target), front, deadline)?;
 
     // No page-load event is visible from outside, so a title that holds steady across two reads
     // is the heuristic for "the navigation finished", as on Windows.
     let Some(settled) = wait_for_stable_title(target, front.pid, deadline) else {
         bail!(
-            "{host}: could not read {}'s window title to confirm the page loaded within \
-             {timeout_secs}s. Is the browser window focused?",
-            browser_name(opts.browser)
+            "{host}: {} did not show the page in its window title within {timeout_secs}s (the \
+             title is {:?}). Is the browser window focused?",
+            browser_name(opts.browser),
+            window_title(front.pid).unwrap_or_default()
         );
     };
     // Trust the read only if the title shows the exact view-source page requested. A redirect to
@@ -100,6 +111,12 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     // Universal Clipboard or a clipboard history may already have taken a copy; clearing cannot
     // retract that.
     let _ = clip.clear();
+    // A copy still queued in a slow browser can land after that clear when the read failed, so
+    // clear again once the last attempt's copy has had its time.
+    if !matches!(read, Ok(Read::Body(_) | Read::LoggedOut)) {
+        std::thread::sleep(Duration::from_secs(2));
+        let _ = clip.clear();
+    }
     let read = read?;
 
     match read {
@@ -111,6 +128,31 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
             browser_name(opts.browser)
         ),
     }
+}
+
+/// Attach mode: when the tab shows a view-source page, move it to [`LEAVE_URL`] before typing the
+/// view-source URL. The browser keeps a page's title until the next page commits, so on a slow
+/// server the old title could settle first: a false logged-out, or this URL's previous body. A tab
+/// on any other page needs none of this: its title never passes for a view-source page.
+///
+/// The wait for the title to leave the view-source page also tells when this navigation has
+/// committed: a URL typed before that comes out mangled, as the commit resets the address bar.
+fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
+    let view_source = |t: &str| title_shows(target, t).is_some();
+    if window_title(front.pid).is_some_and(|t| !view_source(&t)) {
+        return Ok(());
+    }
+    front.ensure()?;
+    drive_address_bar(LEAVE_URL, front, deadline)?;
+    while window_title(front.pid).is_none_or(|t| view_source(&t)) {
+        if Instant::now() >= deadline {
+            bail!("the browser did not leave the view-source page it showed in time for the read");
+        }
+        std::thread::sleep(POLL);
+    }
+    // Let the address bar settle after the commit before the next Ctrl+L.
+    std::thread::sleep(POLL);
+    Ok(())
 }
 
 /// Select-all + copy, then read the clipboard, retrying until the copied text is a complete body or
@@ -164,11 +206,20 @@ fn command(enigo: &mut Enigo, key: char) -> Result<()> {
     ev(enigo, Key::Meta, Direction::Release)
 }
 
-/// Type `Cmd+L`, the URL, then Return into the frontmost window. Typing the URL takes a moment, so
-/// the browser is checked again before Return: a Return that lands in a terminal runs a command.
-fn drive_address_bar(url: &str, front: Front) -> Result<()> {
+/// Type `Cmd+L`, the URL, then Return into the frontmost window. The URL is typed only once `Cmd+L`
+/// has focused the address bar. Typing it takes a moment, so the browser is checked again before
+/// Return: a Return that lands in a terminal runs a command.
+fn drive_address_bar(url: &str, front: Front, deadline: Instant) -> Result<()> {
     let mut enigo = input()?;
     command(&mut enigo, 'l')?;
+    // Vivaldi draws its interface as a web page, so its address bar sits under an `AXWebArea` like
+    // any page's field, and the check cannot tell them apart there.
+    if front.browser != BrowserKind::Vivaldi {
+        wait_for_address_bar(front.pid, deadline)?;
+        // The address bar keeps its focus inside the browser after the user switches apps, so
+        // check the front again after the wait.
+        front.ensure()?;
+    }
     enigo
         .text(url)
         .map_err(|e| anyhow!("typing the URL failed: {e}"))?;
@@ -176,6 +227,66 @@ fn drive_address_bar(url: &str, front: Front) -> Result<()> {
     enigo
         .key(Key::Return, Direction::Click)
         .map_err(|e| anyhow!("key event failed: {e}"))
+}
+
+/// Wait for `Cmd+L` to focus app `pid`'s address bar: a text field in the browser's own window, not
+/// in a web page. It is told apart by accessibility role, which no page can fake outside its
+/// `AXWebArea` and no language changes. A window with no address bar, such as DevTools, never gets
+/// there, so ssoxy stops before typing the URL into it.
+///
+/// The wait ends at the read's `deadline` (`--timeout`): a slow machine gets the whole budget, and
+/// a window with no address bar is still refused once it passes.
+fn wait_for_address_bar(pid: i32, deadline: Instant) -> Result<()> {
+    loop {
+        let seen = focus(pid);
+        if matches!(&seen, Some((role, true)) if role == "AXTextField") {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let what = match seen {
+                Some((role, true)) => role,
+                Some((role, false)) => format!("{role}, not in the browser's own interface"),
+                None => "nothing".to_owned(),
+            };
+            bail!(
+                "Cmd+L did not focus the browser's address bar (focus is on {what}), so ssoxy did \
+                 not type the URL. The frontmost window may be DevTools or an installed web app; \
+                 focus a normal browser window."
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// What has keyboard focus in app `pid`: its accessibility role, and whether it sits in the
+/// browser's own interface, which takes reaching the window without passing an `AXWebArea`. A walk
+/// that stops short (an error, a timeout) proves nothing, so it counts as not. `None` when nothing
+/// has focus.
+fn focus(pid: i32) -> Option<(String, bool)> {
+    let mut element = copy_attr(&app(pid), "AXFocusedUIElement")?
+        .downcast::<AXUIElement>()
+        .ok()?;
+    let focused = role(&element)?;
+    // Bounded in case an accessibility tree loops.
+    for _ in 0..64 {
+        let Some(parent) =
+            copy_attr(&element, "AXParent").and_then(|p| p.downcast::<AXUIElement>().ok())
+        else {
+            break;
+        };
+        match role(&parent).as_deref() {
+            Some("AXWindow") => return Some((focused, true)),
+            Some("AXWebArea") => break,
+            _ => element = parent,
+        }
+    }
+    Some((focused, false))
+}
+
+/// An element's accessibility role, such as `AXTextField`.
+fn role(element: &AXUIElement) -> Option<String> {
+    let role = copy_attr(element, "AXRole")?.downcast::<CFString>().ok()?;
+    Some(role.to_string())
 }
 
 /// `Cmd+A` then `Cmd+C`. After Return in the address bar the browser moves focus to the page, so
@@ -242,6 +353,7 @@ struct Front {
     /// Launch mode owns the browser it opened, so it may take the front back after a transient
     /// focus steal. Attach mode never moves focus itself.
     reclaim: bool,
+    browser: BrowserKind,
 }
 
 impl Front {
@@ -296,17 +408,52 @@ fn bring_to_front(pid: i32) {
 /// through its `AXFrontmost` attribute. Measured on a hosted runner, the alternatives fail: the
 /// system-wide `AXFocusedApplication` returned `kAXErrorCannotComplete`, and
 /// `NSWorkspace.frontmostApplication` went stale in this process, which never runs a main run loop.
+/// A busy browser can miss the one-second AX timeout, though: on the runner Chrome read as not
+/// frontmost while Launch Services named that same Chrome, pid included, as the app in front. So a
+/// "no" is checked there.
 fn is_frontmost(pid: i32) -> bool {
     copy_attr(&app(pid), "AXFrontmost")
         .and_then(|v| v.downcast::<CFBoolean>().ok())
         .is_some_and(|v| v.as_bool())
+        || front_pid() == Some(pid)
+}
+
+/// The PID of the app in front as Launch Services (`lsappinfo`) sees it.
+fn front_pid() -> Option<i32> {
+    let run = |args: &[&str]| {
+        std::process::Command::new("lsappinfo")
+            .args(args)
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+    };
+    pid_in(&run(&["info", run(&["front"])?.trim()])?)
+}
+
+/// The `pid = <n>` field of `lsappinfo info` output.
+fn pid_in(info: &str) -> Option<i32> {
+    info.split("pid = ")
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// Attach mode: the PID of the running instance of `kind` that is frontmost. Attach mode types into
 /// the frontmost app, so if that is not the named browser (a terminal, a chat app) this refuses
 /// rather than typing the URL into it.
 fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
-    let pids = browser_pids(kind);
+    // One listing missed a running browser in some runner runs, so list again for a few seconds
+    // before calling it not running.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let pids = loop {
+        let pids = browser_pids(kind);
+        if !pids.is_empty() || Instant::now() >= deadline {
+            break pids;
+        }
+        std::thread::sleep(POLL);
+    };
     if pids.is_empty() {
         bail!(
             "{} is not running, so ssoxy did not type anything. Open it, focus its window and keep \
@@ -330,19 +477,37 @@ fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
 /// running-application lists update only on a main run loop, which this process never runs.
 fn browser_pids(kind: BrowserKind) -> Vec<i32> {
     let exe = format!("/{0}.app/Contents/MacOS/{0}", app_name(kind));
-    // SAFETY: with a null buffer, proc_listallpids returns how many processes there are.
-    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    // Room for processes started between the two calls.
-    let mut pids = vec![0i32; usize::try_from(count).unwrap_or(0) + 64];
-    let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(0);
-    // SAFETY: the buffer is `bytes` long, and the call writes at most that many.
-    let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-    pids.truncate(usize::try_from(listed).unwrap_or(0));
+    // Grow the buffer until the list fits, rather than trusting a sizing call first: sized that way,
+    // the running browser was missing from the list in some runs on the hosted runner.
+    let mut pids = vec![0i32; 4096];
+    loop {
+        let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(i32::MAX);
+        // SAFETY: the buffer is `bytes` long, and the call writes at most that many.
+        let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        let listed = usize::try_from(listed).unwrap_or(0);
+        if listed < pids.len() {
+            pids.truncate(listed);
+            break;
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
     pids.retain(|&pid| {
         let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // SAFETY: the buffer is PROC_PIDPATHINFO_MAXSIZE long, as proc_pidpath requires.
         let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-        usize::try_from(len).is_ok_and(|len| path[..len].ends_with(exe.as_bytes()))
+        match usize::try_from(len) {
+            Ok(len) if len > 0 => path[..len].ends_with(exe.as_bytes()),
+            // The path is gone once an update replaces the browser's executable on disk, which
+            // leaves the running browser waiting for a relaunch (seen on the hosted runner, where
+            // Chrome updated itself mid-run). Fall back to the process name then.
+            _ => {
+                let mut name = [0u8; 64];
+                // SAFETY: the buffer is `name.len()` long, and the call writes at most that many.
+                let len =
+                    unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+                usize::try_from(len).is_ok_and(|len| name[..len] == *app_name(kind).as_bytes())
+            }
+        }
     });
     pids
 }
@@ -444,5 +609,41 @@ fn browser_name(kind: BrowserKind) -> &'static str {
         BrowserKind::Brave => "Brave",
         BrowserKind::Chromium => "Chromium",
         BrowserKind::Vivaldi => "Vivaldi",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn address_bar_wait_lasts_until_the_deadline_it_is_given() {
+        limit_ax_wait();
+        // macOS PIDs stop at 99999, so no app has this one and nothing in it ever has focus.
+        let start = Instant::now();
+        let err = wait_for_address_bar(i32::MAX, start + Duration::from_secs(3)).unwrap_err();
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_secs(3), "gave up after {waited:?}");
+        assert!(waited < Duration::from_secs(5), "overran to {waited:?}");
+        assert!(err.to_string().contains("focus is on nothing"), "{err}");
+    }
+
+    #[test]
+    fn pid_is_read_from_lsappinfo_info() {
+        let info = r#""Google Chrome" ASN:0x0-0x5a05a:
+    bundleID="com.google.Chrome"
+    executable path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    pid = 1234 type="Foreground" flavor=3 Version="158.0.8127.37" fileType="APPL" Arch=ARM64
+    parentASN="loginwindow" ASN:0x0-0x1d01d:
+"#;
+        assert_eq!(pid_in(info), Some(1234));
+        assert_eq!(pid_in(""), None);
+    }
+
+    /// Runs on CI's macOS runner, which has a logged-in desktop, so the parse meets real output.
+    #[test]
+    #[ignore = "needs a logged-in macOS desktop"]
+    fn launch_services_names_a_front_app() {
+        assert!(front_pid().is_some_and(|pid| pid > 0));
     }
 }

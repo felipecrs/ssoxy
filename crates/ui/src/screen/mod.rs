@@ -7,8 +7,8 @@
 //! copied with the browser's own Ctrl+A/Ctrl+C and read off the clipboard, not from pixels.
 //! `HttpOnly` blocks `document.cookie`, not the cookie being sent, which is why this works without
 //! ever touching the cookie store. Chrome does not expose the page body to UI Automation, but the
-//! browser window's title carries the page's URL, so the title is read (UI Automation on Windows,
-//! the Accessibility API on macOS) to confirm the page and settle the load.
+//! browser window's title carries the page's URL, so the title is read (the window's caption on
+//! Windows, the Accessibility API on macOS) to confirm the page and settle the load.
 //!
 //! The envelope is narrow and honest: GET only (the address bar cannot POST, set headers or send
 //! a body), body only (no status line, no response headers), one request at a time, slow, and it
@@ -30,12 +30,14 @@ pub mod windows;
 #[derive(Clone, Debug)]
 pub struct ScreenOptions {
     /// Browser to use. In launch mode, which browser to start. In attach mode it names the browser
-    /// in messages; on Windows it also matches the window title, and attach types into whatever
-    /// window is focused, which may not be this browser. Attach mode's contract is that the caller
-    /// has focused the browser window and keeps it focused for the whole read: ssoxy neither owns
-    /// nor re-asserts focus there. On Windows it cannot guard against the keystrokes landing in
-    /// another window; on macOS it checks before each keystroke burst that this browser is the
-    /// frontmost app, and stops if it is not.
+    /// in messages, and on Windows attach types into whatever window is focused, which may not be
+    /// this browser. Attach mode's contract is that the caller has focused the browser window and
+    /// keeps it focused for the whole read: ssoxy neither owns nor re-asserts focus there, and stops
+    /// if focus moves. On Windows it checks before each keystroke burst that the window focused at
+    /// the start is still in the foreground, but cannot tell whether that window is the browser. On
+    /// macOS it checks that this browser is the frontmost app and, except for Vivaldi, that `Cmd+L`
+    /// focused its address bar, so it refuses a terminal or a DevTools window where `Cmd+L` reaches
+    /// no address bar.
     pub browser: BrowserKind,
     /// Seconds to wait for the page to load and its body to be copied.
     pub timeout: u64,
@@ -49,9 +51,6 @@ pub struct ScreenOptions {
     pub launch: bool,
     /// With `launch`: the (throwaway) profile directory to use.
     pub user_data_dir: Option<PathBuf>,
-    /// Substring to match the browser window's title when reading (default: the target host).
-    /// Windows only: on macOS the window is found by its process.
-    pub window: Option<String>,
 }
 
 /// The outcome of one screen fetch.
@@ -88,6 +87,12 @@ pub fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
 pub fn view_source_url(target: &Url) -> String {
     format!("view-source:{}", target.as_str())
 }
+
+/// Where attach mode moves a tab that shows a view-source page before a read, so that page's title
+/// cannot pass for the new one. Not `about:blank`: Chrome selects the address bar of a blank page on
+/// its own once the page loads, and in the Windows VM that ate the start of the next URL typed
+/// there, which then went to the search engine.
+pub const LEAVE_URL: &str = "data:text/plain,ssoxy";
 
 /// What one reading of the on-screen body tells us.
 #[derive(Debug, PartialEq, Eq)]
@@ -150,11 +155,9 @@ fn inner_url(omnibox: &str) -> Option<&str> {
 /// path and query, normalized). The read is trusted only when this holds, so a plain page, a stale
 /// previous page or a login redirect to another host is caught before the body is read, not after.
 ///
-/// This accepts two forms of the shown value. The browser frame's omnibox exposes the full URL with
-/// its scheme (`view-source:http://host/path`); the window title exposes the same page with the
-/// scheme stripped (`view-source:host/path`). When the scheme is absent, the target's is assumed, so
-/// a caller can pass whichever the browser actually exposes.
-pub fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
+/// The window title usually shows the page with its scheme stripped (`view-source:host/path`), but
+/// keeps `https://`; when the scheme is absent, the target's is assumed.
+fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
     let Some(inner) = inner_url(omnibox) else {
         return false;
     };
@@ -170,10 +173,9 @@ pub fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
 /// the title is not a view-source page (the navigation has not landed yet), `Some(false)` when it
 /// shows another one (a redirect, a login page), `Some(true)` when it shows this one.
 ///
-/// Chrome's accessible window title, which is what UI Automation and the macOS Accessibility API
-/// report, is the tab title, then ` - Google Chrome`, then ` - <profile>` for a named profile. A
-/// view-source tab's title is its URL, which can itself hold ` - ` because Chrome shows `%20` as a
-/// space. So rather than guess how many suffixes follow, try each cut at a ` - ` from the right.
+/// Chrome's window title, as the Windows caption and the macOS Accessibility API report it, is the
+/// tab title, then ` - Google Chrome`, then ` - <profile>` for a named profile. A view-source tab's
+/// title is its URL, which can itself hold ` - ` because Chrome shows `%20` as a space. So rather than guess how many suffixes follow, try each cut at a ` - ` from the right.
 /// The cost: a page whose URL is the target's plus ` - <more>` also matches, which takes a redirect
 /// to exactly such a URL; the JSON check still applies to whatever is read.
 pub fn title_shows(target: &Url, title: &str) -> Option<bool> {

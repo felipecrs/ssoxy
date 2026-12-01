@@ -30,15 +30,13 @@ bytes = "1"
 serde_json = "1"
 
 # The screen method drives the address bar and reads the raw body back. On Windows:
-# `enigo` injects the keystrokes (built-in SendInput backend, so no X11 default feature), `arboard`
-# reads the body off the clipboard after the browser's own select-all + copy, and `uiautomation`
-# reads the omnibox URL from the browser frame (the page body is not on UIA for Chrome; the frame
-# is). No screen-capture dependency: it reads the clipboard and the frame, never pixels. `windows`
+# `enigo` injects the keystrokes (built-in SendInput backend, so no X11 default feature), and
+# `arboard` reads the body off the clipboard after the browser's own select-all + copy. `windows`
 # foregrounds the launched browser window before typing, so the keystrokes land in it (enigo sends
-# to the foreground window); matches the version `uiautomation` already pulls.
+# to the foreground window), and reads the window's title, which carries the page's URL. No
+# screen-capture dependency: it reads the clipboard and the title, never pixels.
 [target."cfg(windows)".dependencies]
 enigo = { version = "0.6.1", default-features = false }
-uiautomation = "0.25.3"
 # Text clipboard only; the default image-data feature pulls the heavy `image` crate, unused here.
 arboard = { version = "3", default-features = false }
 windows = { version = "0.62", features = [

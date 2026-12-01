@@ -209,7 +209,11 @@ test drives only Chrome. On macOS it needs the Accessibility permission for the 
 (your terminal, or the app that starts ssoxy-ui), and macOS asks for it the first time. That grant
 covers everything the app runs, not only ssoxy-ui. The shortcuts it sends (Cmd+L, Cmd+A, Cmd+C)
 need a keyboard layout with Latin letters; with a Russian, Greek or other non-Latin layout active,
-switch layouts first.
+switch layouts first. In attach mode on macOS it types into whichever window of the browser has
+focus at each step, not a window fixed when the read starts, so keep the window you want read in
+front until the read ends. Switching to another window of the same browser mid-read moves the
+keystrokes there, and that window loads the page. The read is still checked against the requested
+URL, so it does not return another page's body.
 
 When ssoxy finds no session, it stops and lists every profile it checked and what went
 wrong with each. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
@@ -284,7 +288,7 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
   off the clipboard with the browser's own copy. Windows and macOS only, GET only, reads small JSON
   bodies, steals keyboard focus while it runs, and passes the response through the clipboard. It
-  clears the clipboard after a read (on Windows, after a successful one), but Windows clipboard
+  clears the clipboard after every read, even a failed one, but Windows clipboard
   history (Win+V), a macOS clipboard history or manager, and Universal Clipboard (to your other
   Apple devices) can keep a copy. Verified end to end in a Windows VM, locally and on CI, and on a hosted macOS
   runner; see [ADR 0006](docs/adr/0006-screen-automation.md).
