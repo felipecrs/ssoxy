@@ -280,7 +280,9 @@ with a scripted probe before the backend was written, and it ports with these di
   session stops with the not-logged-in error. They pass, alongside
   `ssoxy-ui`'s two cases, locally with `mise run e2e` and in the e2e-windows-vm job on the Ubuntu KVM
   CI runner. The same three cases run on a hosted macOS runner in the e2e-macos job, next to
-  `ssoxy-ui`'s macOS cases.
+  `ssoxy-ui`'s macOS cases. Measured over parallel runs of that job, the capture cases passed 15 of
+  15 at 8be7365, after 23 of 24 at 50367dd (the miss was the `AXFrontmost` false "no" that the
+  Launch Services check now catches); the plain right-click scan had passed 1 run in 3.
 
 ## Sources
 
