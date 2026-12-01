@@ -387,13 +387,22 @@ differences:
 
 - Keys go through the desktop's RemoteDesktop portal as keysyms: Ctrl+L, F12, Ctrl+Shift+P,
   Shift+F5, and Ctrl+Shift+W to close the window attach mode opened. Before every burst of keys the
-  browser's frame must carry AT-SPI's `active` state, which stands in for the foreground checks.
-- DevTools is on AT-SPI as a web document under the browser's frame, whose `URI` attribute starts
-  with `devtools://`. Chromium reports each element's CSS classes as its `class` attribute, so the
-  waits are the Windows ones, found by class: the panel tabs, the command menu, its selected entry
-  reading "Show Network Panel" before Enter, and the Network panel's root.
-- The page's URL is read from its document once it has loaded. A page on another origin is reported
-  as logged out right there, before the reload.
+  browser's frame must carry AT-SPI's `active` state, which stands in for the foreground checks,
+  and as there, a burst is sent whole once it starts.
+- The page has loaded once its document under the capture window is no longer the about:blank the
+  window opened on, is not busy, and holds the same URL across two polls, rather than once the window
+  title holds, which a page sets as it likes. A page that answers after 3 seconds (`/slow`) passed
+  with either wait.
+- DevTools is on AT-SPI as a web document under the capture window's frame, whose `URI` attribute
+  starts with `devtools://`. Only that window counts, so a DevTools the user has open in another
+  window is never taken for it. Undocked, DevTools is a window of its own and takes the focus, which
+  no burst of keys could then pass its check for, so ssoxy stops and asks for it to be docked; the
+  Windows and macOS drivers drive an undocked DevTools instead. Chromium reports each element's CSS
+  classes as its `class` attribute, so the waits are the Windows ones, found by class: the panel
+  tabs, the command menu, its selected entry reading "Show Network Panel" before Enter, and the
+  Network panel's root.
+- As on Windows and macOS, the reloaded request decides: its Request URL is the page's, and a page
+  on another origin than the capture URL's means the session is logged out.
 - The row is found by name, as on macOS: a table cell with class `name-column` whose accessible name
   ends with the name DevTools gives the page's request (Chrome 158 on GNOME reads "Document echo",
   Chromium 156 on KDE reads "busy"). AT-SPI's `click` action on that cell selects the row, with no
@@ -414,9 +423,12 @@ differences:
   marked as having a selection with no selected row on screen, so no second Down was sent and the
   log went on following new requests: on KDE that failed 6 runs in 6.
 - Attach mode asks the running browser for a new window by starting its launcher with
-  `--new-window` (and `--user-data-dir`), which hands the request to the running instance. The new
-  window is the browser frame that was not there before and has become active. The running browser
-  must be on AT-SPI, which ssoxy-ui's attach mode needs too (ADR 0009).
+  `--new-window` (and `--user-data-dir`), which hands the request to the running instance and exits.
+  The new window is the browser frame that was not there before and has become active. The launcher
+  execs the browser, so a window in the launcher's own process is a second browser instance on
+  another profile directory, which has none of the user's session: ssoxy closes it and says to pass
+  `--user-data-dir`, as on Windows. The running browser must be on AT-SPI, which ssoxy-ui's attach
+  mode needs too (ADR 0009).
 - Per capture, browser start included, as the capture cases print it, in the e2e containers on
   2026-12-01 (Docker in WSL 2), 3 full-suite runs per desktop, all 8 cases passing in each. Median,
   with the range. The first capture of a run also waits for the portal's consent dialog, and the

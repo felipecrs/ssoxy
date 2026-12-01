@@ -26,8 +26,9 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
 }
 
 async fn capture_async(opts: &CaptureOptions) -> Result<Captured> {
-    let keys = Keyboard::start().await?;
+    // AT-SPI first: once the portal session starts, every way out must close it.
     let a11y = A11y::connect().await?;
+    let keys = Keyboard::start().await?;
     let step = Duration::from_secs(opts.timeout.max(1));
     let mut child: Option<Child> = None;
     let mut opened = false;
@@ -77,9 +78,11 @@ async fn capture_async(opts: &CaptureOptions) -> Result<Captured> {
 async fn drive(d: &Driver<'_>, opts: &CaptureOptions, step: Duration) -> Result<Captured> {
     let name = browser_name(opts.browser);
     let a11y = d.a11y;
-    let before = d.title().await.unwrap_or_default();
     d.drive_address_bar(opts.capture_url.as_str()).await?;
-    wait_for_new_stable_title(d, &before, Instant::now() + step)
+    // The page the browser landed on, after any redirect: the capture URL, or wherever the site sent
+    // the browser. Its document says when the navigation has committed and loaded, which the window
+    // title, a page's to set, only suggests.
+    let page = wait_for_page(d, Instant::now() + step)
         .await
         .ok_or_else(|| {
             anyhow!(
@@ -88,20 +91,41 @@ async fn drive(d: &Driver<'_>, opts: &CaptureOptions, step: Duration) -> Result<
                 opts.timeout
             )
         })?;
+    if !matches!(page.scheme(), "http" | "https") {
+        bail!(
+            "{name} could not load {} (it shows {page})",
+            opts.capture_url
+        );
+    }
 
-    // F12 opens DevTools. It is found by its document's `devtools://` URL, docked in this window or
-    // in a window of its own; that also tells ssoxy DevTools is allowed.
+    // F12 opens DevTools. It is found by its document's `devtools://` URL in this window, docked, which
+    // also tells ssoxy DevTools is allowed. A DevTools open in another of the user's windows is never
+    // taken for it.
+    let frames_before = a11y.children(&d.window.app).await.unwrap_or_default();
     d.window.ensure(a11y).await?;
     d.keys.tap(input::F12).await?;
-    let devtools = wait_for(Instant::now() + step, || find_devtools(a11y, &d.window))
-        .await
-        .ok_or_else(|| {
-            anyhow!(
-                "DevTools did not open in {name} within {}s. It may be turned off by policy \
-                 (DeveloperToolsAvailability), which this method needs",
-                opts.timeout
-            )
-        })?;
+    let devtools = wait_for(Instant::now() + step, || async {
+        if let Some(doc) = devtools_in(a11y, &d.window.frame).await {
+            return Some(Ok(doc));
+        }
+        // Undocked, DevTools is a window of its own and takes the focus, so the capture window is
+        // no longer the active one and no key could be sent safely.
+        for frame in a11y.children(&d.window.app).await.unwrap_or_default() {
+            if !frames_before.contains(&frame) && devtools_in(a11y, &frame).await.is_some() {
+                return Some(Err(anyhow!(
+                    "DevTools opened in a window of its own, which ssoxy does not drive on Linux.                      Dock it to the browser window (in DevTools: the three-dot menu, Dock side) and                      run this again"
+                )));
+            }
+        }
+        None
+    })
+    .await
+    .ok_or_else(|| {
+        anyhow!(
+            "DevTools did not open in {name} within {}s. It may be turned off by policy              (DeveloperToolsAvailability), which this method needs",
+            opts.timeout
+        )
+    })??;
     // Chrome reports each element's CSS classes as its `class` attribute, so DevTools' parts are
     // found by the classes DevTools gives them, as on Windows and macOS. It has loaded once its panel
     // tabs are in.
@@ -112,15 +136,6 @@ async fn drive(d: &Driver<'_>, opts: &CaptureOptions, step: Duration) -> Result<
     .ok_or_else(|| anyhow!("DevTools did not finish loading within {}s", opts.timeout))?;
     show_network_panel(d, &devtools, step).await?;
 
-    // The page's URL after the first load: the capture URL, or wherever the site sent the browser.
-    // Its cookies are the capture only if the page stayed on the capture URL's site; if the site
-    // sent the browser elsewhere, usually its login page, the session is logged out.
-    let page = page_url(a11y, &d.window)
-        .await
-        .ok_or_else(|| anyhow!("could not read the page's URL"))?;
-    if page.origin() != opts.capture_url.origin() {
-        return Ok(Captured::Redirected(page.origin()));
-    }
     // Shift+F5 in DevTools hard-reloads the inspected page, past the cache and any service worker,
     // so the request is recorded from its start with the headers the browser sent. Its row is found
     // by the name DevTools gives the page's request, so a background request the page sends is
@@ -169,6 +184,12 @@ async fn drive(d: &Driver<'_>, opts: &CaptureOptions, step: Duration) -> Result<
             reveal_first_row(d, &devtools).await?;
         }
         tokio::time::sleep(POLL).await;
+    }
+    // As on Windows and macOS, the reloaded request decides: its cookies are the capture only if it
+    // went to the capture URL's site. A page on another origin, usually the site's login page, means
+    // the session is logged out.
+    if page.origin() != opts.capture_url.origin() {
+        return Ok(Captured::Redirected(page.origin()));
     }
     read_cookie(a11y, &devtools, opts, step).await
 }
@@ -220,7 +241,7 @@ async fn show_network_panel(d: &Driver<'_>, devtools: &Node, step: Duration) -> 
     d.window.ensure(a11y).await?;
     d.keys.type_text("Show Network").await?;
     wait_for(Instant::now() + step, || async {
-        for item in with_class(a11y, devtools, "filtered-list-widget-item").await {
+        for item in find_with_class(a11y, devtools, "filtered-list-widget-item", usize::MAX).await {
             if a11y
                 .class(&item)
                 .await
@@ -239,7 +260,7 @@ async fn show_network_panel(d: &Driver<'_>, devtools: &Node, step: Duration) -> 
     d.window.ensure(a11y).await?;
     d.keys.tap(input::RETURN).await?;
     wait_for(Instant::now() + step, || async {
-        for panel in with_class(a11y, devtools, "network").await {
+        for panel in find_with_class(a11y, devtools, "network", usize::MAX).await {
             if a11y
                 .class(&panel)
                 .await
@@ -264,16 +285,11 @@ async fn shows_navigation_to(a11y: &A11y, devtools: &Node, page: &Url) -> bool {
     page.set_fragment(None);
     let tagged = sends_fetch_metadata(&page);
     wait_for(Instant::now() + Duration::from_secs(2), || async {
-        header(a11y, devtools, "request url")
-            .await
-            .filter(|u| Url::parse(u).is_ok_and(|u| u == page))?;
-        if !tagged {
-            return Some(());
-        }
-        header(a11y, devtools, "sec-fetch-dest")
-            .await
-            .filter(|dest| dest == "document")
-            .map(drop)
+        let shown = headers(a11y, devtools).await;
+        let url = value_of(&shown, "request url")?;
+        let navigation = Url::parse(url).is_ok_and(|u| u == page)
+            && (!tagged || value_of(&shown, "sec-fetch-dest") == Some("document"));
+        navigation.then_some(())
     })
     .await
     .is_some()
@@ -303,8 +319,9 @@ async fn read_cookie(
     opts: &CaptureOptions,
     step: Duration,
 ) -> Result<Captured> {
-    wait_for(Instant::now() + step, || async {
-        header(a11y, devtools, "user-agent").await
+    let shown = wait_for(Instant::now() + step, || async {
+        let shown = headers(a11y, devtools).await;
+        value_of(&shown, "user-agent").is_some().then_some(shown)
     })
     .await
     .ok_or_else(|| {
@@ -314,31 +331,35 @@ async fn read_cookie(
             opts.timeout
         )
     })?;
-    if let Some(cookie) = header(a11y, devtools, "cookie").await {
-        return Ok(Captured::Cookies(cookie));
+    if let Some(cookie) = value_of(&shown, "cookie") {
+        return Ok(Captured::Cookies(cookie.to_owned()));
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    Ok(match header(a11y, devtools, "cookie").await {
-        Some(cookie) => Captured::Cookies(cookie),
+    Ok(match value_of(&headers(a11y, devtools).await, "cookie") {
+        Some(cookie) => Captured::Cookies(cookie.to_owned()),
         None => Captured::NoCookies,
     })
 }
 
-/// The value of the request header `name` in DevTools' Headers pane. Each header is a row of a
-/// `header-name` element and a `header-value` one (front_end/panels/network/components/
-/// HeaderSectionRow.ts), and the value is the full header as sent. `Set-Cookie` is a response
-/// header, so the exact name match never takes it.
-async fn header(a11y: &A11y, devtools: &Node, name: &str) -> Option<String> {
-    for key in with_class(a11y, devtools, "header-name").await {
-        let text = a11y.text(&key).await.unwrap_or_default();
-        if !text.trim().eq_ignore_ascii_case(name) {
+/// The rows DevTools' Headers pane shows for the selected request, as (name, value), in one walk.
+/// Each is a `header-name` element and the node after it (front_end/panels/network/components/
+/// HeaderSectionRow.ts): a `header-value` element, or its text alone where Chromium leaves the
+/// element out of the tree, as it did for most request headers. The value is the full header as
+/// sent. The General section's "Request URL" is a row of the same kind.
+async fn headers(a11y: &A11y, devtools: &Node) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    for key in find_with_class(a11y, devtools, "header-name", usize::MAX).await {
+        let Some(parent) = a11y.parent(&key).await else {
             continue;
-        }
-        // The value is the node right after the name: a `header-value` element, or its text alone
-        // where Chromium leaves the element out of the tree, as it did for most request headers.
-        let siblings = a11y.children(&a11y.parent(&key).await?).await.ok()?;
-        let at = siblings.iter().position(|s| *s == key)?;
-        let cell = siblings.get(at + 1)?;
+        };
+        let siblings = a11y.children(&parent).await.unwrap_or_default();
+        let Some(cell) = siblings
+            .iter()
+            .position(|s| *s == key)
+            .and_then(|at| siblings.get(at + 1))
+        else {
+            continue;
+        };
         if a11y
             .class(cell)
             .await
@@ -346,18 +367,29 @@ async fn header(a11y: &A11y, devtools: &Node, name: &str) -> Option<String> {
         {
             continue;
         }
-        let value = a11y.text(cell).await.ok()?;
-        let value = value.replace('\u{fffc}', "").trim().to_owned();
-        return (!value.is_empty()).then_some(value);
+        let name = a11y.text(&key).await.unwrap_or_default();
+        let value = a11y.text(cell).await.unwrap_or_default();
+        rows.push((
+            name.trim().to_owned(),
+            value.replace('\u{fffc}', "").trim().to_owned(),
+        ));
     }
-    None
+    rows
+}
+
+/// The value of header `name` among `rows`, if it is there and not empty. `Set-Cookie` is a
+/// response header, so the exact name match never takes it for `Cookie`.
+fn value_of<'a>(rows: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    rows.iter()
+        .find(|(n, v)| n.eq_ignore_ascii_case(name) && !v.is_empty())
+        .map(|(_, v)| v.as_str())
 }
 
 /// The Name cells of the log's rows on screen: table cells with DevTools' `name-column` class. The
 /// column header has that class too, but it is not a cell.
 async fn name_cells(a11y: &A11y, devtools: &Node) -> Vec<Node> {
     let mut cells = Vec::new();
-    for cell in with_class(a11y, devtools, "name-column").await {
+    for cell in find_with_class(a11y, devtools, "name-column", usize::MAX).await {
         if a11y.role(&cell).await.ok() == Some(a11y::ROLE_TABLE_CELL) {
             cells.push(cell);
         }
@@ -374,32 +406,29 @@ fn shows_request(cell_name: &str, name: &str) -> bool {
             .is_some_and(|head| head.ends_with(' '))
 }
 
-/// DevTools' document, by its `devtools://` URL: in this window when docked, or in a window of its
-/// own (another frame of the same browser) when not.
-async fn find_devtools(a11y: &A11y, window: &Window) -> Option<Node> {
-    for frame in a11y.children(&window.app).await.ok()? {
-        for doc in documents(a11y, &frame).await {
-            if a11y
-                .document_url(&doc)
-                .await
-                .is_some_and(|u| u.starts_with("devtools://"))
-            {
-                let _ = a11y.wake(&doc).await;
-                return Some(doc);
-            }
+/// DevTools' document under `frame`, by its `devtools://` URL.
+async fn devtools_in(a11y: &A11y, frame: &Node) -> Option<Node> {
+    for doc in documents(a11y, frame).await {
+        if a11y
+            .document_url(&doc)
+            .await
+            .is_some_and(|u| u.starts_with("devtools://"))
+        {
+            let _ = a11y.wake(&doc).await;
+            return Some(doc);
         }
     }
     None
 }
 
-/// The URL of the page in `window`, which after a redirect is not the one typed.
-async fn page_url(a11y: &A11y, window: &Window) -> Option<Url> {
+/// The page's document in `window` and its URL, which after a redirect is not the one typed.
+async fn page_document(a11y: &A11y, window: &Window) -> Option<(Node, Url)> {
     for doc in documents(a11y, &window.frame).await {
         if let Some(url) = a11y.document_url(&doc).await
             && !url.starts_with("devtools://")
             && let Ok(url) = Url::parse(&url)
         {
-            return Some(url);
+            return Some((doc, url));
         }
     }
     None
@@ -421,8 +450,9 @@ async fn documents(a11y: &A11y, frame: &Node) -> Vec<Node> {
     found
 }
 
-/// The nodes under `root` whose `class` attribute holds `class`, in document order.
-async fn with_class(a11y: &A11y, root: &Node, class: &str) -> Vec<Node> {
+/// Up to `limit` nodes under `root` whose `class` attribute holds `class`, in document order. The
+/// walk stops at the limit.
+async fn find_with_class(a11y: &A11y, root: &Node, class: &str, limit: usize) -> Vec<Node> {
     let mut found = Vec::new();
     let mut stack = vec![root.clone()];
     for _ in 0..20_000 {
@@ -433,6 +463,9 @@ async fn with_class(a11y: &A11y, root: &Node, class: &str) -> Vec<Node> {
             .is_some_and(|c| has_class(&c, class))
         {
             found.push(node.clone());
+            if found.len() >= limit {
+                break;
+            }
         }
         let mut children = a11y.children(&node).await.unwrap_or_default();
         children.reverse();
@@ -442,22 +475,32 @@ async fn with_class(a11y: &A11y, root: &Node, class: &str) -> Vec<Node> {
 }
 
 async fn first_with_class(a11y: &A11y, root: &Node, class: &str) -> Option<Node> {
-    with_class(a11y, root, class).await.into_iter().next()
+    find_with_class(a11y, root, class, 1).await.pop()
 }
 
-/// The page finished loading when the title has moved off `before` and holds across two polls.
-async fn wait_for_new_stable_title(
-    d: &Driver<'_>,
-    before: &str,
-    deadline: Instant,
-) -> Option<String> {
-    let mut prev: Option<String> = None;
+/// The page's URL once its navigation has committed and its document has loaded: no longer the
+/// about:blank the window opened on, not busy (Chromium marks a document busy while it loads), and
+/// the same document and URL across two polls, so a redirect the page makes as it loads settles.
+async fn wait_for_page(d: &Driver<'_>, deadline: Instant) -> Option<Url> {
+    let mut prev: Option<(Node, Url)> = None;
     loop {
-        let title = d.title().await.filter(|t| t != before);
-        if title.is_some() && title == prev {
-            return title;
+        let now = match page_document(d.a11y, &d.window).await {
+            Some((doc, url))
+                if url.as_str() != "about:blank"
+                    && !d
+                        .a11y
+                        .has_state(&doc, a11y::STATE_BUSY)
+                        .await
+                        .unwrap_or(true) =>
+            {
+                Some((doc, url))
+            }
+            _ => None,
+        };
+        if now.is_some() && now == prev {
+            return now.map(|(_, url)| url);
         }
-        prev = title;
+        prev = now;
         if Instant::now() >= deadline {
             return None;
         }
@@ -508,13 +551,16 @@ async fn open_window_in_running_browser(
     if let Some(dir) = &opts.user_data_dir {
         cmd.arg(format!("--user-data-dir={}", dir.display()));
     }
-    cmd.arg("about:blank")
+    // Spawned, not waited on: a launcher that hands the request to the running browser exits at
+    // once, but one that starts a browser of its own runs until that browser is closed.
+    let mut launcher = cmd
+        .arg("about:blank")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .spawn()
         .map_err(|e| anyhow!("asking {name} for a new window: {e}"))?;
-    wait_for(Instant::now() + step, || async {
+    let found = wait_for(Instant::now() + step, || async {
         for app in ui::browser_apps(a11y, opts.browser).await {
             if let Some(frame) = ui::active_frame(a11y, &app).await
                 && !before.contains(&frame)
@@ -528,11 +574,24 @@ async fn open_window_in_running_browser(
         }
         None
     })
-    .await
-    .ok_or_else(|| {
+    .await;
+    // The launcher execs the browser, so a window whose process is the launcher's belongs to a
+    // second browser instance, on a profile directory other than the running browser's: it has
+    // none of the user's session. It is closed, like a launcher still running with no window.
+    let second_instance = match &found {
+        Some(w) => a11y.pid(&w.app).await.ok() == Some(launcher.id()),
+        None => true,
+    };
+    if second_instance {
+        let _ = launcher.kill();
+        let _ = launcher.wait();
+    } else {
+        std::thread::spawn(move || launcher.wait());
+    }
+    found.filter(|_| !second_instance).ok_or_else(|| {
         anyhow!(
-            "{name} did not open a new active window within {}s. If it runs on a profile directory \
-             other than its default, pass that directory with --user-data-dir.",
+            "{name} did not open a new window in the running browser within {}s. If it runs on a \
+             profile directory other than its default, pass that directory with --user-data-dir.",
             opts.timeout
         )
     })
@@ -548,12 +607,17 @@ pub(crate) fn open_login(opts: &CaptureOptions, login_url: &Url) {
     if let Some(dir) = &opts.user_data_dir {
         cmd.arg(format!("--user-data-dir={}", dir.display()));
     }
-    let _ = cmd
+    // Reaped on a thread of its own: the launcher exits once it hands the URL to the running
+    // browser, or runs as the browser it started until the user closes it.
+    if let Ok(mut child) = cmd
         .arg(login_url.as_str())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        std::thread::spawn(move || child.wait());
+    }
 }
 
 #[cfg(test)]
