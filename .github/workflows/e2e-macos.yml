@@ -96,11 +96,13 @@ jobs:
               def do_GET(s):
                   s.send_response(200); s.send_header("Content-Type", "application/json"); s.end_headers(); s.wfile.write(b"{\"ok\": true}")
           h.HTTPServer(("127.0.0.1", 8765), H).serve_forever()' &
+          SERVER=$!
           sleep 1
           B="$PWD/target/debug/ssoxy-ui"
           (for i in $(seq 10 40); do sleep 1; screencapture -x -t jpg "$RUNNER_TEMP/shots/03-ui-$i.jpg"; done) &
+          SHOTS=$!
           SSOXY_NOTIFY=always $B run http://127.0.0.1:8765 --browser chrome --launch --user-data-dir "$(mktemp -d)" --token-env T --env SSOXY_PROBE_URL=http://127.0.0.1:8765 -- sh -c "$B probe --bearer-env T --path /data; sleep 15" || true
-          wait
+          wait $SHOTS; kill $SERVER
       # GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
       - name: Run the screen-method cases
         env:
