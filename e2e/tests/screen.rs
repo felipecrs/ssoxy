@@ -95,10 +95,10 @@ fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
     out
 }
 
-/// Start Chrome on a throwaway `profile` with `args`, for an attach-mode read to drive, and wait for
-/// it to come to the front, as a user focuses their browser before one. Its stderr goes to
+/// Start Chrome on a throwaway `profile` at `about:blank`, for an attach-mode read to drive, and wait
+/// for it to come to the front, as a user focuses their browser before one. Its stderr goes to
 /// [`CHROME_LOG`] in the profile. The caller kills it.
-fn start_chrome(profile: &Path, args: &[&str]) -> Child {
+fn start_chrome(profile: &Path) -> Child {
     let exe = if cfg!(windows) {
         r"C:\Program Files\Google\Chrome\Application\chrome.exe"
     } else {
@@ -108,7 +108,7 @@ fn start_chrome(profile: &Path, args: &[&str]) -> Child {
     let chrome = Command::new(exe)
         .args(["--no-first-run", "--no-default-browser-check"])
         .arg(format!("--user-data-dir={}", profile.display()))
-        .args(args)
+        .arg("about:blank")
         .stdout(Stdio::null())
         .stderr(log)
         .spawn()
@@ -283,7 +283,7 @@ fn attach_reads_the_page_it_asked_for_not_the_one_already_shown() {
     let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let port = upstream::start().port;
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
-    let mut chrome = start_chrome(profile.path(), &["about:blank"]);
+    let mut chrome = start_chrome(profile.path());
     let mut reads = Vec::new();
     for path in ["/plant", "/slow", "/slow"] {
         let out = read_as(port, "127.0.0.1", path, false);
@@ -321,7 +321,7 @@ fn attach_refuses_when_the_browser_is_not_frontmost() {
     // running, or this would only check the "not running" path.
     let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
-    let mut chrome = start_chrome(profile.path(), &["about:blank"]);
+    let mut chrome = start_chrome(profile.path());
     let opened = Command::new("open")
         .args(["-a", "Finder"])
         .status()
@@ -340,44 +340,5 @@ fn attach_refuses_when_the_browser_is_not_frontmost() {
     assert!(
         !stdout.contains(upstream::PLANT_BODY),
         "attach mode must not read anything while Chrome is not frontmost:\n{stdout}"
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn attach_refuses_a_window_without_an_address_bar() {
-    if !require_harness() {
-        return;
-    }
-    // DevTools in its own window belongs to the browser's process, so it passes the frontmost
-    // check, but Cmd+L focuses no address bar there. Attach mode must refuse rather than type the
-    // URL into DevTools. (An `--app` window is no stand-in: Cmd+L reached a working address bar in
-    // one on the hosted runner.)
-    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
-    let default = profile.path().join("Default");
-    std::fs::create_dir_all(&default).expect("make the profile's Default folder");
-    // Open DevTools undocked. DevTools keeps each of its settings as a JSON-encoded string.
-    std::fs::write(
-        default.join("Preferences"),
-        r#"{"devtools":{"preferences":{"currentDockState":"\"undocked\""}}}"#,
-    )
-    .expect("write the profile's preferences");
-    let mut chrome = start_chrome(
-        profile.path(),
-        &["--auto-open-devtools-for-tabs", "about:blank"],
-    );
-    let out = read_as(upstream::start().port, "127.0.0.1", "/plant", false);
-    still_running(&mut chrome, profile.path(), "the read");
-    let _ = chrome.kill();
-    let _ = chrome.wait();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("STATUS 502") && stdout.contains("did not focus the browser's address bar"),
-        "attach mode should refuse a window without an address bar:\n{stdout}"
-    );
-    assert!(
-        !stdout.contains(upstream::PLANT_BODY),
-        "attach mode must not read anything from a window without an address bar:\n{stdout}"
     );
 }

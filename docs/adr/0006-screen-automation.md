@@ -182,8 +182,8 @@ The method in full:
    puts the page's URL in its window title, which the window caption on Windows and the
    Accessibility API on macOS both expose, though neither system exposes the page body), so a stale
    previous page or a login redirect to another host is caught before anything is read. In attach
-   mode the tab first goes to `about:blank`, so a view-source page it already showed cannot pass for
-   the new one.
+   mode a tab that already shows a view-source page first goes to `about:blank`, so that page
+   cannot pass for the new one.
 4. Select all and copy with the browser's own `Ctrl+A`/`Ctrl+C`, then read the body off the
    clipboard, not from pixels. A sentinel placed on the clipboard first catches a copy that silently
    did nothing. Validate the body with a JSON parse: a partial or decorated read fails to parse and
@@ -245,8 +245,9 @@ experimental.
 ### Risks settled, and what stays unverified
 
 - Chromium builds web-content accessibility lazily, only once it detects an assistive client, so the
-  first read can come back empty. In attach mode the UI Automation query is itself the trigger and the
-  poll loop covers the delay. (Chromium accessibility docs.)
+  first read can come back empty. That mattered only for the first approach below, which read the
+  page through UI Automation; the clipboard read does not use the page's accessibility tree.
+  (Chromium accessibility docs.)
 - `view-source:` of a large page builds an enormous accessibility tree (reported at ~97k nodes for a
   1 MB page) and is slow, which bounds this to small bodies, the API-response case. (Chromium
   accessibility list.)
@@ -283,8 +284,8 @@ experimental.
   keystrokes, confirm the page from the window title, read the clipboard back) is verified end to
   end: an end-to-end test drives a real Chrome against the fake upstream (one case reads the planted
   body back; two point at redirects, on the same host and to another one, so the title guard reports
-  a logged-out 401 instead of the redirected page's body; one reads through attach mode). It injects keystrokes and needs a real interactive desktop, so a hosted
-  Windows runner cannot run it: the runner will not deliver synthetic keystrokes to a launched window
+  a logged-out 401 instead of the redirected page's body; one reads through attach mode). It injects
+  keystrokes and needs a real interactive desktop, so a hosted Windows runner cannot run it: the runner will not deliver synthetic keystrokes to a launched window
   even once it is foregrounded. It runs instead in a disposable Windows VM, locally and on an Ubuntu
   runner with KVM (`mise run e2e`; see docs/e2e-tests.md), which gives a real console session. The
   cases have been observed green there, locally and on the Ubuntu KVM CI runner. Launch mode
@@ -320,28 +321,23 @@ experimental.
     keystroke burst, that one of them is the frontmost app. So on macOS it refuses rather than type
     the URL into a terminal, and stops if the user switches apps between bursts (it checks again
     before Return). The end-to-end test covers that refusal with Chrome running but not in front.
-  - That check passes any window of the browser's process, including an installed web app's window
-    or DevTools, where `Cmd+L` has no address bar to focus. So after `Cmd+L` attach mode also waits
-    for the focus to land on a text field, by accessibility role, that sits outside any `AXWebArea`.
-    A page cannot place a field outside its web area, and a role is not localized. Launch mode runs
-    the same check. The end-to-end test covers the refusal with a Chrome `--app` window.
-- Attach mode, on both systems: the tab may still show an earlier view-source page, and Chrome keeps
-  a page's title until the next page commits. So on a slow server the old title settled first: a
-  false logged-out, or the previous body for the same URL. Measured before the fix on the hosted
-  macOS runner, two attach reads of a page that answers after 3 seconds with a new body each time
-  both returned the first body. Attach mode now first types a unique `about:blank#<token>` and
-  waits for the title to show it, so the next view-source title can only be the new page's. It
-  waits for that exact URL because a tab already on `about:blank` gave no other sign the navigation
-  had committed, and a URL typed before the commit came out mangled (measured in the Windows VM: two
-  of three reads timed out). The
-  end-to-end test reads a slow page after another one and then again, on Windows and macOS. On
-  Windows attach mode checks that the window it started with stays in the foreground, but not that
-  it is the browser.
+    Once an update replaces the browser's executable on disk, the running browser's path can no
+    longer be read: the hosted runner's Chrome updated itself mid-run, and attach mode reported it
+    not running. The process name is the fallback then.
+  - The frontmost check passes any window of the browser's process, including DevTools in its own
+    window, where `Cmd+L` may focus no address bar. So after `Cmd+L` both modes wait for the focus
+    to land on a text field, by accessibility role, whose parents reach the window without passing
+    an `AXWebArea`. A page cannot place a field outside its web area, a role is not localized, and a
+    walk that stops short counts as a page. Every read in the end-to-end tests passes the check. The
+    refusal is not a stable end-to-end case: an undocked DevTools window was refused in three runs
+    out of four, and in the fourth `Cmd+L` reached the inspected window's address bar, which the
+    check let through. A Chrome `--app` window turned out to have a working address bar. Vivaldi
+    draws its interface as a web page, so the check is skipped for it; not tested.
   - The shortcuts need a Latin keyboard layout. `enigo` turns `l`, `a` and `c` into key codes through
     the active layout, and when that layout has no such key (Russian, Greek and other non-Latin
-    layouts) it falls back to the A key, so Cmd+L and Cmd+C both become Cmd+A. Launch mode then
-    times out; attach mode could type the URL into whatever field has focus in the page. Not tested
-    live; read from `enigo` 0.6.1's source.
+    layouts) it falls back to the A key, so Cmd+L and Cmd+C both become Cmd+A. With focus in the
+    page, the address-bar check then stops both modes before the URL is typed; otherwise the copy
+    times out. Not tested live; read from `enigo` 0.6.1's source.
   - The clipboard caveat on macOS: ssoxy clears the clipboard after the read, even a failed one, but
     a clipboard history or manager may already hold a copy, and with Handoff on, Universal Clipboard
     may already have offered the body to the user's other Apple devices.
@@ -354,6 +350,16 @@ experimental.
     installer, Setup Assistant), and its OpenCore configuration keeps SIP on, which blocks pre-seeding
     the Accessibility grant into the system TCC database. A hosted macOS runner has none of those
     problems.
+- Attach mode, on both systems: the tab may still show an earlier view-source page, and Chrome keeps
+  a page's title until the next page commits, so on a slow server the old title settled first.
+  Measured before the fix with a page that answers after 3 seconds with a new body each time: on
+  macOS a second read of it returned the first body, and on Windows reading it after another page
+  read as logged out. When the tab shows a view-source page, attach mode now first types a unique
+  `about:blank#<token>` and waits for the title to show it, so the next view-source title can only be
+  the new page's. It waits for that exact URL because a URL typed before the `about:blank` commit
+  came out mangled (in the Windows VM, two of three reads timed out). The end-to-end test reads a
+  slow page after another one and then again, on Windows and macOS. On Windows attach mode checks
+  that the window it started with stays in the foreground, but not that it is the browser.
 - Not built: the Linux read path.
 
 ## How the four methods compare

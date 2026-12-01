@@ -90,7 +90,7 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     let timeout_secs = opts.timeout;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     if !opts.launch {
-        leave_page(front, deadline)?;
+        leave_page(target, front, deadline)?;
     }
     front.ensure()?;
     drive_address_bar(&view_source_url(target), front)?;
@@ -134,11 +134,15 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
 /// show an earlier view-source page, and the browser keeps a page's title until the next page
 /// commits, so on a slow server that old title could settle first: a false logged-out, or this
 /// URL's previous body. Once the tab has left it, the next view-source title can only be the new one.
+/// A tab on any other page needs none of this: its title never passes for a view-source page.
 ///
 /// This waits for the title to show this navigation's own `about:blank` URL, not just any page
 /// that is not view-source: typed into before that navigation commits, the address bar is reset
-/// and the next URL lands in it mangled. A tab already on `about:blank` showed exactly that.
-fn leave_page(front: Front, deadline: Instant) -> Result<()> {
+/// and the next URL lands in it mangled.
+fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
+    if window_title(front.hwnd).is_some_and(|t| title_shows(target, &t).is_none()) {
+        return Ok(());
+    }
     let blank = blank_url();
     front.ensure()?;
     drive_address_bar(&blank, front)?;

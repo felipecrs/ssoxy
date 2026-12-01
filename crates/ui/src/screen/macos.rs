@@ -4,9 +4,9 @@
 //! clipboard (`arboard`). See ADR 0006.
 //!
 //! The title is read through the Accessibility API (AXUIElement), which needs only the
-//! Accessibility grant that typing needs anyway. It is Chrome's accessible window title, the one UI
-//! Automation reports on Windows too (`view-source:<host/path> - Google Chrome`), and [`title_shows`]
-//! checks it. The page body is never read from the accessibility tree: the clipboard read is the one
+//! Accessibility grant that typing needs anyway. It is Chrome's accessible window title, the same
+//! text as the window caption the Windows read uses (`view-source:<host/path> - Google Chrome`), and
+//! [`title_shows`] checks it. The page body is never read from the accessibility tree: the clipboard read is the one
 //! Windows verified, and it does not depend on how a browser exposes its web content.
 //!
 //! The browser window is always found by its process, never by title, so a redirect to a login page
@@ -55,11 +55,16 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
             // alone is not enough: on the hosted runner the tab was still "Untitled" by then.
             std::thread::sleep(Duration::from_millis(1500));
             focus_launched_app(pid, &host, opts.timeout)?;
-            Front { pid, reclaim: true }
+            Front {
+                pid,
+                reclaim: true,
+                browser: opts.browser,
+            }
         } else {
             Front {
                 pid: frontmost_instance(opts.browser)?,
                 reclaim: false,
+                browser: opts.browser,
             }
         };
         drive_and_read(target, &host, opts, front)
@@ -78,7 +83,7 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     let timeout_secs = opts.timeout;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     if !opts.launch {
-        leave_page(front, deadline)?;
+        leave_page(target, front, deadline)?;
     }
     front.ensure()?;
     drive_address_bar(&view_source_url(target), front)?;
@@ -121,11 +126,15 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
 /// show an earlier view-source page, and the browser keeps a page's title until the next page
 /// commits, so on a slow server that old title could settle first: a false logged-out, or this
 /// URL's previous body. Once the tab has left it, the next view-source title can only be the new one.
+/// A tab on any other page needs none of this: its title never passes for a view-source page.
 ///
 /// This waits for the title to show this navigation's own `about:blank` URL, not just any page
 /// that is not view-source: typed into before that navigation commits, the address bar is reset
-/// and the next URL lands in it mangled. A tab already on `about:blank` showed exactly that.
-fn leave_page(front: Front, deadline: Instant) -> Result<()> {
+/// and the next URL lands in it mangled.
+fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
+    if window_title(front.pid).is_some_and(|t| title_shows(target, &t).is_none()) {
+        return Ok(());
+    }
     let blank = blank_url();
     front.ensure()?;
     drive_address_bar(&blank, front)?;
@@ -197,7 +206,14 @@ fn command(enigo: &mut Enigo, key: char) -> Result<()> {
 fn drive_address_bar(url: &str, front: Front) -> Result<()> {
     let mut enigo = input()?;
     command(&mut enigo, 'l')?;
-    wait_for_address_bar(front.pid)?;
+    // Vivaldi draws its interface as a web page, so its address bar sits under an `AXWebArea` like
+    // any page's field, and the check cannot tell them apart there.
+    if front.browser != BrowserKind::Vivaldi {
+        wait_for_address_bar(front.pid)?;
+        // The address bar keeps its focus inside the browser after the user switches apps, so
+        // check the front again after the wait.
+        front.ensure()?;
+    }
     enigo
         .text(url)
         .map_err(|e| anyhow!("typing the URL failed: {e}"))?;
@@ -209,24 +225,24 @@ fn drive_address_bar(url: &str, front: Front) -> Result<()> {
 
 /// Wait for `Cmd+L` to focus app `pid`'s address bar: a text field in the browser's own window, not
 /// in a web page. It is told apart by accessibility role, which no page can fake outside its
-/// `AXWebArea` and no language changes. A window with no address bar, such as an installed web
-/// app's or DevTools, never gets there, so ssoxy stops before typing the URL into it.
+/// `AXWebArea` and no language changes. A window with no address bar, such as DevTools, never gets
+/// there, so ssoxy stops before typing the URL into it.
 fn wait_for_address_bar(pid: i32) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let seen = focus(pid);
-        if matches!(&seen, Some((role, false)) if role == "AXTextField") {
+        if matches!(&seen, Some((role, true)) if role == "AXTextField") {
             return Ok(());
         }
         if Instant::now() >= deadline {
             let what = match seen {
-                Some((role, true)) => format!("{role} in a web page"),
-                Some((role, false)) => role,
+                Some((role, true)) => role,
+                Some((role, false)) => format!("{role}, not in the browser's own interface"),
                 None => "nothing".to_owned(),
             };
             bail!(
                 "Cmd+L did not focus the browser's address bar (focus is on {what}), so ssoxy did \
-                 not type the URL. The frontmost window may be an installed web app or DevTools; \
+                 not type the URL. The frontmost window may be DevTools or an installed web app; \
                  focus a normal browser window."
             );
         }
@@ -234,24 +250,27 @@ fn wait_for_address_bar(pid: i32) -> Result<()> {
     }
 }
 
-/// What has keyboard focus in app `pid`: its accessibility role, and whether it sits in a web page
-/// (under an `AXWebArea`). `None` when nothing has focus.
+/// What has keyboard focus in app `pid`: its accessibility role, and whether it sits in the
+/// browser's own interface, which takes reaching the window without passing an `AXWebArea`. A walk
+/// that stops short (an error, a timeout) proves nothing, so it counts as not. `None` when nothing
+/// has focus.
 fn focus(pid: i32) -> Option<(String, bool)> {
     let mut element = copy_attr(&app(pid), "AXFocusedUIElement")?
         .downcast::<AXUIElement>()
         .ok()?;
     let focused = role(&element)?;
-    // Walk up to the window; bounded in case an accessibility tree loops.
+    // Bounded in case an accessibility tree loops.
     for _ in 0..64 {
         let Some(parent) =
             copy_attr(&element, "AXParent").and_then(|p| p.downcast::<AXUIElement>().ok())
         else {
             break;
         };
-        if role(&parent).as_deref() == Some("AXWebArea") {
-            return Some((focused, true));
+        match role(&parent).as_deref() {
+            Some("AXWindow") => return Some((focused, true)),
+            Some("AXWebArea") => break,
+            _ => element = parent,
         }
-        element = parent;
     }
     Some((focused, false))
 }
@@ -326,6 +345,7 @@ struct Front {
     /// Launch mode owns the browser it opened, so it may take the front back after a transient
     /// focus steal. Attach mode never moves focus itself.
     reclaim: bool,
+    browser: BrowserKind,
 }
 
 impl Front {
@@ -426,7 +446,19 @@ fn browser_pids(kind: BrowserKind) -> Vec<i32> {
         let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // SAFETY: the buffer is PROC_PIDPATHINFO_MAXSIZE long, as proc_pidpath requires.
         let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-        usize::try_from(len).is_ok_and(|len| path[..len].ends_with(exe.as_bytes()))
+        match usize::try_from(len) {
+            Ok(len) if len > 0 => path[..len].ends_with(exe.as_bytes()),
+            // The path is gone once an update replaces the browser's executable on disk, which
+            // leaves the running browser waiting for a relaunch (seen on the hosted runner, where
+            // Chrome updated itself mid-run). Fall back to the process name then.
+            _ => {
+                let mut name = [0u8; 64];
+                // SAFETY: the buffer is `name.len()` long, and the call writes at most that many.
+                let len =
+                    unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+                usize::try_from(len).is_ok_and(|len| name[..len] == *app_name(kind).as_bytes())
+            }
+        }
     });
     pids
 }

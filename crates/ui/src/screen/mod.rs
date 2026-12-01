@@ -34,7 +34,7 @@ pub struct ScreenOptions {
     /// if focus moves. On Windows it checks before each keystroke burst that the window focused at
     /// the start is still in the foreground, but cannot tell whether that window is the browser. On
     /// macOS it checks that this browser is the frontmost app and that `Cmd+L` focused its address
-    /// bar, so it refuses a terminal, an installed web app's window or DevTools.
+    /// bar, so it refuses a terminal or a DevTools window where Cmd+L reaches no address bar.
     pub browser: BrowserKind,
     /// Seconds to wait for the page to load and its body to be copied.
     pub timeout: u64,
@@ -153,11 +153,9 @@ fn inner_url(omnibox: &str) -> Option<&str> {
 /// path and query, normalized). The read is trusted only when this holds, so a plain page, a stale
 /// previous page or a login redirect to another host is caught before the body is read, not after.
 ///
-/// This accepts two forms of the shown value. The browser frame's omnibox exposes the full URL with
-/// its scheme (`view-source:http://host/path`); the window title exposes the same page with the
-/// scheme stripped (`view-source:host/path`). When the scheme is absent, the target's is assumed, so
-/// a caller can pass whichever the browser actually exposes.
-pub fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
+/// The window title usually shows the page with its scheme stripped (`view-source:host/path`), but
+/// keeps `https://`; when the scheme is absent, the target's is assumed.
+fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
     let Some(inner) = inner_url(omnibox) else {
         return false;
     };
@@ -173,8 +171,8 @@ pub fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
 /// the title is not a view-source page (the navigation has not landed yet), `Some(false)` when it
 /// shows another one (a redirect, a login page), `Some(true)` when it shows this one.
 ///
-/// Chrome's accessible window title, which is what UI Automation and the macOS Accessibility API
-/// report, is the tab title, then ` - Google Chrome`, then ` - <profile>` for a named profile. A
+/// Chrome's window title, as the Windows caption and the macOS Accessibility API report it, is the
+/// tab title, then ` - Google Chrome`, then ` - <profile>` for a named profile. A
 /// view-source tab's title is its URL, which can itself hold ` - ` because Chrome shows `%20` as a
 /// space. So rather than guess how many suffixes follow, try each cut at a ` - ` from the right.
 /// The cost: a page whose URL is the target's plus ` - <more>` also matches, which takes a redirect

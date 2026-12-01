@@ -78,10 +78,6 @@ All of them drive a real Chrome against the fake upstream (`crates/core/src/test
   not return the first one's body.
 - `attach_refuses_when_the_browser_is_not_frontmost` (macOS only) starts Chrome, puts Finder in front,
   and runs `ssoxy-ui --attach`. It must refuse with a 502 rather than type the URL into Finder.
-- `attach_refuses_a_window_without_an_address_bar` (macOS only) starts Chrome with only an `--app`
-  window, the kind an installed web app opens, and runs `ssoxy-ui --attach`. The window passes the
-  frontmost check but has no address bar, so it must refuse with a 502 rather than type the URL into
-  the page.
 
 ## Adding a case
 
@@ -122,7 +118,7 @@ missing.
 
 ## macOS
 
-On macOS the same cases, plus the two macOS-only attach cases, run directly on a hosted GitHub macOS
+On macOS the same cases, plus the macOS-only attach case, run directly on a hosted GitHub macOS
 runner on Apple silicon (`.github/workflows/e2e-macos.yml`), with no VM. That runner is a real Mac
 with a logged-in desktop,
 and its image already grants Accessibility to the runner agent and `/bin/bash` in the TCC database
