@@ -408,17 +408,52 @@ fn bring_to_front(pid: i32) {
 /// through its `AXFrontmost` attribute. Measured on a hosted runner, the alternatives fail: the
 /// system-wide `AXFocusedApplication` returned `kAXErrorCannotComplete`, and
 /// `NSWorkspace.frontmostApplication` went stale in this process, which never runs a main run loop.
+/// A busy browser can miss the one-second AX timeout, though: on the runner Chrome read as not
+/// frontmost while Launch Services named that same Chrome, pid included, as the app in front. So a
+/// "no" is checked there.
 fn is_frontmost(pid: i32) -> bool {
     copy_attr(&app(pid), "AXFrontmost")
         .and_then(|v| v.downcast::<CFBoolean>().ok())
         .is_some_and(|v| v.as_bool())
+        || front_pid() == Some(pid)
+}
+
+/// The PID of the app in front as Launch Services (`lsappinfo`) sees it.
+fn front_pid() -> Option<i32> {
+    let run = |args: &[&str]| {
+        std::process::Command::new("lsappinfo")
+            .args(args)
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+    };
+    pid_in(&run(&["info", run(&["front"])?.trim()])?)
+}
+
+/// The `pid = <n>` field of `lsappinfo info` output.
+fn pid_in(info: &str) -> Option<i32> {
+    info.split("pid = ")
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// Attach mode: the PID of the running instance of `kind` that is frontmost. Attach mode types into
 /// the frontmost app, so if that is not the named browser (a terminal, a chat app) this refuses
 /// rather than typing the URL into it.
 fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
-    let pids = browser_pids(kind);
+    // One listing missed a running browser in some runner runs, so list again for a few seconds
+    // before calling it not running.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let pids = loop {
+        let pids = browser_pids(kind);
+        if !pids.is_empty() || Instant::now() >= deadline {
+            break pids;
+        }
+        std::thread::sleep(POLL);
+    };
     if pids.is_empty() {
         bail!(
             "{} is not running, so ssoxy did not type anything. Open it, focus its window and keep \
@@ -442,14 +477,20 @@ fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
 /// running-application lists update only on a main run loop, which this process never runs.
 fn browser_pids(kind: BrowserKind) -> Vec<i32> {
     let exe = format!("/{0}.app/Contents/MacOS/{0}", app_name(kind));
-    // SAFETY: with a null buffer, proc_listallpids returns how many processes there are.
-    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    // Room for processes started between the two calls.
-    let mut pids = vec![0i32; usize::try_from(count).unwrap_or(0) + 64];
-    let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(0);
-    // SAFETY: the buffer is `bytes` long, and the call writes at most that many.
-    let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-    pids.truncate(usize::try_from(listed).unwrap_or(0));
+    // Grow the buffer until the list fits, rather than trusting a sizing call first: sized that way,
+    // the running browser was missing from the list in some runs on the hosted runner.
+    let mut pids = vec![0i32; 4096];
+    loop {
+        let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(i32::MAX);
+        // SAFETY: the buffer is `bytes` long, and the call writes at most that many.
+        let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        let listed = usize::try_from(listed).unwrap_or(0);
+        if listed < pids.len() {
+            pids.truncate(listed);
+            break;
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
     pids.retain(|&pid| {
         let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // SAFETY: the buffer is PROC_PIDPATHINFO_MAXSIZE long, as proc_pidpath requires.
@@ -585,5 +626,24 @@ mod tests {
         assert!(waited >= Duration::from_secs(3), "gave up after {waited:?}");
         assert!(waited < Duration::from_secs(5), "overran to {waited:?}");
         assert!(err.to_string().contains("focus is on nothing"), "{err}");
+    }
+
+    #[test]
+    fn pid_is_read_from_lsappinfo_info() {
+        let info = r#""Google Chrome" ASN:0x0-0x5a05a:
+    bundleID="com.google.Chrome"
+    executable path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    pid = 1234 type="Foreground" flavor=3 Version="158.0.8127.37" fileType="APPL" Arch=ARM64
+    parentASN="loginwindow" ASN:0x0-0x1d01d:
+"#;
+        assert_eq!(pid_in(info), Some(1234));
+        assert_eq!(pid_in(""), None);
+    }
+
+    /// Runs on CI's macOS runner, which has a logged-in desktop, so the parse meets real output.
+    #[test]
+    #[ignore = "needs a logged-in macOS desktop"]
+    fn launch_services_names_a_front_app() {
+        assert!(front_pid().is_some_and(|pid| pid > 0));
     }
 }

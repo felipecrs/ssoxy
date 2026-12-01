@@ -209,7 +209,11 @@ test drives only Chrome. On macOS it needs the Accessibility permission for the 
 (your terminal, or the app that starts ssoxy-ui), and macOS asks for it the first time. That grant
 covers everything the app runs, not only ssoxy-ui. The shortcuts it sends (Cmd+L, Cmd+A, Cmd+C)
 need a keyboard layout with Latin letters; with a Russian, Greek or other non-Latin layout active,
-switch layouts first.
+switch layouts first. In attach mode on macOS it types into whichever window of the browser has
+focus at each step, not a window fixed when the read starts, so keep the window you want read in
+front until the read ends. Switching to another window of the same browser mid-read moves the
+keystrokes there, and that window loads the page. The read is still checked against the requested
+URL, so it does not return another page's body.
 
 When ssoxy finds no session, it stops and lists every profile it checked and what went
 wrong with each. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
