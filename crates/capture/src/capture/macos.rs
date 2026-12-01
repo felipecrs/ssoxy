@@ -537,29 +537,36 @@ impl Front {
     #[track_caller]
     fn ensure(self) -> Result<()> {
         let at = std::panic::Location::caller().line();
-        if is_frontmost(self.pid) {
+        if in_front(self.pid) {
             return Ok(());
         }
         if self.reclaim {
             bring_to_front(self.pid);
             std::thread::sleep(POLL);
-            if is_frontmost(self.pid) {
+            if in_front(self.pid) {
                 return Ok(());
             }
         }
+        let (name, pid) = front_app().unwrap_or_else(|| ("another app".to_owned(), 0));
         bail!(
-            "the browser (pid {}) is no longer the frontmost app, {} is, so ssoxy stopped rather \
-             than send keys or clicks to another app; leave it alone while the capture runs \
-             (check at macos.rs:{at})",
+            "the browser (pid {}) is no longer the frontmost app, {name} (pid {pid}) is, so ssoxy \
+             stopped rather than send keys or clicks to another app; leave it alone while the \
+             capture runs (check at macos.rs:{at})",
             self.pid,
-            front_app()
         );
     }
 }
 
-/// The app in front, by name and pid, for the error when it is not the browser. AppKit's frontmost
-/// app goes stale in a process with no run loop, so this asks Launch Services' `lsappinfo`.
-fn front_app() -> String {
+/// Whether app `pid` is in front. `AXFrontmost` answers fast, but a busy browser can miss the
+/// one-second AX timeout: on the runner it reported Chrome as not frontmost while Launch Services
+/// named that same Chrome, pid included, as the app in front. So a "no" is checked there.
+fn in_front(pid: i32) -> bool {
+    is_frontmost(pid) || front_app().is_some_and(|(_, p)| p == pid)
+}
+
+/// The app in front, by name and pid, as Launch Services (`lsappinfo`) sees it. AppKit's frontmost
+/// app goes stale in a process with no run loop.
+fn front_app() -> Option<(String, i32)> {
     let run = |args: &[&str]| {
         std::process::Command::new("lsappinfo")
             .args(args)
@@ -567,17 +574,17 @@ fn front_app() -> String {
             .ok()
             .and_then(|o| String::from_utf8(o.stdout).ok())
     };
-    let info = run(&["front"])
-        .and_then(|asn| run(&["info", asn.trim()]))
-        .unwrap_or_default();
+    let info = run(&["info", run(&["front"])?.trim()])?;
     // The first line is `"<name>" ASN:…`; a later one holds `pid = <n>`.
-    let name = info.split('"').nth(1).unwrap_or("another app");
+    let name = info.split('"').nth(1)?.to_owned();
     let pid = info
         .split("pid = ")
-        .nth(1)
-        .and_then(|s| s.split_whitespace().next())
-        .unwrap_or("?");
-    format!("{name} (pid {pid})")
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    Some((name, pid))
 }
 
 /// An input injector, or a clear error when macOS has not granted Accessibility. `enigo` shows the

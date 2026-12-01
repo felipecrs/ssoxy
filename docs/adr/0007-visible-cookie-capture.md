@@ -242,14 +242,20 @@ with a scripted probe before the backend was written, and it ports with these di
   capture URL and for the page's URL after a redirect, and asks Chrome to open the element's own
   context menu with `AXShowMenu`. A right-click at the element's AX frame missed on the runner:
   the name read at y=389 while right-clicks at 374 and 398 opened the column header's menu, so the
-  AX frame was most likely about 24 px above where DevTools drew the row. The right-click scan stays
-  as the fallback when no such text turns up.
+  AX frame was most likely about 24 px above where DevTools drew the row. The text is looked up again
+  right before `AXShowMenu`, because DevTools re-renders a row as its request finishes: an element
+  found a moment earlier answered `kAXErrorInvalidUIElement`. The right-click scan stays as the
+  fallback when no such text turns up.
 - A menu counts as the row's only when "Copy as cURL" is in it. A closed submenu's items are already
   in the AX tree (the column header menu showed its Waterfall submenu's "Latency"), and an Elements
   node's menu also has a "Copy" submenu.
 - When no row turns up within 5 seconds of the reload, ssoxy runs "Show Network" and the reload
   again, up to three times. On the runner DevTools sometimes stayed on the Elements panel after the
   command menu (the scan then opened Styles-pane menus), and a reload sometimes left the log empty.
+- The front check asks Chrome for `AXFrontmost` and, when that says no, Launch Services
+  (`lsappinfo front`). On the runner `AXFrontmost` reported Chrome as not frontmost right after the
+  reload, while Launch Services named that same Chrome, pid included, as the app in front; a busy
+  browser can miss the one-second AX timeout ssoxy sets.
 - In the fallback scan, the click check asks the Accessibility API for the window under the point
   and clicks only when it is DevTools' own. An open menu is in no window, so a right-click never
   lands on one: context-menu items are chosen on right-button release, and a menu that opened late
