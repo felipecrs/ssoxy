@@ -1,6 +1,6 @@
 //! `ssoxy-ui`: the screen method binary (experimental). Parse its CLI, build the screen Upstream,
 //! and hand off to core. The screen method drives the browser's address bar and reads the body off
-//! the clipboard; it is a Windows-only prototype that steals keyboard focus while it runs.
+//! the clipboard; it is a Windows and macOS prototype that steals keyboard focus while it runs.
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
@@ -17,7 +17,8 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Run a command with a loopback proxy that fetches each GET for TARGET through your browser's
-    /// address bar. Experimental, Windows only, GET only; see docs/adr/0006-screen-automation.md.
+    /// address bar. Experimental, Windows and macOS only, GET only; see
+    /// docs/adr/0006-screen-automation.md.
     Run(RunCmd),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
@@ -35,8 +36,8 @@ struct ScreenCli {
     /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
     #[arg(long, default_value_t = 20)]
     timeout: u64,
-    /// Drive your focused browser window: type Ctrl+L, the URL and Enter into it. Opt-in and
-    /// risky (read the warning it prints). Mutually exclusive with --launch.
+    /// Drive your focused browser window: type Ctrl+L (Cmd+L on macOS), the URL and Enter into it.
+    /// Opt-in and risky (read the warning it prints). Mutually exclusive with --launch.
     #[arg(long)]
     attach: bool,
     /// Open a browser window on the URL instead of typing into a focused one. Pass --user-data-dir
@@ -88,10 +89,10 @@ fn dispatch(cli: Cli) -> Result<u8> {
             }
             if s.attach {
                 eprintln!(
-                    "ssoxy-ui: WARNING: --attach types Ctrl+L, the URL and Enter into whatever \
-                     window is focused. If that is your terminal or chat app, the URL runs as a \
-                     command or is sent as a message. Focus the target browser window and keep it \
-                     focused while ssoxy runs."
+                    "ssoxy-ui: WARNING: --attach types Ctrl+L (Cmd+L on macOS), the URL and Enter \
+                     into whatever window is focused. If that is your terminal or chat app, the URL \
+                     runs as a command or is sent as a message. Focus the target browser window and \
+                     keep it focused while ssoxy runs."
                 );
             }
             let opts = ScreenOptions {

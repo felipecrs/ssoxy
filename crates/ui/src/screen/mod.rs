@@ -7,17 +7,20 @@
 //! copied with the browser's own Ctrl+A/Ctrl+C and read off the clipboard, not from pixels.
 //! `HttpOnly` blocks `document.cookie`, not the cookie being sent, which is why this works without
 //! ever touching the cookie store. Chrome does not expose the page body to UI Automation, but the
-//! browser frame is, so the omnibox URL is read from UIA to confirm the page and settle the load.
+//! browser window's title carries the page's URL, so the title is read (UI Automation on Windows,
+//! the Accessibility API on macOS) to confirm the page and settle the load.
 //!
 //! The envelope is narrow and honest: GET only (the address bar cannot POST, set headers or send
 //! a body), body only (no status line, no response headers), one request at a time, slow, and it
-//! steals keyboard focus while it runs. The prototype is Windows only and validates JSON bodies, so
-//! a bad or partial read is caught by `serde_json` rather than trusted blind.
+//! steals keyboard focus while it runs. The prototype runs on Windows and macOS and validates JSON
+//! bodies, so a bad or partial read is caught by `serde_json` rather than trusted blind.
 use anyhow::Result;
 use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use url::Url;
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -61,12 +64,16 @@ pub fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     {
         windows::fetch(target, opts)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::fetch(target, opts)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (target, opts);
         anyhow::bail!(
-            "the screen method is only implemented on Windows in this prototype (see ADR 0006); \
-             use one of the other methods on this platform"
+            "the screen method is only implemented on Windows and macOS in this prototype (see \
+             ADR 0006); use one of the other methods on this platform"
         )
     }
 }
