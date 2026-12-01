@@ -33,7 +33,7 @@ window title, read the body, parse it as JSON) and swaps the means:
 1. Keys go through the RemoteDesktop portal, keyboard only, as keysyms (`NotifyKeyboardKeysym`).
    The session asks to persist until revoked, and the portal's restore token is kept in
    `$XDG_STATE_HOME/ssoxy/<binary>.remote-desktop-token` (mode 0600), so the desktop's dialog shows
-   once. One session serves every read of a run.
+   once. Each read holds a session only while it runs.
 2. Everything is read over AT-SPI: the browser window's title and whether it is the active window,
    the focused address bar and its text, and the view-source page's text. Nothing passes through
    the clipboard.
@@ -108,10 +108,11 @@ The first read of a run starts the portal session, and the desktop shows its dia
 | GNOME 50 (xdg-desktop-portal-gnome) | "Remote Desktop" | turn on "Allow Remote Interaction", then "Share" (Share stays disabled until then) | "Remember This Selection", on by default |
 | KDE Plasma 6.6 (xdg-desktop-portal-kde 6.6.7) | "Remote Control" | "Approve" | "Allow restoring on future sessions", on by default |
 
-With the restore token, later runs start without a dialog: in each e2e run, one dialog was answered
-for all the separate `ssoxy-ui` processes the cases start. A refused dialog stops the read with an
-error that says so. The session ends when ssoxy exits, and the user can end it earlier from the
-desktop; ssoxy then starts a new one on the next read.
+With the restore token, later sessions start without a dialog: in each e2e run, one dialog was
+answered for all the reads of all the separate `ssoxy-ui` processes the cases start, and deleting the
+token brought the dialog back, on both desktops. A refused dialog stops the read with an error that
+says so. Each read starts its own session and ends it when done, so the desktop shows that it is
+being controlled only while ssoxy types.
 
 ## Support
 
