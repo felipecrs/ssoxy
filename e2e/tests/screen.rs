@@ -36,17 +36,23 @@ fn ui_bin() -> PathBuf {
 }
 
 /// Run `ssoxy-ui` against the fake upstream's `path`, reading it back through the probe client.
+///
+/// `ssoxy-ui run <origin>` serves a loopback proxy; the screen method fetches `<origin>` plus each
+/// proxied request's path. The probe is the client: `--env SSOXY_PROBE_URL=<origin>` names the proxy
+/// (ssoxy rewrites that origin to the proxy's address when it spawns the probe, and refuses to run if
+/// the origin appears nowhere in the command), and `--path` picks which page to GET.
 fn read_through_browser(path: &str) -> Output {
     let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let up = upstream::start();
-    let target = format!("{}{path}", up.origin());
+    let origin = up.origin();
+    let probe_url = format!("SSOXY_PROBE_URL={origin}");
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
     let bin = ui_bin();
     let bin_str = bin.to_str().expect("ssoxy-ui path is not UTF-8");
     let out = Command::new(&bin)
         .args([
             "run",
-            &target,
+            &origin,
             "--browser",
             "chrome",
             "--launch",
@@ -55,11 +61,15 @@ fn read_through_browser(path: &str) -> Output {
             "--token-env",
             "SSOXY_TOKEN",
             "--no-open",
+            "--env",
+            &probe_url,
             "--",
             bin_str,
             "probe",
             "--bearer-env",
             "SSOXY_TOKEN",
+            "--path",
+            path,
         ])
         .env("SSOXY_TOKEN", "e2e-token")
         .stdin(Stdio::null())
