@@ -1,0 +1,55 @@
+# TEMPORARY: A/B stress loop for forwards_shutdown_signal_to_child on macOS. Removed before the PR.
+name: signal-loop
+on:
+  push:
+    branches: [signal-test-flake]
+jobs:
+  loop:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      RUNS: "150"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@v5
+      - name: Build the test from master (before) and from this branch (after)
+        run: |
+          git worktree add ../before origin/master
+          mise exec -- cargo test --locked --manifest-path ../before/Cargo.toml -p ssoxy-cookies --test e2e --no-run
+          mise exec -- cargo test --locked -p ssoxy-cookies --test e2e --no-run
+      - name: Loop both, interleaved, at three load levels
+        run: |
+          before=$(ls ../before/target/debug/deps/e2e-* | grep -v '\.d$')
+          after=$(ls target/debug/deps/e2e-* | grep -v '\.d$')
+          cat > one.sh <<'EOF'
+          #!/bin/bash
+          # one.sh <side> <test binary> [prefix...]: run the signal test once.
+          side=$1 bin=$2; shift 2
+          if out=$("$@" "$bin" forwards_shutdown_signal_to_child --exact 2>&1); then
+            echo "$side pass"
+          else
+            echo "$side fail: $(grep -m1 -E 'exit code|never started|promptly|panicked' <<<"$out")"
+          fi
+          EOF
+          chmod +x one.sh
+          ncpu=$(sysctl -n hw.ncpu)
+          echo "cpus: $ncpu, runs per side per level: $RUNS, 6 at a time"
+          hogs() { for _ in $(seq $((2 * ncpu))); do yes > /dev/null & done; }
+          level() { # level <name> [prefix...]
+            name=$1; shift
+            start=$SECONDS
+            for _ in $(seq "$RUNS"); do echo "before $before $*"; echo "after $after $*"; done |
+              xargs -P 6 -L 1 ./one.sh > "$name.txt"
+            for side in before after; do
+              echo "$name $side: $(grep -c "^$side fail" "$name.txt")/$RUNS failed ($((SECONDS - start)) s for both)"
+            done | tee -a summary.txt
+            grep fail "$name.txt" | sort | uniq -c | head -5
+          }
+          level idle
+          hogs
+          level cpu-hogs
+          level cpu-hogs+nice nice -n 20
+          kill $(jobs -p) 2>/dev/null || true
+          { echo '```'; cat summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
