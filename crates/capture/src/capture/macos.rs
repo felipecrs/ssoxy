@@ -11,8 +11,7 @@
 //! accessibility (`AXEnhancedUserInterface`, as VoiceOver does); DevTools' web area then shows up
 //! with its `devtools://` URL, and each element's CSS classes as `AXDOMClassList`.
 use crate::capture::{
-    CaptureOptions, Captured, ClipboardGuard, browser_name, is_copy_as_curl_bash, is_show_network,
-    request_name,
+    CaptureOptions, Captured, ClipboardGuard, is_copy_as_curl_bash, is_show_network, request_name,
 };
 use crate::curl;
 use anyhow::{Context, Result, anyhow, bail};
@@ -75,7 +74,7 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
 /// Navigate the frontmost window to the capture URL, open DevTools on the Network panel, reload so
 /// the request is recorded with the headers actually sent, and copy that request as cURL.
 fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
-    let name = browser_name(opts.browser);
+    let name = opts.browser.name();
     let step = Duration::from_secs(opts.timeout.max(1));
     let window =
         focused_window(front.pid).ok_or_else(|| anyhow!("{name} has no window to drive"))?;
@@ -439,7 +438,7 @@ fn open_window_in_running_browser(
     opts: &CaptureOptions,
     opened: &mut Option<CFRetained<AXUIElement>>,
 ) -> Result<i32> {
-    let name = browser_name(opts.browser);
+    let name = opts.browser.name();
     // Listed a few times before giving up: in some runner runs one listing missed a browser that
     // was running.
     let pids = wait_for(Instant::now() + Duration::from_secs(3), || {
@@ -637,7 +636,7 @@ fn launch(kind: BrowserKind, user_data_dir: Option<&Path>, url: &str) -> Result<
 
 /// Wait for the launched browser to show a window, then bring it to the front.
 fn focus_launched_app(pid: i32, opts: &CaptureOptions) -> Result<()> {
-    let name = browser_name(opts.browser);
+    let name = opts.browser.name();
     let deadline = Instant::now() + Duration::from_secs(opts.timeout.max(1));
     wait_for(deadline, || focused_window(pid))
         .ok_or_else(|| anyhow!("the launched {name} never showed a window to drive"))?;
@@ -839,7 +838,7 @@ fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
         .with_context(|| {
             format!(
                 "could not find {} in /Applications or ~/Applications",
-                browser_name(kind)
+                kind.name()
             )
         })
 }

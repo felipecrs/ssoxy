@@ -16,6 +16,19 @@ pub enum BrowserKind {
     Vivaldi,
 }
 
+impl BrowserKind {
+    /// The browser's name as the user knows it, for messages: Chrome, Edge, ...
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Chrome => "Chrome",
+            Self::Edge => "Edge",
+            Self::Brave => "Brave",
+            Self::Chromium => "Chromium",
+            Self::Vivaldi => "Vivaldi",
+        }
+    }
+}
+
 /// The method-independent `run` arguments: the target, how the child is wired to the proxy, and the
 /// hidden test hooks. A binary flattens this and adds its own method flags (which browser, which
 /// mode, ...) alongside it.

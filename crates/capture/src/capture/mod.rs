@@ -164,16 +164,6 @@ pub fn check_capture_url(target: &Url, capture_url: &Url) -> Result<()> {
     Ok(())
 }
 
-pub fn browser_name(kind: BrowserKind) -> &'static str {
-    match kind {
-        BrowserKind::Chrome => "Chrome",
-        BrowserKind::Edge => "Edge",
-        BrowserKind::Brave => "Brave",
-        BrowserKind::Chromium => "Chromium",
-        BrowserKind::Vivaldi => "Vivaldi",
-    }
-}
-
 /// The executable file name of `kind`, used to tell its windows from any other app's before a
 /// single key is sent.
 pub fn browser_exe_name(kind: BrowserKind) -> &'static str {

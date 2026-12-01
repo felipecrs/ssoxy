@@ -6,8 +6,8 @@
 //! its own context menu opened with UIA's ShowContextMenu, "Copy as cURL (bash)" chosen by name in
 //! Chrome's native menu, and the command read off the clipboard. No mouse is involved.
 use crate::capture::{
-    CaptureOptions, Captured, ClipboardGuard, browser_name, has_class, is_browser_process,
-    is_copy_as_curl_bash, is_show_network,
+    CaptureOptions, Captured, ClipboardGuard, has_class, is_browser_process, is_copy_as_curl_bash,
+    is_show_network,
 };
 use crate::curl;
 use anyhow::{Result, anyhow, bail};
@@ -96,7 +96,7 @@ fn confirm_foreground(w: HWND, opts: &CaptureOptions) -> Result<()> {
         bail!(
             "{}'s capture window lost the foreground, so ssoxy stopped rather than send keys \
              or open menus elsewhere; leave the window alone while the capture runs",
-            browser_name(opts.browser)
+            opts.browser.name()
         );
     }
     Ok(())
@@ -105,7 +105,7 @@ fn confirm_foreground(w: HWND, opts: &CaptureOptions) -> Result<()> {
 /// Navigate `window` to the capture URL, open DevTools on the Network panel, reload so the request
 /// is recorded with the headers actually sent, and copy that request as cURL.
 fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
-    let name = browser_name(opts.browser);
+    let name = opts.browser.name();
     let step = Duration::from_secs(opts.timeout.max(1));
     let pid = window_pid(window);
 
@@ -540,7 +540,7 @@ fn open_window_in_running_browser(
     opts: &CaptureOptions,
     opened: &mut Option<HWND>,
 ) -> Result<HWND> {
-    let name = browser_name(opts.browser);
+    let name = opts.browser.name();
     let existing = browser_windows(opts);
     if existing.is_empty() {
         bail!("{name} is not running with a window open; start it and log in, or use --launch");

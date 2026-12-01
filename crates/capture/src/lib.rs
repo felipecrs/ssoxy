@@ -18,7 +18,7 @@ pub mod curl;
 pub use capture::CaptureOptions;
 
 use anyhow::{Result, bail};
-use capture::{Captured, browser_name};
+use capture::Captured;
 use ssoxy_core::cookie::{CookieSource, Found, NoCookies};
 use ssoxy_core::notify;
 use std::sync::Mutex;
@@ -63,7 +63,7 @@ impl CookieSource for CaptureSource {
         }
         let first = last.is_none();
         let site = self.opts.capture_url.origin().ascii_serialization();
-        let name = browser_name(self.opts.browser);
+        let name = self.opts.browser.name();
         notify::heads_up(&format!(
             "about to type into {name} for a few seconds to copy your {site} session; leave the \
              keyboard and mouse alone until ssoxy says it is done"
@@ -109,7 +109,7 @@ fn copied(found: &Found, site: &str, browser: &str) -> String {
 impl CaptureSource {
     /// Drive the browser once and turn what DevTools copied into cookies for `target`.
     fn copy(&self, target: &Url) -> Result<Found> {
-        let name = browser_name(self.opts.browser);
+        let name = self.opts.browser.name();
         let header = match capture::capture(&self.opts)? {
             Captured::Cookies(header) => header,
             Captured::NoCookies => {
