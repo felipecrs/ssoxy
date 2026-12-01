@@ -23,15 +23,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      # The macOS runner has no Chrome, and launch mode looks for it in /Applications.
+      # Launch mode looks for Chrome in /Applications. The current image already has it; this keeps
+      # the job working if an image drops it, and logs the version the read ran against.
       - run: brew install --cask google-chrome
+      - run: '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version'
       - run: mise exec -- cargo build --package ssoxy-ui --locked
       # GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
       - name: Run the screen-method read
         env:
           SSOXY_UI_BIN: ${{ github.workspace }}/target/debug/ssoxy-ui
-          SSOXY_UI_DIAG: "1"
-        run: mise exec -- cargo test --package ssoxy-e2e --locked -- --nocapture
+        run: mise exec -- cargo test --package ssoxy-e2e --locked
       # The desktop as the read left it, to tell a focus problem from a load problem.
       - if: failure()
         run: screencapture -x "$RUNNER_TEMP/screen.png"

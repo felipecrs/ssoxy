@@ -14,7 +14,7 @@ use crate::screen::{
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
 use enigo::{Direction, Enigo, Key, Keyboard, NewConError, Settings};
-use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+use objc2_app_kit::NSRunningApplication;
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType};
 use objc2_foundation::NSString;
@@ -222,9 +222,6 @@ fn focus_launched_app(pid: i32, host: &str, timeout_secs: u64) -> Result<()> {
         }
         std::thread::sleep(POLL);
     }
-    if std::env::var_os("SSOXY_UI_DIAG").is_some() {
-        diag::run(pid);
-    }
     loop {
         if is_frontmost(pid) {
             return Ok(());
@@ -415,86 +412,5 @@ fn browser_name(kind: BrowserKind) -> &'static str {
         BrowserKind::Brave => "Brave",
         BrowserKind::Chromium => "Chromium",
         BrowserKind::Vivaldi => "Vivaldi",
-    }
-}
-
-// TEMPORARY diagnostics, round 2: is AXFrontmost live (does a focus steal flip it), and which
-// route reclaims the front. Removed before review.
-mod diag {
-    use super::*;
-    use objc2_app_kit::NSWorkspace;
-
-    fn system_focused() -> String {
-        let system = unsafe { AXUIElement::new_system_wide() };
-        let mut value: *const CFType = std::ptr::null();
-        let err = unsafe {
-            system.copy_attribute_value(
-                &CFString::from_static_str("AXFocusedApplication"),
-                NonNull::from(&mut value),
-            )
-        };
-        format!("{err:?} null={}", value.is_null())
-    }
-
-    fn finder() -> Option<i32> {
-        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
-            "com.apple.finder",
-        ))
-        .iter()
-        .map(|a| a.processIdentifier())
-        .next()
-    }
-
-    fn report(step: &str, pid: i32) {
-        let ws = NSWorkspace::sharedWorkspace()
-            .frontmostApplication()
-            .map(|a| a.processIdentifier());
-        let f = finder();
-        eprintln!(
-            "[diag] {step}: chrome={pid} chrome_front={} finder={f:?} finder_front={:?} ws_front={ws:?} sys_focused=[{}] title={:?}",
-            is_frontmost(pid),
-            f.map(is_frontmost),
-            system_focused(),
-            window_title(pid)
-        );
-    }
-
-    pub(super) fn run(pid: i32) {
-        let wait = || std::thread::sleep(Duration::from_millis(1500));
-        report("start", pid);
-        let st = std::process::Command::new("open")
-            .args(["-a", "Finder"])
-            .status();
-        eprintln!("[diag] open -a Finder -> {st:?}");
-        wait();
-        report("after open -a Finder", pid);
-
-        bring_to_front(pid);
-        wait();
-        report("after AXFrontmost=true", pid);
-        if is_frontmost(pid) {
-            return;
-        }
-        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-            let ok = app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
-            eprintln!("[diag] activateWithOptions(AllWindows) -> {ok}");
-            wait();
-            report("after activateWithOptions", pid);
-            if is_frontmost(pid) {
-                return;
-            }
-        }
-        let bundle = browser_exe(BrowserKind::Chrome)
-            .ok()
-            .and_then(|e| e.ancestors().nth(3).map(|p| p.to_path_buf()));
-        if let Some(b) = bundle {
-            let st = std::process::Command::new("open")
-                .arg("-a")
-                .arg(&b)
-                .status();
-            eprintln!("[diag] open -a {b:?} -> {st:?}");
-            wait();
-            report("after open -a Chrome", pid);
-        }
     }
 }
