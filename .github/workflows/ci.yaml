@@ -81,6 +81,17 @@ jobs:
         run: mise exec -- rustup target add ${{ matrix.target }}
       - shell: bash
         run: mise exec -- cargo build --release --locked --target ${{ matrix.target }}
+      # Ad-hoc sign the macOS method binaries so each has a designated requirement. Without a Developer
+      # ID certificate this is the most ssoxy can do, and the requirement is the one build's hash, so
+      # the macOS Keychain prompt recurs after each update, as SECURITY.md documents. The signature is
+      # embedded in the binary and survives the tarball.
+      - name: Ad-hoc sign the macOS binaries
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          for bin in ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension; do
+            codesign --force --sign - "target/${{ matrix.target }}/release/$bin"
+          done
       - name: Package each method binary
         shell: bash
         run: |
@@ -110,12 +121,41 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release and upload its assets
+      id-token: write # Sigstore OIDC for the build-provenance attestation
+      attestations: write # record the attestation on the repository
     steps:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
+      - name: Checksum the assets
+        run: sha256sum ssoxy-* | tee SHA256SUMS
+      # A build-provenance attestation per asset: a Sigstore keyless (Fulcio/Rekor) record that these
+      # exact archives were built by this workflow run, needing no code-signing certificate. Verify a
+      # download with `gh attestation verify <asset> -R <owner>/<repo>`. Authenticode (Windows) and
+      # Developer ID (macOS) signing need certificates ssoxy does not have yet; see SECURITY.md.
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ssoxy-*
       - uses: softprops/action-gh-release@v3
         with:
           make_latest: true
           generate_release_notes: true
-          files: ssoxy-*
+          append_body: true
+          body: |
+            ssoxy lets a local tool use a web service you can already use in your browser. For one
+            site it reads the cookies your browser would send and attaches them to the requests the
+            tool makes, through a `127.0.0.1` proxy. One binary per method; install with mise, as the
+            README shows.
+
+            **Verified.** CI exercises every method against a fake upstream, and the experimental screen
+            method (`ssoxy-ui`) is verified end to end in a Windows VM, locally and on an Ubuntu KVM
+            runner. Using it against your own authenticated services is yours to confirm.
+
+            **Integrity.** Every asset carries a build-provenance attestation (Sigstore keyless); verify
+            a download with `gh attestation verify <asset> -R ${{ github.repository }}`. `SHA256SUMS`
+            lists each asset's digest. The binaries are not code-signed: a mise install is not
+            quarantined, so it raises no Gatekeeper or SmartScreen prompt, though a binary downloaded
+            from this page in a browser may be. See SECURITY.md.
+          files: |
+            ssoxy-*
+            SHA256SUMS

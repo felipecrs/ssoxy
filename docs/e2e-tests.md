@@ -63,8 +63,8 @@ Both drive a real Chrome against the fake upstream (`crates/core/src/testkit.rs`
 - `reads_the_planted_body` fetches `/plant` and asserts the proxy returns a 200 and the planted JSON,
   so the whole chain works: address bar, `view-source`, the browser's copy, the clipboard read.
 - `reports_logged_out_when_the_page_redirects_away` fetches `/redirect`, which bounces to `/echo`, a
-  different resource that itself returns valid JSON. The omnibox guard must notice the browser left
-  the requested page and report a logged-out 401, never pass `/echo`'s body off as the answer.
+  different resource that itself returns valid JSON. The settled-URL guard must notice the browser
+  left the requested page and report a logged-out 401, never pass `/echo`'s body off as the answer.
 
 ## Adding a case
 
