@@ -71,30 +71,20 @@ impl CookieSource for CaptureSource {
         let found = self.copy(target);
         *last = Some(Instant::now());
         match &found {
-            Ok(found) => {
-                let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
-                notify::tell(
-                    "is done",
-                    &format!(
-                        "copied {} cookie(s) for {site} from {name}: {}; the keyboard and mouse \
-                         are yours again",
-                        names.len(),
-                        names.join(", ")
-                    ),
-                );
-            }
-            // The first capture's failure stops ssoxy, which reports it; a later one only fails the
-            // request that asked for it, so say why here.
-            Err(e) if !first => {
-                notify::tell(
-                    "failed",
-                    &format!(
-                        "could not copy the session again: {}; the keyboard and mouse are yours \
-                         again",
-                        notify::first_line(e)
-                    ),
-                );
-            }
+            // At start core prints the same names on stderr ("sending N cookie(s)"), so only the
+            // desktop gets this one.
+            Ok(found) if first => notify::desktop("is done", &copied(found, &site, name)),
+            Ok(found) => notify::tell("is done", &copied(found, &site, name)),
+            // The first capture's failure stops ssoxy, which reports it. A logged-out session is
+            // reported by core's expiry notice, which opens the login page. Any other later failure
+            // only fails the request that asked for it, so say why here.
+            Err(e) if !first && !e.is::<NoCookies>() => notify::tell(
+                "failed",
+                &format!(
+                    "the keyboard and mouse are yours again; could not copy the session again: {}",
+                    notify::first_line(e)
+                ),
+            ),
             Err(_) => {}
         }
         found
@@ -103,6 +93,17 @@ impl CookieSource for CaptureSource {
     fn open_login(&self, login_url: &Url) {
         capture::open_login(&self.opts, login_url);
     }
+}
+
+/// The done report: the takeaway first, since a notification cuts long text, then the cookie names,
+/// never their values.
+fn copied(found: &Found, site: &str, browser: &str) -> String {
+    let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
+    format!(
+        "the keyboard and mouse are yours again; copied {} cookie(s) for {site} from {browser}: {}",
+        names.len(),
+        names.join(", ")
+    )
 }
 
 impl CaptureSource {
@@ -166,5 +167,21 @@ mod tests {
         // Refused before any browser is touched: the error names the wait, not a browser step.
         let err = source.load(&target).err().expect("refused").to_string();
         assert!(err.contains("waits 60s between captures"), "{err}");
+    }
+
+    #[test]
+    fn the_done_report_names_cookies_and_never_shows_values() {
+        let target = Url::parse("https://app.test/").unwrap();
+        let found = Found {
+            profile: "Chrome".into(),
+            cookies: curl::cookies_from_header("sid=s3cr3t; theme=dark-v4lue", &target),
+        };
+        let msg = copied(&found, "https://app.test", "Chrome");
+        assert!(
+            msg.starts_with("the keyboard and mouse are yours again"),
+            "{msg}"
+        );
+        assert!(msg.ends_with(": sid, theme"), "{msg}");
+        assert!(!msg.contains("s3cr3t") && !msg.contains("v4lue"), "{msg}");
     }
 }
