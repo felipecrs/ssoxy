@@ -208,9 +208,10 @@ and a copy without cookies is treated as not logged in, never as success.
   closes and reports.
 - Attach mode opens its window in the browser's last-used profile. If two profiles are logged in to
   the site, it captures whichever was used last; there is no `--profile` option yet.
-- The page's request must be the first row of the Network panel, which it is in DevTools' default
-  order. A Network filter or sort the user saved in DevTools can put another row first, and then
-  the capture reports the session as logged out or not found.
+- On Windows the page's request must be the first row of the Network panel, which it is in DevTools'
+  default order. A Network filter or sort the user saved in DevTools can put another row first, and
+  then the capture reports the session as logged out or not found. macOS finds the row by name, so
+  only a filter that hides it matters there.
 - It leaves DevTools set to the Network panel (DevTools remembers the last panel).
 - The command passes through the clipboard for a moment. ssoxy refuses to run while clipboard history
   is on and clears the clipboard after reading it, so whatever the user had copied before is gone.
@@ -235,7 +236,24 @@ with a scripted probe before the backend was written, and it ports with these di
   menu's "Copy" item has the submenu; pressing it and then "Copy as cURL" (no "(bash)" on macOS)
   through `AXPress` put `-b 'sid=sid-7c1f0e; keep=keep-91ad4b'` on the clipboard. Menus that are not
   the row's are closed with `AXCancel`, not Escape.
-- The click check asks the Accessibility API which process owns the element under the point.
+- The row is not found by clicking. With web-content accessibility on, its Name cell is an
+  `AXStaticText` that reads the name DevTools gives the request (the last path segment and query,
+  else the host; `name()` in DevTools' NetworkRequest.ts), so ssoxy looks for that text, for the
+  capture URL and for the page's URL after a redirect, and asks Chrome to open the element's own
+  context menu with `AXShowMenu`. A right-click at the element's AX frame missed on the runner:
+  the name read at y=389 while right-clicks at 374 and 398 opened the column header's menu, so the
+  AX frame was most likely about 24 px above where DevTools drew the row. The right-click scan stays
+  as the fallback when no such text turns up.
+- A menu counts as the row's only when "Copy as cURL" is in it. A closed submenu's items are already
+  in the AX tree (the column header menu showed its Waterfall submenu's "Latency"), and an Elements
+  node's menu also has a "Copy" submenu.
+- When no row turns up within 5 seconds of the reload, ssoxy runs "Show Network" and the reload
+  again, up to three times. On the runner DevTools sometimes stayed on the Elements panel after the
+  command menu (the scan then opened Styles-pane menus), and a reload sometimes left the log empty.
+- In the fallback scan, the click check asks the Accessibility API for the window under the point
+  and clicks only when it is DevTools' own. An open menu is in no window, so a right-click never
+  lands on one: context-menu items are chosen on right-button release, and a menu that opened late
+  would otherwise catch the next click.
 - Attach mode lists the browser's processes with libproc into a buffer that grows until the list
   fits; sizing the buffer from a first call missed the running browser in some runner runs.
 
@@ -255,7 +273,8 @@ with a scripted probe before the backend was written, and it ports with these di
   with it (attach through a capture URL that redirects within the site), and a browser with no
   session stops with the not-logged-in error. They pass, alongside
   `ssoxy-ui`'s two cases, locally with `mise run e2e` and in the e2e-windows-vm job on the Ubuntu KVM
-  CI runner. The same three cases run on a hosted macOS runner in the e2e-macos-capture job.
+  CI runner. The same three cases run on a hosted macOS runner in the e2e-macos job, next to
+  `ssoxy-ui`'s macOS cases.
 
 ## Sources
 

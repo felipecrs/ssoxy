@@ -1,8 +1,8 @@
 //! macOS driver for the visible capture, as measured on Chrome 158 on a hosted macOS runner (ADR
 //! 0007). Same flow as the Windows one: own a browser window, open DevTools on the Network panel,
-//! hard-reload, right-click the request's row, and choose "Copy as cURL" by name. Unlike on
-//! Windows, the row is found by its name in DevTools' accessibility tree; the scan down the Name
-//! column stays as the fallback.
+//! hard-reload, open the request row's context menu, and choose "Copy as cURL" by name. Unlike on
+//! Windows, the row is found by its name in DevTools' accessibility tree and its menu opened with
+//! `AXShowMenu`; the right-click scan down the Name column stays as the fallback.
 //!
 //! Keys and clicks go through `enigo`, which needs the Accessibility grant and shows the system's
 //! prompt when it is missing. Everything else goes through the Accessibility API (AXUIElement):
@@ -191,7 +191,9 @@ fn copy_first_row(
     let mut seen: Vec<String> = Vec::new();
     let mut i = 0;
     while let Some(target) = targets.get(i) {
-        front.ensure()?;
+        front
+            .ensure()
+            .with_context(|| format!("the menus opened so far: [{}]", seen.join("; ")))?;
         // A menu that opened too late to be seen is closed first.
         if let Some(open) = menu_items(&app) {
             cancel(&open);
@@ -241,8 +243,25 @@ fn copy_first_row(
                     .any(|e| title(e).is_some_and(|t| is_copy_as_curl_bash(&t)))
             })
         else {
+            // A "Copy" submenu without cURL is listed with its items, to tell whose menu it was.
+            let copy_items = items
+                .iter()
+                .find(|e| title(e).as_deref() == Some("Copy") && !children(e).is_empty())
+                .map(|c| {
+                    let mut titles = Vec::new();
+                    let mut stack = children(c);
+                    while let Some(e) = stack.pop() {
+                        titles.extend(title(&e).filter(|t| !t.is_empty()));
+                        stack.extend(children(&e));
+                    }
+                    format!(
+                        " (Copy: {})",
+                        titles.into_iter().take(5).collect::<Vec<_>>().join("/")
+                    )
+                })
+                .unwrap_or_default();
             seen.push(format!(
-                "{at}: {}",
+                "{at}: {}{copy_items}",
                 items
                     .iter()
                     .filter_map(|e| title(e))
@@ -498,7 +517,9 @@ struct Front {
 }
 
 impl Front {
+    #[track_caller]
     fn ensure(self) -> Result<()> {
+        let at = std::panic::Location::caller().line();
         if is_frontmost(self.pid) {
             return Ok(());
         }
@@ -510,10 +531,36 @@ impl Front {
             }
         }
         bail!(
-            "the browser is no longer the frontmost app, so ssoxy stopped rather than send keys or \
-             clicks to another app; leave it alone while the capture runs"
+            "the browser (pid {}) is no longer the frontmost app, {} is, so ssoxy stopped rather \
+             than send keys or clicks to another app; leave it alone while the capture runs \
+             (check at macos.rs:{at})",
+            self.pid,
+            front_app()
         );
     }
+}
+
+/// The app in front, by name and pid, for the error when it is not the browser. AppKit's frontmost
+/// app goes stale in a process with no run loop, so this asks Launch Services' `lsappinfo`.
+fn front_app() -> String {
+    let run = |args: &[&str]| {
+        std::process::Command::new("lsappinfo")
+            .args(args)
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+    };
+    let info = run(&["front"])
+        .and_then(|asn| run(&["info", asn.trim()]))
+        .unwrap_or_default();
+    // The first line is `"<name>" ASN:…`; a later one holds `pid = <n>`.
+    let name = info.split('"').nth(1).unwrap_or("another app");
+    let pid = info
+        .split("pid = ")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .unwrap_or("?");
+    format!("{name} (pid {pid})")
 }
 
 /// An input injector, or a clear error when macOS has not granted Accessibility. `enigo` shows the
