@@ -1,13 +1,12 @@
 # ADR 0006: Screen and UI automation to fetch through the browser
 
 Status: proposed (2026-11-28), revised (2026-11-30). Folded into the workspace as the experimental
-`ssoxy-ui` method binary, wired through core's Upstream seam (`ScreenUpstream`), with the read step
-left exactly as the prototype found it. A draft record for the owner to accept or reject. The
-verdict changed on review: reading the cookie off the screen stays rejected, and a different method
-that never reads the cookie (fetch the response, read the body from the
-accessibility tree) is prototyped on this branch. Its idea holds, but the one measurement that
-matters came back negative: on Chrome, UI Automation did not expose the page body, so the read step
-is not yet working. Details below.
+`ssoxy-ui` method binary, wired through core's Upstream seam (`ScreenUpstream`). A draft record for
+the owner to accept or reject. The verdict changed twice on review: reading the cookie off the
+screen stays rejected; a method that never reads the cookie (fetch the response, read the body
+back) is prototyped here; and after UI Automation turned out not to expose Chrome's page body, the
+read was redone to copy the body with the browser's own select-all and read it off the clipboard,
+which works on Windows. Details and limits below.
 
 ## Context
 
@@ -44,12 +43,12 @@ extraction stays rejected.
 
 Prototype, as an explicit last resort, a method that never reads the cookie at all: drive the
 browser's address bar to GET `view-source:<url>`, let the browser send the session cookie itself,
-and read the response body back from the accessibility tree. Its idea is sound and its distinct
-value is real, but the prototype's read step does not yet work on Chrome: in testing, UI Automation
-exposed the browser frame and not the page body (measurement below). So this is recorded as a
-promising direction with a known blocker to clear, not as a finished method. The prototype is
-Windows only, shipped as its own `ssoxy-ui` binary (marked experimental), and it does not change
-the other methods.
+and read the response body back. The first read tried UI Automation `TextPattern` on the document,
+which on Chrome exposed only the browser frame, not the page body (measurement below). The read was
+then redone around that: select all on the `view-source` page and copy with the browser's own
+Ctrl+A/Ctrl+C, then read the body off the clipboard. That works on Windows. The prototype is Windows
+only, shipped as its own `ssoxy-ui` binary (marked experimental), and it does not change the other
+methods.
 
 ## Why reading the cookie off the screen does not work
 
@@ -174,11 +173,15 @@ The method in full:
 
 1. Focus the user's own browser and type into the address bar: `Ctrl+L`, then `view-source:<url>`,
    then Enter. `view-source:` makes the browser render the raw response bytes as text and skips
-   Chrome's JSON viewer, so the body is present verbatim.
+   Chrome's JSON viewer, so the body is present verbatim and selectable.
 2. The browser issues an authenticated GET and renders the body.
-3. Read the body from the accessibility tree (UI Automation `TextPattern` on the document element),
-   not from pixels, and validate it with a JSON parse. A partial or decorated read fails to parse and
-   is rejected, so a bad read is caught rather than trusted.
+3. Confirm the browser settled on that exact `view-source` page by reading the omnibox URL (the
+   browser frame is on UI Automation even though the page body is not), so a stale previous page or
+   a login redirect to another host is caught before anything is read.
+4. Select all and copy with the browser's own `Ctrl+A`/`Ctrl+C`, then read the body off the
+   clipboard, not from pixels. A sentinel placed on the clipboard first catches a copy that silently
+   did nothing. Validate the body with a JSON parse: a partial or decorated read fails to parse and
+   is rejected rather than trusted.
 
 ```mermaid
 sequenceDiagram
@@ -191,9 +194,10 @@ sequenceDiagram
     ssoxy->>Browser: Ctrl+L, type view-source:<url>, Enter
     Browser->>Site: GET <url> with your session cookie
     Site-->>Browser: 200, the response body
-    Browser->>Tree: Render the raw body as document text
-    ssoxy->>Tree: Read the document text (not pixels)
-    ssoxy->>ssoxy: Parse as JSON to check it arrived whole
+    Browser->>Browser: Render the raw body as selectable text
+    ssoxy->>Tree: Read the omnibox URL (confirm the page), not pixels
+    ssoxy->>Browser: Ctrl+A, Ctrl+C
+    ssoxy->>ssoxy: Read the clipboard, parse as JSON to check it arrived whole
     Note over You,Browser: You see every navigation in your own window
 ```
 
@@ -241,30 +245,29 @@ experimental.
 - `view-source:` of a large page builds an enormous accessibility tree (reported at ~97k nodes for a
   1 MB page) and is slow, which bounds this to small bodies, the API-response case. (Chromium
   accessibility list.)
-- Chrome ignores `view-source:` passed as a command-line argument, a separate hardening. So the real
-  method must type it into the address bar, where it is allowed; the launch mode used for the test
-  navigates to the plain URL of a `text/plain` endpoint instead.
-- The read step did not work on Chrome, and that is the headline result. An isolated Chrome profile
-  was launched with `--force-renderer-accessibility` on a `text/plain` JSON endpoint, and the UI
-  Automation tree was dumped. The window was found by title, but under it UI Automation exposed only
-  the browser frame (`Pane` and the Find `Edit`), with no `Document` and no page text at all. The
-  same held with Chrome's native UI Automation provider forced on. The body never appeared, so the
-  read returned nothing. This matches Chromium's own note that its UI Automation support is "very
-  limited"; Chrome serves web content over IAccessible2 (MSAA/IA2), not as a UI Automation
-  `TextPattern` document. A second factor is that the launched window was in the background while the
-  user's own browser had focus, and Chrome throttles accessibility for background windows.
-- So the read needs one of: an IAccessible2 reader instead of UI Automation `TextPattern`; the target
-  window kept in the foreground; or a browser that exposes web content to UI Automation (Edge may; not
-  tested, to avoid stealing focus on an in-use machine). None of these is done. This is the blocker to
-  clear before the method is usable.
-- What is verified: the code compiles on Windows with `fmt`, `clippy` and the test suite green; the
-  platform-independent logic (the `view-source:` URL, the JSON-parse integrity check, the login-page
-  detection) is unit-tested; the browser is launched and the window located. Cookie-carrying was not
-  separately demonstrated because the read failed first, but it is not in doubt: a browser attaches
-  the session cookie to any navigation, which is the whole basis of the method.
-- Not attempted here: the address-bar drive against a real running browser (firing global keystrokes
-  into whatever window is focused is not safe to do unattended), and the macOS and Linux paths, which
-  are not built.
+- Chrome ignores `view-source:` passed as a command-line argument, a separate hardening, so it is
+  typed into the address bar in both modes. Launch mode opens a blank window and types it; attach
+  mode types it into the window the user focused.
+- The first read, UI Automation `TextPattern` on the document, did not work on Chrome: the window was
+  found by title, but under it UI Automation exposed only the browser frame (`Pane` and the Find
+  `Edit`), with no `Document` and no page text. This matches Chromium's note that its UI Automation
+  support is "very limited"; Chrome serves web content over IAccessible2 (MSAA/IA2), not as a UI
+  Automation `TextPattern` document.
+- The read was redone around that limit: select all on the `view-source` page and copy with the
+  browser's own `Ctrl+A`/`Ctrl+C`, then read the body off the clipboard (`arboard`). The browser, not
+  ssoxy, extracts the text, so IAccessible2 versus UI Automation stops mattering. The omnibox URL is
+  still read from the frame (which UI Automation does expose) to confirm the page and settle the load.
+  This works on Windows.
+- Its limits: it steals keyboard focus while it runs (the `Ctrl+A`/`Ctrl+C` go to the focused
+  window), so it cannot run unattended; GET and text/JSON bodies only; and `view-source:` of a large
+  page is slow, so it is bounded to small bodies, the API-response case.
+- What is verified: the platform-independent logic is unit-tested in CI (the `view-source:` URL, the
+  JSON-parse integrity check, login-page detection, the omnibox URL match that rejects a stale or
+  redirected page, and the clipboard sentinel). The OS read itself (launch a browser, inject the
+  keystrokes, read the clipboard) is a `#[ignore]` manual test, `screen_launch_reads_the_planted_body`,
+  gated on `SSOXY_SCREEN_MANUAL`, that the user runs on a real desktop; it cannot run headless or in
+  CI because it needs an interactive session and steals focus.
+- Not built: the macOS and Linux read paths.
 
 ## How the four methods compare
 
@@ -274,7 +277,7 @@ experimental.
 | 2. Companion extension | The browser's cookies API, sent over native messaging | the browser's extension install and permission prompt | none | high, structured | partly; install and icon are visible, the read is not |
 | 3. DevTools Protocol client | Calls the cookie APIs over the protocol | a debug endpoint and its own consent step; blocked on the default profile from Chrome 136 | none | high, structured | can be, with a visible window |
 | 4a. Read the cookie off the screen | OCR or clipboard-copy the value from the DevTools panel | OS screen-capture and input grants | macOS and Wayland yes; Windows and X11 no | not viable; OCR lossy, panel copy unreliable, per-version UI | yes |
-| 4b. Fetch the response via the address bar | Type `view-source:<url>`, read the body from the accessibility tree | OS input-control grant only, no screen capture | macOS and Wayland (input only); Windows and X11 no | envelope is narrow (GET, body only, slow) and the read is not yet working on Chrome | yes, every navigation |
+| 4b. Fetch the response via the address bar | Type `view-source:<url>`, copy the body with the browser's own select-all | OS input-control grant only, no screen capture | macOS and Wayland (input only); Windows and X11 no | envelope is narrow (GET, body only, slow); read works on Windows via clipboard, macOS/Linux not built | yes, every navigation |
 
 Method 1 is the most robust and the least visible, and hits the Windows App-Bound wall and the
 locked-database problem. Method 2 is robust and reaches the live logged-in profile, at the cost of an
@@ -282,21 +285,20 @@ install. Method 3 is robust where it can attach, but Chrome 136 cut it off from 
 Method 4a does not work. Method 4b is the only one that is on screen end to end, the only one that
 reaches the default profile with neither an install nor a remote-debugging switch, and the only
 screen approach that needs no Screen Recording grant. Its price is the narrow envelope (GET only,
-body only, one at a time, slow), and on Chrome its read step is not yet working: UI Automation did
-not expose the page body in testing, so it waits on an IAccessible2 reader or a foreground window.
+body only, one at a time, slow), and it steals keyboard focus while it runs. On Chrome the body is
+read by the browser's own select-all and copy, since UI Automation does not expose the page body.
 
 ## Consequences
 
 - Reading the cookie off the screen (4a) is not built and should not be. ssoxy keeps the three
   cookie-source methods as its real options.
 - The 4b prototype ships as its own experimental `ssoxy-ui` binary, so it is off every other
-  method's path. `enigo` and `uiautomation` sit behind `[target.'cfg(windows)'.dependencies]` and
-  link into no other binary, so other platforms and the other methods are unaffected. It never
-  reads a cookie and takes no screen-capture dependency.
-- It does not work yet. Anyone turning it on should expect the read to come back empty on Chrome
-  until the read step is rebuilt on IAccessible2 (or the window is kept foreground, or a browser that
-  exposes UI Automation content is used). The `read_once` doc comment in
-  `crates/ui/src/screen/windows.rs` says so plainly.
+  method's path. `enigo`, `uiautomation` and `arboard` sit behind
+  `[target.'cfg(windows)'.dependencies]` and link into no other binary, so other platforms and the
+  other methods are unaffected. It never reads a cookie and takes no screen-capture dependency.
+- It works on Windows now, via the browser's own select-all and copy read off the clipboard. It
+  stays experimental: it steals keyboard focus while running, is GET and text/JSON only, and is slow
+  on large bodies. Verify it with the manual runner in `crates/ui/tests/screen.rs`.
 - Shape to keep if it goes further. The method is a separate axis from `--browser`: it drives one of
   the existing browsers, so which browser and which method are different questions. The prototype
   reflects this with a `--browser` plus a dedicated subcommand, rather than a `BrowserKind::Screen`
@@ -304,12 +306,12 @@ not expose the page body in testing, so it waits on an IAccessible2 reader or a 
 - The hard limits still bind any future work: go through the macOS TCC and Wayland portal prompts and
   never suppress, auto-approve or hide them; add no fake prompt on Windows or X11 where the OS has
   none; keep the window visible and the typing watchable; never log, print or persist a cookie value.
-  This method helps there: it reads the accessibility tree, not pixels, so it needs the input-control
-  grant only, not Screen Recording.
-- Next step to clear the blocker, and the one worth doing before anything else: read the body over
-  IAccessible2 (its `IAccessibleText`) rather than UI Automation `TextPattern`, and confirm it against
-  a foreground `view-source:` document across the supported Chromium forks. Only then is the envelope
-  proven end to end.
+  This method helps there: it reads the clipboard and the omnibox frame, not pixels, so it needs the
+  input-control grant only, not Screen Recording.
+- Next steps, now that the Windows read works: build the macOS and Linux read paths, and widen beyond
+  JSON bodies. Reach for an IAccessible2 reader only if the clipboard read proves inadequate (for
+  example if a fork copies decorated text); the clipboard route sidesteps the UI Automation blocker,
+  so it is not needed today.
 
 ## Sources
 

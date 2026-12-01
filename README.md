@@ -269,8 +269,9 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-extension`: a browser extension and a small native helper hand the cookies over.
 - `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
-- `ssoxy-ui` (experimental): drive the browser's own windows as a last resort. Windows only, GET
-  only, and does not yet work on Chrome; see [ADR 0006](docs/adr/0006-screen-automation.md).
+- `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
+  off the clipboard with the browser's own copy. Windows only, GET only, reads small JSON bodies,
+  and steals keyboard focus while it runs; see [ADR 0006](docs/adr/0006-screen-automation.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
 binaries and how a method plugs in.
