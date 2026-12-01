@@ -397,9 +397,14 @@ differences:
 - The row is found by name, as on macOS: a table cell with class `name-column` whose accessible name
   ends with the name DevTools gives the page's request (Chrome 158 on GNOME reads "Document echo",
   Chromium 156 on KDE reads "busy"). AT-SPI's `click` action on that cell selects the row, with no
-  pointer and no context menu. The click counts once the Headers pane's General section shows the
-  page's URL as its "Request URL", and is tried again otherwise: on a busy page a click on a row
-  DevTools had just redrawn opened nothing, and 1 KDE run in 3 then waited out its timeout.
+  pointer and no context menu. The click counts once the Headers pane shows the page's navigation:
+  its General section's "Request URL" is the page's URL and, for an HTTPS or loopback page, its
+  `Sec-Fetch-Dest` header is `document`. Otherwise the next row of that name is tried, and the
+  rows are looked up again: on a busy page a click on a row DevTools had just redrawn opened
+  nothing, and 1 KDE run in 3 then waited out its timeout. A request the page makes to its own URL
+  has the same name, and one made without credentials would read as no session. The browser sends
+  `Sec-Fetch-*` only to potentially trustworthy URLs (Fetch Metadata), so on a plain-HTTP page the
+  Request URL alone decides, and that case remains.
 - No clipboard. Selecting the row opens its Headers pane, and the request's `Cookie` header is read
   there over AT-SPI: the `header-name` element that reads `cookie`, and the node after it, once
   User-Agent is in. So the session never lands on the clipboard, where KDE's clipboard history
@@ -498,3 +503,7 @@ differences:
   access): <https://chromeenterprise.google/policies/developer-tools-availability/>
 - mise, GitHub backend, `matching` (a case-sensitive substring test; use `matching_regex` when one
   binary's name is part of another's): <https://mise.jdx.dev/dev-tools/backends/github.html>
+- Fetch Metadata, "append the Fetch metadata headers" (none for a URL that is not potentially
+  trustworthy) and `Sec-Fetch-Dest` (`document` for a top-level navigation):
+  <https://w3c.github.io/webappsec-fetch-metadata/>; what counts as potentially trustworthy (HTTPS,
+  the loopback addresses, `localhost`): <https://w3c.github.io/webappsec-secure-contexts/#is-url-trustworthy>

@@ -130,8 +130,9 @@ async fn drive(d: &Driver<'_>, opts: &CaptureOptions, step: Duration) -> Result<
     d.window.ensure(a11y).await?;
     d.keys.chord(&[input::SHIFT], input::F5).await?;
     // AT-SPI's click on the row's Name cell selects the row, which opens its Headers pane, with no
-    // pointer involved. The click counts once that pane shows the page's URL, and is tried again
-    // otherwise, with the cell looked up afresh: DevTools re-renders a row as its request finishes,
+    // pointer involved. The click counts once that pane shows the page's own navigation, and the
+    // next row of that name is tried otherwise: a request the page makes to its own URL has the
+    // same name. Each try looks the cells up afresh: DevTools re-renders a row as its request finishes,
     // and builds elements only for the rows on screen while it keeps the log scrolled to the newest
     // request. So on a page that keeps sending requests the page's row left the tree within half a
     // second, at times between being found and clicked, and a click on a row just redrawn opened
@@ -140,17 +141,17 @@ async fn drive(d: &Driver<'_>, opts: &CaptureOptions, step: Duration) -> Result<
     let deadline = Instant::now() + step;
     loop {
         let rows = name_cells(a11y, &devtools).await;
-        let mut ours = None;
+        let mut selected = false;
         for row in &rows {
-            if a11y.name(row).await.is_ok_and(|n| shows_request(&n, &name)) {
-                ours = Some(row);
+            if a11y.name(row).await.is_ok_and(|n| shows_request(&n, &name))
+                && a11y.act(row, "click").await.unwrap_or(false)
+                && shows_navigation_to(a11y, &devtools, &page).await
+            {
+                selected = true;
                 break;
             }
         }
-        if let Some(row) = ours
-            && a11y.act(row, "click").await.unwrap_or(false)
-            && shows_request_of(a11y, &devtools, &page).await
-        {
+        if selected {
             break;
         }
         if Instant::now() >= deadline {
@@ -253,18 +254,43 @@ async fn show_network_panel(d: &Driver<'_>, devtools: &Node, step: Duration) -> 
     .ok_or_else(|| anyhow!("DevTools' Network panel did not open"))
 }
 
-/// Whether DevTools' Headers pane shows the request for `page`, within two seconds: the "Request
-/// URL" row of its General section, which has no fragment, as a request never does.
-async fn shows_request_of(a11y: &A11y, devtools: &Node, page: &Url) -> bool {
+/// Whether DevTools' Headers pane shows the browser's navigation to `page`, within two seconds: the
+/// "Request URL" row of its General section reads `page` (a request has no fragment), and where the
+/// browser sends Fetch Metadata, `Sec-Fetch-Dest` reads `document`. A request the page itself makes
+/// to its own URL has another destination, and one made without credentials would otherwise read
+/// as no session.
+async fn shows_navigation_to(a11y: &A11y, devtools: &Node, page: &Url) -> bool {
     let mut page = page.clone();
     page.set_fragment(None);
+    let tagged = sends_fetch_metadata(&page);
     wait_for(Instant::now() + Duration::from_secs(2), || async {
         header(a11y, devtools, "request url")
             .await
-            .filter(|u| Url::parse(u).is_ok_and(|u| u == page))
+            .filter(|u| Url::parse(u).is_ok_and(|u| u == page))?;
+        if !tagged {
+            return Some(());
+        }
+        header(a11y, devtools, "sec-fetch-dest")
+            .await
+            .filter(|dest| dest == "document")
+            .map(drop)
     })
     .await
     .is_some()
+}
+
+/// Whether the browser sends Fetch Metadata (`Sec-Fetch-*`) with a request to `url`: only when the
+/// URL is potentially trustworthy, which for a web page means HTTPS or the loopback host (Fetch
+/// Metadata, "append the Fetch metadata headers"; Secure Contexts, "potentially trustworthy URL").
+/// A plain-HTTP intranet page gets none, so there the Request URL alone identifies the page.
+fn sends_fetch_metadata(url: &Url) -> bool {
+    url.scheme() == "https"
+        || match url.host() {
+            Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        }
 }
 
 /// Read the `Cookie` header from the selected request's Headers pane. The request headers are in
@@ -533,6 +559,20 @@ pub(crate) fn open_login(opts: &CaptureOptions, login_url: &Url) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fetch_metadata_goes_to_https_and_loopback_only() {
+        let sends = |u: &str| sends_fetch_metadata(&Url::parse(u).unwrap());
+        assert!(sends("https://app.example/"));
+        assert!(sends("http://127.0.0.1:8765/login"));
+        assert!(sends("http://127.1.2.3/"));
+        assert!(sends("http://[::1]:8080/"));
+        assert!(sends("http://localhost:3000/"));
+        assert!(sends("http://app.localhost/"));
+        assert!(!sends("http://intranet.example/"));
+        assert!(!sends("http://10.0.0.5/"));
+        assert!(!sends("http://localhost.example/"));
+    }
 
     #[test]
     fn a_name_cell_shows_its_request_after_the_type() {
