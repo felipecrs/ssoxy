@@ -96,6 +96,10 @@ impl CookieSource for CaptureSource {
             cookies,
         })
     }
+
+    fn open_login(&self, login_url: &Url) {
+        capture::open_login(&self.opts, login_url);
+    }
 }
 
 #[cfg(test)]

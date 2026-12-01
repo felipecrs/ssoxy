@@ -305,10 +305,10 @@ reads your real session.
 
 The screen methods (`ssoxy-ui` and `ssoxy-capture`) drive a real Chrome and inject keystrokes, so
 their end-to-end tests run apart from the rest: `mise run e2e` runs them in a disposable Windows VM,
-never against your own browser. A hosted Windows runner won't deliver the keystrokes to a launched window, so the live read
-runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles and lints the harness.
-`ssoxy-ui`'s two cases pass there, locally and on the Ubuntu KVM runner, and `ssoxy-capture`'s three
-pass locally. See [docs/e2e-tests.md](docs/e2e-tests.md).
+never against your own browser. A hosted Windows runner won't deliver the keystrokes to a launched
+window, so the live read runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles
+and lints the harness. All five cases pass there, locally and on the Ubuntu KVM runner. See
+[docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License
 

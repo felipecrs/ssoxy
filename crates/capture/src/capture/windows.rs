@@ -171,19 +171,24 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
     })?;
     std::thread::sleep(Duration::from_millis(2000));
 
-    // The command menu's "Show Network" opens the Network panel wherever DevTools was left.
+    // The command menu's "Show Network" opens the Network panel wherever DevTools was left. Every
+    // burst re-checks the foreground: if DevTools lacked focus, Ctrl+Shift+P is the browser's print
+    // dialog, which takes the foreground and so stops the capture before anything is typed into it.
     confirm_foreground(devtools_window, opts)?;
     chord(&[Key::Control, Key::Shift], Key::Unicode('p'))?;
     std::thread::sleep(Duration::from_millis(800));
+    confirm_foreground(devtools_window, opts)?;
     type_text("Show Network")?;
     std::thread::sleep(Duration::from_millis(800));
+    confirm_foreground(devtools_window, opts)?;
     press(Key::Return)?;
     std::thread::sleep(Duration::from_millis(1500));
-    // F5 in DevTools reloads the inspected page, so the request is recorded from its start, with
-    // the headers the browser sent rather than provisional ones. After a redirect that is the page
-    // the capture URL led to.
+    // Shift+F5 in DevTools hard-reloads the inspected page (`inspector-main.hard-reload`), past the
+    // cache and any service worker, so the request is recorded from its start with the headers the
+    // browser sent rather than provisional ones. After a redirect that is the page the capture URL
+    // led to.
     confirm_foreground(devtools_window, opts)?;
-    press(Key::F5)?;
+    chord(&[Key::Shift], Key::F5)?;
     std::thread::sleep(Duration::from_millis(2500));
 
     // The reload can replace the page's widget, so measure DevTools' area only now.
@@ -302,19 +307,29 @@ fn copy_first_row(
     )
 }
 
-/// The menu items open on screen that belong to the browser's process, or `None` if there are
-/// none: another app's menu is never touched. It searches only the browser's top-level elements
-/// with UIA's own descendant search: the `uiautomation` crate's tree-walking matcher stops at depth
-/// 7 and found none of Chrome's menu items in the VM.
+/// The browser's own menu items open on screen, or `None` if there are none. Only the browser's
+/// process is searched, so another app's menu is never touched, and only items of Chrome's native
+/// menus (class `MenuItemView`, as measured), so a page's own menu items, on UIA when a screen
+/// reader is running, are never mistaken for them. It uses UIA's own descendant search: the
+/// `uiautomation` crate's tree-walking matcher stops at depth 7 and found none of these in the VM.
 fn menu_items(auto: &UIAutomation, pid: u32) -> Option<Vec<UIElement>> {
     let mine = auto
         .create_property_condition(UIProperty::ProcessId, Variant::from(pid as i32), None)
         .ok()?;
     let item = auto
-        .create_property_condition(
-            UIProperty::ControlType,
-            Variant::from(ControlType::MenuItem as i32),
-            None,
+        .create_and_condition(
+            auto.create_property_condition(
+                UIProperty::ControlType,
+                Variant::from(ControlType::MenuItem as i32),
+                None,
+            )
+            .ok()?,
+            auto.create_property_condition(
+                UIProperty::ClassName,
+                Variant::from("MenuItemView"),
+                None,
+            )
+            .ok()?,
         )
         .ok()?;
     let items: Vec<UIElement> = auto
@@ -350,9 +365,19 @@ fn open_window_in_running_browser(
             .into_iter()
             .find(|w| !known.contains(&(w.0.0 as isize)))
             .map(|w| w.0)
-    });
-    let _ = handoff.wait();
-    let new = new.ok_or_else(|| anyhow!("{name} did not open a new window for the capture"))?;
+    })
+    .ok_or_else(|| anyhow!("{name} did not open a new window for the capture"));
+    // A hand-off exits at once. A window owned by the process ssoxy started means the browser
+    // started a second instance instead, on a profile directory with no session: stop it.
+    if new.as_ref().is_ok_and(|&w| window_pid(w) == handoff.id()) {
+        let _ = handoff.kill();
+        let _ = handoff.wait();
+        bail!(
+            "{name} started a second instance instead of opening a window in the running one; \
+             pass --user-data-dir with the profile directory the running {name} uses"
+        );
+    }
+    let new = new?;
     *opened = Some(new);
     // The new window should take the foreground on its own; make sure before typing into it.
     wait_for(deadline, || {
@@ -528,4 +553,23 @@ fn right_click(x: i32, y: i32) -> Result<()> {
     enigo()?
         .button(Button::Right, Direction::Click)
         .map_err(|e| anyhow!("mouse click failed: {e}"))
+}
+
+/// Open `login_url` in the browser the capture reads: handed to the running one, or started on the
+/// `--user-data-dir` profile, so logging in there is what the next capture sees. The system default
+/// browser may be a different one.
+pub(crate) fn open_login(opts: &CaptureOptions, login_url: &url::Url) {
+    let Ok(exe) = ui::browser_exe(opts.browser) else {
+        return;
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(login_url.as_str())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if let Some(dir) = &opts.user_data_dir {
+        cmd.arg(format!("--user-data-dir={}", dir.display()));
+    }
+    // The browser outlives ssoxy; nothing waits on it.
+    drop(cmd.spawn());
 }

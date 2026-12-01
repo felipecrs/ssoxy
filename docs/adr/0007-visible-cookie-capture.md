@@ -101,7 +101,7 @@ sequenceDiagram
     ssoxy->>Browser: Ctrl+L, type the capture URL, Enter
     Browser->>Site: GET with your cookies
     ssoxy->>DevTools: F12, then Ctrl+Shift+P "Show Network"
-    ssoxy->>DevTools: F5, reload with DevTools recording
+    ssoxy->>DevTools: Shift+F5, hard reload with DevTools recording
     Browser->>Site: GET again, recorded with the real headers
     ssoxy->>DevTools: Right-click down the Name column until a row's menu opens
     ssoxy->>DevTools: Copy, then "Copy as cURL (bash)", both found by name on UIA
@@ -122,9 +122,9 @@ sequenceDiagram
    497,734), so DevTools is the strip the page leaves uncovered.
 4. Ctrl+Shift+P opens DevTools' command menu; "Show Network" and Enter open the Network panel
    wherever DevTools was left.
-5. F5 inside DevTools reloads the inspected page (`inspector-main.reload`), so the request is recorded
-   from its start with the headers actually sent. If the capture URL redirected, that is the page it
-   landed on.
+5. Shift+F5 inside DevTools hard-reloads the inspected page (`inspector-main.hard-reload`), past the
+   cache and any service worker, so the request is recorded from its start with the headers actually
+   sent. If the capture URL redirected, that is the page it landed on.
 6. Find the request row. DevTools content is not on UIA, and the keyboard route does not work: with a
    row selected, Shift+F10 in Chrome 158 opens only the table's menu ("Sort by", "Header options"),
    because DevTools' data grid builds the row menu only when the event targets a row. So ssoxy
@@ -145,18 +145,20 @@ sequenceDiagram
    cleared.
 9. Hand the `Cookie` header to core, which prints the cookie names (never values) and replays them.
    On an auth failure core asks for a fresh copy, which runs the same steps again, but never two at
-   once and never within a minute of the last one, so a logged-out session does not keep taking the
-   desktop.
+   once and never within a minute of the last one. While the session stays logged out, that is still
+   one capture a minute for as long as the tool keeps getting 401s.
+10. If there is no session, core opens the login page in the same browser and profile the capture
+    reads, not the system default browser, so logging in there is what the next capture sees.
 
 The guards:
 
 | Guard | What it prevents |
 |---|---|
 | Attach mode opens its window through the browser's own command line and types only into that window | typing a URL into a terminal, a chat window, a web app or one of the user's tabs |
-| Every key and click burst re-confirms the capture window is in the foreground; in attach mode a lost foreground stops the capture instead of being taken back | input landing in a window that took focus, or pulling focus from under the user's typing |
+| Every key and click burst re-confirms the capture window is in the foreground; in attach mode a lost foreground stops the capture instead of being taken back | input landing in a window that took focus, or pulling focus from under the user's typing; if DevTools lacked focus, Ctrl+Shift+P opens the print dialog, which takes the foreground and stops the run |
 | DevTools must open in the capture window or its own new window before anything is typed into it | typing "Show Network" into the page when DevTools is disabled |
 | Each right-click is aimed only where DevTools' window is on top | clicking into an overlay or another app |
-| Menu items are acted on only by exact name and only from the browser's process | choosing "Clear browser cookies" or touching another app's menu |
+| Menu items are acted on only by exact name, only from the browser's process and only inside its untitled popup windows | choosing "Clear browser cookies", touching another app's menu, or a page's own menu (on UIA when a screen reader runs) |
 | The copied request must be on the capture URL's site | replaying a login page's cookies, or another site's |
 | Clipboard history must be off, or the capture refuses to run | Windows keeping (and syncing) the cookies after ssoxy clears the clipboard |
 
@@ -194,14 +196,21 @@ and a copy without cookies is treated as not logged in, never as success.
   e2e case, browser start included, took about 30 seconds in the VM), much of it the right-click
   scan. Typing or clicking elsewhere meanwhile can break the capture; the
   foreground checks then stop it rather than type into the wrong window.
-- After a failed capture it waits a minute before driving the browser again, so for that minute an
-  expired session answers 401 even if you have just logged in.
+- After a capture it waits a minute before driving the browser again, so for that minute an expired
+  session answers 401 even if you have just logged in. Past that minute, a session that stays logged
+  out is captured again, one capture a minute, while the tool keeps getting 401s.
 - Attach mode needs `--user-data-dir` when the running browser was started on a profile directory
-  other than its default; otherwise the browser starts a second instance on the default one.
+  other than its default. Without it the browser starts a second instance, which ssoxy notices,
+  closes and reports.
+- Attach mode opens its window in the browser's last-used profile. If two profiles are logged in to
+  the site, it captures whichever was used last; there is no `--profile` option yet.
+- The page's request must be the first row of the Network panel, which it is in DevTools' default
+  order. A Network filter or sort the user saved in DevTools can put another row first, and then
+  the capture reports the session as logged out or not found.
 - It leaves DevTools set to the Network panel (DevTools remembers the last panel).
 - The command passes through the clipboard for a moment. ssoxy refuses to run while clipboard history
-  is on and clears the clipboard after reading it, but any program watching the clipboard during the
-  copy can see it, as with any copy.
+  is on and clears the clipboard after reading it, so whatever the user had copied before is gone.
+  Any program watching the clipboard during the copy can see the command, as with any copy.
 - It depends on DevTools' UI: the command menu entry, the Network panel's Name column on the left,
   native context menus and the "Copy as cURL (bash)" wording. A DevTools redesign can break it, loudly.
 
@@ -209,7 +218,7 @@ and a copy without cookies is treated as not logged in, never as success.
 
 - The DevTools mechanics were measured step by step in the e2e VM (Windows 11 LTSC, Chrome
   158.0.8127.89) with a scripted probe and screenshots: F12 docks right, "Show Network" opens the
-  panel with the filter box focused, F5 records `login` then `favicon.ico`, Shift+F10 opens only the
+  panel with the filter box focused, a reload records `login` then `favicon.ico`, Shift+F10 opens only the
   table menu, the right-click scan reached the row menu at the 19th point, and "Copy as cURL (bash)"
   produced `curl --url 'http://127.0.0.1:8765/login' … -b 'sid=sid-7c1f0e; keep=keep-91ad4b' …`.
 - The parsing and guard logic is unit-tested: curl parsing (current and older DevTools output, ANSI-C

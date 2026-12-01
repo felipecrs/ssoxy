@@ -390,7 +390,7 @@ fn wait_for_clipboard(clip: &mut Clipboard, sentinel: &str, deadline: Instant) -
 }
 
 /// First existing executable for `kind` among its standard install locations.
-fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
+pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
     let env = |k: &str| std::env::var(k).ok();
     let pf = env("ProgramFiles");
     let pf86 = env("ProgramFiles(x86)");

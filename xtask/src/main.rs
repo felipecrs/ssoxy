@@ -53,9 +53,9 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         env::var_os("SSOXY_E2E_CAPTURE_EXE"),
         env::var_os("SSOXY_E2E_TEST_EXE"),
     ) {
-        (Some(ui), Some(cookies), Some(test)) => (
+        (Some(ui), Some(capture), Some(test)) => (
             PathBuf::from(ui),
-            PathBuf::from(cookies),
+            PathBuf::from(capture),
             PathBuf::from(test),
         ),
         _ => (

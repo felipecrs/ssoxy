@@ -69,8 +69,8 @@ All of them drive a real Chrome against the fake upstream (`crates/core/src/test
   different resource that itself returns valid JSON. The settled-URL guard must notice the browser
   left the requested page and report a logged-out 401, never pass `/echo`'s body off as the answer.
 
-For `ssoxy-capture` (in `e2e/tests/screen/capture.rs`), each case captures on `/login`, which sets an
-`HttpOnly` session cookie and a persistent one, then POSTs through the proxy to `/echo`, which echoes
+For `ssoxy-capture` (in `e2e/tests/screen/capture.rs`), the cases rely on `/login`, which sets an
+`HttpOnly` session cookie and a persistent one, and POST through the proxy to `/echo`, which echoes
 the cookies and method it received:
 
 - `capture::launch_captures_the_httponly_session_and_replays_a_post` starts Chrome on a throwaway
@@ -112,11 +112,10 @@ confirms). So the normal CI only compiles and lints `e2e`/`xtask` on Windows.
 
 The live read runs instead in the same Windows VM, on an Ubuntu runner
 (`.github/workflows/e2e-windows-vm.yml`). GitHub's hosted x64 Linux runners expose `/dev/kvm`, so the
-VM gets a real console session where the keystrokes land. A Windows runner cross-builds the two
+VM gets a real console session where the keystrokes land. A Windows runner cross-builds the three
 binaries (so no Windows-automation crate has to compile for Linux); the Ubuntu job enables KVM, puts
 the VM's disk on the `/mnt` scratch mount (the runner's `/` is too small), and runs `mise run e2e`,
 which takes the prebuilt binaries through `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE_EXE` and
 `SSOXY_E2E_TEST_EXE`. It is gated to changes under `crates/ui/`, `crates/capture/`, `e2e/` and
-`xtask/`, plus manual dispatch, because each run rebuilds the
-Windows image. The KVM capability is undocumented and x64-only, so the job fails fast if `/dev/kvm` is
+`xtask/`, plus manual dispatch, because each run rebuilds the Windows image. The KVM capability is undocumented and x64-only, so the job fails fast if `/dev/kvm` is
 missing.

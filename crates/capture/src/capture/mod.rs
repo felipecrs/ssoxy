@@ -51,6 +51,15 @@ pub fn capture(opts: &CaptureOptions) -> Result<Captured> {
     }
 }
 
+/// Open `login_url` where the capture will look for the session: the named browser, on the
+/// `--user-data-dir` profile if one is set. Only Windows has a capture, so elsewhere this never runs.
+pub fn open_login(opts: &CaptureOptions, login_url: &Url) {
+    #[cfg(windows)]
+    windows::open_login(opts, login_url);
+    #[cfg(not(windows))]
+    let _ = (opts, login_url);
+}
+
 /// The capture URL must be on the target's origin: its cookies are replayed to the target only.
 pub fn check_capture_url(target: &Url, capture_url: &Url) -> Result<()> {
     if target.origin() != capture_url.origin() {
