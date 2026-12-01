@@ -319,20 +319,28 @@ impl Devtools<'_> {
                 None,
             )
             .ok()?;
-        self.find_all(ControlType::DataItem, &["data-grid-data-grid-node"])
-            .into_iter()
-            .find_map(|row| {
-                let cells = row.find_all(TreeScope::Children, &cell).ok()?;
-                let column =
-                    |c: &UIElement, class| has_class(&c.get_classname().unwrap_or_default(), class);
-                cells
-                    .iter()
-                    .any(|c| {
-                        column(c, "type-column") && c.get_name().is_ok_and(|n| n == "document")
-                    })
-                    .then(|| cells.into_iter().find(|c| column(c, "name-column")))
-                    .flatten()
-            })
+        let column =
+            |c: &UIElement, class| has_class(&c.get_classname().unwrap_or_default(), class);
+        // Only the log's first rows are looked at, one by one: a busy page's log holds thousands of
+        // cells, and asking UIA for all of them on every look took longer than the capture's
+        // timeout in the VM. The navigation is first once DevTools has cleared the log.
+        let walker = self.auto.get_raw_view_walker().ok()?;
+        let mut row = walker
+            .get_first_child(&self.find(ControlType::Table, &["data"])?)
+            .ok();
+        for _ in 0..12 {
+            let r = row?;
+            if column(&r, "data-grid-data-grid-node") {
+                let cells = r.find_all(TreeScope::Children, &cell).ok()?;
+                if cells.iter().any(|c| {
+                    column(c, "type-column") && c.get_name().is_ok_and(|n| n == "document")
+                }) {
+                    return cells.into_iter().find(|c| column(c, "name-column"));
+                }
+            }
+            row = walker.get_next_sibling(&r).ok();
+        }
+        None
     }
 }
 
