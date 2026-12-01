@@ -62,6 +62,9 @@ impl ScreenUpstream {
 #[derive(Default)]
 struct Takeover {
     reads: u32,
+    /// Reads that got a body; the rest landed on the login page or failed.
+    pages: u32,
+    logged_out: u32,
     failed: u32,
     last_error: Option<String>,
     /// Bumped by every read, so the done report a read schedules stands down when another follows.
@@ -70,11 +73,15 @@ struct Takeover {
 
 impl Takeover {
     /// Record one read's outcome; returns the `seq` its done report waits on.
-    fn record(&mut self, error: Option<&anyhow::Error>) -> u64 {
+    fn record(&mut self, fetched: &Result<screen::Fetched>) -> u64 {
         self.reads += 1;
-        if let Some(e) = error {
-            self.failed += 1;
-            self.last_error = Some(notify::first_line(e));
+        match fetched {
+            Ok(screen::Fetched::Body(_)) => self.pages += 1,
+            Ok(screen::Fetched::LoggedOut) => self.logged_out += 1,
+            Err(e) => {
+                self.failed += 1;
+                self.last_error = Some(notify::first_line(e));
+            }
         }
         self.seq += 1;
         self.seq
@@ -82,14 +89,18 @@ impl Takeover {
 
     /// The done report for the reads so far, takeaway first, since a notification cuts long text.
     fn report(&self, site: &str) -> String {
-        let plural = if self.reads == 1 { "" } else { "s" };
-        let outcome = match &self.last_error {
-            None => format!("read {} page{plural} of {site}", self.reads),
-            Some(e) => format!(
-                "{} of {} read{plural} of {site} failed: {e}",
-                self.failed, self.reads
-            ),
+        let pages = |n: u32| format!("{n} page{}", if n == 1 { "" } else { "s" });
+        let mut outcome = if self.pages == self.reads {
+            format!("read {} of {site}", pages(self.pages))
+        } else {
+            format!("read {} of {} of {site}", self.pages, pages(self.reads))
         };
+        if self.logged_out > 0 {
+            outcome += &format!("; {} showed the login page", self.logged_out);
+        }
+        if let Some(e) = &self.last_error {
+            outcome += &format!("; {} failed: {e}", self.failed);
+        }
         format!("the keyboard and mouse are yours again; {outcome}")
     }
 
@@ -119,46 +130,43 @@ impl Upstream for ScreenUpstream {
         }
         let url = Url::parse(&format!("{}{}", self.target_origin, req.path_and_query))
             .map_err(|e| anyhow!("building the target URL: {e}"))?;
-        // Held across the whole browser interaction so requests never interleave.
-        // shortcut: if a request is cancelled while it holds the gate, the spawn_blocking below
-        // keeps driving the browser while the gate frees, so a second request can interleave
-        // keystrokes. Harmless until the Chrome read-blocker is solved and ssoxy-ui is real; fix
-        // then with the detached-task pattern used for CookieReplayUpstream::refresh.
-        let mut takeover = self.gate.lock().await;
-        let opts = self.opts.clone();
-        let site = self.site();
-        let announce = takeover.reads == 0;
+        // Held across the whole browser interaction so requests never interleave. It moves into
+        // the blocking task below with the tally and the report, all of which finish even if the
+        // request is cancelled meanwhile (hyper drops the handler when the client hangs up): the
+        // gate stays shut until the browser is free, and a heads-up always gets its report.
+        let mut takeover = Arc::clone(&self.gate).lock_owned().await;
+        let (opts, site, path) = (self.opts.clone(), self.site(), req.path_and_query);
+        let (gate, runtime) = (Arc::clone(&self.gate), tokio::runtime::Handle::current());
         // fetch drives the browser and reads the clipboard; both block, so run it off the async
         // runtime. A logged-out read becomes a 401 so the proxy runs its expiry path (refresh, then
         // open the login page); an unreadable one propagates as an error, which the proxy answers
         // 502 with the message, rather than inventing a body.
         let fetched = tokio::task::spawn_blocking(move || {
-            if announce {
+            if takeover.reads == 0 {
                 notify::heads_up(&format!(
                     "about to type into the browser to read {site}; leave the keyboard and mouse \
                      alone until ssoxy says it is done"
                 ));
             }
-            screen::fetch(&url, &opts)
+            let fetched = screen::fetch(&url, &opts);
+            if let Err(e) = &fetched {
+                eprintln!("ssoxy: could not read {path}: {e:#}");
+            }
+            let seq = takeover.record(&fetched);
+            // Held, not sent: it goes out once the screen has been quiet a while, or at exit if
+            // the command ends first, which drops the timer.
+            notify::hold("is done", takeover.report(&site));
+            drop(takeover);
+            runtime.spawn(async move {
+                tokio::time::sleep(QUIET).await;
+                if gate.lock().await.settle(seq) {
+                    notify::release();
+                }
+            });
+            fetched
         })
         .await
         .map_err(|e| anyhow!("the screen read task panicked: {e}"))?;
-        if let Err(e) = &fetched {
-            eprintln!("ssoxy: could not read {}: {e:#}", req.path_and_query);
-        }
-        let seq = takeover.record(fetched.as_ref().err());
-        // Held, not sent: it goes out once the screen has been quiet a while, or at exit if the
-        // command ends first, which drops this task.
-        notify::hold("is done", takeover.report(&self.site()));
-        drop(takeover);
-        let gate = self.gate.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(QUIET).await;
-            let mut takeover = gate.lock().await;
-            if takeover.settle(seq) {
-                notify::release();
-            }
-        });
         Ok(match fetched? {
             screen::Fetched::Body(body) => json_ok(body),
             screen::Fetched::LoggedOut => logged_out(),
@@ -222,9 +230,10 @@ mod tests {
     #[test]
     fn a_run_of_reads_is_announced_and_reported_once() {
         let mut t = Takeover::default();
-        let first = t.record(None);
-        // Only a tally at zero announces, so the second read goes without a heads-up.
-        let second = t.record(Some(&anyhow!(
+        let first = t.record(&Ok(screen::Fetched::Body("{}".into())));
+        // Only a tally at zero announces, so later reads go without a heads-up.
+        t.record(&Ok(screen::Fetched::LoggedOut));
+        let third = t.record(&Err(anyhow!(
             "grant Accessibility to the app\nthat runs ssoxy"
         )));
         assert!(
@@ -233,16 +242,16 @@ mod tests {
         );
         assert_eq!(
             t.report("S"),
-            "the keyboard and mouse are yours again; 1 of 2 reads of S failed: grant \
-             Accessibility to the app"
+            "the keyboard and mouse are yours again; read 1 of 3 pages of S; 1 showed the login \
+             page; 1 failed: grant Accessibility to the app"
         );
-        assert!(t.settle(second));
+        assert!(t.settle(third));
         assert_eq!(t.reads, 0, "so the next read announces itself again");
-        let third = t.record(None);
+        let fourth = t.record(&Ok(screen::Fetched::Body("{}".into())));
         assert_eq!(
             t.report("S"),
             "the keyboard and mouse are yours again; read 1 page of S"
         );
-        assert!(t.settle(third));
+        assert!(t.settle(fourth));
     }
 }
