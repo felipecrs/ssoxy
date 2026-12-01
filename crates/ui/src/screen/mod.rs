@@ -85,6 +85,13 @@ pub fn view_source_url(target: &Url) -> String {
     format!("view-source:{}", target.as_str())
 }
 
+/// A unique `about:blank` URL for attach mode to clear the tab with before a read. The browser
+/// shows the fragment in the window title, so the title tells when this navigation has committed,
+/// even when the tab was already on `about:blank`.
+pub fn blank_url() -> String {
+    format!("about:blank#{}", clipboard_sentinel())
+}
+
 /// What one reading of the on-screen body tells us.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reading {

@@ -12,7 +12,8 @@
 //! The browser window is always found by its process, never by title, so a redirect to a login page
 //! on another host reads as logged out instead of timing out.
 use crate::screen::{
-    Fetched, Read, ScreenOptions, clipboard_sentinel, interpret, title_shows, view_source_url,
+    Fetched, Read, ScreenOptions, blank_url, clipboard_sentinel, interpret, title_shows,
+    view_source_url,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
@@ -77,7 +78,7 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     let timeout_secs = opts.timeout;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     if !opts.launch {
-        leave_page(target, front, deadline)?;
+        leave_page(front, deadline)?;
     }
     front.ensure()?;
     drive_address_bar(&view_source_url(target), front)?;
@@ -120,16 +121,22 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
 /// show an earlier view-source page, and the browser keeps a page's title until the next page
 /// commits, so on a slow server that old title could settle first: a false logged-out, or this
 /// URL's previous body. Once the tab has left it, the next view-source title can only be the new one.
-fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
+///
+/// This waits for the title to show this navigation's own `about:blank` URL, not just any page
+/// that is not view-source: typed into before that navigation commits, the address bar is reset
+/// and the next URL lands in it mangled. A tab already on `about:blank` showed exactly that.
+fn leave_page(front: Front, deadline: Instant) -> Result<()> {
+    let blank = blank_url();
     front.ensure()?;
-    drive_address_bar("about:blank", front)?;
-    // Any title that is not a view-source page will do: the previous page is gone.
-    while window_title(front.pid).is_none_or(|t| title_shows(target, &t).is_some()) {
+    drive_address_bar(&blank, front)?;
+    while !window_title(front.pid).is_some_and(|t| t.contains(&blank)) {
         if Instant::now() >= deadline {
-            bail!("the browser did not leave the page it showed for about:blank in time");
+            bail!("the browser did not go to about:blank in time to clear the tab before the read");
         }
         std::thread::sleep(POLL);
     }
+    // Let the address bar settle after the commit before the next Ctrl+L.
+    std::thread::sleep(POLL);
     Ok(())
 }
 

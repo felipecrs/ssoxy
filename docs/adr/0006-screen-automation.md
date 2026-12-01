@@ -329,8 +329,11 @@ experimental.
   a page's title until the next page commits. So on a slow server the old title settled first: a
   false logged-out, or the previous body for the same URL. Measured before the fix on the hosted
   macOS runner, two attach reads of a page that answers after 3 seconds with a new body each time
-  both returned the first body. Attach mode now types `about:blank` first and waits for the title to
-  leave the view-source page, so the next view-source title can only be the new page's. The
+  both returned the first body. Attach mode now first types a unique `about:blank#<token>` and
+  waits for the title to show it, so the next view-source title can only be the new page's. It
+  waits for that exact URL because a tab already on `about:blank` gave no other sign the navigation
+  had committed, and a URL typed before the commit came out mangled (measured in the Windows VM: two
+  of three reads timed out). The
   end-to-end test reads a slow page after another one and then again, on Windows and macOS. On
   Windows attach mode checks that the window it started with stays in the foreground, but not that
   it is the browser.
