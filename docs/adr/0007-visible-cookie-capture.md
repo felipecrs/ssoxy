@@ -325,12 +325,12 @@ and a copy without cookies is treated as not logged in, never as success.
   a given Chrome is not something ssoxy can tell.
 - The menu items are found by their English names ("Copy", "Copy as cURL (bash)"). DevTools follows the
   browser's UI language, so a localized DevTools fails with an error that says so.
-- It takes the keyboard for a few seconds at start and again on each refresh: about 5 seconds per
+- It takes the keyboard for a few seconds at start and again on each refresh: 4 to 7 seconds per
   capture in the Windows VM and 7 to 9 on the macOS runner, browser start included, where the
-  right-click scan took about 30 on Windows (numbers under [Verification](#verification)). Typing
-  or clicking elsewhere meanwhile can break the capture; the foreground checks then stop it rather
-  than type into the wrong window. A notification warns 5 seconds before each capture and reports
-  what it copied (ADR 0008).
+  right-click scan took about 30 on Windows (numbers under [Verification](#verification)). Typing or
+  clicking elsewhere meanwhile can break the capture; the foreground checks then stop it rather than
+  type into the wrong window. A notification warns 5 seconds before each capture and reports what it
+  copied (ADR 0008).
 - After a capture it waits a minute before driving the browser again, so for that minute an expired
   session answers 401 even if you have just logged in. Past that minute, a session that stays logged
   out is captured again, one capture a minute, while the tool keeps getting 401s.
@@ -434,24 +434,33 @@ with a scripted probe before the backend was written, and it ports with these di
   2026-12-01. "Before" is master's binary (the right-click scan) under the same test build; "after"
   is the UI Automation route at the branch's head. Median, with the range:
 
-  | Case | Before (2 runs) | After (3 runs) |
+  | Case | Before (2 runs) | After (4 runs) |
   |---|---|---|
-  | Launch, `/login` | 29.1 s (23.8 to 34.3) | 5.2 s (5.0 to 5.5) |
-  | Attach, `/redirect` | 26.0 s (23.9 to 28.1) | 3.9 s (3.7 to 4.5) |
-  | No session, `/echo` | 32.2 s (22.0 to 42.3) | 7.2 s (6.6 to 7.4) |
-  | Busy page, `/busy` | not run | 5.4 s (5.2 to 5.6) |
+  | Launch, `/login` | 29.1 s (23.8 to 34.3) | 6.1 s (5.1 to 7.0) |
+  | Attach, `/redirect` | 26.0 s (23.9 to 28.1) | 4.9 s (3.8 to 6.8) |
+  | No session, `/echo` | 32.2 s (22.0 to 42.3) | 14.7 s (7.3 to 19.0), 3 runs |
+  | Busy page, `/busy` | not run | 6.2 s (5.1 to 7.4) |
+  | Busy page with "Preserve log" | not run | 5.4 s (5.1 to 5.8) |
 
-  The 3 after runs passed all 8 cases each. The before runs passed 5 of 6: one stopped with
-  "DevTools closed during the capture". An earlier build that asked UIA for every cell of the log
-  on each look hung on `/busy` when it fetched 20 times a second; the driver now walks only the log's
-  first rows.
+  At the head the capture cases passed 24 of 25 across those 4 local runs and the e2e-windows-vm
+  job; the miss was a capture where DevTools' tree never showed its panel tabs within 30 seconds.
+  In 2 of the 4 local runs, and in a fifth that then died on a Docker error, `ssoxy-ui`'s attach
+  case failed in the test's own step that starts Chrome and brings it to the front, before any
+  ssoxy code runs; it passed in the e2e-windows-vm job. The before runs passed 5 of 6 capture cases: one stopped with "DevTools closed during the
+  capture". A build that asked UIA for every cell of the log on each look hung once on `/busy` when
+  it fetched 20 times a second; the driver now walks the rows DevTools has built, one by one.
 - On the hosted macOS runner, per capture from the gaps between consecutive capture cases' results
   (the cases print their time only when they fail): the launch case took 12 s in 2 runs of the old
-  flow and 7 to 9 s in 3 runs of the AX waits, and `/busy` 6 to 9 s. Four runs of the branch's head
-  passed all 9 cases each, 16 of 16 capture cases, with no right-click scan. With `/busy` fetching
-  20 times a second, 1 run in 5 passed: DevTools redraws the row's cells as the log grows, and
-  `AXShowMenu` on an element found a moment earlier answered `kAXErrorInvalidUIElement`, or the row
-  never turned up within the timeout. The case now fetches twice a second, a page polling its API.
+  flow and 7 to 9 s in 3 runs of the AX waits, and `/busy` 6 to 9 s. With the "Preserve log" case
+  added, four runs passed all 10 cases each, 20 of 20 capture cases, with no right-click scan. With
+  `/busy` fetching 20 times a second, 1 run in 5 passed: DevTools redraws the row's cells as the log
+  grows, and `AXShowMenu` on an element found a moment earlier answered `kAXErrorInvalidUIElement`,
+  or the row never turned up within the timeout. The case now fetches twice a second, a page
+  polling its API.
+- Not exercised: a hidden Type column (the error that says how to show it again) and a cell that
+  goes stale between finding it and opening its menu (the retry). The clipboard-history deletion
+  was not watched on a desktop where history records: the VM's history records nothing, and the
+  probe on a real desktop was not run.
 
 ## Sources
 
