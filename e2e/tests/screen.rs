@@ -96,19 +96,21 @@ fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
 }
 
 /// Start Chrome on a throwaway `profile` with `args`, for an attach-mode read to drive, and wait for
-/// it to come to the front, as a user focuses their browser before one. The caller kills it.
+/// it to come to the front, as a user focuses their browser before one. Its stderr goes to
+/// [`CHROME_LOG`] in the profile. The caller kills it.
 fn start_chrome(profile: &Path, args: &[&str]) -> Child {
     let exe = if cfg!(windows) {
         r"C:\Program Files\Google\Chrome\Application\chrome.exe"
     } else {
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     };
+    let log = std::fs::File::create(profile.join(CHROME_LOG)).expect("create Chrome's log");
     let chrome = Command::new(exe)
         .args(["--no-first-run", "--no-default-browser-check"])
         .arg(format!("--user-data-dir={}", profile.display()))
         .args(args)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(log)
         .spawn()
         .expect("launch Chrome");
     std::thread::sleep(Duration::from_secs(3));
@@ -188,10 +190,17 @@ fn foreground(pid: u32) {
     panic!("could not bring Chrome to the foreground for the attach-mode read");
 }
 
-/// Fail if the Chrome an attach-mode read drove has exited: a read must not take the browser down.
-fn still_running(chrome: &mut Child, path: &str) {
+/// Where [`start_chrome`] keeps Chrome's stderr, inside the profile.
+const CHROME_LOG: &str = "chrome-stderr.log";
+
+/// Fail if the Chrome that `profile` belongs to has exited by the time of `step`, with its exit
+/// status and the end of its log: a read must not take the browser down.
+fn still_running(chrome: &mut Child, profile: &Path, step: &str) {
     if let Ok(Some(status)) = chrome.try_wait() {
-        panic!("Chrome exited ({status}) during the attach-mode read of {path}");
+        let log = std::fs::read_to_string(profile.join(CHROME_LOG)).unwrap_or_default();
+        let tail = log.lines().rev().take(40).collect::<Vec<_>>();
+        let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+        panic!("Chrome exited ({status}) by {step}. The end of its stderr:\n{tail}");
     }
 }
 
@@ -279,7 +288,7 @@ fn attach_reads_the_page_it_asked_for_not_the_one_already_shown() {
     for path in ["/plant", "/slow", "/slow"] {
         let out = read_as(port, "127.0.0.1", path, false);
         reads.push(String::from_utf8_lossy(&out.stdout).into_owned());
-        still_running(&mut chrome, path);
+        still_running(&mut chrome, profile.path(), path);
     }
     let _ = chrome.kill();
     let _ = chrome.wait();
@@ -319,6 +328,7 @@ fn attach_refuses_when_the_browser_is_not_frontmost() {
         .expect("run open");
     std::thread::sleep(Duration::from_secs(1));
     let out = read_as(upstream::start().port, "127.0.0.1", "/plant", false);
+    still_running(&mut chrome, profile.path(), "the read");
     let _ = chrome.kill();
     let _ = chrome.wait();
     assert!(opened.success(), "could not bring Finder to the front");
@@ -339,14 +349,26 @@ fn attach_refuses_a_window_without_an_address_bar() {
     if !require_harness() {
         return;
     }
-    // An app window (`--app`, what an installed web app opens) belongs to the browser process, so
-    // it passes the frontmost check, but it has no address bar for Cmd+L to focus. Attach mode must
-    // refuse there rather than type the URL into the page.
+    // DevTools in its own window belongs to the browser's process, so it passes the frontmost
+    // check, but Cmd+L focuses no address bar there. Attach mode must refuse rather than type the
+    // URL into DevTools. (An `--app` window is no stand-in: Cmd+L reached a working address bar in
+    // one on the hosted runner.)
     let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
-    let mut chrome = start_chrome(profile.path(), &["--app=about:blank"]);
+    let default = profile.path().join("Default");
+    std::fs::create_dir_all(&default).expect("make the profile's Default folder");
+    // Open DevTools undocked. DevTools keeps each of its settings as a JSON-encoded string.
+    std::fs::write(
+        default.join("Preferences"),
+        r#"{"devtools":{"preferences":{"currentDockState":"\"undocked\""}}}"#,
+    )
+    .expect("write the profile's preferences");
+    let mut chrome = start_chrome(
+        profile.path(),
+        &["--auto-open-devtools-for-tabs", "about:blank"],
+    );
     let out = read_as(upstream::start().port, "127.0.0.1", "/plant", false);
-    still_running(&mut chrome, "/plant");
+    still_running(&mut chrome, profile.path(), "the read");
     let _ = chrome.kill();
     let _ = chrome.wait();
     let stdout = String::from_utf8_lossy(&out.stdout);
