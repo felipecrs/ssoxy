@@ -8,8 +8,9 @@ suite; this harness is only for the screen method, which needs a real desktop.
 
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
 `cargo build` never touches them and their dependencies stay out of every shipping binary. The screen
-read launches Chrome and injects `Ctrl+L` / `Ctrl+A` / `Ctrl+C`, so it steals keyboard focus and
-needs an interactive Windows desktop. The tests refuse to run unless `CI` is set, so a stray
+read launches Chrome and injects `Ctrl+L` / `Ctrl+A` / `Ctrl+C` (Cmd on macOS), so it steals keyboard
+focus and needs an interactive desktop: Windows in a VM, or macOS on a hosted runner
+([below](#macos)). The tests refuse to run unless `CI` is set, so a stray
 `cargo test -p ssoxy-e2e` on your desktop cannot hijack your keyboard.
 
 ## How it works
@@ -76,7 +77,7 @@ cases; keep them using `read_through_browser()` rather than launching Chrome ano
 
 ## Limitations
 
-- The screen method is Windows only, so these tests are too.
+- The screen method runs on Windows and macOS only, so these tests do too.
 - They read small JSON bodies only; `view-source:` of a large page is slow, and the read is validated
   by a JSON parse.
 - Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
@@ -100,3 +101,40 @@ which takes the prebuilt binaries through `SSOXY_E2E_UI_EXE` and `SSOXY_E2E_TEST
 changes under `crates/ui/`, `e2e/` and `xtask/`, plus manual dispatch, because each run rebuilds the
 Windows image. The KVM capability is undocumented and x64-only, so the job fails fast if `/dev/kvm` is
 missing.
+
+## macOS
+
+On macOS the same two cases run directly on a hosted GitHub macOS runner
+(`.github/workflows/e2e-macos.yml`), with no VM. That runner is a real Mac with a logged-in desktop,
+and its image already grants Accessibility to the runner agent and `/bin/bash` in the TCC database
+([actions/runner-images](https://github.com/actions/runner-images/blob/main/images/macos/scripts/build/configure-tccdb-macos.sh)).
+That is the one grant the macOS read needs, to type and to read the window title. `ssoxy-ui` gets
+no grant of its own: macOS attributes it to the app that started it, the runner here and your
+terminal on your own Mac. The job makes sure Chrome is in `/Applications`, builds `ssoxy-ui`, and
+runs `cargo test -p ssoxy-e2e` with `SSOXY_UI_BIN` pointing at it (GitHub sets `CI`). If the read
+fails, it uploads a screenshot of the desktop. Like the Windows VM job, it runs only for changes
+under `crates/ui/`, `e2e/` and its own workflow file.
+
+`mise run e2e` always uses the Windows VM. To run the macOS cases by hand on a Mac, allow
+Accessibility for your terminal and expect to lose the keyboard for about 20 seconds:
+
+```sh
+cargo build -p ssoxy-ui
+CI=1 SSOXY_UI_BIN="$PWD/target/debug/ssoxy-ui" cargo test -p ssoxy-e2e
+```
+
+### Why not a macOS VM
+
+[dockur/macos](https://github.com/dockur/macos), the macOS counterpart of the dockur/windows image
+above, was considered for local runs and rejected:
+
+- Its documentation permits it only on Apple hardware, as Apple's license requires, and most hosts
+  with KVM are not Apple hardware.
+- Its install is manual: Disk Utility, the macOS installer and Setup Assistant, clicked through in
+  the browser. dockur/windows has the unattended install and logon command the xtask relies on;
+  dockur/macos has neither.
+- Accessibility cannot be granted ahead of time. The grant lives in the system TCC database, which
+  System Integrity Protection guards, and dockur/macos ships its OpenCore configuration with SIP on
+  (`csr-active-config` zeroed) and no setting to change it.
+
+A hosted macOS runner has none of these problems, so that is where the macOS read is verified.

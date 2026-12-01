@@ -1,13 +1,14 @@
 # ADR 0006: Screen and UI automation to fetch through the browser
 
-Status: proposed (2026-11-28), revised (2026-11-30). Folded into the workspace as the experimental
+Status: proposed (2026-11-28), revised (2026-11-30, 2026-12-01). Folded into the workspace as the experimental
 `ssoxy-ui` method binary, wired through core's Upstream seam (`ScreenUpstream`). A draft record for
 the owner to accept or reject. The verdict changed twice on review: reading the cookie off the
 screen stays rejected; a method that never reads the cookie (fetch the response, read the body
 back) is prototyped here; and after UI Automation turned out not to expose Chrome's page body, the
 read was redone to copy the body with the browser's own select-all and read it off the clipboard.
-That read is verified end to end by the Windows-VM run, locally and on an Ubuntu KVM CI runner.
-Details and limits below.
+That read is verified end to end by the Windows-VM run, locally and on an Ubuntu KVM CI runner. A
+macOS backend reads the same way, with the Accessibility API in place of UI Automation, and passes
+the same end-to-end cases on a hosted macOS runner. Details and limits below.
 
 ## Context
 
@@ -47,9 +48,10 @@ browser's address bar to GET `view-source:<url>`, let the browser send the sessi
 and read the response body back. The first read tried UI Automation `TextPattern` on the document,
 which on Chrome exposed only the browser frame, not the page body (measurement below). The read was
 then redone around that: select all on the `view-source` page and copy with the browser's own
-Ctrl+A/Ctrl+C, then read the body off the clipboard. That read is verified end to end by the Windows-VM run
-(local and CI). The prototype is Windows only, shipped as its own
-`ssoxy-ui` binary (marked experimental), and it does not change the other methods.
+Ctrl+A/Ctrl+C, then read the body off the clipboard. That read is verified end to end by the
+Windows-VM run (local and CI), and on macOS on a hosted macOS runner. The prototype runs on Windows
+and macOS, shipped as its own `ssoxy-ui` binary (marked experimental), and it does not change the
+other methods.
 
 ## Why reading the cookie off the screen does not work
 
@@ -172,14 +174,14 @@ accessibility tree already carries it as text, with no cookie ever read.
 
 The method in full:
 
-1. Focus the user's own browser and type into the address bar: `Ctrl+L`, then `view-source:<url>`,
-   then Enter. `view-source:` makes the browser render the raw response bytes as text and skips
+1. Focus the user's own browser and type into the address bar: `Ctrl+L` (`Cmd+L` on macOS), then
+   `view-source:<url>`, then Enter. `view-source:` makes the browser render the raw response bytes as text and skips
    Chrome's JSON viewer, so the body is present verbatim and selectable.
 2. The browser issues an authenticated GET and renders the body.
 3. Confirm the browser settled on that exact `view-source` page by reading the window title (Chrome
-   puts the page's URL in the title with the scheme stripped, and UI Automation exposes the title
-   even though it does not expose the page body), so a stale previous page or a login redirect to
-   another host is caught before anything is read.
+   puts the page's URL in its accessible window title, which UI Automation on Windows and the
+   Accessibility API on macOS both expose, though neither exposes the page body), so a stale previous
+   page or a login redirect to another host is caught before anything is read.
 4. Select all and copy with the browser's own `Ctrl+A`/`Ctrl+C`, then read the body off the
    clipboard, not from pixels. A sentinel placed on the clipboard first catches a copy that silently
    did nothing. Validate the body with a JSON parse: a partial or decorated read fails to parse and
@@ -279,7 +281,40 @@ experimental.
   cases have been observed green there, locally and on the Ubuntu KVM CI runner. Launch mode
   foregrounds its window and confirms it before each keystroke burst (the Windows foreground dance),
   and fails with a clear message if it cannot.
-- Not built: the macOS and Linux read paths.
+- macOS reads the same way, with the Accessibility API (`AXUIElement`) in place of UI Automation:
+  `enigo` types `Cmd+L`, the URL and Return, the page is confirmed from the window's accessible title,
+  and the body is copied with `Cmd+A`/`Cmd+C` and read off the clipboard. The page body is never read
+  from the accessibility tree, so both systems share one read. Both end-to-end cases pass on a hosted
+  macOS runner (image `macos-26-arm64`), which is Apple hardware with a logged-in desktop whose image
+  already grants Accessibility to the runner. That run measured:
+  - The accessible title carries the browser name, as on Windows:
+    `view-source:127.0.0.1:<port>/plant - Google Chrome`. The window's own title on macOS has no such
+    suffix, but the accessible title adds ` - Google Chrome` and, for a named profile, ` - <profile>`. A view-source URL can hold ` - `
+    itself, because Chrome shows `%20` as a space, so the guard tries each ` - ` cut from the right
+    rather than stripping one suffix.
+  - The title comes from the Accessibility API, not `CGWindowListCopyWindowInfo`: since macOS 10.15
+    that call leaves out other apps' window names unless the caller has Screen Recording, a grant this
+    method avoids. Typing needs Accessibility anyway.
+  - Focus: the system-wide `AXFocusedApplication` failed with `kAXErrorCannotComplete`, and
+    `NSWorkspace.frontmostApplication` went stale in a command-line process (it still named Chrome
+    after Finder took the front). Each app's own `AXFrontmost` attribute stayed accurate, and setting
+    it brought Chrome back after Finder took the front. Launch mode uses it the way the Windows code
+    uses the foreground dance.
+  - The grant belongs to the app that runs ssoxy-ui, usually the terminal, not to ssoxy-ui: macOS
+    attributes a command-line tool to its responsible app. On the runner, ssoxy-ui had no grant of its
+    own and inherited the runner's. `enigo` shows the system prompt the first time; until the user
+    allows it, ssoxy-ui stops with a message saying where to allow it, and it never edits TCC itself.
+  - Attach mode finds the running instance of the named browser by its bundle ID and types only if
+    that instance is frontmost, so on macOS it refuses rather than typing the URL into a terminal.
+    The end-to-end test covers launch mode only, on both systems.
+  - The clipboard caveat on macOS: ssoxy clears the clipboard after the read, but with Handoff on,
+    Universal Clipboard may already have offered the body to the user's other Apple devices.
+  - A local macOS VM was considered and rejected. dockur/macos runs macOS in a container, but its
+    own documentation permits it only on Apple hardware, its install is manual (Disk Utility, the
+    installer, Setup Assistant), and its OpenCore configuration keeps SIP on, which blocks pre-seeding
+    the Accessibility grant into the system TCC database. A hosted macOS runner has none of those
+    problems.
+- Not built: the Linux read path.
 
 ## How the four methods compare
 
@@ -289,7 +324,7 @@ experimental.
 | 2. Companion extension | The browser's cookies API, sent over native messaging | the browser's extension install and permission prompt | none | high, structured | partly; install and icon are visible, the read is not |
 | 3. DevTools Protocol client | Calls the cookie APIs over the protocol | a debug endpoint and its own consent step; blocked on the default profile from Chrome 136 | none | high, structured | can be, with a visible window |
 | 4a. Read the cookie off the screen | OCR or clipboard-copy the value from the DevTools panel | OS screen-capture and input grants | macOS and Wayland yes; Windows and X11 no | not viable; OCR lossy, panel copy unreliable, per-version UI | yes |
-| 4b. Fetch the response via the address bar | Type `view-source:<url>`, copy the body with the browser's own select-all | OS input-control grant only, no screen capture | macOS and Wayland (input only); Windows and X11 no | envelope is narrow (GET, body only, slow); read verified end to end on Windows via clipboard (local + CI VM e2e), macOS/Linux not built | yes, every navigation |
+| 4b. Fetch the response via the address bar | Type `view-source:<url>`, copy the body with the browser's own select-all | OS input-control grant only, no screen capture | macOS and Wayland (input only); Windows and X11 no | envelope is narrow (GET, body only, slow); read verified end to end via clipboard on Windows (local + CI VM e2e) and macOS (hosted macOS runner); Linux not built | yes, every navigation |
 
 Method 1 is the most robust and the least visible, and hits the Windows App-Bound wall and the
 locked-database problem. Method 2 is robust and reaches the live logged-in profile, at the cost of an
@@ -306,10 +341,12 @@ read by the browser's own select-all and copy, since UI Automation does not expo
   cookie-source methods as its real options.
 - The 4b prototype ships as its own experimental `ssoxy-ui` binary, so it is off every other
   method's path. `enigo`, `uiautomation` and `arboard` sit behind
-  `[target.'cfg(windows)'.dependencies]` and link into no other binary, so other platforms and the
-  other methods are unaffected. It never reads a cookie and takes no screen-capture dependency.
+  `[target.'cfg(windows)'.dependencies]`, and `enigo`, `arboard` and the objc2 Accessibility and
+  AppKit bindings behind `[target.'cfg(target_os = "macos")'.dependencies]`; they link into no other
+  binary, so other platforms and the other methods are unaffected. It never reads a cookie and takes no screen-capture dependency.
 - It is verified end to end on Windows, via the browser's own select-all and copy read off the
-  clipboard, by the Windows-VM run (local and CI). It stays experimental: it steals keyboard focus
+  clipboard, by the Windows-VM run (local and CI), and on macOS by the same cases on a hosted macOS
+  runner. It stays experimental: it steals keyboard focus
   while running, is GET and text/JSON only, and is slow on large bodies. The end-to-end tests exercise
   it against a real Chrome with `mise run e2e` (see docs/e2e-tests.md).
 - Shape to keep if it goes further. The method is a separate axis from `--browser`: it drives one of
@@ -321,7 +358,7 @@ read by the browser's own select-all and copy, since UI Automation does not expo
   none; keep the window visible and the typing watchable; never log, print or persist a cookie value.
   This method helps there: it reads the clipboard and the window title, not pixels, so it needs the
   input-control grant only, not Screen Recording.
-- Next steps, now that the Windows read is verified end to end: build the macOS and Linux read paths, and
+- Next steps, now that the Windows and macOS reads are verified end to end: build the Linux read path, and
   widen beyond JSON bodies. Reach for an IAccessible2 reader only if the clipboard read proves inadequate (for
   example if a fork copies decorated text); the clipboard route sidesteps the UI Automation blocker,
   so it is not needed today.
@@ -362,3 +399,25 @@ read by the browser's own select-all and copy, since UI Automation does not expo
   <https://www.chromium.org/developers/design-documents/accessibility/>
 - Chromium accessibility list, view-source generates an enormous accessibility tree:
   <https://groups.google.com/a/chromium.org/g/chromium-accessibility/c/wRwiEHeMAwA>
+- Chromium, the accessible window title (tab title, then the browser name, then a named profile):
+  `BrowserView::GetAccessibleWindowTitleForChannelAndProfile` in
+  <https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/ui/views/frame/browser_view.cc>
+  and `IDS_ACCESSIBLE_WINDOW_TITLE_WITH_PROFILE_FORMAT` in
+  <https://chromium.googlesource.com/chromium/src/+/main/chrome/app/generated_resources.grd>. The
+  window's own title has no app-name suffix on macOS:
+  <https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/ui/window_metadata/window_metadata_controller.cc>
+- Chromium, how a view-source tab's title shows its URL (`%20` as a space; `http://` dropped,
+  `https://` and `www.` kept): `NavigationEntryImpl::GetTitleForDisplay` in
+  <https://chromium.googlesource.com/chromium/src/+/main/content/browser/renderer_host/navigation_entry_impl.cc>
+  and `FormatViewSourceUrl` in
+  <https://chromium.googlesource.com/chromium/src/+/main/components/url_formatter/url_formatter.cc>
+- `objc2-application-services` (the macOS Accessibility bindings the prototype uses to read the
+  window title and bring the browser to the front): <https://docs.rs/objc2-application-services>
+- "Enabling Screen-Recording API in Catalina (kCGWindowName)", Stack Overflow (window names from
+  `CGWindowListCopyWindowInfo` need Screen Recording since macOS 10.15):
+  <https://stackoverflow.com/questions/59337022/enabling-screen-recording-api-in-catalina-kcgwindowname>
+- GitHub's macOS runner image pre-grants Accessibility in TCC to the runner agent and `/bin/bash`:
+  <https://github.com/actions/runner-images/blob/main/images/macos/scripts/build/configure-tccdb-macos.sh>
+- dockur/macos (only for Apple hardware per its EULA note; manual install):
+  <https://github.com/dockur/macos>; its OpenCore configuration ships `csr-active-config` zeroed,
+  SIP on: <https://github.com/dockur/macos/blob/master/assets/config.plist>

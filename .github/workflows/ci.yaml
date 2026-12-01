@@ -89,7 +89,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          for bin in ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension; do
+          for bin in ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui; do
             codesign --force --sign - "target/${{ matrix.target }}/release/$bin"
           done
       - name: Package each method binary
@@ -148,8 +148,9 @@ jobs:
             README shows.
 
             **Verified.** CI exercises every method against a fake upstream, and the experimental screen
-            method (`ssoxy-ui`) is verified end to end in a Windows VM, locally and on an Ubuntu KVM
-            runner. Using it against your own authenticated services is yours to confirm.
+            method (`ssoxy-ui`) is verified end to end in a Windows VM (locally and on an Ubuntu KVM
+            runner) and on a hosted macOS runner. Using it against your own authenticated services is
+            yours to confirm.
 
             **Integrity.** Every asset carries a build-provenance attestation (Sigstore keyless); verify
             a download with `gh attestation verify <asset> -R ${{ github.repository }}`. `SHA256SUMS`

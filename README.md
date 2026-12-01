@@ -203,6 +203,11 @@ cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies --
 `rookie-cookies` holds the App-Bound keys for Google Chrome only, so Edge cookies on Windows
 cannot be read even with that build.
 
+The table is about reading the cookie store. The screen method (`ssoxy-ui`) never reads cookies. It
+runs on Windows and macOS, not Linux, and can drive any of these browsers, though its end-to-end
+test drives only Chrome. On macOS it needs the Accessibility permission for the app you run it from
+(your terminal), and macOS asks for it the first time.
+
 When ssoxy finds no session, it stops and lists every profile it checked and what went
 wrong with each. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
 without starting anything.
@@ -249,9 +254,9 @@ ssoxy-browser = { version = "latest", matching = "ssoxy-browser" }
 ssoxy-extension = { version = "latest", matching = "ssoxy-extension" }
 ```
 
-`ssoxy-ui` is packaged for Windows only, so it is left out above (on any other OS mise would find no
-matching asset and fail). On Windows, add it the same way, with an `ssoxy-ui` alias and an
-`ssoxy-ui = { version = "latest", matching = "ssoxy-ui" }` entry.
+`ssoxy-ui` is packaged for Windows and macOS only, so it is left out above (on Linux mise would find
+no matching asset and fail). On Windows or macOS, add it the same way, with an `ssoxy-ui` alias and
+an `ssoxy-ui = { version = "latest", matching = "ssoxy-ui" }` entry.
 
 With Cargo, from source, name the method's crate:
 
@@ -273,10 +278,11 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
 - `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
-  off the clipboard with the browser's own copy. Windows only, GET only, reads small JSON bodies,
-  steals keyboard focus while it runs, and leaves the response on the clipboard (Windows keeps it in
-  clipboard history if that is on). Verified end to end by the Windows-VM test, locally and on CI; see
-  [ADR 0006](docs/adr/0006-screen-automation.md).
+  off the clipboard with the browser's own copy. Windows and macOS only, GET only, reads small JSON
+  bodies, steals keyboard focus while it runs, and leaves the response on the clipboard (Windows
+  keeps it in clipboard history if that is on; macOS can hand it to your other Apple devices through
+  Universal Clipboard). Verified end to end in a Windows VM, locally and on CI, and on a hosted macOS
+  runner; see [ADR 0006](docs/adr/0006-screen-automation.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
 binaries and how a method plugs in.
@@ -288,7 +294,7 @@ The toolchain and tasks are in `mise.toml`:
 ```sh
 mise run check   # fmt, clippy and tests
 mise run build   # release binary
-mise run e2e     # screen-method end-to-end tests, in a Windows VM
+mise run e2e     # screen-method end-to-end tests, in a Windows VM (macOS runs on CI)
 ```
 
 The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
@@ -300,7 +306,9 @@ The screen method (`ssoxy-ui`) drives a real Chrome and injects keystrokes, so i
 runs apart from the rest: `mise run e2e` runs it in a disposable Windows VM, never against your own
 browser. A hosted Windows runner won't deliver the keystrokes to a launched window, so the live read
 runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles and lints the harness.
-Both cases pass there, locally and on the Ubuntu KVM runner. See [docs/e2e-tests.md](docs/e2e-tests.md).
+Both cases pass there, locally and on the Ubuntu KVM runner. On macOS the same cases run directly on a
+hosted macOS runner, a real Mac whose image already grants Accessibility to the runner, and pass
+there too. See [docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License
 
