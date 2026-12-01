@@ -34,12 +34,10 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
 
 async fn fetch_async(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     // Ask for the keyboard before looking at windows: the desktop's consent dialog takes the focus
-    // while it is up, and gives it back when it closes.
-    let mut keyboard = KEYBOARD.lock().await;
-    if keyboard.is_none() {
-        *keyboard = Some(Keyboard::start().await?);
-    }
-    let keys = keyboard.as_ref().expect("started above");
+    // while it is up, and gives it back when it closes. The session lasts one read, so the
+    // desktop's indicator of remote control shows only while ssoxy is typing; the restore token
+    // keeps later sessions from asking again.
+    let keys = Keyboard::start().await?;
     // The read's time starts once the user has answered the dialog.
     let deadline = Instant::now() + Duration::from_secs(opts.timeout.max(1));
     let a11y = A11y::connect().await?;
@@ -56,7 +54,7 @@ async fn fetch_async(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
         };
         let driver = Driver {
             a11y: &a11y,
-            keys,
+            keys: &keys,
             window,
             deadline,
         };
@@ -64,25 +62,14 @@ async fn fetch_async(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     }
     .await;
 
+    keys.close().await;
     // Launch mode cleans up the browser it opened; attach mode touches no window here.
     if let Some(mut c) = child {
         let _ = c.kill();
         let _ = c.wait();
     }
-    // The user can end the session from the desktop's indicator; start a new one next time.
-    if result
-        .as_ref()
-        .is_err_and(|e| e.downcast_ref::<input::SessionGone>().is_some())
-        && let Some(k) = keyboard.take()
-    {
-        k.close().await;
-    }
     result
 }
-
-/// One RemoteDesktop session for the life of the process, so the desktop asks once per run (or
-/// never again, once the user let it remember the choice).
-static KEYBOARD: tokio::sync::Mutex<Option<Keyboard>> = tokio::sync::Mutex::const_new(None);
 
 /// A browser window found on the accessibility bus.
 struct Window {
@@ -323,7 +310,7 @@ impl Driver<'_> {
     /// Read the view-source page's text until it is a complete body or a login page.
     async fn read_until_complete(&self) -> Result<Read> {
         loop {
-            let lines = source_lines(self.a11y, &self.window.frame).await;
+            let lines = source_lines(self.a11y, &self.window.frame, self.deadline).await;
             if !lines.is_empty() {
                 match interpret(&lines.join("\n")) {
                     Read::Incomplete => {}
@@ -416,11 +403,12 @@ async fn focused_entry(a11y: &A11y, frame: &Node) -> Option<Node> {
 }
 
 /// The source lines a view-source page under `frame` shows, in order: the text of its `line-content`
-/// cells. The line numbers sit in cells of their own and are left out.
-async fn source_lines(a11y: &A11y, frame: &Node) -> Vec<String> {
+/// cells. The line numbers sit in cells of their own and are left out. A walk cut short by
+/// `deadline` returns the lines so far, which the JSON check then rejects as incomplete.
+async fn source_lines(a11y: &A11y, frame: &Node, deadline: Instant) -> Vec<String> {
     let mut lines = Vec::new();
     let mut stack = vec![frame.clone()];
-    for _ in 0..200_000 {
+    while Instant::now() < deadline {
         let Some(node) = stack.pop() else { break };
         let Ok(role) = a11y.role(&node).await else {
             continue;

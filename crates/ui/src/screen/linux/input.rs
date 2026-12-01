@@ -6,7 +6,7 @@
 //! Keys go as keysyms (`NotifyKeyboardKeysym`), so the desktop maps each to a key in the user's own
 //! layout; the URL then types correctly on any layout, and `Ctrl+L` is `Ctrl` plus whatever key
 //! makes `l`. The session asks to persist until revoked and keeps the portal's restore token, so the
-//! dialog shows once, not on every run.
+//! dialog shows once, not on every read.
 use anyhow::{Context, Result, bail};
 use ashpd::desktop::PersistMode;
 use ashpd::desktop::Session;
@@ -18,17 +18,6 @@ pub const CONTROL: i32 = 0xffe3;
 pub const RETURN: i32 = 0xff0d;
 pub const ESCAPE: i32 = 0xff1b;
 pub const DELETE: i32 = 0xffff;
-
-/// The desktop no longer takes keys from this session: the user ended it from the desktop's
-/// indicator, or the portal went away. A new session is needed.
-#[derive(Debug)]
-pub struct SessionGone;
-
-impl std::fmt::Display for SessionGone {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the desktop refused a keystroke; was its remote control session ended?")
-    }
-}
 
 /// A started RemoteDesktop session with keyboard access.
 pub struct Keyboard {
@@ -86,7 +75,7 @@ impl Keyboard {
         self.portal
             .notify_keyboard_keysym(&self.session, keysym, state, Default::default())
             .await
-            .context(SessionGone)
+            .context("the desktop refused a keystroke; was its remote control session ended?")
     }
 
     pub async fn tap(&self, keysym: i32) -> Result<()> {
