@@ -30,7 +30,8 @@ jobs:
       - name: Run the screen-method read
         env:
           SSOXY_UI_BIN: ${{ github.workspace }}/target/debug/ssoxy-ui
-        run: mise exec -- cargo test --package ssoxy-e2e --locked
+          SSOXY_UI_DIAG: "1"
+        run: mise exec -- cargo test --package ssoxy-e2e --locked -- --nocapture
       # The desktop as the read left it, to tell a focus problem from a load problem.
       - if: failure()
         run: screencapture -x "$RUNNER_TEMP/screen.png"

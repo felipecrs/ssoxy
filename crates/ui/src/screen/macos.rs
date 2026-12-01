@@ -220,6 +220,9 @@ fn focus_launched_app(pid: i32, host: &str, timeout_secs: u64) -> Result<()> {
         }
         std::thread::sleep(POLL);
     }
+    if std::env::var_os("SSOXY_UI_DIAG").is_some() {
+        diag::run(pid);
+    }
     loop {
         bring_to_front(pid);
         if frontmost_pid() == Some(pid) {
@@ -415,5 +418,86 @@ mod tests {
         // A redirect to another page reads as a view-source title that does not match.
         let echo = page_in_title("view-source:127.0.0.1:49695/echo").unwrap();
         assert!(!omnibox_shows(&target, echo));
+    }
+}
+
+// TEMPORARY diagnostics: which activation route brings an exec-launched Chrome to the front on a
+// hosted macOS runner. Removed before review.
+mod diag {
+    use super::*;
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+
+    fn app_name(pid: i32) -> String {
+        let app = unsafe { AXUIElement::new_application(pid) };
+        copy_attr(&app, "AXTitle")
+            .and_then(|t| t.downcast::<CFString>().ok())
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| "?".into())
+    }
+
+    fn report(step: &str, target: i32) {
+        let ax = frontmost_pid();
+        let ws = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|a| a.processIdentifier());
+        eprintln!(
+            "[diag] {step}: target={target}({}) ax_front={:?}({}) ws_front={ws:?} title={:?}",
+            app_name(target),
+            ax,
+            ax.map(app_name).unwrap_or_default(),
+            window_title(target)
+        );
+    }
+
+    #[allow(deprecated)]
+    pub(super) fn run(pid: i32) {
+        let wait = || std::thread::sleep(Duration::from_millis(1500));
+        report("start", pid);
+        wait();
+        report("after 1.5s idle", pid);
+
+        bring_to_front(pid);
+        wait();
+        report("after AXFrontmost", pid);
+
+        unsafe {
+            let app = AXUIElement::new_application(pid);
+            if let Some(w) =
+                copy_attr(&app, "AXFocusedWindow").and_then(|w| w.downcast::<AXUIElement>().ok())
+            {
+                let r = w.perform_action(&CFString::from_static_str("AXRaise"));
+                let m = w.set_attribute_value(
+                    &CFString::from_static_str("AXMain"),
+                    CFBoolean::new(true),
+                );
+                eprintln!("[diag] AXRaise={r:?} AXMain={m:?}");
+            }
+        }
+        wait();
+        report("after AXRaise+AXMain", pid);
+
+        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+            let ok = app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+            eprintln!("[diag] activateWithOptions(AllWindows) -> {ok}");
+            wait();
+            report("after NSRunningApplication.activate", pid);
+            let ok =
+                app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+            eprintln!("[diag] activateWithOptions(IgnoringOtherApps) -> {ok}");
+            wait();
+            report("after activate IgnoringOtherApps", pid);
+        } else {
+            eprintln!("[diag] no NSRunningApplication for pid");
+        }
+
+        if let Ok(exe) = browser_exe(BrowserKind::Chrome) {
+            let bundle = exe.ancestors().nth(3).map(|p| p.to_path_buf());
+            let st = bundle
+                .as_ref()
+                .map(|b| std::process::Command::new("open").arg("-a").arg(b).status());
+            eprintln!("[diag] open -a {bundle:?} -> {st:?}");
+            wait();
+            report("after open -a", pid);
+        }
     }
 }
