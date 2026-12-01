@@ -1,10 +1,11 @@
 //! Live end-to-end checks for the screen method's clipboard read, driving a real Chrome.
 //!
-//! These launch Chrome and inject Ctrl+L / Ctrl+A / Ctrl+C, so they steal keyboard focus and need
-//! an interactive Windows desktop. They run inside a disposable Windows VM: locally, or on an Ubuntu
-//! CI runner with KVM. Either way `cargo xtask e2e` (`mise run e2e`) drives them; it sets `CI` and
-//! `SSOXY_UI_BIN`, so a bare `cargo test -p ssoxy-e2e` refuses to run rather than hijack your
-//! keyboard. See docs/e2e-tests.md.
+//! These launch Chrome and inject Ctrl+L / Ctrl+A / Ctrl+C (Cmd on macOS), so they steal keyboard
+//! focus and need an interactive desktop. On Windows they run inside a disposable Windows VM,
+//! locally or on an Ubuntu CI runner with KVM, driven by `cargo xtask e2e` (`mise run e2e`). On
+//! macOS they run directly on a hosted macOS runner (.github/workflows/e2e-macos.yml). Either way
+//! `CI` and `SSOXY_UI_BIN` must be set, so a bare `cargo test -p ssoxy-e2e` refuses to run rather
+//! than hijack your keyboard. See docs/e2e-tests.md.
 use ssoxy_core::testkit as upstream;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};

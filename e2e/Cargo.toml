@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "ssoxy screen-method end-to-end tests (run in a Windows VM or on a CI runner; see docs/e2e-tests.md)"
+description = "ssoxy screen-method end-to-end tests (run in a Windows VM, or on a hosted macOS runner; see docs/e2e-tests.md)"
 
 [lib]
 path = "src/lib.rs"
