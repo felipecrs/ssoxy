@@ -83,6 +83,7 @@ fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
         "--data",
         "{\"via\":\"proxy\"}",
     ]);
+    let started = std::time::Instant::now();
     let out = Command::new(&bin)
         .args(&args)
         .env("SSOXY_TOKEN", "e2e-token")
@@ -90,7 +91,8 @@ fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
         .output()
         .expect("spawn ssoxy-capture");
     eprintln!(
-        "--- ssoxy-capture stderr ({capture_path}) ---\n{}",
+        "--- ssoxy-capture stderr ({capture_path}, {:.1}s) ---\n{}",
+        started.elapsed().as_secs_f64(),
         String::from_utf8_lossy(&out.stderr)
     );
     eprintln!(

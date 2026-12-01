@@ -13,8 +13,7 @@
 //! The browser window is always found by its process, never by title, so a redirect to a login page
 //! on another host reads as logged out instead of timing out.
 use crate::screen::{
-    Fetched, LEAVE_URL, Read, ScreenOptions, clipboard_sentinel, interpret, title_shows,
-    view_source_url,
+    Fetched, LEAVE_URL, Read, ScreenOptions, arm_sentinel, interpret, title_shows, view_source_url,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
@@ -160,9 +159,7 @@ fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
 /// does nothing cannot pass a previous request's body off as this one.
 fn copy_until_complete(clip: &mut Clipboard, front: Front, deadline: Instant) -> Result<Read> {
     loop {
-        let sentinel = clipboard_sentinel();
-        clip.set_text(sentinel.as_str())
-            .context("could not arm the clipboard sentinel")?;
+        let sentinel = arm_sentinel(clip)?;
         front.ensure()?;
         select_all_copy()?;
         // A copy that never lands (a dropped keystroke) is retried after a couple of seconds rather

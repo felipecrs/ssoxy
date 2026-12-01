@@ -1,72 +1,39 @@
 //! Windows driver for the visible capture, as measured on Chrome 158 in the e2e VM (ADR 0007).
 //!
-//! It types and clicks with `enigo` into a browser window it owns (one it launched, or a new window
-//! it opened in the running browser). DevTools content is not on UI Automation, but Chrome's native
-//! context menus are, so the request row is found by right-clicking down DevTools' Name column until
-//! a menu with a "Copy" submenu opens; "Copy as cURL (bash)" is then chosen by name and the command
-//! read off the clipboard.
+//! It types with `enigo` into a browser window it owns (one it launched, or a new window it opened
+//! in the running browser), and reads and drives DevTools through UI Automation, where Chrome puts
+//! DevTools' content once a UIA client asks for its render widget. The request row is found there,
+//! its own context menu opened with UIA's ShowContextMenu, "Copy as cURL (bash)" chosen by name in
+//! Chrome's native menu, and the command read off the clipboard. No mouse is involved.
 use crate::capture::{
-    CaptureOptions, Captured, ClipboardGuard, Rect, browser_name, clipboard_history_on,
-    devtools_area, is_browser_process, is_copy_as_curl_bash, scan_points,
+    CaptureOptions, Captured, ClipboardGuard, browser_name, has_class, is_browser_process,
+    is_copy_as_curl_bash, is_show_network,
 };
 use crate::curl;
-use anyhow::{Context, Result, anyhow, bail};
-use arboard::Clipboard;
-use enigo::{Button, Direction, Enigo, Key, Keyboard, Mouse, Settings};
-use ssoxy_ui::screen::{clipboard_sentinel, windows as ui};
+use anyhow::{Result, anyhow, bail};
+use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+use ssoxy_ui::screen::{arm_sentinel, windows as ui};
 use std::collections::HashSet;
 use std::process::Child;
 use std::time::{Duration, Instant};
 use uiautomation::controls::ControlType;
 use uiautomation::patterns::{UIExpandCollapsePattern, UIInvokePattern};
-use uiautomation::types::{TreeScope, UIProperty};
+use uiautomation::types::{Handle, TreeScope, UIProperty};
 use uiautomation::variants::Variant;
 use uiautomation::{UIAutomation, UIElement};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
-};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
-    SetCursorPos, WM_CLOSE, WindowFromPoint,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR, w};
+use windows::core::{BOOL, PWSTR};
 
-const POLL: Duration = Duration::from_millis(300);
-/// How long a right-click gets to open a menu before the scan moves on.
-const MENU_WAIT: Duration = Duration::from_millis(700);
+const POLL: Duration = Duration::from_millis(100);
 
 pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
-    if clipboard_history_on(
-        reg_dword(
-            HKEY_LOCAL_MACHINE,
-            w!(r"SOFTWARE\Policies\Microsoft\Windows\System"),
-            w!("AllowClipboardHistory"),
-        ),
-        reg_dword(
-            HKEY_CURRENT_USER,
-            w!(r"Software\Microsoft\Clipboard"),
-            w!("EnableClipboardHistory"),
-        ),
-    ) {
-        bail!(
-            "Windows clipboard history is on. The capture copies your session cookies through the \
-             clipboard, and history (and its cloud sync) would keep them after ssoxy clears it. \
-             Turn it off in Settings > System > Clipboard, then try again"
-        );
-    }
-    // Window rectangles, UI Automation and the cursor then all speak physical pixels, so clicks land
-    // where they are aimed on a scaled display. It fails harmlessly if the awareness is already set.
-    unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    }
     let host = opts
         .capture_url
         .host_str()
@@ -150,17 +117,17 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
     // DevTools gets a render-widget window of its own: a new one in the capture window when docked,
     // or a new top-level "DevTools" window of the browser when not. Only those two places count, so
     // a widget appearing in one of the user's other windows (a tab switch) is never taken for it.
-    let known: Vec<isize> = render_widgets(window).iter().map(|w| w.0).collect();
+    let known: Vec<isize> = render_widgets(window);
     let windows_before: HashSet<isize> =
         top_level_windows().iter().map(|w| w.0.0 as isize).collect();
     confirm_foreground(window, opts)?;
     press(Key::F12)?;
-    let (devtools_window, devtools_widget) = wait_for(Instant::now() + step, || {
+    let (devtools_window, widget) = wait_for(Instant::now() + step, || {
         if let Some(w) = render_widgets(window)
             .into_iter()
-            .find(|w| !known.contains(&w.0))
+            .find(|w| !known.contains(w))
         {
-            return Some((window, w.0));
+            return Some((window, w));
         }
         let undocked = top_level_windows().into_iter().find(|&(w, p)| {
             p == pid
@@ -170,7 +137,7 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
         render_widgets(undocked.0)
             .into_iter()
             .next()
-            .map(|w| (undocked.0, w.0))
+            .map(|w| (undocked.0, w))
     })
     .ok_or_else(|| {
         anyhow!(
@@ -179,99 +146,217 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
             opts.timeout
         )
     })?;
-    std::thread::sleep(Duration::from_millis(2000));
 
-    // The command menu's "Show Network" opens the Network panel wherever DevTools was left. Every
-    // burst re-checks the foreground: if DevTools lacked focus, Ctrl+Shift+P is the browser's print
-    // dialog, which takes the foreground and so stops the capture before anything is typed into it.
-    confirm_foreground(devtools_window, opts)?;
-    chord(&[Key::Control, Key::Shift], Key::Unicode('p'))?;
-    std::thread::sleep(Duration::from_millis(800));
-    confirm_foreground(devtools_window, opts)?;
-    type_text("Show Network")?;
-    std::thread::sleep(Duration::from_millis(800));
-    confirm_foreground(devtools_window, opts)?;
-    press(Key::Return)?;
-    std::thread::sleep(Duration::from_millis(1500));
+    // From here on DevTools is read through UI Automation: asked for its render widget's element,
+    // Chrome builds web-content accessibility and DevTools' own tree shows up, tabs, panels and the
+    // Network log's rows included. Each wait below watches that tree instead of sleeping.
+    let auto = UIAutomation::new().map_err(|e| anyhow!("UI Automation unavailable: {e}"))?;
+    let devtools = Devtools {
+        auto: &auto,
+        widget,
+    };
+    devtools
+        .wait(step, ControlType::TabItem, &["tabbed-pane-header-tab"])
+        .ok_or_else(|| anyhow!("DevTools did not finish loading within {}s", opts.timeout))?;
+    show_network_panel(&devtools, devtools_window, opts, step)?;
+
     // Shift+F5 in DevTools hard-reloads the inspected page (`inspector-main.hard-reload`), past the
     // cache and any service worker, so the request is recorded from its start with the headers the
     // browser sent rather than provisional ones. After a redirect that is the page the capture URL
-    // led to.
+    // led to. Its row is the first in the log.
     confirm_foreground(devtools_window, opts)?;
     chord(&[Key::Shift], Key::F5)?;
-    std::thread::sleep(Duration::from_millis(2500));
+    let row = || devtools.first_request();
+    wait_for(Instant::now() + step, row).ok_or_else(|| {
+        anyhow!(
+            "found no request in DevTools' Network panel for {} within {}s",
+            opts.capture_url,
+            opts.timeout
+        )
+    })?;
 
-    // The reload can replace the page's widget, so measure DevTools' area only now.
-    let widgets = render_widgets(devtools_window);
-    let dt = widgets
-        .iter()
-        .find(|w| w.0 == devtools_widget)
-        .map(|w| w.1)
-        .ok_or_else(|| anyhow!("DevTools closed during the capture"))?;
-    let page = widgets
-        .iter()
-        .filter(|w| w.0 != devtools_widget)
-        .map(|w| w.1)
-        .max_by_key(|r| i64::from(r.right - r.left) * i64::from(r.bottom - r.top));
-    let area = devtools_area(dt, page);
-
-    let auto = UIAutomation::new().map_err(|e| anyhow!("UI Automation unavailable: {e}"))?;
-    // The command holds the session cookies: the guard clears the clipboard however this ends.
+    // The command holds the session cookies: the guard clears the clipboard however this ends, and
+    // removes what it read from clipboard history.
     let mut clip = ClipboardGuard::new()?;
-    copy_first_row(&auto, &mut clip.0, devtools_window, pid, area, opts, step)
+    copy_first_row(&auto, &mut clip, devtools_window, pid, &row, opts, step)
 }
 
-/// Right-click down the Name column until a request row's menu opens and copy that row, the
-/// reloaded page's request, as cURL. Its cookies are the capture if it stayed on the capture URL's
-/// site; if the site sent the browser elsewhere, the session is logged out.
+/// Open the Network panel with the command menu's "Show Network", wherever DevTools was left. Every
+/// burst re-checks the foreground: if DevTools lacked focus, Ctrl+Shift+P is the browser's print
+/// dialog, which takes the foreground and so stops the capture before anything is typed into it.
+/// The command menu runs whichever command is selected when Enter arrives, even while it is still
+/// filtering (`FilteredListWidget.onEnter`), so Enter waits until "Show Network" is the selected
+/// one.
+fn show_network_panel(
+    devtools: &Devtools,
+    devtools_window: HWND,
+    opts: &CaptureOptions,
+    step: Duration,
+) -> Result<()> {
+    confirm_foreground(devtools_window, opts)?;
+    chord(&[Key::Control, Key::Shift], Key::Unicode('p'))?;
+    devtools
+        .wait(step, ControlType::ComboBox, &["filtered-list-widget"])
+        .ok_or_else(|| anyhow!("DevTools' command menu did not open"))?;
+    confirm_foreground(devtools_window, opts)?;
+    type_text("Show Network")?;
+    let chosen = wait_for(Instant::now() + step, || {
+        devtools
+            .find_all(ControlType::ListItem, &["selected"])
+            .into_iter()
+            .find(|e| e.get_name().is_ok_and(|n| is_show_network(&n)))
+    });
+    confirm_foreground(devtools_window, opts)?;
+    if chosen.is_none() {
+        // Close the menu without running anything: Escape is safe while it is open.
+        press(Key::Escape)?;
+        bail!("DevTools' command menu did not offer \"Show Network\" (is DevTools in English?)");
+    }
+    press(Key::Return)?;
+    // The panel's root, there even while its log is empty (an empty log shows a placeholder
+    // instead of the request grid).
+    devtools
+        .wait(step, ControlType::Group, &["panel", "network"])
+        .map(|_| ())
+        .ok_or_else(|| anyhow!("DevTools did not show the Network panel"))
+}
+
+/// DevTools' content on UI Automation, under its render widget's window.
+struct Devtools<'a> {
+    auto: &'a UIAutomation,
+    widget: isize,
+}
+
+impl Devtools<'_> {
+    /// DevTools' document. Chrome builds web-content accessibility only once a UIA client asks for
+    /// a render widget's element, so the first ask turns it on and the document fills in on a later
+    /// one (measured: an empty document first, DevTools' whole tree the next time); callers poll.
+    /// The document is a child of the widget's window in UIA's raw view only.
+    fn document(&self) -> Option<UIElement> {
+        let host = self
+            .auto
+            .element_from_handle(Handle::from(self.widget))
+            .ok()?;
+        self.auto
+            .get_raw_view_walker()
+            .ok()?
+            .get_first_child(&host)
+            .ok()
+    }
+
+    /// DevTools' elements of `kind` whose class list holds all of `classes`, in document order. The
+    /// classes are DevTools' own CSS classes, which Chrome reports as the UIA class name.
+    fn find_all(&self, kind: ControlType, classes: &[&str]) -> Vec<UIElement> {
+        let Some(doc) = self.document() else {
+            return Vec::new();
+        };
+        let Ok(cond) = self.auto.create_property_condition(
+            UIProperty::ControlType,
+            Variant::from(kind as i32),
+            None,
+        ) else {
+            return Vec::new();
+        };
+        doc.find_all(TreeScope::Descendants, &cond)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| {
+                let list = e.get_classname().unwrap_or_default();
+                classes.iter().all(|c| has_class(&list, c))
+            })
+            .collect()
+    }
+
+    fn find(&self, kind: ControlType, classes: &[&str]) -> Option<UIElement> {
+        self.find_all(kind, classes).into_iter().next()
+    }
+
+    fn wait(&self, timeout: Duration, kind: ControlType, classes: &[&str]) -> Option<UIElement> {
+        wait_for(Instant::now() + timeout, || self.find(kind, classes))
+    }
+
+    /// The Name cell of the Network log's first request row. The column headers are data items
+    /// with the same `name-column` class (plus `sortable`) and are there before any request, so
+    /// the cell is taken from a body row (`data-grid-data-grid-node`).
+    fn first_request(&self) -> Option<UIElement> {
+        let row = self.find(ControlType::DataItem, &["data-grid-data-grid-node"])?;
+        let cell = self
+            .auto
+            .create_property_condition(
+                UIProperty::ControlType,
+                Variant::from(ControlType::DataItem as i32),
+                None,
+            )
+            .ok()?;
+        row.find_all(TreeScope::Children, &cell)
+            .ok()?
+            .into_iter()
+            .find(|c| has_class(&c.get_classname().unwrap_or_default(), "name-column"))
+    }
+}
+
+/// Open the context menu of the first request row and copy it, the reloaded page's request, as
+/// cURL. Its cookies are the capture if it stayed on the capture URL's site; if the site sent the
+/// browser elsewhere, the session is logged out.
 fn copy_first_row(
     auto: &UIAutomation,
-    clip: &mut Clipboard,
+    clip: &mut ClipboardGuard,
     devtools_window: HWND,
     pid: u32,
-    area: Rect,
+    row: &dyn Fn() -> Option<UIElement>,
     opts: &CaptureOptions,
     step: Duration,
 ) -> Result<Captured> {
-    let points: Vec<_> = scan_points(area).collect();
     let mut recopied = false;
-    let mut i = 0;
-    while let Some(&(x, y)) = points.get(i) {
+    let mut menus = 0;
+    loop {
         confirm_foreground(devtools_window, opts)?;
-        // Only click where DevTools' own window is on top: never into an overlay or another app. A
-        // menu of the browser's that opened late can sit there; close it once before giving up.
-        let on_top = || unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
-        let mut hit = on_top();
-        if hit != devtools_window && window_pid(hit) == pid {
-            press(Key::Escape)?;
-            std::thread::sleep(Duration::from_millis(300));
-            hit = on_top();
-        }
-        if hit != devtools_window {
-            bail!("another window covers DevTools, so ssoxy stopped rather than click into it");
-        }
-        right_click(x, y)?;
-        let Some(items) = wait_for(Instant::now() + MENU_WAIT, || menu_items(auto, pid)) else {
-            // Nothing there to open a menu (toolbar, blank space): keep going down.
-            i += 1;
-            continue;
-        };
+        // UIA's ShowContextMenu has Chrome open the element's own context menu, the one a
+        // right-click on the row opens, with no mouse involved. Chrome opens it where the row is
+        // drawn, and while DevTools lays the log out the row moves: in the VM a menu opened right
+        // after the row appeared was the column header's. So it waits until the row holds still
+        // across two looks. The row is looked up afresh each time, as DevTools re-renders it.
+        let mut last = None;
+        let target = wait_for(Instant::now() + step, || {
+            let r = row()?;
+            let at = r.get_bounding_rectangle().ok()?;
+            let still = last == Some(at);
+            last = Some(at);
+            still.then_some(r)
+        })
+        .ok_or_else(|| anyhow!("DevTools' request row did not settle"))?;
+        target
+            .show_context_menu()
+            .map_err(|e| anyhow!("opening the request's context menu: {e}"))?;
+        menus += 1;
+        let items = wait_for(Instant::now() + step, || menu_items(auto, pid))
+            .ok_or_else(|| anyhow!("the request's context menu did not open"))?;
         // Only a request row's menu has a "Copy" submenu; a text field's "Copy" is a plain item
         // named "Copy Ctrl+C", and the table header's menu has none.
+        let names: Vec<String> = items.iter().filter_map(|e| e.get_name().ok()).collect();
         let Some(copy) = items.into_iter().find(|e| {
             e.get_name().is_ok_and(|n| n == "Copy")
                 && e.get_pattern::<UIExpandCollapsePattern>().is_ok()
         }) else {
-            // Close it. Escape only now: with no menu open, Escape toggles DevTools' drawer.
+            // Close it: a menu is open, so Escape cannot toggle DevTools' drawer.
             press(Key::Escape)?;
-            std::thread::sleep(Duration::from_millis(200));
-            i += 1;
-            continue;
+            if menus < 3 {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            bail!(
+                "the request row's context menu had no Copy submenu (is DevTools in English?);                  it had: {} (row {:?} {:?} {:?})",
+                names.join(" | "),
+                target.get_name().unwrap_or_default(),
+                target.get_classname().unwrap_or_default(),
+                target
+                    .get_bounding_rectangle()
+                    .map(|r| format!("{r}"))
+                    .unwrap_or_default()
+            );
         };
 
-        let sentinel = clipboard_sentinel();
-        clip.set_text(sentinel.as_str())
-            .context("could not arm the clipboard sentinel")?;
+        let sentinel = arm_sentinel(&mut clip.clipboard)?;
         copy.get_pattern::<UIExpandCollapsePattern>()
             .and_then(|p| p.expand())
             .map_err(|e| anyhow!("opening DevTools' Copy submenu: {e}"))?;
@@ -288,12 +373,9 @@ fn copy_first_row(
         item.get_pattern::<UIInvokePattern>()
             .and_then(|p| p.invoke())
             .map_err(|e| anyhow!("choosing Copy as cURL: {e}"))?;
-        let copied = wait_for(Instant::now() + step, || {
-            clip.get_text()
-                .ok()
-                .filter(|t| t != &sentinel && !t.trim().is_empty())
-        })
-        .ok_or_else(|| anyhow!("DevTools' Copy as cURL put nothing on the clipboard"))?;
+        let copied = clip
+            .wait_for_copy(&sentinel, Instant::now() + step)
+            .ok_or_else(|| anyhow!("DevTools' Copy as cURL put nothing on the clipboard"))?;
         let request = curl::parse(&copied)?;
         if !curl::is_same_origin(&request, &opts.capture_url) {
             return Ok(Captured::Redirected(request.url.origin()));
@@ -309,10 +391,6 @@ fn copy_first_row(
             None => return Ok(Captured::NoCookies),
         }
     }
-    bail!(
-        "found no request in DevTools' Network panel for {}",
-        opts.capture_url
-    )
 }
 
 /// The browser's own menu items open on screen, or `None` if there are none. Only the browser's
@@ -425,26 +503,17 @@ fn top_level_windows() -> Vec<(HWND, u32)> {
 }
 
 /// The visible Chromium render widgets in `window`, the child windows each page or DevTools view
-/// draws into, with their screen rectangles.
-fn render_widgets(window: HWND) -> Vec<(isize, Rect)> {
+/// draws into.
+fn render_widgets(window: HWND) -> Vec<isize> {
     unsafe extern "system" fn each(w: HWND, l: LPARAM) -> BOOL {
         // SAFETY: `l` carries the &mut Vec kept alive across the EnumChildWindows call below.
-        let out = unsafe { &mut *(l.0 as *mut Vec<(isize, Rect)>) };
+        let out = unsafe { &mut *(l.0 as *mut Vec<isize>) };
         let mut class = [0u16; 64];
         let n = unsafe { GetClassNameW(w, &mut class) } as usize;
-        let mut r = RECT::default();
         if String::from_utf16_lossy(&class[..n]) == "Chrome_RenderWidgetHostHWND"
             && unsafe { IsWindowVisible(w) }.as_bool()
-            && unsafe { GetWindowRect(w, &mut r) }.is_ok()
-            && r.right > r.left
         {
-            let rect = Rect {
-                left: r.left,
-                top: r.top,
-                right: r.right,
-                bottom: r.bottom,
-            };
-            out.push((w.0 as isize, rect));
+            out.push(w.0 as isize);
         }
         BOOL(1)
     }
@@ -495,23 +564,6 @@ fn process_image(pid: u32) -> Option<String> {
     }
 }
 
-fn reg_dword(root: HKEY, key: PCWSTR, value: PCWSTR) -> Option<u32> {
-    let mut data = 0u32;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    let status = unsafe {
-        RegGetValueW(
-            root,
-            key,
-            value,
-            RRF_RT_REG_DWORD,
-            None,
-            Some(&mut data as *mut u32 as *mut _),
-            Some(&mut size),
-        )
-    };
-    status.is_ok().then_some(data)
-}
-
 /// Poll `f` until it returns `Some`, or the deadline passes.
 fn wait_for<T>(deadline: Instant, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     loop {
@@ -552,15 +604,6 @@ fn type_text(text: &str) -> Result<()> {
     enigo()?
         .text(text)
         .map_err(|e| anyhow!("typing failed: {e}"))
-}
-
-/// Right-click at a physical screen point. The cursor is placed with `SetCursorPos`, which covers
-/// every monitor, and only the button goes through `enigo`.
-fn right_click(x: i32, y: i32) -> Result<()> {
-    unsafe { SetCursorPos(x, y) }.map_err(|e| anyhow!("moving the mouse failed: {e}"))?;
-    enigo()?
-        .button(Button::Right, Direction::Click)
-        .map_err(|e| anyhow!("mouse click failed: {e}"))
 }
 
 /// Open `login_url` in the browser the capture reads: handed to the running one, or started on the

@@ -16,14 +16,13 @@ use crate::capture::{
 };
 use crate::curl;
 use anyhow::{Context, Result, anyhow, bail};
-use arboard::Clipboard;
 use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, NewConError, Settings};
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFRetained, CFString, CFType, CFURL, CGPoint, CGSize,
 };
 use ssoxy_core::config::BrowserKind;
-use ssoxy_ui::screen::clipboard_sentinel;
+use ssoxy_ui::screen::arm_sentinel;
 // Shared with the screen method, which also handles a browser that updated itself mid-run.
 use ssoxy_ui::screen::macos::browser_pids;
 use std::path::{Path, PathBuf};
@@ -167,7 +166,7 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     let mut clip = ClipboardGuard::new()?;
     let rows: &dyn Fn() -> Vec<CFRetained<AXUIElement>> =
         if found { &find_rows } else { &Vec::new };
-    copy_first_row(&mut clip.0, front, &devtools_window, rows, area, opts, step)
+    copy_first_row(&mut clip, front, &devtools_window, rows, area, opts, step)
 }
 
 /// Where a context menu is opened: on the nth row `rows` lists, through AX, or at a point on screen.
@@ -180,7 +179,7 @@ enum Target {
 /// right-clicking down the Name column until a request row's menu opens, and copy that row, the
 /// reloaded page's request, as cURL. Same decisions as on Windows.
 fn copy_first_row(
-    clip: &mut Clipboard,
+    clip: &mut ClipboardGuard,
     front: Front,
     devtools_window: &AXUIElement,
     rows: &dyn Fn() -> Vec<CFRetained<AXUIElement>>,
@@ -295,9 +294,7 @@ fn copy_first_row(
             continue;
         };
 
-        let sentinel = clipboard_sentinel();
-        clip.set_text(sentinel.as_str())
-            .context("could not arm the clipboard sentinel")?;
+        let sentinel = arm_sentinel(&mut clip.clipboard)?;
         // SAFETY: plain action calls on live menu items.
         let pressed = unsafe { copy.perform_action(&CFString::from_static_str("AXPress")) };
         if pressed != AXError::Success {
@@ -315,12 +312,9 @@ fn copy_first_row(
         if pressed != AXError::Success {
             bail!("choosing Copy as cURL failed ({pressed:?})");
         }
-        let copied = wait_for(Instant::now() + step, || {
-            clip.get_text()
-                .ok()
-                .filter(|t| t != &sentinel && !t.trim().is_empty())
-        })
-        .ok_or_else(|| anyhow!("DevTools' Copy as cURL put nothing on the clipboard"))?;
+        let copied = clip
+            .wait_for_copy(&sentinel, Instant::now() + step)
+            .ok_or_else(|| anyhow!("DevTools' Copy as cURL put nothing on the clipboard"))?;
         let request = curl::parse(&copied)?;
         if !curl::is_same_origin(&request, &opts.capture_url) {
             return Ok(Captured::Redirected(request.url.origin()));

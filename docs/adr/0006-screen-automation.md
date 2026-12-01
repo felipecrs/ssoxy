@@ -258,7 +258,11 @@ experimental.
   found by title, but under it UI Automation exposed only the browser frame (`Pane` and the Find
   `Edit`), with no `Document` and no page text. This matches Chromium's note that its UI Automation
   support is "very limited"; Chrome serves web content over IAccessible2 (MSAA/IA2), not as a UI
-  Automation `TextPattern` document.
+  Automation `TextPattern` document. Later measurement (2026-12-01, Chrome 158, ADR 0007) showed the
+  page is there after all when UIA is asked for the element of the page's own render widget window
+  (`Chrome_RenderWidgetHostHWND`): its first child in the raw view is the page's `Document`, with
+  the page text as UIA `Text`. The walk down from the browser window never reaches it. The read
+  still goes through the clipboard; reading the `view-source` text there instead is untested.
 - The read was redone around that limit: select all on the `view-source` page and copy with the
   browser's own `Ctrl+A`/`Ctrl+C`, then read the body off the clipboard (`arboard`). The browser, not
   ssoxy, extracts the text, so IAccessible2 versus UI Automation stops mattering. The page is
@@ -275,9 +279,13 @@ experimental.
 - Its limits: it steals keyboard focus while it runs (the `Ctrl+A`/`Ctrl+C` go to the focused
   window), so it cannot run unattended; GET and text/JSON bodies only; and `view-source:` of a large
   page is slow, so it is bounded to small bodies, the API-response case. The body also passes through
-  the Windows clipboard: ssoxy clears it after the read, but if clipboard history (Win+V) is on,
-  Windows may have recorded the body when the copy happened, and a later clear cannot retract that
-  history entry.
+  the Windows clipboard. The browser writes that copy, and Chrome marks only password and incognito
+  copies to stay out of clipboard history, so with history (Win+V) on, Windows records it. ssoxy
+  clears the clipboard after the read and then deletes that entry from history through WinRT's
+  `Clipboard.DeleteItemFromHistory`; its own sentinel writes are marked to stay out of history. A
+  program watching the clipboard still sees the body for that moment, and whether the deletion also
+  withdraws a copy Windows already synced to the cloud clipboard is not verified (ADR 0007, "The
+  clipboard").
 - What is verified: the platform-independent logic is unit-tested in CI (the `view-source:` URL, the
   JSON-parse integrity check, login-page detection, the settled-URL match that rejects a stale or
   redirected page, and the clipboard sentinel). The OS read itself (launch a browser, inject the
@@ -343,7 +351,9 @@ experimental.
     times out. Not tested live; read from `enigo` 0.6.1's source.
   - The clipboard caveat on macOS: ssoxy clears the clipboard after the read, even a failed one, but
     a clipboard history or manager may already hold a copy, and with Handoff on, Universal Clipboard
-    may already have offered the body to the user's other Apple devices.
+    may already have offered the body to the user's other Apple devices. ssoxy's own sentinel writes
+    carry `org.nspasteboard.ConcealedType`, which clipboard managers that follow nspasteboard.org
+    skip; the browser's copy carries no such mark, and macOS offers no way to remove it afterwards.
   - Not verified: Apple is moving programmatic reads of the general pasteboard behind a privacy
     alert (`NSPasteboard.AccessBehavior`). If a macOS release turns it on by default, each read may
     prompt on behalf of the terminal, and a "Don't Allow" would make every read time out. The runs

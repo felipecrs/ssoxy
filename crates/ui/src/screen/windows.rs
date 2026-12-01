@@ -8,8 +8,7 @@
 //! or in attach mode the window in the foreground when the read starts. So a redirect to a login page
 //! on another host reads as logged out instead of timing out.
 use crate::screen::{
-    Fetched, LEAVE_URL, Read, ScreenOptions, clipboard_sentinel, interpret, title_shows,
-    view_source_url,
+    Fetched, LEAVE_URL, Read, ScreenOptions, arm_sentinel, interpret, title_shows, view_source_url,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
@@ -115,9 +114,9 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     // streaming, and a large body can copy partially, so retry select-all + copy and re-read until
     // the clipboard parses as a complete body (or a login page), or time runs out.
     let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
-    let read = copy_until_complete(&mut clip, front, deadline);
-    // Don't leave this session-gated body on the clipboard for clipboard history (Win+V) to keep,
-    // even when the read failed partway. A history entry made at copy time stays there.
+    let mut copied = Vec::new();
+    let read = copy_until_complete(&mut clip, front, deadline, &mut copied);
+    // Don't leave this session-gated body on the clipboard, even when the read failed partway.
     let _ = clip.clear();
     // A copy still queued in a slow browser can land after that clear when the read failed, so
     // clear again once the last attempt's copy has had its time.
@@ -125,6 +124,8 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
         std::thread::sleep(Duration::from_secs(2));
         let _ = clip.clear();
     }
+    // Clearing does not touch clipboard history (Win+V), which recorded the browser's copy.
+    forget_in_history(&copied);
 
     match read? {
         Read::Body(body) => Ok(Fetched::Body(body)),
@@ -166,18 +167,24 @@ fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
 /// a login page, or the deadline passes (then the last reading, `Incomplete`, is returned). Each
 /// attempt arms a fresh sentinel so a copy that silently does nothing cannot pass a previous
 /// request's body off as this one, and re-confirms focus so the keystrokes land in the right window.
-fn copy_until_complete(clip: &mut Clipboard, front: Front, deadline: Instant) -> Result<Read> {
+/// Every text read is added to `copied`, for [`forget_in_history`].
+fn copy_until_complete(
+    clip: &mut Clipboard,
+    front: Front,
+    deadline: Instant,
+    copied: &mut Vec<String>,
+) -> Result<Read> {
     loop {
-        let sentinel = clipboard_sentinel();
-        clip.set_text(sentinel.as_str())
-            .context("could not arm the clipboard sentinel")?;
+        let sentinel = arm_sentinel(clip)?;
         front.ensure()?;
         select_all_copy()?;
         // A copy that never lands (a dropped keystroke) is retried after a couple of seconds rather
         // than waited on until the overall deadline.
         let attempt = deadline.min(Instant::now() + Duration::from_secs(2));
-        if let Some(copied) = wait_for_clipboard(clip, &sentinel, attempt) {
-            match interpret(&copied) {
+        if let Some(text) = wait_for_clipboard(clip, &sentinel, attempt) {
+            let read = interpret(&text);
+            copied.push(text);
+            match read {
                 // A partial copy mid-stream: let the body finish and try again.
                 Read::Incomplete => {}
                 done => return Ok(done),
@@ -216,9 +223,7 @@ pub fn drive_address_bar(url: &str, front: Front) -> Result<()> {
         enigo
             .text(url)
             .map_err(|e| anyhow!("typing the URL failed: {e}"))?;
-        let sentinel = clipboard_sentinel();
-        clip.set_text(sentinel.as_str())
-            .context("could not arm the clipboard sentinel")?;
+        let sentinel = arm_sentinel(&mut clip)?;
         front.ensure()?;
         select_all_copy()?;
         let shown = wait_for_clipboard(
@@ -449,6 +454,48 @@ fn wait_for_clipboard(clip: &mut Clipboard, sentinel: &str, deadline: Instant) -
             return None;
         }
     }
+}
+
+/// Delete the clipboard history (Win+V) entries that hold one of `texts`, the browser's copies ssoxy
+/// read. The browser writes those copies, and Chrome marks only password and incognito copies as
+/// excluded from history (`ScopedClipboardWriter::MarkAsConfidential`, `MarkAsOffTheRecord`), so
+/// with history on Windows records them; clearing the clipboard leaves the history entry. The
+/// service may record a copy a moment after it lands, so this looks again for up to two seconds
+/// until it has deleted one. With history off it returns at once. Failures are ignored: the
+/// clipboard is already cleared, and this only shortens what history keeps.
+pub fn forget_in_history(texts: &[String]) {
+    use windows::ApplicationModel::DataTransfer::{Clipboard, ClipboardHistoryItemsResultStatus};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    if texts.is_empty() {
+        return;
+    }
+    let texts = texts.to_vec();
+    // WinRT's Clipboard refuses a multithreaded apartment (measured: 0x8000001D, "Activating a
+    // single-threaded class from MTA is not supported"), and UI Automation makes the caller's
+    // thread one, so this runs on a thread of its own.
+    let _ = std::thread::spawn(move || -> windows::core::Result<()> {
+        // SAFETY: a fresh thread, initialized once and never uninitialized before it exits.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let history = Clipboard::GetHistoryItemsAsync()?.join()?;
+            if history.Status()? != ClipboardHistoryItemsResultStatus::Success {
+                return Ok(());
+            }
+            let mut deleted = false;
+            for item in history.Items()? {
+                let text = item.Content()?.GetTextAsync().and_then(|t| t.join());
+                if text.is_ok_and(|t| texts.iter().any(|c| t == *c)) {
+                    deleted |= Clipboard::DeleteItemFromHistory(&item)?;
+                }
+            }
+            if deleted || Instant::now() >= deadline {
+                return Ok(());
+            }
+            std::thread::sleep(POLL);
+        }
+    })
+    .join();
 }
 
 /// First existing executable for `kind` among its standard install locations.
