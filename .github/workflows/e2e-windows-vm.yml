@@ -27,9 +27,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
-      # Statically link the CRT so the binaries run on the VM's clean Windows LTSC, which has no Visual
-      # C++ redistributable.
-      RUSTFLAGS: -C target-feature=+crt-static
+      # The CRT is linked statically via .cargo/config.toml (x86_64-pc-windows-msvc), so these
+      # binaries run on the VM's clean Windows LTSC, which has no Visual C++ redistributable.
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
