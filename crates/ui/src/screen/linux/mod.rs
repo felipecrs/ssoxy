@@ -71,17 +71,19 @@ async fn fetch_async(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     result
 }
 
-/// A browser window found on the accessibility bus.
-struct Window {
-    frame: Node,
-    browser: BrowserKind,
+/// A browser window found on the accessibility bus: its application and its frame. `ssoxy-capture`
+/// drives its windows through this too.
+pub struct Window {
+    pub app: Node,
+    pub frame: Node,
+    pub browser: BrowserKind,
 }
 
 impl Window {
     /// The window of the browser launched as process `pid`, once it is the active window. A browser
     /// started from a terminal normally gets the focus; one that does not (another window took it,
     /// or the desktop's overview is open) is not typed into.
-    async fn launched(
+    pub async fn launched(
         a11y: &A11y,
         pid: u32,
         browser: BrowserKind,
@@ -91,7 +93,11 @@ impl Window {
             if let Some(app) = app_of_pid(a11y, pid).await
                 && let Some(frame) = active_frame(a11y, &app).await
             {
-                return Ok(Self { frame, browser });
+                return Ok(Self {
+                    app,
+                    frame,
+                    browser,
+                });
             }
             if Instant::now() >= deadline {
                 bail!(
@@ -106,12 +112,16 @@ impl Window {
 
     /// Attach mode: the active window of a running `browser`. If none of its windows is active (the
     /// user's terminal or chat app is in front), this refuses rather than type the URL there.
-    async fn frontmost(a11y: &A11y, browser: BrowserKind) -> Result<Self> {
+    pub async fn frontmost(a11y: &A11y, browser: BrowserKind) -> Result<Self> {
         let mut found_app = false;
         for app in browser_apps(a11y, browser).await {
             found_app = true;
             if let Some(frame) = active_frame(a11y, &app).await {
-                return Ok(Self { frame, browser });
+                return Ok(Self {
+                    app,
+                    frame,
+                    browser,
+                });
             }
         }
         if found_app {
@@ -131,7 +141,7 @@ impl Window {
 
     /// Make sure the window is still the active one before a burst of keys. Wayland lets no program
     /// bring a window to the front, so a lost focus always stops the read.
-    async fn ensure(&self, a11y: &A11y) -> Result<()> {
+    pub async fn ensure(&self, a11y: &A11y) -> Result<()> {
         if a11y
             .has_state(&self.frame, a11y::STATE_ACTIVE)
             .await
@@ -147,12 +157,12 @@ impl Window {
     }
 }
 
-/// One read's moving parts.
-struct Driver<'a> {
-    a11y: &'a A11y,
-    keys: &'a Keyboard,
-    window: Window,
-    deadline: Instant,
+/// One read's moving parts, also what `ssoxy-capture` drives the address bar with.
+pub struct Driver<'a> {
+    pub a11y: &'a A11y,
+    pub keys: &'a Keyboard,
+    pub window: Window,
+    pub deadline: Instant,
 }
 
 impl Driver<'_> {
@@ -188,7 +198,7 @@ impl Driver<'_> {
         }
     }
 
-    async fn title(&self) -> Option<String> {
+    pub async fn title(&self) -> Option<String> {
         self.a11y.name(&self.window.frame).await.ok()
     }
 
@@ -216,7 +226,7 @@ impl Driver<'_> {
     /// bar, and Enter is pressed only once the address bar holds exactly the URL, read back through
     /// AT-SPI. Chrome passes `Ctrl+L` to the page before it focuses the address bar, so keys typed
     /// too soon can land in the page; and the address bar may complete the URL from history.
-    async fn drive_address_bar(&self, url: &str) -> Result<()> {
+    pub async fn drive_address_bar(&self, url: &str) -> Result<()> {
         let mut shown = String::new();
         for _ in 0..3 {
             let bar = self.focus_address_bar().await?;
@@ -338,7 +348,7 @@ async fn app_of_pid(a11y: &A11y, pid: u32) -> Option<Node> {
 /// The running `browser`'s applications on the accessibility bus. Each is matched by the name
 /// Chromium gives it and by the executable of the process behind it, so another program cannot pass
 /// for the browser by name alone.
-async fn browser_apps(a11y: &A11y, browser: BrowserKind) -> Vec<Node> {
+pub async fn browser_apps(a11y: &A11y, browser: BrowserKind) -> Vec<Node> {
     let mut found = Vec::new();
     for app in a11y.apps().await.unwrap_or_default() {
         if a11y.name(&app).await.ok().as_deref() != Some(app_name(browser)) {
@@ -361,7 +371,7 @@ async fn browser_apps(a11y: &A11y, browser: BrowserKind) -> Vec<Node> {
 
 /// The app's frame that is the active window, if one is, with its tree woken so the address bar
 /// and the page are there to read.
-async fn active_frame(a11y: &A11y, app: &Node) -> Option<Node> {
+pub async fn active_frame(a11y: &A11y, app: &Node) -> Option<Node> {
     for frame in a11y.children(app).await.ok()? {
         if a11y.role(&frame).await.ok() == Some(a11y::ROLE_FRAME)
             && a11y
@@ -428,7 +438,7 @@ async fn source_lines(a11y: &A11y, frame: &Node, deadline: Instant) -> Vec<Strin
 
 /// Open a blank browser window to drive (launch mode), with accessibility on so its window and page
 /// show on the accessibility bus. With a `user_data_dir` it is a throwaway profile.
-fn launch(kind: BrowserKind, user_data_dir: Option<&Path>) -> Result<Child> {
+pub fn launch(kind: BrowserKind, user_data_dir: Option<&Path>) -> Result<Child> {
     let exe = browser_exe(kind)?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("about:blank")
@@ -450,7 +460,7 @@ fn launch(kind: BrowserKind, user_data_dir: Option<&Path>) -> Result<Child> {
 
 /// The browser's launcher on `PATH`. Each is a script that `exec`s the browser, so the child's PID
 /// is the browser's.
-fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
+pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     launchers(kind)
         .iter()

@@ -34,6 +34,8 @@ trait Bus {
 trait Accessible {
     #[zbus(property)]
     fn name(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn parent(&self) -> zbus::Result<(OwnedBusName, OwnedObjectPath)>;
     fn get_children(&self) -> zbus::Result<Vec<(OwnedBusName, OwnedObjectPath)>>;
     fn get_role(&self) -> zbus::Result<u32>;
     fn get_state(&self) -> zbus::Result<Vec<u32>>;
@@ -46,6 +48,24 @@ trait Text {
     fn character_count(&self) -> zbus::Result<i32>;
     fn get_text(&self, start_offset: i32, end_offset: i32) -> zbus::Result<String>;
     fn get_selection(&self, selection_num: i32) -> zbus::Result<(i32, i32)>;
+}
+
+#[zbus::proxy(interface = "org.a11y.atspi.Action")]
+trait Action {
+    #[zbus(property)]
+    fn n_actions(&self) -> zbus::Result<i32>;
+    fn get_name(&self, index: i32) -> zbus::Result<String>;
+    fn do_action(&self, index: i32) -> zbus::Result<bool>;
+}
+
+#[zbus::proxy(interface = "org.a11y.atspi.Component")]
+trait Component {
+    fn grab_focus(&self) -> zbus::Result<bool>;
+}
+
+#[zbus::proxy(interface = "org.a11y.atspi.Document")]
+trait Document {
+    fn get_attribute_value(&self, attribute_name: &str) -> zbus::Result<String>;
 }
 
 /// One object in some application's accessibility tree.
@@ -111,6 +131,11 @@ impl A11y {
             .collect())
     }
 
+    pub async fn parent(&self, node: &Node) -> Option<Node> {
+        let (bus, path) = self.accessible(node).await.ok()?.parent().await.ok()?;
+        Some(Node { bus, path })
+    }
+
     pub async fn name(&self, node: &Node) -> Result<String> {
         Ok(self.accessible(node).await?.name().await?)
     }
@@ -157,6 +182,50 @@ impl A11y {
     /// The text of a node that has the Text interface, such as an entry.
     pub async fn text(&self, node: &Node) -> Result<String> {
         Ok(self.text_proxy(node).await?.get_text(0, -1).await?)
+    }
+
+    /// Run the node's action named `name` (Chromium's, not localized: `click`, `showContextMenu`,
+    /// `open`, `select`). False when the node has no such action or it did not run.
+    pub async fn act(&self, node: &Node, name: &str) -> Result<bool> {
+        let action = ActionProxy::builder(&self.conn)
+            .destination(node.bus.clone())
+            .path(node.path.clone())
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        for i in 0..action.n_actions().await? {
+            if action.get_name(i).await? == name {
+                return Ok(action.do_action(i).await?);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Move the keyboard focus to `node` inside its application, as a click on it would.
+    pub async fn grab_focus(&self, node: &Node) -> Result<bool> {
+        let component = ComponentProxy::builder(&self.conn)
+            .destination(node.bus.clone())
+            .path(node.path.clone())
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        Ok(component.grab_focus().await?)
+    }
+
+    /// The URL of a web document, which Chromium reports as the document's `URI` attribute.
+    pub async fn document_url(&self, node: &Node) -> Option<String> {
+        let document = DocumentProxy::builder(&self.conn)
+            .destination(node.bus.clone())
+            .path(node.path.clone())
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await
+            .ok()?;
+        document
+            .get_attribute_value("URI")
+            .await
+            .ok()
+            .filter(|u| !u.is_empty())
     }
 
     /// Whether all of the node's text is selected (or it has none), as `Ctrl+L` leaves the address

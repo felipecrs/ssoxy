@@ -19,6 +19,9 @@ pub const SHIFT: i32 = 0xffe1;
 pub const RETURN: i32 = 0xff0d;
 pub const ESCAPE: i32 = 0xff1b;
 pub const DELETE: i32 = 0xffff;
+pub const DOWN: i32 = 0xff54;
+pub const F5: i32 = 0xffc2;
+pub const F12: i32 = 0xffc9;
 
 /// A started RemoteDesktop session with keyboard access.
 pub struct Keyboard {
@@ -94,9 +97,19 @@ impl Keyboard {
 
     /// `Ctrl` plus `key`.
     pub async fn ctrl(&self, key: char) -> Result<()> {
-        self.key(CONTROL, true).await?;
-        let tapped = self.tap(keysym(key)?).await;
-        self.key(CONTROL, false).await?;
+        self.chord(&[CONTROL], keysym(key)?).await
+    }
+
+    /// `keysym` with `modifiers` held. With Shift held, a letter must be its uppercase keysym:
+    /// measured on GNOME 50, a lowercase one with Shift down never reached the window.
+    pub async fn chord(&self, modifiers: &[i32], keysym: i32) -> Result<()> {
+        for &m in modifiers {
+            self.key(m, true).await?;
+        }
+        let tapped = self.tap(keysym).await;
+        for &m in modifiers.iter().rev() {
+            self.key(m, false).await?;
+        }
         tapped
     }
 

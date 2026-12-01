@@ -14,8 +14,7 @@ use std::time::Duration;
 
 /// `ssoxy-capture`, the visible-capture method, drives the same browser the same way, so its
 /// cases share this test binary, the harness guard and the lock. It sits in a subfolder so Cargo
-/// does not build it as a second test binary. Its Linux driver is not written yet.
-#[cfg(not(target_os = "linux"))]
+/// does not build it as a second test binary.
 #[path = "screen/capture.rs"]
 mod capture;
 

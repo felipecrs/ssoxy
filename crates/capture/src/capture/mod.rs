@@ -6,6 +6,8 @@ use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use url::Url;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -124,25 +126,31 @@ pub fn capture(opts: &CaptureOptions) -> Result<Captured> {
     {
         macos::capture(opts)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::capture(opts)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = opts;
         bail!(
-            "the visible-capture method is only implemented on Windows and macOS so far (see ADR \
+            "the visible-capture method is only implemented on Windows, macOS and Linux (see ADR \
              0007); use one of the other methods on this platform"
         )
     }
 }
 
 /// Open `login_url` where the capture will look for the session: the named browser, on the
-/// `--user-data-dir` profile if one is set. Only Windows and macOS have a capture, so elsewhere this
-/// never runs.
+/// `--user-data-dir` profile if one is set. Only Windows, macOS and Linux have a capture, so
+/// elsewhere this never runs.
 pub fn open_login(opts: &CaptureOptions, login_url: &Url) {
     #[cfg(windows)]
     windows::open_login(opts, login_url);
     #[cfg(target_os = "macos")]
     macos::open_login(opts, login_url);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    linux::open_login(opts, login_url);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = (opts, login_url);
 }
 
