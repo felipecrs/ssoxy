@@ -46,18 +46,28 @@ func shot(_ name: String) {
     p.arguments = ["-x", "\(shots)/\(name).png"]; try? p.run(); p.waitUntilExit()
     log("shot \(name)")
 }
+// Modifiers go down and up as real key events (as enigo does); a flag alone leaves them "held".
+let src = CGEventSource(stateID: .hidSystemState)
+func post(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) {
+    let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)!
+    e.flags = flags; e.post(tap: .cghidEventTap); usleep(30000)
+}
 func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
-    for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
-        e.flags = flags; e.post(tap: .cghidEventTap); usleep(30000)
-    }
+    var mods: [(CGKeyCode, CGEventFlags)] = []
+    if flags.contains(.maskCommand) { mods.append((55, .maskCommand)) }
+    if flags.contains(.maskAlternate) { mods.append((58, .maskAlternate)) }
+    if flags.contains(.maskShift) { mods.append((56, .maskShift)) }
+    var held: CGEventFlags = []
+    for (m, f) in mods { held.insert(f); post(m, true, held) }
+    post(code, true, held); post(code, false, held)
+    for (m, f) in mods.reversed() { held.remove(f); post(m, false, held) }
 }
 func type(_ s: String) {
     for ch in s.utf16 {
         for down in [true, false] {
-            let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)!
+            let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)!
             var c = ch; e.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
-            e.post(tap: .cghidEventTap); usleep(15000)
+            e.flags = []; e.post(tap: .cghidEventTap); usleep(15000)
         }
     }
 }
