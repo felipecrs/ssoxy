@@ -33,12 +33,18 @@ jobs:
           plutil -p ~/Library/Group\ Containers/group.com.apple.usernoted/Library/Preferences/group.com.apple.usernoted.plist 2>&1 | head -40 || true
       - name: Start the Notification Center UI agent
         run: |
-          launchctl print gui/$(id -u) 2>/dev/null | grep -i notif | head -20 || true
-          ls /System/Library/CoreServices/ | grep -i notif || true
-          launchctl kickstart -k gui/$(id -u)/com.apple.notificationcenterui.agent 2>&1 || true
-          open -g /System/Library/CoreServices/NotificationCenter.app 2>&1 || true
+          ls /System/Library/LaunchAgents/ | grep -i -E "notif|usernot" || true
+          launchctl print-disabled gui/$(id -u) 2>&1 | grep -i notif || true
+          grep -rl "notificationcenterui.main" /System/Library/LaunchAgents/ 2>/dev/null || true
+          for p in $(grep -rl "notificationcenterui.main" /System/Library/LaunchAgents/ 2>/dev/null); do
+            label=$(/usr/libexec/PlistBuddy -c "Print :Label" "$p"); echo "plist $p label $label"
+            launchctl enable "gui/$(id -u)/$label" 2>&1 || true
+            launchctl bootstrap "gui/$(id -u)" "$p" 2>&1 || true
+            launchctl kickstart -k "gui/$(id -u)/$label" 2>&1 || true
+          done
           sleep 5
           pgrep -fl NotificationCenter || echo "NotificationCenter not running"
+          launchctl print gui/$(id -u) 2>/dev/null | grep -i "notificationcenterui" | head || true
       - name: osascript display notification
         run: |
           osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "ssoxy probe: osascript" "body from osascript display notification"
