@@ -78,7 +78,8 @@ pub struct ProbeArgs {
     /// Send Basic auth with user `ssoxy` and the value of this env var as the password.
     #[arg(long, value_name = "VAR")]
     pub basic_env: Option<String>,
-    /// Sleep this many seconds instead of making a request (for signal-propagation tests).
+    /// Print `SLEEPING` and sleep this many seconds instead of making a request (for
+    /// signal-propagation tests).
     #[arg(long)]
     pub sleep_secs: Option<u64>,
     /// Send a bogus `Origin` header (should be rejected by the proxy).
