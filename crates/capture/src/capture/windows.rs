@@ -6,8 +6,8 @@
 //! a menu with a "Copy" submenu opens; "Copy as cURL (bash)" is then chosen by name and the command
 //! read off the clipboard.
 use crate::capture::{
-    CaptureOptions, Captured, Rect, browser_name, clipboard_history_on, devtools_area,
-    is_browser_process, is_copy_as_curl_bash, scan_points,
+    CaptureOptions, Captured, ClipboardGuard, Rect, browser_name, clipboard_history_on,
+    devtools_area, is_browser_process, is_copy_as_curl_bash, scan_points,
 };
 use crate::curl;
 use anyhow::{Context, Result, anyhow, bail};
@@ -206,11 +206,9 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
     let area = devtools_area(dt, page);
 
     let auto = UIAutomation::new().map_err(|e| anyhow!("UI Automation unavailable: {e}"))?;
-    let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
-    let result = copy_first_row(&auto, &mut clip, devtools_window, pid, area, opts, step);
-    // The command holds the session cookies: never leave it on the clipboard.
-    let _ = clip.clear();
-    result
+    // The command holds the session cookies: the guard clears the clipboard however this ends.
+    let mut clip = ClipboardGuard::new()?;
+    copy_first_row(&auto, &mut clip.0, devtools_window, pid, area, opts, step)
 }
 
 /// Right-click down the Name column until a request row's menu opens and copy that row, the

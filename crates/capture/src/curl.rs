@@ -123,7 +123,8 @@ pub fn cookies_from_header(header: &str, target: &Url) -> Vec<Cookie> {
 }
 
 /// Split a bash command line the way bash would for the quoting DevTools emits: single quotes,
-/// `$'...'` (ANSI-C) quotes, backslash escapes and `\`-newline continuations.
+/// `$'...'` (ANSI-C) quotes, backslash escapes and `\`-newline continuations. DevTools never uses
+/// double quotes there (`escapeStringPosix` in front_end/panels/network/NetworkLogView.ts).
 fn split_posix(text: &str) -> Result<Vec<String>> {
     let mut words = Vec::new();
     let mut cur = String::new();
@@ -145,19 +146,6 @@ fn split_posix(text: &str) -> Result<Vec<String>> {
                 chars.next();
                 in_word = true;
                 ansi_c(&mut chars, &mut cur)?;
-            }
-            '"' => {
-                in_word = true;
-                loop {
-                    match chars.next() {
-                        Some('"') => break,
-                        Some('\\') if matches!(chars.peek(), Some('"' | '\\' | '$' | '`')) => {
-                            cur.push(chars.next().unwrap_or_default())
-                        }
-                        Some(ch) => cur.push(ch),
-                        None => bail!("unterminated quote in the curl command"),
-                    }
-                }
             }
             '\\' => match chars.next() {
                 // A line continuation joins the lines; it is not part of any word.

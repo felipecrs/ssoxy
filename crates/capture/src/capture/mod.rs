@@ -11,6 +11,53 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(any(windows, target_os = "macos"))]
+use clipboard::ClipboardGuard;
+
+#[cfg(any(windows, target_os = "macos"))]
+mod clipboard {
+    use arboard::Clipboard;
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Set while a capture may have DevTools' copied command, which holds the session cookies, on
+    /// the clipboard.
+    static ARMED: AtomicBool = AtomicBool::new(false);
+
+    /// The clipboard for one capture, cleared however the capture ends: by `Drop` on return or
+    /// unwind, and by a panic hook on a panic in a release build, which aborts without unwinding
+    /// (`panic = "abort"` in the workspace's release profile), so `Drop` would not run.
+    pub(crate) struct ClipboardGuard(pub(crate) Clipboard);
+
+    impl ClipboardGuard {
+        pub(crate) fn new() -> anyhow::Result<Self> {
+            static HOOK: Once = Once::new();
+            HOOK.call_once(|| {
+                let previous = std::panic::take_hook();
+                std::panic::set_hook(Box::new(move |info| {
+                    if ARMED.load(Ordering::SeqCst)
+                        && let Ok(mut clip) = Clipboard::new()
+                    {
+                        let _ = clip.clear();
+                    }
+                    previous(info);
+                }));
+            });
+            let clip =
+                Clipboard::new().map_err(|e| anyhow::anyhow!("clipboard unavailable: {e}"))?;
+            ARMED.store(true, Ordering::SeqCst);
+            Ok(Self(clip))
+        }
+    }
+
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            let _ = self.0.clear();
+            ARMED.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
 /// How the capture drives the browser.
 #[derive(Clone, Debug)]
 pub struct CaptureOptions {

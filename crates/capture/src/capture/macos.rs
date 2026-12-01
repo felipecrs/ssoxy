@@ -11,8 +11,8 @@
 //! asks Chrome to build web-content accessibility (`AXEnhancedUserInterface`, as VoiceOver does);
 //! DevTools' web area then shows up with its `devtools://` URL and frame, and the page's beside it.
 use crate::capture::{
-    CaptureOptions, Captured, Rect, browser_name, devtools_area, is_copy_as_curl_bash,
-    request_name, scan_points,
+    CaptureOptions, Captured, ClipboardGuard, Rect, browser_name, devtools_area,
+    is_copy_as_curl_bash, request_name, scan_points,
 };
 use crate::curl;
 use anyhow::{Context, Result, anyhow, bail};
@@ -159,14 +159,13 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
         .max_by_key(|r| i64::from(r.right - r.left) * i64::from(r.bottom - r.top));
     let area = devtools_area(dt, page);
 
-    let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
+    // The command holds the session cookies: the guard clears the clipboard however this ends.
+    // Universal Clipboard may have offered it to the user's other devices for that moment;
+    // clearing withdraws it.
+    let mut clip = ClipboardGuard::new()?;
     let rows: &dyn Fn() -> Vec<CFRetained<AXUIElement>> =
         if found { &find_rows } else { &Vec::new };
-    let result = copy_first_row(&mut clip, front, &devtools_window, rows, area, opts, step);
-    // The command holds the session cookies: never leave it on the clipboard. Universal Clipboard
-    // may have offered it to the user's other devices for that moment; clearing withdraws it.
-    let _ = clip.clear();
-    result
+    copy_first_row(&mut clip.0, front, &devtools_window, rows, area, opts, step)
 }
 
 /// Where a context menu is opened: on the nth row `rows` lists, through AX, or at a point on screen.
@@ -441,14 +440,17 @@ fn web_areas(window: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {
     found
 }
 
-/// Ask Chrome to build (or drop) web-content accessibility, as an assistive app would. Measured on
-/// the hosted runner, DevTools' web area appeared only after this.
+/// Ask Chrome to build (or drop) web-content accessibility, as VoiceOver does. Measured on the
+/// hosted runner, DevTools' web area appeared only after this. (`AXManualAccessibility`, Electron's
+/// switch, was rejected there as unsupported.)
 fn set_web_accessibility(pid: i32, on: bool) {
-    let app = app(pid);
-    for attr in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
-        // SAFETY: both attributes take a CFBoolean; an app that does not know one ignores it.
-        let _ = unsafe { app.set_attribute_value(&CFString::from_str(attr), CFBoolean::new(on)) };
-    }
+    // SAFETY: AXEnhancedUserInterface takes a CFBoolean.
+    let _ = unsafe {
+        app(pid).set_attribute_value(
+            &CFString::from_static_str("AXEnhancedUserInterface"),
+            CFBoolean::new(on),
+        )
+    };
 }
 
 /// Attach mode: ask the running browser for a new window by starting it again with `--new-window`

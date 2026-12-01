@@ -183,6 +183,11 @@ It does not capture:
 - Anything when the browser sends no cookies, or the site redirects it to another origin: ssoxy then
   stops with a not-logged-in error and opens the login page, rather than starting the command with an
   empty jar.
+- Whether the cookies it copied make a session. A site that shows its login page on the same origin
+  and still sets a cookie there (a CSRF or consent token) passes both checks, so ssoxy replays
+  cookies that log nobody in: the target answers 401, the refresh finds the same cookies, and the
+  proxy keeps failing until the minute between captures has passed and the user has logged in. The
+  copied header alone cannot tell a session cookie from any other.
 
 It never silently drops the session cookie: the header is what the browser sent, `HttpOnly` included,
 and a copy without cookies is treated as not logged in, never as success.
