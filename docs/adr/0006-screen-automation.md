@@ -282,11 +282,12 @@ experimental.
   it is bounded to small bodies, the API-response case. The body also passes through
   the Windows clipboard. The browser writes that copy, and Chrome marks only password and incognito
   copies to stay out of clipboard history, so with history (Win+V) on, Windows records it. ssoxy
-  clears the clipboard after the read and then deletes that entry from history through WinRT's
-  `Clipboard.DeleteItemFromHistory`; its own sentinel writes are marked to stay out of history. A
-  program watching the clipboard still sees the body for that moment, and whether the deletion also
-  withdraws a copy Windows already synced to the cloud clipboard is not verified (ADR 0007, "The
-  clipboard").
+  clears the clipboard after the read and then asks history to delete that entry through WinRT's
+  `Clipboard.DeleteItemFromHistory`, warning on stderr if it stays; that deletion is not yet
+  verified on a desktop where history records. Its own sentinel writes are marked to stay out of
+  history. A program watching the clipboard still sees the body for that moment, and with the cloud
+  clipboard set to sync automatically, Windows uploads it; unlike `ssoxy-capture`, `ssoxy-ui` does
+  not refuse to run then (ADR 0007, "The clipboard").
 - What is verified: the platform-independent logic is unit-tested in CI (the `view-source:` URL, the
   JSON-parse integrity check, login-page detection, the settled-URL match that rejects a stale or
   redirected page, and the clipboard sentinel). The OS read itself (launch a browser, inject the

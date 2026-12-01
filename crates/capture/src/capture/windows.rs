@@ -34,6 +34,17 @@ use windows::core::{BOOL, PWSTR};
 const POLL: Duration = Duration::from_millis(100);
 
 pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
+    // DevTools' copy carries none of the formats that keep a copy off the cloud clipboard, so with
+    // automatic sync Windows would upload the session cookies the moment DevTools copies them,
+    // before ssoxy could clear anything.
+    if ui::cloud_clipboard_uploads_copies() {
+        bail!(
+            "Windows syncs everything you copy to your other devices, and the capture copies your \
+             session cookies through the clipboard. Turn off \"Automatically sync text that I \
+             copy\" in Settings > System > Clipboard > Clipboard history across your devices \
+             (\"Manually sync\" or off both work), then try again"
+        );
+    }
     let host = opts
         .capture_url
         .host_str()
@@ -82,8 +93,8 @@ fn confirm_foreground(w: HWND, opts: &CaptureOptions) -> Result<()> {
     }
     if !ui::is_foreground(w) {
         bail!(
-            "{}'s capture window lost the foreground, so ssoxy stopped rather than send keys or \
-             clicks elsewhere; leave the window alone while the capture runs",
+            "{}'s capture window lost the foreground, so ssoxy stopped rather than send keys \
+             or open menus elsewhere; leave the window alone while the capture runs",
             browser_name(opts.browser)
         );
     }
@@ -163,17 +174,33 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
     // Shift+F5 in DevTools hard-reloads the inspected page (`inspector-main.hard-reload`), past the
     // cache and any service worker, so the request is recorded from its start with the headers the
     // browser sent rather than provisional ones. After a redirect that is the page the capture URL
-    // led to. Its row is the first in the log.
+    // led to. Its row is the log's first navigation.
     confirm_foreground(devtools_window, opts)?;
     chord(&[Key::Shift], Key::F5)?;
-    let row = || devtools.first_request();
-    wait_for(Instant::now() + step, row).ok_or_else(|| {
-        anyhow!(
-            "found no request in DevTools' Network panel for {} within {}s",
-            opts.capture_url,
-            opts.timeout
-        )
-    })?;
+    let row = || devtools.first_navigation();
+    let deadline = Instant::now() + step;
+    while row().is_none() {
+        if Instant::now() >= deadline {
+            bail!(
+                "found no request in DevTools' Network panel for {} within {}s",
+                opts.capture_url,
+                opts.timeout
+            );
+        }
+        // DevTools keeps the log scrolled to its newest request while it sits at the end
+        // (`ViewportDataGrid.keepScrollingToBottom`), and builds elements only for the rows on
+        // screen, so on a page that keeps sending requests the page's own row, first in the log,
+        // soon has no element to find. With the grid focused and nothing selected, ArrowDown
+        // selects the first row and scrolls up to it (`DataGrid.keyDown`, `reveal`), which also
+        // stops that.
+        if let Some(grid) = devtools.find(ControlType::Pane, &["network-log-grid", "no-selection"])
+            && grid.set_focus().is_ok()
+        {
+            confirm_foreground(devtools_window, opts)?;
+            press(Key::DownArrow)?;
+        }
+        std::thread::sleep(POLL);
+    }
 
     // The command holds the session cookies: the guard clears the clipboard however this ends, and
     // removes what it read from clipboard history.
@@ -275,11 +302,15 @@ impl Devtools<'_> {
         wait_for(Instant::now() + timeout, || self.find(kind, classes))
     }
 
-    /// The Name cell of the Network log's first request row. The column headers are data items
-    /// with the same `name-column` class (plus `sortable`) and are there before any request, so
-    /// the cell is taken from a body row (`data-grid-data-grid-node`).
-    fn first_request(&self) -> Option<UIElement> {
-        let row = self.find(ControlType::DataItem, &["data-grid-data-grid-node"])?;
+    /// The Name cell of the Network log's first navigation: the first row whose Type cell reads
+    /// "document", the reloaded page's own request. The log can hold other requests first: ones
+    /// the page sent before DevTools handled the reload and cleared it, or all of them when the
+    /// user keeps "Preserve log" on, and a background fetch or a third-party beacon there would
+    /// copy the wrong cookies or read as logged out. After a redirect the navigation is the page
+    /// the browser landed on, which the reload loads. The column headers are data items with the
+    /// same `name-column` class (plus `sortable`) and are there before any request, so cells are
+    /// only taken from body rows (`data-grid-data-grid-node`).
+    fn first_navigation(&self) -> Option<UIElement> {
         let cell = self
             .auto
             .create_property_condition(
@@ -288,14 +319,24 @@ impl Devtools<'_> {
                 None,
             )
             .ok()?;
-        row.find_all(TreeScope::Children, &cell)
-            .ok()?
+        self.find_all(ControlType::DataItem, &["data-grid-data-grid-node"])
             .into_iter()
-            .find(|c| has_class(&c.get_classname().unwrap_or_default(), "name-column"))
+            .find_map(|row| {
+                let cells = row.find_all(TreeScope::Children, &cell).ok()?;
+                let column =
+                    |c: &UIElement, class| has_class(&c.get_classname().unwrap_or_default(), class);
+                cells
+                    .iter()
+                    .any(|c| {
+                        column(c, "type-column") && c.get_name().is_ok_and(|n| n == "document")
+                    })
+                    .then(|| cells.into_iter().find(|c| column(c, "name-column")))
+                    .flatten()
+            })
     }
 }
 
-/// Open the context menu of the first request row and copy it, the reloaded page's request, as
+/// Open the context menu of the first navigation's row and copy it, the reloaded page's request, as
 /// cURL. Its cookies are the capture if it stayed on the capture URL's site; if the site sent the
 /// browser elsewhere, the session is logged out.
 fn copy_first_row(
@@ -345,14 +386,9 @@ fn copy_first_row(
                 continue;
             }
             bail!(
-                "the request row's context menu had no Copy submenu (is DevTools in English?);                  it had: {} (row {:?} {:?} {:?})",
-                names.join(" | "),
-                target.get_name().unwrap_or_default(),
-                target.get_classname().unwrap_or_default(),
-                target
-                    .get_bounding_rectangle()
-                    .map(|r| format!("{r}"))
-                    .unwrap_or_default()
+                "the request row's context menu had no Copy submenu (is DevTools in English?); \
+                 it had: {}",
+                names.join(" | ")
             );
         };
 

@@ -25,9 +25,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use url::Url;
 
-/// The least time between two captures. A capture takes the keyboard and mouse for about half a
-/// minute, and core asks for a new one on every auth failure past its own 3 s cooldown, so without
-/// this a logged-out session would take the desktop back again and again.
+/// The least time between two captures. A capture takes the keyboard for a few seconds, and core
+/// asks for a new one on every auth failure past its own 3 s cooldown, so without this a logged-out
+/// session would take the keyboard back every few seconds, while the user is typing their password
+/// into the login page ssoxy opened.
 const RECAPTURE_AFTER: Duration = Duration::from_secs(60);
 
 /// The visible capture as a core [`CookieSource`]: each load drives the browser once.
@@ -55,7 +56,7 @@ impl CookieSource for CaptureSource {
         {
             bail!(
                 "the session was copied {}s ago and still fails; ssoxy waits {}s between captures \
-                 so it does not keep taking the keyboard and mouse",
+                 so it does not keep taking the keyboard",
                 at.elapsed().as_secs(),
                 RECAPTURE_AFTER.as_secs()
             );

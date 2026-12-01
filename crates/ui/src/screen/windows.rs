@@ -8,7 +8,8 @@
 //! or in attach mode the window in the foreground when the read starts. So a redirect to a login page
 //! on another host reads as logged out instead of timing out.
 use crate::screen::{
-    Fetched, LEAVE_URL, Read, ScreenOptions, arm_sentinel, interpret, title_shows, view_source_url,
+    Fetched, LEAVE_URL, Read, ScreenOptions, arm_sentinel, interpret, title_shows,
+    uploads_every_copy, view_source_url, wait_for_copy,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
@@ -125,7 +126,7 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
         let _ = clip.clear();
     }
     // Clearing does not touch clipboard history (Win+V), which recorded the browser's copy.
-    forget_in_history(&copied);
+    forget_in_history(&copied, "the response body");
 
     match read? {
         Read::Body(body) => Ok(Fetched::Body(body)),
@@ -181,7 +182,7 @@ fn copy_until_complete(
         // A copy that never lands (a dropped keystroke) is retried after a couple of seconds rather
         // than waited on until the overall deadline.
         let attempt = deadline.min(Instant::now() + Duration::from_secs(2));
-        if let Some(text) = wait_for_clipboard(clip, &sentinel, attempt) {
+        if let Some(text) = wait_for_copy(clip, &sentinel, attempt) {
             let read = interpret(&text);
             copied.push(text);
             match read {
@@ -226,7 +227,7 @@ pub fn drive_address_bar(url: &str, front: Front) -> Result<()> {
         let sentinel = arm_sentinel(&mut clip)?;
         front.ensure()?;
         select_all_copy()?;
-        let shown = wait_for_clipboard(
+        let shown = wait_for_copy(
             &mut clip,
             &sentinel,
             Instant::now() + Duration::from_secs(2),
@@ -440,62 +441,127 @@ fn wait_for_stable_title(target: &Url, hwnd: HWND, deadline: Instant) -> Option<
     }
 }
 
-/// Wait for the clipboard to change from `sentinel` to a non-empty value, or time out.
-fn wait_for_clipboard(clip: &mut Clipboard, sentinel: &str, deadline: Instant) -> Option<String> {
-    loop {
-        std::thread::sleep(POLL);
-        if let Ok(text) = clip.get_text()
-            && text != sentinel
-            && !text.trim().is_empty()
-        {
-            return Some(text);
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-    }
-}
+/// How long [`forget_in_history`] looks for the copies in clipboard history.
+const HISTORY_WAIT: Duration = Duration::from_secs(2);
 
 /// Delete the clipboard history (Win+V) entries that hold one of `texts`, the browser's copies ssoxy
-/// read. The browser writes those copies, and Chrome marks only password and incognito copies as
-/// excluded from history (`ScopedClipboardWriter::MarkAsConfidential`, `MarkAsOffTheRecord`), so
-/// with history on Windows records them; clearing the clipboard leaves the history entry. The
-/// service may record a copy a moment after it lands, so this looks again for up to two seconds
-/// until it has deleted one. With history off it returns at once. Failures are ignored: the
-/// clipboard is already cleared, and this only shortens what history keeps.
-pub fn forget_in_history(texts: &[String]) {
-    use windows::ApplicationModel::DataTransfer::{Clipboard, ClipboardHistoryItemsResultStatus};
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+/// read; `what` names them in the warning. The browser writes those copies, and Chrome marks only
+/// password and incognito copies as excluded from history (`ScopedClipboardWriter::MarkAsConfidential`,
+/// `MarkAsOffTheRecord`), so with history on Windows records them, and clearing the clipboard leaves
+/// the history entry. The service may record a copy a moment after it lands, so this looks again
+/// until every text has been found and deleted, for up to two seconds. With history off it returns
+/// at once. Anything left over is a warning on stderr, not an error: the clipboard is already
+/// cleared, and this only shortens what history keeps.
+pub fn forget_in_history(texts: &[String], what: &str) {
     if texts.is_empty() {
         return;
     }
-    let texts = texts.to_vec();
+    let pending = texts.to_vec();
+    let (done, outcome) = std::sync::mpsc::channel();
     // WinRT's Clipboard refuses a multithreaded apartment (measured: 0x8000001D, "Activating a
     // single-threaded class from MTA is not supported"), and UI Automation makes the caller's
-    // thread one, so this runs on a thread of its own.
-    let _ = std::thread::spawn(move || -> windows::core::Result<()> {
-        // SAFETY: a fresh thread, initialized once and never uninitialized before it exits.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let history = Clipboard::GetHistoryItemsAsync()?.join()?;
-            if history.Status()? != ClipboardHistoryItemsResultStatus::Success {
-                return Ok(());
+    // thread one, so this runs on a thread of its own. A WinRT call that never returns must not hold
+    // ssoxy up, so the answer is awaited with a timeout and a stuck thread is left behind.
+    std::thread::spawn(move || {
+        let _ = done.send(delete_from_history(pending));
+    });
+    let problem = match outcome.recv_timeout(HISTORY_WAIT + Duration::from_secs(3)) {
+        Ok(Ok(0)) => return,
+        Ok(Ok(left)) => format!("{left} of them did not show up there to delete"),
+        Ok(Err(e)) => e.message().to_string(),
+        Err(_) => "clipboard history did not answer".to_owned(),
+    };
+    eprintln!(
+        "ssoxy: warning: Windows clipboard history (Win+V) may still hold {what} ({problem}); \
+         delete it there by hand"
+    );
+}
+
+/// Delete the history entries holding `pending`. Returns how many of the texts were never found;
+/// 0 also when history is off.
+fn delete_from_history(mut pending: Vec<String>) -> windows::core::Result<usize> {
+    use windows::ApplicationModel::DataTransfer::{Clipboard, ClipboardHistoryItemsResultStatus};
+    sta()?;
+    let deadline = Instant::now() + HISTORY_WAIT;
+    loop {
+        let history = Clipboard::GetHistoryItemsAsync()?.join()?;
+        match history.Status()? {
+            ClipboardHistoryItemsResultStatus::Success => {}
+            ClipboardHistoryItemsResultStatus::ClipboardHistoryDisabled => return Ok(0),
+            other => {
+                return Err(windows::core::Error::new(
+                    windows::Win32::Foundation::E_ACCESSDENIED,
+                    format!("listing it answered {other:?}"),
+                ));
             }
-            let mut deleted = false;
-            for item in history.Items()? {
-                let text = item.Content()?.GetTextAsync().and_then(|t| t.join());
-                if text.is_ok_and(|t| texts.iter().any(|c| t == *c)) {
-                    deleted |= Clipboard::DeleteItemFromHistory(&item)?;
-                }
-            }
-            if deleted || Instant::now() >= deadline {
-                return Ok(());
-            }
-            std::thread::sleep(POLL);
         }
-    })
-    .join();
+        let mut found = Vec::new();
+        for item in history.Items()? {
+            // An entry without text (an image) or one that fails to read is skipped, not fatal.
+            let Ok(text) = item.Content().and_then(|c| c.GetTextAsync()?.join()) else {
+                continue;
+            };
+            if let Some(t) = pending.iter().find(|t| text == **t)
+                && Clipboard::DeleteItemFromHistory(&item)?
+            {
+                found.push(t.clone());
+            }
+        }
+        pending.retain(|t| !found.contains(t));
+        if pending.is_empty() || Instant::now() >= deadline {
+            return Ok(pending.len());
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Whether Windows uploads every copy to the cloud clipboard ([`uploads_every_copy`]). Unknown
+/// counts as yes: the capture refuses to run then, so the session's cookies never go to the cloud.
+pub fn cloud_clipboard_uploads_copies() -> bool {
+    use windows::ApplicationModel::DataTransfer::Clipboard;
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(sta().and_then(|()| Clipboard::IsRoamingEnabled()));
+    });
+    let roaming = answer
+        .recv_timeout(Duration::from_secs(5))
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(true);
+    uploads_every_copy(
+        roaming,
+        user_dword(
+            windows::core::w!(r"Software\Microsoft\Clipboard"),
+            windows::core::w!("CloudClipboardAutomaticUpload"),
+        ),
+    )
+}
+
+/// Make this thread a single-threaded apartment, which WinRT's `Clipboard` needs.
+fn sta() -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: called once on a fresh thread, which is never uninitialized before it exits.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()
+}
+
+/// A DWORD under `HKEY_CURRENT_USER`, or `None` when it is not there.
+fn user_dword(key: windows::core::PCWSTR, value: windows::core::PCWSTR) -> Option<u32> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut data = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: `data` and `size` outlive the call and match RRF_RT_REG_DWORD.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            value,
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+    };
+    status.is_ok().then_some(data)
 }
 
 /// First existing executable for `kind` among its standard install locations.

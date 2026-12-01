@@ -94,6 +94,9 @@ the cookies and method it received:
   closes it. The session cookie lives only in that browser's memory, which is the case attach mode
   is for. It captures on `/redirect`, which bounces to `/echo` on the same site, so it also checks
   that a capture URL that redirects still works.
+- `capture::launch_copies_the_page_not_its_background_requests` captures on `/busy`, which logs in
+  like `/login` and keeps fetching `/echo` from its own origin and from `localhost`, another origin.
+  The capture must copy the page's own request, so the POST arrives with the session.
 - `capture::a_browser_with_no_session_stops_with_a_clear_error` captures on `/echo` with a fresh
   profile. The copied request carries no cookies, so ssoxy must stop with its failure code and say so
   rather than start the command with an empty jar.

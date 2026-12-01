@@ -14,6 +14,7 @@
 //! on another host reads as logged out instead of timing out.
 use crate::screen::{
     Fetched, LEAVE_URL, Read, ScreenOptions, arm_sentinel, interpret, title_shows, view_source_url,
+    wait_for_copy,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
@@ -165,7 +166,7 @@ fn copy_until_complete(clip: &mut Clipboard, front: Front, deadline: Instant) ->
         // A copy that never lands (a dropped keystroke) is retried after a couple of seconds rather
         // than waited on until the overall deadline.
         let attempt = deadline.min(Instant::now() + Duration::from_secs(2));
-        if let Some(copied) = wait_for_clipboard(clip, &sentinel, attempt) {
+        if let Some(copied) = wait_for_copy(clip, &sentinel, attempt) {
             match interpret(&copied) {
                 // A partial copy mid-stream: let the body finish and try again.
                 Read::Incomplete => {}
@@ -548,22 +549,6 @@ fn wait_for_stable_title(target: &Url, pid: i32, deadline: Instant) -> Option<St
             return prev;
         }
         std::thread::sleep(POLL);
-    }
-}
-
-/// Wait for the clipboard to change from `sentinel` to a non-empty value, or time out.
-fn wait_for_clipboard(clip: &mut Clipboard, sentinel: &str, deadline: Instant) -> Option<String> {
-    loop {
-        std::thread::sleep(POLL);
-        if let Ok(text) = clip.get_text()
-            && text != sentinel
-            && !text.trim().is_empty()
-        {
-            return Some(text);
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
     }
 }
 

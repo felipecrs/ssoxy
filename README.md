@@ -307,8 +307,9 @@ what it does on your machine, and each is its own binary. The release packages a
   off the clipboard with the browser's own copy. Windows and macOS only, GET only, reads small JSON
   bodies, steals keyboard focus while it runs (a [notification](#notifications) warns you first),
   and passes the response through the clipboard. It clears the clipboard after every read, even a
-  failed one, and on Windows deletes the copy from
-  clipboard history (Win+V). A program watching the clipboard, a macOS clipboard manager and
+  failed one, and on Windows asks clipboard history (Win+V) to delete the copy, warning if it stays
+  (not yet verified on a desktop where history records). A program watching the clipboard, Windows'
+  cloud clipboard, a macOS clipboard manager and
   Universal Clipboard (to your other Apple devices) can still see or keep it; see
   [SECURITY.md](SECURITY.md#the-clipboard-for-the-screen-methods). Verified end to end in a Windows
   VM, locally and on CI, and on a hosted macOS runner; see
@@ -318,9 +319,10 @@ what it does on your machine, and each is its own binary. The release packages a
   gets `HttpOnly` cookies without reading the cookie store, but only the ones the browser sends to the
   capture URL, and it needs DevTools allowed and in English. Windows and macOS (where it needs the
   Accessibility permission). It drives DevTools with keystrokes and the accessibility tree, not the
-  mouse, and takes the keyboard for a few seconds at start and on expiry (about 5 seconds per capture
-  in the Windows VM), after a [notification](#notifications) warns you. The copied command passes
-  through the clipboard as the `ssoxy-ui` read does, with the same cleanup; see
+  mouse, and takes the keyboard for a few seconds at start and on expiry, after a
+  [notification](#notifications) warns you. The copied command passes through the clipboard as the
+  `ssoxy-ui` read does, with the same cleanup, and on Windows the capture refuses to run while every
+  copy is synced to the cloud clipboard; see
   [ADR 0007](docs/adr/0007-visible-cookie-capture.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
