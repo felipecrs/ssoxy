@@ -17,10 +17,13 @@ body is proxied.
 
 Two facts constrain the design:
 
-- Chrome does not expose rendered content to UI Automation. ADR 0006 measured it for pages, and this
-  work measured it for DevTools too (below): under the browser window, UIA shows the frame, the window
-  title and Chrome's own menus, but no page or DevTools content. Whatever this method reads has to come
-  through the window title, a native menu or the clipboard.
+- Under the browser window, UI Automation shows the frame, the window title and Chrome's own menus,
+  but no page or DevTools content (ADR 0006 measured it for pages, the first version of this work for
+  DevTools). That turned out to be a property of the walk, not of Chrome: asked for the element of a
+  render widget's own window (`Chrome_RenderWidgetHostHWND`, "Chrome Legacy Window"), Chrome builds
+  web-content accessibility and DevTools' whole tree shows up under it, panels, the command menu and
+  the Network log's rows included (measured in the VM on Chrome 158, below). The Windows driver now
+  finds and drives DevTools that way; the copied command still comes through the clipboard.
 - Session cookies are `HttpOnly` almost everywhere, and page script cannot see `HttpOnly` cookies:
   `document.cookie` and the Cookie Store API leave them out by design (MDN). A method that reads
   cookies from inside the page silently loses the one cookie that matters.
@@ -89,7 +92,8 @@ The name is `ssoxy-capture`, not `ssoxy-ui-cookies`: mise's `matching` option is
 
 ## How it drives the browser
 
-Each step below was measured on Chrome 158 in the e2e VM.
+Each step below was measured on Chrome 158 in the e2e VM. The macOS differences are in their own
+section further down.
 
 ```mermaid
 sequenceDiagram
@@ -104,10 +108,11 @@ sequenceDiagram
     ssoxy->>DevTools: F12, then Ctrl+Shift+P "Show Network"
     ssoxy->>DevTools: Shift+F5, hard reload with DevTools recording
     Browser->>Site: GET again, recorded with the real headers
-    ssoxy->>DevTools: Right-click down the Name column until a row's menu opens
+    ssoxy->>DevTools: Find the first request row on UI Automation, open its context menu there
     ssoxy->>DevTools: Copy, then "Copy as cURL (bash)", both found by name on UIA
-    ssoxy->>ssoxy: Read the clipboard, check the site, keep the Cookie header, clear the clipboard
-    Note over You,DevTools: Every step happens in a window on your screen
+    ssoxy->>ssoxy: Read the clipboard, check the site, keep the Cookie header
+    ssoxy->>ssoxy: Clear the clipboard and delete the copy from clipboard history
+    Note over You,DevTools: Every step happens in a window on your screen, with no mouse
 ```
 
 1. Get a window ssoxy owns. `--launch` starts the browser. `--attach` checks that the named browser
@@ -118,37 +123,49 @@ sequenceDiagram
 3. F12. DevTools gets a `Chrome_RenderWidgetHostHWND` child window of its own: a new one in the
    capture window when docked, or in a new top-level "DevTools" window when not. ssoxy looks only in
    those two places, so a widget appearing in another of the user's windows is never taken for it,
-   and DevTools appearing at all tells it DevTools is allowed. Docked, the widget spans the whole
-   content area with the page inset over it (measured: DevTools 18,97 to 1052,734, page 18,97 to
-   497,734), so DevTools is the strip the page leaves uncovered.
-4. Ctrl+Shift+P opens DevTools' command menu; "Show Network" and Enter open the Network panel
-   wherever DevTools was left.
-5. Shift+F5 inside DevTools hard-reloads the inspected page (`inspector-main.hard-reload`), past the
+   and DevTools appearing at all tells it DevTools is allowed.
+4. Read DevTools through UI Automation. ssoxy asks UIA for the element of DevTools' widget window.
+   Chrome then builds web-content accessibility for it, and DevTools' document appears as that
+   element's child in UIA's raw view (a search of the control view did not find it). The first ask
+   returned an empty document and a later one the whole tree, so every step polls. Chrome reports
+   each element's CSS classes as its UIA class name (`tabbed-pane-header-tab`, `name-column`), and
+   ssoxy finds DevTools' parts by those. DevTools has loaded once its panel tabs are there.
+5. Ctrl+Shift+P opens DevTools' command menu (`filtered-list-widget`), and ssoxy types "Show
+   Network" only once it is on screen. The command menu runs whichever entry is selected when Enter
+   arrives, even while it is still filtering (`FilteredListWidget.onEnter`), so Enter waits until
+   the selected entry reads "Show Network Panel"; "Show Network conditions Drawer" is listed right
+   below it. The panel is open once its root (`panel network`) is there. A fresh panel shows a
+   placeholder, not the request grid, until a request is recorded, so the grid itself is no signal.
+6. Shift+F5 inside DevTools hard-reloads the inspected page (`inspector-main.hard-reload`), past the
    cache and any service worker, so the request is recorded from its start with the headers actually
    sent. If the capture URL redirected, that is the page it landed on.
-6. Find the request row. DevTools content is not on UIA, and the keyboard route does not work: with a
-   row selected, Shift+F10 in Chrome 158 opens only the table's menu ("Sort by", "Header options"),
-   because DevTools' data grid builds the row menu only when the event targets a row. So ssoxy
-   right-clicks down DevTools' Name column, 12 px at a time, and stops at the first native menu whose
-   "Copy" item has a submenu. Only request rows have that. A text field's menu has a plain item named
-   "Copy Ctrl+C", and the header's menu has no Copy at all. Any other menu is closed with Escape, and
-   only when one is open, because Escape with no menu toggles DevTools' console drawer. Before each
-   click ssoxy checks that the window under the point is DevTools' own.
-7. Expand "Copy" and invoke "Copy as cURL (bash)" through UIA's ExpandCollapse and Invoke patterns.
-   Chrome's native menus are on UIA (`MenuItem`, framework "Chrome") even though DevTools' content is
-   not. Menu items from any other process are ignored.
-8. Read the clipboard. A sentinel put there first catches a copy that did nothing. The command must
+7. Find the request row and open its menu. The first body row of the log
+   (`data-grid-data-grid-node`) is the reloaded page, and its Name cell is a UIA `DataItem`. The
+   column headers are `DataItem`s with the same `name-column` class plus `sortable`, and they are
+   there before any request, so the cell is taken from a body row. UIA's ShowContextMenu
+   (`IUIAutomationElement3`) on the cell makes Blink dispatch `contextmenu` to that element
+   (`AXObject::OnNativeShowContextMenuAction`), and DevTools opens the row's own menu, with no mouse.
+   Measured on two rows: each copied its own URL. Chrome places the menu where the row is drawn, and
+   right after the reload the layout is still moving, so ssoxy waits until the row's rectangle holds
+   across two looks. A menu without the Copy submenu is closed with Escape and opened again, up to
+   three times.
+8. Expand "Copy" and invoke "Copy as cURL (bash)" through UIA's ExpandCollapse and Invoke patterns.
+   Chrome's native menus are on UIA (`MenuItem`, framework "Chrome"). Only a request row's menu has
+   a "Copy" submenu: a text field's menu has a plain item named "Copy Ctrl+C", and the header's menu
+   ("Sort by", "Reset columns", the header names) has no Copy at all. Menu items from any other
+   process are ignored.
+9. Read the clipboard. A sentinel put there first catches a copy that did nothing. The command must
    parse as curl. The first row is the reloaded page; if it is on the capture URL's site, its `Cookie`
    header is the capture, and after a same-site redirect (`/` to `/app`) that is still the site's
    session. If it is on another origin, the site sent the browser away, usually to its login page,
    and the capture reports the session as logged out. A same-site request with no cookies is copied
-   once more after a second, in case DevTools was still showing provisional headers. The clipboard is
-   cleared.
-9. Hand the `Cookie` header to core, which prints the cookie names (never values) and replays them.
-   On an auth failure core asks for a fresh copy, which runs the same steps again, but never two at
-   once and never within a minute of the last one. While the session stays logged out, that is still
-   one capture a minute for as long as the tool keeps getting 401s.
-10. If there is no session, core opens the login page in the same browser and profile the capture
+   once more after a second, in case DevTools was still showing provisional headers. Then ssoxy
+   clears the clipboard and deletes the copy from clipboard history ([below](#the-clipboard)).
+10. Hand the `Cookie` header to core, which prints the cookie names (never values) and replays them.
+    On an auth failure core asks for a fresh copy, which runs the same steps again, but never two at
+    once and never within a minute of the last one. While the session stays logged out, that is still
+    one capture a minute for as long as the tool keeps getting 401s.
+11. If there is no session, core opens the login page in the same browser and profile the capture
     reads, not the system default browser, so logging in there is what the next capture sees.
 
 The guards:
@@ -156,12 +173,67 @@ The guards:
 | Guard | What it prevents |
 |---|---|
 | Attach mode opens its window through the browser's own command line and types only into that window | typing a URL into a terminal, a chat window, a web app or one of the user's tabs |
-| Every key and click burst re-confirms the capture window is in the foreground; in attach mode a lost foreground stops the capture instead of being taken back | input landing in a window that took focus, or pulling focus from under the user's typing; if DevTools lacked focus, Ctrl+Shift+P opens the print dialog, which takes the foreground and stops the run |
-| DevTools must open in the capture window or its own new window before anything is typed into it | typing "Show Network" into the page when DevTools is disabled |
-| Each right-click is aimed only where DevTools' window is on top | clicking into an overlay or another app |
-| Menu items are acted on only by exact name, only from the browser's process and only inside its untitled popup windows | choosing "Clear browser cookies", touching another app's menu, or a page's own menu (on UIA when a screen reader runs) |
+| Every key burst and every menu opened re-confirms the capture window is in the foreground; in attach mode a lost foreground stops the capture instead of being taken back | input landing in a window that took focus, or pulling focus from under the user's typing; if DevTools lacked focus, Ctrl+Shift+P opens the print dialog, which takes the foreground and stops the run |
+| DevTools must open in the capture window or its own new window, and its command menu must be on screen, before anything is typed into it | typing "Show Network" into the page when DevTools is disabled |
+| Enter goes to the command menu only while "Show Network Panel" is its selected entry; otherwise Escape closes it | running another DevTools command that happened to be selected |
+| The context menu is opened on the request row's own element through UIA, never at a screen point | clicking into an overlay, another app or the wrong row |
+| Menu items are acted on only by exact name, only from the browser's process and only inside its untitled popup windows | choosing "Clear browser cookies", touching another app's menu, or a page's own menu |
 | The copied request must be on the capture URL's site | replaying a login page's cookies, or another site's |
-| Clipboard history must be off, or the capture refuses to run | Windows keeping (and syncing) the cookies after ssoxy clears the clipboard |
+
+### Keyboard routes that were measured and dropped
+
+- Tab from the Network filter box, where "Show Network" leaves the focus, walked Invert, More
+  filters, then the request-type toolbar, which takes arrow keys itself (ArrowDown there moved to
+  "CSS"). How many Tabs reach the log depends on the DevTools version and its width, and nothing on
+  screen tells ssoxy where the focus is, so this was dropped.
+- Shift+F10 and the context-menu key build DevTools' row menu only for the grid's selected row
+  (`DataGrid.ts`: a `contextmenu` event with `button` 0 takes `selectedNode`), which first needs the
+  focus in the grid and a row selected there, the same Tab problem. UIA's ShowContextMenu targets
+  the element itself, so neither is needed.
+- The right-click scan down the Name column that this replaces took 19 clicks to reach the row in
+  the first measurement. It is gone on Windows: the UIA route found the row in every run.
+
+### The clipboard
+
+The copied command passes through the clipboard, and with it the session cookies. Password
+managers keep their copies out of clipboard history by writing marker formats next to the text
+(`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory` = 0 and
+`CanUploadToCloudClipboard` = 0 on Windows, `org.nspasteboard.ConcealedType` on macOS). Only the
+program that writes the clipboard can add them, and here DevTools writes it. Chrome adds the
+Windows ones only for password copies and copies made in an off-the-record profile
+(`ScopedClipboardWriter::MarkAsConfidential` and `MarkAsOffTheRecord`, written in
+`ClipboardWin::WriteConfidentialDataForPassword` and `WriteClipboardHistory`). DevTools' copy goes
+through `DevToolsHost::copyText` and the renderer's clipboard host, which marks it only for an
+off-the-record profile. Measured in the VM, the copy carried text, locale and two Chromium-internal
+formats (`Chromium internal source RFH token`, `Chromium internal source URL`), and no marker.
+
+So ssoxy does what it can around the browser's copy:
+
+- It reads the command as soon as it differs from the sentinel (polled every 100 ms) and clears the
+  clipboard right after, even when the capture fails.
+- On Windows it then deletes the copy from clipboard history (Win+V) with WinRT's
+  `Clipboard.GetHistoryItemsAsync` and `Clipboard.DeleteItemFromHistory`, looking again for up to two
+  seconds in case the history service records it late. With history off, the call answers
+  `ClipboardHistoryDisabled` at once (measured). `Clipboard` refuses a multithreaded COM apartment
+  (measured: `0x8000001D`), and UI Automation makes ssoxy's thread one, so this runs on a thread of
+  its own. From a background console process the call returned `Success` in the VM, but the VM's
+  clipboard history records nothing at all, not even a copy in Notepad, so the deletion itself could
+  not be watched there: Win+V showed "Nothing here" right after DevTools' copy.
+- Its own sentinel writes carry the marker formats, so they never show up in history, the cloud
+  clipboard or a clipboard manager.
+
+That leaves the moment the command sits on the clipboard: a program watching the clipboard sees it,
+and with Windows' cloud clipboard set to sync automatically, Windows may send it to the user's other
+devices. Whether deleting the history entry also withdraws a synced copy is not verified. Until this
+change the capture refused to run while clipboard history was on; password managers run with it
+on, and the deletion above leaves history no longer than they do.
+
+A clipboard-free read exists and was measured: after UIA's Invoke on the row, DevTools' Headers pane
+lists `Request URL` and `Cookie` with their values as UIA text (`sid=sid-7c1f0e;
+keep=keep-91ad4b`), so the header could be read without any copy. It was not adopted here: it shows
+the cookie values on screen, it depends on more of DevTools' layout (the details tab DevTools
+remembers, the Raw toggle), and whether Chrome's accessibility tree carries a very long cookie
+header whole is not verified.
 
 ## What it captures, and what it does not
 
@@ -195,16 +267,18 @@ and a copy without cookies is treated as not logged in, never as success.
 ## Limits
 
 - Windows and macOS, and Chromium browsers only. Linux is not built.
-- On macOS it needs the Accessibility permission for the app it runs from (`enigo` shows the system
-  prompt), and it turns on Chrome's web-content accessibility for the capture, which a screen reader
-  would also do; attach mode turns it back off afterwards. macOS has no clipboard history to refuse,
-  but Universal Clipboard offers a copy to the user's nearby devices until ssoxy clears it.
+- It turns on Chrome's web-content accessibility for the capture, which a screen reader would also
+  do. On macOS it needs the Accessibility permission for the app it runs from (`enigo` shows the
+  system prompt), and attach mode turns web-content accessibility back off afterwards. On Windows
+  there is no switch to turn it off: attach mode closes the window it opened, DevTools included, and
+  Chrome drops accessibility for contents hidden for about five minutes when no screen reader runs
+  (`AccessibilityDisabler` in `browser_accessibility_state_impl.cc`).
 - The menu items are found by their English names ("Copy", "Copy as cURL (bash)"). DevTools follows the
   browser's UI language, so a localized DevTools fails with an error that says so.
-- It takes the keyboard and mouse for about half a minute at start and again on each refresh (each
-  e2e case, browser start included, took about 30 seconds in the VM), much of it the right-click
-  scan. Typing or clicking elsewhere meanwhile can break the capture; the
-  foreground checks then stop it rather than type into the wrong window.
+- It takes the keyboard for a few seconds at start and again on each refresh: about 5 seconds per
+  capture in the VM on Windows, browser start included, where the right-click scan took about 30
+  (numbers under [Verification](#verification)). Typing or clicking elsewhere meanwhile can break the
+  capture; the foreground checks then stop it rather than type into the wrong window.
 - After a capture it waits a minute before driving the browser again, so for that minute an expired
   session answers 401 even if you have just logged in. Past that minute, a session that stays logged
   out is captured again, one capture a minute, while the tool keeps getting 401s.
@@ -218,11 +292,13 @@ and a copy without cookies is treated as not logged in, never as success.
   then the capture reports the session as logged out or not found. macOS finds the row by name, so
   only a filter that hides it matters there.
 - It leaves DevTools set to the Network panel (DevTools remembers the last panel).
-- The command passes through the clipboard for a moment. ssoxy refuses to run while clipboard history
-  is on and clears the clipboard after reading it, so whatever the user had copied before is gone.
-  Any program watching the clipboard during the copy can see the command, as with any copy.
-- It depends on DevTools' UI: the command menu entry, the Network panel's Name column on the left,
-  native context menus and the "Copy as cURL (bash)" wording. A DevTools redesign can break it, loudly.
+- The command passes through the clipboard for a moment ([above](#the-clipboard)). ssoxy clears the
+  clipboard after reading it, so whatever the user had copied before is gone, and on Windows deletes
+  the copy from clipboard history. Any program watching the clipboard during the copy can see the
+  command, as with any copy, and macOS offers no way to remove it from a clipboard manager's history.
+- It depends on DevTools' UI: the command menu entry, the Network panel's Name column, native context
+  menus and the "Copy as cURL (bash)" wording, and on Windows the CSS class names DevTools gives its
+  tabs, command menu, panel and log rows. A DevTools redesign can break it, loudly.
 
 ## On macOS
 
@@ -277,10 +353,18 @@ with a scripted probe before the backend was written, and it ports with these di
   panel with the filter box focused, a reload records `login` then `favicon.ico`, Shift+F10 opens only the
   table menu, the right-click scan reached the row menu at the 19th point, and "Copy as cURL (bash)"
   produced `curl --url 'http://127.0.0.1:8765/login' … -b 'sid=sid-7c1f0e; keep=keep-91ad4b' …`.
+- The UI Automation route was measured the same way on 2026-12-01: DevTools' document under its
+  widget window (empty on the first ask, the whole tree on the next), the request rows as
+  `DataItem`s with class `name-column` (found in 6 ms), ShowContextMenu on each row's cell opening
+  that row's menu, and Copy then "Copy as cURL (bash)" through UIA in 150 to 250 ms, copying the
+  row's own URL. The command menu showed as `filtered-list-widget` with the selected entry
+  `Show Network Panel`. Clipboard formats of DevTools' copy: text, locale and two Chromium-internal
+  formats, no history marker.
 - The parsing and guard logic is unit-tested: curl parsing (current and older DevTools output, ANSI-C
   quotes, CRLF continuations, escaped URL brackets, garbage rejected), the URL check, cookie mapping,
-  the capture-URL origin check, the browser-process check, menu-name matching, the clipboard-history
-  decision, the DevTools area for each dock side, and the scan points.
+  the capture-URL origin check, the browser-process check, menu-name matching, the class and command
+  names the Windows driver looks for, the DevTools area for each dock side, and the scan points that
+  macOS falls back to.
 - The end-to-end cases in `e2e/tests/screen/capture.rs` run the real binary in the VM against the fake
   upstream: launch mode and attach mode each capture the `HttpOnly` session cookie and replay a POST
   with it (attach through a capture URL that redirects within the site), and a browser with no
@@ -291,6 +375,20 @@ with a scripted probe before the backend was written, and it ports with these di
   18 in 6 runs at 62e3991 (all 8 cases of each run passed), after 15 of 15 at 8be7365 and 23 of 24
   at 50367dd (the miss was the `AXFrontmost` false "no" that the Launch Services check now
   catches); the plain right-click scan had passed 1 run in 3.
+- Per-capture time, browser start included, as the capture cases print it, in the Windows VM on
+  2026-12-01. "Before" is master's binary (the right-click scan) under the same test build; "after"
+  is the UI Automation route. Median of the runs, with the range:
+
+  | Case | Before (2 runs) | After (4 runs) |
+  |---|---|---|
+  | Launch, `/login` | 29.1 s (23.8 to 34.3) | 5.4 s (5.2 to 11.5) |
+  | Attach, `/redirect` | 26.0 s (23.9 to 28.1) | 4.6 s (4.1 to 6.2) |
+  | No session, `/echo` | 32.2 s (22.0 to 42.3) | 7.6 s (6.8 to 13.2) |
+
+  The after runs passed all 12 capture cases, and the 3 full-suite runs among them all 7 cases each.
+  The before runs passed 5 of 6: one stopped with "DevTools closed during the capture". On the
+  hosted macOS runner, where the flow did not change, the 8 cases took 85 s on master and 90 s on
+  this branch.
 
 ## Sources
 

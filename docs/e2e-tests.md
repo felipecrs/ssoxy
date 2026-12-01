@@ -98,6 +98,9 @@ the cookies and method it received:
   profile. The copied request carries no cookies, so ssoxy must stop with its failure code and say so
   rather than start the command with an empty jar.
 
+Each capture case prints how long `ssoxy-capture` ran, browser start included, next to its stderr
+(`--- ssoxy-capture stderr (/login, 5.4s) ---`); pass `--nocapture` to see it on a passing run.
+
 ## Adding a case
 
 Add a `#[test]` to `e2e/tests/screen.rs`. Call `require_harness()` first (it returns early off the
@@ -116,6 +119,10 @@ cases; keep them on these helpers, and take the lock before anything else that m
 - Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
   rebuilt-rarely cache, so this is reproducible enough.
 - Only one local run can go at a time, since runs share the VM's container and cache.
+- Clipboard history records nothing in the VM, not even a copy made in Notepad, with UAC off as
+  dockur sets it up and with UAC turned on. So the cleanup that deletes the browser's copy from
+  history (Win+V) is not exercised here; the WinRT call it makes is, and answers that history is
+  off.
 - On Windows, Docker in WSL only stays up while a `wsl.exe` process is open. The xtask keeps one open
   while it runs, but a container started by hand dies shortly after the command returns.
 
