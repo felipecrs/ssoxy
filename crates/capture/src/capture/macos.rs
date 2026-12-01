@@ -114,29 +114,32 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
         })?;
     std::thread::sleep(Duration::from_millis(2000));
 
-    // The command menu's "Show Network" opens the Network panel wherever DevTools was left.
-    front.ensure()?;
-    command(&[Key::Meta, Key::Shift], 'p')?;
-    std::thread::sleep(Duration::from_millis(800));
-    front.ensure()?;
-    type_text("Show Network")?;
-    std::thread::sleep(Duration::from_millis(800));
-    front.ensure()?;
-    tap(Key::Return)?;
-    std::thread::sleep(Duration::from_millis(1500));
+    // The command menu's "Show Network" opens the Network panel wherever DevTools was left, and
     // Cmd+Shift+R in DevTools hard-reloads the inspected page, past the cache and any service
     // worker, so the request is recorded from its start with the headers the browser sent. Its row
-    // is then found by the name DevTools gives it. On the hosted runner the log sometimes stayed
-    // empty after a reload, so with no such row, reload again.
-    let row_name = request_name(&opts.capture_url);
-    let mut row = None;
+    // is then found by the name DevTools gives it, for the capture URL or, after a redirect, the
+    // page's URL. On the hosted runner DevTools sometimes stayed on Elements, or the log stayed
+    // empty after a reload, so with no such row both steps run again.
+    let mut rows = Vec::new();
     for _ in 0..3 {
         front.ensure()?;
+        command(&[Key::Meta, Key::Shift], 'p')?;
+        std::thread::sleep(Duration::from_millis(800));
+        front.ensure()?;
+        type_text("Show Network")?;
+        std::thread::sleep(Duration::from_millis(800));
+        front.ensure()?;
+        tap(Key::Return)?;
+        std::thread::sleep(Duration::from_millis(1500));
+        front.ensure()?;
         command(&[Key::Meta, Key::Shift], 'r')?;
-        row = wait_for(Instant::now() + Duration::from_secs(5), || {
-            find_text(&devtools, &row_name)
-        });
-        if row.is_some() {
+        rows = wait_for(Instant::now() + Duration::from_secs(5), || {
+            let mut names = vec![request_name(&opts.capture_url)];
+            names.extend(page_url(&window).map(|u| request_name(&u)));
+            Some(texts_reading(&devtools, &names)).filter(|r| !r.is_empty())
+        })
+        .unwrap_or_default();
+        if !rows.is_empty() {
             break;
         }
     }
@@ -151,49 +154,77 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     let area = devtools_area(dt, page);
 
     let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
-    let result = copy_first_row(&mut clip, front, &devtools_window, row, area, opts, step);
+    let result = copy_first_row(&mut clip, front, &devtools_window, rows, area, opts, step);
     // The command holds the session cookies: never leave it on the clipboard. Universal Clipboard
     // may have offered it to the user's other devices for that moment; clearing withdraws it.
     let _ = clip.clear();
     result
 }
 
-/// Right-click the request's row, at `row` when DevTools listed it there, else down the Name column
-/// until a request row's menu opens, and copy that row, the reloaded page's request, as cURL. Same
-/// decisions as on Windows.
+/// Where a context menu is opened: on a row DevTools listed, through AX, or at a point on screen.
+enum Target {
+    Row(CFRetained<AXUIElement>),
+    Point(i32, i32),
+}
+
+/// Open the context menu of the request's row, on `rows` when DevTools listed it, else by
+/// right-clicking down the Name column until a request row's menu opens, and copy that row, the
+/// reloaded page's request, as cURL. Same decisions as on Windows.
 fn copy_first_row(
     clip: &mut Clipboard,
     front: Front,
     devtools_window: &AXUIElement,
-    row: Option<(i32, i32)>,
+    rows: Vec<CFRetained<AXUIElement>>,
     area: Rect,
     opts: &CaptureOptions,
     step: Duration,
 ) -> Result<Captured> {
     let app = app(front.pid);
-    let points: Vec<_> = row.into_iter().chain(scan_points(area)).collect();
+    let listed = rows.len();
+    let targets: Vec<_> = rows
+        .into_iter()
+        .map(Target::Row)
+        .chain(scan_points(area).map(|(x, y)| Target::Point(x, y)))
+        .collect();
     let mut recopied = false;
     // What each menu the scan opened started with, for the error if no row turns up.
     let mut seen: Vec<String> = Vec::new();
     let mut i = 0;
-    while let Some(&(x, y)) = points.get(i) {
+    while let Some(target) = targets.get(i) {
         front.ensure()?;
-        // Only click where DevTools' own window is on top: never into an overlay, another app, or
-        // an open menu, where a right-button release would choose an item. A menu that opened too
-        // late to be seen is closed first.
-        let mut on_top = window_at(x, y).is_some_and(|w| *w == *devtools_window);
-        if !on_top && let Some(open) = menu_items(&app) {
+        // A menu that opened too late to be seen is closed first.
+        if let Some(open) = menu_items(&app) {
             cancel(&open);
             std::thread::sleep(Duration::from_millis(300));
-            on_top = window_at(x, y).is_some_and(|w| *w == *devtools_window);
         }
-        if !on_top {
-            bail!("another window covers DevTools, so ssoxy stopped rather than click into it");
-        }
-        right_click(x, y)?;
+        let (at, wait) = match target {
+            // AXShowMenu has Chrome open the element's own context menu, as the keyboard's menu
+            // key would, so no screen position is involved. On the runner the AX frames of
+            // DevTools' content were about 24 px above where it was drawn, so a click at them
+            // missed the row. Its menu is known to be coming, so it gets the full timeout.
+            Target::Row(e) => {
+                // SAFETY: a plain action call on a live element.
+                let shown = unsafe { e.perform_action(&CFString::from_static_str("AXShowMenu")) };
+                if shown != AXError::Success {
+                    seen.push(format!("row: AXShowMenu failed ({shown:?})"));
+                    i += 1;
+                    continue;
+                }
+                ("row".to_owned(), step)
+            }
+            &Target::Point(x, y) => {
+                // Only click where DevTools' own window is on top: never into an overlay, another
+                // app, or an open menu, where a right-button release would choose an item.
+                if !window_at(x, y).is_some_and(|w| *w == *devtools_window) {
+                    bail!(
+                        "another window covers DevTools, so ssoxy stopped rather than click into it"
+                    );
+                }
+                right_click(x, y)?;
+                (format!("y={y}"), MENU_WAIT)
+            }
+        };
         std::thread::sleep(Duration::from_millis(400));
-        // A row DevTools listed gets the full timeout: its menu is known to be coming.
-        let wait = if row == Some((x, y)) { step } else { MENU_WAIT };
         let Some(items) = wait_for(Instant::now() + wait, || menu_items(&app)) else {
             i += 1;
             continue;
@@ -204,7 +235,7 @@ fn copy_first_row(
             .find(|e| title(e).as_deref() == Some("Copy") && !children(e).is_empty())
         else {
             seen.push(format!(
-                "y={y}: {}",
+                "{at}: {}",
                 items
                     .iter()
                     .filter_map(|e| title(e))
@@ -261,14 +292,11 @@ fn copy_first_row(
         }
     }
     bail!(
-        "found no request in DevTools' Network panel for {} ({}) after {} right-clicks from y={} \
-         to y={}; the menus that opened: [{}]",
+        "found no request in DevTools' Network panel for {} (rows listed under its name: \
+         {listed}) after {} context menus, right-clicks from y={} to y={}; the menus that opened: \
+         [{}]",
         opts.capture_url,
-        match row {
-            Some((x, y)) => format!("DevTools listed it at {x},{y}"),
-            None => "DevTools listed no row under its name".to_owned(),
-        },
-        points.len(),
+        targets.len(),
         area.top,
         area.bottom,
         seen.join("; ")
@@ -321,26 +349,37 @@ fn is_devtools(area: &CFRetained<AXUIElement>) -> bool {
         .is_some_and(|u| u.string().to_string().starts_with("devtools://"))
 }
 
-/// The centre of the topmost text in DevTools that reads exactly `text`. For a request's name that
-/// is its Name cell in the Network log, which shows the name as the cell's text
+/// DevTools' texts that read exactly one of `names`, top first, at most three. For a request's
+/// name that is its Name cell in the Network log, which shows the name as the cell's text
 /// (front_end/panels/network/NetworkDataGridNode.ts).
-fn find_text(devtools: &AXUIElement, text: &str) -> Option<(i32, i32)> {
-    let mut top: Option<Rect> = None;
+fn texts_reading(devtools: &AXUIElement, names: &[String]) -> Vec<CFRetained<AXUIElement>> {
+    let mut found: Vec<(i32, CFRetained<AXUIElement>)> = Vec::new();
     let mut stack: Vec<(CFRetained<AXUIElement>, u32)> =
         children(devtools).into_iter().map(|c| (c, 1)).collect();
     while let Some((e, depth)) = stack.pop() {
         if role(&e).as_deref() == Some("AXStaticText")
-            && string_attr(&e, "AXValue").is_some_and(|v| v.trim() == text)
-            && let Some(r) = frame(&e).filter(|r| r.bottom > r.top)
-            && top.is_none_or(|t| r.top < t.top)
+            && string_attr(&e, "AXValue").is_some_and(|v| names.iter().any(|n| v.trim() == n))
         {
-            top = Some(r);
+            found.push((frame(&e).map_or(i32::MAX, |r| r.top), e));
+            continue;
         }
         if depth < 80 {
             stack.extend(children(&e).into_iter().map(|c| (c, depth + 1)));
         }
     }
-    top.map(|r| ((r.left + r.right) / 2, (r.top + r.bottom) / 2))
+    found.sort_by_key(|(top, _)| *top);
+    found.into_iter().take(3).map(|(_, e)| e).collect()
+}
+
+/// The URL the page in `window` shows, which after a redirect is not the one typed.
+fn page_url(window: &AXUIElement) -> Option<url::Url> {
+    web_areas(window)
+        .into_iter()
+        .filter(|a| !is_devtools(a))
+        .find_map(|a| {
+            let u = copy_attr(&a, "AXURL")?.downcast::<CFURL>().ok()?;
+            url::Url::parse(&u.string().to_string()).ok()
+        })
 }
 
 /// The web areas (pages, DevTools) under `window`. They sit a few groups deep, and DevTools' own
