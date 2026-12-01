@@ -1,7 +1,7 @@
 //! A local fake SSO-protected upstream for the end-to-end tests. It echoes what it received so the
 //! tests can assert the proxy's cookie injection and header rewriting, and it has endpoints that
-//! simulate redirects, Set-Cookie, a lazily-recovering session (flaky), and a permanently expired
-//! one. Runs on its own thread + runtime so it stays up while the external `ssoxy` process runs.
+//! simulate redirects, Set-Cookie, a lazily-recovering session (flaky), a slow page whose body
+//! changes on every request, and a permanently expired one. Runs on its own thread + runtime so it stays up while the external `ssoxy` process runs.
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -10,6 +10,7 @@ use hyper::{Method, Request, Response, StatusCode, header};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 /// Cookie values set by `/login`, distinct enough to search for in output. Read by the
@@ -43,11 +44,12 @@ pub fn start() -> FakeUpstream {
             let port = listener.local_addr().unwrap().port();
             tx.send(port).unwrap();
             let flaky = Arc::new(AtomicUsize::new(0));
+            let slow = Arc::new(AtomicUsize::new(0));
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                let flaky = flaky.clone();
+                let (flaky, slow) = (flaky.clone(), slow.clone());
                 tokio::spawn(async move {
-                    let svc = service_fn(move |req| serve(req, flaky.clone(), port));
+                    let svc = service_fn(move |req| serve(req, flaky.clone(), slow.clone(), port));
                     hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
                         .serve_connection(TokioIo::new(stream), svc)
                         .await
@@ -71,6 +73,7 @@ fn h(req: &Request<Incoming>, name: header::HeaderName) -> &str {
 async fn serve(
     req: Request<Incoming>,
     flaky: Arc<AtomicUsize>,
+    slow: Arc<AtomicUsize>,
     port: u16,
 ) -> Result<Response<Full<Bytes>>, std::convert::Infallible> {
     let body = |status: StatusCode, b: &str| {
@@ -117,6 +120,19 @@ async fn serve(
             .header(header::CONTENT_TYPE, "application/json")
             .body(Full::new(Bytes::from(PLANT_BODY)))
             .unwrap(),
+        // Answers after 3 seconds with a body that changes on every request, so a screen read that
+        // settles on the page the tab already showed is caught. `no-store` keeps the browser's cache
+        // out of it.
+        (&Method::GET, "/slow") => {
+            let n = slow.fetch_add(1, Ordering::SeqCst) + 1;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            Response::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Full::new(Bytes::from(format!("{{\"slow\":{n}}}"))))
+                .unwrap()
+        }
         (&Method::GET, "/stream") => Response::builder()
             .status(200)
             .header(header::CONTENT_TYPE, "text/event-stream")

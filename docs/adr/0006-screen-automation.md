@@ -179,9 +179,11 @@ The method in full:
    Chrome's JSON viewer, so the body is present verbatim and selectable.
 2. The browser issues an authenticated GET and renders the body.
 3. Confirm the browser settled on that exact `view-source` page by reading the window title (Chrome
-   puts the page's URL in its accessible window title, which UI Automation on Windows and the
-   Accessibility API on macOS both expose, though neither exposes the page body), so a stale previous
-   page or a login redirect to another host is caught before anything is read.
+   puts the page's URL in its window title, which the window caption on Windows and the
+   Accessibility API on macOS both expose, though neither system exposes the page body), so a stale
+   previous page or a login redirect to another host is caught before anything is read. In attach
+   mode a tab that already shows a view-source page first leaves it for a `data:text/plain` page,
+   so that page cannot pass for the new one.
 4. Select all and copy with the browser's own `Ctrl+A`/`Ctrl+C`, then read the body off the
    clipboard, not from pixels. A sentinel placed on the clipboard first catches a copy that silently
    did nothing. Validate the body with a JSON parse: a partial or decorated read fails to parse and
@@ -243,8 +245,9 @@ experimental.
 ### Risks settled, and what stays unverified
 
 - Chromium builds web-content accessibility lazily, only once it detects an assistive client, so the
-  first read can come back empty. In attach mode the UI Automation query is itself the trigger and the
-  poll loop covers the delay. (Chromium accessibility docs.)
+  first read can come back empty. That mattered only for the first approach below, which read the
+  page through UI Automation; the clipboard read does not use the page's accessibility tree.
+  (Chromium accessibility docs.)
 - `view-source:` of a large page builds an enormous accessibility tree (reported at ~97k nodes for a
   1 MB page) and is slow, which bounds this to small bodies, the API-response case. (Chromium
   accessibility list.)
@@ -259,9 +262,16 @@ experimental.
 - The read was redone around that limit: select all on the `view-source` page and copy with the
   browser's own `Ctrl+A`/`Ctrl+C`, then read the body off the clipboard (`arboard`). The browser, not
   ssoxy, extracts the text, so IAccessible2 versus UI Automation stops mattering. The page is
-  confirmed by reading the window title (which UI Automation does expose) rather than the omnibox,
-  which did not surface as a reachable UI Automation `Edit` on Chrome; the title carries the settled
-  URL with the scheme stripped. This is verified end to end by the Windows-VM run (local and CI).
+  confirmed by reading the window title rather than the omnibox, which did not surface as a
+  reachable UI Automation `Edit` on Chrome; the title carries the settled URL with the scheme
+  stripped. This is verified end to end by the Windows-VM run (local and CI).
+- The title was first read through UI Automation, from a window found by a title holding the target
+  host. A redirect to a login page on another host matched no window, so the read timed out with a
+  502 instead of reading as logged out. It is now the caption (`GetWindowTextW`) of the window ssoxy
+  types into: the one it launched, or in attach mode the one in the foreground when the read starts.
+  On a desktop Chrome the caption equalled the UI Automation name (`<tab title> - Google Chrome`),
+  and for another process's window the call returns the stored caption without sending the browser
+  a message, so `uiautomation` is no longer a dependency.
 - Its limits: it steals keyboard focus while it runs (the `Ctrl+A`/`Ctrl+C` go to the focused
   window), so it cannot run unattended; GET and text/JSON bodies only; and `view-source:` of a large
   page is slow, so it is bounded to small bodies, the API-response case. The body also passes through
@@ -273,11 +283,11 @@ experimental.
   redirected page, and the clipboard sentinel). The OS read itself (launch a browser, inject the
   keystrokes, confirm the page from the window title, read the clipboard back) is verified end to
   end: an end-to-end test drives a real Chrome against the fake upstream (one case reads the planted
-  body back; one points at a redirect so the title guard reports a logged-out 401 instead of the
-  redirected page's body). It injects keystrokes and needs a real interactive desktop, so a hosted
-  Windows runner cannot run it: the runner will not deliver synthetic keystrokes to a launched window
-  even once it is foregrounded. It runs instead in a disposable Windows VM, locally and on an Ubuntu
-  runner with KVM (`mise run e2e`; see docs/e2e-tests.md), which gives a real console session. Both
+  body back; two point at redirects, on the same host and to another one, so the title guard reports
+  a logged-out 401 instead of the redirected page's body; one reads through attach mode). It injects
+  keystrokes and needs a real interactive desktop, so a hosted Windows runner cannot run it: the
+  runner will not deliver synthetic keystrokes to a launched window even once it is foregrounded. It runs instead in a disposable Windows VM, locally and on an Ubuntu
+  runner with KVM (`mise run e2e`; see docs/e2e-tests.md), which gives a real console session. The
   cases have been observed green there, locally and on the Ubuntu KVM CI runner. Launch mode
   foregrounds its window and confirms it before each keystroke burst (the Windows foreground dance),
   and fails with a clear message if it cannot.
@@ -310,18 +320,27 @@ experimental.
   - Attach mode lists the named browser's processes by executable path and checks, before every
     keystroke burst, that one of them is the frontmost app. So on macOS it refuses rather than type
     the URL into a terminal, and stops if the user switches apps between bursts (it checks again
-    before Return). The end-to-end test covers that refusal with Chrome running but not in front; a
-    successful attach-mode read is not tested on either system.
-  - Known gaps in attach mode, shared with Windows and left for later: the tab may still show an
-    earlier view-source page, and Chrome keeps the old title until the new load commits, so a slow
-    server can let the old title settle first (a false logged-out, or the previous body for the same
-    URL). And the frontmost check passes any window of the browser's process, including an installed
-    web app's window or DevTools, where `Cmd+L` has no address bar to focus.
+    before Return). The end-to-end test covers that refusal with Chrome running but not in front.
+    Once an update replaces the browser's executable on disk, the running browser's path can no
+    longer be read: the hosted runner's Chrome updated itself mid-run, and attach mode reported it
+    not running. The process name is the fallback then.
+  - The frontmost check passes any window of the browser's process, including DevTools in its own
+    window, where `Cmd+L` may focus no address bar. So after `Cmd+L` both modes wait, up to the
+    read's `--timeout`, for the focus to land on a text field, by accessibility role, whose parents
+    reach the window without passing an `AXWebArea`. A page cannot place a field outside its web
+    area, a role is not localized, and a walk that stops short counts as a page. Every read in the
+    end-to-end tests passes the check. The refusal is not a stable end-to-end case: an undocked
+    DevTools window was refused in four runs out of five, and in the fifth `Cmd+L` reached the
+    inspected window's address bar, which the check let through. The check proves a text field in
+    the browser's own interface, which after `Cmd+L` is the address bar; another such field that
+    keeps focus through `Cmd+L` would pass. A Chrome `--app` window turned out to have a working
+    address bar. Vivaldi draws its interface as a web page, so the check is skipped for it; not
+    tested.
   - The shortcuts need a Latin keyboard layout. `enigo` turns `l`, `a` and `c` into key codes through
     the active layout, and when that layout has no such key (Russian, Greek and other non-Latin
-    layouts) it falls back to the A key, so Cmd+L and Cmd+C both become Cmd+A. Launch mode then
-    times out; attach mode could type the URL into whatever field has focus in the page. Not tested
-    live; read from `enigo` 0.6.1's source.
+    layouts) it falls back to the A key, so Cmd+L and Cmd+C both become Cmd+A. With focus in the
+    page, the address-bar check then stops both modes before the URL is typed; otherwise the copy
+    times out. Not tested live; read from `enigo` 0.6.1's source.
   - The clipboard caveat on macOS: ssoxy clears the clipboard after the read, even a failed one, but
     a clipboard history or manager may already hold a copy, and with Handoff on, Universal Clipboard
     may already have offered the body to the user's other Apple devices.
@@ -334,6 +353,24 @@ experimental.
     installer, Setup Assistant), and its OpenCore configuration keeps SIP on, which blocks pre-seeding
     the Accessibility grant into the system TCC database. A hosted macOS runner has none of those
     problems.
+- Attach mode, on both systems: the tab may still show an earlier view-source page, and Chrome keeps
+  a page's title until the next page commits, so on a slow server the old title settled first.
+  Measured before the fix with a page that answers after 3 seconds with a new body each time: on
+  macOS a second read of it returned the first body, and on Windows reading it after another page
+  read as logged out. When the tab shows a view-source page, attach mode now first leaves it for a
+  `data:text/plain` page and waits for the title to change, so the next view-source title can only
+  be the new page's. Not `about:blank`: Chrome selects a blank page's address bar on its own once it
+  loads. The end-to-end test reads a slow page after another one and then again, on Windows and
+  macOS. On Windows attach mode checks that the window it started with stays in the foreground, but
+  not that it is the browser.
+- Typing right after a navigation lost the start of the URL on Windows. Chrome passes `Ctrl+L` to
+  the page before it focuses the address bar, and a page that just loaded answers slowly, so the
+  first keys reached the page. In the Windows VM the address bar then held
+  `iew-source:http://127.0.0.1:<port>/slow`, and Enter sent it to the search engine (read back from
+  the window title and a QEMU screendump). So on Windows the address bar's text is copied back
+  before Enter, and Enter is pressed only on the exact URL; otherwise Escape restores the address
+  bar and the URL is typed again, up to three times. macOS waits for the address bar to have focus
+  instead, which the address-bar check needs anyway.
 - Not built: the Linux read path.
 
 ## How the four methods compare
@@ -360,7 +397,7 @@ read by the browser's own select-all and copy, since UI Automation does not expo
 - Reading the cookie off the screen (4a) is not built and should not be. ssoxy keeps the three
   cookie-source methods as its real options.
 - The 4b prototype ships as its own experimental `ssoxy-ui` binary, so it is off every other
-  method's path. `enigo`, `uiautomation` and `arboard` sit behind
+  method's path. `enigo`, `arboard` and `windows` sit behind
   `[target.'cfg(windows)'.dependencies]`, and `enigo`, `arboard`, the objc2 Accessibility bindings
   and `libc` behind `[target.'cfg(target_os = "macos")'.dependencies]`; they link into no other
   binary, so other platforms and the other methods are unaffected. It never reads a cookie and takes no screen-capture dependency.
@@ -412,8 +449,9 @@ read by the browser's own select-all and copy, since UI Automation does not expo
 - XDG Desktop Portal, RemoteDesktop interface (Wayland input injection over libei, behind a
   consent dialog):
   <https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop>
-- `uiautomation` crate (the Windows UI Automation crate the prototype uses to confirm the page from the window title):
-  <https://docs.rs/uiautomation>
+- Microsoft, `GetWindowTextW` (how the Windows read gets the window title; for another process's
+  window it returns the stored caption without sending a message):
+  <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowtextw>
 - Chromium accessibility, technical documentation (web-content accessibility is built lazily once an
   assistive client is detected, and "IAccessibleEx and UI Automation (very limited)" on Windows):
   <https://www.chromium.org/developers/design-documents/accessibility/>

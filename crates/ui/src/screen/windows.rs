@@ -1,10 +1,15 @@
 //! Windows implementation of the screen method: drive the address bar with `enigo` to
 //! `view-source:<url>`, then read the raw body with the browser's own select-all + copy and the
-//! clipboard (`arboard`). Chrome does not expose the page body to UI Automation, but it does expose
-//! the browser frame, so the omnibox URL is read from UIA to confirm the page and settle the load.
-//! See ADR 0006.
+//! clipboard (`arboard`). Chrome does not expose the page body to UI Automation, but its window
+//! title carries the current page's URL, so the title is read to confirm the page and settle the
+//! load. See ADR 0006.
+//!
+//! The title is read from the window ssoxy types into, never found by title: the window it launched,
+//! or in attach mode the window in the foreground when the read starts. So a redirect to a login page
+//! on another host reads as logged out instead of timing out.
 use crate::screen::{
-    Fetched, Read, ScreenOptions, clipboard_sentinel, interpret, omnibox_shows, view_source_url,
+    Fetched, LEAVE_URL, Read, ScreenOptions, clipboard_sentinel, interpret, title_shows,
+    view_source_url,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
@@ -12,13 +17,11 @@ use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
-use uiautomation::UIAutomation;
-use uiautomation::controls::ControlType;
 use url::Url;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW,
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
     ShowWindow,
 };
@@ -33,18 +36,16 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
         .host_str()
         .ok_or_else(|| anyhow!("target URL has no host"))?
         .to_owned();
-    let window_match = opts.window.clone().unwrap_or_else(|| host.clone());
-    let view_source = view_source_url(target);
 
     // Launch mode opens its own window to drive; attach mode uses whatever window the user focused.
     // Both then type `view-source:<url>` into the address bar: Chrome ignores `view-source:` passed
     // as a command-line argument, so it has to go through the omnibox either way.
     let mut child: Option<Child> = None;
     let result = (|| -> Result<Fetched> {
-        // In launch mode we own the window and keep its handle to re-confirm focus before each
-        // keystroke burst. In attach mode there is no handle: the caller owns focus (see `browser`).
-        let mut target_hwnd = None;
-        if opts.launch {
+        // Launch mode owns the window it opened: it brings it to the foreground and reclaims the
+        // foreground if something takes it. Attach mode drives the window in the foreground now,
+        // and before each keystroke burst only checks that it still is (see `ScreenOptions::browser`).
+        let front = if opts.launch {
             let c = launch(opts.browser, opts.user_data_dir.as_deref())?;
             let pid = c.id();
             child = Some(c);
@@ -52,17 +53,26 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
             std::thread::sleep(Duration::from_millis(1500));
             // enigo types into the foreground window, so bring ours there and confirm it, rather
             // than typing into whatever else had focus (which is why the read timed out on CI).
-            target_hwnd = Some(focus_launched_window(pid, &host, opts.timeout)?);
-        }
-        drive_and_read(
-            target,
-            &view_source,
-            &window_match,
-            &host,
-            opts.timeout,
-            opts.browser,
-            target_hwnd,
-        )
+            Front {
+                hwnd: focus_launched_window(pid, &host, opts.timeout)?,
+                reclaim: true,
+            }
+        } else {
+            // SAFETY: no preconditions; a null handle means no window is in the foreground.
+            let hwnd = unsafe { GetForegroundWindow() };
+            if hwnd.is_invalid() {
+                bail!(
+                    "no window is in the foreground, so ssoxy did not type anything. Focus your \
+                     {} window and keep it focused while ssoxy runs.",
+                    browser_name(opts.browser)
+                );
+            }
+            Front {
+                hwnd,
+                reclaim: false,
+            }
+        };
+        drive_and_read(target, &host, opts, front)
     })();
 
     // Launch mode cleans up the window it opened. With a throwaway --user-data-dir this closes only
@@ -75,73 +85,98 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     result
 }
 
-/// Navigate to `view_source`, confirm the browser settled on that exact page, then copy the body.
-fn drive_and_read(
-    target: &Url,
-    view_source: &str,
-    window_match: &str,
-    host: &str,
-    timeout_secs: u64,
-    kind: BrowserKind,
-    target_hwnd: Option<HWND>,
-) -> Result<Fetched> {
-    ensure_foreground(target_hwnd)?;
-    drive_address_bar(view_source)?;
-    let auto = UIAutomation::new().map_err(|e| anyhow!("UI Automation unavailable: {e}"))?;
+/// Navigate to the view-source page, confirm the browser settled on it, then copy the body.
+fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) -> Result<Fetched> {
+    let timeout_secs = opts.timeout;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    if !opts.launch {
+        leave_page(target, front, deadline)?;
+    }
+    front.ensure()?;
+    drive_address_bar(&view_source_url(target), front)?;
 
-    // Load-settle via the window title. UIA does not expose Chrome's page body, and its omnibox Edit
-    // is not reliably reachable either, but the window title carries the current URL, so poll it until
-    // it holds steady across two reads. There is no visible DOM load event, so a stable title is the
-    // heuristic for "the navigation finished".
-    let Some(settled) = wait_for_stable_url(&auto, window_match, deadline) else {
+    // No page-load event is visible from outside, so a title that holds steady across two reads is
+    // the heuristic for "the navigation finished".
+    let Some(settled) = wait_for_stable_title(target, front.hwnd, deadline) else {
         bail!(
-            "{host}: could not read {}'s window title to confirm the page loaded within {timeout_secs}s. \
-             Is the browser window focused?",
-            browser_name(kind)
+            "{host}: {} did not show the page in its window title within {timeout_secs}s (the \
+             title is {:?}). Is the browser window focused?",
+            browser_name(opts.browser),
+            window_title(front.hwnd).unwrap_or_default()
         );
     };
     // Trust the read only if the title shows the exact view-source page requested. A redirect to
     // another host (a login page) or any other page is a logged-out session, never a stale body.
-    if !omnibox_shows(target, &settled) {
+    if title_shows(target, &settled) != Some(true) {
         return Ok(Fetched::LoggedOut);
     }
 
-    // Copy the raw body off the view-source page. A stable omnibox does not mean the body finished
+    // Copy the raw body off the view-source page. A stable title does not mean the body finished
     // streaming, and a large body can copy partially, so retry select-all + copy and re-read until
     // the clipboard parses as a complete body (or a login page), or time runs out.
     let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
-    let read = copy_until_complete(&mut clip, target_hwnd, deadline)?;
-    // Don't leave this session-gated body on the clipboard for clipboard history (Win+V) to keep.
+    let read = copy_until_complete(&mut clip, front, deadline);
+    // Don't leave this session-gated body on the clipboard for clipboard history (Win+V) to keep,
+    // even when the read failed partway. A history entry made at copy time stays there.
     let _ = clip.clear();
+    // A copy still queued in a slow browser can land after that clear when the read failed, so
+    // clear again once the last attempt's copy has had its time.
+    if !matches!(read, Ok(Read::Body(_) | Read::LoggedOut)) {
+        std::thread::sleep(Duration::from_secs(2));
+        let _ = clip.clear();
+    }
 
-    match read {
+    match read? {
         Read::Body(body) => Ok(Fetched::Body(body)),
         Read::LoggedOut => Ok(Fetched::LoggedOut),
         Read::Incomplete => bail!(
             "{host}: could not read a complete JSON body from {} within {timeout_secs}s. The body may \
              not be JSON, or the window did not keep focus for the copy.",
-            browser_name(kind)
+            browser_name(opts.browser)
         ),
     }
+}
+
+/// Attach mode: when the tab shows a view-source page, move it to [`LEAVE_URL`] before typing the
+/// view-source URL. The browser keeps a page's title until the next page commits, so on a slow
+/// server the old title could settle first: a false logged-out, or this URL's previous body. A tab
+/// on any other page needs none of this: its title never passes for a view-source page.
+///
+/// The wait for the title to leave the view-source page also tells when this navigation has
+/// committed: a URL typed before that comes out mangled, as the commit resets the address bar.
+fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
+    let view_source = |t: &str| title_shows(target, t).is_some();
+    if window_title(front.hwnd).is_some_and(|t| !view_source(&t)) {
+        return Ok(());
+    }
+    front.ensure()?;
+    drive_address_bar(LEAVE_URL, front)?;
+    while window_title(front.hwnd).is_none_or(|t| view_source(&t)) {
+        if Instant::now() >= deadline {
+            bail!("the browser did not leave the view-source page it showed in time for the read");
+        }
+        std::thread::sleep(POLL);
+    }
+    // Let the address bar settle after the commit before the next Ctrl+L.
+    std::thread::sleep(POLL);
+    Ok(())
 }
 
 /// Select-all + copy, then read the clipboard, retrying until the copied text is a complete body or
 /// a login page, or the deadline passes (then the last reading, `Incomplete`, is returned). Each
 /// attempt arms a fresh sentinel so a copy that silently does nothing cannot pass a previous
 /// request's body off as this one, and re-confirms focus so the keystrokes land in the right window.
-fn copy_until_complete(
-    clip: &mut Clipboard,
-    target_hwnd: Option<HWND>,
-    deadline: Instant,
-) -> Result<Read> {
+fn copy_until_complete(clip: &mut Clipboard, front: Front, deadline: Instant) -> Result<Read> {
     loop {
         let sentinel = clipboard_sentinel();
         clip.set_text(sentinel.as_str())
             .context("could not arm the clipboard sentinel")?;
-        ensure_foreground(target_hwnd)?;
+        front.ensure()?;
         select_all_copy()?;
-        if let Some(copied) = wait_for_clipboard(clip, &sentinel, deadline) {
+        // A copy that never lands (a dropped keystroke) is retried after a couple of seconds rather
+        // than waited on until the overall deadline.
+        let attempt = deadline.min(Instant::now() + Duration::from_secs(2));
+        if let Some(copied) = wait_for_clipboard(clip, &sentinel, attempt) {
             match interpret(&copied) {
                 // A partial copy mid-stream: let the body finish and try again.
                 Read::Incomplete => {}
@@ -155,10 +190,17 @@ fn copy_until_complete(
     }
 }
 
-/// Type `Ctrl+L`, the URL, then Enter into the focused window. In launch mode that is the window
-/// ssoxy just opened; in attach mode the user must have focused their browser first. This is the
-/// visible, watchable step that is the point of the method.
-fn drive_address_bar(url: &str) -> Result<()> {
+/// Type `Ctrl+L`, the URL, then Enter into the foreground window. In launch mode that is the window
+/// ssoxy just opened; in attach mode the user must have focused their browser first. The window is
+/// checked again before Enter, since typing the URL takes a moment. This is the visible, watchable
+/// step that is the point of the method.
+///
+/// Chrome passes `Ctrl+L` to the page before it focuses the address bar, so when the page is slow to
+/// answer, as just after a navigation, the first keys typed after it reach the page instead. In the
+/// Windows VM the address bar then held the URL without its first characters, and Enter sent that to
+/// the search engine. So the address bar's text is copied back first, and Enter is pressed only on
+/// the exact URL; otherwise Escape puts the address bar back and it is typed again.
+fn drive_address_bar(url: &str, front: Front) -> Result<()> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut enigo = Enigo::new(&Settings::default())
         .map_err(|e| anyhow!("could not start input injection: {e}"))?;
@@ -166,14 +208,35 @@ fn drive_address_bar(url: &str) -> Result<()> {
         e.key(k, d)
             .map_err(|err| anyhow!("key event failed: {err}"))
     };
-    key(&mut enigo, Key::Control, Direction::Press)?;
-    key(&mut enigo, Key::Unicode('l'), Direction::Click)?;
-    key(&mut enigo, Key::Control, Direction::Release)?;
-    enigo
-        .text(url)
-        .map_err(|e| anyhow!("typing the URL failed: {e}"))?;
-    key(&mut enigo, Key::Return, Direction::Click)?;
-    Ok(())
+    let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
+    for _ in 0..3 {
+        key(&mut enigo, Key::Control, Direction::Press)?;
+        key(&mut enigo, Key::Unicode('l'), Direction::Click)?;
+        key(&mut enigo, Key::Control, Direction::Release)?;
+        enigo
+            .text(url)
+            .map_err(|e| anyhow!("typing the URL failed: {e}"))?;
+        let sentinel = clipboard_sentinel();
+        clip.set_text(sentinel.as_str())
+            .context("could not arm the clipboard sentinel")?;
+        front.ensure()?;
+        select_all_copy()?;
+        let shown = wait_for_clipboard(
+            &mut clip,
+            &sentinel,
+            Instant::now() + Duration::from_secs(2),
+        );
+        let _ = clip.clear();
+        front.ensure()?;
+        if shown.as_deref().map(str::trim) == Some(url) {
+            return key(&mut enigo, Key::Return, Direction::Click);
+        }
+        key(&mut enigo, Key::Escape, Direction::Click)?;
+        std::thread::sleep(POLL);
+    }
+    bail!(
+        "the browser's address bar did not take the URL typed into it, so ssoxy did not press Enter"
+    )
 }
 
 /// `Ctrl+A` then `Ctrl+C` into the focused window. After Enter in the omnibox the browser moves
@@ -221,11 +284,10 @@ fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<
 /// there, so the `Ctrl+L`/typing lands in it. `enigo` injects into the foreground window, and a
 /// freshly launched window does not reliably take focus, so without this the keystrokes go to
 /// whatever else had focus and the navigation never happens (the read then times out reading the
-/// omnibox). Fails with a clear error if the window cannot be foregrounded, rather than typing into
+/// title). Fails with a clear error if the window cannot be foregrounded, rather than typing into
 /// the void; a headless or locked desktop session (as on a hosted CI runner) is where that happens.
 fn focus_launched_window(pid: u32, host: &str, timeout_secs: u64) -> Result<HWND> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
-    // Match by PID: before we navigate, the window title is "about:blank"/"New Tab", not the host.
     let hwnd = loop {
         if let Some(h) = find_window_for_pid(pid) {
             break h;
@@ -306,71 +368,71 @@ fn is_foreground(hwnd: HWND) -> bool {
     unsafe { GetForegroundWindow() == hwnd }
 }
 
-/// Make sure the window we are about to type into still has the foreground before each keystroke
-/// burst. enigo injects into whatever is foregrounded, so a focus change between steps would send
-/// keystrokes to the wrong window. In launch mode `target` is the window ssoxy opened, and a
-/// transient focus steal on a real desktop is reclaimed once before giving up. In attach mode it is
-/// `None`: the caller owns focus (see [`ScreenOptions::browser`]), so this is a no-op.
-fn ensure_foreground(target: Option<HWND>) -> Result<()> {
-    let Some(hwnd) = target else { return Ok(()) };
-    if is_foreground(hwnd) {
-        return Ok(());
-    }
-    bring_to_foreground(hwnd);
-    std::thread::sleep(POLL);
-    if is_foreground(hwnd) {
-        return Ok(());
-    }
-    bail!(
-        "the launched browser window lost foreground focus and could not reclaim it before the \
-         keystrokes were sent; aborted rather than typing into another window"
-    );
+/// The browser window the keystrokes go to, and whether ssoxy may bring it back to the foreground.
+#[derive(Clone, Copy)]
+struct Front {
+    hwnd: HWND,
+    /// Launch mode owns the window it opened, so it may take the foreground back after a transient
+    /// focus steal. Attach mode never moves focus itself.
+    reclaim: bool,
 }
 
-/// Poll the window-title URL until it holds steady across two reads, or time runs out. Returns the
-/// last value seen (so a timed-out poll still lets the caller judge where the browser ended up).
-fn wait_for_stable_url(
-    auto: &UIAutomation,
-    window_match: &str,
-    deadline: Instant,
-) -> Option<String> {
+impl Front {
+    /// Make sure the window is still in the foreground before a keystroke burst: enigo injects into
+    /// whatever is foregrounded, so a focus change between steps would send the keystrokes to
+    /// another window. Launch mode reclaims the foreground once before giving up; attach mode just
+    /// stops. Attach mode does not check that the window it started with is the browser (see
+    /// [`ScreenOptions::browser`]).
+    fn ensure(self) -> Result<()> {
+        if is_foreground(self.hwnd) {
+            return Ok(());
+        }
+        if self.reclaim {
+            bring_to_foreground(self.hwnd);
+            std::thread::sleep(POLL);
+            if is_foreground(self.hwnd) {
+                return Ok(());
+            }
+        }
+        bail!(
+            "the browser window is no longer in the foreground, so ssoxy stopped rather than send \
+             keystrokes to another window"
+        );
+    }
+}
+
+/// Window `hwnd`'s title, or `None` if it has none. Chrome titles its window with the tab's title
+/// plus the browser name (`view-source:<host/path> - Google Chrome`), which is what
+/// [`title_shows`] reads. For another process's window this returns the stored caption without
+/// sending it a message, so a busy browser cannot block the poll.
+fn window_title(hwnd: HWND) -> Option<String> {
+    // SAFETY: both calls only read the caption; a stale handle yields 0.
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    let mut buf = vec![0u16; usize::try_from(len).ok()? + 1];
+    let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    let copied = usize::try_from(copied).ok().filter(|&n| n > 0)?;
+    Some(String::from_utf16_lossy(&buf[..copied]))
+}
+
+/// Poll window `hwnd`'s title until it shows a view-source page and holds steady across two reads,
+/// or time runs out. Returns the last such title seen, so a timed-out poll still lets the caller
+/// judge where the browser ended up. Any view-source page counts, including one on another host, so
+/// a redirect to a login page settles and reads as logged out instead of timing out.
+fn wait_for_stable_title(target: &Url, hwnd: HWND, deadline: Instant) -> Option<String> {
     let mut prev: Option<String> = None;
     loop {
-        if let Some(url) = read_settled_url(auto, window_match) {
-            if prev.as_deref() == Some(url.as_str()) {
-                return Some(url);
+        let shown = window_title(hwnd).filter(|t| title_shows(target, t).is_some());
+        if let Some(title) = shown {
+            if prev.as_deref() == Some(title.as_str()) {
+                return Some(title);
             }
-            prev = Some(url);
+            prev = Some(title);
         }
         if Instant::now() >= deadline {
             return prev;
         }
         std::thread::sleep(POLL);
     }
-}
-
-/// The `view-source:` URL shown in the browser window's title, if the window is on a view-source
-/// page. UI Automation does not reliably expose Chrome's omnibox as an Edit control (that lookup
-/// times out), but it does expose the window title, which carries the current URL. Chrome's title is
-/// `view-source:<host/path> - <Browser>` (the scheme stripped), so this drops the trailing
-/// " - <Browser>" and returns the `view-source:` part. `omnibox_shows` compares it to the target and
-/// tolerates the missing scheme; a non-English Chrome may localize the suffix, but the JSON-parse
-/// integrity check is the real backstop against a wrong or partial body.
-fn read_settled_url(auto: &UIAutomation, window_match: &str) -> Option<String> {
-    let window = auto
-        .create_matcher()
-        .contains_name(window_match)
-        .control_type(ControlType::Window)
-        .timeout(400)
-        .find_first()
-        .ok()?;
-    let title = window.get_name().ok()?;
-    let page = title
-        .rsplit_once(" - ")
-        .map(|(head, _)| head)
-        .unwrap_or(&title)
-        .trim();
-    page.starts_with("view-source:").then(|| page.to_owned())
 }
 
 /// Wait for the clipboard to change from `sentinel` to a non-empty value, or time out.

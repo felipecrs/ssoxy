@@ -16,3 +16,11 @@ path = "src/lib.rs"
 [dev-dependencies]
 ssoxy-core = { path = "../crates/core", features = ["testkit"] }
 tempfile = "3"
+
+# The Windows attach-mode case brings the Chrome it starts to the foreground, as a user would.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Threading",
+] }
