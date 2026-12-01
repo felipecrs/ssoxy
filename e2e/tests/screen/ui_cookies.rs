@@ -1,0 +1,171 @@
+//! Live end-to-end checks for `ssoxy-ui-cookies`, the visible-capture method: drive a real Chrome's
+//! DevTools to copy the session's `Cookie` header, then replay it through the proxy. Same harness
+//! and guards as the screen read next door (a VM, `CI` set, one browser drive at a time).
+//!
+//! The fake upstream's `/login` sets an `HttpOnly` session cookie (`sid`) and a persistent one
+//! (`keep`). Capturing on `/login` means the browser's reload of that page carries both, so a
+//! passing run proves the copy includes the `HttpOnly` one, which page script could never read.
+use super::{SCREEN_LOCK, require_harness};
+use ssoxy_core::testkit as upstream;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+/// Where xtask put the `ssoxy-ui-cookies` binary under test.
+fn bin() -> PathBuf {
+    std::env::var_os("SSOXY_UI_COOKIES_BIN")
+        .map(PathBuf::from)
+        .expect("SSOXY_UI_COOKIES_BIN is not set; run the e2e via `mise run e2e`")
+}
+
+/// The Chrome the VM image installs, for the attach case to start itself.
+const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+
+/// Run `ssoxy-ui-cookies run <origin>` with `mode` flags, capturing on `capture_path`, and POST
+/// through the proxy with the probe so the reply shows the cookies and the method that arrived.
+fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
+    let probe_url = format!("SSOXY_PROBE_URL={origin}");
+    let capture_url = format!("{origin}{capture_path}");
+    let bin = bin();
+    let bin_str = bin.to_str().expect("ssoxy-ui-cookies path is not UTF-8");
+    let mut args = vec![
+        "run",
+        origin,
+        "--browser",
+        "chrome",
+        "--capture-url",
+        &capture_url,
+    ];
+    args.extend_from_slice(mode);
+    args.extend_from_slice(&[
+        "--token-env",
+        "SSOXY_TOKEN",
+        "--no-open",
+        "--env",
+        &probe_url,
+        "--",
+        bin_str,
+        "probe",
+        "--bearer-env",
+        "SSOXY_TOKEN",
+        "--data",
+        "{\"via\":\"proxy\"}",
+    ]);
+    let out = Command::new(&bin)
+        .args(&args)
+        .env("SSOXY_TOKEN", "e2e-token")
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn ssoxy-ui-cookies");
+    eprintln!(
+        "--- ssoxy-ui-cookies stderr ({capture_path}) ---\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    eprintln!(
+        "--- probe stdout ({capture_path}) ---\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    out
+}
+
+/// The replayed POST reached the upstream with both cookies, `HttpOnly` one included.
+fn assert_replayed(out: &Output) {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("STATUS 200"),
+        "expected a 200 from the replayed POST:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("\"method\":\"POST\""),
+        "the POST did not reach the upstream:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(upstream::SESSION_VALUE),
+        "the HttpOnly session cookie was not replayed:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(upstream::PERSISTENT_VALUE),
+        "the persistent cookie was not replayed:\n{stdout}"
+    );
+    // Names only on stderr, never values.
+    assert!(
+        stderr.contains("sid"),
+        "the startup line should name the cookies:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains(upstream::SESSION_VALUE),
+        "a cookie value leaked to stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn launch_captures_the_httponly_session_and_replays_a_post() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let out = capture_and_post(
+        &up.origin(),
+        "/login",
+        &["--launch", "--user-data-dir", dir],
+    );
+    assert_replayed(&out);
+}
+
+#[test]
+fn attach_captures_from_the_running_browser_in_a_new_window() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let origin = up.origin();
+    // The user's side: a running browser that is logged in. The session cookie lives only in this
+    // browser's memory, which is the case attach mode is for.
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let mut chrome = Command::new(CHROME)
+        .arg(format!("--user-data-dir={}", profile.path().display()))
+        .args(["--no-first-run", "--no-default-browser-check"])
+        .arg(format!("{origin}/login"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start Chrome");
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let out = capture_and_post(&origin, "/login", &["--attach"]);
+    let _ = chrome.kill();
+    let _ = chrome.wait();
+    assert_replayed(&out);
+}
+
+#[test]
+fn a_browser_with_no_session_stops_with_a_clear_error() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    // A fresh profile has no cookies for the site, so the copied request carries none. ssoxy must
+    // stop and say so, not start the command with an empty jar.
+    let out = capture_and_post(&up.origin(), "/echo", &["--launch", "--user-data-dir", dir]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(70),
+        "expected ssoxy's failure code:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("sent no cookies"),
+        "expected the no-session message:\n{stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("STATUS"),
+        "the command must not have run"
+    );
+}

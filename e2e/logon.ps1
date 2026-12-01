@@ -24,6 +24,7 @@ $env:CI = 'true'
 $env:RUST_BACKTRACE = '1'
 # The tests launch this; the proxy and the probe client are the same binary.
 $env:SSOXY_UI_BIN = 'C:\e2e\ssoxy-ui.exe'
+$env:SSOXY_UI_COOKIES_BIN = 'C:\e2e\ssoxy-ui-cookies.exe'
 $testArgs = Get-Content "$share\test-args" -TotalCount 1
 # cmd writes the output straight to a file, so processes the tests start can't hold a pipe open.
 cmd /d /c "C:\e2e\e2e.exe $testArgs > `"$share\tests.log`" 2>&1"

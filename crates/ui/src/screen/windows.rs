@@ -158,7 +158,7 @@ fn copy_until_complete(
 /// Type `Ctrl+L`, the URL, then Enter into the focused window. In launch mode that is the window
 /// ssoxy just opened; in attach mode the user must have focused their browser first. This is the
 /// visible, watchable step that is the point of the method.
-fn drive_address_bar(url: &str) -> Result<()> {
+pub fn drive_address_bar(url: &str) -> Result<()> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut enigo = Enigo::new(&Settings::default())
         .map_err(|e| anyhow!("could not start input injection: {e}"))?;
@@ -199,7 +199,7 @@ fn select_all_copy() -> Result<()> {
 
 /// Open a blank browser window to drive (launch mode). With a `user_data_dir` it is a throwaway
 /// profile clear of the real session; without one it opens the user's normal profile.
-fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<Child> {
+pub fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<Child> {
     let exe = browser_exe(kind)?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("about:blank")
@@ -223,7 +223,7 @@ fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<
 /// whatever else had focus and the navigation never happens (the read then times out reading the
 /// omnibox). Fails with a clear error if the window cannot be foregrounded, rather than typing into
 /// the void; a headless or locked desktop session (as on a hosted CI runner) is where that happens.
-fn focus_launched_window(pid: u32, host: &str, timeout_secs: u64) -> Result<HWND> {
+pub fn focus_launched_window(pid: u32, host: &str, timeout_secs: u64) -> Result<HWND> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     // Match by PID: before we navigate, the window title is "about:blank"/"New Tab", not the host.
     let hwnd = loop {
@@ -283,7 +283,7 @@ fn find_window_for_pid(pid: u32) -> Option<HWND> {
 /// The background-process foreground dance: a process that is not itself in the foreground cannot
 /// just call `SetForegroundWindow`, so attach our input queue to the current foreground thread's
 /// first, which lets the call through.
-fn bring_to_foreground(hwnd: HWND) {
+pub fn bring_to_foreground(hwnd: HWND) {
     unsafe {
         let our = GetCurrentThreadId();
         let fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
@@ -302,7 +302,7 @@ fn bring_to_foreground(hwnd: HWND) {
     }
 }
 
-fn is_foreground(hwnd: HWND) -> bool {
+pub fn is_foreground(hwnd: HWND) -> bool {
     unsafe { GetForegroundWindow() == hwnd }
 }
 
@@ -311,7 +311,7 @@ fn is_foreground(hwnd: HWND) -> bool {
 /// keystrokes to the wrong window. In launch mode `target` is the window ssoxy opened, and a
 /// transient focus steal on a real desktop is reclaimed once before giving up. In attach mode it is
 /// `None`: the caller owns focus (see [`ScreenOptions::browser`]), so this is a no-op.
-fn ensure_foreground(target: Option<HWND>) -> Result<()> {
+pub fn ensure_foreground(target: Option<HWND>) -> Result<()> {
     let Some(hwnd) = target else { return Ok(()) };
     if is_foreground(hwnd) {
         return Ok(());
