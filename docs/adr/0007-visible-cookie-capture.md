@@ -140,27 +140,38 @@ sequenceDiagram
 6. Shift+F5 inside DevTools hard-reloads the inspected page (`inspector-main.hard-reload`), past the
    cache and any service worker, so the request is recorded from its start with the headers actually
    sent. If the capture URL redirected, that is the page it landed on.
-7. Find the request row and open its menu. The row to copy is the log's first navigation: the
-   first body row (`data-grid-data-grid-node`) whose Type cell reads "document". The log can hold
-   other requests before it: ones the page sent before DevTools handled the reload and cleared the
-   log (`NetworkLog` clears it only then, and never with "Preserve log" on), and a background fetch
-   or a third-party beacon copied instead would carry the wrong cookies or read as logged out. After
-   a redirect, the navigation is the page the browser landed on, which the reload loads. On a page
-   that keeps sending requests, that row can have no element: DevTools keeps the log scrolled to its
-   newest row while it sits at the end (`ViewportDataGrid.keepScrollingToBottom`) and builds
-   elements only for the rows on screen. When the row is missing and nothing is selected
-   (`no-selection` on the grid), ssoxy focuses the grid through UIA and presses ArrowDown, which
-   selects the log's first row and scrolls up to it (`DataGrid.keyDown`, `ViewportDataGridNode`'s
-   reveal), and that stops the scrolling. Scrolling the log's container through UIA's Scroll pattern
-   did not bring the row back. Its Name cell is a UIA `DataItem`. The column headers are `DataItem`s with the same `name-column` class
-   plus `sortable`, and they are there before any request, so cells are only taken from body rows.
-   UIA's ShowContextMenu (`IUIAutomationElement3`) on the cell makes Blink dispatch `contextmenu`
-   to that element (`AXObject::OnNativeShowContextMenuAction`), and DevTools opens the row's own
-   menu, with no mouse. Measured on two rows: each copied its own URL. Chrome places the menu where
-   the row is drawn, and right after the reload the layout is still moving, so ssoxy waits until
-   the row's rectangle holds across two looks. A menu without the Copy submenu is closed with
-   Escape and opened again, up to three times. The e2e case on `/busy`, a page that keeps fetching
-   from its own origin and from another one, checks that the page's own request is the one copied.
+7. Find the request row and open its menu. The row to copy is the page's own request, the
+   navigation the reload made: the first body row (`data-grid-data-grid-node`) whose Type cell reads
+   "document". Background fetches and beacons are of other types, and since DevTools opens after
+   the page has loaded, its log holds no earlier navigation, kept log or not. A background fetch or a
+   third-party beacon copied instead would carry the wrong cookies or read as logged out. The row is
+   told by its type, not its name: for a JSON page the Name cell's UIA name came with an icon's
+   label (`Document echo`) and the page's document reported no URL to name it by, so name matching
+   failed for `/echo` and `/redirect` in the VM. When the user has hidden the Type column, the
+   capture stops with an error that says how to show it again. The log can hold other requests
+   before the page's: ones the page sent before DevTools handled the reload and cleared the log
+   (`NetworkLog` clears it only then), every earlier one when the user keeps "Preserve log" on, and
+   on a busy page more around it. DevTools builds elements only for the rows on screen and keeps the
+   log scrolled to its newest row while it sits at the end (`ViewportDataGrid.keepScrollingToBottom`),
+   so the page's row can have no element. Then ssoxy focuses the grid through UIA and presses
+   ArrowDown, which selects the first row when nothing is selected, else the next one, and scrolls to
+   it (`DataGrid.keyDown`, `ViewportDataGridNode`'s reveal, which also stops the scrolling to the
+   end), until the row is on screen. Scrolling the log's container through UIA's Scroll pattern did
+   not bring the row back. The column headers are `DataItem`s with the same `name-column` class plus
+   `sortable`, and they are there before any request, so cells are only taken from body rows.
+   UIA's ShowContextMenu (`IUIAutomationElement3`) on the Name cell makes Blink dispatch
+   `contextmenu` to that element (`AXObject::OnNativeShowContextMenuAction`), and DevTools opens
+   that row's own menu, with no mouse. Measured: each of two rows copied its own URL, and with
+   `login` selected (its row's class reads `selected`) the menu opened on `favicon.ico`'s cell still
+   copied `favicon.ico`; with nothing selected the row's menu opened too and nothing became
+   selected. Chrome places the menu where the row is drawn, and right after the reload the layout
+   is still moving, so ssoxy waits until the row's rectangle holds across two looks. DevTools
+   rebuilds a row's cells as its request loads (`DataGridNode.refresh`), so when the action fails
+   or no menu opens within two seconds, or the menu lacks the Copy submenu, the row is looked up
+   again and the menu asked for once more, up to three times. Two e2e cases on `/busy`, a page that
+   keeps polling its own origin under `/bg` (where one more cookie applies) and fetching from
+   another origin, one of them with "Preserve log" on, check that the page's own request is the one
+   copied.
 8. Expand "Copy" and invoke "Copy as cURL (bash)" through UIA's ExpandCollapse and Invoke patterns.
    Chrome's native menus are on UIA (`MenuItem`, framework "Chrome"). Only a request row's menu has
    a "Copy" submenu: a text field's menu has a plain item named "Copy Ctrl+C", and the header's menu
@@ -189,7 +200,7 @@ The guards:
 | DevTools must open in the capture window or its own new window, and its command menu must be on screen, before anything is typed into it | typing "Show Network" into the page when DevTools is disabled |
 | Enter goes to the command menu only while "Show Network Panel" is its selected entry; otherwise Escape closes it | running another DevTools command that happened to be selected |
 | The context menu is opened on the request row's own element through UIA (AX on macOS), never at a screen point | clicking into an overlay, another app or the wrong row |
-| The row copied is the page's own navigation: the first `document` row on Windows, the row named for the capture URL or the page's URL on macOS | copying a background fetch's or a beacon's cookies, or reading a beacon to another site as logged out |
+| The row copied is the page's own request: the first `document` row on Windows, the row named for the capture URL or the page's URL on macOS | copying a background fetch's or a beacon's cookies, or reading a beacon to another site as logged out |
 | On Windows, the capture refuses to run while every copy is uploaded to the cloud clipboard | the session cookies leaving the machine the moment DevTools copies them |
 | Menu items are acted on only by exact name, only from the browser's process and only inside its untitled popup windows | choosing "Clear browser cookies", touching another app's menu, or a page's own menu |
 | The copied request must be on the capture URL's site | replaying a login page's cookies, or another site's |
@@ -237,12 +248,18 @@ So ssoxy works around the browser's copy:
 - It reads the command as soon as it differs from the sentinel (polled every 100 ms) and clears the
   clipboard right after, even when the capture fails.
 - On Windows it then deletes every copy it read from clipboard history (Win+V) with WinRT's
-  `Clipboard.GetHistoryItemsAsync` and `Clipboard.DeleteItemFromHistory`. It looks again until each
+  `Clipboard.GetHistoryItemsAsync` and `Clipboard.DeleteItemFromHistory`: the command, and the
+  address bar's URL that ssoxy copies to check what it typed. Only entries history added since the
+  copying began (`ClipboardHistoryItem.Timestamp`) are deleted, so an identical entry of the user's
+  own stays. It looks again until each
   copy has been found and deleted, for up to two seconds, since the history service may record a
   copy a moment late; entries it cannot read are skipped. With history off, the call answers
   `ClipboardHistoryDisabled` at once (measured). `Clipboard` refuses a multithreaded COM apartment
-  (measured: `0x8000001D`), and UI Automation makes ssoxy's thread one, so this runs on a thread of
-  its own, and ssoxy stops waiting for it after five seconds. Whatever is left is a warning on
+  (measured: `0x8000001D`), and UI Automation makes ssoxy's thread one, so this runs on a
+  single-threaded apartment of its own. That thread blocks on each call's result without a message
+  loop, which C++/WinRT forbids on an STA and windows-rs#317 calls unreliable there; in the VM the
+  calls returned in 30 to 180 ms, and ssoxy stops waiting after five seconds, so a call that hangs
+  costs a warning, not a stuck capture. Whatever is left is a warning on
   stderr that names it, never silence. A panic only clears the clipboard: the release build aborts
   on panic, and the panic hook does not wait on WinRT.
 - Microsoft documents that an app can use the clipboard only while it has the focus. A Windows
@@ -400,8 +417,7 @@ with a scripted probe before the backend was written, and it ports with these di
 - The parsing and guard logic is unit-tested: curl parsing (current and older DevTools output, ANSI-C
   quotes, CRLF continuations, escaped URL brackets, garbage rejected), the URL check, cookie mapping,
   the capture-URL origin check, the browser-process check, menu-name matching, the class and command
-  names the Windows driver looks for, the DevTools area for each dock side, and the scan points that
-  macOS falls back to.
+  names the drivers look for, the request names DevTools shows, and the cloud-clipboard decision.
 - The end-to-end cases in `e2e/tests/screen/capture.rs` run the real binary in the VM against the fake
   upstream: launch mode and attach mode each capture the `HttpOnly` session cookie and replay a POST
   with it (attach through a capture URL that redirects within the site), and a browser with no

@@ -7,7 +7,7 @@
 //! Chrome's native menu, and the command read off the clipboard. No mouse is involved.
 use crate::capture::{
     CaptureOptions, Captured, ClipboardGuard, browser_name, has_class, is_browser_process,
-    is_copy_as_curl_bash, is_show_network, request_name,
+    is_copy_as_curl_bash, is_show_network,
 };
 use crate::curl;
 use anyhow::{Result, anyhow, bail};
@@ -176,20 +176,28 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
     // Shift+F5 in DevTools hard-reloads the inspected page (`inspector-main.hard-reload`), past the
     // cache and any service worker, so the request is recorded from its start with the headers the
     // browser sent rather than provisional ones. After a redirect that is the page the capture URL
-    // led to, whose URL its document reports as its UIA value.
+    // led to.
     confirm_foreground(devtools_window, opts)?;
     chord(&[Key::Shift], Key::F5)?;
-    let mut names = vec![request_name(&opts.capture_url)];
-    names.extend(page_url(&auto, window, widget).map(|u| request_name(&u)));
-    let row = || devtools.navigation(&names);
+    let row = || match devtools.navigation() {
+        Row::Found(cell) => Some(cell),
+        _ => None,
+    };
     let deadline = Instant::now() + step;
-    while row().is_none() {
-        if Instant::now() >= deadline {
-            bail!(
-                "found no request in DevTools' Network panel named {} within {}s",
-                names.join(" or "),
+    loop {
+        match devtools.navigation() {
+            Row::Found(_) => break,
+            Row::Untyped => bail!(
+                "DevTools' Network log hides its Type column, which ssoxy needs to tell the page's \
+                 own request from the others; show it again (right-click a column header, then \
+                 Type) and try again"
+            ),
+            Row::Missing if Instant::now() >= deadline => bail!(
+                "found no request in DevTools' Network panel for {} within {}s",
+                opts.capture_url,
                 opts.timeout
-            );
+            ),
+            Row::Missing => {}
         }
         // DevTools builds elements only for the rows on screen, and keeps the log scrolled to its
         // newest request while it sits at the end (`ViewportDataGrid.keepScrollingToBottom`), so
@@ -309,80 +317,75 @@ impl Devtools<'_> {
         wait_for(Instant::now() + timeout, || self.find(kind, classes))
     }
 
-    /// The Name cell of the newest request row on screen whose name is one of `names`, the names
-    /// DevTools gives the capture URL and the page's URL (`request_name`). When the Type column is
-    /// shown, the row must also read "document", so a background request whose name happens to
-    /// match is not taken for the page's; with the column hidden the name alone decides. The
-    /// column headers are data items with the same `name-column` class (plus `sortable`), so
-    /// cells are only taken from body rows (`data-grid-data-grid-node`). Rows are walked one by
-    /// one under the log's table; DevTools builds only the ones on screen, which bounds the walk.
-    fn navigation(&self, names: &[String]) -> Option<UIElement> {
-        let cell = self
-            .auto
-            .create_property_condition(
-                UIProperty::ControlType,
-                Variant::from(ControlType::DataItem as i32),
-                None,
-            )
-            .ok()?;
+    /// The Name cell of the first request on screen whose Type cell reads "document": the page's
+    /// own request, the navigation the reload made. Background fetches and beacons are of other
+    /// types, and since DevTools opens after the page has loaded, its log holds no earlier
+    /// navigation, kept log or not. The row is told by its type, not its name: for a JSON page the
+    /// Name cell's UIA name came with an icon's label ("Document echo") and the page's document
+    /// reported no URL to name it by. The column headers are data items with the same
+    /// `name-column` class (plus `sortable`), so cells are only taken from body rows
+    /// (`data-grid-data-grid-node`). Rows are walked one by one under the log's table; DevTools
+    /// builds only the ones on screen, which bounds the walk.
+    fn navigation(&self) -> Row {
+        let Ok(cell) = self.auto.create_property_condition(
+            UIProperty::ControlType,
+            Variant::from(ControlType::DataItem as i32),
+            None,
+        ) else {
+            return Row::Missing;
+        };
         let column =
             |c: &UIElement, class| has_class(&c.get_classname().unwrap_or_default(), class);
-        let walker = self.auto.get_raw_view_walker().ok()?;
+        let Ok(walker) = self.auto.get_raw_view_walker() else {
+            return Row::Missing;
+        };
         // The table is looked up once and again only if it went away.
         let cached = self.table.borrow().clone();
         let mut row = match cached.and_then(|t| walker.get_first_child(&t).ok()) {
             Some(r) => Some(r),
             None => {
-                let table = self.find(ControlType::Table, &["data"])?;
+                let Some(table) = self.find(ControlType::Table, &["data"]) else {
+                    return Row::Missing;
+                };
                 let first = walker.get_first_child(&table).ok();
                 *self.table.borrow_mut() = Some(table);
                 first
             }
         };
-        let mut found = None;
+        // The header row holds a `type-column` cell exactly when the Type column is shown. Body
+        // rows are no evidence: DevTools rebuilds a row's cells as its request loads, and a look
+        // in between finds none.
+        let mut header_typed = None;
         while let Some(r) = row {
+            let cells = r.find_all(TreeScope::Children, &cell).unwrap_or_default();
             if column(&r, "data-grid-data-grid-node") {
-                let cells = r.find_all(TreeScope::Children, &cell).ok()?;
-                let named = cells.iter().find(|c| {
-                    column(c, "name-column") && c.get_name().is_ok_and(|n| names.contains(&n))
-                });
-                let document = cells
-                    .iter()
-                    .find(|c| column(c, "type-column"))
-                    .is_none_or(|c| c.get_name().is_ok_and(|n| n == "document"));
-                if let Some(named) = named
-                    && document
+                if cells.iter().any(|c| {
+                    column(c, "type-column") && c.get_name().is_ok_and(|n| n == "document")
+                }) && let Some(name) = cells.into_iter().find(|c| column(c, "name-column"))
                 {
-                    found = Some(named.clone());
+                    return Row::Found(name);
                 }
+            } else if cells.iter().any(|c| column(c, "sortable")) {
+                header_typed = Some(cells.iter().any(|c| column(c, "type-column")));
             }
             row = walker.get_next_sibling(&r).ok();
         }
-        found
+        if header_typed == Some(false) {
+            Row::Untyped
+        } else {
+            Row::Missing
+        }
     }
 }
 
-/// The URL of the page in `window`: the UIA value of the document under one of its render widgets
-/// other than DevTools' (measured: `http://127.0.0.1:8765/login` for the page, a `devtools://` URL
-/// for DevTools).
-fn page_url(auto: &UIAutomation, window: HWND, devtools_widget: isize) -> Option<url::Url> {
-    let walker = auto.get_raw_view_walker().ok()?;
-    render_widgets(window)
-        .into_iter()
-        .filter(|w| *w != devtools_widget)
-        .find_map(|w| {
-            let host = auto.element_from_handle(Handle::from(w)).ok()?;
-            let value = walker
-                .get_first_child(&host)
-                .ok()?
-                .get_property_value(UIProperty::ValueValue)
-                .ok()?
-                .get_string()
-                .ok()?;
-            url::Url::parse(&value)
-                .ok()
-                .filter(|u| u.scheme() != "devtools")
-        })
+/// What a look at the Network log found.
+enum Row {
+    /// The Name cell of the page's request.
+    Found(UIElement),
+    /// No such row on screen yet.
+    Missing,
+    /// The log's header has no Type column: the user hid it.
+    Untyped,
 }
 
 /// Open the context menu of the page's row and copy it, the reloaded page's request, as
