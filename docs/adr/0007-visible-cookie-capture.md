@@ -145,8 +145,14 @@ sequenceDiagram
    other requests before it: ones the page sent before DevTools handled the reload and cleared the
    log (`NetworkLog` clears it only then, and never with "Preserve log" on), and a background fetch
    or a third-party beacon copied instead would carry the wrong cookies or read as logged out. After
-   a redirect, the navigation is the page the browser landed on, which the reload loads. Its Name
-   cell is a UIA `DataItem`. The column headers are `DataItem`s with the same `name-column` class
+   a redirect, the navigation is the page the browser landed on, which the reload loads. On a page
+   that keeps sending requests, that row can have no element: DevTools keeps the log scrolled to its
+   newest row while it sits at the end (`ViewportDataGrid.keepScrollingToBottom`) and builds
+   elements only for the rows on screen. When the row is missing and nothing is selected
+   (`no-selection` on the grid), ssoxy focuses the grid through UIA and presses ArrowDown, which
+   selects the log's first row and scrolls up to it (`DataGrid.keyDown`, `ViewportDataGridNode`'s
+   reveal), and that stops the scrolling. Scrolling the log's container through UIA's Scroll pattern
+   did not bring the row back. Its Name cell is a UIA `DataItem`. The column headers are `DataItem`s with the same `name-column` class
    plus `sortable`, and they are there before any request, so cells are only taken from body rows.
    UIA's ShowContextMenu (`IUIAutomationElement3`) on the cell makes Blink dispatch `contextmenu`
    to that element (`AXObject::OnNativeShowContextMenuAction`), and DevTools opens the row's own
@@ -354,8 +360,9 @@ with a scripted probe before the backend was written, and it ports with these di
   context menu with `AXShowMenu`. Matching the name also keeps a background request from being
   taken for the page's. A right-click at the element's AX frame missed on the runner: the name read
   at y=389 while right-clicks at 374 and 398 opened the column header's menu, so the AX frame was
-  most likely about 24 px above where DevTools drew the row. The text is looked up again right
-  before `AXShowMenu`, because DevTools re-renders a row as its request finishes: an element found a
+  most likely about 24 px above where DevTools drew the row. A busy page's row is brought back the
+  Windows way, with the grid focused through `AXFocused` and ArrowDown. The text is looked up again
+  right before `AXShowMenu`, because DevTools re-renders a row as its request finishes: an element found a
   moment earlier answered `kAXErrorInvalidUIElement`. The right-click scan that was the fallback is
   gone.
 - A menu counts as the row's only when "Copy as cURL" is in it. A closed submenu's items are already

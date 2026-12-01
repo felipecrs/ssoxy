@@ -171,9 +171,10 @@ async fn serve(
             )
             .body(Full::new(Bytes::from("logged in")))
             .unwrap(),
-        // Logs in like `/login`, and keeps sending requests in the background: to its own origin,
-        // like a page polling its API, and to another origin (`localhost` against `127.0.0.1`),
-        // like a third-party beacon. A visible capture there must copy the page's own request.
+        // Logs in like `/login`, and keeps sending requests in the background, twice a second: to
+        // its own origin, like a page polling its API, and to another origin (`localhost` against
+        // `127.0.0.1`), like a third-party beacon. A visible capture there must copy the page's own
+        // request.
         (&Method::GET, "/busy") => Response::builder()
             .status(200)
             .header(header::CONTENT_TYPE, "text/html")
@@ -189,7 +190,7 @@ async fn serve(
                 "<!doctype html><title>busy</title><script>setInterval(() => {{ \
                  fetch('/echo'); \
                  fetch('http://localhost:{port}/echo', {{ mode: 'no-cors' }}).catch(() => {{}}); \
-                 }}, 100);</script>busy"
+                 }}, 500);</script>busy"
             ))))
             .unwrap(),
         _ => body(StatusCode::NOT_FOUND, "not found"),

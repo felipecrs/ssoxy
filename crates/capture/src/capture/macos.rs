@@ -235,7 +235,9 @@ fn copy_first_row(
         // content were about 24 px above where it was drawn, so a click at them missed the row.
         attempts += 1;
         let mut shown = AXError::InvalidUIElement;
-        for _ in 0..3 {
+        // DevTools redraws a row's cells as the log grows, which leaves an element found a moment
+        // earlier invalid, so a stale one is looked up again at once.
+        for _ in 0..5 {
             let Some(e) = rows().into_iter().next() else {
                 break;
             };
@@ -244,7 +246,6 @@ fn copy_first_row(
             if shown != AXError::InvalidUIElement {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(500));
         }
         let items = (shown == AXError::Success)
             .then(|| wait_for(Instant::now() + step, || menu_items(&app)))
