@@ -88,6 +88,9 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
 fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) -> Result<Fetched> {
     let timeout_secs = opts.timeout;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    if !opts.launch {
+        leave_page(target, front, deadline)?;
+    }
     front.ensure()?;
     drive_address_bar(&view_source_url(target), front)?;
 
@@ -124,6 +127,23 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
             browser_name(opts.browser)
         ),
     }
+}
+
+/// Attach mode: move the tab to `about:blank` before typing the view-source URL. The tab may still
+/// show an earlier view-source page, and the browser keeps a page's title until the next page
+/// commits, so on a slow server that old title could settle first: a false logged-out, or this
+/// URL's previous body. Once the tab has left it, the next view-source title can only be the new one.
+fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
+    front.ensure()?;
+    drive_address_bar("about:blank", front)?;
+    // Any title that is not a view-source page will do: the previous page is gone.
+    while window_title(front.hwnd).is_none_or(|t| title_shows(target, &t).is_some()) {
+        if Instant::now() >= deadline {
+            bail!("the browser did not leave the page it showed for about:blank in time");
+        }
+        std::thread::sleep(POLL);
+    }
+    Ok(())
 }
 
 /// Select-all + copy, then read the clipboard, retrying until the copied text is a complete body or
