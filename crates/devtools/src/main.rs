@@ -68,14 +68,7 @@ struct LoginCmd {
 }
 
 fn main() -> std::process::ExitCode {
-    let cli = Cli::parse();
-    match dispatch(cli) {
-        Ok(code) => std::process::ExitCode::from(code),
-        Err(e) => {
-            eprintln!("ssoxy: {e:#}");
-            std::process::ExitCode::from(70)
-        }
-    }
+    ssoxy_core::run::exit(dispatch(Cli::parse()))
 }
 
 /// Returns the process exit code.

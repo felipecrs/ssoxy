@@ -111,6 +111,25 @@ Some apps refuse cookie-only calls to their API, for example by answering anythi
 their API path without an `Authorization` header with an empty result. ssoxy cannot help with
 those, because it sends only your cookies.
 
+### Notifications
+
+An MCP host usually hides ssoxy's stderr, so ssoxy also shows a desktop notification when you need
+to know something:
+
+- when you must act: it stopped (with the fix, such as logging in or quitting the browser), your
+  session expired and it opened the login page, or the browser asks you to allow remote debugging;
+- before `ssoxy-ui` or `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, and
+  after, with what it got (the site, and the cookie names for `ssoxy-capture`, never values).
+
+The other methods stay quiet while they work. Every message is also a line on stderr. Turn
+notifications off with `--notify never` or `SSOXY_NOTIFY=never`; they are off when `CI` is set,
+unless you pass `--notify always`. Windows shows them as "ssoxy" (ssoxy registers that name under
+`HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`), macOS as Script Editor (on macOS 15 and
+earlier, allow Script Editor to notify: run `display notification "ssoxy"` once in Script Editor),
+and Linux through your desktop's notification service. On macOS, dismiss a notification rather
+than click it while `ssoxy-ui` or `ssoxy-capture` runs: clicking opens Script Editor, and ssoxy
+stops rather than type into it. See [ADR 0008](docs/adr/0008-notifications.md).
+
 ## How it works
 
 ```mermaid
@@ -141,9 +160,9 @@ into local URLs. Response bodies stream through, so SSE, long polling and stream
 MCP work.
 
 When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
-the server's status, and opens the login page once even if several ssoxy processes hit the
-same site. It then answers `401` and keeps running, so the next call works once you have
-logged in again, with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
+the server's status, and opens the login page and shows a [notification](#notifications), once
+even if several ssoxy processes hit the same site. It then answers `401` and keeps running, so the
+next call works once you have logged in again, with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
 ssoxy is a wrapper you run per command and not a background service.
 
 The proxy is plain HTTP on a local URL, so a remote HTTP MCP server behind a browser login
@@ -297,21 +316,27 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
 - `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
-  off the clipboard with the browser's own copy. GET only, reads small JSON bodies, steals keyboard
-  focus while it runs, and on Windows and macOS passes the response through the clipboard. It
-  clears the clipboard after every read, even a failed one, but Windows clipboard
-  history (Win+V), a macOS clipboard history or manager, and Universal Clipboard (to your other
-  Apple devices) can keep a copy. On Linux (Wayland: GNOME and KDE Plasma) it reads the page over
-  the accessibility bus instead, and the clipboard is never involved. Verified end to end in a
-  Windows VM, locally and on CI, on a hosted macOS runner, and in GNOME and KDE Plasma containers;
-  see [ADR 0006](docs/adr/0006-screen-automation.md) and
+  off the clipboard with the browser's own copy. GET only, reads small JSON bodies, and steals
+  keyboard focus while it runs (a [notification](#notifications) warns you first). On Windows and
+  macOS it passes the response through the clipboard. It clears the clipboard after every read, even
+  a failed one, and on Windows asks clipboard history (Win+V) to delete the copy, warning if it stays
+  (not yet verified on a desktop where history records). A program watching the clipboard, Windows'
+  cloud clipboard, a macOS clipboard manager and
+  Universal Clipboard (to your other Apple devices) can still see or keep it; see
+  [SECURITY.md](SECURITY.md#the-clipboard-for-the-screen-methods). On Linux (Wayland: GNOME and KDE
+  Plasma) it reads the page over the accessibility bus instead, and the clipboard is never involved.
+  Verified end to end in a Windows VM, locally and on CI, on a hosted macOS runner, and in GNOME and
+  KDE Plasma containers; see [ADR 0006](docs/adr/0006-screen-automation.md) and
   [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 - `ssoxy-capture` (experimental): copy the session once on screen, in your own browser, through its
   DevTools ("Copy as cURL" on the page's request), then replay it for every method, not only GET. It
   gets `HttpOnly` cookies without reading the cookie store, but only the ones the browser sends to the
   capture URL, and it needs DevTools allowed and in English. Windows and macOS (where it needs the
-  Accessibility permission), takes the keyboard and mouse for about half a minute at start and on
-  expiry, and on Windows refuses to run while clipboard history is on; see
+  Accessibility permission). It drives DevTools with keystrokes and the accessibility tree, not the
+  mouse, and takes the keyboard for a few seconds at start and on expiry, after a
+  [notification](#notifications) warns you. The copied command passes through the clipboard as the
+  `ssoxy-ui` read does, with the same cleanup, and on Windows the capture refuses to run while every
+  copy is synced to the cloud clipboard; see
   [ADR 0007](docs/adr/0007-visible-cookie-capture.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method

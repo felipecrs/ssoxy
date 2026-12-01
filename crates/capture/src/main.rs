@@ -72,14 +72,7 @@ struct RunCmd {
 }
 
 fn main() -> std::process::ExitCode {
-    let cli = Cli::parse();
-    match dispatch(cli) {
-        Ok(code) => std::process::ExitCode::from(code),
-        Err(e) => {
-            eprintln!("ssoxy: {e:#}");
-            std::process::ExitCode::from(70)
-        }
-    }
+    ssoxy_core::run::exit(dispatch(Cli::parse()))
 }
 
 /// Returns the process exit code.
@@ -87,6 +80,8 @@ fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Run(cmd) => {
             let RunCmd { run, capture: c } = cmd;
+            // Before the check below, so its failure is shown too.
+            ssoxy_core::notify::init(run.notify);
             let capture_url = c.capture_url.unwrap_or_else(|| run.target.clone());
             check_capture_url(&run.target, &capture_url)?;
             let source = Arc::new(CaptureSource::new(CaptureOptions {

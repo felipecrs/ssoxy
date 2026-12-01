@@ -36,6 +36,7 @@ fn ssoxy(exe: &Path, dir: &Path, args: &[&str]) -> Output {
     let state = tempfile::tempdir().unwrap();
     Command::new(BIN)
         .args(args)
+        .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env(devtools::BROWSER_PATH_ENV, exe)
         .env("SSOXY_USER_DATA_DIR", dir)
         .env("SSOXY_STATE_DIR", state.path())

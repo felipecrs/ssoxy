@@ -33,20 +33,15 @@ struct RunCmd {
 }
 
 fn main() -> std::process::ExitCode {
-    let cli = Cli::parse();
-    match dispatch(cli) {
-        Ok(code) => std::process::ExitCode::from(code),
-        Err(e) => {
-            eprintln!("ssoxy: {e:#}");
-            std::process::ExitCode::from(70)
-        }
-    }
+    ssoxy_core::run::exit(dispatch(Cli::parse()))
 }
 
 /// Returns the process exit code.
 fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Run(cmd) => runtime()?.block_on(async move {
+            // Before the connection, whose refusal the user must fix (core's run sets it again).
+            ssoxy_core::notify::init(cmd.run.notify);
             // Fail before the "Allow remote debugging?" dialog if the command would never reach
             // the proxy.
             ssoxy_core::run::ensure_target_reachable(&cmd.run)?;

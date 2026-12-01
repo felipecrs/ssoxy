@@ -83,6 +83,7 @@ fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
         "--data",
         "{\"via\":\"proxy\"}",
     ]);
+    let started = std::time::Instant::now();
     let out = Command::new(&bin)
         .args(&args)
         .env("SSOXY_TOKEN", "e2e-token")
@@ -90,7 +91,8 @@ fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
         .output()
         .expect("spawn ssoxy-capture");
     eprintln!(
-        "--- ssoxy-capture stderr ({capture_path}) ---\n{}",
+        "--- ssoxy-capture stderr ({capture_path}, {:.1}s) ---\n{}",
+        started.elapsed().as_secs_f64(),
         String::from_utf8_lossy(&out.stderr)
     );
     eprintln!(
@@ -145,6 +147,22 @@ fn launch_captures_the_httponly_session_and_replays_a_post() {
         "/login",
         &["--launch", "--user-data-dir", dir],
     );
+    assert_replayed(&out);
+}
+
+#[test]
+fn launch_copies_the_page_not_its_background_requests() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    // `/busy` keeps fetching `/echo` on its own origin and on another one, so the Network log
+    // holds those requests around the page's own. The capture must copy the page's request: a
+    // background one from another origin would read as logged out.
+    let out = capture_and_post(&up.origin(), "/busy", &["--launch", "--user-data-dir", dir]);
     assert_replayed(&out);
 }
 

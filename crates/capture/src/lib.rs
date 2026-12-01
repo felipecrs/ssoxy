@@ -20,13 +20,15 @@ pub use capture::CaptureOptions;
 use anyhow::{Result, bail};
 use capture::{Captured, browser_name};
 use ssoxy_core::cookie::{CookieSource, Found, NoCookies};
+use ssoxy_core::notify;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use url::Url;
 
-/// The least time between two captures. A capture takes the keyboard and mouse for about half a
-/// minute, and core asks for a new one on every auth failure past its own 3 s cooldown, so without
-/// this a logged-out session would take the desktop back again and again.
+/// The least time between two captures. A capture takes the keyboard for a few seconds, and core
+/// asks for a new one on every auth failure past its own 3 s cooldown, so without this a logged-out
+/// session would take the keyboard back every few seconds, while the user is typing their password
+/// into the login page ssoxy opened.
 const RECAPTURE_AFTER: Duration = Duration::from_secs(60);
 
 /// The visible capture as a core [`CookieSource`]: each load drives the browser once.
@@ -54,15 +56,61 @@ impl CookieSource for CaptureSource {
         {
             bail!(
                 "the session was copied {}s ago and still fails; ssoxy waits {}s between captures \
-                 so it does not keep taking the keyboard and mouse",
+                 so it does not keep taking the keyboard",
                 at.elapsed().as_secs(),
                 RECAPTURE_AFTER.as_secs()
             );
         }
-        let captured = capture::capture(&self.opts);
-        *last = Some(Instant::now());
+        let first = last.is_none();
+        let site = self.opts.capture_url.origin().ascii_serialization();
         let name = browser_name(self.opts.browser);
-        let header = match captured? {
+        notify::heads_up(&format!(
+            "about to type into {name} for a few seconds to copy your {site} session; leave the \
+             keyboard and mouse alone until ssoxy says it is done"
+        ));
+        let found = self.copy(target);
+        *last = Some(Instant::now());
+        match &found {
+            // At start core prints the same names on stderr ("sending N cookie(s)"), so only the
+            // desktop gets this one.
+            Ok(found) if first => notify::desktop("is done", &copied(found, &site, name)),
+            Ok(found) => notify::tell("is done", &copied(found, &site, name)),
+            // The first capture's failure stops ssoxy, which reports it. A logged-out session is
+            // reported by core's expiry notice, which opens the login page. Any other later failure
+            // only fails the request that asked for it, so say why here.
+            Err(e) if !first && !e.is::<NoCookies>() => notify::tell(
+                "failed",
+                &format!(
+                    "the keyboard and mouse are yours again; could not copy the session again: {}",
+                    notify::first_line(e)
+                ),
+            ),
+            Err(_) => {}
+        }
+        found
+    }
+
+    fn open_login(&self, login_url: &Url) {
+        capture::open_login(&self.opts, login_url);
+    }
+}
+
+/// The done report: the takeaway first, since a notification cuts long text, then the cookie names,
+/// never their values.
+fn copied(found: &Found, site: &str, browser: &str) -> String {
+    let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
+    format!(
+        "the keyboard and mouse are yours again; copied {} cookie(s) for {site} from {browser}: {}",
+        names.len(),
+        names.join(", ")
+    )
+}
+
+impl CaptureSource {
+    /// Drive the browser once and turn what DevTools copied into cookies for `target`.
+    fn copy(&self, target: &Url) -> Result<Found> {
+        let name = browser_name(self.opts.browser);
+        let header = match capture::capture(&self.opts)? {
             Captured::Cookies(header) => header,
             Captured::NoCookies => {
                 return Err(NoCookies(format!(
@@ -96,10 +144,6 @@ impl CookieSource for CaptureSource {
             cookies,
         })
     }
-
-    fn open_login(&self, login_url: &Url) {
-        capture::open_login(&self.opts, login_url);
-    }
 }
 
 #[cfg(test)]
@@ -123,5 +167,21 @@ mod tests {
         // Refused before any browser is touched: the error names the wait, not a browser step.
         let err = source.load(&target).err().expect("refused").to_string();
         assert!(err.contains("waits 60s between captures"), "{err}");
+    }
+
+    #[test]
+    fn the_done_report_names_cookies_and_never_shows_values() {
+        let target = Url::parse("https://app.test/").unwrap();
+        let found = Found {
+            profile: "Chrome".into(),
+            cookies: curl::cookies_from_header("sid=s3cr3t; theme=dark-v4lue", &target),
+        };
+        let msg = copied(&found, "https://app.test", "Chrome");
+        assert!(
+            msg.starts_with("the keyboard and mouse are yours again"),
+            "{msg}"
+        );
+        assert!(msg.ends_with(": sid, theme"), "{msg}");
+        assert!(!msg.contains("s3cr3t") && !msg.contains("v4lue"), "{msg}");
     }
 }

@@ -62,20 +62,15 @@ struct RunCmd {
 }
 
 fn main() -> std::process::ExitCode {
-    let cli = Cli::parse();
-    match dispatch(cli) {
-        Ok(code) => std::process::ExitCode::from(code),
-        Err(e) => {
-            eprintln!("ssoxy: {e:#}");
-            std::process::ExitCode::from(70)
-        }
-    }
+    ssoxy_core::run::exit(dispatch(Cli::parse()))
 }
 
 /// Returns the process exit code.
 fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Run(cmd) => {
+            // Before the checks below, so their failure is shown too.
+            ssoxy_core::notify::init(cmd.run.notify);
             let s = cmd.screen;
             // Attach mode is not the default: it injects keystrokes into the focused window, which
             // in an MCP setup is usually a terminal or chat app, where the URL would run as a

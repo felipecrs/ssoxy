@@ -12,6 +12,7 @@ fn run(args: &[&str]) -> (Output, tempfile::TempDir) {
     let state = tempfile::tempdir().unwrap();
     let out = Command::new(BIN)
         .args(args)
+        .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env("SSOXY_STATE_DIR", state.path())
         .stdin(Stdio::null())
         .output()
@@ -298,6 +299,7 @@ fn forwards_shutdown_signal_to_child() {
     args.extend_from_slice(&["--", BIN, "probe", "--sleep-secs", "30"]);
     let mut child = Command::new(BIN)
         .args(args)
+        .env("SSOXY_NOTIFY", "never")
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
