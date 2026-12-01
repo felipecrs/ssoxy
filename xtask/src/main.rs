@@ -319,7 +319,7 @@ impl Vm<'_> {
         self.remove_container();
         // Every boot must pass the same VERSION, or dockur moves the image to backups/ and reinstalls.
         let (storage, shared) = (self.storage, self.shared);
-        // CI keeps the disk small to fit the scratch mount; local runs get a roomier default.
+        // dockur requires at least 32G for Windows 11; SSOXY_E2E_DISK_SIZE can raise it.
         let disk = env::var("SSOXY_E2E_DISK_SIZE").unwrap_or_else(|_| "32G".into());
         let disk_env = format!("DISK_SIZE={disk}");
         self.docker()
