@@ -184,11 +184,13 @@ fn command(enigo: &mut Enigo, key: char) -> Result<()> {
     ev(enigo, Key::Meta, Direction::Release)
 }
 
-/// Type `Cmd+L`, the URL, then Return into the frontmost window. Typing the URL takes a moment, so
-/// the browser is checked again before Return: a Return that lands in a terminal runs a command.
+/// Type `Cmd+L`, the URL, then Return into the frontmost window. The URL is typed only once `Cmd+L`
+/// has focused the address bar. Typing it takes a moment, so the browser is checked again before
+/// Return: a Return that lands in a terminal runs a command.
 fn drive_address_bar(url: &str, front: Front) -> Result<()> {
     let mut enigo = input()?;
     command(&mut enigo, 'l')?;
+    wait_for_address_bar(front.pid)?;
     enigo
         .text(url)
         .map_err(|e| anyhow!("typing the URL failed: {e}"))?;
@@ -196,6 +198,61 @@ fn drive_address_bar(url: &str, front: Front) -> Result<()> {
     enigo
         .key(Key::Return, Direction::Click)
         .map_err(|e| anyhow!("key event failed: {e}"))
+}
+
+/// Wait for `Cmd+L` to focus app `pid`'s address bar: a text field in the browser's own window, not
+/// in a web page. It is told apart by accessibility role, which no page can fake outside its
+/// `AXWebArea` and no language changes. A window with no address bar, such as an installed web
+/// app's or DevTools, never gets there, so ssoxy stops before typing the URL into it.
+fn wait_for_address_bar(pid: i32) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let seen = focus(pid);
+        if matches!(&seen, Some((role, false)) if role == "AXTextField") {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let what = match seen {
+                Some((role, true)) => format!("{role} in a web page"),
+                Some((role, false)) => role,
+                None => "nothing".to_owned(),
+            };
+            bail!(
+                "Cmd+L did not focus the browser's address bar (focus is on {what}), so ssoxy did \
+                 not type the URL. The frontmost window may be an installed web app or DevTools; \
+                 focus a normal browser window."
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// What has keyboard focus in app `pid`: its accessibility role, and whether it sits in a web page
+/// (under an `AXWebArea`). `None` when nothing has focus.
+fn focus(pid: i32) -> Option<(String, bool)> {
+    let mut element = copy_attr(&app(pid), "AXFocusedUIElement")?
+        .downcast::<AXUIElement>()
+        .ok()?;
+    let focused = role(&element)?;
+    // Walk up to the window; bounded in case an accessibility tree loops.
+    for _ in 0..64 {
+        let Some(parent) =
+            copy_attr(&element, "AXParent").and_then(|p| p.downcast::<AXUIElement>().ok())
+        else {
+            break;
+        };
+        if role(&parent).as_deref() == Some("AXWebArea") {
+            return Some((focused, true));
+        }
+        element = parent;
+    }
+    Some((focused, false))
+}
+
+/// An element's accessibility role, such as `AXTextField`.
+fn role(element: &AXUIElement) -> Option<String> {
+    let role = copy_attr(element, "AXRole")?.downcast::<CFString>().ok()?;
+    Some(role.to_string())
 }
 
 /// `Cmd+A` then `Cmd+C`. After Return in the address bar the browser moves focus to the page, so

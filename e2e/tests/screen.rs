@@ -111,11 +111,34 @@ fn start_chrome(profile: &Path, args: &[&str]) -> Child {
         .stderr(Stdio::null())
         .spawn()
         .expect("launch Chrome");
-    // On macOS, Chrome started this way comes to the front on its own.
     std::thread::sleep(Duration::from_secs(3));
     #[cfg(windows)]
     foreground(chrome.id());
+    #[cfg(target_os = "macos")]
+    wait_until_front(chrome.id());
     chrome
+}
+
+/// Wait for process `pid` to be the frontmost app. Chrome started this way comes to the front on
+/// its own, but on a fresh profile that took more than 3 seconds on the hosted runner. `lsappinfo`
+/// asks LaunchServices afresh on every call and needs no grant.
+#[cfg(target_os = "macos")]
+fn wait_until_front(pid: u32) {
+    let lsappinfo = |args: &[&str]| {
+        let out = Command::new("lsappinfo").args(args).output();
+        out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default()
+    };
+    let mut front = String::new();
+    for _ in 0..40 {
+        // `"pid"=1234`
+        front = lsappinfo(&["info", "-only", "pid", &lsappinfo(&["front"])]);
+        if front.rsplit('=').next() == Some(pid.to_string().as_str()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!("Chrome (pid {pid}) did not come to the front; the frontmost app is {front}");
 }
 
 /// Bring process `pid`'s window to the foreground. Windows lets a background process do that only
@@ -298,5 +321,31 @@ fn attach_refuses_when_the_browser_is_not_frontmost() {
     assert!(
         !stdout.contains(upstream::PLANT_BODY),
         "attach mode must not read anything while Chrome is not frontmost:\n{stdout}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn attach_refuses_a_window_without_an_address_bar() {
+    if !require_harness() {
+        return;
+    }
+    // An app window (`--app`, what an installed web app opens) belongs to the browser process, so
+    // it passes the frontmost check, but it has no address bar for Cmd+L to focus. Attach mode must
+    // refuse there rather than type the URL into the page.
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let mut chrome = start_chrome(profile.path(), &["--app=about:blank"]);
+    let out = read_as(upstream::start().port, "127.0.0.1", "/plant", false);
+    let _ = chrome.kill();
+    let _ = chrome.wait();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("STATUS 502") && stdout.contains("did not focus the browser's address bar"),
+        "attach mode should refuse a window without an address bar:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains(upstream::PLANT_BODY),
+        "attach mode must not read anything from a window without an address bar:\n{stdout}"
     );
 }
