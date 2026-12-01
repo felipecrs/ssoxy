@@ -4,8 +4,9 @@
 //! with a normal HTTP client) reuse the built-in [`CookieReplayUpstream`], fed by a
 //! [`CookieSource`]. Methods that proxy through the browser itself implement [`Upstream`] directly.
 use crate::{
-    cookie::{Cookie, CookieSource},
+    cookie::{Cookie, CookieSource, NoCookies},
     jar::Jar,
+    notify,
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -69,6 +70,10 @@ pub trait Upstream: Send + Sync + 'static {
 /// allowed, so a burst of auth failures shares one browser read instead of each starting its own.
 const REFRESH_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// The least time between two desktop notices of a failed refresh. While a failure lasts the proxy
+/// retries past every [`REFRESH_COOLDOWN`], and each attempt still prints its line to stderr.
+const FAILURE_NOTICE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Core's built-in [`Upstream`]: replay cookies from a [`CookieSource`] through a normal HTTP
 /// client. Shared by every cookie-extracting method; the method differs only in the source.
 pub struct CookieReplayUpstream {
@@ -80,6 +85,8 @@ pub struct CookieReplayUpstream {
     source: Arc<dyn CookieSource>,
     /// Single-flight gate for [`refresh`](Self::refresh): the time and outcome of the last one.
     last_refresh: tokio::sync::Mutex<Option<(std::time::Instant, bool)>>,
+    /// When a failed refresh last went to the desktop (see [`FAILURE_NOTICE_EVERY`]).
+    failure_noticed: Mutex<Option<std::time::Instant>>,
 }
 
 impl CookieReplayUpstream {
@@ -97,7 +104,30 @@ impl CookieReplayUpstream {
             client,
             source,
             last_refresh: tokio::sync::Mutex::new(None),
+            failure_noticed: Mutex::new(None),
         })
+    }
+
+    /// Say why a refresh failed. A logged-out session is left to the proxy's expiry notice, which
+    /// opens the login page. Anything else (a locked keychain, a dialog to allow, a browser to quit)
+    /// also needs the user, so it goes to the desktop too, at most once a minute.
+    fn refresh_failed(&self, e: &anyhow::Error) {
+        let site = &self.target_origin;
+        eprintln!("ssoxy: could not re-read the session for {site}: {e:#}");
+        if !e.is::<NoCookies>()
+            && due(
+                &mut self.failure_noticed.lock().unwrap(),
+                FAILURE_NOTICE_EVERY,
+            )
+        {
+            notify::desktop(
+                "failed",
+                &format!(
+                    "could not re-read the session for {site}: {}",
+                    notify::first_line(e)
+                ),
+            );
+        }
     }
 
     fn target_url_for(&self, path_q: &str) -> Url {
@@ -180,7 +210,14 @@ impl Upstream for CookieReplayUpstream {
                 );
                 true
             }
-            _ => false,
+            Ok(Err(e)) => {
+                self.refresh_failed(&e);
+                false
+            }
+            Err(e) => {
+                eprintln!("ssoxy: re-reading the session stopped unexpectedly: {e}");
+                false
+            }
         };
         *last = Some((std::time::Instant::now(), outcome));
         outcome
@@ -188,5 +225,61 @@ impl Upstream for CookieReplayUpstream {
 
     fn open_login(&self, login_url: &Url) {
         self.source.open_login(login_url);
+    }
+}
+
+/// Whether a rate-limited event may happen now, at most once per `every`; records it if so.
+fn due(last: &mut Option<std::time::Instant>, every: std::time::Duration) -> bool {
+    if last.is_some_and(|at| at.elapsed() < every) {
+        return false;
+    }
+    *last = Some(std::time::Instant::now());
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_failure_notice_goes_out_at_most_once_per_period() {
+        let mut last = None;
+        assert!(
+            due(&mut last, Duration::from_secs(60)),
+            "the first one goes out"
+        );
+        assert!(
+            !due(&mut last, Duration::from_secs(60)),
+            "a second within the period does not"
+        );
+        last = Some(Instant::now() - Duration::from_secs(61));
+        assert!(
+            due(&mut last, Duration::from_secs(60)),
+            "one past the period does"
+        );
+    }
+
+    struct Failing(fn() -> anyhow::Error);
+
+    impl CookieSource for Failing {
+        fn load(&self, _: &Url) -> Result<crate::cookie::Found> {
+            Err((self.0)())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_is_noticed_unless_the_session_is_just_logged_out() {
+        let target = Url::parse("https://app.test/").unwrap();
+        let upstream = |e| CookieReplayUpstream::new(target.clone(), vec![], Arc::new(Failing(e)));
+        let locked = upstream(|| anyhow::anyhow!("unlock the keychain")).unwrap();
+        assert!(!locked.refresh().await);
+        assert!(locked.failure_noticed.lock().unwrap().is_some());
+        let logged_out = upstream(|| NoCookies("log in".into()).into()).unwrap();
+        assert!(!logged_out.refresh().await);
+        assert!(
+            logged_out.failure_noticed.lock().unwrap().is_none(),
+            "the expiry notice covers it"
+        );
     }
 }

@@ -31,7 +31,9 @@ Every such message stays a line on stderr and is also shown as a desktop notific
   values) and that the keyboard and mouse are free again, or why it failed.
 - For every method, a notice when the user must act: `run` stopping with an error (its first line,
   where ssoxy's errors name the fix), and a session that expired, once per site and minute across all
-  wrappers (the same dedupe that opens the login page once). `ssoxy-browser`, and
+  wrappers (the same dedupe that opens the login page once). When re-reading the session fails for
+  another reason than a logged-out session (a locked keychain, a dialog to allow, a browser to
+  quit), ssoxy prints why each time and notifies it at most once a minute. `ssoxy-browser`, and
   `ssoxy-devtools --devtools running`, also ask the user to click Allow in the browser's "Allow
   remote debugging?" dialog. Background methods show nothing when things work.
 - `--notify auto|always|never` (or `SSOXY_NOTIFY`) controls it. `auto`, the default, turns

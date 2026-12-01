@@ -17,7 +17,7 @@ pub mod curl;
 
 pub use capture::CaptureOptions;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use capture::Captured;
 use ssoxy_core::cookie::{CookieSource, Found, NoCookies};
 use ssoxy_core::notify;
@@ -54,12 +54,15 @@ impl CookieSource for CaptureSource {
         if let Some(at) = *last
             && at.elapsed() < RECAPTURE_AFTER
         {
-            bail!(
+            // A session copied this recently that still fails is logged out, as far as the user can
+            // fix it: core's expiry notice says to log in.
+            return Err(NoCookies(format!(
                 "the session was copied {}s ago and still fails; ssoxy waits {}s between captures \
                  so it does not keep taking the keyboard",
                 at.elapsed().as_secs(),
                 RECAPTURE_AFTER.as_secs()
-            );
+            ))
+            .into());
         }
         let first = last.is_none();
         let site = self.opts.capture_url.origin().ascii_serialization();
@@ -75,16 +78,8 @@ impl CookieSource for CaptureSource {
             // desktop gets this one.
             Ok(found) if first => notify::desktop("is done", &copied(found, &site, name)),
             Ok(found) => notify::tell("is done", &copied(found, &site, name)),
-            // The first capture's failure stops ssoxy, which reports it. A logged-out session is
-            // reported by core's expiry notice, which opens the login page. Any other later failure
-            // only fails the request that asked for it, so say why here.
-            Err(e) if !first && !e.is::<NoCookies>() => notify::tell(
-                "failed",
-                &format!(
-                    "the keyboard and mouse are yours again; could not copy the session again: {}",
-                    notify::first_line(e)
-                ),
-            ),
+            // Core reports a failure: the first one stops ssoxy, and a later one is a failed
+            // refresh, which it prints and, unless the session is just logged out, notifies.
             Err(_) => {}
         }
         found
