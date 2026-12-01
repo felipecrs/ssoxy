@@ -84,6 +84,9 @@ async fn serve<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
     let proxy = proxy::start(&args, upstream, secret.clone()).await?;
     let local_url = format!("http://127.0.0.1:{}", proxy.port);
 
+    // Listen before the child exists: a signal that lands right after the spawn would otherwise
+    // kill ssoxy with its default action and leave the child running.
+    let shutdown = shutdown_signal()?;
     let mut child = build_child(&args, &origin, &local_url, &secret)
         .spawn()
         .with_context(|| format!("spawning child: {}", args.command.join(" ")))?;
@@ -91,7 +94,7 @@ async fn serve<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
     // Wait for the child to exit, or for Ctrl-C/SIGTERM to stop it.
     let code = tokio::select! {
         status = child.wait() => exit_code(status.context("waiting on child")?),
-        _ = shutdown_signal() => {
+        _ = shutdown => {
             let _ = child.start_kill();
             exit_code(child.wait().await.context("waiting on child after signal")?)
         }
@@ -207,25 +210,27 @@ fn exit_code(status: std::process::ExitStatus) -> u8 {
     1
 }
 
-async fn shutdown_signal() {
+/// Registers the Ctrl-C/SIGTERM handlers now (tokio's `ctrl_c()` would wait for its first poll)
+/// and returns a future that resolves on the first of them.
+fn shutdown_signal() -> Result<impl Future<Output = ()>> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let mut term = match signal(SignalKind::terminate()) {
-            Ok(s) => s,
-            Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
-                return;
+        let mut int = signal(SignalKind::interrupt()).context("listening for SIGINT")?;
+        let mut term = signal(SignalKind::terminate()).context("listening for SIGTERM")?;
+        Ok(async move {
+            tokio::select! {
+                _ = int.recv() => {},
+                _ = term.recv() => {},
             }
-        };
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {},
-            _ = term.recv() => {},
-        }
+        })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = tokio::signal::ctrl_c().await;
+        let mut ctrl_c = tokio::signal::windows::ctrl_c().context("listening for Ctrl-C")?;
+        Ok(async move {
+            ctrl_c.recv().await;
+        })
     }
 }
 

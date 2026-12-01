@@ -7,7 +7,8 @@ use anyhow::{Context, Result};
 
 pub async fn run(args: ProbeArgs) -> Result<u8> {
     if let Some(secs) = args.sleep_secs {
-        // Used by the signal-propagation test: block until the parent kills us.
+        // Used by the signal-propagation test: say we are running, then block until killed.
+        println!("SLEEPING");
         tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
         return Ok(args.exit_code);
     }

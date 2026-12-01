@@ -288,6 +288,7 @@ fn propagates_child_exit_code() {
 #[cfg(unix)]
 #[test]
 fn forwards_shutdown_signal_to_child() {
+    use std::io::{BufRead, BufReader};
     use std::time::{Duration, Instant};
     let up = common::start();
     let target = up.origin();
@@ -299,9 +300,15 @@ fn forwards_shutdown_signal_to_child() {
     let mut child = Command::new(BIN)
         .args(args)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(800));
+    // ssoxy listens for signals before it spawns the child, so once the child runs it forwards.
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    assert!(
+        stdout.lines().any(|l| l.unwrap() == "SLEEPING"),
+        "the child never started"
+    );
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     let status = child.wait().unwrap();
     assert!(
