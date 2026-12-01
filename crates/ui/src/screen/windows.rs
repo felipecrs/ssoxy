@@ -13,9 +13,7 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 use uiautomation::UIAutomation;
-use uiautomation::UIElement;
 use uiautomation::controls::ControlType;
-use uiautomation::patterns::UIValuePattern;
 use url::Url;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -92,17 +90,18 @@ fn drive_and_read(
     let auto = UIAutomation::new().map_err(|e| anyhow!("UI Automation unavailable: {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
 
-    // Load-settle via the omnibox. The page body is not on UIA for Chrome, but the browser frame is,
-    // so poll the address bar until its URL holds steady across two reads. There is no visible DOM
-    // load event, so a stable omnibox value is the heuristic for "the navigation finished".
-    let Some(settled) = wait_for_stable_omnibox(&auto, window_match, deadline) else {
+    // Load-settle via the window title. UIA does not expose Chrome's page body, and its omnibox Edit
+    // is not reliably reachable either, but the window title carries the current URL, so poll it until
+    // it holds steady across two reads. There is no visible DOM load event, so a stable title is the
+    // heuristic for "the navigation finished".
+    let Some(settled) = wait_for_stable_url(&auto, window_match, deadline) else {
         bail!(
-            "{host}: could not read {}'s address bar to confirm the page loaded within {timeout_secs}s. \
+            "{host}: could not read {}'s window title to confirm the page loaded within {timeout_secs}s. \
              Is the browser window focused?",
             browser_name(kind)
         );
     };
-    // Trust the read only if the omnibox shows the exact view-source page requested. A redirect to
+    // Trust the read only if the title shows the exact view-source page requested. A redirect to
     // another host (a login page) or any other page is a logged-out session, never a stale body.
     if !omnibox_shows(target, &settled) {
         return Ok(Fetched::LoggedOut);
@@ -328,16 +327,16 @@ fn ensure_foreground(target: Option<HWND>) -> Result<()> {
     );
 }
 
-/// Poll the omnibox until its URL holds steady across two reads, or time runs out. Returns the last
-/// value seen (so a timed-out poll still lets the caller judge where the browser ended up).
-fn wait_for_stable_omnibox(
+/// Poll the window-title URL until it holds steady across two reads, or time runs out. Returns the
+/// last value seen (so a timed-out poll still lets the caller judge where the browser ended up).
+fn wait_for_stable_url(
     auto: &UIAutomation,
     window_match: &str,
     deadline: Instant,
 ) -> Option<String> {
     let mut prev: Option<String> = None;
     loop {
-        if let Some(url) = read_omnibox(auto, window_match) {
+        if let Some(url) = read_settled_url(auto, window_match) {
             if prev.as_deref() == Some(url.as_str()) {
                 return Some(url);
             }
@@ -350,9 +349,14 @@ fn wait_for_stable_omnibox(
     }
 }
 
-/// The address-bar URL, read from the browser frame that UIA does expose. Takes the first Edit
-/// control under the window whose text looks like a URL.
-fn read_omnibox(auto: &UIAutomation, window_match: &str) -> Option<String> {
+/// The `view-source:` URL shown in the browser window's title, if the window is on a view-source
+/// page. UI Automation does not reliably expose Chrome's omnibox as an Edit control (that lookup
+/// times out), but it does expose the window title, which carries the current URL. Chrome's title is
+/// `view-source:<host/path> - <Browser>` (the scheme stripped), so this drops the trailing
+/// " - <Browser>" and returns the `view-source:` part. `omnibox_shows` compares it to the target and
+/// tolerates the missing scheme; a non-English Chrome may localize the suffix, but the JSON-parse
+/// integrity check is the real backstop against a wrong or partial body.
+fn read_settled_url(auto: &UIAutomation, window_match: &str) -> Option<String> {
     let window = auto
         .create_matcher()
         .contains_name(window_match)
@@ -360,35 +364,13 @@ fn read_omnibox(auto: &UIAutomation, window_match: &str) -> Option<String> {
         .timeout(400)
         .find_first()
         .ok()?;
-    let edits = auto
-        .create_matcher()
-        .from(window)
-        .control_type(ControlType::Edit)
-        .timeout(400)
-        .find_all()
-        .ok()?;
-    edits.iter().find_map(edit_url_value)
-}
-
-/// The URL an Edit control holds, if it looks like one. The omnibox exposes the current URL as its
-/// ValuePattern value, or on some builds as its Name.
-fn edit_url_value(e: &UIElement) -> Option<String> {
-    let looks_url = |s: &str| {
-        let t = s.trim();
-        t.starts_with("view-source:") || t.starts_with("http://") || t.starts_with("https://")
-    };
-    if let Ok(p) = e.get_pattern::<UIValuePattern>()
-        && let Ok(v) = p.get_value()
-        && looks_url(&v)
-    {
-        return Some(v.trim().to_owned());
-    }
-    if let Ok(name) = e.get_name()
-        && looks_url(&name)
-    {
-        return Some(name.trim().to_owned());
-    }
-    None
+    let title = window.get_name().ok()?;
+    let page = title
+        .rsplit_once(" - ")
+        .map(|(head, _)| head)
+        .unwrap_or(&title)
+        .trim();
+    page.starts_with("view-source:").then(|| page.to_owned())
 }
 
 /// Wait for the clipboard to change from `sentinel` to a non-empty value, or time out.

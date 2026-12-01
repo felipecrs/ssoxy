@@ -134,13 +134,24 @@ fn inner_url(omnibox: &str) -> Option<&str> {
     omnibox.trim().strip_prefix("view-source:")
 }
 
-/// Whether the omnibox shows the `view-source:` page for `target` (same scheme, host, port, path
-/// and query, normalized). The read is trusted only when this holds, so a plain page, a stale
+/// Whether the shown `view-source:` page is the one requested for `target` (same scheme, host, port,
+/// path and query, normalized). The read is trusted only when this holds, so a plain page, a stale
 /// previous page or a login redirect to another host is caught before the body is read, not after.
+///
+/// This accepts two forms of the shown value. The browser frame's omnibox exposes the full URL with
+/// its scheme (`view-source:http://host/path`); the window title exposes the same page with the
+/// scheme stripped (`view-source:host/path`). When the scheme is absent, the target's is assumed, so
+/// a caller can pass whichever the browser actually exposes.
 pub fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
-    inner_url(omnibox)
-        .and_then(|u| Url::parse(u).ok())
-        .is_some_and(|shown| same_resource(target, &shown))
+    let Some(inner) = inner_url(omnibox) else {
+        return false;
+    };
+    let candidate = if inner.contains("://") {
+        inner.to_owned()
+    } else {
+        format!("{}://{}", target.scheme(), inner)
+    };
+    Url::parse(&candidate).is_ok_and(|shown| same_resource(target, &shown))
 }
 
 fn same_resource(a: &Url, b: &Url) -> bool {
@@ -237,6 +248,14 @@ mod tests {
         ));
         // A plain (non view-source) page does not match, so a half-finished navigation is rejected.
         assert!(!omnibox_shows(&target, "http://127.0.0.1:54321/echo?x=1"));
+        // The window-title form drops the scheme; the requested page still matches, and a different
+        // path or host in that form is still rejected.
+        assert!(omnibox_shows(
+            &target,
+            "view-source:127.0.0.1:54321/echo?x=1"
+        ));
+        assert!(!omnibox_shows(&target, "view-source:127.0.0.1:54321/other"));
+        assert!(!omnibox_shows(&target, "view-source:sso.example.com/login"));
     }
 
     #[test]

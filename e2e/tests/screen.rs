@@ -1,8 +1,8 @@
 //! Live end-to-end checks for the screen method's clipboard read, driving a real Chrome.
 //!
 //! These launch Chrome and inject Ctrl+L / Ctrl+A / Ctrl+C, so they steal keyboard focus and need
-//! an interactive Windows desktop. They run inside a disposable Windows VM locally, or directly on
-//! the Windows CI runner. Either way `cargo xtask e2e` (`mise run e2e`) drives them; it sets `CI` and
+//! an interactive Windows desktop. They run inside a disposable Windows VM: locally, or on an Ubuntu
+//! CI runner with KVM. Either way `cargo xtask e2e` (`mise run e2e`) drives them; it sets `CI` and
 //! `SSOXY_UI_BIN`, so a bare `cargo test -p ssoxy-e2e` refuses to run rather than hijack your
 //! keyboard. See docs/e2e-tests.md.
 use ssoxy_core::testkit as upstream;
