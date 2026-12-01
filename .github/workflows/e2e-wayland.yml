@@ -17,9 +17,6 @@ on:
       - Cargo.lock
       - xtask/**
       - .github/workflows/e2e-wayland.yml
-  # TEMPORARY: a new workflow cannot be dispatched until it is on master; remove before the PR.
-  push:
-    branches: [wayland]
   workflow_dispatch:
 jobs:
   e2e:
