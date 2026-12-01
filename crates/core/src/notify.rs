@@ -234,10 +234,14 @@ fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
         .set_string("DisplayName", "ssoxy")?;
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?;
     // Muted in Settings, the shell takes the toast and shows nothing, so a heads-up must not wait.
-    anyhow::ensure!(
-        notifier.Setting()? == NotificationSetting::Enabled,
-        "notifications from ssoxy are turned off in Windows Settings"
-    );
+    // Until the app's first toast, Setting() fails with "Element not found" (0x80070490, seen in
+    // the e2e VM); the app is listed in Settings, and so can be muted, only after that toast.
+    if let Ok(setting) = notifier.Setting() {
+        anyhow::ensure!(
+            setting == NotificationSetting::Enabled,
+            "notifications from ssoxy are turned off in Windows Settings"
+        );
+    }
     // The generic toast template: a bold title line and the body under it. Built as elements, so
     // the text is never parsed as XML.
     let xml = XmlDocument::new()?;
