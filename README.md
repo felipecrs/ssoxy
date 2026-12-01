@@ -291,9 +291,10 @@ launch a real browser on a throwaway profile to reach that server, so those test
 `SSOXY_REQUIRE_BROWSER` is set (CI sets it); `mise run check` starts no browser, and no test ever
 reads your real session.
 
-The screen method (`ssoxy-ui`) drives a real Chrome and steals keyboard focus, so its end-to-end
-test runs apart from the rest: `mise run e2e` runs it in a disposable Windows VM (or directly on the
-Windows CI runner), never against your own browser. See [docs/e2e-tests.md](docs/e2e-tests.md).
+The screen method (`ssoxy-ui`) drives a real Chrome and injects keystrokes, so its end-to-end test
+runs apart from the rest: `mise run e2e` runs it in a disposable Windows VM, never against your own
+browser. A hosted CI runner won't deliver the keystrokes, so CI only compiles and lints the harness.
+See [docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License
 

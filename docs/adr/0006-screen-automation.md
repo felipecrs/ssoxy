@@ -266,9 +266,12 @@ experimental.
   redirected page, and the clipboard sentinel). The OS read itself (launch a browser, inject the
   keystrokes, read the clipboard) is covered by an end-to-end test that drives a real Chrome against
   the fake upstream: one case reads the planted body back, and one points at a redirect so the
-  omnibox guard reports a logged-out 401 instead of the redirected page's body. It steals focus and
-  needs an interactive desktop, so it cannot join the headless suite; `mise run e2e` runs it on the
-  Windows CI runner's own session, and locally in a disposable Windows VM. See docs/e2e-tests.md.
+  omnibox guard reports a logged-out 401 instead of the redirected page's body. It injects keystrokes
+  and needs a real interactive desktop, so it runs in a disposable Windows VM via `mise run e2e`, not
+  in CI: a hosted runner will not deliver synthetic keystrokes to a launched window even once it is
+  foregrounded. Launch mode therefore foregrounds its window and confirms it before typing (the
+  Windows foreground dance), and fails with a clear message if it cannot. CI compiles and lints the
+  VM harness but does not run the read. See docs/e2e-tests.md.
 - Not built: the macOS and Linux read paths.
 
 ## How the four methods compare

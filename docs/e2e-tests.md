@@ -78,10 +78,19 @@ cases; keep them using `read_through_browser()` rather than launching Chrome ano
 - The screen method is Windows only, so these tests are too.
 - They read small JSON bodies only; `view-source:` of a large page is slow, and the read is validated
   by a JSON parse.
-- Chrome is not version-pinned: the image installs the latest enterprise MSI, and CI uses the runner's
-  own preinstalled Chrome. The image is a rebuilt-rarely cache, so this is reproducible enough.
+- Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
+  rebuilt-rarely cache, so this is reproducible enough.
 - Only one local run can go at a time, since runs share the VM's container and cache.
 - Docker in WSL only stays up while a `wsl.exe` process is open. The xtask keeps one open while it
   runs, but a container started by hand dies shortly after the command returns.
-- With `CI` set, `mise run e2e` runs the tests directly instead of in the VM. CI uses this on GitHub's
-  Windows runner, which is a throwaway machine with a real desktop session and Chrome preinstalled.
+- With `CI` set, `mise run e2e` runs the tests directly on the current machine instead of in the VM,
+  for a real interactive desktop that already has Chrome.
+
+## Why CI does not run the live read
+
+The read injects keystrokes into a launched Chrome window. A GitHub-hosted Windows runner will not
+deliver them: even after the window is brought to the foreground (which the method confirms), the
+synthetic input does not reach it, so the navigation never happens and the read times out. So CI only
+compiles and lints `e2e`/`xtask` (which the default-members build skips) to catch build breaks and
+warnings; it does not run the live read. Run the read on a real interactive desktop — locally with
+`mise run e2e`, which boots the VM.

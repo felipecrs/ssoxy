@@ -33,16 +33,19 @@ jobs:
       # profiles against the fake upstream), minus the policy tests, which need enterprise-policy
       # files this job does not set up. Linux needs a virtual display for the test that opens a
       # window. No `--workspace`: the default members are the shipping crates, so this skips the
-      # Windows-VM harness (`e2e`/`xtask`), which `mise run e2e` below drives instead.
+      # Windows-VM harness (`e2e`/`xtask`), which `mise run e2e` drives instead.
       - if: runner.os == 'Linux'
         run: xvfb-run -a mise exec -- cargo test --locked -- --include-ignored --skip policy
       - if: runner.os != 'Linux'
         run: mise exec -- cargo test --locked -- --include-ignored --skip policy
-      # The screen method (ssoxy-ui) drives a real Chrome and reads its clipboard, so its end-to-end
-      # test needs an interactive Windows desktop. The runner is one, with Chrome preinstalled; `CI`
-      # is set, so `cargo xtask e2e` runs the test here directly instead of booting a VM.
+      # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`), which the default-members run
+      # above skips, so a build break or warning in it still fails CI. The live screen read itself
+      # is NOT run here: it injects keystrokes into a launched Chrome window, which a hosted runner
+      # will not deliver even once the window is foregrounded, so the read only works on a real
+      # interactive desktop. Run it there with `mise run e2e` (a local Windows VM). See
+      # docs/e2e-tests.md.
       - if: runner.os == 'Windows'
-        run: mise run e2e
+        run: mise exec -- cargo clippy --locked -p ssoxy-e2e -p xtask --all-targets
 
   # One release asset per method per target, named `ssoxy-<method>-<target>.<ext>`, so mise's github
   # backend picks the right one per method (its `matching` substring) and per OS/architecture (the
