@@ -20,53 +20,7 @@ on:
       - .github/workflows/e2e-macos.yml
   workflow_dispatch:
 jobs:
-  # TEMPORARY (notify branch): which notification mechanism shows on a hosted macOS runner.
-  notify-probe:
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - run: sw_vers; whoami
-      - name: Notification settings before
-        run: |
-          defaults read com.apple.ncprefs 2>&1 | grep -B2 -A6 -i "scripteditor\|terminal" | head -60 || true
-          ls ~/Library/Group\ Containers/ 2>&1 | grep -i usernot || true
-          plutil -p ~/Library/Group\ Containers/group.com.apple.usernoted/Library/Preferences/group.com.apple.usernoted.plist 2>&1 | head -40 || true
-      - name: Start the Notification Center UI agent
-        run: |
-          ls /System/Library/LaunchAgents/ | grep -i -E "notif|usernot" || true
-          launchctl print-disabled gui/$(id -u) 2>&1 | grep -i notif || true
-          grep -rl "notificationcenterui.main" /System/Library/LaunchAgents/ 2>/dev/null || true
-          for p in $(grep -rl "notificationcenterui.main" /System/Library/LaunchAgents/ 2>/dev/null); do
-            label=$(/usr/libexec/PlistBuddy -c "Print :Label" "$p"); echo "plist $p label $label"
-            launchctl enable "gui/$(id -u)/$label" 2>&1 || true
-            launchctl bootstrap "gui/$(id -u)" "$p" 2>&1 || true
-            launchctl kickstart -k "gui/$(id -u)/$label" 2>&1 || true
-          done
-          sleep 5
-          pgrep -fl NotificationCenter || echo "NotificationCenter not running"
-          launchctl print gui/$(id -u) 2>/dev/null | grep -i "notificationcenterui" | head || true
-      - name: osascript display notification, after Notification Center settles
-        run: |
-          sleep 15
-          screencapture -x "$RUNNER_TEMP/0-before.png"
-          date -u
-          osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "ssoxy probe: osascript" "body from osascript display notification"
-          sleep 0.5; screencapture -x "$RUNNER_TEMP/1-osascript-0.5s.png"
-          sleep 1; screencapture -x "$RUNNER_TEMP/2-osascript-1.5s.png"
-          sleep 2; screencapture -x "$RUNNER_TEMP/3-osascript-3.5s.png"
-      - name: Focus and logs
-        if: always()
-        run: |
-          ls ~/Library/DoNotDisturb/DB/ 2>&1 || true
-          cat ~/Library/DoNotDisturb/DB/Assertions.json 2>&1 | head -c 2000 || true; echo
-          log show --last 2m --predicate 'process == "usernoted" OR process == "NotificationCenter"' 2>/dev/null | grep -i -E "ScriptEditor|banner|suppress|focus|dnd|mirror|screen ?shar|present" | grep -v "BTMNotification" | head -60 || true
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: notify-probe-macos
-          path: ${{ runner.temp }}/*.png
   e2e:
-    if: github.event_name != 'workflow_dispatch' # TEMPORARY (notify branch)
     # Apple silicon only: mise.toml's build cache (mr-boxington) ships no Intel macOS build, and the
     # rust tool's mr_boxington option requires it, so `mise install` fails on macos-26-intel.
     runs-on: macos-latest
@@ -82,13 +36,74 @@ jobs:
       - run: |
           test -d "/Applications/Google Chrome.app" || brew install --cask google-chrome
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
-      - run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-capture --locked
+      - run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-capture --package ssoxy-cookies --locked
+      # TEMPORARY (notify branch): the image disables the Notification Center UI agent, so nothing
+      # can show a banner. Start it, clear the runner's own login-item alert, and take a screenshot
+      # every second while ssoxy runs with notifications on.
+      - name: TEMPORARY show notifications
+        run: |
+          p=/System/Library/LaunchAgents/com.apple.notificationcenterui.plist
+          launchctl enable gui/$(id -u)/com.apple.notificationcenterui.agent
+          launchctl bootstrap gui/$(id -u) $p || true
+          sleep 15
+          osascript <<'AS' || true
+          tell application "System Events" to tell process "NotificationCenter"
+            set out to ""
+            repeat with w in windows
+              repeat with e in (entire contents of w)
+                try
+                  set out to out & (role of e) & " | " & (description of e) & " | " & (name of e) & " | "
+                  repeat with a in (actions of e)
+                    set out to out & (name of a) & ";"
+                  end repeat
+                  set out to out & linefeed
+                end try
+              end repeat
+            end repeat
+            return out
+          end tell
+          AS
+          osascript <<'AS' || true
+          tell application "System Events" to tell process "NotificationCenter"
+            set n to 0
+            repeat with w in windows
+              repeat with e in (entire contents of w)
+                try
+                  repeat with a in (actions of e)
+                    if (name of a) contains "Close" or (description of a) contains "Close" then
+                      perform a
+                      set n to n + 1
+                    end if
+                  end repeat
+                end try
+              end repeat
+            end repeat
+            return "closed " & n
+          end tell
+          AS
+          sleep 2
+          mkdir -p "$RUNNER_TEMP/shots"
+          screencapture -x "$RUNNER_TEMP/shots/00-cleared.png"
+          osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "ssoxy probe" "osascript banner after clearing"
+          sleep 1.5; screencapture -x "$RUNNER_TEMP/shots/01-osascript.png"
+          sleep 6
+          SSOXY_NOTIFY=always SSOXY_STATE_DIR="$(mktemp -d)" target/debug/ssoxy-cookies run https://app.example.org --browser chrome --no-open --token-env T -- true https://app.example.org || true
+          sleep 1.5; screencapture -x "$RUNNER_TEMP/shots/02-cookies-stopped.png"
+          sleep 6
       # GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
       - name: Run the screen-method cases
         env:
           SSOXY_UI_BIN: ${{ github.workspace }}/target/debug/ssoxy-ui
           SSOXY_CAPTURE_BIN: ${{ github.workspace }}/target/debug/ssoxy-capture
-        run: mise exec -- cargo test --package ssoxy-e2e --locked
+          SSOXY_NOTIFY: always # TEMPORARY (notify branch)
+        run: |
+          (i=100; while :; do screencapture -x -t jpg "$RUNNER_TEMP/shots/$i.jpg"; i=$((i+1)); sleep 1; done) &
+          mise exec -- cargo test --package ssoxy-e2e --locked -- --test-threads 1 --nocapture
+      - uses: actions/upload-artifact@v7 # TEMPORARY (notify branch)
+        if: always()
+        with:
+          name: notify-macos-shots
+          path: ${{ runner.temp }}/shots
       # The desktop as the failing case left it, to tell a focus problem from a load problem.
       - if: failure()
         run: screencapture -x "$RUNNER_TEMP/screen.png"
