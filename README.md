@@ -224,7 +224,7 @@ page over the accessibility bus, never the clipboard, so launch mode starts the 
 accessibility on. Attach mode drives the browser you already run, which has to have started with
 accessibility on (on GNOME, `gsettings set org.gnome.desktop.interface toolkit-accessibility true`,
 then restart the browser); ssoxy refuses otherwise. It types only while that browser's window is the
-active one, and stops if focus moves. See [ADR 0008](docs/adr/0008-wayland-screen-methods.md).
+active one, and stops if focus moves. See [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
 When ssoxy finds no session, it stops and lists every profile it checked and what went
 wrong with each. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
@@ -305,7 +305,7 @@ what it does on your machine, and each is its own binary. The release packages a
   the accessibility bus instead, and the clipboard is never involved. Verified end to end in a
   Windows VM, locally and on CI, on a hosted macOS runner, and in GNOME and KDE Plasma containers;
   see [ADR 0006](docs/adr/0006-screen-automation.md) and
-  [ADR 0008](docs/adr/0008-wayland-screen-methods.md).
+  [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 - `ssoxy-capture` (experimental): copy the session once on screen, in your own browser, through its
   DevTools ("Copy as cURL" on the page's request), then replay it for every method, not only GET. It
   gets `HttpOnly` cookies without reading the cookie store, but only the ones the browser sends to the

@@ -374,7 +374,7 @@ experimental.
 - Linux, on Wayland, reads the same page another way: keys go through the desktop's RemoteDesktop
   portal, and the window title, the address bar and the page text are read over AT-SPI, so nothing
   passes through the clipboard. It passes the same cases in GNOME and KDE Plasma containers, locally
-  and on CI. ADR 0008 records that design; X11 is not supported.
+  and on CI. ADR 0009 records that design; X11 is not supported.
 
 ## How the four methods compare
 
@@ -384,7 +384,7 @@ experimental.
 | 2. Companion extension | The browser's cookies API, sent over native messaging | the browser's extension install and permission prompt | none | high, structured | partly; install and icon are visible, the read is not |
 | 3. DevTools Protocol client | Calls the cookie APIs over the protocol | a debug endpoint and its own consent step; blocked on the default profile from Chrome 136 | none | high, structured | can be, with a visible window |
 | 4a. Read the cookie off the screen | OCR or clipboard-copy the value from the DevTools panel | OS screen-capture and input grants | macOS and Wayland yes; Windows and X11 no | not viable; OCR lossy, panel copy unreliable, per-version UI | yes |
-| 4b. Fetch the response via the address bar | Type `view-source:<url>`, copy the body with the browser's own select-all | OS input-control grant only, no screen capture | macOS and Wayland (input only); Windows and X11 no | envelope is narrow (GET, body only, slow); read verified end to end via clipboard on Windows (local + CI VM e2e) and macOS (hosted macOS runner), and via AT-SPI on Linux Wayland (GNOME and KDE containers, ADR 0008) | yes, every navigation |
+| 4b. Fetch the response via the address bar | Type `view-source:<url>`, copy the body with the browser's own select-all | OS input-control grant only, no screen capture | macOS and Wayland (input only); Windows and X11 no | envelope is narrow (GET, body only, slow); read verified end to end via clipboard on Windows (local + CI VM e2e) and macOS (hosted macOS runner), and via AT-SPI on Linux Wayland (GNOME and KDE containers, ADR 0009) | yes, every navigation |
 
 Method 1 is the most robust and the least visible, and hits the Windows App-Bound wall and the
 locked-database problem. Method 2 is robust and reaches the live logged-in profile, at the cost of an

@@ -92,7 +92,7 @@ identity yet, so expect the prompt after each update.
 ## The screen method on Linux (Wayland)
 
 `ssoxy-ui` on Linux types through the desktop's RemoteDesktop portal and reads the browser over
-the accessibility bus (AT-SPI). See [ADR 0008](docs/adr/0008-wayland-screen-methods.md).
+the accessibility bus (AT-SPI). See [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
 - The desktop asks before ssoxy may type, in its own dialog, and ssoxy asks for the keyboard only,
   never the pointer or the screen. ssoxy never answers or hides that dialog.

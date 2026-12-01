@@ -1,7 +1,7 @@
 //! Linux implementation of the screen method, for Wayland desktops: type `view-source:<url>` into
 //! the address bar through the desktop's RemoteDesktop portal ([`input`]), and read everything back
 //! through the browser's accessibility tree ([`a11y`]): the window title to confirm the page, the
-//! address bar to check the typed URL before Enter, and the page text itself. See ADR 0008.
+//! address bar to check the typed URL before Enter, and the page text itself. See ADR 0009.
 //!
 //! Wayland lets no program see another's windows or focus, so AT-SPI, the accessibility bus screen
 //! readers use, is how this knows that the browser window is the one in front (its frame is
