@@ -118,8 +118,8 @@ to know something:
 
 - when you must act: it stopped (with the fix, such as logging in or quitting the browser), or your
   session expired and it opened the login page;
-- before `ssoxy-ui` or `ssoxy-capture` takes the keyboard and mouse, 5 seconds ahead so you can let
-  go, and after, with what it got (the site, and the cookie names for `ssoxy-capture`, never values).
+- before `ssoxy-ui` or `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, and
+  after, with what it got (the site, and the cookie names for `ssoxy-capture`, never values).
 
 The other methods stay quiet while they work. Every message is also a line on stderr. Turn
 notifications off with `--notify never` or `SSOXY_NOTIFY=never`; they are off when `CI` is set,

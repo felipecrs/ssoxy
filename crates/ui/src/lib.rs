@@ -58,7 +58,7 @@ impl ScreenUpstream {
     }
 }
 
-/// The reads since ssoxy last announced it would take the keyboard and mouse, so that a run of reads
+/// The reads since ssoxy last announced it would take the keyboard, so that a run of reads
 /// shows one heads-up before and one report after, not one of each per read.
 #[derive(Default)]
 struct Takeover {
@@ -134,8 +134,8 @@ impl Upstream for ScreenUpstream {
         let fetched = tokio::task::spawn_blocking(move || {
             if announce {
                 notify::heads_up(&format!(
-                    "about to use the keyboard and mouse to read {site}; let go of them until \
-                     ssoxy says it is done"
+                    "about to type into the browser to read {site}; leave the keyboard and mouse \
+                     alone until ssoxy says it is done"
                 ));
             }
             screen::fetch(&url, &opts)

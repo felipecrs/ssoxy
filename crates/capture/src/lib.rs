@@ -65,8 +65,8 @@ impl CookieSource for CaptureSource {
         let site = self.opts.capture_url.origin().ascii_serialization();
         let name = browser_name(self.opts.browser);
         notify::heads_up(&format!(
-            "about to use the keyboard and mouse for a few seconds to copy your {site} session \
-             from {name}; let go of them until ssoxy says it is done"
+            "about to type into {name} for a few seconds to copy your {site} session; leave the \
+             keyboard and mouse alone until ssoxy says it is done"
         ));
         let found = self.copy(target);
         *last = Some(Instant::now());

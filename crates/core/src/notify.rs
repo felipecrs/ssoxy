@@ -1,6 +1,6 @@
 //! Tell the user what they must know while ssoxy runs: that an on-screen method is about to take the
-//! keyboard and mouse, that it gave them back and what it got, and that they must act (log in, quit
-//! the browser, allow DevTools, ...).
+//! keyboard, that it gave it back and what it got, and that they must act (log in, quit the browser,
+//! allow DevTools, ...).
 //!
 //! An MCP host starts ssoxy in the background and usually hides its stderr. So every message is a
 //! line on stderr, always, and also a desktop notification unless `--notify` / `SSOXY_NOTIFY` turns
@@ -57,13 +57,10 @@ pub fn tell(status: &str, msg: &str) -> Option<JoinHandle<()>> {
     desktop(status, msg)
 }
 
-/// Warn that ssoxy is about to take the keyboard and mouse, then, when the warning went to the
+/// Warn that ssoxy is about to take the keyboard, then, when the warning went to the
 /// desktop, wait [`COUNTDOWN`] so the user can let go. Blocking.
 pub fn heads_up(msg: &str) {
-    let status = format!(
-        "takes the keyboard and mouse in {} seconds",
-        COUNTDOWN.as_secs()
-    );
+    let status = format!("takes the keyboard in {} seconds", COUNTDOWN.as_secs());
     if tell(&status, msg).is_some() {
         std::thread::sleep(COUNTDOWN);
     }

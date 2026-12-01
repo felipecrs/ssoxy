@@ -7,8 +7,8 @@ Status: proposed (2026-12-01).
 An MCP host starts ssoxy in the background and usually hides its stderr, which is where ssoxy says
 everything. Two kinds of message get lost that way:
 
-- The screen methods (`ssoxy-ui`, ADR 0006, and `ssoxy-capture`, ADR 0007) take the keyboard and
-  mouse with no warning: at start, which the host may trigger while the user is typing, and again
+- The screen methods (`ssoxy-ui`, ADR 0006, and `ssoxy-capture`, ADR 0007) take the keyboard with
+  no warning: at start, which the host may trigger while the user is typing, and again
   when a session needs refreshing. Keystrokes the user types meanwhile land in the browser, or ssoxy's
   land in the user's app.
 - When the user must act (no session, the session expired and the login page opened, the browser has
@@ -20,7 +20,7 @@ everything. Two kinds of message get lost that way:
 Every such message stays a line on stderr and is also shown as a desktop notification, from
 `ssoxy-core`'s `notify` module, since every method needs the failure notices:
 
-- Before a screen method takes the keyboard and mouse, a heads-up, then a 5-second wait so the user
+- Before a screen method takes the keyboard, a heads-up, then a 5-second wait so the user
   can let go. `ssoxy-capture` announces each capture (at start and on refresh, at most one a minute).
   `ssoxy-ui` drives the browser once per request, so it announces the first read of a run and reports
   when the screen has been idle for 10 seconds: one heads-up and one report per run of reads, not
