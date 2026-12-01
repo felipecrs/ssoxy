@@ -1,0 +1,50 @@
+name: e2e-macos-capture
+# Runs ssoxy-capture's live cases end to end on a hosted macOS runner: launch Chrome (or start it and
+# attach), open DevTools, copy the page's request as cURL, and replay the cookies through the proxy,
+# all against the fake upstream on the runner's loopback with throwaway profiles. See
+# docs/e2e-tests.md.
+#
+# No VM is involved. A hosted macOS runner is Apple hardware with a logged-in desktop session, and its
+# image grants Accessibility to the runner agent and /bin/bash in TCC
+# (actions/runner-images: images/macos/scripts/build/configure-tccdb-macos.sh), which is the grant
+# typing into Chrome and reading its accessibility tree need.
+on:
+  pull_request:
+    paths:
+      - crates/core/**
+      - crates/capture/**
+      - crates/ui/**
+      - e2e/**
+      - Cargo.lock
+      - .github/workflows/e2e-macos-capture.yml
+  workflow_dispatch:
+jobs:
+  e2e:
+    # Apple silicon only: mise.toml's build cache (mr-boxington) ships no Intel macOS build.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      # Launch mode looks for Chrome in /Applications. Install it only if the image drops it, and log
+      # the version the cases ran against.
+      - run: |
+          test -d "/Applications/Google Chrome.app" || brew install --cask google-chrome
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
+      - run: mise exec -- cargo build --package ssoxy-capture --locked
+      # GitHub sets CI, which the cases require before they launch Chrome and take the keyboard.
+      - name: Run the capture cases
+        env:
+          SSOXY_CAPTURE_BIN: ${{ github.workspace }}/target/debug/ssoxy-capture
+        run: mise exec -- cargo test --package ssoxy-e2e --locked -- capture::
+      # The desktop as the run left it, to tell a focus problem from a load problem.
+      - if: failure()
+        run: screencapture -x "$RUNNER_TEMP/screen.png"
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-macos-capture-screen
+          path: ${{ runner.temp }}/screen.png

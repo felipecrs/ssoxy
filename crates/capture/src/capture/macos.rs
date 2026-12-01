@@ -1,0 +1,673 @@
+//! macOS driver for the visible capture, as measured on Chrome 158 on a hosted macOS runner (ADR
+//! 0007). Same flow as the Windows one: own a browser window, open DevTools on the Network panel,
+//! hard-reload, right-click down the Name column until a row's menu opens, and choose "Copy as
+//! cURL" by name.
+//!
+//! Keys and clicks go through `enigo`, which needs the Accessibility grant and shows the system's
+//! prompt when it is missing. Everything else goes through the Accessibility API (AXUIElement):
+//! the frontmost check, the window's title, and Chrome's native context menus, which are AX menus
+//! even though page and DevTools content are not by default. To find where DevTools is drawn, ssoxy
+//! asks Chrome to build web-content accessibility (`AXEnhancedUserInterface`, as VoiceOver does);
+//! DevTools' web area then shows up with its `devtools://` URL and frame, and the page's beside it.
+use crate::capture::{
+    CaptureOptions, Captured, Rect, browser_name, devtools_area, is_copy_as_curl_bash, scan_points,
+};
+use crate::curl;
+use anyhow::{Context, Result, anyhow, bail};
+use arboard::Clipboard;
+use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, NewConError, Settings};
+use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFRetained, CFString, CFType, CFURL, CGPoint, CGSize,
+};
+use ssoxy_core::config::BrowserKind;
+use ssoxy_ui::screen::clipboard_sentinel;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::ptr::NonNull;
+use std::time::{Duration, Instant};
+
+const POLL: Duration = Duration::from_millis(300);
+/// How long a right-click gets to open a menu before the scan moves on.
+const MENU_WAIT: Duration = Duration::from_millis(700);
+
+pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
+    // Without the Accessibility grant macOS drops synthetic input silently, so stop here.
+    input()?;
+    limit_ax_wait();
+    let mut child: Option<Child> = None;
+    let mut opened: Option<CFRetained<AXUIElement>> = None;
+    let mut attached: Option<i32> = None;
+    let result = (|| -> Result<Captured> {
+        let front = if opts.launch {
+            let c = launch(opts.browser, opts.user_data_dir.as_deref(), "about:blank")?;
+            let pid = i32::try_from(c.id()).context("browser PID out of range")?;
+            child = Some(c);
+            // Let the new window come up before bringing it to the front.
+            std::thread::sleep(Duration::from_millis(1500));
+            focus_launched_app(pid, opts)?;
+            Front { pid, reclaim: true }
+        } else {
+            let pid = open_window_in_running_browser(opts, &mut opened)?;
+            attached = Some(pid);
+            Front {
+                pid,
+                reclaim: false,
+            }
+        };
+        set_web_accessibility(front.pid, true);
+        drive(front, opts)
+    })();
+    // Attach mode closes the window it opened and turns web accessibility back off in the user's
+    // browser; launch mode ends the browser it started.
+    if let Some(w) = opened {
+        press(&w, "AXCloseButton");
+    }
+    if let Some(pid) = attached {
+        set_web_accessibility(pid, false);
+    }
+    if let Some(mut c) = child {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    result
+}
+
+/// Navigate the frontmost window to the capture URL, open DevTools on the Network panel, reload so
+/// the request is recorded with the headers actually sent, and copy that request as cURL.
+fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
+    let name = browser_name(opts.browser);
+    let step = Duration::from_secs(opts.timeout.max(1));
+    let window =
+        focused_window(front.pid).ok_or_else(|| anyhow!("{name} has no window to drive"))?;
+
+    let before = title(&window).unwrap_or_default();
+    front.ensure()?;
+    command(&[Key::Meta], 'l')?;
+    type_text(opts.capture_url.as_str())?;
+    // Typing takes a moment: check again before Return, which in a terminal would run a command.
+    front.ensure()?;
+    tap(Key::Return)?;
+    wait_for_new_stable_title(&window, &before, Instant::now() + step).ok_or_else(|| {
+        anyhow!(
+            "{name} did not finish loading {} within {}s",
+            opts.capture_url,
+            opts.timeout
+        )
+    })?;
+
+    // Cmd+Option+I opens DevTools. It is found by its web area's `devtools://` URL, docked in this
+    // window or in a window of its own; that also tells ssoxy DevTools is allowed.
+    front.ensure()?;
+    command(&[Key::Meta, Key::Option], 'i')?;
+    let (devtools_window, devtools) =
+        wait_for(Instant::now() + step, || find_devtools(front.pid, &window)).ok_or_else(|| {
+            anyhow!(
+                "DevTools did not open in {name} within {}s. It may be turned off by policy \
+                 (DeveloperToolsAvailability), which this method needs",
+                opts.timeout
+            )
+        })?;
+    std::thread::sleep(Duration::from_millis(2000));
+
+    // The command menu's "Show Network" opens the Network panel wherever DevTools was left.
+    front.ensure()?;
+    command(&[Key::Meta, Key::Shift], 'p')?;
+    std::thread::sleep(Duration::from_millis(800));
+    front.ensure()?;
+    type_text("Show Network")?;
+    std::thread::sleep(Duration::from_millis(800));
+    front.ensure()?;
+    tap(Key::Return)?;
+    std::thread::sleep(Duration::from_millis(1500));
+    // Cmd+Shift+R in DevTools hard-reloads the inspected page, past the cache and any service
+    // worker, so the request is recorded from its start with the headers the browser sent.
+    front.ensure()?;
+    command(&[Key::Meta, Key::Shift], 'r')?;
+    std::thread::sleep(Duration::from_millis(2500));
+
+    // Measure only now: the reload replaces the page's web area.
+    let dt = frame(&devtools).ok_or_else(|| anyhow!("DevTools closed during the capture"))?;
+    let page = web_areas(&devtools_window)
+        .into_iter()
+        .filter(|a| !is_devtools(a))
+        .filter_map(|a| frame(&a))
+        .max_by_key(|r| i64::from(r.right - r.left) * i64::from(r.bottom - r.top));
+    let area = devtools_area(dt, page);
+
+    let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
+    let result = copy_first_row(&mut clip, front, area, opts, step);
+    // The command holds the session cookies: never leave it on the clipboard. Universal Clipboard
+    // may have offered it to the user's other devices for that moment; clearing withdraws it.
+    let _ = clip.clear();
+    result
+}
+
+/// Right-click down the Name column until a request row's menu opens and copy that row, the
+/// reloaded page's request, as cURL. Same decisions as on Windows.
+fn copy_first_row(
+    clip: &mut Clipboard,
+    front: Front,
+    area: Rect,
+    opts: &CaptureOptions,
+    step: Duration,
+) -> Result<Captured> {
+    let app = app(front.pid);
+    let points: Vec<_> = scan_points(area).collect();
+    let mut recopied = false;
+    let mut i = 0;
+    while let Some(&(x, y)) = points.get(i) {
+        front.ensure()?;
+        // Only click where the browser is on top: never into an overlay or another app.
+        if element_pid_at(x, y) != Some(front.pid) {
+            bail!("another window covers DevTools, so ssoxy stopped rather than click into it");
+        }
+        right_click(x, y)?;
+        let Some(items) = wait_for(Instant::now() + MENU_WAIT, || menu_items(&app)) else {
+            i += 1;
+            continue;
+        };
+        // Only a request row's menu has a "Copy" submenu; a text field's "Copy" is a plain item.
+        let Some(copy) = items
+            .iter()
+            .find(|e| title(e).as_deref() == Some("Copy") && !children(e).is_empty())
+        else {
+            // Close it through AX: Escape with no menu open would toggle DevTools' drawer.
+            if let Some(any) = items.first() {
+                // SAFETY: a plain action call on a live element.
+                let _ = unsafe { any.perform_action(&CFString::from_static_str("AXCancel")) };
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            i += 1;
+            continue;
+        };
+
+        let sentinel = clipboard_sentinel();
+        clip.set_text(sentinel.as_str())
+            .context("could not arm the clipboard sentinel")?;
+        // SAFETY: plain action calls on live menu items.
+        let pressed = unsafe { copy.perform_action(&CFString::from_static_str("AXPress")) };
+        if pressed != AXError::Success {
+            bail!("opening DevTools' Copy submenu failed ({pressed:?})");
+        }
+        let item = wait_for(Instant::now() + step, || {
+            menu_items(&app)?
+                .into_iter()
+                .find(|e| title(e).is_some_and(|t| is_copy_as_curl_bash(&t)))
+        })
+        .ok_or_else(|| {
+            anyhow!("DevTools' Copy submenu had no \"Copy as cURL\" (is DevTools in English?)")
+        })?;
+        let pressed = unsafe { item.perform_action(&CFString::from_static_str("AXPress")) };
+        if pressed != AXError::Success {
+            bail!("choosing Copy as cURL failed ({pressed:?})");
+        }
+        let copied = wait_for(Instant::now() + step, || {
+            clip.get_text()
+                .ok()
+                .filter(|t| t != &sentinel && !t.trim().is_empty())
+        })
+        .ok_or_else(|| anyhow!("DevTools' Copy as cURL put nothing on the clipboard"))?;
+        let request = curl::parse(&copied)?;
+        if !curl::is_same_origin(&request, &opts.capture_url) {
+            return Ok(Captured::Redirected(request.url.origin()));
+        }
+        match request.cookie_header {
+            Some(header) => return Ok(Captured::Cookies(header)),
+            // Provisional headers until the network stack reports what it sent: copy it once more.
+            None if !recopied => {
+                recopied = true;
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            None => return Ok(Captured::NoCookies),
+        }
+    }
+    bail!(
+        "found no request in DevTools' Network panel for {}",
+        opts.capture_url
+    )
+}
+
+/// The items of the context menus the browser has open, or `None` if it has none. Context menus
+/// are AX menus directly under the app; the menu bar and the windows (where page content lives) are
+/// never searched.
+fn menu_items(app: &AXUIElement) -> Option<Vec<CFRetained<AXUIElement>>> {
+    let mut items = Vec::new();
+    let mut stack: Vec<_> = children(app)
+        .into_iter()
+        .filter(|c| role(c).as_deref() == Some("AXMenu"))
+        .collect();
+    while let Some(e) = stack.pop() {
+        if role(&e).as_deref() == Some("AXMenuItem") {
+            items.push(e.clone());
+        }
+        stack.extend(children(&e));
+    }
+    (!items.is_empty()).then_some(items)
+}
+
+/// DevTools' web area and the window it is in: the capture window when docked, or a window titled
+/// "DevTools" when not.
+fn find_devtools(
+    pid: i32,
+    window: &AXUIElement,
+) -> Option<(CFRetained<AXUIElement>, CFRetained<AXUIElement>)> {
+    let windows = copy_attr(&app(pid), "AXWindows")
+        .and_then(|v| v.downcast::<CFArray>().ok())
+        .map(|a| unsafe { a.cast_unchecked::<AXUIElement>() }.to_vec())
+        .unwrap_or_default();
+    windows
+        .into_iter()
+        .filter(|w| **w == *window || title(w).is_some_and(|t| t.starts_with("DevTools")))
+        .find_map(|w| {
+            let dt = web_areas(&w).into_iter().find(is_devtools)?;
+            Some((w, dt))
+        })
+}
+
+fn is_devtools(area: &CFRetained<AXUIElement>) -> bool {
+    copy_attr(area, "AXURL")
+        .and_then(|v| v.downcast::<CFURL>().ok())
+        .is_some_and(|u| u.string().to_string().starts_with("devtools://"))
+}
+
+/// The web areas (pages, DevTools) under `window`. They sit a few groups deep, and DevTools' own
+/// content is never descended into.
+fn web_areas(window: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {
+    let mut found = Vec::new();
+    let mut stack: Vec<(CFRetained<AXUIElement>, u32)> =
+        children(window).into_iter().map(|c| (c, 1)).collect();
+    while let Some((e, depth)) = stack.pop() {
+        if role(&e).as_deref() == Some("AXWebArea") {
+            found.push(e);
+        } else if depth < 12 {
+            stack.extend(children(&e).into_iter().map(|c| (c, depth + 1)));
+        }
+    }
+    found
+}
+
+/// Ask Chrome to build (or drop) web-content accessibility, as an assistive app would. Measured on
+/// the hosted runner, DevTools' web area appeared only after this.
+fn set_web_accessibility(pid: i32, on: bool) {
+    let app = app(pid);
+    for attr in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+        // SAFETY: both attributes take a CFBoolean; an app that does not know one ignores it.
+        let _ = unsafe { app.set_attribute_value(&CFString::from_str(attr), CFBoolean::new(on)) };
+    }
+}
+
+/// Attach mode: ask the running browser for a new window by starting it again with `--new-window`
+/// (and the same `--user-data-dir`, if it runs on one), which hands the request to the running
+/// instance, then bring that window to the front. No key goes into any window of the user's.
+fn open_window_in_running_browser(
+    opts: &CaptureOptions,
+    opened: &mut Option<CFRetained<AXUIElement>>,
+) -> Result<i32> {
+    let name = browser_name(opts.browser);
+    let pids = browser_pids(opts.browser);
+    let known: Vec<_> = pids.iter().flat_map(|&p| windows_of(p)).collect();
+    if pids.is_empty() {
+        bail!("{name} is not running; start it and log in, or use --launch");
+    }
+    let mut handoff = launch(opts.browser, opts.user_data_dir.as_deref(), "about:blank")?;
+    let deadline = Instant::now() + Duration::from_secs(opts.timeout.max(1));
+    let new = wait_for(deadline, || {
+        browser_pids(opts.browser).into_iter().find_map(|p| {
+            windows_of(p)
+                .into_iter()
+                .find(|w| !known.contains(w))
+                .map(|w| (p, w))
+        })
+    })
+    .ok_or_else(|| anyhow!("{name} did not open a new window for the capture"));
+    // A hand-off exits at once. A window owned by the process ssoxy started means the browser
+    // started a second instance instead, on a profile directory with no session: stop it.
+    if new
+        .as_ref()
+        .is_ok_and(|(p, _)| u32::try_from(*p).is_ok_and(|p| p == handoff.id()))
+    {
+        let _ = handoff.kill();
+        let _ = handoff.wait();
+        bail!(
+            "{name} started a second instance instead of opening a window in the running one; \
+             pass --user-data-dir with the profile directory the running {name} uses"
+        );
+    }
+    let _ = handoff.try_wait();
+    let (pid, window) = new?;
+    *opened = Some(window.clone());
+    // SAFETY: AXRaise on a live window; AXFrontmost takes a CFBoolean.
+    let _ = unsafe { window.perform_action(&CFString::from_static_str("AXRaise")) };
+    wait_for(deadline, || {
+        bring_to_front(pid);
+        (is_frontmost(pid) && focused_window(pid).is_some_and(|f| f == window)).then_some(())
+    })
+    .ok_or_else(|| anyhow!("{name}'s new window did not come to the front"))?;
+    Ok(pid)
+}
+
+fn windows_of(pid: i32) -> Vec<CFRetained<AXUIElement>> {
+    copy_attr(&app(pid), "AXWindows")
+        .and_then(|v| v.downcast::<CFArray>().ok())
+        .map(|a| unsafe { a.cast_unchecked::<AXUIElement>() }.to_vec())
+        .unwrap_or_default()
+}
+
+/// Open `login_url` in the browser the capture reads, handed to the running one or started on the
+/// `--user-data-dir` profile, rather than the system default browser.
+pub(crate) fn open_login(opts: &CaptureOptions, login_url: &url::Url) {
+    if let Ok(mut c) = launch(
+        opts.browser,
+        opts.user_data_dir.as_deref(),
+        login_url.as_str(),
+    ) {
+        let _ = c.try_wait();
+    }
+}
+
+/// The browser app the keys go to, and whether ssoxy may bring it back to the front.
+#[derive(Clone, Copy)]
+struct Front {
+    pid: i32,
+    /// Launch mode owns the browser it opened, so it may take the front back after a transient
+    /// focus steal. Attach mode runs on the user's desktop and just stops.
+    reclaim: bool,
+}
+
+impl Front {
+    fn ensure(self) -> Result<()> {
+        if is_frontmost(self.pid) {
+            return Ok(());
+        }
+        if self.reclaim {
+            bring_to_front(self.pid);
+            std::thread::sleep(POLL);
+            if is_frontmost(self.pid) {
+                return Ok(());
+            }
+        }
+        bail!(
+            "the browser is no longer the frontmost app, so ssoxy stopped rather than send keys or \
+             clicks to another app; leave it alone while the capture runs"
+        );
+    }
+}
+
+/// An input injector, or a clear error when macOS has not granted Accessibility. `enigo` shows the
+/// system's own permission prompt the first time; ssoxy never grants or bypasses it.
+fn input() -> Result<Enigo> {
+    Enigo::new(&Settings::default()).map_err(|e| match e {
+        NewConError::NoPermission => anyhow!(
+            "macOS has not given this program the Accessibility permission, which driving the \
+             browser needs. Allow the app you run ssoxy-capture from (your terminal) in System \
+             Settings > Privacy & Security > Accessibility, then run it again."
+        ),
+        e => anyhow!("could not start input injection: {e}"),
+    })
+}
+
+/// Press `key` with `modifiers` held. enigo sends the modifiers as real key events, so they are
+/// released afterwards (a modifier sent as a flag alone stays "held" for later keys).
+fn command(modifiers: &[Key], key: char) -> Result<()> {
+    let mut e = input()?;
+    let fail = |err| anyhow!("key event failed: {err}");
+    for m in modifiers {
+        e.key(*m, Direction::Press).map_err(fail)?;
+    }
+    let r = e.key(Key::Unicode(key), Direction::Click).map_err(fail);
+    for m in modifiers.iter().rev() {
+        let _ = e.key(*m, Direction::Release);
+    }
+    r
+}
+
+fn tap(key: Key) -> Result<()> {
+    input()?
+        .key(key, Direction::Click)
+        .map_err(|e| anyhow!("key event failed: {e}"))
+}
+
+fn type_text(text: &str) -> Result<()> {
+    input()?
+        .text(text)
+        .map_err(|e| anyhow!("typing failed: {e}"))
+}
+
+/// Right-click at a point in screen coordinates, the ones AX frames use.
+fn right_click(x: i32, y: i32) -> Result<()> {
+    let mut e = input()?;
+    e.move_mouse(x, y, Coordinate::Abs)
+        .map_err(|err| anyhow!("moving the mouse failed: {err}"))?;
+    e.button(Button::Right, Direction::Click)
+        .map_err(|err| anyhow!("mouse click failed: {err}"))
+}
+
+/// The process owning the element on screen at a point.
+fn element_pid_at(x: i32, y: i32) -> Option<i32> {
+    let mut found: *const AXUIElement = std::ptr::null();
+    // SAFETY: the system-wide element is always valid; on success `found` holds a +1 reference.
+    let err = unsafe {
+        AXUIElement::new_system_wide().copy_element_at_position(
+            x as f32,
+            y as f32,
+            NonNull::from(&mut found),
+        )
+    };
+    if err != AXError::Success {
+        return None;
+    }
+    let element = unsafe { CFRetained::from_raw(NonNull::new(found.cast_mut())?) };
+    let mut pid = 0;
+    // SAFETY: `pid` is a valid out-pointer.
+    (unsafe { element.pid(NonNull::from(&mut pid)) } == AXError::Success).then_some(pid)
+}
+
+/// Start the browser binary inside its app bundle directly (not through `open`), so the child's PID
+/// is the browser process when it starts a new instance.
+fn launch(kind: BrowserKind, user_data_dir: Option<&Path>, url: &str) -> Result<Child> {
+    let exe = browser_exe(kind)?;
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg(url)
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--new-window")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(dir) = user_data_dir {
+        cmd.arg(format!("--user-data-dir={}", dir.display()));
+    }
+    cmd.spawn()
+        .with_context(|| format!("launching {}", exe.display()))
+}
+
+/// Wait for the launched browser to show a window, then bring it to the front.
+fn focus_launched_app(pid: i32, opts: &CaptureOptions) -> Result<()> {
+    let name = browser_name(opts.browser);
+    let deadline = Instant::now() + Duration::from_secs(opts.timeout.max(1));
+    wait_for(deadline, || focused_window(pid))
+        .ok_or_else(|| anyhow!("the launched {name} never showed a window to drive"))?;
+    wait_for(deadline, || {
+        bring_to_front(pid);
+        is_frontmost(pid).then_some(())
+    })
+    .ok_or_else(|| anyhow!("could not bring the launched {name} to the front"))
+}
+
+/// The accessibility object for app `pid`.
+fn app(pid: i32) -> CFRetained<AXUIElement> {
+    // SAFETY: AXUIElementCreateApplication accepts any PID; a dead one yields failing calls.
+    unsafe { AXUIElement::new_application(pid) }
+}
+
+/// Cut the accessibility messaging timeout to one second process-wide, so a busy browser cannot
+/// hold a poll past its deadline.
+fn limit_ax_wait() {
+    // SAFETY: the system-wide element is always valid, and this is a plain setter.
+    let _ = unsafe { AXUIElement::new_system_wide().set_messaging_timeout(1.0) };
+}
+
+/// Ask app `pid` to become frontmost through its `AXFrontmost`.
+fn bring_to_front(pid: i32) {
+    // SAFETY: AXFrontmost takes a CFBoolean.
+    let _ = unsafe {
+        app(pid).set_attribute_value(
+            &CFString::from_static_str("AXFrontmost"),
+            CFBoolean::new(true),
+        )
+    };
+}
+
+/// Whether app `pid` is frontmost, asked of the app itself (the system-wide focused app failed on
+/// the hosted runner; see `ssoxy-ui`'s macOS backend).
+fn is_frontmost(pid: i32) -> bool {
+    copy_attr(&app(pid), "AXFrontmost")
+        .and_then(|v| v.downcast::<CFBoolean>().ok())
+        .is_some_and(|v| v.as_bool())
+}
+
+fn focused_window(pid: i32) -> Option<CFRetained<AXUIElement>> {
+    copy_attr(&app(pid), "AXFocusedWindow")?
+        .downcast::<AXUIElement>()
+        .ok()
+}
+
+/// The PIDs of running `kind` browser processes, by the path of their executable (libproc).
+fn browser_pids(kind: BrowserKind) -> Vec<i32> {
+    let exe = format!("/{0}.app/Contents/MacOS/{0}", app_name(kind));
+    // SAFETY: with a null buffer, proc_listallpids returns how many processes there are.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let mut pids = vec![0i32; usize::try_from(count).unwrap_or(0) + 64];
+    let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(0);
+    // SAFETY: the buffer is `bytes` long, and the call writes at most that many.
+    let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(listed).unwrap_or(0));
+    pids.retain(|&pid| {
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the buffer is PROC_PIDPATHINFO_MAXSIZE long, as proc_pidpath requires.
+        let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        usize::try_from(len).is_ok_and(|len| path[..len].ends_with(exe.as_bytes()))
+    });
+    pids
+}
+
+/// The page finished loading when the window title has moved off `before` and holds across two
+/// polls.
+fn wait_for_new_stable_title(window: &AXUIElement, before: &str, deadline: Instant) -> Option<()> {
+    let mut prev: Option<String> = None;
+    wait_for(deadline, || {
+        let now = title(window).unwrap_or_default();
+        let settled = now != before && prev.as_deref() == Some(now.as_str());
+        prev = Some(now);
+        settled.then_some(())
+    })
+}
+
+/// An attribute's value, or `None` when the element has no such attribute or no value for it.
+fn copy_attr(element: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
+    let mut value: *const CFType = std::ptr::null();
+    // SAFETY: `value` is a valid out-pointer; on success it holds a +1 reference that `from_raw`
+    // takes ownership of.
+    let err = unsafe {
+        element.copy_attribute_value(&CFString::from_str(name), NonNull::from(&mut value))
+    };
+    if err != AXError::Success {
+        return None;
+    }
+    NonNull::new(value.cast_mut()).map(|v| unsafe { CFRetained::from_raw(v) })
+}
+
+fn children(element: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {
+    copy_attr(element, "AXChildren")
+        .and_then(|v| v.downcast::<CFArray>().ok())
+        // SAFETY: AXChildren is an array of AXUIElements.
+        .map(|a| unsafe { a.cast_unchecked::<AXUIElement>() }.to_vec())
+        .unwrap_or_default()
+}
+
+fn string_attr(element: &AXUIElement, name: &str) -> Option<String> {
+    copy_attr(element, name)?
+        .downcast::<CFString>()
+        .ok()
+        .map(|s| s.to_string())
+}
+
+fn title(element: &AXUIElement) -> Option<String> {
+    string_attr(element, "AXTitle")
+}
+
+fn role(element: &AXUIElement) -> Option<String> {
+    string_attr(element, "AXRole")
+}
+
+/// Press the window's own button named `subrole_button` (`AXCloseButton`), if it has one.
+fn press(window: &AXUIElement, button: &str) {
+    if let Some(b) = copy_attr(window, button).and_then(|v| v.downcast::<AXUIElement>().ok()) {
+        // SAFETY: a plain action call on a live button.
+        let _ = unsafe { b.perform_action(&CFString::from_static_str("AXPress")) };
+    }
+}
+
+/// An element's screen frame, from its `AXPosition` and `AXSize`.
+fn frame(element: &AXUIElement) -> Option<Rect> {
+    let pos = copy_attr(element, "AXPosition")?
+        .downcast::<AXValue>()
+        .ok()?;
+    let size = copy_attr(element, "AXSize")?.downcast::<AXValue>().ok()?;
+    let mut p = CGPoint::default();
+    let mut s = CGSize::default();
+    // SAFETY: each pointer matches the value type asked for.
+    let ok = unsafe {
+        pos.value(AXValueType::CGPoint, NonNull::from(&mut p).cast())
+            && size.value(AXValueType::CGSize, NonNull::from(&mut s).cast())
+    };
+    ok.then_some(Rect {
+        left: p.x as i32,
+        top: p.y as i32,
+        right: (p.x + s.width) as i32,
+        bottom: (p.y + s.height) as i32,
+    })
+}
+
+/// Poll `f` until it returns `Some`, or the deadline passes.
+fn wait_for<T>(deadline: Instant, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    loop {
+        if let Some(v) = f() {
+            return Some(v);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// The app bundle name of `kind`, as installed in `/Applications`.
+fn app_name(kind: BrowserKind) -> &'static str {
+    match kind {
+        BrowserKind::Chrome => "Google Chrome",
+        BrowserKind::Edge => "Microsoft Edge",
+        BrowserKind::Brave => "Brave Browser",
+        BrowserKind::Chromium => "Chromium",
+        BrowserKind::Vivaldi => "Vivaldi",
+    }
+}
+
+/// First existing executable for `kind` in `/Applications` or `~/Applications`.
+fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
+    let app = app_name(kind);
+    let rel = format!("{app}.app/Contents/MacOS/{app}");
+    let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
+    [Some(PathBuf::from("/Applications")), home]
+        .into_iter()
+        .flatten()
+        .map(|base| base.join(&rel))
+        .find(|p| p.is_file())
+        .with_context(|| {
+            format!(
+                "could not find {} in /Applications or ~/Applications",
+                browser_name(kind)
+            )
+        })
+}

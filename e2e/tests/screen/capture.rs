@@ -1,6 +1,8 @@
 //! Live end-to-end checks for `ssoxy-capture`, the visible-capture method: drive a real Chrome's
-//! DevTools to copy the session's `Cookie` header, then replay it through the proxy. Same harness
-//! and guards as the screen read next door (a VM, `CI` set, one browser drive at a time).
+//! DevTools to copy the session's `Cookie` header, then replay it through the proxy. Same guards as
+//! the screen read next door (`CI` set, one browser drive at a time). On Windows they run in the VM
+//! through `mise run e2e`; on macOS directly on a hosted runner
+//! (.github/workflows/e2e-macos-capture.yml).
 //!
 //! The fake upstream's `/login` sets an `HttpOnly` session cookie (`sid`) and a persistent one
 //! (`keep`). Capturing on `/login` means the browser's reload of that page carries both, so a
@@ -17,8 +19,39 @@ fn bin() -> PathBuf {
         .expect("SSOXY_CAPTURE_BIN is not set; run the e2e via `mise run e2e`")
 }
 
-/// The Chrome the VM image installs, for the attach case to start itself.
+/// The Chrome the attach case starts itself: the one the VM image installs, or the runner's.
+#[cfg(windows)]
 const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+#[cfg(not(windows))]
+const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+/// Wait until the Chrome the attach case started shows its logged-in `/login` page.
+#[cfg(windows)]
+fn wait_for_login_window() {
+    // A cold Chrome in a fresh VM can take well over 5 s to show its window, so wait for the
+    // logged-in page's window rather than a fixed time.
+    let shown = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "$end = (Get-Date).AddSeconds(60); \
+             while ((Get-Date) -lt $end) { \
+               if (Get-Process chrome -ErrorAction SilentlyContinue | \
+                   Where-Object { $_.MainWindowTitle -like '*/login*' }) { exit 0 }; \
+               Start-Sleep -Milliseconds 500 }; exit 1",
+        ])
+        .status()
+        .expect("run powershell");
+    assert!(shown.success(), "Chrome never showed the /login window");
+}
+
+/// Wait until the Chrome the attach case started shows its logged-in `/login` page. Reading other
+/// apps' window titles takes Screen Recording or Accessibility scripting on macOS, so this waits a
+/// fixed time instead; attach itself then waits for the window it opens.
+#[cfg(not(windows))]
+fn wait_for_login_window() {
+    std::thread::sleep(std::time::Duration::from_secs(10));
+}
 
 /// Run `ssoxy-capture run <origin>` with `mode` flags, capturing on `capture_path`, and POST
 /// through the proxy with the probe so the reply shows the cookies and the method that arrived.
@@ -135,21 +168,7 @@ fn attach_captures_from_the_running_browser_in_a_new_window() {
         .stderr(Stdio::null())
         .spawn()
         .expect("start Chrome");
-    // A cold Chrome in a fresh VM can take well over 5 s to show its window, so wait for the
-    // logged-in page's window rather than a fixed time.
-    let shown = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "$end = (Get-Date).AddSeconds(60); \
-             while ((Get-Date) -lt $end) { \
-               if (Get-Process chrome -ErrorAction SilentlyContinue | \
-                   Where-Object { $_.MainWindowTitle -like '*/login*' }) { exit 0 }; \
-               Start-Sleep -Milliseconds 500 }; exit 1",
-        ])
-        .status()
-        .expect("run powershell");
-    assert!(shown.success(), "Chrome never showed the /login window");
+    wait_for_login_window();
     // Capture on /redirect, which bounces to /echo on the same site: the capture copies the page
     // it landed on, so a redirecting capture URL (often the site root) still works. The running
     // Chrome uses a throwaway profile, so attach names it, as a user on a non-default one would.

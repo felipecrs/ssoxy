@@ -91,7 +91,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          for bin in ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension; do
+          for bin in ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-capture; do
             codesign --force --sign - "target/${{ matrix.target }}/release/$bin"
           done
       - name: Package each method binary
@@ -100,9 +100,10 @@ jobs:
           # Add a method by listing its binary name here. `cargo build` above already built the
           # whole workspace, so every method's binary is in target/<triple>/release.
           methods="ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension"
-          # ssoxy-ui and ssoxy-capture are Windows-only experiments (screen methods); on Linux
-          # and macOS they build but cannot drive a browser, so package them only on Windows.
-          if [ "$RUNNER_OS" = Windows ]; then methods="$methods ssoxy-ui ssoxy-capture"; fi
+          # ssoxy-ui (Windows) and ssoxy-capture (Windows and macOS) are experiments that drive a
+          # browser on screen; elsewhere they build but cannot, so they are not packaged there.
+          if [ "$RUNNER_OS" = Windows ]; then methods="$methods ssoxy-ui"; fi
+          if [ "$RUNNER_OS" != Linux ]; then methods="$methods ssoxy-capture"; fi
           cd "target/${{ matrix.target }}/release"
           for bin in $methods; do
             asset="${bin}-${{ matrix.target }}"
