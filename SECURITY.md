@@ -58,6 +58,32 @@ in constant time and removes the header before forwarding, so the site sees only
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
 
+### The clipboard, for the screen methods
+
+`ssoxy-ui` and `ssoxy-capture` read what the browser copies: `ssoxy-ui` the response body,
+`ssoxy-capture` DevTools' "Copy as cURL" command, which holds the session cookies. The browser
+writes that copy, not ssoxy, so ssoxy cannot mark it the way a password manager marks a password.
+Chrome marks only password and incognito copies that way. What ssoxy does:
+
+- It reads the copy as soon as it lands and clears the clipboard right after, even when the read
+  fails. Whatever you had copied before is gone.
+- On Windows it then asks clipboard history (Win+V) to delete that copy, if history is on, and
+  prints a warning if the copy is still there afterwards. This has not been verified yet on a
+  desktop where history records.
+- On Windows `ssoxy-capture` refuses to run while "Automatically sync text that I copy" is on for the
+  cloud clipboard: Windows would upload the session cookies the moment DevTools copies them.
+- Its own placeholder writes are marked to stay out of clipboard history, the cloud clipboard and
+  clipboard managers.
+
+What can still see the copy during the moment it sits on the clipboard:
+
+- Any program watching the clipboard, which is already running as you.
+- Windows cloud clipboard sync for `ssoxy-ui`'s response body, if you turned on automatic syncing.
+  Whether deleting the history entry also removes a copy already synced to your other devices is not
+  verified.
+- On macOS, Universal Clipboard (your nearby Apple devices) and clipboard managers or history. macOS
+  offers no way to delete an entry from them afterwards.
+
 ### Transport
 
 ssoxy checks the site's TLS certificate against the operating system's trust store (rustls
