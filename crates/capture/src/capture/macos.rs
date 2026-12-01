@@ -140,11 +140,13 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
                 opts.timeout
             );
         }
-        // DevTools keeps the log scrolled to its newest request and builds elements only for the
-        // rows on screen, so on a page that keeps sending requests the page's own row soon has
-        // none. With the grid focused and nothing selected, ArrowDown selects the first row and
-        // scrolls up to it, which also stops that (same as on Windows).
-        if let Some(grid) = with_classes(&devtools, &["network-log-grid", "no-selection"])
+        // DevTools builds elements only for the rows on screen and keeps the log scrolled to its
+        // newest request, so the page's row can be off screen: on a page that keeps sending
+        // requests, or when the log keeps earlier requests ("Preserve log"). With the grid
+        // focused, ArrowDown selects the first row when nothing is selected, else the next one,
+        // and scrolls to it, so ssoxy walks down the log until the row is on screen (as on
+        // Windows).
+        if let Some(grid) = with_classes(&devtools, &["network-log-grid"])
             .into_iter()
             .next()
         {
@@ -230,8 +232,9 @@ fn copy_first_row(
             cancel(&open);
             std::thread::sleep(POLL);
         }
-        // AXShowMenu has Chrome open the element's own context menu, as the keyboard's menu key
-        // would, so no screen position is involved. On the runner the AX frames of DevTools'
+        // AXShowMenu has Chrome open the element's own context menu, so no screen position is
+        // involved. Blink handles it as UIA's ShowContextMenu (`OnNativeShowContextMenuAction`),
+        // which on Windows opened the row's own menu even with another row selected. On the runner the AX frames of DevTools'
         // content were about 24 px above where it was drawn, so a click at them missed the row.
         attempts += 1;
         let mut shown = AXError::InvalidUIElement;

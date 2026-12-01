@@ -159,11 +159,44 @@ fn launch_copies_the_page_not_its_background_requests() {
     let up = upstream::start();
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
     let dir = profile.path().to_str().expect("profile path is not UTF-8");
-    // `/busy` keeps fetching `/echo` on its own origin and on another one, so the Network log
-    // holds those requests around the page's own. The capture must copy the page's request: a
-    // background one from another origin would read as logged out.
+    // `/busy` keeps fetching on its own origin and on another one, so the Network log holds those
+    // requests around the page's own. The capture must copy the page's request: the poll would
+    // add the `bg` cookie, and a request to the other origin would read as logged out.
     let out = capture_and_post(&up.origin(), "/busy", &["--launch", "--user-data-dir", dir]);
     assert_replayed(&out);
+    assert_not_the_poll(&out);
+}
+
+#[test]
+fn launch_copies_the_page_when_devtools_keeps_its_log() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    // DevTools' "Preserve log", stored the way DevTools stores it in the profile, so the log
+    // keeps the page's background requests from before the reload above the page's own row.
+    let prefs = profile.path().join("Default");
+    std::fs::create_dir_all(&prefs).expect("make the profile's Default folder");
+    std::fs::write(
+        prefs.join("Preferences"),
+        r#"{"devtools":{"preferences":{"network-log.preserve-log":"true"}}}"#,
+    )
+    .expect("write the profile's Preferences");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let out = capture_and_post(&up.origin(), "/busy", &["--launch", "--user-data-dir", dir]);
+    assert_replayed(&out);
+    assert_not_the_poll(&out);
+}
+
+/// The replayed cookies are the page's: `/busy`'s own background poll would add the `bg` cookie.
+fn assert_not_the_poll(out: &Output) {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains(&format!("{}=", upstream::BACKGROUND_COOKIE)),
+        "the background poll's request was copied instead of the page's:\n{stdout}"
+    );
 }
 
 #[test]
