@@ -2,7 +2,7 @@
 //! DevTools to copy the session's `Cookie` header, then replay it through the proxy. Same guards as
 //! the screen read next door (`CI` set, one browser drive at a time). On Windows they run in the VM
 //! through `mise run e2e`; on macOS directly on a hosted runner
-//! (.github/workflows/e2e-macos-capture.yml).
+//! (.github/workflows/e2e-macos.yml).
 //!
 //! The fake upstream's `/login` sets an `HttpOnly` session cookie (`sid`) and a persistent one
 //! (`keep`). Capturing on `/login` means the browser's reload of that page carries both, so a

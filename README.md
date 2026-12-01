@@ -203,6 +203,14 @@ cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies --
 `rookie-cookies` holds the App-Bound keys for Google Chrome only, so Edge cookies on Windows
 cannot be read even with that build.
 
+The table is about reading the cookie store. The screen method (`ssoxy-ui`) never reads cookies. It
+runs on Windows and macOS, not Linux, and can drive any of these browsers, though its end-to-end
+test drives only Chrome. On macOS it needs the Accessibility permission for the app you run it from
+(your terminal, or the app that starts ssoxy-ui), and macOS asks for it the first time. That grant
+covers everything the app runs, not only ssoxy-ui. The shortcuts it sends (Cmd+L, Cmd+A, Cmd+C)
+need a keyboard layout with Latin letters; with a Russian, Greek or other non-Latin layout active,
+switch layouts first.
+
 When ssoxy finds no session, it stops and lists every profile it checked and what went
 wrong with each. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
 without starting anything.
@@ -249,9 +257,9 @@ ssoxy-browser = { version = "latest", matching = "ssoxy-browser" }
 ssoxy-extension = { version = "latest", matching = "ssoxy-extension" }
 ```
 
-`ssoxy-ui` is packaged for Windows only and `ssoxy-capture` for Windows and macOS, so they are left
-out above (on any other OS mise would find no matching asset and fail). Where they are packaged, add
-them the same way, for example with an `ssoxy-capture` alias and an
+`ssoxy-ui` and `ssoxy-capture` are packaged for Windows and macOS only, so they are left out above
+(on Linux mise would find no matching asset and fail). On Windows or macOS, add them the same way,
+for example with an `ssoxy-capture` alias and an
 `ssoxy-capture = { version = "latest", matching = "ssoxy-capture" }` entry.
 
 With Cargo, from source, name the method's crate:
@@ -274,10 +282,12 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
 - `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
-  off the clipboard with the browser's own copy. Windows only, GET only, reads small JSON bodies,
-  steals keyboard focus while it runs, and leaves the response on the clipboard (Windows keeps it in
-  clipboard history if that is on). Verified end to end by the Windows-VM test, locally and on CI; see
-  [ADR 0006](docs/adr/0006-screen-automation.md).
+  off the clipboard with the browser's own copy. Windows and macOS only, GET only, reads small JSON
+  bodies, steals keyboard focus while it runs, and passes the response through the clipboard. It
+  clears the clipboard after a read (on Windows, after a successful one), but Windows clipboard
+  history (Win+V), a macOS clipboard history or manager, and Universal Clipboard (to your other
+  Apple devices) can keep a copy. Verified end to end in a Windows VM, locally and on CI, and on a hosted macOS
+  runner; see [ADR 0006](docs/adr/0006-screen-automation.md).
 - `ssoxy-capture` (experimental): copy the session once on screen, in your own browser, through its
   DevTools ("Copy as cURL" on the page's request), then replay it for every method, not only GET. It
   gets `HttpOnly` cookies without reading the cookie store, but only the ones the browser sends to the
@@ -296,7 +306,7 @@ The toolchain and tasks are in `mise.toml`:
 ```sh
 mise run check   # fmt, clippy and tests
 mise run build   # release binary
-mise run e2e     # screen-method end-to-end tests, in a Windows VM
+mise run e2e     # screen-method end-to-end tests, in a Windows VM (macOS runs on CI)
 ```
 
 The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
@@ -308,9 +318,10 @@ The screen methods (`ssoxy-ui` and `ssoxy-capture`) drive a real Chrome and inje
 their end-to-end tests run apart from the rest: `mise run e2e` runs them in a disposable Windows VM,
 never against your own browser. A hosted Windows runner won't deliver the keystrokes to a launched
 window, so the live read runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles
-and lints the harness. All five cases pass there, locally and on the Ubuntu KVM runner.
-`ssoxy-capture`'s three cases also run on a hosted macOS runner, which is real Apple hardware with a
-desktop session. See [docs/e2e-tests.md](docs/e2e-tests.md).
+and lints the harness. All five cases pass there, locally and on the Ubuntu KVM runner. On macOS the
+same cases, plus a macOS-only attach case, run directly on a hosted macOS runner, a real Mac whose
+image already grants Accessibility to the runner, and pass there too. See
+[docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License
 

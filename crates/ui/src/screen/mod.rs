@@ -7,17 +7,20 @@
 //! copied with the browser's own Ctrl+A/Ctrl+C and read off the clipboard, not from pixels.
 //! `HttpOnly` blocks `document.cookie`, not the cookie being sent, which is why this works without
 //! ever touching the cookie store. Chrome does not expose the page body to UI Automation, but the
-//! browser frame is, so the omnibox URL is read from UIA to confirm the page and settle the load.
+//! browser window's title carries the page's URL, so the title is read (UI Automation on Windows,
+//! the Accessibility API on macOS) to confirm the page and settle the load.
 //!
 //! The envelope is narrow and honest: GET only (the address bar cannot POST, set headers or send
 //! a body), body only (no status line, no response headers), one request at a time, slow, and it
-//! steals keyboard focus while it runs. The prototype is Windows only and validates JSON bodies, so
-//! a bad or partial read is caught by `serde_json` rather than trusted blind.
+//! steals keyboard focus while it runs. The prototype runs on Windows and macOS and validates JSON
+//! bodies, so a bad or partial read is caught by `serde_json` rather than trusted blind.
 use anyhow::Result;
 use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use url::Url;
 
+#[cfg(target_os = "macos")]
+mod macos;
 /// The Windows driver. Its launch, focus and address-bar helpers are public because
 /// `ssoxy-capture` drives the browser the same way.
 #[cfg(windows)]
@@ -26,13 +29,15 @@ pub mod windows;
 /// How the screen method drives the browser. Shared by [`fetch`] and the Upstream that calls it.
 #[derive(Clone, Debug)]
 pub struct ScreenOptions {
-    /// Browser to use. In launch mode, which browser to start. In attach mode it only names the
-    /// browser in messages and matches its window title; attach types into whatever window is
-    /// focused, which may not be this browser. Attach mode's contract is that the caller has focused
-    /// the browser window and keeps it focused for the whole read: ssoxy neither owns nor re-asserts
-    /// focus there, so it cannot guard against the keystrokes landing in another window.
+    /// Browser to use. In launch mode, which browser to start. In attach mode it names the browser
+    /// in messages; on Windows it also matches the window title, and attach types into whatever
+    /// window is focused, which may not be this browser. Attach mode's contract is that the caller
+    /// has focused the browser window and keeps it focused for the whole read: ssoxy neither owns
+    /// nor re-asserts focus there. On Windows it cannot guard against the keystrokes landing in
+    /// another window; on macOS it checks before each keystroke burst that this browser is the
+    /// frontmost app, and stops if it is not.
     pub browser: BrowserKind,
-    /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
+    /// Seconds to wait for the page to load and its body to be copied.
     pub timeout: u64,
     /// Open a browser window and drive that, instead of typing into whatever window the user focused
     /// (attach mode). For demos and tests. With `user_data_dir` the window is a throwaway profile
@@ -45,6 +50,7 @@ pub struct ScreenOptions {
     /// With `launch`: the (throwaway) profile directory to use.
     pub user_data_dir: Option<PathBuf>,
     /// Substring to match the browser window's title when reading (default: the target host).
+    /// Windows only: on macOS the window is found by its process.
     pub window: Option<String>,
 }
 
@@ -63,18 +69,22 @@ pub fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     {
         windows::fetch(target, opts)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::fetch(target, opts)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (target, opts);
         anyhow::bail!(
-            "the screen method is only implemented on Windows in this prototype (see ADR 0006); \
-             use one of the other methods on this platform"
+            "the screen method is only implemented on Windows and macOS in this prototype (see \
+             ADR 0006); use one of the other methods on this platform"
         )
     }
 }
 
 /// The address-bar form of a target URL. `view-source:` makes the browser render the raw response
-/// bytes as text and bypasses Chrome's JSON viewer, so the accessibility tree holds the real body.
+/// bytes as text and bypasses Chrome's JSON viewer, so select-all copies the real body.
 pub fn view_source_url(target: &Url) -> String {
     format!("view-source:{}", target.as_str())
 }
@@ -154,6 +164,30 @@ pub fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
         format!("{}://{}", target.scheme(), inner)
     };
     Url::parse(&candidate).is_ok_and(|shown| same_resource(target, &shown))
+}
+
+/// Whether a browser window title shows the `view-source:` page requested for `target`: `None` when
+/// the title is not a view-source page (the navigation has not landed yet), `Some(false)` when it
+/// shows another one (a redirect, a login page), `Some(true)` when it shows this one.
+///
+/// Chrome's accessible window title, which is what UI Automation and the macOS Accessibility API
+/// report, is the tab title, then ` - Google Chrome`, then ` - <profile>` for a named profile. A
+/// view-source tab's title is its URL, which can itself hold ` - ` because Chrome shows `%20` as a
+/// space. So rather than guess how many suffixes follow, try each cut at a ` - ` from the right.
+/// The cost: a page whose URL is the target's plus ` - <more>` also matches, which takes a redirect
+/// to exactly such a URL; the JSON check still applies to whatever is read.
+pub fn title_shows(target: &Url, title: &str) -> Option<bool> {
+    let mut page = title.trim();
+    if !page.starts_with("view-source:") {
+        return None;
+    }
+    while !omnibox_shows(target, page) {
+        match page.rsplit_once(" - ") {
+            Some((head, _)) => page = head,
+            None => return Some(false),
+        }
+    }
+    Some(true)
 }
 
 fn same_resource(a: &Url, b: &Url) -> bool {
@@ -258,6 +292,31 @@ mod tests {
         ));
         assert!(!omnibox_shows(&target, "view-source:127.0.0.1:54321/other"));
         assert!(!omnibox_shows(&target, "view-source:sso.example.com/login"));
+    }
+
+    #[test]
+    fn window_title_must_show_the_requested_view_source_page() {
+        let target = Url::parse("http://127.0.0.1:49695/plant").unwrap();
+        // The titles Chrome's window had in the e2e runs, on Windows and on macOS: the tab title
+        // plus the browser name.
+        let shown = "view-source:127.0.0.1:49695/plant - Google Chrome";
+        assert_eq!(title_shows(&target, shown), Some(true));
+        // A named profile adds one more suffix.
+        let profile = "view-source:127.0.0.1:49695/plant - Google Chrome - Work";
+        assert_eq!(title_shows(&target, profile), Some(true));
+        // `%20` shows as a space, so the URL itself can hold ` - `; the cut still finds it.
+        let spaced = Url::parse("http://127.0.0.1:1/q?x=a%20-%20b").unwrap();
+        let title = "view-source:127.0.0.1:1/q?x=a - b - Google Chrome";
+        assert_eq!(title_shows(&spaced, title), Some(true));
+        // The redirect case: another view-source page is a definite no, so it reads as logged out.
+        let echo = "view-source:127.0.0.1:49695/echo - Google Chrome";
+        assert_eq!(title_shows(&target, echo), Some(false));
+        let login = "view-source:https://sso.example.com/login - Google Chrome";
+        assert_eq!(title_shows(&target, login), Some(false));
+        // Before the navigation lands, or on a plain page, the title is not a view-source page.
+        assert_eq!(title_shows(&target, "about:blank - Google Chrome"), None);
+        assert_eq!(title_shows(&target, "Untitled - Google Chrome"), None);
+        assert_eq!(title_shows(&target, "Sign in - Google Chrome"), None);
     }
 
     #[test]

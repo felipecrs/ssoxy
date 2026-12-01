@@ -1,0 +1,53 @@
+name: e2e-macos
+# Runs the screen methods' live cases end to end on a hosted macOS runner, all against the fake
+# upstream on the runner's loopback with throwaway profiles: ssoxy-ui's read (launch Chrome, type
+# view-source:<url> into it, confirm the page from the window title, copy the body off the
+# clipboard) and ssoxy-capture's (open DevTools, copy the page's request as cURL, replay its cookies
+# through the proxy). See docs/e2e-tests.md.
+#
+# No VM is involved. A hosted macOS runner is Apple hardware with a logged-in desktop session, and its
+# image grants Accessibility to the runner agent and /bin/bash in TCC
+# (actions/runner-images: images/macos/scripts/build/configure-tccdb-macos.sh), which is the grant
+# typing into Chrome and reading its window title and accessibility tree need.
+on:
+  pull_request:
+    paths:
+      - crates/core/**
+      - crates/ui/**
+      - crates/capture/**
+      - e2e/**
+      - Cargo.lock
+      - .github/workflows/e2e-macos.yml
+  workflow_dispatch:
+jobs:
+  e2e:
+    # Apple silicon only: mise.toml's build cache (mr-boxington) ships no Intel macOS build, and the
+    # rust tool's mr_boxington option requires it, so `mise install` fails on macos-26-intel.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      # Launch mode looks for Chrome in /Applications. The current image already has it; install it
+      # only if an image drops it, and log the version the read ran against.
+      - run: |
+          test -d "/Applications/Google Chrome.app" || brew install --cask google-chrome
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
+      - run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-capture --locked
+      # GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
+      - name: Run the screen-method cases
+        env:
+          SSOXY_UI_BIN: ${{ github.workspace }}/target/debug/ssoxy-ui
+          SSOXY_CAPTURE_BIN: ${{ github.workspace }}/target/debug/ssoxy-capture
+        run: mise exec -- cargo test --package ssoxy-e2e --locked
+      # The desktop as the failing case left it, to tell a focus problem from a load problem.
+      - if: failure()
+        run: screencapture -x "$RUNNER_TEMP/screen.png"
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-macos-screen
+          path: ${{ runner.temp }}/screen.png

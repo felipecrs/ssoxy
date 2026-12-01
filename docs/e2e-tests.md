@@ -10,8 +10,9 @@ screen methods, which need a real desktop.
 
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
 `cargo build` never touches them and their dependencies stay out of every shipping binary. The screen
-read launches Chrome and injects `Ctrl+L` / `Ctrl+A` / `Ctrl+C`, so it steals keyboard focus and
-needs an interactive Windows desktop. The tests refuse to run unless `CI` is set, so a stray
+read launches Chrome and injects `Ctrl+L` / `Ctrl+A` / `Ctrl+C` (Cmd on macOS), so it steals keyboard
+focus and needs an interactive desktop: Windows in a VM, or macOS on a hosted runner
+([below](#macos)). The tests refuse to run unless `CI` is set, so a stray
 `cargo test -p ssoxy-e2e` on your desktop cannot hijack your keyboard.
 
 ## How it works
@@ -29,7 +30,8 @@ needs an interactive Windows desktop. The tests refuse to run unless `CI` is set
 - `xtask/` boots the VM with QEMU's `-snapshot`, so whatever a run writes to disk is discarded and
   every run starts clean, from the image that already has Chrome.
 - The tests run `ssoxy-ui` in launch mode with a throwaway `--user-data-dir`, so each case opens and
-  closes its own Chrome window on a clean profile. The fake upstream runs in the test process, so the
+  closes its own Chrome window on a clean profile (the one attach-mode case starts its own Chrome the
+  same way). The fake upstream runs in the test process, so the
   whole exchange stays on the VM's loopback.
 
 ## Running them
@@ -68,6 +70,13 @@ All of them drive a real Chrome against the fake upstream (`crates/core/src/test
 - `reports_logged_out_when_the_page_redirects_away` fetches `/redirect`, which bounces to `/echo`, a
   different resource that itself returns valid JSON. The settled-URL guard must notice the browser
   left the requested page and report a logged-out 401, never pass `/echo`'s body off as the answer.
+- `reports_logged_out_when_the_page_redirects_to_another_host` reaches the fake upstream as
+  `localhost`, so `/redirect` lands on another host (`127.0.0.1`), the way an expired session lands on
+  a login page elsewhere. It must read as logged out, not time out. Skipped on Windows until
+  [#7](https://github.com/felipecrs/ssoxy/issues/7), because the Windows read finds its window by the
+  target host.
+- `attach_refuses_when_the_browser_is_not_frontmost` (macOS only) starts Chrome, puts Finder in front,
+  and runs `ssoxy-ui --attach`. It must refuse with a 502 rather than type the URL into Finder.
 
 For `ssoxy-capture` (in `e2e/tests/screen/capture.rs`), the cases rely on `/login`, which sets an
 `HttpOnly` session cookie and a persistent one, and POST through the proxy to `/echo`, which echoes
@@ -89,14 +98,14 @@ the cookies and method it received:
 
 Add a `#[test]` to `e2e/tests/screen.rs`. Call `require_harness()` first (it returns early off the
 harness), then read a path through `read_through_browser()`, which starts the fake upstream, runs
-`ssoxy-ui`, and returns the probe's output. The probe prints `STATUS <code>`, a blank line, then the
+`ssoxy-ui`, and returns the probe's output. For another host name or attach mode, take `SCREEN_LOCK`
+and call `read_as()` instead. The probe prints `STATUS <code>`, a blank line, then the
 body, so assert on that. The screen read steals global focus, so a module-wide lock serializes the
-cases; keep them using `read_through_browser()` rather than launching Chrome another way.
+cases; keep them on these helpers, and take the lock before anything else that moves focus.
 
 ## Limitations
 
-- `ssoxy-ui` is Windows only on this branch, so its cases run only in the VM. `ssoxy-capture`'s
-  cases also run on macOS, on a hosted runner (below).
+- The screen methods run on Windows and macOS only, so these tests do too.
 - They read small JSON bodies only; `view-source:` of a large page is slow, and the read is validated
   by a JSON parse.
 - Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
@@ -104,16 +113,6 @@ cases; keep them using `read_through_browser()` rather than launching Chrome ano
 - Only one local run can go at a time, since runs share the VM's container and cache.
 - On Windows, Docker in WSL only stays up while a `wsl.exe` process is open. The xtask keeps one open
   while it runs, but a container started by hand dies shortly after the command returns.
-
-## ssoxy-capture on macOS
-
-`.github/workflows/e2e-macos-capture.yml` runs the three `capture::` cases directly on a hosted macOS
-runner, with no VM: it is Apple hardware with a logged-in desktop, and its image grants Accessibility
-to the runner agent and `/bin/bash`, which typing into Chrome and reading its accessibility tree need.
-It builds `ssoxy-capture`, sets `SSOXY_CAPTURE_BIN`, and runs
-`cargo test --package ssoxy-e2e -- 'capture::'`. On a failure it uploads a screenshot of the desktop.
-The attach case cannot read other apps' window titles there, so it waits a fixed 10 seconds for its own
-Chrome to load `/login`, checks that Chrome is still running, and prints the Chrome processes.
 
 ## How CI runs the live read
 
@@ -130,3 +129,47 @@ which takes the prebuilt binaries through `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE
 `SSOXY_E2E_TEST_EXE`. It is gated to changes under `crates/ui/`, `crates/capture/`, `e2e/` and
 `xtask/`, plus manual dispatch, because each run rebuilds the Windows image. The KVM capability is undocumented and x64-only, so the job fails fast if `/dev/kvm` is
 missing.
+
+## macOS
+
+On macOS the same cases, `ssoxy-capture`'s included, plus the macOS-only attach case, run directly on
+a hosted GitHub macOS runner on Apple silicon (`.github/workflows/e2e-macos.yml`), with no VM. That runner is a real Mac
+with a logged-in desktop,
+and its image already grants Accessibility to the runner agent and `/bin/bash` in the TCC database
+([actions/runner-images](https://github.com/actions/runner-images/blob/main/images/macos/scripts/build/configure-tccdb-macos.sh)).
+That is the one grant the macOS drivers need, to type and to read window titles and Chrome's
+accessibility tree. Neither binary gets a grant of its own: macOS attributes it to the app that
+started it, the runner here and your terminal on your own Mac. The job makes sure Chrome is in
+`/Applications`, builds `ssoxy-ui` and `ssoxy-capture`, and runs `cargo test -p ssoxy-e2e` with
+`SSOXY_UI_BIN` and `SSOXY_CAPTURE_BIN` pointing at them (GitHub sets `CI`). If a case fails, it
+uploads a screenshot of the desktop. It runs only for changes under `crates/core/`, `crates/ui/`,
+`crates/capture/`, `e2e/`, `Cargo.lock` and its own workflow file.
+
+The capture's attach case cannot read other apps' window titles there, so it waits a fixed 10
+seconds for its own Chrome to load `/login`, checks that Chrome is still running, and prints the
+Chrome processes.
+
+`mise run e2e` always uses the Windows VM. To run the macOS cases by hand on a Mac, allow
+Accessibility for your terminal and expect to lose the keyboard and mouse for a few minutes:
+
+```sh
+cargo build -p ssoxy-ui -p ssoxy-capture
+CI=1 SSOXY_UI_BIN="$PWD/target/debug/ssoxy-ui" SSOXY_CAPTURE_BIN="$PWD/target/debug/ssoxy-capture" \
+  cargo test -p ssoxy-e2e
+```
+
+### Why not a macOS VM
+
+[dockur/macos](https://github.com/dockur/macos), the macOS counterpart of the dockur/windows image
+above, was considered for local runs and rejected:
+
+- Its documentation permits it only on Apple hardware, as Apple's license requires, and most hosts
+  with KVM are not Apple hardware.
+- Its install is manual: Disk Utility, the macOS installer and Setup Assistant, clicked through in
+  the browser. dockur/windows has the unattended install and logon command the xtask relies on;
+  dockur/macos has neither.
+- Accessibility cannot be granted ahead of time. The grant lives in the system TCC database, which
+  System Integrity Protection guards, and dockur/macos ships its OpenCore configuration with SIP on
+  (`csr-active-config` zeroed) and no setting to change it.
+
+A hosted macOS runner has none of these problems, so that is where the macOS drivers are verified.

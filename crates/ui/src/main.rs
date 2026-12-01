@@ -1,6 +1,6 @@
 //! `ssoxy-ui`: the screen method binary (experimental). Parse its CLI, build the screen Upstream,
 //! and hand off to core. The screen method drives the browser's address bar and reads the body off
-//! the clipboard; it is a Windows-only prototype that steals keyboard focus while it runs.
+//! the clipboard; it is a Windows and macOS prototype that steals keyboard focus while it runs.
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
@@ -17,7 +17,8 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Run a command with a loopback proxy that fetches each GET for TARGET through your browser's
-    /// address bar. Experimental, Windows only, GET only; see docs/adr/0006-screen-automation.md.
+    /// address bar. Experimental, Windows and macOS only, GET only; see
+    /// docs/adr/0006-screen-automation.md.
     Run(RunCmd),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
@@ -27,16 +28,16 @@ enum Command {
 /// How ssoxy drives the browser for the screen method.
 #[derive(Args, Debug)]
 struct ScreenCli {
-    /// Browser to use. With --launch, which browser to start. With --attach it only names the
-    /// browser in messages and matches its window title: attach types into whatever window is
-    /// focused, which may not be this browser.
+    /// Browser to use. With --launch, which browser to start. With --attach it names the browser in
+    /// messages: on Windows attach types into whatever window is focused, which may not be this
+    /// browser; on macOS it types only while this browser is the frontmost app.
     #[arg(long, value_enum)]
     browser: BrowserKind,
-    /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
+    /// Seconds to wait for the page to load and its body to be copied.
     #[arg(long, default_value_t = 20)]
     timeout: u64,
-    /// Drive your focused browser window: type Ctrl+L, the URL and Enter into it. Opt-in and
-    /// risky (read the warning it prints). Mutually exclusive with --launch.
+    /// Drive your focused browser window: type Ctrl+L (Cmd+L on macOS), the URL and Enter into it.
+    /// Opt-in and risky (read the warning it prints). Mutually exclusive with --launch.
     #[arg(long)]
     attach: bool,
     /// Open a browser window on the URL instead of typing into a focused one. Pass --user-data-dir
@@ -47,7 +48,8 @@ struct ScreenCli {
     /// With --launch: the (throwaway) profile directory to use.
     #[arg(long)]
     user_data_dir: Option<PathBuf>,
-    /// Substring to match the browser window's title when reading (default: the target host). Hidden.
+    /// Substring to match the browser window's title when reading (default: the target host).
+    /// Windows only. Hidden.
     #[arg(long, hide = true)]
     window: Option<String>,
 }
@@ -88,9 +90,10 @@ fn dispatch(cli: Cli) -> Result<u8> {
             }
             if s.attach {
                 eprintln!(
-                    "ssoxy-ui: WARNING: --attach types Ctrl+L, the URL and Enter into whatever \
-                     window is focused. If that is your terminal or chat app, the URL runs as a \
-                     command or is sent as a message. Focus the target browser window and keep it \
+                    "ssoxy-ui: WARNING: --attach types Ctrl+L (Cmd+L on macOS), the URL and Enter \
+                     into whatever window is focused. If that is your terminal or chat app, the URL \
+                     runs as a command or is sent as a message (macOS refuses unless the --browser \
+                     browser is the frontmost app). Focus the target browser window and keep it \
                      focused while ssoxy runs."
                 );
             }
