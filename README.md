@@ -283,12 +283,17 @@ The toolchain and tasks are in `mise.toml`:
 ```sh
 mise run check   # fmt, clippy and tests
 mise run build   # release binary
+mise run e2e     # screen-method end-to-end tests, in a Windows VM
 ```
 
 The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
 launch a real browser on a throwaway profile to reach that server, so those tests run only when
 `SSOXY_REQUIRE_BROWSER` is set (CI sets it); `mise run check` starts no browser, and no test ever
 reads your real session.
+
+The screen method (`ssoxy-ui`) drives a real Chrome and steals keyboard focus, so its end-to-end
+test runs apart from the rest: `mise run e2e` runs it in a disposable Windows VM (or directly on the
+Windows CI runner), never against your own browser. See [docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License
 

@@ -264,9 +264,11 @@ experimental.
 - What is verified: the platform-independent logic is unit-tested in CI (the `view-source:` URL, the
   JSON-parse integrity check, login-page detection, the omnibox URL match that rejects a stale or
   redirected page, and the clipboard sentinel). The OS read itself (launch a browser, inject the
-  keystrokes, read the clipboard) is a `#[ignore]` manual test, `screen_launch_reads_the_planted_body`,
-  gated on `SSOXY_SCREEN_MANUAL`, that the user runs on a real desktop; it cannot run headless or in
-  CI because it needs an interactive session and steals focus.
+  keystrokes, read the clipboard) is covered by an end-to-end test that drives a real Chrome against
+  the fake upstream: one case reads the planted body back, and one points at a redirect so the
+  omnibox guard reports a logged-out 401 instead of the redirected page's body. It steals focus and
+  needs an interactive desktop, so it cannot join the headless suite; `mise run e2e` runs it on the
+  Windows CI runner's own session, and locally in a disposable Windows VM. See docs/e2e-tests.md.
 - Not built: the macOS and Linux read paths.
 
 ## How the four methods compare
@@ -298,7 +300,8 @@ read by the browser's own select-all and copy, since UI Automation does not expo
   other methods are unaffected. It never reads a cookie and takes no screen-capture dependency.
 - It works on Windows now, via the browser's own select-all and copy read off the clipboard. It
   stays experimental: it steals keyboard focus while running, is GET and text/JSON only, and is slow
-  on large bodies. Verify it with the manual runner in `crates/ui/tests/screen.rs`.
+  on large bodies. The end-to-end tests exercise it against a real Chrome with `mise run e2e` (see
+  docs/e2e-tests.md).
 - Shape to keep if it goes further. The method is a separate axis from `--browser`: it drives one of
   the existing browsers, so which browser and which method are different questions. The prototype
   reflects this with a `--browser` plus a dedicated subcommand, rather than a `BrowserKind::Screen`
