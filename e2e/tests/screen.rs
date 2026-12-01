@@ -3,8 +3,9 @@
 //! These launch Chrome and inject Ctrl+L / Ctrl+A / Ctrl+C (Cmd on macOS), so they steal keyboard
 //! focus and need an interactive desktop. On Windows they run inside a disposable Windows VM,
 //! locally or on an Ubuntu CI runner with KVM, driven by `cargo xtask e2e` (`mise run e2e`). On
-//! macOS they run directly on a hosted macOS runner (.github/workflows/e2e-macos.yml). Either way
-//! `CI` and `SSOXY_UI_BIN` must be set, so a bare `cargo test -p ssoxy-e2e` refuses to run rather
+//! macOS they run directly on a hosted macOS runner (.github/workflows/e2e-macos.yml), and on Linux
+//! in a Wayland desktop container (`cargo xtask e2e-wayland`). Either way `CI` and `SSOXY_UI_BIN`
+//! must be set, so a bare `cargo test -p ssoxy-e2e` refuses to run rather
 //! than hijack your keyboard. See docs/e2e-tests.md.
 use ssoxy_core::testkit as upstream;
 use std::path::{Path, PathBuf};
@@ -132,12 +133,41 @@ fn start_chrome(profile: &Path) -> Child {
         .stderr(log)
         .spawn()
         .expect("launch Chrome");
+    #[cfg(not(target_os = "linux"))]
     std::thread::sleep(Duration::from_secs(3));
     #[cfg(windows)]
     foreground(chrome.id());
     #[cfg(target_os = "macos")]
     wait_until_front(chrome.id());
+    #[cfg(target_os = "linux")]
+    wait_until_active(chrome.id());
     chrome
+}
+
+/// Wait for the Chrome started as process `pid` to be the active window, as a user focuses their
+/// browser before an attach-mode read. A fixed 3 seconds was not enough on a loaded machine: KDE's
+/// Chromium on a fresh profile was not up yet, and the read refused. This asks AT-SPI, through the
+/// screen method's own client.
+#[cfg(target_os = "linux")]
+fn wait_until_active(pid: u32) {
+    use ssoxy_core::config::BrowserKind;
+    use ssoxy_ui::screen::linux::{Window, a11y::A11y};
+    let kind = if browser() == "chromium" {
+        BrowserKind::Chromium
+    } else {
+        BrowserKind::Chrome
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("start a runtime for AT-SPI")
+        .block_on(async {
+            let a11y = A11y::connect().await.expect("connect to AT-SPI");
+            Window::launched(&a11y, pid, kind, deadline)
+                .await
+                .expect("Chrome's window did not become the active one");
+        });
 }
 
 /// Wait for process `pid` to be the frontmost app. Chrome started this way comes to the front on

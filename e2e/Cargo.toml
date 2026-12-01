@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "ssoxy screen-method end-to-end tests (run in a Windows VM, or on a hosted macOS runner; see docs/e2e-tests.md)"
+description = "ssoxy screen-method end-to-end tests (run in a Windows VM, on a hosted macOS runner, or in Wayland desktop containers; see docs/e2e-tests.md)"
 
 [lib]
 path = "src/lib.rs"
@@ -16,6 +16,12 @@ path = "src/lib.rs"
 [dev-dependencies]
 ssoxy-core = { path = "../crates/core", features = ["testkit"] }
 tempfile = "3"
+
+# The Linux attach-mode cases wait, over AT-SPI with the screen method's own client, for the Chrome
+# they start to be the active window.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+ssoxy-ui = { path = "../crates/ui" }
+tokio = { version = "1", features = ["rt", "time"] }
 
 # The Windows attach-mode case brings the Chrome it starts to the foreground, as a user would.
 [target.'cfg(windows)'.dev-dependencies]

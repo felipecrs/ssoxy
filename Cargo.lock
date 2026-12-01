@@ -3078,7 +3078,9 @@ name = "ssoxy-e2e"
 version = "0.0.0-development"
 dependencies = [
  "ssoxy-core",
+ "ssoxy-ui",
  "tempfile",
+ "tokio",
  "windows 0.62.2",
 ]
 
