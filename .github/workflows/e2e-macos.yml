@@ -90,6 +90,17 @@ jobs:
           SSOXY_NOTIFY=always SSOXY_STATE_DIR="$(mktemp -d)" target/debug/ssoxy-cookies run https://app.example.org --browser chrome --no-open --token-env T -- true https://app.example.org || true
           sleep 1.5; screencapture -x "$RUNNER_TEMP/shots/02-cookies-stopped.png"
           sleep 6
+          # ssoxy-ui reads one JSON page, then its child lives on so the done report fires.
+          python3 -c 'import http.server as h
+          class H(h.BaseHTTPRequestHandler):
+              def do_GET(s):
+                  s.send_response(200); s.send_header("Content-Type", "application/json"); s.end_headers(); s.wfile.write(b"{\"ok\": true}")
+          h.HTTPServer(("127.0.0.1", 8765), H).serve_forever()' &
+          sleep 1
+          B="$PWD/target/debug/ssoxy-ui"
+          (for i in $(seq 10 40); do sleep 1; screencapture -x -t jpg "$RUNNER_TEMP/shots/03-ui-$i.jpg"; done) &
+          SSOXY_NOTIFY=always $B run http://127.0.0.1:8765 --browser chrome --launch --user-data-dir "$(mktemp -d)" --token-env T --env SSOXY_PROBE_URL=http://127.0.0.1:8765 -- sh -c "$B probe --bearer-env T --path /data; sleep 15" || true
+          wait
       # GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
       - name: Run the screen-method cases
         env:
