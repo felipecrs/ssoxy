@@ -19,6 +19,7 @@ pub const ROLE_DOCUMENT_WEB: u32 = 95;
 
 /// `AtspiStateType` values (at-spi2-core `atspi-constants.h`).
 pub const STATE_ACTIVE: u32 = 1;
+pub const STATE_BUSY: u32 = 3;
 pub const STATE_FOCUSED: u32 = 12;
 
 #[zbus::proxy(

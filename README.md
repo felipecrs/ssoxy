@@ -242,8 +242,10 @@ default, and later runs start without asking. It reads the browser's window titl
 page over the accessibility bus, never the clipboard, so launch mode starts the browser with
 accessibility on. Attach mode drives the browser you already run, which has to have started with
 accessibility on (on GNOME, `gsettings set org.gnome.desktop.interface toolkit-accessibility true`,
-then restart the browser); ssoxy refuses otherwise. It types only while that browser's window is the
-active one, and stops if focus moves. `ssoxy-capture` works the same way on Linux, with its own
+then restart the browser); ssoxy refuses otherwise. Before each burst of keys (Ctrl+L, the URL,
+Enter) it checks that the browser's window is the active one, and stops if it is not. A burst is
+sent whole, so if focus moves while the URL is being typed, the rest of the URL goes to the new
+window, but Enter is not pressed. `ssoxy-capture` works the same way on Linux, with its own
 dialog the first time, and reads the session from DevTools over the accessibility bus too. See
 [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 

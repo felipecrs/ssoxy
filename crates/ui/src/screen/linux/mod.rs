@@ -33,6 +33,8 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
 }
 
 async fn fetch_async(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
+    // AT-SPI first: once the portal session starts, every way out must close it.
+    let a11y = A11y::connect().await?;
     // Ask for the keyboard before looking at windows: the desktop's consent dialog takes the focus
     // while it is up, and gives it back when it closes. The session lasts one read, so the
     // desktop's indicator of remote control shows only while ssoxy is typing; the restore token
@@ -40,7 +42,6 @@ async fn fetch_async(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     let keys = Keyboard::start().await?;
     // The read's time starts once the user has answered the dialog.
     let deadline = Instant::now() + Duration::from_secs(opts.timeout.max(1));
-    let a11y = A11y::connect().await?;
 
     let mut child: Option<Child> = None;
     let result = async {
@@ -232,11 +233,12 @@ impl Driver<'_> {
             let bar = self.focus_address_bar().await?;
             self.window.ensure(self.a11y).await?;
             self.keys.type_text(url).await?;
-            shown = self.typed_text(&bar, url).await;
+            shown = self.typed_text(&bar, |t| t.starts_with(url)).await;
             // History can complete the URL inline, with the completion selected: Delete drops it.
+            // The completion is still there until the Delete arrives, so this waits for the exact URL.
             if shown.len() > url.len() && shown.starts_with(url) {
                 self.keys.tap(input::DELETE).await?;
-                shown = self.typed_text(&bar, url).await;
+                shown = self.typed_text(&bar, |t| t == url).await;
             }
             self.window.ensure(self.a11y).await?;
             if shown == url {
@@ -251,14 +253,14 @@ impl Driver<'_> {
         )
     }
 
-    /// The address bar's text once the keys typed into it have arrived: the desktop delivers them
-    /// to the browser after the calls return, so this waits, up to two seconds, for `url` or for
-    /// more than `url` (an inline completion), and otherwise returns what it last read.
-    async fn typed_text(&self, bar: &Node, url: &str) -> String {
+    /// The address bar's text once the keys sent to it have arrived: the desktop delivers them to
+    /// the browser after the calls return, so this waits, up to two seconds, for text that passes
+    /// `arrived`, and otherwise returns what it last read.
+    async fn typed_text(&self, bar: &Node, arrived: impl Fn(&str) -> bool) -> String {
         let until = Instant::now() + Duration::from_secs(2);
         loop {
             let shown = self.a11y.text(bar).await.unwrap_or_default();
-            if shown.starts_with(url) || Instant::now() >= until {
+            if arrived(&shown) || Instant::now() >= until {
                 return shown;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;

@@ -12,6 +12,7 @@ use ashpd::desktop::PersistMode;
 use ashpd::desktop::Session;
 use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// X keysyms (`xkbcommon-keysyms.h`). Printable ASCII is its own keysym.
 pub const CONTROL: i32 = 0xffe3;
@@ -27,6 +28,8 @@ pub const F12: i32 = 0xffc9;
 pub struct Keyboard {
     portal: RemoteDesktop,
     session: Session<RemoteDesktop>,
+    /// Whether the session has sent a key yet (see [`Keyboard::key`]).
+    used: AtomicBool,
 }
 
 impl Keyboard {
@@ -41,10 +44,27 @@ impl Keyboard {
             .create_session(Default::default())
             .await
             .context(NO_PORTAL)?;
+        // ashpd's session does not close itself when dropped, and the desktop shows that it is being
+        // controlled until it closes, so every error from here on closes it.
+        match Self::begin(&portal, &session).await {
+            Ok(()) => Ok(Self {
+                portal,
+                session,
+                used: AtomicBool::new(false),
+            }),
+            Err(e) => {
+                let _ = session.close().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Ask for the keyboard on `session` and start it; the desktop shows its dialog here.
+    async fn begin(portal: &RemoteDesktop, session: &Session<RemoteDesktop>) -> Result<()> {
         let saved = token_path().and_then(|p| std::fs::read_to_string(p).ok());
         portal
             .select_devices(
-                &session,
+                session,
                 SelectDevicesOptions::default()
                     .set_devices(DeviceType::KEYBOARD)
                     .set_persist_mode(PersistMode::ExplicitlyRevoked)
@@ -53,7 +73,7 @@ impl Keyboard {
             .await?
             .response()?;
         let started = portal
-            .start(&session, None, Default::default())
+            .start(session, None, Default::default())
             .await?
             .response()
             .context(
@@ -67,19 +87,28 @@ impl Keyboard {
         if let (Some(token), Some(path)) = (started.restore_token(), token_path()) {
             let _ = save_token(&path, token);
         }
-        let keyboard = Self { portal, session };
-        // GNOME drops the first key a new session sends (measured on GNOME 50: the first `a` of
-        // a session never reached the page, every later key did, and a Shift tap first fixed it).
-        // Losing the Control of Ctrl+L would type a bare `l` into the page, so spend that first
-        // key on Shift, which types nothing.
-        // TODO: drop this once GNOME fixes it; the issue is not filed yet (it needs the user's
-        // GNOME GitLab account).
-        keyboard.tap(SHIFT).await?;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        Ok(keyboard)
+        Ok(())
     }
 
     pub async fn key(&self, keysym: i32, pressed: bool) -> Result<()> {
+        // GNOME drops the first key a new session sends right away (measured on GNOME 50: the first
+        // `a` of a session never reached the page, every later key did). Losing the Control of
+        // Ctrl+L would type a bare `l` into the page, so the first key is spent on a Control tap,
+        // which types nothing and, unlike Shift, switches no input method (fcitx and IBus engines
+        // toggle on a lone Shift). Without it, 2 of 7 GNOME reads needed Ctrl+L twice; with it, 16
+        // of 16 took it the first time. It goes out right before the first real key, so after the
+        // caller's check that the browser window is the active one.
+        // TODO: drop this once GNOME fixes it; the issue is not filed yet (it needs the user's
+        // GNOME GitLab account).
+        if !self.used.swap(true, Ordering::Relaxed) {
+            self.send(CONTROL, true).await?;
+            self.send(CONTROL, false).await?;
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        self.send(keysym, pressed).await
+    }
+
+    async fn send(&self, keysym: i32, pressed: bool) -> Result<()> {
         let state = if pressed {
             KeyState::Pressed
         } else {
@@ -154,17 +183,19 @@ fn token_path() -> Option<PathBuf> {
 /// Write the token readable by this user only: it lets this user's programs skip the dialog.
 fn save_token(path: &std::path::Path, token: &str) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(path)?
-        .write_all(token.as_bytes())
+        .open(path)?;
+    // `mode` applies only to a new file; an older one keeps its permissions otherwise.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(token.as_bytes())
 }
 
 #[cfg(test)]

@@ -133,9 +133,10 @@ the browser over the accessibility bus (AT-SPI). See
   readable by your user only. A program running as you that reads that file can start a keyboard
   session without the dialog, as the desktop's "remember" option intends. Delete the file to be
   asked again.
-- ssoxy types only while the browser's window is the active window, checked over AT-SPI before every
-  burst of keys, and stops if focus moves. It presses Enter only once the address bar holds exactly
-  the URL it typed.
+- ssoxy checks over AT-SPI that the browser's window is the active window before every burst of
+  keys, and stops if it is not. A burst is sent whole: if focus moves while the URL is being typed,
+  the rest of it goes to the window that took the focus. Enter is a burst of its own, pressed only
+  once the address bar holds exactly the URL ssoxy typed.
 - Nothing goes through the clipboard on Linux: `ssoxy-ui` reads the page over AT-SPI, and
   `ssoxy-capture` reads the request's `Cookie` header from DevTools' Headers pane over AT-SPI, so no
   clipboard history or manager (such as KDE's Klipper, on by default) ever sees the body or the

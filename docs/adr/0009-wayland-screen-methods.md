@@ -70,8 +70,10 @@ view-source table's `line-content` cells.
 
 That gives ssoxy three guards no other platform has as directly:
 
-- it knows the browser's window is the active one before every burst of keys (its frame carries
-  `active`), so it never types into a terminal or chat window, and stops if focus moves;
+- it checks that the browser's window is the active one before every burst of keys (its frame
+  carries `active`), so it does not start typing into a terminal or chat window, and stops at the
+  next burst if focus moves. A burst is sent whole: the URL is one burst, so focus that moves while
+  it is typed is caught only before the next key, which is Enter;
 - after `Ctrl+L` it waits for a focused `entry` outside any web document, with all its text
   selected, which is the address bar taking the shortcut, not a field a page draws;
 - before Enter it reads the address bar's text back and presses Enter only on the exact URL. When
