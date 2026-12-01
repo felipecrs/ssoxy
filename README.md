@@ -116,8 +116,8 @@ those, because it sends only your cookies.
 An MCP host usually hides ssoxy's stderr, so ssoxy also shows a desktop notification when you need
 to know something:
 
-- when you must act: it stopped (with the fix, such as logging in or quitting the browser), or your
-  session expired and it opened the login page;
+- when you must act: it stopped (with the fix, such as logging in or quitting the browser), your
+  session expired and it opened the login page, or the browser asks you to allow remote debugging;
 - before `ssoxy-ui` or `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, and
   after, with what it got (the site, and the cookie names for `ssoxy-capture`, never values).
 
@@ -126,8 +126,9 @@ notifications off with `--notify never` or `SSOXY_NOTIFY=never`; they are off wh
 unless you pass `--notify always`. Windows shows them as "ssoxy" (ssoxy registers that name under
 `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`), macOS as Script Editor (on macOS 15 and
 earlier, allow Script Editor to notify: run `display notification "ssoxy"` once in Script Editor),
-and Linux through your desktop's notification service. See
-[ADR 0008](docs/adr/0008-notifications.md).
+and Linux through your desktop's notification service. On macOS, dismiss a notification rather
+than click it while `ssoxy-ui` or `ssoxy-capture` runs: clicking opens Script Editor, and ssoxy
+stops rather than type into it. See [ADR 0008](docs/adr/0008-notifications.md).
 
 ## How it works
 
@@ -159,9 +160,9 @@ into local URLs. Response bodies stream through, so SSE, long polling and stream
 MCP work.
 
 When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
-the server's status, and opens the login page and shows one [notification](#notifications) once
-even if several ssoxy processes hit the same site. It then answers `401` and keeps running, so the next call works once you have
-logged in again, with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
+the server's status, and opens the login page and shows a [notification](#notifications), once
+even if several ssoxy processes hit the same site. It then answers `401` and keeps running, so the
+next call works once you have logged in again, with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
 ssoxy is a wrapper you run per command and not a background service.
 
 The proxy is plain HTTP on a local URL, so a remote HTTP MCP server behind a browser login
