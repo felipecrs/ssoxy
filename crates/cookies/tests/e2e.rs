@@ -293,7 +293,6 @@ fn forwards_shutdown_signal_to_child() {
     let up = common::start();
     let target = up.origin();
     let env = format!("SSOXY_PROBE_URL={target}");
-    let start = Instant::now();
     let mut args = vec!["run", target.as_str(), "--env", env.as_str()];
     args.extend_from_slice(&REQUIRED);
     args.extend_from_slice(&["--", BIN, "probe", "--sleep-secs", "30"]);
@@ -310,17 +309,29 @@ fn forwards_shutdown_signal_to_child() {
     std::thread::spawn(move || {
         let _ = tx.send(stdout.lines().any(|l| l.is_ok_and(|l| l == "SLEEPING")));
     });
-    let started = rx.recv_timeout(Duration::from_secs(10)) == Ok(true);
-    if !started {
+    let ready = rx.recv_timeout(Duration::from_secs(10));
+    if ready != Ok(true) {
         let _ = child.kill();
+        let status = child.wait().unwrap();
+        assert!(
+            ready.is_err(),
+            "ssoxy closed its output before the child printed SLEEPING: {status}"
+        );
+        panic!("the child did not print SLEEPING within 10 s");
     }
-    assert!(started, "the child did not print SLEEPING within 10 s");
+    let signaled = Instant::now();
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-    let status = child.wait().unwrap();
-    assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "ssoxy did not shut down promptly"
-    );
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if signaled.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("ssoxy did not exit within 10 s of SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     // ssoxy caught SIGTERM, SIGKILLed the sleeping child, and exited 128+SIGKILL.
     assert_eq!(
         status.code(),
