@@ -118,13 +118,14 @@ to know something:
 
 - when you must act: it stopped (with the fix, such as logging in or quitting the browser), your
   session expired and it opened the login page, re-reading your session failed for another reason
-  (at most once a minute), or the browser asks you to allow remote debugging;
+  (with the fix, once a minute across all ssoxy processes), the browser asks you to allow remote
+  debugging, or `ssoxy-browser` lost the browser;
 - before `ssoxy-ui` or `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, and
   after, with what it got (the site, and the cookie names for `ssoxy-capture`, never values).
 
 The other methods stay quiet while they work. Every message is also a line on stderr. Turn
-notifications off with `--notify never` or `SSOXY_NOTIFY=never`; they are off when `CI` is set,
-unless you pass `--notify always`. Windows shows them as "ssoxy" (ssoxy registers that name under
+notifications off with `--notify never` or `SSOXY_NOTIFY=never` (`off`, `false` and `0` work too);
+they are off when `CI` is set, unless you pass `--notify always`. Windows shows them as "ssoxy" (ssoxy registers that name under
 `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`), macOS as Script Editor (on macOS 15 and
 earlier, allow Script Editor to notify: run `display notification "ssoxy"` once in Script Editor),
 and Linux through your desktop's notification service. On macOS, dismiss a notification rather
