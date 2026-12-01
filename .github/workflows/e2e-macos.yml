@@ -36,87 +36,13 @@ jobs:
       - run: |
           test -d "/Applications/Google Chrome.app" || brew install --cask google-chrome
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
-      - run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-capture --package ssoxy-cookies --locked
-      # TEMPORARY (notify branch): the image disables the Notification Center UI agent, so nothing
-      # can show a banner. Start it, clear the runner's own login-item alert, and take a screenshot
-      # every second while ssoxy runs with notifications on.
-      - name: TEMPORARY show notifications
-        run: |
-          p=/System/Library/LaunchAgents/com.apple.notificationcenterui.plist
-          launchctl enable gui/$(id -u)/com.apple.notificationcenterui.agent
-          launchctl bootstrap gui/$(id -u) $p || true
-          sleep 15
-          osascript <<'AS' || true
-          tell application "System Events" to tell process "NotificationCenter"
-            set out to ""
-            repeat with w in windows
-              repeat with e in (entire contents of w)
-                try
-                  set out to out & (role of e) & " | " & (description of e) & " | " & (name of e) & " | "
-                  repeat with a in (actions of e)
-                    set out to out & (name of a) & ";"
-                  end repeat
-                  set out to out & linefeed
-                end try
-              end repeat
-            end repeat
-            return out
-          end tell
-          AS
-          osascript <<'AS' || true
-          tell application "System Events" to tell process "NotificationCenter"
-            set n to 0
-            repeat with w in windows
-              repeat with e in (entire contents of w)
-                try
-                  repeat with a in (actions of e)
-                    if (name of a) contains "Close" or (description of a) contains "Close" then
-                      perform a
-                      set n to n + 1
-                    end if
-                  end repeat
-                end try
-              end repeat
-            end repeat
-            return "closed " & n
-          end tell
-          AS
-          sleep 2
-          mkdir -p "$RUNNER_TEMP/shots"
-          screencapture -x "$RUNNER_TEMP/shots/00-cleared.png"
-          osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "ssoxy probe" "osascript banner after clearing"
-          sleep 1.5; screencapture -x "$RUNNER_TEMP/shots/01-osascript.png"
-          sleep 6
-          SSOXY_NOTIFY=always SSOXY_STATE_DIR="$(mktemp -d)" target/debug/ssoxy-cookies run https://app.example.org --browser chrome --no-open --token-env T -- true https://app.example.org || true
-          sleep 1.5; screencapture -x "$RUNNER_TEMP/shots/02-cookies-stopped.png"
-          sleep 6
-          # ssoxy-ui reads one JSON page, then its child lives on so the done report fires.
-          python3 -c 'import http.server as h
-          class H(h.BaseHTTPRequestHandler):
-              def do_GET(s):
-                  s.send_response(200); s.send_header("Content-Type", "application/json"); s.end_headers(); s.wfile.write(b"{\"ok\": true}")
-          h.HTTPServer(("127.0.0.1", 8765), H).serve_forever()' &
-          SERVER=$!
-          sleep 1
-          B="$PWD/target/debug/ssoxy-ui"
-          (for i in $(seq 10 40); do sleep 1; screencapture -x -t jpg "$RUNNER_TEMP/shots/03-ui-$i.jpg"; done) &
-          SHOTS=$!
-          SSOXY_NOTIFY=always $B run http://127.0.0.1:8765 --browser chrome --launch --user-data-dir "$(mktemp -d)" --token-env T --env SSOXY_PROBE_URL=http://127.0.0.1:8765 -- sh -c "$B probe --bearer-env T --path /data; sleep 15" || true
-          wait $SHOTS; kill $SERVER
+      - run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-capture --locked
       # GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
       - name: Run the screen-method cases
         env:
           SSOXY_UI_BIN: ${{ github.workspace }}/target/debug/ssoxy-ui
           SSOXY_CAPTURE_BIN: ${{ github.workspace }}/target/debug/ssoxy-capture
-          SSOXY_NOTIFY: always # TEMPORARY (notify branch)
-        run: |
-          (i=100; while :; do screencapture -x -t jpg "$RUNNER_TEMP/shots/$i.jpg"; i=$((i+1)); sleep 1; done) &
-          mise exec -- cargo test --package ssoxy-e2e --locked -- --test-threads 1 --nocapture
-      - uses: actions/upload-artifact@v7 # TEMPORARY (notify branch)
-        if: always()
-        with:
-          name: notify-macos-shots
-          path: ${{ runner.temp }}/shots
+        run: mise exec -- cargo test --package ssoxy-e2e --locked
       # The desktop as the failing case left it, to tell a focus problem from a load problem.
       - if: failure()
         run: screencapture -x "$RUNNER_TEMP/screen.png"

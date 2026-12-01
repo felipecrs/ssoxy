@@ -8,40 +8,6 @@ on:
   # Builds the release archives without publishing them, to check every target before a tag.
   workflow_dispatch:
 jobs:
-  # TEMPORARY (notify branch): show ssoxy's own notifications in a Linux desktop session.
-  notify-linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-      - run: sudo apt-get update -q && sudo apt-get install -yq dunst xvfb imagemagick
-      - run: mise exec -- cargo build --locked -p ssoxy-cookies
-      - name: Notify on a virtual display with dunst on a session bus
-        run: |
-          cat > "$RUNNER_TEMP/demo.sh" <<'EOF'
-          set -x
-          dunst &
-          sleep 2
-          B="$PWD/target/debug/ssoxy-cookies"
-          export SSOXY_NOTIFY=always SSOXY_STATE_DIR="$(mktemp -d)"
-          # 1. No session: run stops, and says how to fix it.
-          $B run https://app.example.org --browser chrome --no-open --token-env T -- true https://app.example.org
-          sleep 1; import -window root "$RUNNER_TEMP/linux-1-stopped.png"
-          # 2. The session expires: a site that answers every request 401.
-          python3 -c 'import http.server as h
-          class H(h.BaseHTTPRequestHandler):
-              def do_GET(s): s.send_response(401); s.end_headers()
-          h.HTTPServer(("127.0.0.1", 8765), H).serve_forever()' &
-          sleep 1
-          $B run http://127.0.0.1:8765 --browser chrome --seed-cookie s=1 --no-open --token-env T --env SSOXY_PROBE_URL=http://127.0.0.1:8765 -- $B probe --bearer-env T --path /x
-          sleep 1; import -window root "$RUNNER_TEMP/linux-2-expired.png"
-          EOF
-          xvfb-run -a -s "-screen 0 1280x720x24" dbus-run-session -- bash "$RUNNER_TEMP/demo.sh"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: notify-linux
-          path: ${{ runner.temp }}/*.png
   ci:
     strategy:
       fail-fast: false
