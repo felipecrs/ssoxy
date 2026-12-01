@@ -1,7 +1,8 @@
 //! macOS driver for the visible capture, as measured on Chrome 158 on a hosted macOS runner (ADR
 //! 0007). Same flow as the Windows one: own a browser window, open DevTools on the Network panel,
-//! hard-reload, right-click down the Name column until a row's menu opens, and choose "Copy as
-//! cURL" by name.
+//! hard-reload, right-click the request's row, and choose "Copy as cURL" by name. Unlike on
+//! Windows, the row is found by its name in DevTools' accessibility tree; the scan down the Name
+//! column stays as the fallback.
 //!
 //! Keys and clicks go through `enigo`, which needs the Accessibility grant and shows the system's
 //! prompt when it is missing. Everything else goes through the Accessibility API (AXUIElement):
@@ -10,7 +11,8 @@
 //! asks Chrome to build web-content accessibility (`AXEnhancedUserInterface`, as VoiceOver does);
 //! DevTools' web area then shows up with its `devtools://` URL and frame, and the page's beside it.
 use crate::capture::{
-    CaptureOptions, Captured, Rect, browser_name, devtools_area, is_copy_as_curl_bash, scan_points,
+    CaptureOptions, Captured, Rect, browser_name, devtools_area, is_copy_as_curl_bash,
+    request_name, scan_points,
 };
 use crate::curl;
 use anyhow::{Context, Result, anyhow, bail};
@@ -123,14 +125,18 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     tap(Key::Return)?;
     std::thread::sleep(Duration::from_millis(1500));
     // Cmd+Shift+R in DevTools hard-reloads the inspected page, past the cache and any service
-    // worker, so the request is recorded from its start with the headers the browser sent. On the
-    // hosted runner the reload sometimes did not take and the log stayed empty, so while DevTools
-    // still shows its empty-log text, reload again.
+    // worker, so the request is recorded from its start with the headers the browser sent. Its row
+    // is then found by the name DevTools gives it. On the hosted runner the log sometimes stayed
+    // empty after a reload, so with no such row, reload again.
+    let row_name = request_name(&opts.capture_url);
+    let mut row = None;
     for _ in 0..3 {
         front.ensure()?;
         command(&[Key::Meta, Key::Shift], 'r')?;
-        std::thread::sleep(Duration::from_millis(2500));
-        if !network_log_is_empty(&devtools) {
+        row = wait_for(Instant::now() + Duration::from_secs(5), || {
+            find_text(&devtools, &row_name)
+        });
+        if row.is_some() {
             break;
         }
     }
@@ -145,25 +151,27 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     let area = devtools_area(dt, page);
 
     let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
-    let result = copy_first_row(&mut clip, front, &devtools_window, area, opts, step);
+    let result = copy_first_row(&mut clip, front, &devtools_window, row, area, opts, step);
     // The command holds the session cookies: never leave it on the clipboard. Universal Clipboard
     // may have offered it to the user's other devices for that moment; clearing withdraws it.
     let _ = clip.clear();
     result
 }
 
-/// Right-click down the Name column until a request row's menu opens and copy that row, the
-/// reloaded page's request, as cURL. Same decisions as on Windows.
+/// Right-click the request's row, at `row` when DevTools listed it there, else down the Name column
+/// until a request row's menu opens, and copy that row, the reloaded page's request, as cURL. Same
+/// decisions as on Windows.
 fn copy_first_row(
     clip: &mut Clipboard,
     front: Front,
     devtools_window: &AXUIElement,
+    row: Option<(i32, i32)>,
     area: Rect,
     opts: &CaptureOptions,
     step: Duration,
 ) -> Result<Captured> {
     let app = app(front.pid);
-    let points: Vec<_> = scan_points(area).collect();
+    let points: Vec<_> = row.into_iter().chain(scan_points(area)).collect();
     let mut recopied = false;
     // What each menu the scan opened started with, for the error if no row turns up.
     let mut seen: Vec<String> = Vec::new();
@@ -184,7 +192,9 @@ fn copy_first_row(
         }
         right_click(x, y)?;
         std::thread::sleep(Duration::from_millis(400));
-        let Some(items) = wait_for(Instant::now() + MENU_WAIT, || menu_items(&app)) else {
+        // A row DevTools listed gets the full timeout: its menu is known to be coming.
+        let wait = if row == Some((x, y)) { step } else { MENU_WAIT };
+        let Some(items) = wait_for(Instant::now() + wait, || menu_items(&app)) else {
             i += 1;
             continue;
         };
@@ -251,9 +261,13 @@ fn copy_first_row(
         }
     }
     bail!(
-        "found no request in DevTools' Network panel for {} after {} right-clicks from y={} to \
-         y={}; the menus that opened: [{}]",
+        "found no request in DevTools' Network panel for {} ({}) after {} right-clicks from y={} \
+         to y={}; the menus that opened: [{}]",
         opts.capture_url,
+        match row {
+            Some((x, y)) => format!("DevTools listed it at {x},{y}"),
+            None => "DevTools listed no row under its name".to_owned(),
+        },
         points.len(),
         area.top,
         area.bottom,
@@ -307,24 +321,26 @@ fn is_devtools(area: &CFRetained<AXUIElement>) -> bool {
         .is_some_and(|u| u.string().to_string().starts_with("devtools://"))
 }
 
-/// Whether DevTools' Network panel still shows its empty-log text ("Currently recording network
-/// activity"), which it replaces with the request table once a request is recorded.
-fn network_log_is_empty(devtools: &AXUIElement) -> bool {
+/// The centre of the topmost text in DevTools that reads exactly `text`. For a request's name that
+/// is its Name cell in the Network log, which shows the name as the cell's text
+/// (front_end/panels/network/NetworkDataGridNode.ts).
+fn find_text(devtools: &AXUIElement, text: &str) -> Option<(i32, i32)> {
+    let mut top: Option<Rect> = None;
     let mut stack: Vec<(CFRetained<AXUIElement>, u32)> =
         children(devtools).into_iter().map(|c| (c, 1)).collect();
     while let Some((e, depth)) = stack.pop() {
-        let text = string_attr(&e, "AXValue").or_else(|| title(&e));
-        if text.is_some_and(|t| {
-            t.to_ascii_lowercase()
-                .contains("recording network activity")
-        }) {
-            return true;
+        if role(&e).as_deref() == Some("AXStaticText")
+            && string_attr(&e, "AXValue").is_some_and(|v| v.trim() == text)
+            && let Some(r) = frame(&e).filter(|r| r.bottom > r.top)
+            && top.is_none_or(|t| r.top < t.top)
+        {
+            top = Some(r);
         }
-        if depth < 40 {
+        if depth < 80 {
             stack.extend(children(&e).into_iter().map(|c| (c, depth + 1)));
         }
     }
-    false
+    top.map(|r| ((r.left + r.right) / 2, (r.top + r.bottom) / 2))
 }
 
 /// The web areas (pages, DevTools) under `window`. They sit a few groups deep, and DevTools' own

@@ -181,9 +181,34 @@ pub fn scan_points(area: Rect) -> impl Iterator<Item = (i32, i32)> {
         .map(move |y| (x, y))
 }
 
+/// The name DevTools' Network log shows in the Name column for a request to `url`: the last path
+/// segment with the query, else the last folder with a slash, else the host (`name()` in DevTools'
+/// front_end/core/sdk/NetworkRequest.ts). The macOS driver finds the request's row by it.
+pub fn request_name(url: &Url) -> String {
+    let (folder, last) = url.path().rsplit_once('/').unwrap_or(("", url.path()));
+    let query = url.query().map(|q| format!("?{q}")).unwrap_or_default();
+    if !last.is_empty() || !query.is_empty() {
+        format!("{last}{query}")
+    } else if let Some(dir) = folder.rsplit('/').next().filter(|d| !d.is_empty()) {
+        format!("{dir}/")
+    } else {
+        url.host_str().unwrap_or_default().to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_the_request_as_devtools_does() {
+        let name = |u: &str| request_name(&Url::parse(u).unwrap());
+        assert_eq!(name("http://127.0.0.1:4000/login"), "login");
+        assert_eq!(name("https://app.example/a/b?x=1#f"), "b?x=1");
+        assert_eq!(name("https://app.example/a/b/"), "b/");
+        assert_eq!(name("https://app.example/?x=1"), "?x=1");
+        assert_eq!(name("https://app.example/"), "app.example");
+    }
 
     const fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
         Rect {
