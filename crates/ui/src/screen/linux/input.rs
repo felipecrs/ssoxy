@@ -4,8 +4,7 @@
 //! <https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html>
 //!
 //! Keys go as keysyms (`NotifyKeyboardKeysym`), so the desktop maps each to a key in the user's own
-//! layout; the URL then types correctly on any layout, and `Ctrl+L` is `Ctrl` plus whatever key
-//! makes `l`. The session asks to persist until revoked and keeps the portal's restore token, so the
+//! layout (tested with German on GNOME), and `Ctrl+L` is `Ctrl` plus whatever key makes `l`. The session asks to persist until revoked and keeps the portal's restore token, so the
 //! dialog shows once, not on every read.
 use anyhow::{Context, Result, bail};
 use ashpd::desktop::PersistMode;

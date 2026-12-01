@@ -349,6 +349,8 @@ and a copy without cookies is treated as not logged in, never as success.
   reports that it found no request. On Windows a sort the user saved can also put a subframe's
   navigation, another `document` row, before the page's own.
 - It leaves DevTools set to the Network panel (DevTools remembers the last panel).
+- On Linux DevTools has to be docked: undocked, it is a window of its own that takes the focus, and
+  ssoxy stops with an error that says to dock it.
 - On Windows and macOS the command passes through the clipboard for a moment
   ([above](#the-clipboard)); on Linux nothing does. ssoxy clears the
   clipboard after reading it, so whatever the user had copied before is gone, and on Windows asks

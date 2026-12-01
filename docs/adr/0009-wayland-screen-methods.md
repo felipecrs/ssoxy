@@ -49,8 +49,10 @@ either. ADR 0007's "On Linux (Wayland)" section has the details.
 The portal is the one input path GNOME and KDE both offer to an unprivileged program, and the only
 one with a consent step the desktop owns. ssoxy asks for the keyboard alone (`types = 1`), never
 the pointer or a screen. It sends keysyms rather than keycodes: the desktop maps each keysym to a
-key in the user's own layout, so the URL types correctly on any layout, and `Ctrl+L` is Control plus
-whatever key makes `l`. That sidesteps the Latin-layout limit the macOS backend has (ADR 0006).
+key in the user's own layout, and `Ctrl+L` is Control plus whatever key makes `l`. With GNOME on a
+German layout, where `/`, `:` and `y` sit on other keys than on a US one, all the e2e cases passed.
+KDE on another layout, and layouts without Latin letters (where no key makes `l`), are not tested,
+so whether this lifts the Latin-layout limit the macOS backend has (ADR 0006) is not known yet.
 
 Rejected:
 
