@@ -112,8 +112,18 @@ log("windows of app:"); for w in (attr(app, kAXWindowsAttribute) as? [AXUIElemen
 key(35, [cmd, shift]); usleep(800000); type("Show Network"); usleep(800000); shot("3-cmdmenu"); key(36); sleep(2)
 key(15, [cmd, shift]); sleep(3)
 shot("4-reloaded")
-let areas = all(win, 0, 20).filter { str($0, kAXRoleAttribute) == "AXWebArea" }
+log("web areas before AXManualAccessibility: \(all(win, 0, 25).filter { str($0, kAXRoleAttribute) == "AXWebArea" }.count)")
+let setRes = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+log("set AXManualAccessibility -> \(setRes.rawValue)"); sleep(3)
+let areas = all(win, 0, 25).filter { str($0, kAXRoleAttribute) == "AXWebArea" }
 log("web areas:"); for a in areas { log("  " + describe(a)) }
+if let d = areas.first(where: { url($0).hasPrefix("devtools") }) {
+    let texts = all(d, 0, 45).filter { ["AXRow", "AXCell", "AXStaticText", "AXLink"].contains(str($0, kAXRoleAttribute)) }
+    log("devtools rows/cells/texts: \(texts.count)")
+    for t in texts where str(t, kAXValueAttribute).contains("login") || str(t, kAXTitleAttribute).contains("login") || str(t, kAXDescriptionAttribute).contains("login") {
+        log("  login-ish: " + describe(t) + " value='\(str(t, kAXValueAttribute))'")
+    }
+}
 guard let dt = areas.first(where: { url($0).hasPrefix("devtools") }) ?? areas.last, let dtf = frame(dt) else { log("no devtools web area"); exit(1) }
 let pagef = areas.first(where: { !url($0).hasPrefix("devtools") }).flatMap { frame($0) }
 log("devtools frame=\(dtf) page frame=\(String(describing: pagef))")
