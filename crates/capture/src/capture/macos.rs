@@ -123,10 +123,17 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     tap(Key::Return)?;
     std::thread::sleep(Duration::from_millis(1500));
     // Cmd+Shift+R in DevTools hard-reloads the inspected page, past the cache and any service
-    // worker, so the request is recorded from its start with the headers the browser sent.
-    front.ensure()?;
-    command(&[Key::Meta, Key::Shift], 'r')?;
-    std::thread::sleep(Duration::from_millis(2500));
+    // worker, so the request is recorded from its start with the headers the browser sent. On the
+    // hosted runner the reload sometimes did not take and the log stayed empty, so while DevTools
+    // still shows its empty-log text, reload again.
+    for _ in 0..3 {
+        front.ensure()?;
+        command(&[Key::Meta, Key::Shift], 'r')?;
+        std::thread::sleep(Duration::from_millis(2500));
+        if !network_log_is_empty(&devtools) {
+            break;
+        }
+    }
 
     // Measure only now: the reload replaces the page's web area.
     let dt = frame(&devtools).ok_or_else(|| anyhow!("DevTools closed during the capture"))?;
@@ -298,6 +305,26 @@ fn is_devtools(area: &CFRetained<AXUIElement>) -> bool {
     copy_attr(area, "AXURL")
         .and_then(|v| v.downcast::<CFURL>().ok())
         .is_some_and(|u| u.string().to_string().starts_with("devtools://"))
+}
+
+/// Whether DevTools' Network panel still shows its empty-log text ("Currently recording network
+/// activity"), which it replaces with the request table once a request is recorded.
+fn network_log_is_empty(devtools: &AXUIElement) -> bool {
+    let mut stack: Vec<(CFRetained<AXUIElement>, u32)> =
+        children(devtools).into_iter().map(|c| (c, 1)).collect();
+    while let Some((e, depth)) = stack.pop() {
+        let text = string_attr(&e, "AXValue").or_else(|| title(&e));
+        if text.is_some_and(|t| {
+            t.to_ascii_lowercase()
+                .contains("recording network activity")
+        }) {
+            return true;
+        }
+        if depth < 40 {
+            stack.extend(children(&e).into_iter().map(|c| (c, depth + 1)));
+        }
+    }
+    false
 }
 
 /// The web areas (pages, DevTools) under `window`. They sit a few groups deep, and DevTools' own
