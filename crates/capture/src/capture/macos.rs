@@ -120,7 +120,15 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     // is then found by the name DevTools gives it, for the capture URL or, after a redirect, the
     // page's URL. On the hosted runner DevTools sometimes stayed on Elements, or the log stayed
     // empty after a reload, so with no such row both steps run again.
-    let mut rows = Vec::new();
+    // The row is looked up afresh each time it is needed: DevTools re-renders a row as its request
+    // finishes, and on the runner an element found a moment earlier was already gone (AXShowMenu
+    // answered kAXErrorInvalidUIElement).
+    let find_rows = || {
+        let mut names = vec![request_name(&opts.capture_url)];
+        names.extend(page_url(&window).map(|u| request_name(&u)));
+        texts_reading(&devtools, &names)
+    };
+    let mut found = false;
     for _ in 0..3 {
         front.ensure()?;
         command(&[Key::Meta, Key::Shift], 'p')?;
@@ -133,13 +141,11 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
         std::thread::sleep(Duration::from_millis(1500));
         front.ensure()?;
         command(&[Key::Meta, Key::Shift], 'r')?;
-        rows = wait_for(Instant::now() + Duration::from_secs(5), || {
-            let mut names = vec![request_name(&opts.capture_url)];
-            names.extend(page_url(&window).map(|u| request_name(&u)));
-            Some(texts_reading(&devtools, &names)).filter(|r| !r.is_empty())
+        found = wait_for(Instant::now() + Duration::from_secs(5), || {
+            (!find_rows().is_empty()).then_some(())
         })
-        .unwrap_or_default();
-        if !rows.is_empty() {
+        .is_some();
+        if found {
             break;
         }
     }
@@ -154,6 +160,8 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     let area = devtools_area(dt, page);
 
     let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
+    let rows: &dyn Fn() -> Vec<CFRetained<AXUIElement>> =
+        if found { &find_rows } else { &Vec::new };
     let result = copy_first_row(&mut clip, front, &devtools_window, rows, area, opts, step);
     // The command holds the session cookies: never leave it on the clipboard. Universal Clipboard
     // may have offered it to the user's other devices for that moment; clearing withdraws it.
@@ -161,28 +169,27 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     result
 }
 
-/// Where a context menu is opened: on a row DevTools listed, through AX, or at a point on screen.
+/// Where a context menu is opened: on the nth row `rows` lists, through AX, or at a point on screen.
 enum Target {
-    Row(CFRetained<AXUIElement>),
+    Row(usize),
     Point(i32, i32),
 }
 
-/// Open the context menu of the request's row, on `rows` when DevTools listed it, else by
+/// Open the context menu of the request's row, on what `rows` lists, else by
 /// right-clicking down the Name column until a request row's menu opens, and copy that row, the
 /// reloaded page's request, as cURL. Same decisions as on Windows.
 fn copy_first_row(
     clip: &mut Clipboard,
     front: Front,
     devtools_window: &AXUIElement,
-    rows: Vec<CFRetained<AXUIElement>>,
+    rows: &dyn Fn() -> Vec<CFRetained<AXUIElement>>,
     area: Rect,
     opts: &CaptureOptions,
     step: Duration,
 ) -> Result<Captured> {
     let app = app(front.pid);
-    let listed = rows.len();
-    let targets: Vec<_> = rows
-        .into_iter()
+    let listed = rows().len();
+    let targets: Vec<_> = (0..listed)
         .map(Target::Row)
         .chain(scan_points(area).map(|(x, y)| Target::Point(x, y)))
         .collect();
@@ -199,14 +206,24 @@ fn copy_first_row(
             cancel(&open);
             std::thread::sleep(Duration::from_millis(300));
         }
-        let (at, wait) = match target {
+        let (at, wait) = match *target {
             // AXShowMenu has Chrome open the element's own context menu, as the keyboard's menu
             // key would, so no screen position is involved. On the runner the AX frames of
             // DevTools' content were about 24 px above where it was drawn, so a click at them
             // missed the row. Its menu is known to be coming, so it gets the full timeout.
-            Target::Row(e) => {
-                // SAFETY: a plain action call on a live element.
-                let shown = unsafe { e.perform_action(&CFString::from_static_str("AXShowMenu")) };
+            Target::Row(n) => {
+                let mut shown = AXError::InvalidUIElement;
+                for _ in 0..3 {
+                    let Some(e) = rows().into_iter().nth(n) else {
+                        break;
+                    };
+                    // SAFETY: a plain action call on a live element.
+                    shown = unsafe { e.perform_action(&CFString::from_static_str("AXShowMenu")) };
+                    if shown != AXError::InvalidUIElement {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                }
                 if shown != AXError::Success {
                     seen.push(format!("row: AXShowMenu failed ({shown:?})"));
                     i += 1;
@@ -214,7 +231,7 @@ fn copy_first_row(
                 }
                 ("row".to_owned(), step)
             }
-            &Target::Point(x, y) => {
+            Target::Point(x, y) => {
                 // Only click where DevTools' own window is on top: never into an overlay, another
                 // app, or an open menu, where a right-button release would choose an item.
                 if !window_at(x, y).is_some_and(|w| *w == *devtools_window) {
