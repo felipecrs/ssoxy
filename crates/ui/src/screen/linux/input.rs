@@ -4,14 +4,16 @@
 //! <https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html>
 //!
 //! Keys go as keysyms (`NotifyKeyboardKeysym`), so the desktop maps each to a key in the user's own
-//! layout (tested with German on GNOME), and `Ctrl+L` is `Ctrl` plus whatever key makes `l`. The session asks to persist until revoked and keeps the portal's restore token, so the
-//! dialog shows once, not on every read.
+//! layout (tested with German on GNOME), and `Ctrl+L` is `Ctrl` plus whatever key makes `l`. A
+//! layout without Latin letters has no such key, and GNOME then drops the keys it lacks. The
+//! session asks to persist until revoked and keeps the portal's restore token, so the dialog shows
+//! once, not on every read.
 use anyhow::{Context, Result, bail};
 use ashpd::desktop::PersistMode;
 use ashpd::desktop::Session;
 use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// X keysyms (`xkbcommon-keysyms.h`). Printable ASCII is its own keysym.
 pub const CONTROL: i32 = 0xffe3;
@@ -23,12 +25,13 @@ pub const DOWN: i32 = 0xff54;
 pub const F5: i32 = 0xffc2;
 pub const F12: i32 = 0xffc9;
 
+/// How long ssoxy waits for the user to answer the desktop's consent dialog.
+const CONSENT: Duration = Duration::from_secs(120);
+
 /// A started RemoteDesktop session with keyboard access.
 pub struct Keyboard {
     portal: RemoteDesktop,
     session: Session<RemoteDesktop>,
-    /// Whether the session has sent a key yet (see [`Keyboard::key`]).
-    used: AtomicBool,
 }
 
 impl Keyboard {
@@ -44,18 +47,35 @@ impl Keyboard {
             .await
             .context(NO_PORTAL)?;
         // ashpd's session does not close itself when dropped, and the desktop shows that it is being
-        // controlled until it closes, so every error from here on closes it.
-        match Self::begin(&portal, &session).await {
-            Ok(()) => Ok(Self {
-                portal,
-                session,
-                used: AtomicBool::new(false),
-            }),
-            Err(e) => {
-                let _ = session.close().await;
-                Err(e)
-            }
+        // controlled until it closes, so every error from here on closes it. Closing it also takes
+        // down a dialog nobody answered.
+        let begun = match tokio::time::timeout(CONSENT, Self::begin(&portal, &session)).await {
+            Ok(begun) => begun,
+            Err(_) => Err(anyhow::anyhow!(
+                "nobody answered the desktop's remote control dialog within {}s, so ssoxy gave up \
+                 on typing",
+                CONSENT.as_secs()
+            )),
+        };
+        let keyboard = Self { portal, session };
+        if let Err(e) = begun {
+            keyboard.close().await;
+            return Err(e);
         }
+        // GNOME drops the first key a new session sends right away (measured on GNOME 50: the first
+        // `a` of a session never reached the page, every later key did). Losing the Control of
+        // Ctrl+L would type a bare `l` into the page, so the session spends its first key on a
+        // Control tap here, before any window is looked at. It goes to whatever has the focus, and
+        // a lone Control types nothing and, unlike Shift, switches no input method (fcitx and IBus
+        // engines toggle on a lone Shift). Without it, 2 of 7 GNOME reads needed Ctrl+L twice.
+        // TODO: drop this once GNOME fixes it; the issue is not filed yet (it needs the user's
+        // GNOME GitLab account).
+        if let Err(e) = keyboard.tap(CONTROL).await {
+            keyboard.close().await;
+            return Err(e);
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        Ok(keyboard)
     }
 
     /// Ask for the keyboard on `session` and start it; the desktop shows its dialog here.
@@ -90,24 +110,6 @@ impl Keyboard {
     }
 
     pub async fn key(&self, keysym: i32, pressed: bool) -> Result<()> {
-        // GNOME drops the first key a new session sends right away (measured on GNOME 50: the first
-        // `a` of a session never reached the page, every later key did). Losing the Control of
-        // Ctrl+L would type a bare `l` into the page, so the first key is spent on a Control tap,
-        // which types nothing and, unlike Shift, switches no input method (fcitx and IBus engines
-        // toggle on a lone Shift). Without it, 2 of 7 GNOME reads needed Ctrl+L twice; with it, 16
-        // of 16 took it the first time. It goes out right before the first real key, so after the
-        // caller's check that the browser window is the active one.
-        // TODO: drop this once GNOME fixes it; the issue is not filed yet (it needs the user's
-        // GNOME GitLab account).
-        if !self.used.swap(true, Ordering::Relaxed) {
-            self.send(CONTROL, true).await?;
-            self.send(CONTROL, false).await?;
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        }
-        self.send(keysym, pressed).await
-    }
-
-    async fn send(&self, keysym: i32, pressed: bool) -> Result<()> {
         let state = if pressed {
             KeyState::Pressed
         } else {

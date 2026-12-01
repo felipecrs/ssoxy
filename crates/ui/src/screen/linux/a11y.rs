@@ -7,6 +7,7 @@
 //! <https://gitlab.gnome.org/GNOME/at-spi2-core/-/tree/main/xml>.
 use anyhow::{Context, Result};
 use std::collections::HashMap;
+use std::time::Duration;
 use zbus::OwnedObjectPath;
 use zbus::names::OwnedBusName;
 use zbus::proxy::CacheProperties;
@@ -69,6 +70,11 @@ trait Document {
     fn get_attribute_value(&self, attribute_name: &str) -> zbus::Result<String>;
 }
 
+/// The longest ssoxy waits for one AT-SPI call. zbus waits forever by default, so one frozen or busy
+/// application on the bus would hang the read. libatspi gives a call 800 ms, and the macOS driver
+/// gives the Accessibility API 1 s.
+const CALL_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// One object in some application's accessibility tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
@@ -84,7 +90,9 @@ pub struct A11y {
 impl A11y {
     /// Connect to the accessibility bus, which the session bus names (`org.a11y.Bus.GetAddress`).
     pub async fn connect() -> Result<Self> {
-        let session = zbus::Connection::session()
+        let session = zbus::connection::Builder::session()
+            .method_timeout(CALL_TIMEOUT)
+            .build()
             .await
             .context("connecting to the D-Bus session bus")?;
         let address =
@@ -92,6 +100,7 @@ impl A11y {
                 "asking the session for its accessibility bus (is at-spi2-core installed?)",
             )?;
         let conn = zbus::connection::Builder::address(address.as_str())
+            .method_timeout(CALL_TIMEOUT)
             .build()
             .await
             .context("connecting to the accessibility bus")?;

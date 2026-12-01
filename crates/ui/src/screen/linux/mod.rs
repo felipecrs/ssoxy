@@ -35,6 +35,11 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
 async fn fetch_async(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     // AT-SPI first: once the portal session starts, every way out must close it.
     let a11y = A11y::connect().await?;
+    // Attach mode can see no window of a browser that is not on the bus, so it says so before it
+    // asks the desktop for the keyboard.
+    if !opts.launch {
+        running_on_bus(&a11y, opts.browser).await?;
+    }
     // Ask for the keyboard before looking at windows: the desktop's consent dialog takes the focus
     // while it is up, and gives it back when it closes. The session lasts one read, so the
     // desktop's indicator of remote control shows only while ssoxy is typing; the restore token
@@ -46,10 +51,8 @@ async fn fetch_async(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     let mut child: Option<Child> = None;
     let result = async {
         let window = if opts.launch {
-            let c = launch(opts.browser, opts.user_data_dir.as_deref())?;
-            let pid = c.id();
-            child = Some(c);
-            Window::launched(&a11y, pid, opts.browser, deadline).await?
+            let c = child.insert(launch(opts.browser, opts.user_data_dir.as_deref())?);
+            Window::launched(&a11y, c, opts.browser, deadline).await?
         } else {
             Window::frontmost(&a11y, opts.browser).await?
         };
@@ -81,16 +84,30 @@ pub struct Window {
 }
 
 impl Window {
-    /// The window of the browser launched as process `pid`, once it is the active window. A browser
+    /// The window of the browser launched as `child`, once it is the active window. A browser
     /// started from a terminal normally gets the focus; one that does not (another window took it,
-    /// or the desktop's overview is open) is not typed into.
+    /// or the desktop's overview is open) is not typed into. A browser already running on the same
+    /// profile takes the launch over instead: the launched process exits, and the running browser
+    /// opens a window of its own, which this cannot tell from the user's windows, so it stops and
+    /// says so.
     pub async fn launched(
         a11y: &A11y,
-        pid: u32,
+        child: &mut Child,
         browser: BrowserKind,
         deadline: Instant,
     ) -> Result<Self> {
+        let pid = child.id();
         loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                bail!(
+                    "the launched {0} exited ({status}) before it showed a window. If {0} is \
+                     already running on that profile, it opened an about:blank window of its own \
+                     instead, which ssoxy left open: close it. To launch, pass --user-data-dir with a \
+                     profile directory {0} is not running on; to use the running {0}, use attach \
+                     mode.",
+                    browser.name()
+                );
+            }
             if let Some(app) = app_of_pid(a11y, pid).await
                 && let Some(frame) = active_frame(a11y, &app).await
             {
@@ -132,12 +149,7 @@ impl Window {
                 browser.name()
             );
         }
-        bail!(
-            "{} is not on the accessibility bus, so ssoxy cannot tell its window is in front and \
-             did not type anything. Turn on accessibility for applications (on GNOME: gsettings set \
-             org.gnome.desktop.interface toolkit-accessibility true), then restart {0}.",
-            browser.name()
-        )
+        bail!(not_on_bus(browser))
     }
 
     /// Make sure the window is still the active one before a burst of keys. Wayland lets no program
@@ -237,6 +249,7 @@ impl Driver<'_> {
             // History can complete the URL inline, with the completion selected: Delete drops it.
             // The completion is still there until the Delete arrives, so this waits for the exact URL.
             if shown.len() > url.len() && shown.starts_with(url) {
+                self.window.ensure(self.a11y).await?;
                 self.keys.tap(input::DELETE).await?;
                 shown = self.typed_text(&bar, |t| t == url).await;
             }
@@ -249,7 +262,7 @@ impl Driver<'_> {
         }
         bail!(
             "the browser's address bar did not take the URL typed into it (it held {shown:?}), so \
-             ssoxy did not press Enter"
+             ssoxy did not press Enter. {LAYOUT}"
         )
     }
 
@@ -290,7 +303,7 @@ impl Driver<'_> {
                 bail!(
                     "Ctrl+L did not focus the browser's address bar, so ssoxy did not type the URL. \
                      The active window may be DevTools or an installed web app; focus a normal \
-                     browser window."
+                     browser window. {LAYOUT}"
                 );
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -337,6 +350,38 @@ impl Driver<'_> {
     }
 }
 
+/// Why the address bar may not take the keys: GNOME types a key only if the active layout has it
+/// (mutter's `pick_keycode_for_keyval_in_current_group_in_impl` drops the others), so with a layout
+/// that has no Latin letters, `l` and the URL's letters never arrive.
+const LAYOUT: &str = "If the active keyboard layout has no Latin letters (Russian, Greek, ...), \
+                      switch to one that has them: the desktop types only keys the active layout \
+                      has.";
+
+/// Attach mode: the running `browser`'s applications on the accessibility bus, or an error that says
+/// how to put it there. Checked before the desktop is asked for the keyboard, so a browser ssoxy
+/// cannot see costs the user no dialog.
+pub async fn running_on_bus(a11y: &A11y, browser: BrowserKind) -> Result<Vec<Node>> {
+    let apps = browser_apps(a11y, browser).await;
+    if apps.is_empty() {
+        bail!(not_on_bus(browser));
+    }
+    Ok(apps)
+}
+
+/// The error for a browser that is not running, or runs without accessibility: Chromium joins the
+/// accessibility bus only when accessibility is on at its start (ADR 0009).
+fn not_on_bus(browser: BrowserKind) -> String {
+    format!(
+        "{0} is not running, or not on the accessibility bus, so ssoxy cannot see its windows and \
+         did not type anything. Start {0} with accessibility on: with ACCESSIBILITY_ENABLED=1 in its \
+         environment, or with accessibility on for the whole session (GNOME: gsettings set \
+         org.gnome.desktop.interface toolkit-accessibility true; KDE Plasma and others: busctl \
+         --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true), then \
+         restart {0}.",
+        browser.name()
+    )
+}
+
 /// The application on the accessibility bus whose process is `pid`.
 async fn app_of_pid(a11y: &A11y, pid: u32) -> Option<Node> {
     for app in a11y.apps().await.ok()? {
@@ -360,11 +405,14 @@ pub async fn browser_apps(a11y: &A11y, browser: BrowserKind) -> Vec<Node> {
             Ok(pid) => std::fs::read_link(format!("/proc/{pid}/exe")).ok(),
             Err(_) => None,
         };
-        if exe
-            .as_deref()
-            .and_then(Path::file_name)
-            .is_some_and(|f| exe_names(browser).iter().any(|n| f == *n))
-        {
+        // A browser upgraded while it runs has its executable replaced on disk, and the kernel then
+        // reports the old one's path with " (deleted)" after it.
+        let file = exe.as_deref().and_then(Path::file_name).map(|f| {
+            f.to_string_lossy()
+                .trim_end_matches(" (deleted)")
+                .to_owned()
+        });
+        if file.is_some_and(|f| exe_names(browser).contains(&f.as_str())) {
             found.push(app);
         }
     }
@@ -395,7 +443,11 @@ async fn focused_entry(a11y: &A11y, frame: &Node) -> Option<Node> {
     // Bounded in case a tree loops.
     for _ in 0..2000 {
         let node = stack.pop()?;
-        match a11y.role(&node).await.ok()? {
+        // A node that went away while this walked is skipped, not the end of the walk.
+        let Ok(role) = a11y.role(&node).await else {
+            continue;
+        };
+        match role {
             a11y::ROLE_DOCUMENT_WEB => continue,
             a11y::ROLE_ENTRY
                 if a11y
@@ -415,11 +467,15 @@ async fn focused_entry(a11y: &A11y, frame: &Node) -> Option<Node> {
 }
 
 /// The source lines a view-source page under `frame` shows, in order: the text of its `line-content`
-/// cells. The line numbers sit in cells of their own and are left out. A walk cut short by
-/// `deadline` returns the lines so far, which the JSON check then rejects as incomplete.
+/// cells. The line numbers sit in cells of their own and are left out. The walk starts at the page's
+/// document, not at the browser's own interface. A walk cut short by `deadline` returns the lines so
+/// far, which the JSON check then rejects as incomplete.
 async fn source_lines(a11y: &A11y, frame: &Node, deadline: Instant) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut stack = vec![frame.clone()];
+    let Some((page, _)) = page_document(a11y, frame).await else {
+        return lines;
+    };
+    let mut stack = vec![page];
     while Instant::now() < deadline {
         let Some(node) = stack.pop() else { break };
         let Ok(role) = a11y.role(&node).await else {
@@ -436,6 +492,36 @@ async fn source_lines(a11y: &A11y, frame: &Node, deadline: Instant) -> Vec<Strin
         stack.extend(children);
     }
     lines
+}
+
+/// The web documents under `frame` (the page, and DevTools when docked), which sit a few levels down
+/// in the browser's own interface. Their content is never descended into.
+pub async fn documents(a11y: &A11y, frame: &Node) -> Vec<Node> {
+    let mut found = Vec::new();
+    let mut stack = vec![frame.clone()];
+    for _ in 0..2000 {
+        let Some(node) = stack.pop() else { break };
+        if a11y.role(&node).await.ok() == Some(a11y::ROLE_DOCUMENT_WEB) {
+            found.push(node);
+            continue;
+        }
+        stack.extend(a11y.children(&node).await.unwrap_or_default());
+    }
+    found
+}
+
+/// The page's document under `frame` and its URL (Chromium's document `URI` attribute), which after
+/// a redirect is not the one typed. DevTools' own document is skipped.
+pub async fn page_document(a11y: &A11y, frame: &Node) -> Option<(Node, Url)> {
+    for doc in documents(a11y, frame).await {
+        if let Some(url) = a11y.document_url(&doc).await
+            && !url.starts_with("devtools://")
+            && let Ok(url) = Url::parse(&url)
+        {
+            return Some((doc, url));
+        }
+    }
+    None
 }
 
 /// Open a blank browser window to drive (launch mode), with accessibility on so its window and page
