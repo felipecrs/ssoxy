@@ -140,7 +140,29 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
         .args(["--env", "SSOXY_CAPTURE_BIN=/e2e/ssoxy-capture"])
         .args([&desktop.name, "/usr/local/bin/in-session.sh", "/e2e/screen"])
         .args(test_args);
-    Ok(Command::from(exec).status()?.code().unwrap_or(1))
+    let code = Command::from(exec).status()?.code().unwrap_or(1);
+    if code != 0 {
+        // The desktop's own log and the stand-in user's errors, kept for CI to upload: the
+        // container goes when the guard drops.
+        let dir = root.join("target/e2e-wayland-logs").join(&image);
+        fs::create_dir_all(&dir)?;
+        let save = |file: &str, out: std::process::Output| {
+            fs::write(dir.join(file), [out.stdout, out.stderr].concat())
+        };
+        let logs = linux.cmd("docker").args(["logs", &desktop.name]);
+        save("desktop.log", logs.ignore_status().quiet().output()?)?;
+        let user = linux.cmd("docker").args([
+            "exec",
+            &desktop.name,
+            "/usr/local/bin/in-session.sh",
+            "sh",
+            "-c",
+            "cat \"$XDG_RUNTIME_DIR/user.err\"",
+        ]);
+        save("user.log", user.ignore_status().quiet().output()?)?;
+        eprintln!("the desktop's logs are in {}", dir.display());
+    }
+    Ok(code)
 }
 
 /// A desktop container, named after its image and removed on drop (and before it starts, in case an

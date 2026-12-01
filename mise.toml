@@ -32,5 +32,5 @@ description = "Run the screen-method end-to-end tests in a Windows VM. Arguments
 run = "cargo xtask e2e"
 
 [tasks."e2e:wayland"]
-description = "Run the screen-method end-to-end tests in a Wayland desktop container. Name the desktop (gnome) first; other arguments go to the tests."
+description = "Run the screen-method end-to-end tests in a Wayland desktop container. Name the desktop (gnome or kde) first; other arguments go to the tests."
 run = "cargo xtask e2e-wayland"

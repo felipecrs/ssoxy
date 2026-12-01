@@ -329,6 +329,36 @@ fn attach_reads_the_page_it_asked_for_not_the_one_already_shown() {
     );
 }
 
+/// The address bar completes a typed URL from history, inline, with the completion selected. After a
+/// read of `/plant?from=history`, typing the `/plant` read's URL shows `/plant?from=history` until
+/// the Delete that drops the completion arrives, and the read must still press Enter on `/plant`
+/// alone. Linux only for now: the Windows and macOS drivers have not been run against it.
+#[cfg(target_os = "linux")]
+#[test]
+fn attach_types_past_a_completion_from_history() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let port = upstream::start().port;
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let mut chrome = start_chrome(profile.path());
+    let mut reads = Vec::new();
+    for path in ["/plant?from=history", "/plant"] {
+        let out = read_as(port, "127.0.0.1", path, false);
+        reads.push(String::from_utf8_lossy(&out.stdout).into_owned());
+        still_running(&mut chrome, profile.path(), path);
+    }
+    let _ = chrome.kill();
+    let _ = chrome.wait();
+    for read in &reads {
+        assert!(
+            read.contains("STATUS 200") && read.contains(upstream::PLANT_BODY),
+            "attach mode should read the planted body:\n{read}"
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn attach_refuses_when_the_browser_is_not_frontmost() {

@@ -256,3 +256,25 @@ fn a_browser_with_no_session_stops_with_a_clear_error() {
         "the command must not have run"
     );
 }
+
+/// `/slow` answers after 3 seconds. The capture must wait for the page to load and read its request,
+/// not judge the blank page the window opened on, which would read as a redirect to another origin.
+/// The page sets no cookies, so a fresh profile ends with the no-session error. Linux only for now:
+/// the Windows and macOS drivers have not been run against it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_page_is_read_once_it_loads() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let out = capture_and_post(&up.origin(), "/slow", &["--launch", "--user-data-dir", dir]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("sent no cookies"),
+        "expected the no-session message for the loaded page:\n{stderr}"
+    );
+}

@@ -79,6 +79,9 @@ All of them drive a real Chrome against the fake upstream (`crates/core/src/test
   page and its title until the new one commits. Each read must wait for the page it asked for: the
   first `/slow` must not read as logged out because the tab still shows `/plant`, and the second must
   not return the first one's body.
+- `attach_types_past_a_completion_from_history` (Linux only) reads `/plant?from=history`, then
+  `/plant`, in one attach-mode tab. The address bar completes the second URL inline from the first,
+  so the read must drop the completion and press Enter on `/plant` alone.
 - `attach_refuses_when_the_browser_is_not_frontmost` (macOS only) starts Chrome, puts Finder in front,
   and runs `ssoxy-ui --attach`. It must refuse with a 502 rather than type the URL into Finder.
 
@@ -100,6 +103,9 @@ the cookies and method it received:
 - `capture::a_browser_with_no_session_stops_with_a_clear_error` captures on `/echo` with a fresh
   profile. The copied request carries no cookies, so ssoxy must stop with its failure code and say so
   rather than start the command with an empty jar.
+- `capture::a_slow_page_is_read_once_it_loads` (Linux only) captures on `/slow`, which answers after
+  3 seconds and sets no cookies. The capture must wait for the page, not judge the blank page the
+  window opened on, so it ends with the no-session error, not as a redirect to another origin.
 
 Each capture case prints how long `ssoxy-capture` ran, browser start included, next to its stderr
 (`--- ssoxy-capture stderr (/login, 5.4s) ---`); pass `--nocapture` to see it on a passing run.
@@ -226,9 +232,16 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
 - Chrome's sandbox needs namespaces that Docker's default seccomp profile blocks, so the containers
   run with `--security-opt seccomp=unconfined`. Without it, Chrome died at start and the typed URL
   went to whatever had the focus, which in the KDE image was KRunner.
-- The attach-mode cases, `ssoxy-ui`'s and `ssoxy-capture`'s, start their browser with
-  `ACCESSIBILITY_ENABLED=1`, standing in for a user who turned accessibility on, which attach mode
-  needs on Linux.
+- Accessibility stays off for the session, as on a desktop with no screen reader, so a browser
+  joins the accessibility bus only the way ssoxy or the case makes it: launch mode starts it with
+  `ACCESSIBILITY_ENABLED=1`, and the attach-mode cases, `ssoxy-ui`'s and `ssoxy-capture`'s, start
+  their browser that way, standing in for a user who turned accessibility on. Only KDE's portal gets
+  it on, through Qt's `QT_LINUX_ACCESSIBILITY_ALWAYS_ON`, so `user.py` can read its dialog:
+  `in-session.sh` stops the portal, which is already running, and D-Bus starts it again with that
+  variable on the first portal request. GNOME's portal dialog (GTK 4) is on the bus anyway.
+- When a case fails, the xtask saves the desktop's log and `user.py`'s errors to
+  `target/e2e-wayland-logs/<image>/` before the container goes, and CI uploads them. Neither
+  desktop lets an ordinary client take a screenshot.
 - `SSOXY_E2E_UBUNTU_MIRROR` points the GNOME image at another Ubuntu mirror. On 2026-12-01
   `archive.ubuntu.com` timed out from containers, locally and on GitHub's runners, so CI passes the
   Azure mirror the runner itself uses.

@@ -45,3 +45,11 @@ jobs:
       # Builds ssoxy-ui, ssoxy-capture and the tests, builds the desktop image, and runs the tests in
       # it. GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
       - run: mise run e2e:wayland ${{ matrix.desktop }}
+      # The desktop's log and the stand-in user's (what it answered, and its errors), which the xtask
+      # saves from the container when a case fails. Both desktops refuse screenshots to ordinary
+      # clients, so these are what is left to look at.
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-wayland-${{ matrix.desktop }}-logs
+          path: target/e2e-wayland-logs

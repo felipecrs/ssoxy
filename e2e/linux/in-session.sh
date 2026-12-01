@@ -32,8 +32,18 @@ set +a
 cd "$HOME"
 log="$XDG_RUNTIME_DIR/user.log"
 if ! pgrep -u "$(id -u)" -f /usr/local/bin/user.py >/dev/null; then
-  # Qt applications, such as KDE's portal dialog, join the accessibility bus only while it is on.
-  busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+  # user.py answers the portal's dialog through its accessibility tree. A Qt application, such as
+  # KDE's portal, joins the accessibility bus only while accessibility is on, or with this variable.
+  # Turning accessibility on for the whole session would also put every browser the tests start on
+  # the bus, and hide what ssoxy itself must do to get there, so only the KDE portal gets it: it
+  # already runs, so it is stopped here, and D-Bus starts it again with the variable when the first
+  # portal request comes.
+  # By path: pgrep -x compares only the first 15 characters of a process name.
+  portal=libexec/xdg-desktop-portal-kde
+  if pgrep -u "$(id -u)" -f "$portal" >/dev/null; then
+    dbus-update-activation-environment QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
+    pkill -u "$(id -u)" -f "$portal"
+  fi
   python3 /usr/local/bin/user.py "$log" 2>>"$XDG_RUNTIME_DIR/user.err" &
 fi
 status=0
