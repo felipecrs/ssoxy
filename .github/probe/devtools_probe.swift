@@ -114,7 +114,9 @@ key(15, [cmd, shift]); sleep(3)
 shot("4-reloaded")
 log("web areas before AXManualAccessibility: \(all(win, 0, 25).filter { str($0, kAXRoleAttribute) == "AXWebArea" }.count)")
 let setRes = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-log("set AXManualAccessibility -> \(setRes.rawValue)"); sleep(3)
+log("set AXManualAccessibility -> \(setRes.rawValue)")
+let setRes2 = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+log("set AXEnhancedUserInterface -> \(setRes2.rawValue)"); sleep(4)
 let areas = all(win, 0, 25).filter { str($0, kAXRoleAttribute) == "AXWebArea" }
 log("web areas:"); for a in areas { log("  " + describe(a)) }
 if let d = areas.first(where: { url($0).hasPrefix("devtools") }) {
