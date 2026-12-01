@@ -45,40 +45,21 @@ jobs:
           sleep 5
           pgrep -fl NotificationCenter || echo "NotificationCenter not running"
           launchctl print gui/$(id -u) 2>/dev/null | grep -i "notificationcenterui" | head || true
-      - name: osascript display notification
+      - name: osascript display notification, after Notification Center settles
         run: |
+          sleep 15
+          screencapture -x "$RUNNER_TEMP/0-before.png"
+          date -u
           osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "ssoxy probe: osascript" "body from osascript display notification"
-          sleep 2
-          screencapture -x "$RUNNER_TEMP/1-osascript.png"
-      - name: notify-rust (NSUserNotificationCenter)
-        run: |
-          mkdir -p "$RUNNER_TEMP/nprobe/src" && cd "$RUNNER_TEMP/nprobe"
-          printf '[package]\nname = "nprobe"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nnotify-rust = "4.19"\n' > Cargo.toml
-          cat > src/main.rs <<'EOF'
-          fn main() {
-              let arg = std::env::args().nth(1).unwrap_or_default();
-              if arg == "terminal" {
-                  notify_rust::set_application("com.apple.Terminal").unwrap();
-              }
-              let r = notify_rust::Notification::new()
-                  .summary(&format!("ssoxy probe: notify-rust {arg}"))
-                  .body("body from NSUserNotificationCenter")
-                  .show();
-              eprintln!("show: {:?}", r.map(|_| ()));
-          }
-          EOF
-          cargo build -q
-          perl -e 'alarm 20; exec @ARGV' ./target/debug/nprobe default || echo "exit $?"
-          sleep 2
-          screencapture -x "$RUNNER_TEMP/2-notify-rust-default.png"
-          perl -e 'alarm 20; exec @ARGV' ./target/debug/nprobe terminal || echo "exit $?"
-          sleep 2
-          screencapture -x "$RUNNER_TEMP/3-notify-rust-terminal.png"
-      - name: Notification settings after
+          sleep 0.5; screencapture -x "$RUNNER_TEMP/1-osascript-0.5s.png"
+          sleep 1; screencapture -x "$RUNNER_TEMP/2-osascript-1.5s.png"
+          sleep 2; screencapture -x "$RUNNER_TEMP/3-osascript-3.5s.png"
+      - name: Focus and logs
         if: always()
         run: |
-          plutil -p ~/Library/Group\ Containers/group.com.apple.usernoted/Library/Preferences/group.com.apple.usernoted.plist 2>&1 | grep -i -A8 "scripteditor\|terminal\|nprobe" | head -60 || true
-          log show --last 5m --predicate 'process == "usernoted" OR process == "NotificationCenter"' 2>/dev/null | tail -40 || true
+          ls ~/Library/DoNotDisturb/DB/ 2>&1 || true
+          cat ~/Library/DoNotDisturb/DB/Assertions.json 2>&1 | head -c 2000 || true; echo
+          log show --last 2m --predicate 'process == "usernoted" OR process == "NotificationCenter"' 2>/dev/null | grep -i -E "ScriptEditor|banner|suppress|focus|dnd|mirror|screen ?shar|present" | grep -v "BTMNotification" | head -60 || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
