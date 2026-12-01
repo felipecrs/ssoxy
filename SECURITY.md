@@ -89,6 +89,28 @@ updates, so one Always Allow lasts. A self-signed certificate is enough for that
 Developer ID also clears the Gatekeeper warning. Releases are not signed with a stable
 identity yet, so expect the prompt after each update.
 
+## The screen method on Linux (Wayland)
+
+`ssoxy-ui` on Linux types through the desktop's RemoteDesktop portal and reads the browser over
+the accessibility bus (AT-SPI). See [ADR 0008](docs/adr/0008-wayland-screen-methods.md).
+
+- The desktop asks before ssoxy may type, in its own dialog, and ssoxy asks for the keyboard only,
+  never the pointer or the screen. ssoxy never answers or hides that dialog.
+- To skip the dialog on later runs, ssoxy keeps the portal's restore token in
+  `$XDG_STATE_HOME/ssoxy/ssoxy-ui.remote-desktop-token` (by default under `~/.local/state`),
+  readable by your user only. A program running as you that reads that file can start a keyboard
+  session without the dialog, as the desktop's "remember" option intends. Delete the file to be
+  asked again.
+- ssoxy types only while the browser's window is the active window, checked over AT-SPI before every
+  burst of keys, and stops if focus moves. It presses Enter only once the address bar holds exactly
+  the URL it typed.
+- Nothing goes through the clipboard on Linux: the page is read over AT-SPI, so no clipboard history
+  or manager (such as KDE's Klipper, on by default) ever sees the body.
+- Attach mode needs the browser to have started with accessibility on. On a desktop with
+  accessibility on, any program of yours can read other applications' windows over AT-SPI, as a
+  screen reader does; ssoxy does not turn it on for you. Launch mode turns it on for the browser it
+  starts only.
+
 ## Release integrity
 
 Each release asset on GitHub carries a build-provenance attestation: a Sigstore keyless record,

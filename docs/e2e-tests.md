@@ -11,8 +11,8 @@ screen methods, which need a real desktop.
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
 `cargo build` never touches them and their dependencies stay out of every shipping binary. The screen
 read launches Chrome and injects `Ctrl+L` / `Ctrl+A` / `Ctrl+C` (Cmd on macOS), so it steals keyboard
-focus and needs an interactive desktop: Windows in a VM, or macOS on a hosted runner
-([below](#macos)). The tests refuse to run unless `CI` is set, so a stray
+focus and needs an interactive desktop: Windows in a VM, macOS on a hosted runner
+([below](#macos)), or a Wayland desktop in a container on Linux ([below](#linux-wayland)). The tests refuse to run unless `CI` is set, so a stray
 `cargo test -p ssoxy-e2e` on your desktop cannot hijack your keyboard.
 
 ## How it works
@@ -110,7 +110,8 @@ cases; keep them on these helpers, and take the lock before anything else that m
 
 ## Limitations
 
-- The screen methods run on Windows and macOS only, so these tests do too.
+- `ssoxy-capture` runs on Windows and macOS only, so its cases do too; `ssoxy-ui`'s also run on
+  Linux ([below](#linux-wayland)).
 - They read small JSON bodies only; `view-source:` of a large page is slow, and the read is validated
   by a JSON parse.
 - Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
@@ -178,3 +179,46 @@ above, was considered for local runs and rejected:
   (`csr-active-config` zeroed) and no setting to change it.
 
 A hosted macOS runner has none of these problems, so that is where the macOS drivers are verified.
+
+## Linux (Wayland)
+
+On Linux, `ssoxy-ui`'s cases run in a Wayland desktop container, one image per desktop, with the
+test binary and the binaries under test mounted in. No VM or KVM is needed: a Wayland desktop runs in
+an ordinary container. `ssoxy-capture`'s cases are left out on Linux until its driver exists.
+
+```sh
+mise run e2e:wayland gnome   # or kde; arguments after the desktop go to the tests
+```
+
+On Windows the task builds the Linux binaries in WSL, with the repository's mise toolchain and a
+target directory in `~/.cache/ssoxy-e2e/linux-target` there, and drives Docker in WSL; on Linux it
+builds and runs them directly. CI runs both desktops in the e2e-wayland workflow on an Ubuntu runner.
+
+- `e2e/linux/gnome.Dockerfile` is Ubuntu 26.04's GNOME Shell, headless on a virtual monitor, with
+  xdg-desktop-portal-gnome and Google Chrome. linuxserver.io's webtop has no GNOME flavour, so this
+  image is ours. Its entrypoint starts a system bus and the session; GNOME Shell asks logind for the
+  session only when `/run/systemd/seats` exists, which the systemd package leaves behind with no
+  logind running, so the entrypoint removes it.
+- `e2e/linux/kde.Dockerfile` is linuxserver.io's webtop (`ubuntu-kde`), as the owner suggested:
+  Plasma 6.6 with KWin on Wayland and xdg-desktop-portal-kde. Its own entrypoint starts the desktop.
+  The cases drive Debian's Chromium there (`SSOXY_E2E_BROWSER=chromium`), because Google Chrome 158
+  aborts at start on that Plasma: its Qt 6 shim cannot load Qt 6.10's Wayland platform plugin. The
+  browser keeps its cookie key in the profile (`--password-store=basic`, set in Debian's
+  `/etc/chromium.d`), because nothing unlocks KDE's secret service in a container and the first page
+  load would wait for it forever.
+- `e2e/linux/in-session.sh` runs a command inside the desktop session as its user: the xtask starts
+  the container, then `docker exec`s the tests through it.
+- `e2e/linux/user.py` stands in for the user at the desktop. On GNOME it first leaves the Activities
+  overview a new session opens in, whose search box would otherwise have the keyboard. On both it
+  answers the RemoteDesktop portal's dialog through the dialog's accessibility tree, as a screen
+  reader user would: GNOME's needs "Allow Remote Interaction" turned on before "Share", KDE's has
+  "Approve". It logs every dialog it answers, and the output ends with that log, so a run shows the
+  dialog came up once and the restore token covered every later read.
+- Chrome's sandbox needs namespaces that Docker's default seccomp profile blocks, so the containers
+  run with `--security-opt seccomp=unconfined`. Without it, Chrome died at start and the typed URL
+  went to whatever had the focus, which in the KDE image was KRunner.
+- The attach-mode case starts its browser with `ACCESSIBILITY_ENABLED=1`, standing in for a user who
+  turned accessibility on, which attach mode needs on Linux.
+- `SSOXY_E2E_UBUNTU_MIRROR` points the GNOME image at another Ubuntu mirror. On 2026-12-01
+  `archive.ubuntu.com` timed out from containers, locally and on GitHub's runners, so CI passes the
+  Azure mirror the runner itself uses.
