@@ -17,6 +17,14 @@ use uiautomation::UIElement;
 use uiautomation::controls::ControlType;
 use uiautomation::patterns::UIValuePattern;
 use url::Url;
+use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
+    ShowWindow,
+};
+use windows::core::BOOL;
 
 /// Poll interval while waiting for the page to load and the clipboard to fill.
 const POLL: Duration = Duration::from_millis(300);
@@ -34,20 +42,26 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     // Both then type `view-source:<url>` into the address bar: Chrome ignores `view-source:` passed
     // as a command-line argument, so it has to go through the omnibox either way.
     let mut child: Option<Child> = None;
-    if opts.launch {
-        child = Some(launch(opts.browser, opts.user_data_dir.as_deref())?);
-        // Let the new window come up and take focus before typing into it.
-        std::thread::sleep(Duration::from_millis(1500));
-    }
-
-    let result = drive_and_read(
-        target,
-        &view_source,
-        &window_match,
-        &host,
-        opts.timeout,
-        opts.browser,
-    );
+    let result = (|| -> Result<Fetched> {
+        if opts.launch {
+            let c = launch(opts.browser, opts.user_data_dir.as_deref())?;
+            let pid = c.id();
+            child = Some(c);
+            // Let the new window come up before we foreground it.
+            std::thread::sleep(Duration::from_millis(1500));
+            // enigo types into the foreground window, so bring ours there and confirm it, rather
+            // than typing into whatever else had focus (which is why the read timed out on CI).
+            focus_launched_window(pid, &host, opts.timeout)?;
+        }
+        drive_and_read(
+            target,
+            &view_source,
+            &window_match,
+            &host,
+            opts.timeout,
+            opts.browser,
+        )
+    })();
 
     // Launch mode cleans up the window it opened. With a throwaway --user-data-dir this closes only
     // that profile's window; without one it opened your normal profile, so this closes a window of
@@ -174,6 +188,95 @@ fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<
     }
     cmd.spawn()
         .with_context(|| format!("launching {}", exe.display()))
+}
+
+/// Bring the window of the browser we launched (process `pid`) to the foreground and confirm it is
+/// there, so the `Ctrl+L`/typing lands in it. `enigo` injects into the foreground window, and a
+/// freshly launched window does not reliably take focus, so without this the keystrokes go to
+/// whatever else had focus and the navigation never happens (the read then times out reading the
+/// omnibox). Fails with a clear error if the window cannot be foregrounded, rather than typing into
+/// the void; a headless or locked desktop session (as on a hosted CI runner) is where that happens.
+fn focus_launched_window(pid: u32, host: &str, timeout_secs: u64) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    // Match by PID: before we navigate, the window title is "about:blank"/"New Tab", not the host.
+    let hwnd = loop {
+        if let Some(h) = find_window_for_pid(pid) {
+            break h;
+        }
+        if Instant::now() >= deadline {
+            bail!(
+                "{host}: the launched browser never showed a window to drive within {timeout_secs}s"
+            );
+        }
+        std::thread::sleep(POLL);
+    };
+    loop {
+        bring_to_foreground(hwnd);
+        if is_foreground(hwnd) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            bail!(
+                "{host}: could not bring the launched browser window to the foreground within \
+                 {timeout_secs}s, so the typed URL would not reach it. This desktop session may not \
+                 allow foregrounding a window (common on hosted CI runners)."
+            );
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// The first visible, titled top-level window owned by `pid`, or `None`. Chrome's real browser
+/// window is visible and titled; its hidden helper windows are not, so they are skipped.
+fn find_window_for_pid(pid: u32) -> Option<HWND> {
+    struct Find {
+        pid: u32,
+        hwnd: Option<HWND>,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` carries the &mut Find that `find_window_for_pid` keeps alive across the
+        // whole EnumWindows call.
+        let find = unsafe { &mut *(lparam.0 as *mut Find) };
+        let mut wpid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut wpid)) };
+        let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+        let titled = unsafe { GetWindowTextLengthW(hwnd) } > 0;
+        if wpid == find.pid && visible && titled {
+            find.hwnd = Some(hwnd);
+            return BOOL(0); // stop enumerating
+        }
+        BOOL(1) // keep going
+    }
+    let mut find = Find { pid, hwnd: None };
+    // EnumWindows returns Err when the callback stops it early; the answer is read from `find`.
+    let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM(&mut find as *mut _ as isize)) };
+    find.hwnd
+}
+
+/// The background-process foreground dance: a process that is not itself in the foreground cannot
+/// just call `SetForegroundWindow`, so attach our input queue to the current foreground thread's
+/// first, which lets the call through.
+fn bring_to_foreground(hwnd: HWND) {
+    unsafe {
+        let our = GetCurrentThreadId();
+        let fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let attach = fg_thread != 0 && fg_thread != our;
+        if attach {
+            let _ = AttachThreadInput(our, fg_thread, true);
+        }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attach {
+            let _ = AttachThreadInput(our, fg_thread, false);
+        }
+    }
+}
+
+fn is_foreground(hwnd: HWND) -> bool {
+    unsafe { GetForegroundWindow() == hwnd }
 }
 
 /// Poll the omnibox until its URL holds steady across two reads, or time runs out. Returns the last
