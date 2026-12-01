@@ -1,0 +1,100 @@
+//! Reusable CLI argument groups, shared by every method binary. Each binary defines its own
+//! `Cli`/`Command` (its method's subcommands and flags differ) and flattens these groups into it.
+//! Owned by the lead.
+use clap::{Args, ValueEnum};
+use url::Url;
+
+/// A Chromium-based browser ssoxy can read or drive. Methods that do not target a specific browser
+/// (the extension runs in whichever browser loads it) define their own selector instead.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum BrowserKind {
+    Chrome,
+    Edge,
+    Brave,
+    Chromium,
+    Vivaldi,
+}
+
+/// The method-independent `run` arguments: the target, how the child is wired to the proxy, and the
+/// hidden test hooks. A binary flattens this and adds its own method flags (which browser, which
+/// mode, ...) alongside it.
+#[derive(Args, Debug, Clone)]
+pub struct RunArgs {
+    /// Target origin, e.g. https://app.example.org
+    pub target: Url,
+    /// Set an env var for the child. The target URL inside VALUE is replaced with the local proxy URL,
+    /// like in the command's arguments. Repeatable.
+    #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
+    pub env: Vec<(String, String)>,
+    /// Env var that receives a random per-run secret. The command must send it on every request
+    /// in `Authorization`: as `Bearer <secret>`, another `<scheme> <secret>`, or the Basic password.
+    #[arg(long = "token-env", value_name = "VAR")]
+    pub token_env: String,
+    /// URL opened in the browser on session expiry (default: the target root).
+    #[arg(long)]
+    pub login_url: Option<Url>,
+    /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
+    #[arg(long)]
+    pub no_xhr_header: bool,
+    /// Local port (default: ephemeral).
+    #[arg(long, default_value_t = 0)]
+    pub port: u16,
+    /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable. Hidden.
+    #[arg(long = "seed-cookie", value_name = "NAME=VALUE", hide = true)]
+    pub seed_cookie: Vec<String>,
+    /// Test hook: never open a real browser on expiry. Hidden.
+    #[arg(long, hide = true)]
+    pub no_open: bool,
+    /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
+    #[arg(long, hide = true, env = "SSOXY_STATE_DIR")]
+    pub state_dir: Option<std::path::PathBuf>,
+    /// The command to run, after `--`.
+    #[arg(last = true, required = true, num_args = 1..)]
+    pub command: Vec<String>,
+}
+
+/// Hidden diagnostic client used by the end-to-end tests (and handy for manual debugging).
+#[derive(Args, Debug, Clone)]
+pub struct ProbeArgs {
+    /// Base URL of the proxy to talk to (usually injected via `ssoxy run --env`).
+    #[arg(long, env = "SSOXY_PROBE_URL")]
+    pub url: Url,
+    /// Path to GET (default "/echo").
+    #[arg(long, default_value = "/echo")]
+    pub path: String,
+    /// Send `Accept: application/json`.
+    #[arg(long)]
+    pub accept_json: bool,
+    /// POST this JSON body instead of a GET.
+    #[arg(long)]
+    pub data: Option<String>,
+    /// Send N requests at once, each with `?i=<n>`, and print one `STATUS <code> MATCH` line per
+    /// request whose answer echoes its own `i`.
+    #[arg(long, value_name = "N")]
+    pub concurrent: Option<usize>,
+    /// Send `Authorization: Bearer <value of this env var>` (used to carry the per-run secret).
+    #[arg(long, value_name = "VAR")]
+    pub bearer_env: Option<String>,
+    /// Send Basic auth with user `ssoxy` and the value of this env var as the password.
+    #[arg(long, value_name = "VAR")]
+    pub basic_env: Option<String>,
+    /// Sleep this many seconds instead of making a request (for signal-propagation tests).
+    #[arg(long)]
+    pub sleep_secs: Option<u64>,
+    /// Send a bogus `Origin` header (should be rejected by the proxy).
+    #[arg(long)]
+    pub send_origin: bool,
+    /// Send a bogus `Host` header (should be rejected by the proxy).
+    #[arg(long)]
+    pub bad_host: bool,
+    /// Exit with this code after the request.
+    #[arg(long, default_value_t = 0)]
+    pub exit_code: u8,
+}
+
+fn parse_env(s: &str) -> Result<(String, String), String> {
+    match s.split_once('=') {
+        Some((k, v)) if !k.is_empty() => Ok((k.to_owned(), v.to_owned())),
+        _ => Err(format!("expected KEY=VALUE, got {s:?}")),
+    }
+}

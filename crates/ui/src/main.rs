@@ -1,0 +1,116 @@
+//! `ssoxy-ui`: the screen method binary (experimental). Parse its CLI, build the screen Upstream,
+//! and hand off to core. The screen method drives the browser's address bar and reads the body off
+//! the clipboard; it is a Windows-only prototype that steals keyboard focus while it runs.
+use anyhow::{Context, Result};
+use clap::{Args, Parser, Subcommand};
+use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
+use ssoxy_ui::{ScreenOptions, ScreenUpstream};
+use std::path::PathBuf;
+
+#[derive(Parser, Debug)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Run a command with a loopback proxy that fetches each GET for TARGET through your browser's
+    /// address bar. Experimental, Windows only, GET only; see docs/adr/0006-screen-automation.md.
+    Run(RunCmd),
+    /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
+    #[command(hide = true)]
+    Probe(ProbeArgs),
+}
+
+/// How ssoxy drives the browser for the screen method.
+#[derive(Args, Debug)]
+struct ScreenCli {
+    /// Browser to use. With --launch, which browser to start. With --attach it only names the
+    /// browser in messages and matches its window title: attach types into whatever window is
+    /// focused, which may not be this browser.
+    #[arg(long, value_enum)]
+    browser: BrowserKind,
+    /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
+    #[arg(long, default_value_t = 20)]
+    timeout: u64,
+    /// Drive your focused browser window: type Ctrl+L, the URL and Enter into it. Opt-in and
+    /// risky (read the warning it prints). Mutually exclusive with --launch.
+    #[arg(long)]
+    attach: bool,
+    /// Open a browser window on the URL instead of typing into a focused one. Pass --user-data-dir
+    /// for a throwaway profile; without it this uses your normal profile. Mutually exclusive with
+    /// --attach.
+    #[arg(long)]
+    launch: bool,
+    /// With --launch: the (throwaway) profile directory to use.
+    #[arg(long)]
+    user_data_dir: Option<PathBuf>,
+    /// Substring to match the browser window's title when reading (default: the target host). Hidden.
+    #[arg(long, hide = true)]
+    window: Option<String>,
+}
+
+/// `run` plus the screen method's own flags.
+#[derive(Args, Debug)]
+struct RunCmd {
+    #[command(flatten)]
+    run: RunArgs,
+    #[command(flatten)]
+    screen: ScreenCli,
+}
+
+fn main() -> std::process::ExitCode {
+    let cli = Cli::parse();
+    match dispatch(cli) {
+        Ok(code) => std::process::ExitCode::from(code),
+        Err(e) => {
+            eprintln!("ssoxy: {e:#}");
+            std::process::ExitCode::from(70)
+        }
+    }
+}
+
+/// Returns the process exit code.
+fn dispatch(cli: Cli) -> Result<u8> {
+    match cli.command {
+        Command::Run(cmd) => {
+            let s = cmd.screen;
+            // Attach mode is not the default: it injects keystrokes into the focused window, which
+            // in an MCP setup is usually a terminal or chat app, where the URL would run as a
+            // command or be sent as a message. Require an explicit choice and warn loudly.
+            if s.attach == s.launch {
+                anyhow::bail!(
+                    "choose exactly one of --attach (drive your focused browser window) or \
+                     --launch (open a window on the URL)"
+                );
+            }
+            if s.attach {
+                eprintln!(
+                    "ssoxy-ui: WARNING: --attach types Ctrl+L, the URL and Enter into whatever \
+                     window is focused. If that is your terminal or chat app, the URL runs as a \
+                     command or is sent as a message. Focus the target browser window and keep it \
+                     focused while ssoxy runs."
+                );
+            }
+            let opts = ScreenOptions {
+                browser: s.browser,
+                timeout: s.timeout,
+                launch: s.launch,
+                user_data_dir: s.user_data_dir,
+                window: s.window,
+            };
+            let upstream = ScreenUpstream::new(&cmd.run.target, opts);
+            runtime()?.block_on(ssoxy_core::run::run(cmd.run, upstream))
+        }
+        Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
+    }
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting tokio runtime")
+}

@@ -1,0 +1,229 @@
+//! The native messaging host. The browser starts it when the extension connects and stops it when
+//! the extension disconnects. It sends the extension `{ready}` once it listens, or `{error}` when it
+//! cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
+use crate::{encode, endpoint, frame_len};
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::{mpsc, oneshot},
+    time::timeout,
+};
+
+/// Requests sent to the extension, by id, waiting for its answer.
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
+
+/// How long a request waits for the extension before the host answers with an error.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
+
+const ALREADY_SERVED: &str = "another browser or browser profile is already serving ssoxy (or \
+    another program holds its endpoint). Only one can at a time: close the other one, then click \
+    the ssoxy extension icon here to reconnect";
+
+/// Entry point when the browser starts `ssoxy-extension chrome-extension://<id>/`. Stdout carries
+/// the protocol, so diagnostics go to stderr, which the browser writes to its own log.
+pub fn main() -> ! {
+    let result = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting tokio runtime")
+        .and_then(|rt| rt.block_on(serve()));
+    if let Err(e) = &result {
+        eprintln!("ssoxy native host: {e:#}");
+    }
+    // Exit without waiting for the runtime: its stdin reader can still be blocked in a read.
+    std::process::exit(i32::from(result.is_err()))
+}
+
+async fn serve() -> Result<()> {
+    let (out, mut outgoing) = mpsc::channel::<Value>(16);
+    let writer = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(msg) = outgoing.recv().await {
+            stdout
+                .write_all(&encode(msg.to_string().as_bytes()))
+                .await?;
+            stdout.flush().await?;
+        }
+        io::Result::Ok(())
+    });
+    let listener = match Listener::bind() {
+        Ok(l) => l,
+        Err(e) => {
+            // Tell the extension before exiting, so its popup can show why.
+            let _ = out.send(json!({ "error": format!("{e:#}") })).await;
+            drop(out);
+            let _ = writer.await;
+            return Err(e);
+        }
+    };
+    out.send(json!({ "ready": true })).await?;
+    let pending = Pending::default();
+    tokio::select! {
+        r = read_answers(pending.clone()) => r,
+        r = accept(listener, pending, out) => r,
+    }
+}
+
+/// Hands each answer from the extension to the request waiting for it. Returns when the browser
+/// closes stdin, which it does when the extension disconnects.
+async fn read_answers(pending: Pending) -> Result<()> {
+    let mut stdin = tokio::io::stdin();
+    while let Some(body) = read_frame(&mut stdin).await? {
+        let Ok(mut msg) = serde_json::from_slice::<Value>(&body) else {
+            continue;
+        };
+        let id = msg.get("id").and_then(Value::as_u64);
+        if let (Some(id), Some(fields)) = (id, msg.as_object_mut()) {
+            fields.remove("id");
+            if let Some(waiting) = pending.lock().unwrap().remove(&id) {
+                let _ = waiting.send(msg);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn accept(mut listener: Listener, pending: Pending, out: mpsc::Sender<Value>) -> Result<()> {
+    let mut id = 0;
+    loop {
+        let conn = listener.accept().await.context("accepting a connection")?;
+        tokio::spawn(relay(conn, id, pending.clone(), out.clone()));
+        id += 1;
+    }
+}
+
+/// Serves one connection: one request in, one answer out.
+async fn relay(
+    mut conn: impl AsyncRead + AsyncWrite + Unpin,
+    id: u64,
+    pending: Pending,
+    out: mpsc::Sender<Value>,
+) {
+    let answer = match timeout(Duration::from_secs(5), read_frame(&mut conn)).await {
+        Ok(Ok(Some(body))) => ask(&body, id, &pending, &out).await,
+        _ => return,
+    };
+    if conn
+        .write_all(&encode(answer.to_string().as_bytes()))
+        .await
+        .is_ok()
+    {
+        // Close only after the client has read the answer and hung up: closing a pipe's server
+        // end first can discard what the client has not read yet.
+        let _ = timeout(Duration::from_secs(5), conn.read(&mut [0; 1])).await;
+    }
+}
+
+async fn ask(body: &[u8], id: u64, pending: &Pending, out: &mpsc::Sender<Value>) -> Value {
+    let url = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| Some(v.get("url")?.as_str()?.to_owned()));
+    let Some(url) = url else {
+        return json!({ "error": "the request has no url" });
+    };
+    let (answer, answered) = oneshot::channel();
+    pending.lock().unwrap().insert(id, answer);
+    if out.send(json!({ "id": id, "url": url })).await.is_ok()
+        && let Ok(Ok(answer)) = timeout(ANSWER_TIMEOUT, answered).await
+    {
+        return answer;
+    }
+    pending.lock().unwrap().remove(&id);
+    json!({ "error": "the browser extension did not answer in time" })
+}
+
+async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
+    let mut prefix = [0; 4];
+    match r.read_exact(&mut prefix).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let mut body = vec![0; frame_len(prefix)?];
+    r.read_exact(&mut body).await?;
+    Ok(Some(body))
+}
+
+#[cfg(unix)]
+struct Listener(tokio::net::UnixListener);
+
+#[cfg(unix)]
+impl Listener {
+    fn bind() -> Result<Self> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let path = endpoint()?;
+        let dir = path.parent().context("the socket path has no directory")?;
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        // Only this user may reach the socket, whatever mode the directory had before.
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("making {} private", dir.display()))?;
+        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+            anyhow::bail!(ALREADY_SERVED);
+        }
+        // A socket file left by a host that was killed.
+        let _ = fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path)
+            .with_context(|| format!("listening on {}", path.display()))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        Ok(Self(listener))
+    }
+
+    async fn accept(&mut self) -> io::Result<tokio::net::UnixStream> {
+        Ok(self.0.accept().await?.0)
+    }
+}
+
+#[cfg(windows)]
+struct Listener {
+    name: std::ffi::OsString,
+    security: crate::win::PipeSecurity,
+    /// The pipe instance the next client connects to.
+    next: tokio::net::windows::named_pipe::NamedPipeServer,
+}
+
+#[cfg(windows)]
+impl Listener {
+    fn bind() -> Result<Self> {
+        let name = endpoint()?.into_os_string();
+        let security = crate::win::PipeSecurity::current_user_only()?;
+        let next = Self::create(&name, &security, true).map_err(|e| {
+            if e.kind() == io::ErrorKind::PermissionDenied {
+                anyhow::anyhow!(ALREADY_SERVED)
+            } else {
+                anyhow::Error::new(e).context("creating the ssoxy pipe")
+            }
+        })?;
+        Ok(Self {
+            name,
+            security,
+            next,
+        })
+    }
+
+    fn create(
+        name: &std::ffi::OsStr,
+        security: &crate::win::PipeSecurity,
+        first: bool,
+    ) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+        // SAFETY: the security attributes outlive the call; Windows copies them into the pipe.
+        unsafe {
+            tokio::net::windows::named_pipe::ServerOptions::new()
+                .first_pipe_instance(first)
+                .reject_remote_clients(true)
+                .create_with_security_attributes_raw(name, security.as_ptr())
+        }
+    }
+
+    async fn accept(&mut self) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+        self.next.connect().await?;
+        let fresh = Self::create(&self.name, &self.security, false)?;
+        Ok(std::mem::replace(&mut self.next, fresh))
+    }
+}

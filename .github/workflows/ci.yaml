@@ -17,15 +17,40 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
+      # The DevTools and browser-backend e2e tests drive a real browser on throwaway profiles
+      # against the fake upstream. Without this they skip, so a developer's `mise run check` never
+      # launches a browser; CI sets it so those methods are actually exercised.
+      SSOXY_REQUIRE_BROWSER: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      # Chrome is preinstalled on the Linux and Windows runners; the macOS runner has none.
+      - if: runner.os == 'macOS'
+        run: brew install --cask google-chrome
       - run: mise run fmt
       - run: mise run lint
-      - run: mise run test
+      # One run: the normal suite plus the #[ignore] browser e2e (a real browser on throwaway
+      # profiles against the fake upstream), minus the policy tests, which need enterprise-policy
+      # files this job does not set up. Linux needs a virtual display for the test that opens a
+      # window. No `--workspace`: the default members are the shipping crates, so this skips the
+      # Windows-VM harness (`e2e`/`xtask`), which `mise run e2e` drives instead.
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a mise exec -- cargo test --locked -- --include-ignored --skip policy
+      - if: runner.os != 'Linux'
+        run: mise exec -- cargo test --locked -- --include-ignored --skip policy
+      # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`), which the default-members run
+      # above skips, so a build break or warning in it still fails CI. The live screen read itself is
+      # NOT run on this hosted Windows runner: it injects keystrokes into a launched Chrome window,
+      # which the runner will not deliver even once the window is foregrounded. It runs instead inside
+      # a real Windows VM, on an Ubuntu runner with KVM (.github/workflows/e2e-windows-vm.yml) and
+      # locally with `mise run e2e`. See docs/e2e-tests.md.
+      - if: runner.os == 'Windows'
+        run: mise exec -- cargo clippy --locked -p ssoxy-e2e -p xtask --all-targets
 
-  # Release archives are named by target triple so `mise use github:felipecrs/ssoxy` finds the
-  # right one per OS and architecture.
+  # One release asset per method per target, named `ssoxy-<method>-<target>.<ext>`, so mise's github
+  # backend picks the right one per method (its `matching` substring) and per OS/architecture (the
+  # target triple). Adding a method is one entry in the `methods` list below; the target matrix and
+  # the release job stay as they are.
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: ci
@@ -52,23 +77,45 @@ jobs:
           perl -pi -e "s/^version = \"0\.0\.0-development\"\$/version = \"${version}\"/" Cargo.toml Cargo.lock
           grep -q "^version = \"${version}\"\$" Cargo.toml
           grep -q "^version = \"${version}\"\$" Cargo.lock
+          # Fail if any crate kept the development version, so a missed rewrite can't ship silently.
+          ! grep -q "0\.0\.0-development" Cargo.toml Cargo.lock
       - shell: bash
         run: mise exec -- rustup target add ${{ matrix.target }}
       - shell: bash
         run: mise exec -- cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package
+      # Ad-hoc sign the macOS method binaries so each has a designated requirement. Without a Developer
+      # ID certificate this is the most ssoxy can do, and the requirement is the one build's hash, so
+      # the macOS Keychain prompt recurs after each update, as SECURITY.md documents. The signature is
+      # embedded in the binary and survives the tarball.
+      - name: Ad-hoc sign the macOS binaries
+        if: runner.os == 'macOS'
         shell: bash
         run: |
+          for bin in ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension; do
+            codesign --force --sign - "target/${{ matrix.target }}/release/$bin"
+          done
+      - name: Package each method binary
+        shell: bash
+        run: |
+          # Add a method by listing its binary name here. `cargo build` above already built the
+          # whole workspace, so every method's binary is in target/<triple>/release.
+          methods="ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension"
+          # ssoxy-ui is a Windows-only experiment (the screen method); on Linux and macOS it builds
+          # but every request 502s, so package it only on Windows.
+          if [ "$RUNNER_OS" = Windows ]; then methods="$methods ssoxy-ui"; fi
           cd "target/${{ matrix.target }}/release"
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z a "$GITHUB_WORKSPACE/ssoxy-${{ matrix.target }}.zip" ssoxy.exe
-          else
-            tar -czf "$GITHUB_WORKSPACE/ssoxy-${{ matrix.target }}.tar.gz" ssoxy
-          fi
+          for bin in $methods; do
+            asset="${bin}-${{ matrix.target }}"
+            if [ "$RUNNER_OS" = Windows ]; then
+              7z a "$GITHUB_WORKSPACE/${asset}.zip" "${bin}.exe"
+            else
+              tar -czf "$GITHUB_WORKSPACE/${asset}.tar.gz" "$bin"
+            fi
+          done
       - uses: actions/upload-artifact@v7
         with:
-          name: ssoxy-${{ matrix.target }}
-          path: ssoxy-${{ matrix.target }}.*
+          name: assets-${{ matrix.target }}
+          path: ssoxy-*-${{ matrix.target }}.*
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -76,12 +123,42 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release and upload its assets
+      id-token: write # Sigstore OIDC for the build-provenance attestation
+      attestations: write # record the attestation on the repository
     steps:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
+      - name: Checksum the assets
+        run: sha256sum ssoxy-* | tee SHA256SUMS
+      # A build-provenance attestation per asset: a Sigstore keyless (Fulcio/Rekor) record that these
+      # exact archives were built by this workflow run, needing no code-signing certificate. Verify a
+      # download with `gh attestation verify <asset> -R <owner>/<repo>`. Authenticode (Windows) and
+      # Developer ID (macOS) signing need certificates ssoxy does not have yet; see SECURITY.md.
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ssoxy-*
       - uses: softprops/action-gh-release@v3
         with:
           make_latest: true
           generate_release_notes: true
-          files: ssoxy-*
+          append_body: true
+          body: |
+            ssoxy lets a local tool use a web service you can already use in your browser. For one
+            site it reads the cookies your browser would send and attaches them to the requests the
+            tool makes, through a `127.0.0.1` proxy. One binary per method; install with mise, as the
+            README shows.
+
+            **Verified.** CI exercises every method against a fake upstream. The experimental screen
+            method (`ssoxy-ui`) has a Windows-VM end-to-end test, run on the pull requests that touch it
+            and with `mise run e2e` locally; a tagged release is not re-run through it. Using any method
+            against your own authenticated services is yours to confirm.
+
+            **Integrity.** Every asset carries a build-provenance attestation (Sigstore keyless); verify
+            a download with `gh attestation verify <asset> -R ${{ github.repository }}`. `SHA256SUMS`
+            lists each asset's digest. The binaries are not code-signed: a mise install is not
+            quarantined, so it raises no Gatekeeper or SmartScreen prompt, though a binary downloaded
+            from this page in a browser may be. See SECURITY.md.
+          files: |
+            ssoxy-*
+            SHA256SUMS

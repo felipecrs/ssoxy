@@ -1,0 +1,39 @@
+[package]
+name = "ssoxy-extension"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ssoxy, extension method: a browser extension and native messaging host hand the running browser's cookies to the loopback proxy"
+categories = ["command-line-utilities", "web-programming::http-server"]
+keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
+
+[lib]
+name = "ssoxy_extension"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ssoxy-extension"
+path = "src/main.rs"
+
+[dependencies]
+ssoxy-core = { path = "../core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-std", "io-util", "sync", "time"] }
+url = "2"
+# Messages to and from the browser extension are native-messaging JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Locating the host endpoint and the native messaging manifest directories.
+dirs = "6"
+
+# The extension's named pipe: an ACL naming only the current user, the owner check, and the
+# registry key the browser reads.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Registry", "Win32_System_Threading"] }
+
+[dev-dependencies]
+ssoxy-core = { path = "../core", features = ["testkit"] }
+tempfile = "3"
+serde_json = "1"

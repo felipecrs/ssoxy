@@ -16,17 +16,18 @@ nothing more. See [SECURITY.md](SECURITY.md).
 
 ## Quick start
 
-Install it with [mise](https://mise.jdx.dev):
+ssoxy ships as one binary per method (see [Install](#install)). The cookie-database method,
+`ssoxy-cookies`, is the friendly default. Install it with [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g github:felipecrs/ssoxy
+mise use -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'
 ```
 
 Name the site, the browser to read, and an environment variable for the token, then give
 the command after `--`, with the site's URL wherever the command expects it:
 
 ```sh
-ssoxy run https://app.example.org --browser chrome --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
+ssoxy-cookies run https://app.example.org --browser chrome --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
 ```
 
 When it starts, ssoxy:
@@ -47,7 +48,7 @@ When a tool reads its URL, user name or token from environment variables, set th
 `--env`. ssoxy replaces the site's URL in those values too:
 
 ```sh
-ssoxy run https://app.example.org --browser chrome --token-env APP_TOKEN --env APP_URL=https://app.example.org -- some-mcp-server
+ssoxy-cookies run https://app.example.org --browser chrome --token-env APP_TOKEN --env APP_URL=https://app.example.org -- some-mcp-server
 ```
 
 ssoxy stops before it starts the command, with an error that says what to do, when:
@@ -63,7 +64,7 @@ ssoxy stops before it starts the command, with an error that says what to do, wh
 To see which cookies would be sent, names only:
 
 ```sh
-ssoxy cookies https://app.example.org --browser chrome
+ssoxy-cookies cookies https://app.example.org --browser chrome
 ```
 
 ## Try it with Wikipedia
@@ -76,7 +77,7 @@ account, so it is a quick way to check that ssoxy works.
 2. Ask the API who you are. curl 8.3 or later can read the token from the environment:
 
    ```sh
-   ssoxy run https://en.wikipedia.org --browser brave --token-env TOKEN -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" "https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json"
+   ssoxy-cookies run https://en.wikipedia.org --browser brave --token-env TOKEN -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" "https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json"
    ```
 
    The answer has your user name. If it says `"anon"`, the browser had cookies for
@@ -90,7 +91,7 @@ Put ssoxy in front of the server's command in the host's configuration:
 {
   "mcpServers": {
     "app": {
-      "command": "ssoxy",
+      "command": "ssoxy-cookies",
       "args": [
         "run", "https://app.example.org", "--browser", "chrome", "--token-env", "APP_TOKEN", "--",
         "mise", "x", "npm:some-mcp-server", "--",
@@ -192,18 +193,19 @@ so use the site's "remember me" option if it has one.
 ³ Chrome 127 and later, and Edge, encrypt cookies on Windows with App-Bound Encryption
 ("v20"). Decrypting them means impersonating SYSTEM through `lsass.exe`, which endpoint
 security products flag, so the default build cannot do it. For Chrome you can opt in: build
-with the `app-bound` feature and run ssoxy from an elevated terminal.
+with the `app-bound` feature and run ssoxy from an elevated terminal. The feature lives only
+in `ssoxy-cookies`, so no other method's binary carries that code.
 
 ```sh
-cargo install --locked --git https://github.com/felipecrs/ssoxy --features app-bound
+cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies --features app-bound
 ```
 
 `rookie-cookies` holds the App-Bound keys for Google Chrome only, so Edge cookies on Windows
 cannot be read even with that build.
 
 When ssoxy finds no session, it stops and lists every profile it checked and what went
-wrong with each. Run `ssoxy cookies <url> --browser <browser>` to see that list without
-starting anything.
+wrong with each. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
+without starting anything.
 
 ## Exit codes
 
@@ -215,17 +217,69 @@ starting anything.
 
 ## Install
 
-With mise, from GitHub Releases:
+ssoxy is a gallery of methods for borrowing your browser's session, one per binary. Each binary
+ships and runs on its own, so you install only the methods you want, and one method's code and
+dependencies never load inside another. That matters because the approaches differ in what they do
+on your machine, and your environment's security software may object to one while leaving the rest
+alone. `ssoxy-cookies` (read the browser's cookie store directly) is the friendly default; the five
+methods are listed [below](#methods).
+
+[mise](https://mise.jdx.dev) is the primary path. Its github backend picks the release asset whose
+name contains the `matching` substring, per OS and architecture.
+
+For one method:
 
 ```sh
-mise use -g github:felipecrs/ssoxy
+mise use -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'
 ```
 
-With Cargo, from source:
+For several at once, use a `mise.toml`. You cannot repeat the `github:felipecrs/ssoxy` tools key, so
+give each method an alias and point every alias at the same source with its own `matching`:
+
+```toml
+[alias]
+ssoxy-cookies = "github:felipecrs/ssoxy"
+ssoxy-devtools = "github:felipecrs/ssoxy"
+ssoxy-browser = "github:felipecrs/ssoxy"
+ssoxy-extension = "github:felipecrs/ssoxy"
+[tools]
+ssoxy-cookies = { version = "latest", matching = "ssoxy-cookies" }
+ssoxy-devtools = { version = "latest", matching = "ssoxy-devtools" }
+ssoxy-browser = { version = "latest", matching = "ssoxy-browser" }
+ssoxy-extension = { version = "latest", matching = "ssoxy-extension" }
+```
+
+`ssoxy-ui` is packaged for Windows only, so it is left out above (on any other OS mise would find no
+matching asset and fail). On Windows, add it the same way, with an `ssoxy-ui` alias and an
+`ssoxy-ui = { version = "latest", matching = "ssoxy-ui" }` entry.
+
+With Cargo, from source, name the method's crate:
 
 ```sh
-cargo install --locked --git https://github.com/felipecrs/ssoxy
+cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
+
+Each release asset ships a build-provenance attestation and a `SHA256SUMS` file; see
+[SECURITY.md](SECURITY.md#release-integrity) to verify a download.
+
+### Methods
+
+Each method borrows the session a different way, with different trade-offs in reliability and in
+what it does on your machine, and each is its own binary. The release packages all of them, so
+`matching=` picks the one you want:
+
+- `ssoxy-cookies` (default): read and decrypt the browser's own cookie store.
+- `ssoxy-extension`: a browser extension and a small native helper hand the cookies over.
+- `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
+- `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
+- `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
+  off the clipboard with the browser's own copy. Windows only, GET only, reads small JSON bodies,
+  steals keyboard focus while it runs, and leaves the response on the clipboard (Windows keeps it in
+  clipboard history if that is on). Verified end to end by the Windows-VM test, locally and on CI; see
+  [ADR 0006](docs/adr/0006-screen-automation.md).
+
+[ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
+binaries and how a method plugs in.
 
 ## Development
 
@@ -234,10 +288,19 @@ The toolchain and tasks are in `mise.toml`:
 ```sh
 mise run check   # fmt, clippy and tests
 mise run build   # release binary
+mise run e2e     # screen-method end-to-end tests, in a Windows VM
 ```
 
-The end-to-end tests run the real binary against a fake upstream server and never read a
-real browser.
+The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
+launch a real browser on a throwaway profile to reach that server, so those tests run only when
+`SSOXY_REQUIRE_BROWSER` is set (CI sets it); `mise run check` starts no browser, and no test ever
+reads your real session.
+
+The screen method (`ssoxy-ui`) drives a real Chrome and injects keystrokes, so its end-to-end test
+runs apart from the rest: `mise run e2e` runs it in a disposable Windows VM, never against your own
+browser. A hosted Windows runner won't deliver the keystrokes to a launched window, so the live read
+runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles and lints the harness.
+Both cases pass there, locally and on the Ubuntu KVM runner. See [docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License
 

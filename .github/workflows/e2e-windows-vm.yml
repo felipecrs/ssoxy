@@ -1,0 +1,90 @@
+name: e2e-windows-vm
+# Runs the screen-method live read end to end inside a disposable Windows VM (dockur/windows). The VM
+# gives a real Windows console session, where ssoxy-ui's injected keystrokes land; a hosted Windows
+# runner foregrounds the launched Chrome window but will not deliver keystrokes to it, so the read can
+# only be verified this way. See docs/e2e-tests.md.
+#
+# TODO: this relies on GitHub's hosted Linux runners exposing /dev/kvm, which is undocumented and
+# "experimental, at your own risk", and x64-only (arm64 and macOS runners have no KVM). If GitHub
+# drops it, the `test -w /dev/kvm` gate below fails the job; move it to a self-hosted KVM runner then.
+on:
+  pull_request:
+    # Each run rebuilds the ~7 GB Windows image, so gate to the code the read exercises, not every push.
+    paths:
+      - crates/ui/**
+      - e2e/**
+      - xtask/**
+      - .github/workflows/e2e-windows-vm.yml
+  workflow_dispatch:
+jobs:
+  # Build the Windows binaries the VM runs. They are built here on a Windows runner with the real MSVC
+  # toolchain, not cross-built on the Linux VM host: the screen method's Windows automation crates
+  # build cleanly for MSVC (the target users run), so this is the exact artifact and carries no
+  # cross-compile risk.
+  build:
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_WARNINGS: deny
+      # The CRT is linked statically via .cargo/config.toml (x86_64-pc-windows-msvc), so these
+      # binaries run on the VM's clean Windows LTSC, which has no Visual C++ redistributable.
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: mise exec -- cargo build --package ssoxy-ui --release --locked
+      - run: mise exec -- cargo test --package ssoxy-e2e --locked --no-run
+      - name: Collect the binaries
+        shell: bash
+        run: |
+          mkdir prebuilt
+          cp target/release/ssoxy-ui.exe prebuilt/
+          cp "$(find target/debug/deps -maxdepth 1 -name 'screen-*.exe' | head -n1)" prebuilt/e2e.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: e2e-exes
+          path: prebuilt/
+  # Boot the VM on an Ubuntu runner (x64, which has KVM) and run the read inside it.
+  vm:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - name: Enable KVM
+        run: |
+          # Diagnostics first: if the node or module is missing, the capability is simply not on this
+          # runner, and that is worth seeing in the log before the gate below fails.
+          ls -al /dev/kvm 2>&1 || echo "no /dev/kvm node"
+          lsmod | grep -i kvm || echo "no kvm module loaded"
+          grep -Ec '(vmx|svm)' /proc/cpuinfo || echo "no vmx/svm flag in /proc/cpuinfo"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          # The udev rule applies on the next device event, which can race this step, so if the node
+          # is present make it writable directly too.
+          if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
+          ls -al /dev/kvm 2>&1 || true
+          # Fail fast if KVM is missing: without it QEMU falls back to slow TCG emulation and the job
+          # times out instead of giving a clear error. The capability is undocumented and can regress
+          # in a runner-image rollout.
+          test -w /dev/kvm
+      - name: Put the VM storage on the scratch mount
+        # The runner's / is ~14 GB, too small for the ~7 GB Windows image plus its disk; /mnt has tens
+        # of GB.
+        run: |
+          sudo mkdir -p /mnt/ssoxy-e2e
+          sudo chown "$USER" /mnt/ssoxy-e2e
+      - uses: actions/download-artifact@v8
+        with:
+          name: e2e-exes
+          path: prebuilt
+      - name: Run the screen-method read in the VM
+        env:
+          SSOXY_E2E_UI_EXE: ${{ github.workspace }}/prebuilt/ssoxy-ui.exe
+          SSOXY_E2E_TEST_EXE: ${{ github.workspace }}/prebuilt/e2e.exe
+          # The disk lives on /mnt (tens of GB); dockur requires at least 32G for Windows 11, so leave
+          # the xtask default rather than sizing it down.
+          SSOXY_E2E_CACHE: /mnt/ssoxy-e2e
+        run: mise run e2e

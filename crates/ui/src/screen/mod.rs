@@ -1,0 +1,272 @@
+//! The screen method: fetch one authenticated GET through the user's own browser by driving its
+//! address bar, and read the response body off the clipboard. See
+//! [ADR 0006](../../../docs/adr/0006-screen-automation.md).
+//!
+//! This never reads the cookie. It types `view-source:<url>` into the address bar; the browser
+//! sends the `HttpOnly` session cookie itself, as it would for any navigation; and the raw body is
+//! copied with the browser's own Ctrl+A/Ctrl+C and read off the clipboard, not from pixels.
+//! `HttpOnly` blocks `document.cookie`, not the cookie being sent, which is why this works without
+//! ever touching the cookie store. Chrome does not expose the page body to UI Automation, but the
+//! browser frame is, so the omnibox URL is read from UIA to confirm the page and settle the load.
+//!
+//! The envelope is narrow and honest: GET only (the address bar cannot POST, set headers or send
+//! a body), body only (no status line, no response headers), one request at a time, slow, and it
+//! steals keyboard focus while it runs. The prototype is Windows only and validates JSON bodies, so
+//! a bad or partial read is caught by `serde_json` rather than trusted blind.
+use anyhow::Result;
+use ssoxy_core::config::BrowserKind;
+use std::path::PathBuf;
+use url::Url;
+
+#[cfg(windows)]
+mod windows;
+
+/// How the screen method drives the browser. Shared by [`fetch`] and the Upstream that calls it.
+#[derive(Clone, Debug)]
+pub struct ScreenOptions {
+    /// Browser to use. In launch mode, which browser to start. In attach mode it only names the
+    /// browser in messages and matches its window title; attach types into whatever window is
+    /// focused, which may not be this browser. Attach mode's contract is that the caller has focused
+    /// the browser window and keeps it focused for the whole read: ssoxy neither owns nor re-asserts
+    /// focus there, so it cannot guard against the keystrokes landing in another window.
+    pub browser: BrowserKind,
+    /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
+    pub timeout: u64,
+    /// Open a browser window and drive that, instead of typing into whatever window the user focused
+    /// (attach mode). For demos and tests. With `user_data_dir` the window is a throwaway profile
+    /// clear of the real session; without one it opens your normal profile. Either way the window
+    /// ssoxy launched is killed after each GET, so without `user_data_dir` this closes a window of
+    /// your real browser. Without `user_data_dir`, launch also fails when that browser is already
+    /// running: the new process hands the URL to the existing instance and exits, so the window has a
+    /// different PID and focusing it times out (it fails safe, but launch is unusable then).
+    pub launch: bool,
+    /// With `launch`: the (throwaway) profile directory to use.
+    pub user_data_dir: Option<PathBuf>,
+    /// Substring to match the browser window's title when reading (default: the target host).
+    pub window: Option<String>,
+}
+
+/// The outcome of one screen fetch.
+pub enum Fetched {
+    /// The response body, read intact (validated as JSON).
+    Body(String),
+    /// The site answered with a login page, or the browser ended up on another host: the session
+    /// is logged out. The Upstream turns this into the proxy's expiry path, never a body.
+    LoggedOut,
+}
+
+/// Fetch `target` through the browser and return its validated body. Blocking.
+pub fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
+    #[cfg(windows)]
+    {
+        windows::fetch(target, opts)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target, opts);
+        anyhow::bail!(
+            "the screen method is only implemented on Windows in this prototype (see ADR 0006); \
+             use one of the other methods on this platform"
+        )
+    }
+}
+
+/// The address-bar form of a target URL. `view-source:` makes the browser render the raw response
+/// bytes as text and bypasses Chrome's JSON viewer, so the accessibility tree holds the real body.
+pub fn view_source_url(target: &Url) -> String {
+    format!("view-source:{}", target.as_str())
+}
+
+/// What one reading of the on-screen body tells us.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// Parsed as JSON: the body is complete and was read intact.
+    Json(String),
+    /// Not valid JSON: still loading, a login page came back, or the body is not JSON.
+    NotJson,
+}
+
+/// Integrity check. A session cookie carries no checksum, and neither does an accessibility read,
+/// so the only way to know the body arrived intact is to parse it. The prototype expects JSON (the
+/// MCP API case), so a partial or decorated read fails to parse and is rejected rather than sent on.
+pub fn classify(body: &str) -> Reading {
+    let trimmed = body.trim();
+    if !trimmed.is_empty() && serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
+        Reading::Json(trimmed.to_owned())
+    } else {
+        Reading::NotJson
+    }
+}
+
+/// Whether the body looks like an HTML page rather than an API response, which is how a logged-out
+/// session shows up here: the site answers the GET with its login page. The proxy infers expiry the
+/// same way, so the screen method reports it rather than passing an HTML login page off as data.
+pub fn looks_like_login(body: &str) -> bool {
+    let head = body.trim_start().to_ascii_lowercase();
+    head.starts_with("<!doctype html") || head.starts_with("<html") || head.contains("<html")
+}
+
+/// One clipboard read reduced to a decision, with no browser involved so it can be tested directly.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Read {
+    /// Valid JSON: the body arrived intact.
+    Body(String),
+    /// An HTML page where JSON was expected: the session is logged out.
+    LoggedOut,
+    /// Empty, truncated or otherwise not JSON: the read did not complete and is not trusted.
+    Incomplete,
+}
+
+/// Interpret the text copied from a `view-source:` page. JSON is the integrity check (a session
+/// read carries no checksum); an HTML page is how a logged-out session shows up (the site answered
+/// the GET with its login page); anything else is an incomplete read.
+pub fn interpret(copied: &str) -> Read {
+    match classify(copied) {
+        Reading::Json(body) => Read::Body(body),
+        Reading::NotJson if looks_like_login(copied) => Read::LoggedOut,
+        Reading::NotJson => Read::Incomplete,
+    }
+}
+
+/// The inner URL of a `view-source:` omnibox value, or `None` when the omnibox is not showing a
+/// view-source page (a plain URL means the view-source navigation did not take, or it redirected).
+fn inner_url(omnibox: &str) -> Option<&str> {
+    omnibox.trim().strip_prefix("view-source:")
+}
+
+/// Whether the shown `view-source:` page is the one requested for `target` (same scheme, host, port,
+/// path and query, normalized). The read is trusted only when this holds, so a plain page, a stale
+/// previous page or a login redirect to another host is caught before the body is read, not after.
+///
+/// This accepts two forms of the shown value. The browser frame's omnibox exposes the full URL with
+/// its scheme (`view-source:http://host/path`); the window title exposes the same page with the
+/// scheme stripped (`view-source:host/path`). When the scheme is absent, the target's is assumed, so
+/// a caller can pass whichever the browser actually exposes.
+pub fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
+    let Some(inner) = inner_url(omnibox) else {
+        return false;
+    };
+    let candidate = if inner.contains("://") {
+        inner.to_owned()
+    } else {
+        format!("{}://{}", target.scheme(), inner)
+    };
+    Url::parse(&candidate).is_ok_and(|shown| same_resource(target, &shown))
+}
+
+fn same_resource(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+        && a.path().trim_end_matches('/') == b.path().trim_end_matches('/')
+        && a.query() == b.query()
+}
+
+/// A unique marker to place on the clipboard before the copy. If the browser's copy silently does
+/// nothing, the marker is still there afterward, so a failed copy is caught instead of returning
+/// whatever was on the clipboard before (which could be a previous request's body).
+pub fn clipboard_sentinel() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("ssoxy-view-source-pending-{nanos}-{seq}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_source_prefixes_the_url() {
+        let u = Url::parse("https://app.example.org/api/json?x=1").unwrap();
+        assert_eq!(
+            view_source_url(&u),
+            "view-source:https://app.example.org/api/json?x=1"
+        );
+    }
+
+    #[test]
+    fn classify_accepts_only_valid_json() {
+        assert_eq!(
+            classify("  {\"user\":\"ada\"}  "),
+            Reading::Json("{\"user\":\"ada\"}".to_owned())
+        );
+        assert_eq!(classify("[1, 2, 3]"), Reading::Json("[1, 2, 3]".to_owned()));
+        // Empty, mid-load, decorated or truncated reads are not trusted.
+        assert_eq!(classify(""), Reading::NotJson);
+        assert_eq!(classify("   "), Reading::NotJson);
+        assert_eq!(classify("{\"user\":\"ada\""), Reading::NotJson); // truncated
+        assert_eq!(classify("1 {\"user\":\"ada\"}"), Reading::NotJson); // line-number noise
+        assert_eq!(classify("<!DOCTYPE html><html>login"), Reading::NotJson);
+    }
+
+    #[test]
+    fn login_page_is_recognised() {
+        assert!(looks_like_login("<!DOCTYPE html>\n<html lang=\"en\">"));
+        assert!(looks_like_login("  <html><body>Sign in</body></html>"));
+        assert!(!looks_like_login("{\"user\":\"ada\"}"));
+        assert!(!looks_like_login("plain text, not html"));
+    }
+
+    #[test]
+    fn interpret_maps_a_read_to_a_decision() {
+        assert_eq!(
+            interpret("  {\"ok\":true}  "),
+            Read::Body("{\"ok\":true}".to_owned())
+        );
+        assert_eq!(interpret("<!DOCTYPE html><html>sign in"), Read::LoggedOut);
+        assert_eq!(interpret("{\"ok\":tr"), Read::Incomplete); // truncated copy
+        assert_eq!(interpret(""), Read::Incomplete); // empty clipboard
+    }
+
+    #[test]
+    fn omnibox_must_show_the_requested_view_source_page() {
+        let target = Url::parse("http://127.0.0.1:54321/echo?x=1").unwrap();
+        // Exactly the page requested, with the view-source prefix the omnibox shows.
+        assert!(omnibox_shows(
+            &target,
+            "view-source:http://127.0.0.1:54321/echo?x=1"
+        ));
+        // Trailing whitespace and a redundant trailing slash on the path still match.
+        assert!(omnibox_shows(
+            &Url::parse("https://app.example.com/").unwrap(),
+            " view-source:https://app.example.com "
+        ));
+        // A login redirect to another host does not match: treated as logged out, not a body.
+        assert!(!omnibox_shows(
+            &target,
+            "view-source:https://sso.example.com/login"
+        ));
+        // A different path (a stale previous page) does not match.
+        assert!(!omnibox_shows(
+            &target,
+            "view-source:http://127.0.0.1:54321/other"
+        ));
+        // A plain (non view-source) page does not match, so a half-finished navigation is rejected.
+        assert!(!omnibox_shows(&target, "http://127.0.0.1:54321/echo?x=1"));
+        // The window-title form drops the scheme; the requested page still matches, and a different
+        // path or host in that form is still rejected.
+        assert!(omnibox_shows(
+            &target,
+            "view-source:127.0.0.1:54321/echo?x=1"
+        ));
+        assert!(!omnibox_shows(&target, "view-source:127.0.0.1:54321/other"));
+        assert!(!omnibox_shows(&target, "view-source:sso.example.com/login"));
+    }
+
+    #[test]
+    fn sentinel_is_unique_and_never_looks_like_a_body() {
+        let a = clipboard_sentinel();
+        let b = clipboard_sentinel();
+        assert_ne!(a, b);
+        assert_eq!(interpret(&a), Read::Incomplete);
+        assert!(!omnibox_shows(
+            &Url::parse("http://127.0.0.1:1/x").unwrap(),
+            &a
+        ));
+    }
+}

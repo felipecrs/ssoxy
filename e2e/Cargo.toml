@@ -1,0 +1,18 @@
+[package]
+name = "ssoxy-e2e"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "ssoxy screen-method end-to-end tests (run in a Windows VM or on a CI runner; see docs/e2e-tests.md)"
+
+[lib]
+path = "src/lib.rs"
+
+# The tests only run `ssoxy-ui` as a subprocess and start the fake upstream, so everything they need
+# is a dev-dependency. The crate itself has no normal dependencies: xtask compiles `src/consts.rs`
+# directly, and nothing here reaches a shipping binary.
+[dev-dependencies]
+ssoxy-core = { path = "../crates/core", features = ["testkit"] }
+tempfile = "3"

@@ -1,0 +1,248 @@
+//! End-to-end tests for `ssoxy-browser` with a real browser on a temporary profile, against the
+//! fake upstream from core's test harness. They need Chrome (or another Chromium build in
+//! `SSOXY_BROWSER_PATH`) and run only when `SSOXY_REQUIRE_BROWSER` is set (as it is in CI), so a
+//! routine `mise run check` never launches a browser on the developer's machine.
+//!
+//! The "Allow remote debugging?" dialog cannot be clicked here, so the browser starts with
+//! `--remote-debugging-port=0` instead of the chrome://inspect toggle. Chromium announces that
+//! server in the same `DevToolsActivePort` file and serves the same browser endpoint, minus the
+//! dialog, so everything after the click is covered.
+use serde_json::{Value, json};
+use ssoxy_cdp as cdp;
+use ssoxy_core::config::BrowserKind;
+use ssoxy_core::testkit as common;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-browser");
+
+/// The real-browser tests run only when asked, so a routine check never spawns a browser.
+fn browser() -> Option<PathBuf> {
+    if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+        eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+        return None;
+    }
+    match cdp::executable(BrowserKind::Chrome) {
+        Ok(p) => Some(p),
+        Err(e) => panic!("{e:#}"),
+    }
+}
+
+/// `ssoxy-browser <args>`, using `exe` and the profile in `dir`.
+fn ssoxy(exe: &Path, dir: &Path, args: &[&str]) -> Output {
+    let state = tempfile::tempdir().unwrap();
+    Command::new(BIN)
+        .args(args)
+        .env(cdp::BROWSER_PATH_ENV, exe)
+        .env("SSOXY_USER_DATA_DIR", dir)
+        .env("SSOXY_STATE_DIR", state.path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn ssoxy-browser")
+}
+
+/// `ssoxy-browser run <up> --browser chrome` around the probe, which echoes what reached upstream.
+fn run_probe(up: &common::FakeUpstream, exe: &Path, dir: &Path, probe: &[&str]) -> Output {
+    let target = up.origin();
+    let env = format!("SSOXY_PROBE_URL={target}");
+    #[rustfmt::skip]
+    let mut args = vec![
+        "run", &target, "--browser", "chrome", "--token-env", "SSOXY_TOKEN",
+        "--no-open", "--env", &env, "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN",
+    ];
+    args.extend_from_slice(probe);
+    ssoxy(exe, dir, &args)
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+/// What the fake upstream echoed back through the probe.
+fn echoed(out: &Output) -> Value {
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    let body = stdout.split_once("\n\n").map_or("", |(_, b)| b);
+    serde_json::from_str(body.trim()).expect(&stdout)
+}
+
+fn assert_session_reached_upstream(out: &Output) {
+    let v = echoed(out);
+    let stderr = text(&out.stderr);
+    let cookie = v["cookie"].as_str().unwrap_or_default();
+    for want in [
+        format!("sid={}", common::SESSION_VALUE),
+        format!("keep={}", common::PERSISTENT_VALUE),
+    ] {
+        assert!(cookie.contains(&want), "missing {want} in {cookie:?}");
+    }
+    for value in [common::SESSION_VALUE, common::PERSISTENT_VALUE] {
+        assert!(
+            !stderr.contains(value),
+            "a cookie value reached stderr: {stderr}"
+        );
+    }
+}
+
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A throwaway headless browser on `dir` at `url`, with a debugging port: it stands in for a
+/// browser with remote debugging allowed at chrome://inspect, minus the dialog. Returns once it
+/// has written `DevToolsActivePort`, with the test's own connection to it.
+fn debuggable_browser(exe: &Path, dir: &Path, url: &str) -> (KillOnDrop, cdp::Session) {
+    let browser = KillOnDrop(
+        Command::new(exe)
+            .arg(format!("--user-data-dir={}", dir.display()))
+            .args([
+                "--remote-debugging-port=0",
+                "--headless",
+                "--no-first-run",
+                "--no-default-browser-check",
+                url,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let port_file = dir.join("DevToolsActivePort");
+    let (port, path) = loop {
+        let lines = std::fs::read_to_string(&port_file).unwrap_or_default();
+        let mut lines = lines.lines();
+        if let (Some(Ok(port)), Some(path)) = (lines.next().map(str::parse), lines.next()) {
+            break (port, path.to_owned());
+        }
+        assert!(Instant::now() < deadline, "no DevToolsActivePort");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let session = cdp::Session::connect(port, &path, Duration::from_secs(10)).unwrap();
+    (browser, session)
+}
+
+/// Polls the browser until `/login` has set both cookies.
+fn wait_for_login(session: &mut cdp::Session) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let r = session
+            .call("Storage.getCookies", json!({}), Duration::from_secs(10))
+            .unwrap();
+        let names: Vec<&str> = r["cookies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["name"].as_str())
+            .collect();
+        if names.contains(&"sid") && names.contains(&"keep") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "login never set cookies: {names:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Target ids of the pages open on `origin`.
+fn pages_on(session: &mut cdp::Session, origin: &str) -> Vec<String> {
+    let t = session
+        .call("Target.getTargets", json!({}), Duration::from_secs(10))
+        .unwrap();
+    let pages = t["targetInfos"].as_array().unwrap().iter();
+    pages
+        .filter(|p| p["type"] == "page" && p["url"].as_str().unwrap().starts_with(origin))
+        .map(|p| p["targetId"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn browser_makes_the_requests() {
+    let Some(exe) = browser() else { return };
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let login = format!("{}/login", up.origin());
+    let (_browser, mut session) = debuggable_browser(&exe, dir.path(), &login);
+    wait_for_login(&mut session);
+
+    // Through the tab already on the site: the browser attaches its own cookies.
+    assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), &[]));
+    let rpc = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let post = echoed(&run_probe(&up, &exe, dir.path(), &["--data", rpc]));
+    assert_eq!(post["method"], "POST");
+    assert_eq!(post["body"], rpc);
+    let sid = format!("sid={}", common::SESSION_VALUE);
+    assert!(post["cookie"].as_str().unwrap().contains(&sid), "{post}");
+
+    // Requests in flight at the same time share the one connection, and each caller gets its own
+    // answer back.
+    let many = run_probe(&up, &exe, dir.path(), &["--concurrent", "12"]);
+    let lines = text(&many.stdout);
+    assert!(many.status.success(), "stderr: {}", text(&many.stderr));
+    assert_eq!(
+        lines.lines().filter(|l| *l == "STATUS 200 MATCH").count(),
+        12,
+        "{lines}"
+    );
+
+    // With no tab on the site, ssoxy opens one in the background and closes it afterwards.
+    let blank = json!({ "url": "about:blank" });
+    let t = Duration::from_secs(10);
+    session.call("Target.createTarget", blank, t).unwrap();
+    for id in pages_on(&mut session, &up.origin()) {
+        session
+            .call("Target.closeTarget", json!({ "targetId": id }), t)
+            .unwrap();
+    }
+    assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), &[]));
+    // Target.closeTarget answers before the tab is gone from the list.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = pages_on(&mut session, &up.origin());
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ssoxy left its tab open: {left:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// `--browser chrome` refuses with a message naming `policy`. Needs a browser.
+fn assert_policy_refuses(policy: &str) {
+    let exe = browser().expect("a browser");
+    let dir = tempfile::tempdir().unwrap();
+    let up = common::start();
+    let out = run_probe(&up, &exe, dir.path(), &[]);
+    let stderr = text(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(&format!("(the {policy} policy)")),
+        "{stderr}"
+    );
+}
+
+/// CI runs this on Linux with the RemoteDebuggingAllowed policy set to false.
+#[test]
+#[ignore = "needs RemoteDebuggingAllowed set to false"]
+fn policy_disallowing_remote_debugging_stops_the_backend() {
+    assert_policy_refuses("RemoteDebuggingAllowed");
+}
+
+/// CI runs this on Linux with the DeveloperToolsAvailability policy set to 2 (disallowed).
+#[test]
+#[ignore = "needs DeveloperToolsAvailability set to 2"]
+fn policy_disallowing_devtools_stops_the_backend() {
+    assert_policy_refuses("DeveloperToolsAvailability");
+}

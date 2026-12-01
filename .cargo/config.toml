@@ -1,0 +1,9 @@
+[alias]
+xtask = "run --package xtask --"
+
+# Link the CRT statically for Windows MSVC so ssoxy's binaries run in a clean Windows install without
+# 0xc0000135 STATUS_DLL_NOT_FOUND: the Windows 11 LTSC VM the screen-method e2e uses, and users who
+# have no Visual C++ redistributable. Applied to every build of this target, so dev, CI, the e2e VM
+# and the release all produce the same shippable binary. See docs/adr/0006-screen-automation.md.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

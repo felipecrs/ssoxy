@@ -1,0 +1,273 @@
+//! ssoxy, method 1: read and decrypt the browser's own cookie store, then replay those cookies.
+//! OWNER: cookies worker.
+//!
+//! [`load_for`] reads+decrypts the store (blocking; core calls it from a blocking thread) and
+//! returns exactly the cookies the browser would send to `target` (RFC 6265 selection via
+//! [`ssoxy_core::cookie::select_cookies`], incl. CHIPS partitioned). [`RookieSource`] wraps it as a
+//! [`CookieSource`] so core can replay the cookies and re-read them after an auth failure.
+//!
+//! This is the only crate that links `rookie-cookies`, and the only one with the `app-bound`
+//! feature: its Windows v20 path decrypts cookies by impersonating SYSTEM through `lsass.exe`, and
+//! keeping it here keeps that code and its dependencies out of every other method binary.
+//! Cookie values must never reach logs/Debug output/errors/disk.
+use anyhow::{Context, Result, bail};
+use clap::Args;
+use ssoxy_core::{
+    config::BrowserKind,
+    cookie::{Cookie, CookieSource, Found, NoCookies, select_cookies},
+};
+use url::{Host, Url};
+
+/// Which browser and profile to read. The `cookies` subcommand parses this directly; `run` builds
+/// it from its own flags.
+#[derive(Args, Debug, Clone)]
+pub struct SourceArgs {
+    /// Target origin, e.g. https://app.example.org
+    pub target: Url,
+    /// Browser to read cookies from. ssoxy reads only this browser.
+    #[arg(long, value_enum)]
+    pub browser: BrowserKind,
+    /// Profile to read, by directory name ("Default", "Profile 2") or full path. Needed when
+    /// more than one profile of the browser has cookies for the target.
+    #[arg(long)]
+    pub profile: Option<String>,
+}
+
+/// The cookie-database method as a [`CookieSource`]: read and decrypt the named browser's store.
+pub struct RookieSource {
+    src: SourceArgs,
+}
+
+impl RookieSource {
+    pub fn new(src: SourceArgs) -> Self {
+        Self { src }
+    }
+}
+
+impl CookieSource for RookieSource {
+    fn load(&self, target: &Url) -> Result<Found> {
+        load_for(target, &self.src)
+    }
+}
+
+/// Reads the cookie store of the browser named in `src` and returns exactly the cookies it would
+/// send to `target`, applying RFC 6265 selection via [`select_cookies`]. Fails when no profile,
+/// or more than one, has cookies for the target: ssoxy never runs without a session, and never
+/// guesses which profile you meant.
+///
+/// Blocking (SQLite + decryption); core calls it from a blocking thread.
+pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
+    let host = match target.host() {
+        Some(Host::Domain(d)) => d.to_owned(),
+        Some(h) => h.to_string(), // IP literal: exact host only
+        None => bail!("target URL has no host"),
+    };
+    let hints = domain_hints(&host);
+    let browser = browser_id(src.browser);
+    // The report groups cookies per profile (every installation of the browser, such as Beta and
+    // Dev channels) and lists what failed for each, which the errors below are built from.
+    let report = rookie_cookies::browser_report(browser, None, Some(hints))
+        .with_context(|| format!("reading {browser} cookies"))?;
+
+    let mut matched = 0;
+    let mut found: Vec<Found> = Vec::new();
+    for profile in &report.profiles {
+        if let Some(want) = &src.profile
+            && !profile_matches(profile, want)
+        {
+            continue;
+        }
+        matched += 1;
+        let mapped = profile
+            .sources
+            .iter()
+            .flat_map(|s| s.cookies.iter().map(map_rookie))
+            .collect();
+        let cookies = select_cookies(target, mapped);
+        if !cookies.is_empty() {
+            found.push(Found {
+                profile: label(profile),
+                cookies,
+            });
+        }
+    }
+
+    if let Some(want) = &src.profile
+        && matched == 0
+    {
+        bail!(
+            "no {browser} profile matches {want:?}; available: {}",
+            profile_names(&report).join(", ")
+        );
+    }
+    match found.len() {
+        0 => {}
+        1 => return Ok(found.remove(0)),
+        _ => bail!(
+            "more than one {browser} profile has cookies for {host}. Pick one with --profile:\n{}",
+            found
+                .iter()
+                .map(|f| format!("  {}", f.profile))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    }
+    // Never carry on without a session: requests would go out anonymously, and a site that
+    // answers anonymous API calls with 200 (ci.jenkins.io returns `{}`) gives no sign of it.
+    let checked = diagnose(&report, browser);
+    if issues(&report).any(|i| i.message.contains("share-locked")) {
+        // Chrome and Edge on Windows open the cookie database for exclusive use while they run.
+        bail!(
+            "could not read the cookies for {host}: {browser} is running and keeps its cookie \
+             database locked. Quit {browser} completely (check for it in the system tray too), \
+             then run ssoxy again.\n{checked}"
+        );
+    }
+    if issues(&report).any(|i| i.code.as_str() == "decrypt_failed" || i.stage.as_str() == "decrypt")
+    {
+        // On Windows this is the Chrome 127+ App-Bound (v20) wall. Decrypting it impersonates
+        // SYSTEM, so it is a build-time opt-in.
+        if cfg!(feature = "app-bound") {
+            bail!(
+                "could not decrypt the cookies for {host}. App-Bound (v20) cookies need an \
+                 elevated terminal; or pick another browser with --browser.\n{checked}"
+            );
+        }
+        bail!(
+            "could not decrypt the cookies for {host}, likely Chrome 127+ App-Bound (v20) \
+             encryption, which this build cannot read. Pick another browser with --browser, or \
+             build ssoxy with `--features app-bound` and run it from an elevated terminal.\n{checked}"
+        );
+    }
+    if issues(&report).any(|i| i.severity.as_str() == "error") {
+        bail!("could not read the {browser} cookies for {host}.\n{checked}");
+    }
+    Err(NoCookies(format!(
+        "no {browser} profile has cookies for {host}. Log in to {target} in {browser}, then \
+         run ssoxy again.\n{checked}"
+    ))
+    .into())
+}
+
+/// One line per profile rookie scanned, with the issues it reported (never cookie values).
+fn diagnose(report: &rookie_cookies::report::ExtractionReport, browser: &str) -> String {
+    let issue = |i: &rookie_cookies::report::ExtractionIssue| {
+        format!("{} at {}: {}", i.code.as_str(), i.stage.as_str(), i.message)
+    };
+    let mut lines: Vec<String> = report
+        .issues
+        .iter()
+        .filter(|i| relevant(i))
+        .map(|i| format!("  {}", issue(i)))
+        .collect();
+    for p in &report.profiles {
+        let found: usize = p.sources.iter().map(|s| s.cookies.len()).sum();
+        let note = if found == 0 {
+            "no cookies for this site".to_owned()
+        } else {
+            format!("{found} cookie(s) for this domain, none of them sent to this URL")
+        };
+        lines.push(format!("  {}: {note}", label(p)));
+        let nested = p
+            .issues
+            .iter()
+            .chain(p.sources.iter().flat_map(|s| s.issues.iter()))
+            .filter(|i| relevant(i));
+        lines.extend(nested.map(|i| format!("    {}", issue(i))));
+    }
+    if report.profiles.is_empty() {
+        lines.push(format!("  no {browser} profile was found"));
+    }
+    format!("Checked:\n{}", lines.join("\n"))
+}
+
+/// `<browser> <profile path>`, without Windows' `\\?\` prefix.
+fn label(p: &rookie_cookies::report::ProfileExtraction) -> String {
+    let path = p.profile.path.trim_start_matches(r"\\?\");
+    format!("{} {path}", p.profile.browser_id.as_str())
+}
+
+/// Leaves out rookie's note that it skipped a reserved directory such as "Guest Profile": it is
+/// reported as an error, but nothing failed.
+fn relevant(i: &rookie_cookies::report::ExtractionIssue) -> bool {
+    i.code.as_str() != "profile_excluded_service_directory"
+}
+
+/// Maps one rookie cookie into ours.
+///
+/// shortcut: partition_key is always None here — rookie 0.5's report/flat `Cookie` drops the CHIPS
+/// top-frame site (only its `*_detailed` explicit-path APIs expose it). So partitioned cookies are
+/// treated as unpartitioned and selected by domain/path alone, which can over-include cookies
+/// partitioned under another site. Upgrade to the detailed extraction path if strict CHIPS
+/// isolation is needed. `select_cookies` already enforces partitioning when a key is present.
+fn map_rookie(c: &rookie_cookies::enums::Cookie) -> Cookie {
+    Cookie {
+        name: c.name.clone(),
+        value: c.value.clone(),
+        domain: c.domain.clone(),
+        path: c.path.clone(),
+        secure: c.secure,
+        http_only: c.http_only,
+        expires: c.expires.map(|e| e as i64),
+        partition_key: None,
+    }
+}
+
+fn browser_id(kind: BrowserKind) -> &'static str {
+    match kind {
+        BrowserKind::Chrome => "chrome",
+        BrowserKind::Edge => "edge",
+        BrowserKind::Brave => "brave",
+        BrowserKind::Chromium => "chromium",
+        BrowserKind::Vivaldi => "vivaldi",
+    }
+}
+
+/// Matches a requested `--profile` against a profile's full path, directory name, display name,
+/// or opaque id. The full path tells apart the same directory in the browser's Beta or Dev channel.
+fn profile_matches(profile: &rookie_cookies::report::ProfileExtraction, want: &str) -> bool {
+    let p = &profile.profile;
+    let path = p.path.trim_start_matches(r"\\?\");
+    let dir = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    path.eq_ignore_ascii_case(want.trim_end_matches(['/', '\\']))
+        || dir.eq_ignore_ascii_case(want)
+        || p.display_name.eq_ignore_ascii_case(want)
+        || p.profile_id.as_str() == want
+}
+
+fn profile_names(report: &rookie_cookies::report::ExtractionReport) -> Vec<String> {
+    report
+        .profiles
+        .iter()
+        .map(|p| p.profile.path.trim_start_matches(r"\\?\").to_owned())
+        .collect()
+}
+
+/// Every relevant issue: report-wide, and per profile and cookie source.
+fn issues(
+    report: &rookie_cookies::report::ExtractionReport,
+) -> impl Iterator<Item = &rookie_cookies::report::ExtractionIssue> {
+    report
+        .issues
+        .iter()
+        .chain(report.profiles.iter().flat_map(|p| {
+            p.issues
+                .iter()
+                .chain(p.sources.iter().flat_map(|s| s.issues.iter()))
+        }))
+        .filter(|i| relevant(i))
+}
+
+/// Domain hints passed to rookie to narrow the DB scan. We give every suffix of `host` down to two
+/// labels so rookie returns the target's cookies AND any parent-domain cookies; `select_cookies`
+/// then filters authoritatively. (rookie's own filter keeps a cookie whose host equals or is a
+/// subdomain of a hint, so a broader-than-needed hint only over-fetches — never under-fetches.)
+fn domain_hints(host: &str) -> Vec<String> {
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() <= 2 {
+        return vec![host.to_owned()];
+    }
+    (0..=labels.len() - 2)
+        .map(|i| labels[i..].join("."))
+        .collect()
+}
