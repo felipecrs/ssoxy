@@ -91,9 +91,15 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
 
     let image = format!("ssoxy-e2e-{desktop}");
     let context = format!("{repo}/e2e/linux");
+    // An Ubuntu mirror for the GNOME image, if the default archive is slow or unreachable here.
+    let mirror = format!(
+        "UBUNTU_MIRROR={}",
+        env::var("SSOXY_E2E_UBUNTU_MIRROR").unwrap_or_default()
+    );
     linux
         .cmd("docker")
         .args(["build", "--progress=plain", "--tag", &image])
+        .args(["--build-arg", &mirror])
         .args([
             "--file",
             &format!("{context}/{desktop}.Dockerfile"),

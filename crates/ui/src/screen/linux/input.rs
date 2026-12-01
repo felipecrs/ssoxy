@@ -40,11 +40,14 @@ impl Keyboard {
     /// Start a keyboard session. The desktop shows its consent dialog unless a restore token from an
     /// earlier run is still good; the call waits for the user's answer.
     pub async fn start() -> Result<Self> {
-        let portal = RemoteDesktop::new().await.context(
-            "the desktop has no RemoteDesktop portal (xdg-desktop-portal with a GNOME or KDE \
-             backend), which the screen methods need to type on Wayland",
-        )?;
-        let session = portal.create_session(Default::default()).await?;
+        const NO_PORTAL: &str = "the desktop has no RemoteDesktop portal (xdg-desktop-portal with a \
+                                 GNOME or KDE backend), which the screen methods need to type on \
+                                 Wayland";
+        let portal = RemoteDesktop::new().await.context(NO_PORTAL)?;
+        let session = portal
+            .create_session(Default::default())
+            .await
+            .context(NO_PORTAL)?;
         let saved = token_path().and_then(|p| std::fs::read_to_string(p).ok());
         portal
             .select_devices(

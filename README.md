@@ -204,8 +204,8 @@ cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies --
 cannot be read even with that build.
 
 The table is about reading the cookie store. The screen method (`ssoxy-ui`) never reads cookies. It
-runs on Windows and macOS, not Linux, and can drive any of these browsers, though its end-to-end
-test drives only Chrome. On macOS it needs the Accessibility permission for the app you run it from
+runs on Windows, macOS and Linux (Wayland), and can drive any of these browsers, though its
+end-to-end tests drive only Chrome, and Chromium on KDE. On macOS it needs the Accessibility permission for the app you run it from
 (your terminal, or the app that starts ssoxy-ui), and macOS asks for it the first time. That grant
 covers everything the app runs, not only ssoxy-ui. The shortcuts it sends (Cmd+L, Cmd+A, Cmd+C)
 need a keyboard layout with Latin letters; with a Russian, Greek or other non-Latin layout active,
@@ -214,6 +214,17 @@ focus at each step, not a window fixed when the read starts, so keep the window 
 front until the read ends. Switching to another window of the same browser mid-read moves the
 keystrokes there, and that window loads the page. The read is still checked against the requested
 URL, so it does not return another page's body.
+
+On Linux the screen method runs on Wayland desktops whose portal offers remote control: GNOME and
+KDE Plasma, not Sway, Hyprland or other wlroots compositors, and not X11. It types through the
+desktop's RemoteDesktop portal, so the first read shows the desktop's own dialog: on GNOME turn on
+"Allow Remote Interaction" and choose Share, on KDE choose Approve. Both remember the choice by
+default, and later runs start without asking. It reads the browser's window title, address bar and
+page over the accessibility bus, never the clipboard, so launch mode starts the browser with
+accessibility on. Attach mode drives the browser you already run, which has to have started with
+accessibility on (on GNOME, `gsettings set org.gnome.desktop.interface toolkit-accessibility true`,
+then restart the browser); ssoxy refuses otherwise. It types only while that browser's window is the
+active one, and stops if focus moves. See [ADR 0008](docs/adr/0008-wayland-screen-methods.md).
 
 When ssoxy finds no session, it stops and lists every profile it checked and what went
 wrong with each. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
@@ -261,10 +272,10 @@ ssoxy-browser = { version = "latest", matching = "ssoxy-browser" }
 ssoxy-extension = { version = "latest", matching = "ssoxy-extension" }
 ```
 
-`ssoxy-ui` and `ssoxy-capture` are packaged for Windows and macOS only, so they are left out above
-(on Linux mise would find no matching asset and fail). On Windows or macOS, add them the same way,
-for example with an `ssoxy-capture` alias and an
-`ssoxy-capture = { version = "latest", matching = "ssoxy-capture" }` entry.
+`ssoxy-ui` and `ssoxy-capture` are left out above. Add them the same way, for example with an
+`ssoxy-ui` alias and an `ssoxy-ui = { version = "latest", matching = "ssoxy-ui" }` entry.
+`ssoxy-capture` is packaged for Windows and macOS only, so on Linux mise would find no matching asset
+for it and fail.
 
 With Cargo, from source, name the method's crate:
 
@@ -286,12 +297,15 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
 - `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
-  off the clipboard with the browser's own copy. Windows and macOS only, GET only, reads small JSON
-  bodies, steals keyboard focus while it runs, and passes the response through the clipboard. It
+  off the clipboard with the browser's own copy. GET only, reads small JSON bodies, steals keyboard
+  focus while it runs, and on Windows and macOS passes the response through the clipboard. It
   clears the clipboard after every read, even a failed one, but Windows clipboard
   history (Win+V), a macOS clipboard history or manager, and Universal Clipboard (to your other
-  Apple devices) can keep a copy. Verified end to end in a Windows VM, locally and on CI, and on a hosted macOS
-  runner; see [ADR 0006](docs/adr/0006-screen-automation.md).
+  Apple devices) can keep a copy. On Linux (Wayland: GNOME and KDE Plasma) it reads the page over
+  the accessibility bus instead, and the clipboard is never involved. Verified end to end in a
+  Windows VM, locally and on CI, on a hosted macOS runner, and in GNOME and KDE Plasma containers;
+  see [ADR 0006](docs/adr/0006-screen-automation.md) and
+  [ADR 0008](docs/adr/0008-wayland-screen-methods.md).
 - `ssoxy-capture` (experimental): copy the session once on screen, in your own browser, through its
   DevTools ("Copy as cURL" on the page's request), then replay it for every method, not only GET. It
   gets `HttpOnly` cookies without reading the cookie store, but only the ones the browser sends to the
@@ -311,6 +325,7 @@ The toolchain and tasks are in `mise.toml`:
 mise run check   # fmt, clippy and tests
 mise run build   # release binary
 mise run e2e     # screen-method end-to-end tests, in a Windows VM (macOS runs on CI)
+mise run e2e:wayland gnome   # the same tests in a GNOME (or kde) Wayland desktop container
 ```
 
 The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
@@ -324,7 +339,9 @@ never against your own browser. A hosted Windows runner won't deliver the keystr
 window, so the live read runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles
 and lints the harness. All five cases pass there, locally and on the Ubuntu KVM runner. On macOS the
 same cases, plus a macOS-only attach case, run directly on a hosted macOS runner, a real Mac whose
-image already grants Accessibility to the runner, and pass there too. See
+image already grants Accessibility to the runner, and pass there too. On Linux, `ssoxy-ui`'s cases
+run in Wayland desktop containers, a headless GNOME Shell and linuxserver.io's KDE webtop, through
+Docker (in WSL on Windows) and on an Ubuntu runner, and pass on both. See
 [docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License

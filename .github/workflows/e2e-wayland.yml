@@ -31,6 +31,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
+      # The runner's own Ubuntu mirror: archive.ubuntu.com timed out from containers here.
+      SSOXY_E2E_UBUNTU_MIRROR: http://azure.archive.ubuntu.com/ubuntu/
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5

@@ -1,7 +1,13 @@
 # A headless GNOME Shell Wayland session with the desktop portal and Google Chrome, for the screen
 # methods' Linux end-to-end tests. See docs/e2e-tests.md.
 FROM docker.io/library/ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
-RUN apt-get update \
+# Another Ubuntu mirror, when given. On GitHub's runners the default archive timed out from
+# containers, so CI passes the Azure mirror the runner itself uses.
+ARG UBUNTU_MIRROR
+RUN if [ -n "$UBUNTU_MIRROR" ]; then \
+      sed -Ei "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#$UBUNTU_MIRROR#" /etc/apt/sources.list.d/ubuntu.sources; \
+    fi \
+    && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
        gnome-shell xdg-desktop-portal xdg-desktop-portal-gnome at-spi2-core dbus-daemon \
        ca-certificates curl fonts-dejavu-core python3-gi gir1.2-atspi-2.0 python3-dbus \
