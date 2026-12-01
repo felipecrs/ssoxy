@@ -8,7 +8,7 @@
 //! or in attach mode the window in the foreground when the read starts. So a redirect to a login page
 //! on another host reads as logged out instead of timing out.
 use crate::screen::{
-    Fetched, Read, ScreenOptions, blank_url, clipboard_sentinel, interpret, title_shows,
+    Fetched, LEAVE_URL, Read, ScreenOptions, clipboard_sentinel, interpret, title_shows,
     view_source_url,
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -99,9 +99,10 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     // the heuristic for "the navigation finished".
     let Some(settled) = wait_for_stable_title(target, front.hwnd, deadline) else {
         bail!(
-            "{host}: could not read {}'s window title to confirm the page loaded within \
-             {timeout_secs}s. Is the browser window focused?",
-            browser_name(opts.browser)
+            "{host}: {} did not show the page in its window title within {timeout_secs}s (the \
+             title is {:?}). Is the browser window focused?",
+            browser_name(opts.browser),
+            window_title(front.hwnd).unwrap_or_default()
         );
     };
     // Trust the read only if the title shows the exact view-source page requested. A redirect to
@@ -118,6 +119,12 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     // Don't leave this session-gated body on the clipboard for clipboard history (Win+V) to keep,
     // even when the read failed partway. A history entry made at copy time stays there.
     let _ = clip.clear();
+    // A copy still queued in a slow browser can land after that clear when the read failed, so
+    // clear again once the last attempt's copy has had its time.
+    if !matches!(read, Ok(Read::Body(_) | Read::LoggedOut)) {
+        std::thread::sleep(Duration::from_secs(2));
+        let _ = clip.clear();
+    }
 
     match read? {
         Read::Body(body) => Ok(Fetched::Body(body)),
@@ -130,25 +137,23 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     }
 }
 
-/// Attach mode: move the tab to `about:blank` before typing the view-source URL. The tab may still
-/// show an earlier view-source page, and the browser keeps a page's title until the next page
-/// commits, so on a slow server that old title could settle first: a false logged-out, or this
-/// URL's previous body. Once the tab has left it, the next view-source title can only be the new one.
-/// A tab on any other page needs none of this: its title never passes for a view-source page.
+/// Attach mode: when the tab shows a view-source page, move it to [`LEAVE_URL`] before typing the
+/// view-source URL. The browser keeps a page's title until the next page commits, so on a slow
+/// server the old title could settle first: a false logged-out, or this URL's previous body. A tab
+/// on any other page needs none of this: its title never passes for a view-source page.
 ///
-/// This waits for the title to show this navigation's own `about:blank` URL, not just any page
-/// that is not view-source: typed into before that navigation commits, the address bar is reset
-/// and the next URL lands in it mangled.
+/// The wait for the title to leave the view-source page also tells when this navigation has
+/// committed: a URL typed before that comes out mangled, as the commit resets the address bar.
 fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
-    if window_title(front.hwnd).is_some_and(|t| title_shows(target, &t).is_none()) {
+    let view_source = |t: &str| title_shows(target, t).is_some();
+    if window_title(front.hwnd).is_some_and(|t| !view_source(&t)) {
         return Ok(());
     }
-    let blank = blank_url();
     front.ensure()?;
-    drive_address_bar(&blank, front)?;
-    while !window_title(front.hwnd).is_some_and(|t| t.contains(&blank)) {
+    drive_address_bar(LEAVE_URL, front)?;
+    while window_title(front.hwnd).is_none_or(|t| view_source(&t)) {
         if Instant::now() >= deadline {
-            bail!("the browser did not go to about:blank in time to clear the tab before the read");
+            bail!("the browser did not leave the view-source page it showed in time for the read");
         }
         std::thread::sleep(POLL);
     }
@@ -189,6 +194,12 @@ fn copy_until_complete(clip: &mut Clipboard, front: Front, deadline: Instant) ->
 /// ssoxy just opened; in attach mode the user must have focused their browser first. The window is
 /// checked again before Enter, since typing the URL takes a moment. This is the visible, watchable
 /// step that is the point of the method.
+///
+/// Chrome passes `Ctrl+L` to the page before it focuses the address bar, so when the page is slow to
+/// answer, as just after a navigation, the first keys typed after it reach the page instead. In the
+/// Windows VM the address bar then held the URL without its first characters, and Enter sent that to
+/// the search engine. So the address bar's text is copied back first, and Enter is pressed only on
+/// the exact URL; otherwise Escape puts the address bar back and it is typed again.
 fn drive_address_bar(url: &str, front: Front) -> Result<()> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut enigo = Enigo::new(&Settings::default())
@@ -197,15 +208,35 @@ fn drive_address_bar(url: &str, front: Front) -> Result<()> {
         e.key(k, d)
             .map_err(|err| anyhow!("key event failed: {err}"))
     };
-    key(&mut enigo, Key::Control, Direction::Press)?;
-    key(&mut enigo, Key::Unicode('l'), Direction::Click)?;
-    key(&mut enigo, Key::Control, Direction::Release)?;
-    enigo
-        .text(url)
-        .map_err(|e| anyhow!("typing the URL failed: {e}"))?;
-    front.ensure()?;
-    key(&mut enigo, Key::Return, Direction::Click)?;
-    Ok(())
+    let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
+    for _ in 0..3 {
+        key(&mut enigo, Key::Control, Direction::Press)?;
+        key(&mut enigo, Key::Unicode('l'), Direction::Click)?;
+        key(&mut enigo, Key::Control, Direction::Release)?;
+        enigo
+            .text(url)
+            .map_err(|e| anyhow!("typing the URL failed: {e}"))?;
+        let sentinel = clipboard_sentinel();
+        clip.set_text(sentinel.as_str())
+            .context("could not arm the clipboard sentinel")?;
+        front.ensure()?;
+        select_all_copy()?;
+        let shown = wait_for_clipboard(
+            &mut clip,
+            &sentinel,
+            Instant::now() + Duration::from_secs(2),
+        );
+        let _ = clip.clear();
+        front.ensure()?;
+        if shown.as_deref().map(str::trim) == Some(url) {
+            return key(&mut enigo, Key::Return, Direction::Click);
+        }
+        key(&mut enigo, Key::Escape, Direction::Click)?;
+        std::thread::sleep(POLL);
+    }
+    bail!(
+        "the browser's address bar did not take the URL typed into it, so ssoxy did not press Enter"
+    )
 }
 
 /// `Ctrl+A` then `Ctrl+C` into the focused window. After Enter in the omnibox the browser moves

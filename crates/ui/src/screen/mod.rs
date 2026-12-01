@@ -33,8 +33,9 @@ pub struct ScreenOptions {
     /// keeps it focused for the whole read: ssoxy neither owns nor re-asserts focus there, and stops
     /// if focus moves. On Windows it checks before each keystroke burst that the window focused at
     /// the start is still in the foreground, but cannot tell whether that window is the browser. On
-    /// macOS it checks that this browser is the frontmost app and that `Cmd+L` focused its address
-    /// bar, so it refuses a terminal or a DevTools window where Cmd+L reaches no address bar.
+    /// macOS it checks that this browser is the frontmost app and, except for Vivaldi, that `Cmd+L`
+    /// focused its address bar, so it refuses a terminal or a DevTools window where `Cmd+L` reaches
+    /// no address bar.
     pub browser: BrowserKind,
     /// Seconds to wait for the page to load and its body to be copied.
     pub timeout: u64,
@@ -85,12 +86,11 @@ pub fn view_source_url(target: &Url) -> String {
     format!("view-source:{}", target.as_str())
 }
 
-/// A unique `about:blank` URL for attach mode to clear the tab with before a read. The browser
-/// shows the fragment in the window title, so the title tells when this navigation has committed,
-/// even when the tab was already on `about:blank`.
-pub fn blank_url() -> String {
-    format!("about:blank#{}", clipboard_sentinel())
-}
+/// Where attach mode moves a tab that shows a view-source page before a read, so that page's title
+/// cannot pass for the new one. Not `about:blank`: Chrome selects the address bar of a blank page on
+/// its own once the page loads, and in the Windows VM that ate the start of the next URL typed
+/// there, which then went to the search engine.
+pub const LEAVE_URL: &str = "data:text/plain,ssoxy";
 
 /// What one reading of the on-screen body tells us.
 #[derive(Debug, PartialEq, Eq)]
@@ -172,9 +172,8 @@ fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
 /// shows another one (a redirect, a login page), `Some(true)` when it shows this one.
 ///
 /// Chrome's window title, as the Windows caption and the macOS Accessibility API report it, is the
-/// tab title, then ` - Google Chrome`, then ` - <profile>` for a named profile. A
-/// view-source tab's title is its URL, which can itself hold ` - ` because Chrome shows `%20` as a
-/// space. So rather than guess how many suffixes follow, try each cut at a ` - ` from the right.
+/// tab title, then ` - Google Chrome`, then ` - <profile>` for a named profile. A view-source tab's
+/// title is its URL, which can itself hold ` - ` because Chrome shows `%20` as a space. So rather than guess how many suffixes follow, try each cut at a ` - ` from the right.
 /// The cost: a page whose URL is the target's plus ` - <more>` also matches, which takes a redirect
 /// to exactly such a URL; the JSON check still applies to whatever is read.
 pub fn title_shows(target: &Url, title: &str) -> Option<bool> {

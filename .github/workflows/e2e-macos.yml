@@ -39,18 +39,11 @@ jobs:
         env:
           SSOXY_UI_BIN: ${{ github.workspace }}/target/debug/ssoxy-ui
         run: mise exec -- cargo test --package ssoxy-e2e --locked
-      # The desktop as the read left it, to tell a focus problem from a load problem, and any crash
-      # report Chrome left.
+      # The desktop as the read left it, to tell a focus problem from a load problem.
       - if: failure()
-        run: |
-          screencapture -x "$RUNNER_TEMP/screen.png"
-          mkdir -p "$RUNNER_TEMP/crashes"
-          find ~/Library/Logs/DiagnosticReports -iname '*chrome*' -exec cp {} "$RUNNER_TEMP/crashes/" \;
-          ls -l "$RUNNER_TEMP/crashes"
+        run: screencapture -x "$RUNNER_TEMP/screen.png"
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: e2e-macos-screen
-          path: |
-            ${{ runner.temp }}/screen.png
-            ${{ runner.temp }}/crashes/
+          path: ${{ runner.temp }}/screen.png

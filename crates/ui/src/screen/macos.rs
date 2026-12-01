@@ -6,13 +6,14 @@
 //! The title is read through the Accessibility API (AXUIElement), which needs only the
 //! Accessibility grant that typing needs anyway. It is Chrome's accessible window title, the same
 //! text as the window caption the Windows read uses (`view-source:<host/path> - Google Chrome`), and
-//! [`title_shows`] checks it. The page body is never read from the accessibility tree: the clipboard read is the one
-//! Windows verified, and it does not depend on how a browser exposes its web content.
+//! [`title_shows`] checks it. The page body is never read from the accessibility tree: the
+//! clipboard read is the one Windows verified, and it does not depend on how a browser exposes its
+//! web content.
 //!
 //! The browser window is always found by its process, never by title, so a redirect to a login page
 //! on another host reads as logged out instead of timing out.
 use crate::screen::{
-    Fetched, Read, ScreenOptions, blank_url, clipboard_sentinel, interpret, title_shows,
+    Fetched, LEAVE_URL, Read, ScreenOptions, clipboard_sentinel, interpret, title_shows,
     view_source_url,
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -92,9 +93,10 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     // is the heuristic for "the navigation finished", as on Windows.
     let Some(settled) = wait_for_stable_title(target, front.pid, deadline) else {
         bail!(
-            "{host}: could not read {}'s window title to confirm the page loaded within \
-             {timeout_secs}s. Is the browser window focused?",
-            browser_name(opts.browser)
+            "{host}: {} did not show the page in its window title within {timeout_secs}s (the \
+             title is {:?}). Is the browser window focused?",
+            browser_name(opts.browser),
+            window_title(front.pid).unwrap_or_default()
         );
     };
     // Trust the read only if the title shows the exact view-source page requested. A redirect to
@@ -109,6 +111,12 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     // Universal Clipboard or a clipboard history may already have taken a copy; clearing cannot
     // retract that.
     let _ = clip.clear();
+    // A copy still queued in a slow browser can land after that clear when the read failed, so
+    // clear again once the last attempt's copy has had its time.
+    if !matches!(read, Ok(Read::Body(_) | Read::LoggedOut)) {
+        std::thread::sleep(Duration::from_secs(2));
+        let _ = clip.clear();
+    }
     let read = read?;
 
     match read {
@@ -122,25 +130,23 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     }
 }
 
-/// Attach mode: move the tab to `about:blank` before typing the view-source URL. The tab may still
-/// show an earlier view-source page, and the browser keeps a page's title until the next page
-/// commits, so on a slow server that old title could settle first: a false logged-out, or this
-/// URL's previous body. Once the tab has left it, the next view-source title can only be the new one.
-/// A tab on any other page needs none of this: its title never passes for a view-source page.
+/// Attach mode: when the tab shows a view-source page, move it to [`LEAVE_URL`] before typing the
+/// view-source URL. The browser keeps a page's title until the next page commits, so on a slow
+/// server the old title could settle first: a false logged-out, or this URL's previous body. A tab
+/// on any other page needs none of this: its title never passes for a view-source page.
 ///
-/// This waits for the title to show this navigation's own `about:blank` URL, not just any page
-/// that is not view-source: typed into before that navigation commits, the address bar is reset
-/// and the next URL lands in it mangled.
+/// The wait for the title to leave the view-source page also tells when this navigation has
+/// committed: a URL typed before that comes out mangled, as the commit resets the address bar.
 fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
-    if window_title(front.pid).is_some_and(|t| title_shows(target, &t).is_none()) {
+    let view_source = |t: &str| title_shows(target, t).is_some();
+    if window_title(front.pid).is_some_and(|t| !view_source(&t)) {
         return Ok(());
     }
-    let blank = blank_url();
     front.ensure()?;
-    drive_address_bar(&blank, front)?;
-    while !window_title(front.pid).is_some_and(|t| t.contains(&blank)) {
+    drive_address_bar(LEAVE_URL, front)?;
+    while window_title(front.pid).is_none_or(|t| view_source(&t)) {
         if Instant::now() >= deadline {
-            bail!("the browser did not go to about:blank in time to clear the tab before the read");
+            bail!("the browser did not leave the view-source page it showed in time for the read");
         }
         std::thread::sleep(POLL);
     }

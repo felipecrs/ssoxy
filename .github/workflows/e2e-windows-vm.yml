@@ -11,8 +11,10 @@ on:
   pull_request:
     # Each run rebuilds the ~7 GB Windows image, so gate to the code the read exercises, not every push.
     paths:
+      - crates/core/**
       - crates/ui/**
       - e2e/**
+      - Cargo.lock
       - xtask/**
       - .github/workflows/e2e-windows-vm.yml
   workflow_dispatch:

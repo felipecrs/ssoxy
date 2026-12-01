@@ -85,8 +85,8 @@ Add a `#[test]` to `e2e/tests/screen.rs`. Call `require_harness()` first (it ret
 harness), then read a path through `read_through_browser()`, which starts the fake upstream, runs
 `ssoxy-ui`, and returns the probe's output. For another host name or attach mode, take `SCREEN_LOCK`
 and call `read_as()` with a fake upstream's port instead; `start_chrome()` starts the Chrome an
-attach-mode read drives and waits for it to be in front. The probe prints `STATUS <code>`, a blank line, then the
-body, so assert on that. The screen read steals global focus, so a module-wide lock serializes the
+attach-mode read drives and waits for it to be in front. The probe prints `STATUS <code>`, a blank
+line, then the body, so assert on that. The screen read steals global focus, so a module-wide lock serializes the
 cases; keep them on these helpers, and take the lock before anything else that moves focus.
 
 ## Limitations

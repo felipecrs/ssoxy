@@ -182,8 +182,8 @@ The method in full:
    puts the page's URL in its window title, which the window caption on Windows and the
    Accessibility API on macOS both expose, though neither system exposes the page body), so a stale
    previous page or a login redirect to another host is caught before anything is read. In attach
-   mode a tab that already shows a view-source page first goes to `about:blank`, so that page
-   cannot pass for the new one.
+   mode a tab that already shows a view-source page first leaves it for a `data:text/plain` page,
+   so that page cannot pass for the new one.
 4. Select all and copy with the browser's own `Ctrl+A`/`Ctrl+C`, then read the body off the
    clipboard, not from pixels. A sentinel placed on the clipboard first catches a copy that silently
    did nothing. Validate the body with a JSON parse: a partial or decorated read fails to parse and
@@ -285,8 +285,8 @@ experimental.
   end: an end-to-end test drives a real Chrome against the fake upstream (one case reads the planted
   body back; two point at redirects, on the same host and to another one, so the title guard reports
   a logged-out 401 instead of the redirected page's body; one reads through attach mode). It injects
-  keystrokes and needs a real interactive desktop, so a hosted Windows runner cannot run it: the runner will not deliver synthetic keystrokes to a launched window
-  even once it is foregrounded. It runs instead in a disposable Windows VM, locally and on an Ubuntu
+  keystrokes and needs a real interactive desktop, so a hosted Windows runner cannot run it: the
+  runner will not deliver synthetic keystrokes to a launched window even once it is foregrounded. It runs instead in a disposable Windows VM, locally and on an Ubuntu
   runner with KVM (`mise run e2e`; see docs/e2e-tests.md), which gives a real console session. The
   cases have been observed green there, locally and on the Ubuntu KVM CI runner. Launch mode
   foregrounds its window and confirms it before each keystroke burst (the Windows foreground dance),
@@ -329,9 +329,10 @@ experimental.
     to land on a text field, by accessibility role, whose parents reach the window without passing
     an `AXWebArea`. A page cannot place a field outside its web area, a role is not localized, and a
     walk that stops short counts as a page. Every read in the end-to-end tests passes the check. The
-    refusal is not a stable end-to-end case: an undocked DevTools window was refused in three runs
-    out of four, and in the fourth `Cmd+L` reached the inspected window's address bar, which the
-    check let through. A Chrome `--app` window turned out to have a working address bar. Vivaldi
+    refusal is not a stable end-to-end case: an undocked DevTools window was refused in four runs
+    out of five, and in the fifth `Cmd+L` reached the inspected window's address bar, which the
+    check let through. The check proves a text field in the browser's own interface, which after
+    `Cmd+L` is the address bar; another such field that keeps focus through `Cmd+L` would pass. A Chrome `--app` window turned out to have a working address bar. Vivaldi
     draws its interface as a web page, so the check is skipped for it; not tested.
   - The shortcuts need a Latin keyboard layout. `enigo` turns `l`, `a` and `c` into key codes through
     the active layout, and when that layout has no such key (Russian, Greek and other non-Latin
@@ -354,12 +355,20 @@ experimental.
   a page's title until the next page commits, so on a slow server the old title settled first.
   Measured before the fix with a page that answers after 3 seconds with a new body each time: on
   macOS a second read of it returned the first body, and on Windows reading it after another page
-  read as logged out. When the tab shows a view-source page, attach mode now first types a unique
-  `about:blank#<token>` and waits for the title to show it, so the next view-source title can only be
-  the new page's. It waits for that exact URL because a URL typed before the `about:blank` commit
-  came out mangled (in the Windows VM, two of three reads timed out). The end-to-end test reads a
-  slow page after another one and then again, on Windows and macOS. On Windows attach mode checks
-  that the window it started with stays in the foreground, but not that it is the browser.
+  read as logged out. When the tab shows a view-source page, attach mode now first leaves it for a
+  `data:text/plain` page and waits for the title to change, so the next view-source title can only
+  be the new page's. Not `about:blank`: Chrome selects a blank page's address bar on its own once it
+  loads. The end-to-end test reads a slow page after another one and then again, on Windows and
+  macOS. On Windows attach mode checks that the window it started with stays in the foreground, but
+  not that it is the browser.
+- Typing right after a navigation lost the start of the URL on Windows. Chrome passes `Ctrl+L` to
+  the page before it focuses the address bar, and a page that just loaded answers slowly, so the
+  first keys reached the page. In the Windows VM the address bar then held
+  `iew-source:http://127.0.0.1:<port>/slow`, and Enter sent it to the search engine (read back from
+  the window title and a QEMU screendump). So on Windows the address bar's text is copied back
+  before Enter, and Enter is pressed only on the exact URL; otherwise Escape restores the address
+  bar and the URL is typed again, up to three times. macOS waits for the address bar to have focus
+  instead, which the address-bar check needs anyway.
 - Not built: the Linux read path.
 
 ## How the four methods compare
