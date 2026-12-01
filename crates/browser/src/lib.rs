@@ -18,8 +18,10 @@ use hyper::{
 };
 use ssoxy_cdp as cdp;
 use ssoxy_core::cookie::NoCookies;
+use ssoxy_core::notify;
 use ssoxy_core::upstream::{BoxErr, RespBody, Upstream, UpstreamRequest, UpstreamResponse};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use url::Url;
 
 /// The browser-backend as a core [`Upstream`]: every request runs in the browser over one shared
@@ -29,6 +31,9 @@ use url::Url;
 pub struct BrowserUpstream {
     relay: Arc<Relay>,
     target_origin: String,
+    /// Whether the user was told the connection to the browser is gone. It never comes back (the
+    /// user allowed this one connection), so once per run is enough.
+    told_lost: AtomicBool,
 }
 
 impl BrowserUpstream {
@@ -36,6 +41,7 @@ impl BrowserUpstream {
         Self {
             relay,
             target_origin: target.origin().ascii_serialization(),
+            told_lost: AtomicBool::new(false),
         }
     }
 
@@ -69,8 +75,22 @@ impl Upstream for BrowserUpstream {
                 eprintln!("ssoxy: {e}");
                 return Ok(status_only(StatusCode::UNAUTHORIZED));
             }
-            // Anything else (a closed connection, a fetch exception) is an upstream failure.
-            Err(e) => return Err(e),
+            // Anything else (a closed connection, a fetch exception) is an upstream failure, which
+            // core answers 502. A closed connection stays closed, so say once what fixes it.
+            Err(e) => {
+                if connection_lost(&e) && !self.told_lost.swap(true, Ordering::Relaxed) {
+                    let name = self.relay.browser().name();
+                    notify::tell(
+                        "needs you to restart it",
+                        &format!(
+                            "open {name} again, then restart ssoxy (or the MCP server that runs \
+                             it): it lost its connection to {name}, and every request fails until \
+                             then"
+                        ),
+                    );
+                }
+                return Err(e);
+            }
         };
 
         // A followed redirect that ended on another origin is an SSO login bounce. Hand core a
@@ -121,6 +141,11 @@ impl Upstream for BrowserUpstream {
             }
         }
     }
+}
+
+/// Whether `e` means the browser is gone: it quit, or closed the DevTools connection.
+fn connection_lost(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<cdp::Stop>() == Some(&cdp::Stop::Closed)
 }
 
 fn to_header_map(pairs: &[(String, String)]) -> HeaderMap {
