@@ -178,13 +178,29 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
     confirm_foreground(devtools_window, opts)?;
     chord(&[Key::Shift], Key::F5)?;
     let row = || devtools.first_navigation();
-    wait_for(Instant::now() + step, row).ok_or_else(|| {
-        anyhow!(
-            "found no request in DevTools' Network panel for {} within {}s",
-            opts.capture_url,
-            opts.timeout
-        )
-    })?;
+    let deadline = Instant::now() + step;
+    while row().is_none() {
+        if Instant::now() >= deadline {
+            bail!(
+                "found no request in DevTools' Network panel for {} within {}s",
+                opts.capture_url,
+                opts.timeout
+            );
+        }
+        // DevTools keeps the log scrolled to its newest request while it sits at the end
+        // (`ViewportDataGrid.keepScrollingToBottom`), and builds elements only for the rows on
+        // screen, so on a page that keeps sending requests the page's own row, first in the log,
+        // soon has no element to find. With the grid focused and nothing selected, ArrowDown
+        // selects the first row and scrolls up to it (`DataGrid.keyDown`, `reveal`), which also
+        // stops that.
+        if let Some(grid) = devtools.find(ControlType::Pane, &["network-log-grid", "no-selection"])
+            && grid.set_focus().is_ok()
+        {
+            confirm_foreground(devtools_window, opts)?;
+            press(Key::DownArrow)?;
+        }
+        std::thread::sleep(POLL);
+    }
 
     // The command holds the session cookies: the guard clears the clipboard however this ends, and
     // removes what it read from clipboard history.

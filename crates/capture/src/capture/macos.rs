@@ -131,16 +131,37 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
         names.extend(page_url(&window).map(|u| request_name(&u)));
         texts_reading(&devtools, &names)
     };
-    wait_for(Instant::now() + step, || {
-        (!find_rows().is_empty()).then_some(())
-    })
-    .ok_or_else(|| {
-        anyhow!(
-            "found no request in DevTools' Network panel for {} within {}s",
-            opts.capture_url,
-            opts.timeout
-        )
-    })?;
+    let deadline = Instant::now() + step;
+    while find_rows().is_empty() {
+        if Instant::now() >= deadline {
+            bail!(
+                "found no request in DevTools' Network panel for {} within {}s",
+                opts.capture_url,
+                opts.timeout
+            );
+        }
+        // DevTools keeps the log scrolled to its newest request and builds elements only for the
+        // rows on screen, so on a page that keeps sending requests the page's own row soon has
+        // none. With the grid focused and nothing selected, ArrowDown selects the first row and
+        // scrolls up to it, which also stops that (same as on Windows).
+        if let Some(grid) = with_classes(&devtools, &["network-log-grid", "no-selection"])
+            .into_iter()
+            .next()
+        {
+            // SAFETY: AXFocused takes a CFBoolean.
+            let focused = unsafe {
+                grid.set_attribute_value(
+                    &CFString::from_static_str("AXFocused"),
+                    CFBoolean::new(true),
+                )
+            };
+            if focused == AXError::Success {
+                front.ensure()?;
+                tap(Key::DownArrow)?;
+            }
+        }
+        std::thread::sleep(POLL);
+    }
 
     // The command holds the session cookies: the guard clears the clipboard however this ends.
     // Universal Clipboard may have offered it to the user's other devices for that moment;
