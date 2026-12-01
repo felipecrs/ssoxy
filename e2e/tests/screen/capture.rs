@@ -169,6 +169,21 @@ fn attach_captures_from_the_running_browser_in_a_new_window() {
         .spawn()
         .expect("start Chrome");
     wait_for_login_window();
+    assert!(
+        chrome.try_wait().expect("check Chrome").is_none(),
+        "the Chrome the test started has exited"
+    );
+    #[cfg(not(windows))]
+    eprintln!(
+        "--- Chrome processes ---\n{}",
+        String::from_utf8_lossy(
+            &Command::new("pgrep")
+                .args(["-lf", "Google Chrome"])
+                .output()
+                .map(|o| o.stdout)
+                .unwrap_or_default()
+        )
+    );
     // Capture on /redirect, which bounces to /echo on the same site: the capture copies the page
     // it landed on, so a redirecting capture URL (often the site root) still works. The running
     // Chrome uses a throwaway profile, so attach names it, as a user on a non-default one would.
