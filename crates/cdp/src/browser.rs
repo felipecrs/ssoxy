@@ -31,7 +31,7 @@ pub fn endpoint(browser: BrowserKind) -> Result<(u16, String)> {
 
 /// The error for a running-browser connection that never came up.
 pub fn connect_error(browser: BrowserKind, e: ConnectError) -> anyhow::Error {
-    let name = name(browser);
+    let name = browser.name();
     match e {
         ConnectError::NotListening => anyhow!(
             "{name} is not accepting DevTools connections: it is not running, or remote debugging \
@@ -78,7 +78,7 @@ pub fn check_policies(browser: BrowserKind) -> Result<()> {
         }
         Err(e) => Err(e.context(format!(
             "checking {} policies in a throwaway profile",
-            name(browser)
+            browser.name()
         ))),
     }
 }
@@ -92,7 +92,7 @@ pub fn policy_error(browser: BrowserKind, policy: &str) -> anyhow::Error {
         } else {
             "remote debugging"
         },
-        name(browser),
+        browser.name(),
         scheme(browser)
     )
 }
@@ -190,19 +190,9 @@ pub fn executable(browser: BrowserKind) -> Result<PathBuf> {
             format!(
                 "{} is not installed in a standard location. Install it, or set {BROWSER_PATH_ENV} \
              to its executable.",
-                name(browser)
+                browser.name()
             )
         })
-}
-
-pub fn name(browser: BrowserKind) -> &'static str {
-    match browser {
-        BrowserKind::Chrome => "Chrome",
-        BrowserKind::Edge => "Edge",
-        BrowserKind::Brave => "Brave",
-        BrowserKind::Chromium => "Chromium",
-        BrowserKind::Vivaldi => "Vivaldi",
-    }
 }
 
 /// The scheme of the browser's internal pages, as in `edge://inspect`.

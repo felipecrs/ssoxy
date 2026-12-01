@@ -7,9 +7,7 @@
 //! headers, `Cookie` included. So the session never passes through the clipboard, where KDE's
 //! clipboard history (Klipper, on by default) would keep it, and the portal session needs no
 //! clipboard access.
-use crate::capture::{
-    CaptureOptions, Captured, browser_name, has_class, is_show_network, request_name,
-};
+use crate::capture::{CaptureOptions, Captured, has_class, is_show_network, request_name};
 use anyhow::{Result, anyhow, bail};
 use ssoxy_ui::screen::linux::a11y::{self, A11y, Node};
 use ssoxy_ui::screen::linux::input::{self, Keyboard};
@@ -76,7 +74,7 @@ async fn capture_async(opts: &CaptureOptions) -> Result<Captured> {
 /// Navigate the window to the capture URL, open DevTools on the Network panel, reload so the request
 /// is recorded with the headers actually sent, and read that request's `Cookie` header.
 async fn drive(d: &Driver<'_>, opts: &CaptureOptions, step: Duration) -> Result<Captured> {
-    let name = browser_name(opts.browser);
+    let name = opts.browser.name();
     let a11y = d.a11y;
     d.drive_address_bar(opts.capture_url.as_str()).await?;
     // The page the browser landed on, after any redirect: the capture URL, or wherever the site sent
@@ -533,7 +531,7 @@ async fn open_window_in_running_browser(
     opts: &CaptureOptions,
     step: Duration,
 ) -> Result<Window> {
-    let name = browser_name(opts.browser);
+    let name = opts.browser.name();
     let apps = ui::browser_apps(a11y, opts.browser).await;
     if apps.is_empty() {
         bail!(

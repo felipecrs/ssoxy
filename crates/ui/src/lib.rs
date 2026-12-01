@@ -53,8 +53,7 @@ impl ScreenUpstream {
 
     /// What the heads-up and the done report name: the target and the browser.
     fn site(&self) -> String {
-        // Debug of a fieldless enum is the variant name: Chrome, Edge, ...
-        format!("{} in {:?}", self.target_origin, self.opts.browser)
+        format!("{} in {}", self.target_origin, self.opts.browser.name())
     }
 }
 

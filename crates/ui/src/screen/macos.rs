@@ -95,7 +95,7 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
         bail!(
             "{host}: {} did not show the page in its window title within {timeout_secs}s (the \
              title is {:?}). Is the browser window focused?",
-            browser_name(opts.browser),
+            opts.browser.name(),
             window_title(front.pid).unwrap_or_default()
         );
     };
@@ -125,7 +125,7 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
         Read::Incomplete => bail!(
             "{host}: could not read a complete JSON body from {} within {timeout_secs}s. The body \
              may not be JSON, or the window did not keep focus for the copy.",
-            browser_name(opts.browser)
+            opts.browser.name()
         ),
     }
 }
@@ -456,7 +456,7 @@ fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
         bail!(
             "{} is not running, so ssoxy did not type anything. Open it, focus its window and keep \
              it focused while ssoxy runs.",
-            browser_name(kind)
+            kind.name()
         );
     }
     pids.into_iter()
@@ -465,7 +465,7 @@ fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
             format!(
                 "{} is not the frontmost app, so ssoxy did not type anything. Focus its window and \
                  keep it focused while ssoxy runs.",
-                browser_name(kind)
+                kind.name()
             )
         })
 }
@@ -577,19 +577,9 @@ fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
             format!(
                 "could not find {} in /Applications or ~/Applications; the screen method's launch \
                  mode needs it on disk",
-                browser_name(kind)
+                kind.name()
             )
         })
-}
-
-fn browser_name(kind: BrowserKind) -> &'static str {
-    match kind {
-        BrowserKind::Chrome => "Chrome",
-        BrowserKind::Edge => "Edge",
-        BrowserKind::Brave => "Brave",
-        BrowserKind::Chromium => "Chromium",
-        BrowserKind::Vivaldi => "Vivaldi",
-    }
 }
 
 #[cfg(test)]

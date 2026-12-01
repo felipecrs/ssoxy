@@ -98,8 +98,12 @@ the cookies and method it received:
   is for. It captures on `/redirect`, which bounces to `/echo` on the same site, so it also checks
   that a capture URL that redirects still works.
 - `capture::launch_copies_the_page_not_its_background_requests` captures on `/busy`, which logs in
-  like `/login` and keeps fetching `/echo` from its own origin and from `localhost`, another origin.
-  The capture must copy the page's own request, so the POST arrives with the session.
+  like `/login` and twice a second polls `/bg/poll` on its own origin, where one more cookie
+  (`bg`) applies, and fetches from `localhost`, another origin. The capture must copy the page's own
+  request: the POST must arrive with the session and without `bg`.
+- `capture::launch_copies_the_page_when_devtools_keeps_its_log` does the same with DevTools'
+  "Preserve log" on, written into the throwaway profile's `Preferences` before Chrome starts, so the
+  log keeps the page's earlier background requests above its own row.
 - `capture::a_browser_with_no_session_stops_with_a_clear_error` captures on `/echo` with a fresh
   profile. The copied request carries no cookies, so ssoxy must stop with its failure code and say so
   rather than start the command with an empty jar.

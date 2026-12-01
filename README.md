@@ -117,7 +117,8 @@ An MCP host usually hides ssoxy's stderr, so ssoxy also shows a desktop notifica
 to know something:
 
 - when you must act: it stopped (with the fix, such as logging in or quitting the browser), your
-  session expired and it opened the login page, or the browser asks you to allow remote debugging;
+  session expired and it opened the login page, re-reading your session failed for another reason
+  (at most once a minute), or the browser asks you to allow remote debugging;
 - before `ssoxy-ui` or `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, and
   after, with what it got (the site, and the cookie names for `ssoxy-capture`, never values).
 

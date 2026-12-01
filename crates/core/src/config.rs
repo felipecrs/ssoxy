@@ -16,6 +16,19 @@ pub enum BrowserKind {
     Vivaldi,
 }
 
+impl BrowserKind {
+    /// The browser's name as the user knows it, for messages: Chrome, Edge, ...
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Chrome => "Chrome",
+            Self::Edge => "Edge",
+            Self::Brave => "Brave",
+            Self::Chromium => "Chromium",
+            Self::Vivaldi => "Vivaldi",
+        }
+    }
+}
+
 /// The method-independent `run` arguments: the target, how the child is wired to the proxy, and the
 /// hidden test hooks. A binary flattens this and adds its own method flags (which browser, which
 /// mode, ...) alongside it.
@@ -84,7 +97,8 @@ pub struct ProbeArgs {
     /// Send Basic auth with user `ssoxy` and the value of this env var as the password.
     #[arg(long, value_name = "VAR")]
     pub basic_env: Option<String>,
-    /// Sleep this many seconds instead of making a request (for signal-propagation tests).
+    /// Print `SLEEPING` and sleep this many seconds instead of making a request (for
+    /// signal-propagation tests).
     #[arg(long)]
     pub sleep_secs: Option<u64>,
     /// Send a bogus `Origin` header (should be rejected by the proxy).

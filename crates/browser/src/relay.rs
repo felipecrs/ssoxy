@@ -81,7 +81,7 @@ pub async fn connect(browser: BrowserKind, target: &Url) -> Result<Relay> {
         &format!(
             "click Allow in {}'s \"Allow remote debugging?\" dialog so ssoxy can connect; it asks \
              once for this run",
-            cdp::name(browser)
+            browser.name()
         ),
     );
     let socket = Socket::connect(port, &path)
@@ -284,7 +284,7 @@ impl Relay {
     }
 
     fn not_logged_in(&self, other_origin: &str) -> anyhow::Error {
-        let name = cdp::name(self.browser);
+        let name = self.browser.name();
         NoCookies(format!(
             "{name}'s tab for {} shows a page on {other_origin} instead, usually a login page. \
              Log in to {} in {name}, then try again.",

@@ -31,7 +31,9 @@ Every such message stays a line on stderr and is also shown as a desktop notific
   values) and that the keyboard and mouse are free again, or why it failed.
 - For every method, a notice when the user must act: `run` stopping with an error (its first line,
   where ssoxy's errors name the fix), and a session that expired, once per site and minute across all
-  wrappers (the same dedupe that opens the login page once). `ssoxy-browser`, and
+  wrappers (the same dedupe that opens the login page once). When re-reading the session fails for
+  another reason than a logged-out session (a locked keychain, a dialog to allow, a browser to
+  quit), ssoxy prints why each time and notifies it at most once a minute. `ssoxy-browser`, and
   `ssoxy-devtools --devtools running`, also ask the user to click Allow in the browser's "Allow
   remote debugging?" dialog. Background methods show nothing when things work.
 - `--notify auto|always|never` (or `SSOXY_NOTIFY`) controls it. `auto`, the default, turns
@@ -72,7 +74,7 @@ v0.2.0 against this change:
 | Target | Growth per binary |
 |--------|-------------------|
 | `aarch64-apple-darwin` | 0 to 16 KiB |
-| `x86_64-pc-windows-msvc` | 30 to 48 KiB |
+| `x86_64-pc-windows-msvc` | 25 to 31 KiB |
 | `x86_64-unknown-linux-gnu` | 402 to 432 KiB (about 14%) |
 
 Linux pays for a D-Bus client. Shelling out to `notify-send` or `gdbus` would cost nothing but
@@ -96,5 +98,11 @@ reach the desktop portals (RemoteDesktop, ScreenCast) over the same D-Bus.
 - The hosted macOS runner image disables the Notification Center UI agent
   (`com.apple.notificationcenterui.agent`), so no app shows a banner there until it is enabled and
   bootstrapped with `launchctl`. That is how this change was checked; CI does not do it.
+- On Windows a toast still on screen when the browser window ssoxy drove closes can keep the
+  focus, and ssoxy then cannot bring a browser window forward. In the e2e Windows VM with
+  notifications on, a heads-up left up that way made every later launched read and capture fail
+  with "could not bring the launched browser window to the foreground", in two runs out of two.
+  With the heads-up taken down at the end of its countdown, the same cases passed. ssoxy's other
+  notifications come after a takeover, but another app's toast can still do this.
 - A user who sees no notification still has the stderr lines, and Do Not Disturb or Focus hides
   notifications like any app's.

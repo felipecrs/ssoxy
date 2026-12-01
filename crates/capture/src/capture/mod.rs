@@ -36,6 +36,9 @@ mod clipboard {
         /// The commands read off the clipboard, which hold the session cookies.
         #[cfg(windows)]
         copied: Vec<String>,
+        /// When the capture began copying, so only history entries from then on are deleted.
+        #[cfg(windows)]
+        since: std::time::SystemTime,
     }
 
     impl ClipboardGuard {
@@ -73,6 +76,8 @@ mod clipboard {
                 clipboard: clip,
                 #[cfg(windows)]
                 copied: Vec::new(),
+                #[cfg(windows)]
+                since: std::time::SystemTime::now(),
             })
         }
     }
@@ -84,6 +89,7 @@ mod clipboard {
             #[cfg(windows)]
             ssoxy_ui::screen::windows::forget_in_history(
                 &self.copied,
+                self.since,
                 "the copied DevTools command, which holds your session cookies",
             );
         }
@@ -164,16 +170,6 @@ pub fn check_capture_url(target: &Url, capture_url: &Url) -> Result<()> {
         );
     }
     Ok(())
-}
-
-pub fn browser_name(kind: BrowserKind) -> &'static str {
-    match kind {
-        BrowserKind::Chrome => "Chrome",
-        BrowserKind::Edge => "Edge",
-        BrowserKind::Brave => "Brave",
-        BrowserKind::Chromium => "Chromium",
-        BrowserKind::Vivaldi => "Vivaldi",
-    }
 }
 
 /// The executable file name of `kind`, used to tell its windows from any other app's before a

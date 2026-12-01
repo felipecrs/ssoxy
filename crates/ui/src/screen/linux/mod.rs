@@ -104,7 +104,7 @@ impl Window {
                 bail!(
                     "the launched {} did not become the active window, so ssoxy did not type \
                      anything. Click its window to focus it, or close what took the focus.",
-                    browser_name(browser)
+                    browser.name()
                 );
             }
             tokio::time::sleep(POLL).await;
@@ -129,14 +129,14 @@ impl Window {
             bail!(
                 "{} is not the active window, so ssoxy did not type anything. Focus its window and \
                  keep it focused while ssoxy runs.",
-                browser_name(browser)
+                browser.name()
             );
         }
         bail!(
             "{} is not on the accessibility bus, so ssoxy cannot tell its window is in front and \
              did not type anything. Turn on accessibility for applications (on GNOME: gsettings set \
              org.gnome.desktop.interface toolkit-accessibility true), then restart {0}.",
-            browser_name(browser)
+            browser.name()
         )
     }
 
@@ -153,7 +153,7 @@ impl Window {
         bail!(
             "the {} window is no longer the active window, so ssoxy stopped rather than send \
              keystrokes to another window",
-            browser_name(self.browser)
+            self.browser.name()
         )
     }
 }
@@ -181,7 +181,7 @@ impl Driver<'_> {
             bail!(
                 "{host}: {} did not show the page in its window title within {timeout_secs}s (the \
                  title is {:?}). Is the browser window focused?",
-                browser_name(opts.browser),
+                opts.browser.name(),
                 self.title().await.unwrap_or_default()
             );
         };
@@ -194,7 +194,7 @@ impl Driver<'_> {
             Read::Incomplete => bail!(
                 "{host}: could not read a complete JSON body from {} within {timeout_secs}s. The \
                  body may not be JSON.",
-                browser_name(opts.browser)
+                opts.browser.name()
             ),
         }
     }
@@ -471,7 +471,7 @@ pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
         .ok_or_else(|| {
             anyhow!(
                 "could not find {} on PATH (tried {}); the screen method's launch mode needs it",
-                browser_name(kind),
+                kind.name(),
                 launchers(kind).join(", ")
             )
         })
@@ -503,16 +503,6 @@ fn app_name(kind: BrowserKind) -> &'static str {
     match kind {
         BrowserKind::Chrome => "Google Chrome",
         BrowserKind::Edge => "Microsoft Edge",
-        BrowserKind::Brave => "Brave",
-        BrowserKind::Chromium => "Chromium",
-        BrowserKind::Vivaldi => "Vivaldi",
-    }
-}
-
-fn browser_name(kind: BrowserKind) -> &'static str {
-    match kind {
-        BrowserKind::Chrome => "Chrome",
-        BrowserKind::Edge => "Edge",
         BrowserKind::Brave => "Brave",
         BrowserKind::Chromium => "Chromium",
         BrowserKind::Vivaldi => "Vivaldi",

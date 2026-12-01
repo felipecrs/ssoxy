@@ -66,7 +66,7 @@ impl CookieSource for DevtoolsSource {
 
 /// The cookies `browser` would send to `target`, read through the DevTools protocol.
 pub fn load_for(target: &Url, browser: BrowserKind, mode: DevtoolsMode) -> Result<Found> {
-    let name = cdp::name(browser);
+    let name = browser.name();
     let host = target.host_str().unwrap_or_default();
     let (profile, all, not_logged_in) = match mode {
         DevtoolsMode::Running => (
@@ -111,7 +111,7 @@ pub fn load_for(target: &Url, browser: BrowserKind, mode: DevtoolsMode) -> Resul
 
 /// `ssoxy-devtools login`: opens the dedicated profile at `url` and waits until the user closes it.
 pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
-    let name = cdp::name(browser);
+    let name = browser.name();
     let dir = dedicated_dir(browser)?;
     let mut cmd = login_command(browser, &dir, url)?;
     eprintln!(
@@ -161,7 +161,7 @@ fn running(browser: BrowserKind) -> Result<Vec<Cookie>> {
         "needs you to click Allow",
         &format!(
             "click Allow in {}'s \"Allow remote debugging?\" dialog so ssoxy can read the cookies",
-            cdp::name(browser)
+            browser.name()
         ),
     );
     let mut session = cdp::Session::connect(port, &path, cdp::APPROVAL)
@@ -171,7 +171,7 @@ fn running(browser: BrowserKind) -> Result<Vec<Cookie>> {
 
 /// Mode `dedicated`: start the profile with no window, read, quit.
 fn dedicated(browser: BrowserKind, dir: &Path) -> Result<Vec<Cookie>> {
-    let name = cdp::name(browser);
+    let name = browser.name();
     cdp::check_policies(browser)?;
     // Session cookies are on disk, but Chromium drops them at startup unless it restores the
     // last session (ProfileImpl::ShouldRestoreOldSessionCookies). With no startup window it
