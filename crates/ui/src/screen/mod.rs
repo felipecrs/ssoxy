@@ -161,6 +161,28 @@ pub fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
     Url::parse(&candidate).is_ok_and(|shown| same_resource(target, &shown))
 }
 
+/// Whether a browser window title shows the `view-source:` page requested for `target`: `None` when
+/// the title is not a view-source page (the navigation has not landed yet), `Some(false)` when it
+/// shows another one (a redirect, a login page), `Some(true)` when it shows this one.
+///
+/// Chrome's accessible window title, which is what UI Automation and the macOS Accessibility API
+/// report, is the tab title, then ` - Google Chrome`, then ` - <profile>` for a named profile. A
+/// view-source tab's title is its URL, which can itself hold ` - ` because Chrome shows `%20` as a
+/// space. So rather than guess how many suffixes follow, try each cut at a ` - ` from the right.
+pub fn title_shows(target: &Url, title: &str) -> Option<bool> {
+    let mut page = title.trim();
+    if !page.starts_with("view-source:") {
+        return None;
+    }
+    while !omnibox_shows(target, page) {
+        match page.rsplit_once(" - ") {
+            Some((head, _)) => page = head,
+            None => return Some(false),
+        }
+    }
+    Some(true)
+}
+
 fn same_resource(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme()
         && a.host_str() == b.host_str()
@@ -263,6 +285,31 @@ mod tests {
         ));
         assert!(!omnibox_shows(&target, "view-source:127.0.0.1:54321/other"));
         assert!(!omnibox_shows(&target, "view-source:sso.example.com/login"));
+    }
+
+    #[test]
+    fn window_title_must_show_the_requested_view_source_page() {
+        let target = Url::parse("http://127.0.0.1:49695/plant").unwrap();
+        // The titles Chrome's window had in the e2e runs, on Windows and on macOS: the tab title
+        // plus the browser name.
+        let shown = "view-source:127.0.0.1:49695/plant - Google Chrome";
+        assert_eq!(title_shows(&target, shown), Some(true));
+        // A named profile adds one more suffix.
+        let profile = "view-source:127.0.0.1:49695/plant - Google Chrome - Work";
+        assert_eq!(title_shows(&target, profile), Some(true));
+        // `%20` shows as a space, so the URL itself can hold ` - `; the cut still finds it.
+        let spaced = Url::parse("http://127.0.0.1:1/q?x=a%20-%20b").unwrap();
+        let title = "view-source:127.0.0.1:1/q?x=a - b - Google Chrome";
+        assert_eq!(title_shows(&spaced, title), Some(true));
+        // The redirect case: another view-source page is a definite no, so it reads as logged out.
+        let echo = "view-source:127.0.0.1:49695/echo - Google Chrome";
+        assert_eq!(title_shows(&target, echo), Some(false));
+        let login = "view-source:https://sso.example.com/login - Google Chrome";
+        assert_eq!(title_shows(&target, login), Some(false));
+        // Before the navigation lands, or on a plain page, the title is not a view-source page.
+        assert_eq!(title_shows(&target, "about:blank - Google Chrome"), None);
+        assert_eq!(title_shows(&target, "Untitled - Google Chrome"), None);
+        assert_eq!(title_shows(&target, "Sign in - Google Chrome"), None);
     }
 
     #[test]

@@ -4,18 +4,20 @@
 //! clipboard (`arboard`). See ADR 0006.
 //!
 //! The title is read through the Accessibility API (AXUIElement), which needs only the
-//! Accessibility grant that typing needs anyway. On macOS Chrome titles the window with the tab
-//! title alone, with no app-name suffix, and a view-source tab's title is `view-source:<host/path>`.
-//! The page body is never read from the accessibility tree: the clipboard read is the one Windows
-//! verified, and it does not depend on how a browser exposes its web content.
+//! Accessibility grant that typing needs anyway. It is the same accessible title UI Automation reports
+//! on Windows (`view-source:<host/path> - Google Chrome`), so [`title_shows`] checks both. The page
+//! body is never read from the accessibility tree: the clipboard read is the one Windows verified,
+//! and it does not depend on how a browser exposes its web content.
 use crate::screen::{
-    Fetched, Read, ScreenOptions, clipboard_sentinel, interpret, omnibox_shows, view_source_url,
+    Fetched, Read, ScreenOptions, clipboard_sentinel, interpret, title_shows, view_source_url,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
 use enigo::{Direction, Enigo, Key, Keyboard, NewConError, Settings};
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType};
+use objc2_foundation::NSString;
 use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
@@ -39,9 +41,9 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
 
     let mut child: Option<Child> = None;
     let result = (|| -> Result<Fetched> {
-        // In launch mode we own the app and re-confirm it is frontmost before each keystroke
-        // burst. In attach mode the caller owns focus (see `ScreenOptions::browser`), and the app
-        // we type into is whichever is frontmost now.
+        // In launch mode we own the browser and re-confirm it is frontmost before each keystroke
+        // burst. In attach mode the caller owns focus (see `ScreenOptions::browser`); we only
+        // find which running instance of the browser that is, and refuse to type if none is.
         let owned = if opts.launch {
             let c = launch(opts.browser, opts.user_data_dir.as_deref())?;
             let pid = i32::try_from(c.id()).context("browser PID out of range")?;
@@ -55,7 +57,7 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
         };
         let app = match owned {
             Some(pid) => pid,
-            None => frontmost_pid().context("could not tell which app is frontmost")?,
+            None => frontmost_instance(opts.browser)?,
         };
         drive_and_read(target, &window_match, &host, opts, app, owned)
     })();
@@ -84,7 +86,7 @@ fn drive_and_read(
 
     // No page-load event is visible from outside, so a title that holds steady across two reads
     // is the heuristic for "the navigation finished", as on Windows.
-    let Some(settled) = wait_for_stable_url(app, window_match, deadline) else {
+    let Some(settled) = wait_for_stable_title(target, app, window_match, deadline) else {
         bail!(
             "{host}: could not read {}'s window title to confirm the page loaded within \
              {timeout_secs}s. Is the browser window focused?",
@@ -93,7 +95,7 @@ fn drive_and_read(
     };
     // Trust the read only if the title shows the exact view-source page requested. A redirect to
     // another host (a login page) or any other page is a logged-out session, never a stale body.
-    if !omnibox_shows(target, &settled) {
+    if title_shows(target, &settled) != Some(true) {
         return Ok(Fetched::LoggedOut);
     }
 
@@ -224,10 +226,10 @@ fn focus_launched_app(pid: i32, host: &str, timeout_secs: u64) -> Result<()> {
         diag::run(pid);
     }
     loop {
-        bring_to_front(pid);
-        if frontmost_pid() == Some(pid) {
+        if is_frontmost(pid) {
             return Ok(());
         }
+        bring_to_front(pid);
         if Instant::now() >= deadline {
             bail!(
                 "{host}: could not bring the launched browser to the front within {timeout_secs}s, \
@@ -243,12 +245,12 @@ fn focus_launched_app(pid: i32, host: &str, timeout_secs: u64) -> Result<()> {
 /// the caller owns focus, so this is a no-op.
 fn ensure_frontmost(owned: Option<i32>) -> Result<()> {
     let Some(pid) = owned else { return Ok(()) };
-    if frontmost_pid() == Some(pid) {
+    if is_frontmost(pid) {
         return Ok(());
     }
     bring_to_front(pid);
     std::thread::sleep(POLL);
-    if frontmost_pid() == Some(pid) {
+    if is_frontmost(pid) {
         return Ok(());
     }
     bail!(
@@ -257,7 +259,7 @@ fn ensure_frontmost(owned: Option<i32>) -> Result<()> {
     );
 }
 
-/// Ask the app to become frontmost by setting its `AXFrontmost` attribute.
+/// Ask app `pid` to become frontmost.
 fn bring_to_front(pid: i32) {
     // SAFETY: AXUIElementCreateApplication accepts any PID; a dead one just yields an element whose
     // calls fail. The value is a CFBoolean, the type AXFrontmost takes.
@@ -270,16 +272,33 @@ fn bring_to_front(pid: i32) {
     }
 }
 
-/// The PID of the app that has keyboard focus, from the system-wide accessibility object.
-fn frontmost_pid() -> Option<i32> {
-    // SAFETY: the system-wide element is always valid.
-    let system = unsafe { AXUIElement::new_system_wide() };
-    let app = copy_attr(&system, "AXFocusedApplication")?
-        .downcast::<AXUIElement>()
-        .ok()?;
-    let mut pid = 0;
-    // SAFETY: `pid` is a valid out-pointer for the call.
-    (unsafe { app.pid(NonNull::from(&mut pid)) } == AXError::Success).then_some(pid)
+/// Whether app `pid` is the frontmost app, the one that gets keystrokes, asked of the app itself
+/// through its `AXFrontmost` attribute. The system-wide `AXFocusedApplication` is no substitute: on
+/// a hosted macOS runner it had no value even while Chrome was frontmost.
+fn is_frontmost(pid: i32) -> bool {
+    // SAFETY: see `bring_to_front`.
+    let app = unsafe { AXUIElement::new_application(pid) };
+    copy_attr(&app, "AXFrontmost")
+        .and_then(|v| v.downcast::<CFBoolean>().ok())
+        .is_some_and(|v| v.as_bool())
+}
+
+/// Attach mode: the PID of the running instance of `kind` that is frontmost. Attach mode types into
+/// the frontmost app, so if that is not the named browser (a terminal, a chat app) this refuses
+/// rather than typing the URL into it.
+fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
+    let id = NSString::from_str(bundle_id(kind));
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&id)
+        .iter()
+        .map(|app| app.processIdentifier())
+        .find(|&pid| is_frontmost(pid))
+        .with_context(|| {
+            format!(
+                "{} is not the frontmost app, so ssoxy did not type anything. Focus its window and \
+                 keep it focused while ssoxy runs.",
+                browser_name(kind)
+            )
+        })
 }
 
 /// The title of app `pid`'s focused window, or `None` if it has none (yet).
@@ -307,35 +326,30 @@ fn copy_attr(element: &AXUIElement, name: &'static str) -> Option<CFRetained<CFT
     NonNull::new(value.cast_mut()).map(|v| unsafe { CFRetained::from_raw(v) })
 }
 
-/// Poll app `pid`'s window title until it holds steady across two reads, or time runs out. Returns
-/// the last value seen, so a timed-out poll still lets the caller judge where the browser ended up.
-fn wait_for_stable_url(pid: i32, window_match: &str, deadline: Instant) -> Option<String> {
+/// Poll app `pid`'s window title until it shows a view-source page and holds steady across two
+/// reads, or time runs out. Returns the last such title seen, so a timed-out poll still lets the
+/// caller judge where the browser ended up.
+fn wait_for_stable_title(
+    target: &Url,
+    pid: i32,
+    window_match: &str,
+    deadline: Instant,
+) -> Option<String> {
     let mut prev: Option<String> = None;
     loop {
         let shown = window_title(pid)
-            .filter(|t| t.contains(window_match))
-            .and_then(|t| page_in_title(&t).map(str::to_owned));
-        if let Some(url) = shown {
-            if prev.as_deref() == Some(url.as_str()) {
-                return Some(url);
+            .filter(|t| t.contains(window_match) && title_shows(target, t).is_some());
+        if let Some(title) = shown {
+            if prev.as_deref() == Some(title.as_str()) {
+                return Some(title);
             }
-            prev = Some(url);
+            prev = Some(title);
         }
         if Instant::now() >= deadline {
             return prev;
         }
         std::thread::sleep(POLL);
     }
-}
-
-/// The view-source page a macOS browser window title shows, or `None` for any other page. Chrome on
-/// macOS leaves the app name off the window title (Windows appends ` - Google Chrome`), so the
-/// whole title is the tab title, `view-source:<host/path>` with the scheme stripped. Nothing is
-/// split off: a displayed URL can hold spaces (Chrome unescapes `%20` for display) or ` - `.
-/// `omnibox_shows` then checks it is the page requested.
-fn page_in_title(title: &str) -> Option<&str> {
-    let page = title.trim();
-    page.starts_with("view-source:").then_some(page)
 }
 
 /// Wait for the clipboard to change from `sentinel` to a non-empty value, or time out.
@@ -354,15 +368,30 @@ fn wait_for_clipboard(clip: &mut Clipboard, sentinel: &str, deadline: Instant) -
     }
 }
 
-/// First existing executable for `kind` in `/Applications` or `~/Applications`.
-fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
-    let app = match kind {
+/// The app bundle name of `kind`, as installed in `/Applications`.
+fn app_name(kind: BrowserKind) -> &'static str {
+    match kind {
         BrowserKind::Chrome => "Google Chrome",
         BrowserKind::Edge => "Microsoft Edge",
         BrowserKind::Brave => "Brave Browser",
         BrowserKind::Chromium => "Chromium",
         BrowserKind::Vivaldi => "Vivaldi",
-    };
+    }
+}
+
+fn bundle_id(kind: BrowserKind) -> &'static str {
+    match kind {
+        BrowserKind::Chrome => "com.google.Chrome",
+        BrowserKind::Edge => "com.microsoft.edgemac",
+        BrowserKind::Brave => "com.brave.Browser",
+        BrowserKind::Chromium => "org.chromium.Chromium",
+        BrowserKind::Vivaldi => "com.vivaldi.Vivaldi",
+    }
+}
+
+/// First existing executable for `kind` in `/Applications` or `~/Applications`.
+fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
+    let app = app_name(kind);
     let rel = format!("{app}.app/Contents/MacOS/{app}");
     let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
     [Some(PathBuf::from("/Applications")), home]
@@ -389,115 +418,83 @@ fn browser_name(kind: BrowserKind) -> &'static str {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn title_yields_the_view_source_page() {
-        let target = Url::parse("http://127.0.0.1:49695/plant").unwrap();
-        // What Chrome on macOS titles the window: the tab title, scheme stripped, no suffix.
-        let page = page_in_title("view-source:127.0.0.1:49695/plant").unwrap();
-        assert!(omnibox_shows(&target, page));
-        assert_eq!(
-            page_in_title("  view-source:x/y \n"),
-            Some("view-source:x/y")
-        );
-        // Chrome shows `%20` as a space in the title; nothing is cut at the space, so the page still
-        // matches the escaped target.
-        let spaced = Url::parse("http://127.0.0.1:1/q?x=a%20-%20b").unwrap();
-        assert!(omnibox_shows(
-            &spaced,
-            page_in_title("view-source:127.0.0.1:1/q?x=a - b").unwrap()
-        ));
-        // Any other page is not a view-source page: before the navigation, a login page, or a
-        // window the user renamed.
-        assert_eq!(page_in_title("about:blank"), None);
-        assert_eq!(page_in_title("New Tab"), None);
-        assert_eq!(page_in_title("Sign in"), None);
-        // A redirect to another page reads as a view-source title that does not match.
-        let echo = page_in_title("view-source:127.0.0.1:49695/echo").unwrap();
-        assert!(!omnibox_shows(&target, echo));
-    }
-}
-
-// TEMPORARY diagnostics: which activation route brings an exec-launched Chrome to the front on a
-// hosted macOS runner. Removed before review.
+// TEMPORARY diagnostics, round 2: is AXFrontmost live (does a focus steal flip it), and which
+// route reclaims the front. Removed before review.
 mod diag {
     use super::*;
-    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+    use objc2_app_kit::NSWorkspace;
 
-    fn app_name(pid: i32) -> String {
-        let app = unsafe { AXUIElement::new_application(pid) };
-        copy_attr(&app, "AXTitle")
-            .and_then(|t| t.downcast::<CFString>().ok())
-            .map(|t| t.to_string())
-            .unwrap_or_else(|| "?".into())
+    fn system_focused() -> String {
+        let system = unsafe { AXUIElement::new_system_wide() };
+        let mut value: *const CFType = std::ptr::null();
+        let err = unsafe {
+            system.copy_attribute_value(
+                &CFString::from_static_str("AXFocusedApplication"),
+                NonNull::from(&mut value),
+            )
+        };
+        format!("{err:?} null={}", value.is_null())
     }
 
-    fn report(step: &str, target: i32) {
-        let ax = frontmost_pid();
+    fn finder() -> Option<i32> {
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
+            "com.apple.finder",
+        ))
+        .iter()
+        .map(|a| a.processIdentifier())
+        .next()
+    }
+
+    fn report(step: &str, pid: i32) {
         let ws = NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .map(|a| a.processIdentifier());
+        let f = finder();
         eprintln!(
-            "[diag] {step}: target={target}({}) ax_front={:?}({}) ws_front={ws:?} title={:?}",
-            app_name(target),
-            ax,
-            ax.map(app_name).unwrap_or_default(),
-            window_title(target)
+            "[diag] {step}: chrome={pid} chrome_front={} finder={f:?} finder_front={:?} ws_front={ws:?} sys_focused=[{}] title={:?}",
+            is_frontmost(pid),
+            f.map(is_frontmost),
+            system_focused(),
+            window_title(pid)
         );
     }
 
-    #[allow(deprecated)]
     pub(super) fn run(pid: i32) {
         let wait = || std::thread::sleep(Duration::from_millis(1500));
         report("start", pid);
+        let st = std::process::Command::new("open")
+            .args(["-a", "Finder"])
+            .status();
+        eprintln!("[diag] open -a Finder -> {st:?}");
         wait();
-        report("after 1.5s idle", pid);
+        report("after open -a Finder", pid);
 
         bring_to_front(pid);
         wait();
-        report("after AXFrontmost", pid);
-
-        unsafe {
-            let app = AXUIElement::new_application(pid);
-            if let Some(w) =
-                copy_attr(&app, "AXFocusedWindow").and_then(|w| w.downcast::<AXUIElement>().ok())
-            {
-                let r = w.perform_action(&CFString::from_static_str("AXRaise"));
-                let m = w.set_attribute_value(
-                    &CFString::from_static_str("AXMain"),
-                    CFBoolean::new(true),
-                );
-                eprintln!("[diag] AXRaise={r:?} AXMain={m:?}");
-            }
+        report("after AXFrontmost=true", pid);
+        if is_frontmost(pid) {
+            return;
         }
-        wait();
-        report("after AXRaise+AXMain", pid);
-
         if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
             let ok = app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
             eprintln!("[diag] activateWithOptions(AllWindows) -> {ok}");
             wait();
-            report("after NSRunningApplication.activate", pid);
-            let ok =
-                app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
-            eprintln!("[diag] activateWithOptions(IgnoringOtherApps) -> {ok}");
-            wait();
-            report("after activate IgnoringOtherApps", pid);
-        } else {
-            eprintln!("[diag] no NSRunningApplication for pid");
+            report("after activateWithOptions", pid);
+            if is_frontmost(pid) {
+                return;
+            }
         }
-
-        if let Ok(exe) = browser_exe(BrowserKind::Chrome) {
-            let bundle = exe.ancestors().nth(3).map(|p| p.to_path_buf());
-            let st = bundle
-                .as_ref()
-                .map(|b| std::process::Command::new("open").arg("-a").arg(b).status());
-            eprintln!("[diag] open -a {bundle:?} -> {st:?}");
+        let bundle = browser_exe(BrowserKind::Chrome)
+            .ok()
+            .and_then(|e| e.ancestors().nth(3).map(|p| p.to_path_buf()));
+        if let Some(b) = bundle {
+            let st = std::process::Command::new("open")
+                .arg("-a")
+                .arg(&b)
+                .status();
+            eprintln!("[diag] open -a {b:?} -> {st:?}");
             wait();
-            report("after open -a", pid);
+            report("after open -a Chrome", pid);
         }
     }
 }
