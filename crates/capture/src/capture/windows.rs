@@ -13,6 +13,7 @@ use crate::curl;
 use anyhow::{Result, anyhow, bail};
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use ssoxy_ui::screen::{arm_sentinel, windows as ui};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -165,6 +166,7 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
     let devtools = Devtools {
         auto: &auto,
         widget,
+        table: RefCell::new(None),
     };
     devtools
         .wait(step, ControlType::TabItem, &["tabbed-pane-header-tab"])
@@ -174,26 +176,37 @@ fn drive(window: HWND, opts: &CaptureOptions) -> Result<Captured> {
     // Shift+F5 in DevTools hard-reloads the inspected page (`inspector-main.hard-reload`), past the
     // cache and any service worker, so the request is recorded from its start with the headers the
     // browser sent rather than provisional ones. After a redirect that is the page the capture URL
-    // led to. Its row is the log's first navigation.
+    // led to.
     confirm_foreground(devtools_window, opts)?;
     chord(&[Key::Shift], Key::F5)?;
-    let row = || devtools.first_navigation();
+    let row = || match devtools.navigation() {
+        Row::Found(cell) => Some(cell),
+        _ => None,
+    };
     let deadline = Instant::now() + step;
-    while row().is_none() {
-        if Instant::now() >= deadline {
-            bail!(
+    loop {
+        match devtools.navigation() {
+            Row::Found(_) => break,
+            Row::Untyped => bail!(
+                "DevTools' Network log hides its Type column, which ssoxy needs to tell the page's \
+                 own request from the others; show it again (right-click a column header, then \
+                 Type) and try again"
+            ),
+            Row::Missing if Instant::now() >= deadline => bail!(
                 "found no request in DevTools' Network panel for {} within {}s",
                 opts.capture_url,
                 opts.timeout
-            );
+            ),
+            Row::Missing => {}
         }
-        // DevTools keeps the log scrolled to its newest request while it sits at the end
-        // (`ViewportDataGrid.keepScrollingToBottom`), and builds elements only for the rows on
-        // screen, so on a page that keeps sending requests the page's own row, first in the log,
-        // soon has no element to find. With the grid focused and nothing selected, ArrowDown
-        // selects the first row and scrolls up to it (`DataGrid.keyDown`, `reveal`), which also
-        // stops that.
-        if let Some(grid) = devtools.find(ControlType::Pane, &["network-log-grid", "no-selection"])
+        // DevTools builds elements only for the rows on screen, and keeps the log scrolled to its
+        // newest request while it sits at the end (`ViewportDataGrid.keepScrollingToBottom`), so
+        // the page's row can be off screen: on a page that keeps sending requests, or when the
+        // log keeps earlier requests ("Preserve log"). With the grid focused, ArrowDown selects
+        // the first row when nothing is selected, else the next one, and scrolls to it
+        // (`DataGrid.keyDown`, `reveal`), which also stops the scrolling to the end. So ssoxy
+        // walks down the log a row at a time until the page's row is on screen.
+        if let Some(grid) = devtools.find(ControlType::Pane, &["network-log-grid"])
             && grid.set_focus().is_ok()
         {
             confirm_foreground(devtools_window, opts)?;
@@ -252,6 +265,8 @@ fn show_network_panel(
 struct Devtools<'a> {
     auto: &'a UIAutomation,
     widget: isize,
+    /// The Network log's table, once found.
+    table: RefCell<Option<UIElement>>,
 }
 
 impl Devtools<'_> {
@@ -302,41 +317,78 @@ impl Devtools<'_> {
         wait_for(Instant::now() + timeout, || self.find(kind, classes))
     }
 
-    /// The Name cell of the Network log's first navigation: the first row whose Type cell reads
-    /// "document", the reloaded page's own request. The log can hold other requests first: ones
-    /// the page sent before DevTools handled the reload and cleared it, or all of them when the
-    /// user keeps "Preserve log" on, and a background fetch or a third-party beacon there would
-    /// copy the wrong cookies or read as logged out. After a redirect the navigation is the page
-    /// the browser landed on, which the reload loads. The column headers are data items with the
-    /// same `name-column` class (plus `sortable`) and are there before any request, so cells are
-    /// only taken from body rows (`data-grid-data-grid-node`).
-    fn first_navigation(&self) -> Option<UIElement> {
-        let cell = self
-            .auto
-            .create_property_condition(
-                UIProperty::ControlType,
-                Variant::from(ControlType::DataItem as i32),
-                None,
-            )
-            .ok()?;
-        self.find_all(ControlType::DataItem, &["data-grid-data-grid-node"])
-            .into_iter()
-            .find_map(|row| {
-                let cells = row.find_all(TreeScope::Children, &cell).ok()?;
-                let column =
-                    |c: &UIElement, class| has_class(&c.get_classname().unwrap_or_default(), class);
-                cells
-                    .iter()
-                    .any(|c| {
-                        column(c, "type-column") && c.get_name().is_ok_and(|n| n == "document")
-                    })
-                    .then(|| cells.into_iter().find(|c| column(c, "name-column")))
-                    .flatten()
-            })
+    /// The Name cell of the first request on screen whose Type cell reads "document": the page's
+    /// own request, the navigation the reload made. Background fetches and beacons are of other
+    /// types, and since DevTools opens after the page has loaded, its log holds no earlier
+    /// navigation, kept log or not. The row is told by its type, not its name: for a JSON page the
+    /// Name cell's UIA name came with an icon's label ("Document echo") and the page's document
+    /// reported no URL to name it by. The column headers are data items with the same
+    /// `name-column` class (plus `sortable`), so cells are only taken from body rows
+    /// (`data-grid-data-grid-node`). Rows are walked one by one under the log's table; DevTools
+    /// builds only the ones on screen, which bounds the walk.
+    fn navigation(&self) -> Row {
+        let Ok(cell) = self.auto.create_property_condition(
+            UIProperty::ControlType,
+            Variant::from(ControlType::DataItem as i32),
+            None,
+        ) else {
+            return Row::Missing;
+        };
+        let column =
+            |c: &UIElement, class| has_class(&c.get_classname().unwrap_or_default(), class);
+        let Ok(walker) = self.auto.get_raw_view_walker() else {
+            return Row::Missing;
+        };
+        // The table is looked up once and again only if it went away.
+        let cached = self.table.borrow().clone();
+        let mut row = match cached.and_then(|t| walker.get_first_child(&t).ok()) {
+            Some(r) => Some(r),
+            None => {
+                let Some(table) = self.find(ControlType::Table, &["data"]) else {
+                    return Row::Missing;
+                };
+                let first = walker.get_first_child(&table).ok();
+                *self.table.borrow_mut() = Some(table);
+                first
+            }
+        };
+        // The header row holds a `type-column` cell exactly when the Type column is shown. Body
+        // rows are no evidence: DevTools rebuilds a row's cells as its request loads, and a look
+        // in between finds none.
+        let mut header_typed = None;
+        while let Some(r) = row {
+            let cells = r.find_all(TreeScope::Children, &cell).unwrap_or_default();
+            if column(&r, "data-grid-data-grid-node") {
+                if cells.iter().any(|c| {
+                    column(c, "type-column") && c.get_name().is_ok_and(|n| n == "document")
+                }) && let Some(name) = cells.into_iter().find(|c| column(c, "name-column"))
+                {
+                    return Row::Found(name);
+                }
+            } else if cells.iter().any(|c| column(c, "sortable")) {
+                header_typed = Some(cells.iter().any(|c| column(c, "type-column")));
+            }
+            row = walker.get_next_sibling(&r).ok();
+        }
+        if header_typed == Some(false) {
+            Row::Untyped
+        } else {
+            Row::Missing
+        }
     }
 }
 
-/// Open the context menu of the first navigation's row and copy it, the reloaded page's request, as
+/// What a look at the Network log found.
+enum Row {
+    /// The Name cell of the page's request.
+    Found(UIElement),
+    /// No such row on screen yet.
+    Missing,
+    /// The log's header has no Type column: the user hid it.
+    Untyped,
+}
+
+/// Open the context menu of the page's row and copy it, the reloaded page's request, as
 /// cURL. Its cookies are the capture if it stayed on the capture URL's site; if the site sent the
 /// browser elsewhere, the session is logged out.
 fn copy_first_row(
@@ -353,7 +405,9 @@ fn copy_first_row(
     loop {
         confirm_foreground(devtools_window, opts)?;
         // UIA's ShowContextMenu has Chrome open the element's own context menu, the one a
-        // right-click on the row opens, with no mouse involved. Chrome opens it where the row is
+        // right-click on the row opens, with no mouse involved. It is that row's menu even when
+        // another row is selected (measured: with `login` selected, the menu opened on
+        // `favicon.ico`'s cell copied `favicon.ico`). Chrome opens it where the row is
         // drawn, and while DevTools lays the log out the row moves: in the VM a menu opened right
         // after the row appeared was the column header's. So it waits until the row holds still
         // across two looks. The row is looked up afresh each time, as DevTools re-renders it.
@@ -366,12 +420,24 @@ fn copy_first_row(
             still.then_some(r)
         })
         .ok_or_else(|| anyhow!("DevTools' request row did not settle"))?;
-        target
-            .show_context_menu()
-            .map_err(|e| anyhow!("opening the request's context menu: {e}"))?;
         menus += 1;
-        let items = wait_for(Instant::now() + step, || menu_items(auto, pid))
-            .ok_or_else(|| anyhow!("the request's context menu did not open"))?;
+        // DevTools rebuilds a row's cells as its request loads (`DataGridNode.refresh`), which
+        // leaves the cell found a moment ago without a live element: the action then fails or no
+        // menu opens. The row is looked up again and the menu asked for once more.
+        let opened = target.show_context_menu().is_ok();
+        let Some(items) = opened
+            .then(|| {
+                wait_for(Instant::now() + Duration::from_secs(2), || {
+                    menu_items(auto, pid)
+                })
+            })
+            .flatten()
+        else {
+            if menus < 3 {
+                continue;
+            }
+            bail!("the request's context menu did not open");
+        };
         // Only a request row's menu has a "Copy" submenu; a text field's "Copy" is a plain item
         // named "Copy Ctrl+C", and the table header's menu has none.
         let names: Vec<String> = items.iter().filter_map(|e| e.get_name().ok()).collect();

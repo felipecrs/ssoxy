@@ -140,21 +140,38 @@ sequenceDiagram
 6. Shift+F5 inside DevTools hard-reloads the inspected page (`inspector-main.hard-reload`), past the
    cache and any service worker, so the request is recorded from its start with the headers actually
    sent. If the capture URL redirected, that is the page it landed on.
-7. Find the request row and open its menu. The row to copy is the log's first navigation: the
-   first body row (`data-grid-data-grid-node`) whose Type cell reads "document". The log can hold
-   other requests before it: ones the page sent before DevTools handled the reload and cleared the
-   log (`NetworkLog` clears it only then, and never with "Preserve log" on), and a background fetch
-   or a third-party beacon copied instead would carry the wrong cookies or read as logged out. After
-   a redirect, the navigation is the page the browser landed on, which the reload loads. Its Name
-   cell is a UIA `DataItem`. The column headers are `DataItem`s with the same `name-column` class
-   plus `sortable`, and they are there before any request, so cells are only taken from body rows.
-   UIA's ShowContextMenu (`IUIAutomationElement3`) on the cell makes Blink dispatch `contextmenu`
-   to that element (`AXObject::OnNativeShowContextMenuAction`), and DevTools opens the row's own
-   menu, with no mouse. Measured on two rows: each copied its own URL. Chrome places the menu where
-   the row is drawn, and right after the reload the layout is still moving, so ssoxy waits until
-   the row's rectangle holds across two looks. A menu without the Copy submenu is closed with
-   Escape and opened again, up to three times. The e2e case on `/busy`, a page that keeps fetching
-   from its own origin and from another one, checks that the page's own request is the one copied.
+7. Find the request row and open its menu. The row to copy is the page's own request, the
+   navigation the reload made: the first body row (`data-grid-data-grid-node`) whose Type cell reads
+   "document". Background fetches and beacons are of other types, and since DevTools opens after
+   the page has loaded, its log holds no earlier navigation, kept log or not. A background fetch or a
+   third-party beacon copied instead would carry the wrong cookies or read as logged out. The row is
+   told by its type, not its name: for a JSON page the Name cell's UIA name came with an icon's
+   label (`Document echo`) and the page's document reported no URL to name it by, so name matching
+   failed for `/echo` and `/redirect` in the VM. When the user has hidden the Type column, the
+   capture stops with an error that says how to show it again. The log can hold other requests
+   before the page's: ones the page sent before DevTools handled the reload and cleared the log
+   (`NetworkLog` clears it only then), every earlier one when the user keeps "Preserve log" on, and
+   on a busy page more around it. DevTools builds elements only for the rows on screen and keeps the
+   log scrolled to its newest row while it sits at the end (`ViewportDataGrid.keepScrollingToBottom`),
+   so the page's row can have no element. Then ssoxy focuses the grid through UIA and presses
+   ArrowDown, which selects the first row when nothing is selected, else the next one, and scrolls to
+   it (`DataGrid.keyDown`, `ViewportDataGridNode`'s reveal, which also stops the scrolling to the
+   end), until the row is on screen. Scrolling the log's container through UIA's Scroll pattern did
+   not bring the row back. The column headers are `DataItem`s with the same `name-column` class plus
+   `sortable`, and they are there before any request, so cells are only taken from body rows.
+   UIA's ShowContextMenu (`IUIAutomationElement3`) on the Name cell makes Blink dispatch
+   `contextmenu` to that element (`AXObject::OnNativeShowContextMenuAction`), and DevTools opens
+   that row's own menu, with no mouse. Measured: each of two rows copied its own URL, and with
+   `login` selected (its row's class reads `selected`) the menu opened on `favicon.ico`'s cell still
+   copied `favicon.ico`; with nothing selected the row's menu opened too and nothing became
+   selected. Chrome places the menu where the row is drawn, and right after the reload the layout
+   is still moving, so ssoxy waits until the row's rectangle holds across two looks. DevTools
+   rebuilds a row's cells as its request loads (`DataGridNode.refresh`), so when the action fails
+   or no menu opens within two seconds, or the menu lacks the Copy submenu, the row is looked up
+   again and the menu asked for once more, up to three times. Two e2e cases on `/busy`, a page that
+   keeps polling its own origin under `/bg` (where one more cookie applies) and fetching from
+   another origin, one of them with "Preserve log" on, check that the page's own request is the one
+   copied.
 8. Expand "Copy" and invoke "Copy as cURL (bash)" through UIA's ExpandCollapse and Invoke patterns.
    Chrome's native menus are on UIA (`MenuItem`, framework "Chrome"). Only a request row's menu has
    a "Copy" submenu: a text field's menu has a plain item named "Copy Ctrl+C", and the header's menu
@@ -183,7 +200,7 @@ The guards:
 | DevTools must open in the capture window or its own new window, and its command menu must be on screen, before anything is typed into it | typing "Show Network" into the page when DevTools is disabled |
 | Enter goes to the command menu only while "Show Network Panel" is its selected entry; otherwise Escape closes it | running another DevTools command that happened to be selected |
 | The context menu is opened on the request row's own element through UIA (AX on macOS), never at a screen point | clicking into an overlay, another app or the wrong row |
-| The row copied is the page's own navigation: the first `document` row on Windows, the row named for the capture URL or the page's URL on macOS | copying a background fetch's or a beacon's cookies, or reading a beacon to another site as logged out |
+| The row copied is the page's own request: the first `document` row on Windows, the row named for the capture URL or the page's URL on macOS | copying a background fetch's or a beacon's cookies, or reading a beacon to another site as logged out |
 | On Windows, the capture refuses to run while every copy is uploaded to the cloud clipboard | the session cookies leaving the machine the moment DevTools copies them |
 | Menu items are acted on only by exact name, only from the browser's process and only inside its untitled popup windows | choosing "Clear browser cookies", touching another app's menu, or a page's own menu |
 | The copied request must be on the capture URL's site | replaying a login page's cookies, or another site's |
@@ -223,20 +240,26 @@ So ssoxy works around the browser's copy:
 - With Windows' cloud clipboard set to "Automatically sync text that I copy", Windows uploads a
   copy without a marker as soon as it lands, before ssoxy can touch it. The capture refuses to run
   then and says how to switch to "Manually sync" or off. It reads the sync switch from WinRT's
-  `Clipboard.IsRoamingEnabled` and the automatic choice from `CloudClipboardAutomaticUpload` under
-  `HKCU\Software\Microsoft\Clipboard` (1 for automatic, 0 for manual; a missing value counts as
-  automatic, and so does a WinRT call that fails). That value is not documented by Microsoft; it is
-  what the Settings page writes, as several Windows guides describe. Not verified on a device
+  `Clipboard.IsRoamingEnabled` (or, if that call fails, `EnableCloudClipboard`) and the automatic
+  choice from `CloudClipboardAutomaticUpload` under `HKCU\Software\Microsoft\Clipboard` (1 for
+  automatic, 0 for manual; a missing value counts as automatic). Those values are not documented
+  by Microsoft; they are what the Settings page writes, as several Windows guides describe. Not verified on a device
   signed in to a Microsoft account; in the VM, sync is off and `IsRoamingEnabled` answers false.
 - It reads the command as soon as it differs from the sentinel (polled every 100 ms) and clears the
   clipboard right after, even when the capture fails.
 - On Windows it then deletes every copy it read from clipboard history (Win+V) with WinRT's
-  `Clipboard.GetHistoryItemsAsync` and `Clipboard.DeleteItemFromHistory`. It looks again until each
+  `Clipboard.GetHistoryItemsAsync` and `Clipboard.DeleteItemFromHistory`: the command, and the
+  address bar's URL that ssoxy copies to check what it typed. Only entries history added since the
+  copying began (`ClipboardHistoryItem.Timestamp`) are deleted, so an identical entry of the user's
+  own stays. It looks again until each
   copy has been found and deleted, for up to two seconds, since the history service may record a
   copy a moment late; entries it cannot read are skipped. With history off, the call answers
   `ClipboardHistoryDisabled` at once (measured). `Clipboard` refuses a multithreaded COM apartment
-  (measured: `0x8000001D`), and UI Automation makes ssoxy's thread one, so this runs on a thread of
-  its own, and ssoxy stops waiting for it after five seconds. Whatever is left is a warning on
+  (measured: `0x8000001D`), and UI Automation makes ssoxy's thread one, so this runs on a
+  single-threaded apartment of its own. That thread blocks on each call's result without a message
+  loop, which C++/WinRT forbids on an STA and windows-rs#317 calls unreliable there; in the VM the
+  calls returned in 30 to 180 ms, and ssoxy stops waiting after five seconds, so a call that hangs
+  costs a warning, not a stuck capture. Whatever is left is a warning on
   stderr that names it, never silence. A panic only clears the clipboard: the release build aborts
   on panic, and the panic hook does not wait on WinRT.
 - Microsoft documents that an app can use the clipboard only while it has the focus. A Windows
@@ -303,7 +326,7 @@ and a copy without cookies is treated as not logged in, never as success.
 - The menu items are found by their English names ("Copy", "Copy as cURL (bash)"). DevTools follows the
   browser's UI language, so a localized DevTools fails with an error that says so.
 - It takes the keyboard for a few seconds at start and again on each refresh: about 5 seconds per
-  capture in the Windows VM and about 10 on the macOS runner, browser start included, where the
+  capture in the Windows VM and 7 to 9 on the macOS runner, browser start included, where the
   right-click scan took about 30 on Windows (numbers under [Verification](#verification)). Typing
   or clicking elsewhere meanwhile can break the capture; the foreground checks then stop it rather
   than type into the wrong window. A notification warns 5 seconds before each capture and reports
@@ -311,6 +334,9 @@ and a copy without cookies is treated as not logged in, never as success.
 - After a capture it waits a minute before driving the browser again, so for that minute an expired
   session answers 401 even if you have just logged in. Past that minute, a session that stays logged
   out is captured again, one capture a minute, while the tool keeps getting 401s.
+- On macOS a page that sends requests many times a second can make the capture fail: DevTools
+  redraws the row as the log grows, and the row's element goes stale before `AXShowMenu` reaches it
+  ([Verification](#verification)).
 - Attach mode needs `--user-data-dir` when the running browser was started on a profile directory
   other than its default. Without it the browser starts a second instance, which ssoxy notices,
   closes and reports.
@@ -356,8 +382,9 @@ with a scripted probe before the backend was written, and it ports with these di
   context menu with `AXShowMenu`. Matching the name also keeps a background request from being
   taken for the page's. A right-click at the element's AX frame missed on the runner: the name read
   at y=389 while right-clicks at 374 and 398 opened the column header's menu, so the AX frame was
-  most likely about 24 px above where DevTools drew the row. The text is looked up again right
-  before `AXShowMenu`, because DevTools re-renders a row as its request finishes: an element found a
+  most likely about 24 px above where DevTools drew the row. A busy page's row is brought back the
+  Windows way, with the grid focused through `AXFocused` and ArrowDown. The text is looked up again
+  right before `AXShowMenu`, because DevTools re-renders a row as its request finishes: an element found a
   moment earlier answered `kAXErrorInvalidUIElement`. The right-click scan that was the fallback is
   gone.
 - A menu counts as the row's only when "Copy as cURL" is in it. A closed submenu's items are already
@@ -392,8 +419,7 @@ with a scripted probe before the backend was written, and it ports with these di
 - The parsing and guard logic is unit-tested: curl parsing (current and older DevTools output, ANSI-C
   quotes, CRLF continuations, escaped URL brackets, garbage rejected), the URL check, cookie mapping,
   the capture-URL origin check, the browser-process check, menu-name matching, the class and command
-  names the Windows driver looks for, the DevTools area for each dock side, and the scan points that
-  macOS falls back to.
+  names the drivers look for, the request names DevTools shows, and the cloud-clipboard decision.
 - The end-to-end cases in `e2e/tests/screen/capture.rs` run the real binary in the VM against the fake
   upstream: launch mode and attach mode each capture the `HttpOnly` session cookie and replay a POST
   with it (attach through a capture URL that redirects within the site), and a browser with no
@@ -406,18 +432,26 @@ with a scripted probe before the backend was written, and it ports with these di
   catches); the plain right-click scan had passed 1 run in 3.
 - Per-capture time, browser start included, as the capture cases print it, in the Windows VM on
   2026-12-01. "Before" is master's binary (the right-click scan) under the same test build; "after"
-  is the UI Automation route. Median of the runs, with the range:
+  is the UI Automation route at the branch's head. Median, with the range:
 
-  | Case | Before (2 runs) | After (5 runs) |
+  | Case | Before (2 runs) | After (3 runs) |
   |---|---|---|
-  | Launch, `/login` | 29.1 s (23.8 to 34.3) | 5.4 s (5.2 to 11.5) |
-  | Attach, `/redirect` | 26.0 s (23.9 to 28.1) | 4.5 s (4.1 to 6.2) |
-  | No session, `/echo` | 32.2 s (22.0 to 42.3) | 7.5 s (6.5 to 13.2) |
+  | Launch, `/login` | 29.1 s (23.8 to 34.3) | 5.2 s (5.0 to 5.5) |
+  | Attach, `/redirect` | 26.0 s (23.9 to 28.1) | 3.9 s (3.7 to 4.5) |
+  | No session, `/echo` | 32.2 s (22.0 to 42.3) | 7.2 s (6.6 to 7.4) |
+  | Busy page, `/busy` | not run | 5.4 s (5.2 to 5.6) |
 
-  The after runs passed all 15 capture cases, and the 4 full-suite runs among them all 7 cases each.
-  The before runs passed 5 of 6: one stopped with "DevTools closed during the capture". On the
-  hosted macOS runner, where the flow did not change, the 8 cases took 85 s on master and 90 s on
-  this branch.
+  The 3 after runs passed all 8 cases each. The before runs passed 5 of 6: one stopped with
+  "DevTools closed during the capture". An earlier build that asked UIA for every cell of the log
+  on each look hung on `/busy` when it fetched 20 times a second; the driver now walks only the log's
+  first rows.
+- On the hosted macOS runner, per capture from the gaps between consecutive capture cases' results
+  (the cases print their time only when they fail): the launch case took 12 s in 2 runs of the old
+  flow and 7 to 9 s in 3 runs of the AX waits, and `/busy` 6 to 9 s. Four runs of the branch's head
+  passed all 9 cases each, 16 of 16 capture cases, with no right-click scan. With `/busy` fetching
+  20 times a second, 1 run in 5 passed: DevTools redraws the row's cells as the log grows, and
+  `AXShowMenu` on an element found a moment earlier answered `kAXErrorInvalidUIElement`, or the row
+  never turned up within the timeout. The case now fetches twice a second, a page polling its API.
 
 ## Sources
 

@@ -116,6 +116,7 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
     // the clipboard parses as a complete body (or a login page), or time runs out.
     let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
     let mut copied = Vec::new();
+    let since = std::time::SystemTime::now();
     let read = copy_until_complete(&mut clip, front, deadline, &mut copied);
     // Don't leave this session-gated body on the clipboard, even when the read failed partway.
     let _ = clip.clear();
@@ -126,7 +127,7 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
         let _ = clip.clear();
     }
     // Clearing does not touch clipboard history (Win+V), which recorded the browser's copy.
-    forget_in_history(&copied, "the response body");
+    forget_in_history(&copied, since, "the response body");
 
     match read? {
         Read::Body(body) => Ok(Fetched::Body(body)),
@@ -217,32 +218,41 @@ pub fn drive_address_bar(url: &str, front: Front) -> Result<()> {
             .map_err(|err| anyhow!("key event failed: {err}"))
     };
     let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
-    for _ in 0..3 {
-        key(&mut enigo, Key::Control, Direction::Press)?;
-        key(&mut enigo, Key::Unicode('l'), Direction::Click)?;
-        key(&mut enigo, Key::Control, Direction::Release)?;
-        enigo
-            .text(url)
-            .map_err(|e| anyhow!("typing the URL failed: {e}"))?;
-        let sentinel = arm_sentinel(&mut clip)?;
-        front.ensure()?;
-        select_all_copy()?;
-        let shown = wait_for_copy(
-            &mut clip,
-            &sentinel,
-            Instant::now() + Duration::from_secs(2),
-        );
-        let _ = clip.clear();
-        front.ensure()?;
-        if shown.as_deref().map(str::trim) == Some(url) {
-            return key(&mut enigo, Key::Return, Direction::Click);
+    // The address bar's text goes through the clipboard too, so its copies leave history as well.
+    let since = std::time::SystemTime::now();
+    let mut copied = Vec::new();
+    let result = (|| {
+        for _ in 0..3 {
+            key(&mut enigo, Key::Control, Direction::Press)?;
+            key(&mut enigo, Key::Unicode('l'), Direction::Click)?;
+            key(&mut enigo, Key::Control, Direction::Release)?;
+            enigo
+                .text(url)
+                .map_err(|e| anyhow!("typing the URL failed: {e}"))?;
+            let sentinel = arm_sentinel(&mut clip)?;
+            front.ensure()?;
+            select_all_copy()?;
+            let shown = wait_for_copy(
+                &mut clip,
+                &sentinel,
+                Instant::now() + Duration::from_secs(2),
+            );
+            let _ = clip.clear();
+            copied.extend(shown.clone());
+            front.ensure()?;
+            if shown.as_deref().map(str::trim) == Some(url) {
+                return key(&mut enigo, Key::Return, Direction::Click);
+            }
+            key(&mut enigo, Key::Escape, Direction::Click)?;
+            std::thread::sleep(POLL);
         }
-        key(&mut enigo, Key::Escape, Direction::Click)?;
-        std::thread::sleep(POLL);
-    }
-    bail!(
-        "the browser's address bar did not take the URL typed into it, so ssoxy did not press Enter"
-    )
+        bail!(
+            "the browser's address bar did not take the URL typed into it, so ssoxy did not press \
+             Enter"
+        )
+    })();
+    forget_in_history(&copied, since, "the URL ssoxy typed");
+    result
 }
 
 /// `Ctrl+A` then `Ctrl+C` into the focused window. After Enter in the omnibox the browser moves
@@ -445,14 +455,15 @@ fn wait_for_stable_title(target: &Url, hwnd: HWND, deadline: Instant) -> Option<
 const HISTORY_WAIT: Duration = Duration::from_secs(2);
 
 /// Delete the clipboard history (Win+V) entries that hold one of `texts`, the browser's copies ssoxy
-/// read; `what` names them in the warning. The browser writes those copies, and Chrome marks only
+/// read, and that history added at or after `since`, so an identical entry of the user's own is
+/// never touched; `what` names them in the warning. The browser writes those copies, and Chrome marks only
 /// password and incognito copies as excluded from history (`ScopedClipboardWriter::MarkAsConfidential`,
 /// `MarkAsOffTheRecord`), so with history on Windows records them, and clearing the clipboard leaves
 /// the history entry. The service may record a copy a moment after it lands, so this looks again
 /// until every text has been found and deleted, for up to two seconds. With history off it returns
 /// at once. Anything left over is a warning on stderr, not an error: the clipboard is already
 /// cleared, and this only shortens what history keeps.
-pub fn forget_in_history(texts: &[String], what: &str) {
+pub fn forget_in_history(texts: &[String], since: std::time::SystemTime, what: &str) {
     if texts.is_empty() {
         return;
     }
@@ -463,7 +474,7 @@ pub fn forget_in_history(texts: &[String], what: &str) {
     // thread one, so this runs on a thread of its own. A WinRT call that never returns must not hold
     // ssoxy up, so the answer is awaited with a timeout and a stuck thread is left behind.
     std::thread::spawn(move || {
-        let _ = done.send(delete_from_history(pending));
+        let _ = done.send(delete_from_history(pending, since));
     });
     let problem = match outcome.recv_timeout(HISTORY_WAIT + Duration::from_secs(3)) {
         Ok(Ok(0)) => return,
@@ -479,9 +490,13 @@ pub fn forget_in_history(texts: &[String], what: &str) {
 
 /// Delete the history entries holding `pending`. Returns how many of the texts were never found;
 /// 0 also when history is off.
-fn delete_from_history(mut pending: Vec<String>) -> windows::core::Result<usize> {
+fn delete_from_history(
+    mut pending: Vec<String>,
+    since: std::time::SystemTime,
+) -> windows::core::Result<usize> {
     use windows::ApplicationModel::DataTransfer::{Clipboard, ClipboardHistoryItemsResultStatus};
     sta()?;
+    let since = history_time(since);
     let deadline = Instant::now() + HISTORY_WAIT;
     loop {
         let history = Clipboard::GetHistoryItemsAsync()?.join()?;
@@ -497,6 +512,9 @@ fn delete_from_history(mut pending: Vec<String>) -> windows::core::Result<usize>
         }
         let mut found = Vec::new();
         for item in history.Items()? {
+            if item.Timestamp().is_ok_and(|t| t.UniversalTime < since) {
+                continue;
+            }
             // An entry without text (an image) or one that fails to read is skipped, not fatal.
             let Ok(text) = item.Content().and_then(|c| c.GetTextAsync()?.join()) else {
                 continue;
@@ -515,25 +533,34 @@ fn delete_from_history(mut pending: Vec<String>) -> windows::core::Result<usize>
     }
 }
 
-/// Whether Windows uploads every copy to the cloud clipboard ([`uploads_every_copy`]). Unknown
-/// counts as yes: the capture refuses to run then, so the session's cookies never go to the cloud.
+/// `at` as WinRT's `DateTime` counts it (100 ns ticks since 1601), a second early: history stamps
+/// an entry when it records the copy, which can be a moment before ssoxy's clock reading.
+fn history_time(at: std::time::SystemTime) -> i64 {
+    const UNIX_EPOCH_IN_TICKS: i64 = 116_444_736_000_000_000;
+    let ticks = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_nanos() / 100).unwrap_or(i64::MAX));
+    UNIX_EPOCH_IN_TICKS + ticks - 10_000_000
+}
+
+/// Whether Windows uploads every copy to the cloud clipboard ([`uploads_every_copy`]). Sync is on
+/// when WinRT's `Clipboard.IsRoamingEnabled` says so, which also covers the machine policy; if that
+/// call fails, the user's `EnableCloudClipboard` setting decides.
 pub fn cloud_clipboard_uploads_copies() -> bool {
     use windows::ApplicationModel::DataTransfer::Clipboard;
     let (done, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = done.send(sta().and_then(|()| Clipboard::IsRoamingEnabled()));
     });
+    let key = windows::core::w!(r"Software\Microsoft\Clipboard");
     let roaming = answer
         .recv_timeout(Duration::from_secs(5))
         .ok()
         .and_then(Result::ok)
-        .unwrap_or(true);
+        .unwrap_or_else(|| user_dword(key, windows::core::w!("EnableCloudClipboard")) == Some(1));
     uploads_every_copy(
         roaming,
-        user_dword(
-            windows::core::w!(r"Software\Microsoft\Clipboard"),
-            windows::core::w!("CloudClipboardAutomaticUpload"),
-        ),
+        user_dword(key, windows::core::w!("CloudClipboardAutomaticUpload")),
     )
 }
 

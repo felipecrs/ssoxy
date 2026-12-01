@@ -17,6 +17,8 @@ use tokio::net::TcpListener;
 /// cookie-extracting methods' end-to-end tests.
 pub const SESSION_VALUE: &str = "sid-7c1f0e";
 pub const PERSISTENT_VALUE: &str = "keep-91ad4b";
+/// The cookie `/busy` scopes to `/bg`, where its background poll goes: only that poll sends it.
+pub const BACKGROUND_COOKIE: &str = "bg";
 
 /// A fixed JSON body served at `/plant`, for the screen method's manual read check: the captured
 /// body should equal this exactly.
@@ -171,9 +173,10 @@ async fn serve(
             )
             .body(Full::new(Bytes::from("logged in")))
             .unwrap(),
-        // Logs in like `/login`, and keeps sending requests in the background: to its own origin,
-        // like a page polling its API, and to another origin (`localhost` against `127.0.0.1`),
-        // like a third-party beacon. A visible capture there must copy the page's own request.
+        // Logs in like `/login`, and keeps sending requests in the background, twice a second: to
+        // its own origin, like a page polling its API, and to another origin (`localhost` against
+        // `127.0.0.1`), like a third-party beacon. The poll goes under `/bg`, where one more
+        // cookie (`bg`) applies, so a capture that copied the poll instead of the page replays it.
         (&Method::GET, "/busy") => Response::builder()
             .status(200)
             .header(header::CONTENT_TYPE, "text/html")
@@ -185,11 +188,15 @@ async fn serve(
                 header::SET_COOKIE,
                 format!("keep={PERSISTENT_VALUE}; Path=/; Max-Age=3600"),
             )
+            .header(
+                header::SET_COOKIE,
+                format!("{BACKGROUND_COOKIE}=1; Path=/bg"),
+            )
             .body(Full::new(Bytes::from(format!(
                 "<!doctype html><title>busy</title><script>setInterval(() => {{ \
-                 fetch('/echo'); \
+                 fetch('/bg/poll'); \
                  fetch('http://localhost:{port}/echo', {{ mode: 'no-cors' }}).catch(() => {{}}); \
-                 }}, 100);</script>busy"
+                 }}, 500);</script>busy"
             ))))
             .unwrap(),
         _ => body(StatusCode::NOT_FOUND, "not found"),
