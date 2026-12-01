@@ -556,13 +556,20 @@ fn focused_window(pid: i32) -> Option<CFRetained<AXUIElement>> {
 /// The PIDs of running `kind` browser processes, by the path of their executable (libproc).
 fn browser_pids(kind: BrowserKind) -> Vec<i32> {
     let exe = format!("/{0}.app/Contents/MacOS/{0}", app_name(kind));
-    // SAFETY: with a null buffer, proc_listallpids returns how many processes there are.
-    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    let mut pids = vec![0i32; usize::try_from(count).unwrap_or(0) + 64];
-    let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(0);
-    // SAFETY: the buffer is `bytes` long, and the call writes at most that many.
-    let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-    pids.truncate(usize::try_from(listed).unwrap_or(0));
+    // Grow the buffer until the list fits, rather than trusting a sizing call first: sized that way,
+    // the running browser was missing from the list in some runs on the hosted runner.
+    let mut pids = vec![0i32; 4096];
+    loop {
+        let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(i32::MAX);
+        // SAFETY: the buffer is `bytes` long, and the call writes at most that many.
+        let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        let listed = usize::try_from(listed).unwrap_or(0);
+        if listed < pids.len() {
+            pids.truncate(listed);
+            break;
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
     pids.retain(|&pid| {
         let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // SAFETY: the buffer is PROC_PIDPATHINFO_MAXSIZE long, as proc_pidpath requires.
