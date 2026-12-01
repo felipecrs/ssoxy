@@ -265,8 +265,10 @@ with a scripted probe before the backend was written, and it ports with these di
   and clicks only when it is DevTools' own. An open menu is in no window, so a right-click never
   lands on one: context-menu items are chosen on right-button release, and a menu that opened late
   would otherwise catch the next click.
-- Attach mode lists the browser's processes with libproc into a buffer that grows until the list
-  fits; sizing the buffer from a first call missed the running browser in some runner runs.
+- Attach mode finds the running browser with the screen method's process list (libproc), retried for
+  3 seconds. On the runner Chrome updated itself mid-run, and the running browser's executable path
+  then was gone or pointed at the moved-away old bundle, so a process also counts when its name is
+  the app's.
 
 ## Verification
 
@@ -285,9 +287,10 @@ with a scripted probe before the backend was written, and it ports with these di
   session stops with the not-logged-in error. They pass, alongside
   `ssoxy-ui`'s two cases, locally with `mise run e2e` and in the e2e-windows-vm job on the Ubuntu KVM
   CI runner. The same three cases run on a hosted macOS runner in the e2e-macos job, next to
-  `ssoxy-ui`'s macOS cases. Measured over parallel runs of that job, the capture cases passed 15 of
-  15 at 8be7365, after 23 of 24 at 50367dd (the miss was the `AXFrontmost` false "no" that the
-  Launch Services check now catches); the plain right-click scan had passed 1 run in 3.
+  `ssoxy-ui`'s macOS cases. Measured over parallel runs of that job, the capture cases passed 18 of
+  18 in 6 runs at 62e3991 (all 8 cases of each run passed), after 15 of 15 at 8be7365 and 23 of 24
+  at 50367dd (the miss was the `AXFrontmost` false "no" that the Launch Services check now
+  catches); the plain right-click scan had passed 1 run in 3.
 
 ## Sources
 
