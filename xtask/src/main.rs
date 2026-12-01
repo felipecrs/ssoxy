@@ -36,7 +36,7 @@ fn main() -> Result {
         (Some("e2e-wayland"), Some(desktop)) => e2e_wayland(&desktop, &args.collect::<Vec<_>>())?,
         _ => {
             return Err(
-                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome> [test arguments]"
+                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments]"
                     .into(),
             );
         }
@@ -93,28 +93,83 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
     let context = format!("{repo}/e2e/linux");
     linux
         .cmd("docker")
-        .args(["build", "--quiet", "--tag", &image])
+        .args(["build", "--progress=plain", "--tag", &image])
         .args([
             "--file",
             &format!("{context}/{desktop}.Dockerfile"),
             &context,
         ])
-        .ignore_stdout()
         .run()?;
+    // The image's entrypoint starts the desktop and keeps it running; the tests then run inside its
+    // session through in-session.sh.
+    let desktop = Container::new(&linux, &image);
     let mount = |from: &Path, to: &str| format!("{}:{to}:ro", from.display());
-    let run = linux
+    linux
         .cmd("docker")
-        .args(["run", "--rm", "--shm-size", "1g"])
+        .args([
+            "run",
+            "--detach",
+            "--name",
+            &desktop.name,
+            "--shm-size",
+            "1g",
+        ])
         // Chrome's sandbox needs the namespaces a default seccomp profile blocks in a container.
         .args(["--security-opt", "seccomp=unconfined"])
-        .args(["--env", "CI=1", "--env", "SSOXY_UI_BIN=/e2e/ssoxy-ui"])
-        .args(["--env", "SSOXY_CAPTURE_BIN=/e2e/ssoxy-capture"])
         .args(["--volume", &mount(&ui, "/e2e/ssoxy-ui")])
         .args(["--volume", &mount(&capture, "/e2e/ssoxy-capture")])
         .args(["--volume", &mount(&tests, "/e2e/screen")])
-        .args([image.as_str(), "/e2e/screen"])
+        .arg(&image)
+        .ignore_stdout()
+        .run()?;
+    let exec = linux
+        .cmd("docker")
+        .args([
+            "exec",
+            "--env",
+            "CI=1",
+            "--env",
+            "SSOXY_UI_BIN=/e2e/ssoxy-ui",
+        ])
+        .args(["--env", "SSOXY_CAPTURE_BIN=/e2e/ssoxy-capture"])
+        .args([&desktop.name, "/usr/local/bin/in-session.sh", "/e2e/screen"])
         .args(test_args);
-    Ok(Command::from(run).status()?.code().unwrap_or(1))
+    Ok(Command::from(exec).status()?.code().unwrap_or(1))
+}
+
+/// A desktop container, named after its image and removed on drop (and before it starts, in case an
+/// interrupted run left it behind).
+struct Container<'a> {
+    linux: &'a Linux<'a>,
+    name: String,
+}
+
+impl<'a> Container<'a> {
+    fn new(linux: &'a Linux<'a>, name: &str) -> Self {
+        let container = Self {
+            linux,
+            name: name.to_owned(),
+        };
+        container.remove();
+        container
+    }
+
+    fn remove(&self) {
+        let _ = self
+            .linux
+            .cmd("docker")
+            .args(["rm", "--force", &self.name])
+            .quiet()
+            .ignore_stdout()
+            .ignore_stderr()
+            .run();
+    }
+}
+
+impl Drop for Container<'_> {
+    fn drop(&mut self) {
+        self.remove();
+    }
 }
 
 /// Returns the tests' exit code.

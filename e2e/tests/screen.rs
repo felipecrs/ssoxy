@@ -44,6 +44,12 @@ fn ui_bin() -> PathBuf {
         .expect("SSOXY_UI_BIN is not set; run the e2e via `mise run e2e`")
 }
 
+/// The browser the reads drive: Chrome, unless the harness names another (`SSOXY_E2E_BROWSER`, set by
+/// the KDE image, where Google Chrome does not start; see e2e/linux/kde.Dockerfile).
+fn browser() -> String {
+    std::env::var("SSOXY_E2E_BROWSER").unwrap_or_else(|_| "chrome".to_owned())
+}
+
 /// Run `ssoxy-ui` in launch mode against the fake upstream's `path`, reading it back through the
 /// probe client.
 fn read_through_browser(path: &str) -> Output {
@@ -65,7 +71,7 @@ fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
     let bin = ui_bin();
     let bin_str = bin.to_str().expect("ssoxy-ui path is not UTF-8");
     let mut cmd = Command::new(&bin);
-    cmd.args(["run", &origin, "--browser", "chrome"]);
+    cmd.args(["run", &origin, "--browser", &browser()]);
     if launch {
         cmd.args(["--launch", "--user-data-dir"])
             .arg(profile.path().to_str().expect("profile path is not UTF-8"));
@@ -110,6 +116,8 @@ fn start_chrome(profile: &Path) -> Child {
         r"C:\Program Files\Google\Chrome\Application\chrome.exe"
     } else if cfg!(target_os = "macos") {
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    } else if browser() == "chromium" {
+        "/usr/bin/chromium"
     } else {
         "/usr/bin/google-chrome-stable"
     };

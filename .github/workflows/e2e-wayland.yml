@@ -1,10 +1,11 @@
 name: e2e-wayland
-# Runs the screen methods' live cases end to end in a Wayland desktop container on a hosted Ubuntu
-# runner: a headless GNOME Shell with the desktop portal and Chrome (e2e/linux/gnome.Dockerfile).
-# ssoxy-ui types through the RemoteDesktop portal and reads Chrome's window title, address bar and
-# page over AT-SPI, against the fake upstream with throwaway profiles. The portal's consent dialog
-# is answered inside the container by e2e/linux/user.py, standing in for the user. No VM and no KVM:
-# the desktop is an ordinary container. See docs/e2e-tests.md.
+# Runs the screen methods' live cases end to end in Wayland desktop containers on a hosted Ubuntu
+# runner: a headless GNOME Shell with Google Chrome (e2e/linux/gnome.Dockerfile), and KDE Plasma
+# from linuxserver.io's webtop with Chromium (e2e/linux/kde.Dockerfile), each with its desktop
+# portal. ssoxy-ui types through the RemoteDesktop portal and reads the browser's window title,
+# address bar and page over AT-SPI, against the fake upstream with throwaway profiles. The portal's
+# consent dialog is answered inside the container by e2e/linux/user.py, standing in for the user.
+# No VM and no KVM: the desktop is an ordinary container. See docs/e2e-tests.md.
 on:
   pull_request:
     paths:
@@ -24,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        desktop: [gnome]
+        desktop: [gnome, kde]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -33,6 +34,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      # The webtop image is about 7 GB unpacked, and the runner's / is small; /mnt has tens of GB.
+      - name: Put Docker's storage on the scratch mount
+        run: |
+          sudo systemctl stop docker docker.socket
+          config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          echo "$config" | jq '. + {"data-root": "/mnt/docker"}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl start docker
+          docker info --format '{{.DockerRootDir}}'
       # Builds ssoxy-ui, ssoxy-capture and the tests, builds the desktop image, and runs the tests in
       # it. GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
       - run: mise run e2e:wayland ${{ matrix.desktop }}

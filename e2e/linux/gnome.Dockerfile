@@ -1,6 +1,6 @@
-# A headless GNOME Shell Wayland session with the desktop portal and Chrome, for the screen
+# A headless GNOME Shell Wayland session with the desktop portal and Google Chrome, for the screen
 # methods' Linux end-to-end tests. See docs/e2e-tests.md.
-FROM ubuntu:26.04
+FROM docker.io/library/ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
        gnome-shell xdg-desktop-portal xdg-desktop-portal-gnome at-spi2-core dbus-daemon \
@@ -8,6 +8,7 @@ RUN apt-get update \
     && curl -fsSLo /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/chrome.deb \
     && rm -rf /tmp/chrome.deb /var/lib/apt/lists/*
-RUN useradd --create-home --shell /bin/bash tester
-COPY gnome-session.sh user.py /usr/local/bin/
+ENV SSOXY_E2E_USER=tester
+RUN useradd --create-home --shell /bin/bash "$SSOXY_E2E_USER"
+COPY gnome-session.sh in-session.sh user.py /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/gnome-session.sh"]
