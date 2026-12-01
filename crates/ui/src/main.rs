@@ -1,6 +1,6 @@
 //! `ssoxy-ui`: the screen method binary (experimental). Parse its CLI, build the screen Upstream,
-//! and hand off to core. The screen method drives the browser's address bar and reads the body
-//! from the accessibility tree; it is a Windows-only prototype and does not yet work on Chrome.
+//! and hand off to core. The screen method drives the browser's address bar and reads the body off
+//! the clipboard; it is a Windows-only prototype that steals keyboard focus while it runs.
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};

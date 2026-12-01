@@ -1,39 +1,53 @@
-//! Windows implementation of the screen method: drive the address bar with `enigo`, read the
-//! rendered body from the accessibility tree with UI Automation `TextPattern`. See ADR 0006.
-use crate::screen::{Reading, ScreenOptions, classify, looks_like_login, view_source_url};
+//! Windows implementation of the screen method: drive the address bar with `enigo` to
+//! `view-source:<url>`, then read the raw body with the browser's own select-all + copy and the
+//! clipboard (`arboard`). Chrome does not expose the page body to UI Automation, but it does expose
+//! the browser frame, so the omnibox URL is read from UIA to confirm the page and settle the load.
+//! See ADR 0006.
+use crate::screen::{
+    Fetched, Read, ScreenOptions, clipboard_sentinel, interpret, omnibox_shows, view_source_url,
+};
 use anyhow::{Context, Result, anyhow, bail};
+use arboard::Clipboard;
 use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
-use std::process::Child;
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 use uiautomation::UIAutomation;
+use uiautomation::UIElement;
 use uiautomation::controls::ControlType;
-use uiautomation::patterns::UITextPattern;
+use uiautomation::patterns::UIValuePattern;
 use url::Url;
 
-/// Fetch `target` through the browser and return its validated JSON body.
-pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<String> {
+/// Poll interval while waiting for the page to load and the clipboard to fill.
+const POLL: Duration = Duration::from_millis(300);
+
+/// Fetch `target` through the browser and return its validated body (or a logged-out signal).
+pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     let host = target
         .host_str()
         .ok_or_else(|| anyhow!("target URL has no host"))?
         .to_owned();
     let window_match = opts.window.clone().unwrap_or_else(|| host.clone());
+    let view_source = view_source_url(target);
 
-    // In attach mode (the real method) type `view-source:<url>` into the running browser's address
-    // bar. In launch mode (demo and tests) open a launched window on the plain URL: Chrome blocks
-    // `view-source:` passed as a command-line argument, and launch mode injects no keystrokes.
+    // Launch mode opens its own window to drive; attach mode uses whatever window the user focused.
+    // Both then type `view-source:<url>` into the address bar: Chrome ignores `view-source:` passed
+    // as a command-line argument, so it has to go through the omnibox either way.
     let mut child: Option<Child> = None;
     if opts.launch {
-        child = Some(launch(
-            opts.browser,
-            target.as_str(),
-            opts.user_data_dir.as_deref(),
-        )?);
-    } else {
-        drive_address_bar(&view_source_url(target))?;
+        child = Some(launch(opts.browser, opts.user_data_dir.as_deref())?);
+        // Let the new window come up and take focus before typing into it.
+        std::thread::sleep(Duration::from_millis(1500));
     }
 
-    let body = read_body(&window_match, opts.timeout, &host, opts.browser);
+    let result = drive_and_read(
+        target,
+        &view_source,
+        &window_match,
+        &host,
+        opts.timeout,
+        opts.browser,
+    );
 
     // Launch mode cleans up the window it opened. With a throwaway --user-data-dir this closes only
     // that profile's window; without one it opened your normal profile, so this closes a window of
@@ -42,11 +56,67 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<String> {
         let _ = c.kill();
         let _ = c.wait();
     }
-    body
+    result
 }
 
-/// Type `Ctrl+L`, the URL, then Enter into whatever window is focused. The browser must already be
-/// focused by the user; this is the visible, watchable step that is the point of the method.
+/// Navigate to `view_source`, confirm the browser settled on that exact page, then copy the body.
+fn drive_and_read(
+    target: &Url,
+    view_source: &str,
+    window_match: &str,
+    host: &str,
+    timeout_secs: u64,
+    kind: BrowserKind,
+) -> Result<Fetched> {
+    drive_address_bar(view_source)?;
+    let auto = UIAutomation::new().map_err(|e| anyhow!("UI Automation unavailable: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+
+    // Load-settle via the omnibox. The page body is not on UIA for Chrome, but the browser frame is,
+    // so poll the address bar until its URL holds steady across two reads. There is no visible DOM
+    // load event, so a stable omnibox value is the heuristic for "the navigation finished".
+    let Some(settled) = wait_for_stable_omnibox(&auto, window_match, deadline) else {
+        bail!(
+            "{host}: could not read {}'s address bar to confirm the page loaded within {timeout_secs}s. \
+             Is the browser window focused?",
+            browser_name(kind)
+        );
+    };
+    // Trust the read only if the omnibox shows the exact view-source page requested. A redirect to
+    // another host (a login page) or any other page is a logged-out session, never a stale body.
+    if !omnibox_shows(target, &settled) {
+        return Ok(Fetched::LoggedOut);
+    }
+
+    // Copy the raw body off the view-source page: mark the clipboard with a sentinel, select-all +
+    // copy, then wait for the clipboard to change from the sentinel. If the copy silently does
+    // nothing, the sentinel is still there and we fail rather than return a previous body.
+    let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
+    let sentinel = clipboard_sentinel();
+    let _ = clip.set_text(sentinel.as_str());
+    select_all_copy()?;
+    let Some(copied) = wait_for_clipboard(&mut clip, &sentinel, deadline) else {
+        bail!(
+            "{host}: the browser's copy produced nothing within {timeout_secs}s. The page may still \
+             be loading, or its window may not have kept focus for the copy."
+        );
+    };
+
+    match interpret(&copied) {
+        Read::Body(body) => Ok(Fetched::Body(body)),
+        Read::LoggedOut => Ok(Fetched::LoggedOut),
+        Read::Incomplete => bail!(
+            "{host}: read a non-JSON or incomplete body from {} ({} characters). The body may not be \
+             JSON, or the copy was partial.",
+            browser_name(kind),
+            copied.len()
+        ),
+    }
+}
+
+/// Type `Ctrl+L`, the URL, then Enter into the focused window. In launch mode that is the window
+/// ssoxy just opened; in attach mode the user must have focused their browser first. This is the
+/// visible, watchable step that is the point of the method.
 fn drive_address_bar(url: &str) -> Result<()> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut enigo = Enigo::new(&Settings::default())
@@ -65,20 +135,40 @@ fn drive_address_bar(url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Open a browser window on `url` with web accessibility forced on (launch mode). With a
-/// `user_data_dir` it is a throwaway profile clear of the real session; without one it opens the
-/// user's normal profile.
-fn launch(kind: BrowserKind, url: &str, user_data_dir: Option<&std::path::Path>) -> Result<Child> {
+/// `Ctrl+A` then `Ctrl+C` into the focused window. After Enter in the omnibox the browser moves
+/// focus to the page, so this selects and copies the rendered `view-source` text.
+fn select_all_copy() -> Result<()> {
+    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+    let mut enigo = Enigo::new(&Settings::default())
+        .map_err(|e| anyhow!("could not start input injection: {e}"))?;
+    let chord = |e: &mut Enigo, c: char| -> Result<()> {
+        e.key(Key::Control, Direction::Press)
+            .map_err(|err| anyhow!("key event failed: {err}"))?;
+        e.key(Key::Unicode(c), Direction::Click)
+            .map_err(|err| anyhow!("key event failed: {err}"))?;
+        e.key(Key::Control, Direction::Release)
+            .map_err(|err| anyhow!("key event failed: {err}"))?;
+        Ok(())
+    };
+    chord(&mut enigo, 'a')?;
+    std::thread::sleep(Duration::from_millis(100));
+    chord(&mut enigo, 'c')?;
+    Ok(())
+}
+
+/// Open a blank browser window to drive (launch mode). With a `user_data_dir` it is a throwaway
+/// profile clear of the real session; without one it opens the user's normal profile.
+fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<Child> {
     let exe = browser_exe(kind)?;
     let mut cmd = std::process::Command::new(&exe);
-    cmd.arg(url)
-        // Chromium builds web-content accessibility lazily, only once it detects an assistive
-        // client. Forcing it on is meant to make the body appear in the tree for the read. In
-        // testing this alone was not enough for Chrome (see ADR 0006 and the note on read_once).
-        .arg("--force-renderer-accessibility")
+    cmd.arg("about:blank")
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
-        .arg("--new-window");
+        .arg("--new-window")
+        // Keep the browser's own output off ssoxy's streams.
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     if let Some(dir) = user_data_dir {
         cmd.arg(format!("--user-data-dir={}", dir.display()));
     }
@@ -86,82 +176,83 @@ fn launch(kind: BrowserKind, url: &str, user_data_dir: Option<&std::path::Path>)
         .with_context(|| format!("launching {}", exe.display()))
 }
 
-/// Poll the accessibility tree until the browser's view of the page yields a complete JSON body, or
-/// time runs out. The first UIA query is also what wakes Chromium's lazy web accessibility in attach
-/// mode, so an empty first read is expected; polling covers both that and the page still loading.
-fn read_body(
+/// Poll the omnibox until its URL holds steady across two reads, or time runs out. Returns the last
+/// value seen (so a timed-out poll still lets the caller judge where the browser ended up).
+fn wait_for_stable_omnibox(
+    auto: &UIAutomation,
     window_match: &str,
-    timeout_secs: u64,
-    host: &str,
-    kind: BrowserKind,
-) -> Result<String> {
-    let auto = UIAutomation::new().map_err(|e| anyhow!("UI Automation unavailable: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
-    let mut last = String::new();
+    deadline: Instant,
+) -> Option<String> {
+    let mut prev: Option<String> = None;
     loop {
-        if let Ok(text) = read_once(&auto, window_match) {
-            match classify(&text) {
-                Reading::Json(body) => return Ok(body),
-                Reading::NotJson => {
-                    if !text.trim().is_empty() {
-                        last = text;
-                    }
-                }
+        if let Some(url) = read_omnibox(auto, window_match) {
+            if prev.as_deref() == Some(url.as_str()) {
+                return Some(url);
             }
+            prev = Some(url);
         }
         if Instant::now() >= deadline {
-            break;
+            return prev;
         }
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(POLL);
     }
-
-    if looks_like_login(&last) {
-        bail!(
-            "{host} answered the request with an HTML page, not JSON, so the session looks logged \
-             out. Log in to {host} in {} and try again.",
-            browser_name(kind)
-        );
-    }
-    bail!(
-        "could not read a complete JSON body for {host} from {}'s accessibility tree within {timeout_secs}s \
-         (read {} characters). The page may still be loading, the body may not be JSON, or the browser \
-         may not be exposing it to accessibility.",
-        browser_name(kind),
-        last.len()
-    )
 }
 
-/// One read: find the browser window whose title contains `window_match`, then the document element
-/// inside it, and return its full text from the Text pattern.
-///
-/// shortcut: on Chrome this read currently finds no document. In testing the window matched but UIA
-/// exposed only the browser frame, no page content (Chrome serves web content over IAccessible2 and
-/// its UIA support is limited; a background window is also throttled). The read step needs an
-/// IAccessible2 reader, or the target window kept foreground, before this works on Chrome. See ADR 0006.
-fn read_once(auto: &UIAutomation, window_match: &str) -> Result<String> {
+/// The address-bar URL, read from the browser frame that UIA does expose. Takes the first Edit
+/// control under the window whose text looks like a URL.
+fn read_omnibox(auto: &UIAutomation, window_match: &str) -> Option<String> {
     let window = auto
         .create_matcher()
         .contains_name(window_match)
         .control_type(ControlType::Window)
-        .timeout(500)
+        .timeout(400)
         .find_first()
-        .map_err(|e| anyhow!("no browser window matched {window_match:?}: {e}"))?;
-    let document = auto
+        .ok()?;
+    let edits = auto
         .create_matcher()
         .from(window)
-        .control_type(ControlType::Document)
-        .timeout(500)
-        .find_first()
-        .map_err(|e| anyhow!("no document in the window: {e}"))?;
-    let text: UITextPattern = document
-        .get_pattern()
-        .map_err(|e| anyhow!("document has no text pattern: {e}"))?;
-    let range = text
-        .get_document_range()
-        .map_err(|e| anyhow!("no document range: {e}"))?;
-    range
-        .get_text(-1)
-        .map_err(|e| anyhow!("reading the document text failed: {e}"))
+        .control_type(ControlType::Edit)
+        .timeout(400)
+        .find_all()
+        .ok()?;
+    edits.iter().find_map(edit_url_value)
+}
+
+/// The URL an Edit control holds, if it looks like one. The omnibox exposes the current URL as its
+/// ValuePattern value, or on some builds as its Name.
+fn edit_url_value(e: &UIElement) -> Option<String> {
+    let looks_url = |s: &str| {
+        let t = s.trim();
+        t.starts_with("view-source:") || t.starts_with("http://") || t.starts_with("https://")
+    };
+    if let Ok(p) = e.get_pattern::<UIValuePattern>()
+        && let Ok(v) = p.get_value()
+        && looks_url(&v)
+    {
+        return Some(v.trim().to_owned());
+    }
+    if let Ok(name) = e.get_name()
+        && looks_url(&name)
+    {
+        return Some(name.trim().to_owned());
+    }
+    None
+}
+
+/// Wait for the clipboard to change from `sentinel` to a non-empty value, or time out.
+fn wait_for_clipboard(clip: &mut Clipboard, sentinel: &str, deadline: Instant) -> Option<String> {
+    loop {
+        std::thread::sleep(POLL);
+        if let Ok(text) = clip.get_text()
+            && text != sentinel
+            && !text.trim().is_empty()
+        {
+            return Some(text);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+    }
 }
 
 /// First existing executable for `kind` among its standard install locations.

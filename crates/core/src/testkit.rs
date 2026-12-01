@@ -17,6 +17,10 @@ use tokio::net::TcpListener;
 pub const SESSION_VALUE: &str = "sid-7c1f0e";
 pub const PERSISTENT_VALUE: &str = "keep-91ad4b";
 
+/// A fixed JSON body served at `/plant`, for the screen method's manual read check: the captured
+/// body should equal this exactly.
+pub const PLANT_BODY: &str = "{\"ssoxy_screen_probe\":\"ok\"}";
+
 pub struct FakeUpstream {
     pub port: u16,
 }
@@ -108,6 +112,11 @@ async fn serve(
                 .body(Full::new(Bytes::from(json.to_string())))
                 .unwrap()
         }
+        (&Method::GET, "/plant") => Response::builder()
+            .status(200)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(PLANT_BODY)))
+            .unwrap(),
         (&Method::GET, "/stream") => Response::builder()
             .status(200)
             .header(header::CONTENT_TYPE, "text/event-stream")

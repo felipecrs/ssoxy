@@ -1,18 +1,18 @@
 //! The screen method: fetch one authenticated GET through the user's own browser by driving its
-//! address bar, and read the response body from the OS accessibility tree. See
+//! address bar, and read the response body off the clipboard. See
 //! [ADR 0006](../../../docs/adr/0006-screen-automation.md).
 //!
 //! This never reads the cookie. It types `view-source:<url>` into the address bar; the browser
-//! sends the `HttpOnly` session cookie itself, as it would for any navigation; and the rendered
-//! raw body is read back from the accessibility tree (UI Automation `TextPattern`), not from
-//! pixels. `HttpOnly` blocks `document.cookie`, not the cookie being sent, which is why this
-//! works without ever touching the cookie store.
+//! sends the `HttpOnly` session cookie itself, as it would for any navigation; and the raw body is
+//! copied with the browser's own Ctrl+A/Ctrl+C and read off the clipboard, not from pixels.
+//! `HttpOnly` blocks `document.cookie`, not the cookie being sent, which is why this works without
+//! ever touching the cookie store. Chrome does not expose the page body to UI Automation, but the
+//! browser frame is, so the omnibox URL is read from UIA to confirm the page and settle the load.
 //!
 //! The envelope is narrow and honest: GET only (the address bar cannot POST, set headers or send
-//! a body), body only (no status line, no response headers), one request at a time, and slow.
-//! The prototype is Windows only and validates JSON bodies, so a bad or partial read is caught by
-//! `serde_json` rather than trusted blind. It does not yet work on Chrome: see the read-blocker
-//! note in `windows.rs` and ADR 0006.
+//! a body), body only (no status line, no response headers), one request at a time, slow, and it
+//! steals keyboard focus while it runs. The prototype is Windows only and validates JSON bodies, so
+//! a bad or partial read is caught by `serde_json` rather than trusted blind.
 use anyhow::Result;
 use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
@@ -42,8 +42,17 @@ pub struct ScreenOptions {
     pub window: Option<String>,
 }
 
+/// The outcome of one screen fetch.
+pub enum Fetched {
+    /// The response body, read intact (validated as JSON).
+    Body(String),
+    /// The site answered with a login page, or the browser ended up on another host: the session
+    /// is logged out. The Upstream turns this into the proxy's expiry path, never a body.
+    LoggedOut,
+}
+
 /// Fetch `target` through the browser and return its validated body. Blocking.
-pub fn fetch(target: &Url, opts: &ScreenOptions) -> Result<String> {
+pub fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     #[cfg(windows)]
     {
         windows::fetch(target, opts)
@@ -93,6 +102,65 @@ pub fn looks_like_login(body: &str) -> bool {
     head.starts_with("<!doctype html") || head.starts_with("<html") || head.contains("<html")
 }
 
+/// One clipboard read reduced to a decision, with no browser involved so it can be tested directly.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Read {
+    /// Valid JSON: the body arrived intact.
+    Body(String),
+    /// An HTML page where JSON was expected: the session is logged out.
+    LoggedOut,
+    /// Empty, truncated or otherwise not JSON: the read did not complete and is not trusted.
+    Incomplete,
+}
+
+/// Interpret the text copied from a `view-source:` page. JSON is the integrity check (a session
+/// read carries no checksum); an HTML page is how a logged-out session shows up (the site answered
+/// the GET with its login page); anything else is an incomplete read.
+pub fn interpret(copied: &str) -> Read {
+    match classify(copied) {
+        Reading::Json(body) => Read::Body(body),
+        Reading::NotJson if looks_like_login(copied) => Read::LoggedOut,
+        Reading::NotJson => Read::Incomplete,
+    }
+}
+
+/// The inner URL of a `view-source:` omnibox value, or `None` when the omnibox is not showing a
+/// view-source page (a plain URL means the view-source navigation did not take, or it redirected).
+fn inner_url(omnibox: &str) -> Option<&str> {
+    omnibox.trim().strip_prefix("view-source:")
+}
+
+/// Whether the omnibox shows the `view-source:` page for `target` (same scheme, host, port, path
+/// and query, normalized). The read is trusted only when this holds, so a plain page, a stale
+/// previous page or a login redirect to another host is caught before the body is read, not after.
+pub fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
+    inner_url(omnibox)
+        .and_then(|u| Url::parse(u).ok())
+        .is_some_and(|shown| same_resource(target, &shown))
+}
+
+fn same_resource(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+        && a.path().trim_end_matches('/') == b.path().trim_end_matches('/')
+        && a.query() == b.query()
+}
+
+/// A unique marker to place on the clipboard before the copy. If the browser's copy silently does
+/// nothing, the marker is still there afterward, so a failed copy is caught instead of returning
+/// whatever was on the clipboard before (which could be a previous request's body).
+pub fn clipboard_sentinel() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("ssoxy-view-source-pending-{nanos}-{seq}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +195,55 @@ mod tests {
         assert!(looks_like_login("  <html><body>Sign in</body></html>"));
         assert!(!looks_like_login("{\"user\":\"ada\"}"));
         assert!(!looks_like_login("plain text, not html"));
+    }
+
+    #[test]
+    fn interpret_maps_a_read_to_a_decision() {
+        assert_eq!(
+            interpret("  {\"ok\":true}  "),
+            Read::Body("{\"ok\":true}".to_owned())
+        );
+        assert_eq!(interpret("<!DOCTYPE html><html>sign in"), Read::LoggedOut);
+        assert_eq!(interpret("{\"ok\":tr"), Read::Incomplete); // truncated copy
+        assert_eq!(interpret(""), Read::Incomplete); // empty clipboard
+    }
+
+    #[test]
+    fn omnibox_must_show_the_requested_view_source_page() {
+        let target = Url::parse("http://127.0.0.1:54321/echo?x=1").unwrap();
+        // Exactly the page requested, with the view-source prefix the omnibox shows.
+        assert!(omnibox_shows(
+            &target,
+            "view-source:http://127.0.0.1:54321/echo?x=1"
+        ));
+        // Trailing whitespace and a redundant trailing slash on the path still match.
+        assert!(omnibox_shows(
+            &Url::parse("https://app.example.com/").unwrap(),
+            " view-source:https://app.example.com "
+        ));
+        // A login redirect to another host does not match: treated as logged out, not a body.
+        assert!(!omnibox_shows(
+            &target,
+            "view-source:https://sso.example.com/login"
+        ));
+        // A different path (a stale previous page) does not match.
+        assert!(!omnibox_shows(
+            &target,
+            "view-source:http://127.0.0.1:54321/other"
+        ));
+        // A plain (non view-source) page does not match, so a half-finished navigation is rejected.
+        assert!(!omnibox_shows(&target, "http://127.0.0.1:54321/echo?x=1"));
+    }
+
+    #[test]
+    fn sentinel_is_unique_and_never_looks_like_a_body() {
+        let a = clipboard_sentinel();
+        let b = clipboard_sentinel();
+        assert_ne!(a, b);
+        assert_eq!(interpret(&a), Read::Incomplete);
+        assert!(!omnibox_shows(
+            &Url::parse("http://127.0.0.1:1/x").unwrap(),
+            &a
+        ));
     }
 }
