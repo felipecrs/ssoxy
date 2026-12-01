@@ -229,10 +229,10 @@ So ssoxy works around the browser's copy:
 - With Windows' cloud clipboard set to "Automatically sync text that I copy", Windows uploads a
   copy without a marker as soon as it lands, before ssoxy can touch it. The capture refuses to run
   then and says how to switch to "Manually sync" or off. It reads the sync switch from WinRT's
-  `Clipboard.IsRoamingEnabled` and the automatic choice from `CloudClipboardAutomaticUpload` under
-  `HKCU\Software\Microsoft\Clipboard` (1 for automatic, 0 for manual; a missing value counts as
-  automatic, and so does a WinRT call that fails). That value is not documented by Microsoft; it is
-  what the Settings page writes, as several Windows guides describe. Not verified on a device
+  `Clipboard.IsRoamingEnabled` (or, if that call fails, `EnableCloudClipboard`) and the automatic
+  choice from `CloudClipboardAutomaticUpload` under `HKCU\Software\Microsoft\Clipboard` (1 for
+  automatic, 0 for manual; a missing value counts as automatic). Those values are not documented
+  by Microsoft; they are what the Settings page writes, as several Windows guides describe. Not verified on a device
   signed in to a Microsoft account; in the VM, sync is off and `IsRoamingEnabled` answers false.
 - It reads the command as soon as it differs from the sentinel (polled every 100 ms) and clears the
   clipboard right after, even when the capture fails.

@@ -515,25 +515,24 @@ fn delete_from_history(mut pending: Vec<String>) -> windows::core::Result<usize>
     }
 }
 
-/// Whether Windows uploads every copy to the cloud clipboard ([`uploads_every_copy`]). Unknown
-/// counts as yes: the capture refuses to run then, so the session's cookies never go to the cloud.
+/// Whether Windows uploads every copy to the cloud clipboard ([`uploads_every_copy`]). Sync is on
+/// when WinRT's `Clipboard.IsRoamingEnabled` says so, which also covers the machine policy; if that
+/// call fails, the user's `EnableCloudClipboard` setting decides.
 pub fn cloud_clipboard_uploads_copies() -> bool {
     use windows::ApplicationModel::DataTransfer::Clipboard;
     let (done, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = done.send(sta().and_then(|()| Clipboard::IsRoamingEnabled()));
     });
+    let key = windows::core::w!(r"Software\Microsoft\Clipboard");
     let roaming = answer
         .recv_timeout(Duration::from_secs(5))
         .ok()
         .and_then(Result::ok)
-        .unwrap_or(true);
+        .unwrap_or_else(|| user_dword(key, windows::core::w!("EnableCloudClipboard")) == Some(1));
     uploads_every_copy(
         roaming,
-        user_dword(
-            windows::core::w!(r"Software\Microsoft\Clipboard"),
-            windows::core::w!("CloudClipboardAutomaticUpload"),
-        ),
+        user_dword(key, windows::core::w!("CloudClipboardAutomaticUpload")),
     )
 }
 
