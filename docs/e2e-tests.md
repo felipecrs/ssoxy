@@ -116,8 +116,6 @@ cases; keep them on these helpers, and take the lock before anything else that m
 
 ## Limitations
 
-- `ssoxy-capture` runs on Windows and macOS only, so its cases do too; `ssoxy-ui`'s also run on
-  Linux ([below](#linux-wayland)).
 - They read small JSON bodies only; `view-source:` of a large page is slow, and the read is validated
   by a JSON parse.
 - Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
@@ -192,9 +190,9 @@ A hosted macOS runner has none of these problems, so that is where the macOS dri
 
 ## Linux (Wayland)
 
-On Linux, `ssoxy-ui`'s cases run in a Wayland desktop container, one image per desktop, with the
-test binary and the binaries under test mounted in. No VM or KVM is needed: a Wayland desktop runs in
-an ordinary container. `ssoxy-capture`'s cases are left out on Linux until its driver exists.
+On Linux the same cases, `ssoxy-capture`'s included, run in a Wayland desktop container, one image
+per desktop, with the test binary and the binaries under test mounted in. No VM or KVM is needed: a
+Wayland desktop runs in an ordinary container.
 
 ```sh
 mise run e2e:wayland gnome   # or kde; arguments after the desktop go to the tests
@@ -223,12 +221,14 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
   answers the RemoteDesktop portal's dialog through the dialog's accessibility tree, as a screen
   reader user would: GNOME's needs "Allow Remote Interaction" turned on before "Share", KDE's has
   "Approve". It logs every dialog it answers, and the output ends with that log, so a run shows the
-  dialog came up once and the restore token covered every later read.
+  dialog came up once per binary (`ssoxy-ui`, `ssoxy-capture`) and the restore token covered every
+  later read or capture.
 - Chrome's sandbox needs namespaces that Docker's default seccomp profile blocks, so the containers
   run with `--security-opt seccomp=unconfined`. Without it, Chrome died at start and the typed URL
   went to whatever had the focus, which in the KDE image was KRunner.
-- The attach-mode case starts its browser with `ACCESSIBILITY_ENABLED=1`, standing in for a user who
-  turned accessibility on, which attach mode needs on Linux.
+- The attach-mode cases, `ssoxy-ui`'s and `ssoxy-capture`'s, start their browser with
+  `ACCESSIBILITY_ENABLED=1`, standing in for a user who turned accessibility on, which attach mode
+  needs on Linux.
 - `SSOXY_E2E_UBUNTU_MIRROR` points the GNOME image at another Ubuntu mirror. On 2026-12-01
   `archive.ubuntu.com` timed out from containers, locally and on GitHub's runners, so CI passes the
   Azure mirror the runner itself uses.

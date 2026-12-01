@@ -243,7 +243,9 @@ page over the accessibility bus, never the clipboard, so launch mode starts the 
 accessibility on. Attach mode drives the browser you already run, which has to have started with
 accessibility on (on GNOME, `gsettings set org.gnome.desktop.interface toolkit-accessibility true`,
 then restart the browser); ssoxy refuses otherwise. It types only while that browser's window is the
-active one, and stops if focus moves. See [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
+active one, and stops if focus moves. `ssoxy-capture` works the same way on Linux, with its own
+dialog the first time, and reads the session from DevTools over the accessibility bus too. See
+[ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
 When ssoxy finds no session, it stops and lists every profile it checked and what went
 wrong with each. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
@@ -293,8 +295,6 @@ ssoxy-extension = { version = "latest", matching = "ssoxy-extension" }
 
 `ssoxy-ui` and `ssoxy-capture` are left out above. Add them the same way, for example with an
 `ssoxy-ui` alias and an `ssoxy-ui = { version = "latest", matching = "ssoxy-ui" }` entry.
-`ssoxy-capture` is packaged for Windows and macOS only, so on Linux mise would find no matching asset
-for it and fail.
 
 With Cargo, from source, name the method's crate:
 
@@ -331,13 +331,15 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-capture` (experimental): copy the session once on screen, in your own browser, through its
   DevTools ("Copy as cURL" on the page's request), then replay it for every method, not only GET. It
   gets `HttpOnly` cookies without reading the cookie store, but only the ones the browser sends to the
-  capture URL, and it needs DevTools allowed and in English. Windows and macOS (where it needs the
-  Accessibility permission). It drives DevTools with keystrokes and the accessibility tree, not the
-  mouse, and takes the keyboard for a few seconds at start and on expiry, after a
-  [notification](#notifications) warns you. The copied command passes through the clipboard as the
-  `ssoxy-ui` read does, with the same cleanup, and on Windows the capture refuses to run while every
-  copy is synced to the cloud clipboard; see
-  [ADR 0007](docs/adr/0007-visible-cookie-capture.md).
+  capture URL, and it needs DevTools allowed and in English. Windows, macOS (where it needs the
+  Accessibility permission) and Linux on Wayland (GNOME and KDE Plasma). It drives DevTools with
+  keystrokes and the accessibility tree, not the mouse, and takes the keyboard for a few seconds at
+  start and on expiry, after a [notification](#notifications) warns you. On Windows and macOS the
+  copied command passes through the clipboard as the `ssoxy-ui` read does, with the same cleanup,
+  and on Windows the capture refuses to run while every copy is synced to the cloud clipboard. On
+  Linux it reads the request's `Cookie` header from DevTools over the accessibility bus instead, and
+  the clipboard is never involved; see [ADR 0007](docs/adr/0007-visible-cookie-capture.md) and
+  [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
 binaries and how a method plugs in.
@@ -364,7 +366,7 @@ never against your own browser. A hosted Windows runner won't deliver the keystr
 window, so the live read runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles
 and lints the harness. All five cases pass there, locally and on the Ubuntu KVM runner. On macOS the
 same cases, plus a macOS-only attach case, run directly on a hosted macOS runner, a real Mac whose
-image already grants Accessibility to the runner, and pass there too. On Linux, `ssoxy-ui`'s cases
+image already grants Accessibility to the runner, and pass there too. On Linux the same cases
 run in Wayland desktop containers, a headless GNOME Shell and linuxserver.io's KDE webtop, through
 Docker (in WSL on Windows) and on an Ubuntu runner, and pass on both. See
 [docs/e2e-tests.md](docs/e2e-tests.md).

@@ -1,7 +1,7 @@
 # ADR 0007: Copy the session on screen through the browser's own DevTools
 
-Status: proposed (2026-12-01). Ships as the experimental `ssoxy-capture` binary, for Windows and
-macOS.
+Status: proposed (2026-12-01). Ships as the experimental `ssoxy-capture` binary, for Windows, macOS
+and Linux on Wayland (ADR 0009).
 
 ## Context
 
@@ -290,7 +290,7 @@ and a copy without cookies is treated as not logged in, never as success.
 
 ## Limits
 
-- Windows and macOS, and Chromium browsers only. Linux is not built.
+- Windows, macOS and Linux on Wayland (GNOME and KDE Plasma, ADR 0009), and Chromium browsers only.
 - It turns on Chrome's web-content accessibility for the capture, which a screen reader would also
   do. On macOS it needs the Accessibility permission for the app it runs from (`enigo` shows the
   system prompt), and attach mode turns web-content accessibility back off afterwards. On Windows
@@ -299,11 +299,15 @@ and a copy without cookies is treated as not logged in, never as success.
   some CPU and memory. Chrome has code to drop it from contents hidden for about five minutes
   (`AccessibilityDisabler` in `browser_accessibility_state_impl.cc`), but only behind the
   `ProgressiveAccessibilityPhase2` feature and never for visible contents, and whether that is on in
-  a given Chrome is not something ssoxy can tell.
+  a given Chrome is not something ssoxy can tell. On Linux the browser joins the accessibility bus
+  only when accessibility is on at its start: launch mode starts it that way, and attach mode needs
+  the user's browser started that way, and says so otherwise (ADR 0009).
 - The menu items are found by their English names ("Copy", "Copy as cURL (bash)"). DevTools follows the
-  browser's UI language, so a localized DevTools fails with an error that says so.
+  browser's UI language, so a localized DevTools fails with an error that says so. On Linux, where
+  no menu is used, the Headers pane's "Request URL" label is matched in English instead.
 - It takes the keyboard for a few seconds at start and again on each refresh: about 5 seconds per
-  capture in the Windows VM and about 10 on the macOS runner, browser start included, where the
+  capture in the Windows VM, about 10 on the macOS runner and about 6 in the Linux containers,
+  browser start included, where the
   right-click scan took about 30 on Windows (numbers under [Verification](#verification)). Typing
   or clicking elsewhere meanwhile can break the capture; the foreground checks then stop it rather
   than type into the wrong window. A notification warns 5 seconds before each capture and reports
@@ -320,7 +324,8 @@ and a copy without cookies is treated as not logged in, never as success.
   reports that it found no request. On Windows a sort the user saved can also put a subframe's
   navigation, another `document` row, before the page's own.
 - It leaves DevTools set to the Network panel (DevTools remembers the last panel).
-- The command passes through the clipboard for a moment ([above](#the-clipboard)). ssoxy clears the
+- On Windows and macOS the command passes through the clipboard for a moment
+  ([above](#the-clipboard)); on Linux nothing does. ssoxy clears the
   clipboard after reading it, so whatever the user had copied before is gone, and on Windows asks
   clipboard history to delete the copy, which is not verified on a desktop yet. Any program watching
   the clipboard during the copy can see the command, as with any copy, and macOS offers no way to
@@ -374,6 +379,52 @@ with a scripted probe before the backend was written, and it ports with these di
   3 seconds. On the runner Chrome updated itself mid-run, and the running browser's executable path
   then was gone or pointed at the moved-away old bundle, so a process also counts when its name is
   the app's.
+
+## On Linux (Wayland)
+
+The same flow runs on Wayland desktops, with the input and reading pieces of ADR 0009, and these
+differences:
+
+- Keys go through the desktop's RemoteDesktop portal as keysyms: Ctrl+L, F12, Ctrl+Shift+P,
+  Shift+F5, and Ctrl+Shift+W to close the window attach mode opened. Before every burst of keys the
+  browser's frame must carry AT-SPI's `active` state, which stands in for the foreground checks.
+- DevTools is on AT-SPI as a web document under the browser's frame, whose `URI` attribute starts
+  with `devtools://`. Chromium reports each element's CSS classes as its `class` attribute, so the
+  waits are the Windows ones, found by class: the panel tabs, the command menu, its selected entry
+  reading "Show Network Panel" before Enter, and the Network panel's root.
+- The page's URL is read from its document once it has loaded. A page on another origin is reported
+  as logged out right there, before the reload.
+- The row is found by name, as on macOS: a table cell with class `name-column` whose accessible name
+  ends with the name DevTools gives the page's request (Chrome 158 on GNOME reads "Document echo",
+  Chromium 156 on KDE reads "busy"). AT-SPI's `click` action on that cell selects the row, with no
+  pointer and no context menu. The click counts once the Headers pane's General section shows the
+  page's URL as its "Request URL", and is tried again otherwise: on a busy page a click on a row
+  DevTools had just redrawn opened nothing, and 1 KDE run in 3 then waited out its timeout.
+- No clipboard. Selecting the row opens its Headers pane, and the request's `Cookie` header is read
+  there over AT-SPI: the `header-name` element that reads `cookie`, and the node after it, once
+  User-Agent is in. So the session never lands on the clipboard, where KDE's clipboard history
+  (Klipper, on by default) would keep it, and there is nothing to clear afterwards.
+- A busy page's row is brought back the Windows way, with the grid focused (AT-SPI `GrabFocus`) and
+  Down, but only once every row on screen is new since the reload. Sent sooner, Down left the grid
+  marked as having a selection with no selected row on screen, so no second Down was sent and the
+  log went on following new requests: on KDE that failed 6 runs in 6.
+- Attach mode asks the running browser for a new window by starting its launcher with
+  `--new-window` (and `--user-data-dir`), which hands the request to the running instance. The new
+  window is the browser frame that was not there before and has become active. The running browser
+  must be on AT-SPI, which ssoxy-ui's attach mode needs too (ADR 0009).
+- Per capture, browser start included, as the capture cases print it, in the e2e containers on
+  2026-12-01 (Docker in WSL 2), 3 full-suite runs per desktop, all 8 cases passing in each. Median,
+  with the range. The first capture of a run also waits for the portal's consent dialog, and the
+  no-session case reads the headers once more after a second before it gives up:
+
+  | Case | GNOME 50, Chrome 158 | KDE Plasma 6.6, Chromium 156 |
+  |---|---|---|
+  | Launch, `/login` | 5.7 s (5.6 to 7.5) | 6.0 s (5.5 to 17.0) |
+  | Attach, `/redirect` | 5.7 s (5.6 to 7.4) | 6.5 s (5.6 to 12.1) |
+  | Busy page, `/busy` (20 requests a second) | 6.4 s (6.1 to 9.1) | 6.1 s (5.4 to 15.5) |
+  | No session, `/echo` | 9.5 s (9.4 to 10.8) | 10.1 s (9.7 to 12.1) |
+
+  The KDE maxima for launch, attach and the busy page all come from its third run.
 
 ## Verification
 

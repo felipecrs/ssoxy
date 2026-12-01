@@ -63,10 +63,11 @@ in constant time and removes the header before forwarding, so the site sees only
 
 ### The clipboard, for the screen methods
 
-`ssoxy-ui` and `ssoxy-capture` read what the browser copies: `ssoxy-ui` the response body,
-`ssoxy-capture` DevTools' "Copy as cURL" command, which holds the session cookies. The browser
-writes that copy, not ssoxy, so ssoxy cannot mark it the way a password manager marks a password.
-Chrome marks only password and incognito copies that way. What ssoxy does:
+On Windows and macOS, `ssoxy-ui` and `ssoxy-capture` read what the browser copies: `ssoxy-ui` the
+response body, `ssoxy-capture` DevTools' "Copy as cURL" command, which holds the session cookies.
+The browser writes that copy, not ssoxy, so ssoxy cannot mark it the way a password manager marks a
+password. Chrome marks only password and incognito copies that way. On Linux neither uses the
+clipboard ([below](#the-screen-methods-on-linux-wayland)). What ssoxy does:
 
 - It reads the copy as soon as it lands and clears the clipboard right after, even when the read
   fails. Whatever you had copied before is gone.
@@ -118,23 +119,28 @@ updates, so one Always Allow lasts. A self-signed certificate is enough for that
 Developer ID also clears the Gatekeeper warning. Releases are not signed with a stable
 identity yet, so expect the prompt after each update.
 
-## The screen method on Linux (Wayland)
+## The screen methods on Linux (Wayland)
 
-`ssoxy-ui` on Linux types through the desktop's RemoteDesktop portal and reads the browser over
-the accessibility bus (AT-SPI). See [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
+`ssoxy-ui` and `ssoxy-capture` on Linux type through the desktop's RemoteDesktop portal and read
+the browser over the accessibility bus (AT-SPI). See
+[ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
 - The desktop asks before ssoxy may type, in its own dialog, and ssoxy asks for the keyboard only,
   never the pointer or the screen. ssoxy never answers or hides that dialog.
 - To skip the dialog on later runs, ssoxy keeps the portal's restore token in
-  `$XDG_STATE_HOME/ssoxy/ssoxy-ui.remote-desktop-token` (by default under `~/.local/state`),
+  `$XDG_STATE_HOME/ssoxy/ssoxy-ui.remote-desktop-token` and
+  `$XDG_STATE_HOME/ssoxy/ssoxy-capture.remote-desktop-token` (by default under `~/.local/state`),
   readable by your user only. A program running as you that reads that file can start a keyboard
   session without the dialog, as the desktop's "remember" option intends. Delete the file to be
   asked again.
 - ssoxy types only while the browser's window is the active window, checked over AT-SPI before every
   burst of keys, and stops if focus moves. It presses Enter only once the address bar holds exactly
   the URL it typed.
-- Nothing goes through the clipboard on Linux: the page is read over AT-SPI, so no clipboard history
-  or manager (such as KDE's Klipper, on by default) ever sees the body.
+- Nothing goes through the clipboard on Linux: `ssoxy-ui` reads the page over AT-SPI, and
+  `ssoxy-capture` reads the request's `Cookie` header from DevTools' Headers pane over AT-SPI, so no
+  clipboard history or manager (such as KDE's Klipper, on by default) ever sees the body or the
+  session. While DevTools shows that header, any program of yours reading the browser over AT-SPI
+  could read it too, as it could read the page.
 - Attach mode needs the browser to have started with accessibility on. On a desktop with
   accessibility on, any program of yours can read other applications' windows over AT-SPI, as a
   screen reader does; ssoxy does not turn it on for you. Launch mode turns it on for the browser it

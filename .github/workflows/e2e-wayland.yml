@@ -2,8 +2,9 @@ name: e2e-wayland
 # Runs the screen methods' live cases end to end in Wayland desktop containers on a hosted Ubuntu
 # runner: a headless GNOME Shell with Google Chrome (e2e/linux/gnome.Dockerfile), and KDE Plasma
 # from linuxserver.io's webtop with Chromium (e2e/linux/kde.Dockerfile), each with its desktop
-# portal. ssoxy-ui types through the RemoteDesktop portal and reads the browser's window title,
-# address bar and page over AT-SPI, against the fake upstream with throwaway profiles. The portal's
+# portal. ssoxy-ui and ssoxy-capture type through the RemoteDesktop portal and read the browser
+# over AT-SPI (ssoxy-ui its window title, address bar and page; ssoxy-capture DevTools' Network panel
+# and the request's headers), against the fake upstream with throwaway profiles. The portal's
 # consent dialog is answered inside the container by e2e/linux/user.py, standing in for the user.
 # No VM and no KVM: the desktop is an ordinary container. See docs/e2e-tests.md.
 on:

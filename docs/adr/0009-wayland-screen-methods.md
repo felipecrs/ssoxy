@@ -1,8 +1,8 @@
 # ADR 0009: The screen methods on Linux, Wayland only
 
-Status: proposed (2026-12-01). `ssoxy-ui` has a Linux backend for Wayland desktops, verified end to
-end on GNOME and KDE Plasma in containers, locally and on CI. `ssoxy-capture`'s Linux backend is not
-written yet. X11 is out of scope.
+Status: proposed (2026-12-01). `ssoxy-ui` and `ssoxy-capture` have Linux backends for Wayland
+desktops, verified end to end on GNOME and KDE Plasma in containers, locally and on CI. X11 is out of
+scope.
 
 ## Context
 
@@ -37,6 +37,12 @@ window title, read the body, parse it as JSON) and swaps the means:
 2. Everything is read over AT-SPI: the browser window's title and whether it is the active window,
    the focused address bar and its text, and the view-source page's text. Nothing passes through
    the clipboard.
+
+`ssoxy-capture` on Linux keeps the flow of ADR 0007 (open DevTools, show the Network panel, hard-reload,
+find the page's request) with the same two pieces. Its one different step is the last: instead of
+copying the request as cURL and reading the clipboard, it selects the request's row and reads its
+`Cookie` header from DevTools' Headers pane over AT-SPI, so the session never touches the clipboard
+either. ADR 0007's "On Linux (Wayland)" section has the details.
 
 ### Input: the RemoteDesktop portal, with keysyms
 
@@ -109,16 +115,17 @@ The first read of a run starts the portal session, and the desktop shows its dia
 | KDE Plasma 6.6 (xdg-desktop-portal-kde 6.6.7) | "Remote Control" | "Approve" | "Allow restoring on future sessions", on by default |
 
 With the restore token, later sessions start without a dialog: in each e2e run, one dialog was
-answered for all the reads of all the separate `ssoxy-ui` processes the cases start, and deleting the
-token brought the dialog back, on both desktops. A refused dialog stops the read with an error that
-says so. Each read starts its own session and ends it when done, so the desktop shows that it is
-being controlled only while ssoxy types.
+answered for all the reads of all the separate `ssoxy-ui` processes the cases start, and one for all
+the captures of the `ssoxy-capture` processes, and deleting the token brought the dialog back, on
+both desktops. A refused dialog stops the read with an error that says so. Each read or capture
+starts its own session and ends it when done, so the desktop shows that it is being controlled only
+while ssoxy types.
 
 ## Support
 
 | Desktop | Status |
 |---|---|
-| GNOME 50 on Wayland, Google Chrome 158 | works; all `ssoxy-ui` e2e cases pass in a container, locally and on CI |
+| GNOME 50 on Wayland, Google Chrome 158 | works; all `ssoxy-ui` and `ssoxy-capture` e2e cases pass in a container, locally and on CI |
 | KDE Plasma 6.6 on Wayland, Chromium 156 | works; the same cases pass in linuxserver.io's webtop, locally and on CI |
 | Sway, Hyprland, river, labwc and other wlroots compositors | not supported: their portals (`xdg-desktop-portal-wlr`, `-hyprland`) have no RemoteDesktop interface; Hyprland's is an open pull request. ssoxy stops with an error naming the missing portal. |
 | COSMIC, Budgie, others with their own portal | not tested |
@@ -162,21 +169,26 @@ Measured while building this, and handled:
   and the typed URL landed in KRunner. The active-window check is what stops that now.
 - Keys reach the browser after the portal call returns, so the address bar is read until it holds
   the whole URL (within two seconds) rather than once.
+- GNOME drops the first key of each new RemoteDesktop session: the first `a` of a session never
+  reached the page, every later key did. Losing the Control of `Ctrl+L` would type a bare `l` into
+  the page, so each session spends its first key on a Shift tap, which types nothing. KDE does not
+  drop it; the Shift costs nothing there.
 - A navigation that commits just after `Ctrl+L` resets the address bar, which left attach mode's
   second read waiting for a selection that never came. `Ctrl+L` is pressed again every two seconds
   until the address bar takes it.
 
 ## Consequences
 
-- `ssoxy-ui` is packaged for Linux (x86_64 and aarch64). It links `ashpd` and `zbus` 6, behind
-  `cfg(target_os = "linux")`, and no other binary carries them. The AT-SPI proxies are written
+- `ssoxy-ui` and `ssoxy-capture` are packaged for Linux (x86_64 and aarch64). They link `ashpd`
+  and `zbus` 6 behind `cfg(target_os = "linux")`; `zbus` 6 is also what the desktop notifications
+  (ADR 0008) use, so there is one D-Bus stack. The AT-SPI proxies are written
   against `zbus` directly, because the `atspi` crate is on `zbus` 5 and would add a second D-Bus
   stack.
 - `ashpd`'s `remote_desktop` feature does not build without its `screencast` feature, so both are
   enabled; a TODO in `crates/ui/Cargo.toml` tracks it.
-- The restore token lets a later run start keyboard control without asking. It is stored for this
-  user only; SECURITY.md covers it.
-- `ssoxy-capture` on Linux is the next step: the same input and AT-SPI pieces, driving DevTools.
+- The restore token lets a later run start keyboard control without asking. Each binary keeps its
+  own, so `ssoxy-ui` and `ssoxy-capture` each ask once. It is stored for this user only;
+  SECURITY.md covers it.
 
 ## Sources
 
