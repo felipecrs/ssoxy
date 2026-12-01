@@ -87,7 +87,7 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
         leave_page(target, front, deadline)?;
     }
     front.ensure()?;
-    drive_address_bar(&view_source_url(target), front)?;
+    drive_address_bar(&view_source_url(target), front, deadline)?;
 
     // No page-load event is visible from outside, so a title that holds steady across two reads
     // is the heuristic for "the navigation finished", as on Windows.
@@ -143,7 +143,7 @@ fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
         return Ok(());
     }
     front.ensure()?;
-    drive_address_bar(LEAVE_URL, front)?;
+    drive_address_bar(LEAVE_URL, front, deadline)?;
     while window_title(front.pid).is_none_or(|t| view_source(&t)) {
         if Instant::now() >= deadline {
             bail!("the browser did not leave the view-source page it showed in time for the read");
@@ -209,13 +209,13 @@ fn command(enigo: &mut Enigo, key: char) -> Result<()> {
 /// Type `Cmd+L`, the URL, then Return into the frontmost window. The URL is typed only once `Cmd+L`
 /// has focused the address bar. Typing it takes a moment, so the browser is checked again before
 /// Return: a Return that lands in a terminal runs a command.
-fn drive_address_bar(url: &str, front: Front) -> Result<()> {
+fn drive_address_bar(url: &str, front: Front, deadline: Instant) -> Result<()> {
     let mut enigo = input()?;
     command(&mut enigo, 'l')?;
     // Vivaldi draws its interface as a web page, so its address bar sits under an `AXWebArea` like
     // any page's field, and the check cannot tell them apart there.
     if front.browser != BrowserKind::Vivaldi {
-        wait_for_address_bar(front.pid)?;
+        wait_for_address_bar(front.pid, deadline)?;
         // The address bar keeps its focus inside the browser after the user switches apps, so
         // check the front again after the wait.
         front.ensure()?;
@@ -233,8 +233,10 @@ fn drive_address_bar(url: &str, front: Front) -> Result<()> {
 /// in a web page. It is told apart by accessibility role, which no page can fake outside its
 /// `AXWebArea` and no language changes. A window with no address bar, such as DevTools, never gets
 /// there, so ssoxy stops before typing the URL into it.
-fn wait_for_address_bar(pid: i32) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(2);
+///
+/// The wait ends at the read's `deadline` (`--timeout`): a slow machine gets the whole budget, and
+/// a window with no address bar is still refused once it passes.
+fn wait_for_address_bar(pid: i32, deadline: Instant) -> Result<()> {
     loop {
         let seen = focus(pid);
         if matches!(&seen, Some((role, true)) if role == "AXTextField") {
@@ -566,5 +568,22 @@ fn browser_name(kind: BrowserKind) -> &'static str {
         BrowserKind::Brave => "Brave",
         BrowserKind::Chromium => "Chromium",
         BrowserKind::Vivaldi => "Vivaldi",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn address_bar_wait_lasts_until_the_deadline_it_is_given() {
+        limit_ax_wait();
+        // macOS PIDs stop at 99999, so no app has this one and nothing in it ever has focus.
+        let start = Instant::now();
+        let err = wait_for_address_bar(i32::MAX, start + Duration::from_secs(3)).unwrap_err();
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_secs(3), "gave up after {waited:?}");
+        assert!(waited < Duration::from_secs(5), "overran to {waited:?}");
+        assert!(err.to_string().contains("focus is on nothing"), "{err}");
     }
 }

@@ -325,15 +325,17 @@ experimental.
     longer be read: the hosted runner's Chrome updated itself mid-run, and attach mode reported it
     not running. The process name is the fallback then.
   - The frontmost check passes any window of the browser's process, including DevTools in its own
-    window, where `Cmd+L` may focus no address bar. So after `Cmd+L` both modes wait for the focus
-    to land on a text field, by accessibility role, whose parents reach the window without passing
-    an `AXWebArea`. A page cannot place a field outside its web area, a role is not localized, and a
-    walk that stops short counts as a page. Every read in the end-to-end tests passes the check. The
-    refusal is not a stable end-to-end case: an undocked DevTools window was refused in four runs
-    out of five, and in the fifth `Cmd+L` reached the inspected window's address bar, which the
-    check let through. The check proves a text field in the browser's own interface, which after
-    `Cmd+L` is the address bar; another such field that keeps focus through `Cmd+L` would pass. A Chrome `--app` window turned out to have a working address bar. Vivaldi
-    draws its interface as a web page, so the check is skipped for it; not tested.
+    window, where `Cmd+L` may focus no address bar. So after `Cmd+L` both modes wait, up to the
+    read's `--timeout`, for the focus to land on a text field, by accessibility role, whose parents
+    reach the window without passing an `AXWebArea`. A page cannot place a field outside its web
+    area, a role is not localized, and a walk that stops short counts as a page. Every read in the
+    end-to-end tests passes the check. The refusal is not a stable end-to-end case: an undocked
+    DevTools window was refused in four runs out of five, and in the fifth `Cmd+L` reached the
+    inspected window's address bar, which the check let through. The check proves a text field in
+    the browser's own interface, which after `Cmd+L` is the address bar; another such field that
+    keeps focus through `Cmd+L` would pass. A Chrome `--app` window turned out to have a working
+    address bar. Vivaldi draws its interface as a web page, so the check is skipped for it; not
+    tested.
   - The shortcuts need a Latin keyboard layout. `enigo` turns `l`, `a` and `c` into key codes through
     the active layout, and when that layout has no such key (Russian, Greek and other non-Latin
     layouts) it falls back to the A key, so Cmd+L and Cmd+C both become Cmd+A. With focus in the
