@@ -185,7 +185,8 @@ Measured while building this, and handled:
   against `zbus` directly, because the `atspi` crate is on `zbus` 5 and would add a second D-Bus
   stack.
 - `ashpd`'s `remote_desktop` feature does not build without its `screencast` feature, so both are
-  enabled; a TODO in `crates/ui/Cargo.toml` tracks it.
+  enabled until [ashpd#514](https://github.com/bilelmoussaoui/ashpd/issues/514) is fixed (a TODO in
+  `crates/ui/Cargo.toml` tracks it).
 - The restore token lets a later run start keyboard control without asking. Each binary keeps its
   own, so `ssoxy-ui` and `ssoxy-capture` each ask once. It is stored for this user only;
   SECURITY.md covers it.

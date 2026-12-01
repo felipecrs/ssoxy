@@ -4,8 +4,8 @@
 FROM lscr.io/linuxserver/webtop:ubuntu-kde@sha256:85f86b0848860a7807c419ca893dd977d930601c9d9a29a46f5b10653fe7825c
 # The tests drive the image's own Chromium (xtradeb's build): Google Chrome 158 aborts at start on
 # this Plasma, as its Qt 6 shim cannot load Qt 6.10's Wayland platform plugin.
-# TODO: drive Google Chrome here too once its Qt 6 abort is fixed; link the Chromium issue once it
-# is filed.
+# TODO: drive Google Chrome here too once its Qt 6 abort is fixed; the Chromium issue is not filed
+# yet (it needs the user's account on the Chromium tracker).
 ENV SSOXY_E2E_BROWSER=chromium
 # Chromium keeps its cookie key in the desktop's secret service, which a real login unlocks
 # (kwallet-pam). Nothing unlocks it here, and the first page load waits for it forever, so the

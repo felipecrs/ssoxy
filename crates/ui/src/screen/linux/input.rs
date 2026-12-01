@@ -72,7 +72,8 @@ impl Keyboard {
         // a session never reached the page, every later key did, and a Shift tap first fixed it).
         // Losing the Control of Ctrl+L would type a bare `l` into the page, so spend that first
         // key on Shift, which types nothing.
-        // TODO: link the GNOME issue once it is filed, and drop this when the fix ships.
+        // TODO: drop this once GNOME fixes it; the issue is not filed yet (it needs the user's
+        // GNOME GitLab account).
         keyboard.tap(SHIFT).await?;
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         Ok(keyboard)
