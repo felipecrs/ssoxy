@@ -18,19 +18,13 @@ on:
   workflow_dispatch:
 jobs:
   e2e:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Apple silicon and Intel, both macOS 26.
-        os: [macos-latest, macos-26-intel]
-    runs-on: ${{ matrix.os }}
+    # Apple silicon only: mise.toml's build cache (mr-boxington) ships no Intel macOS build, and the
+    # rust tool's mr_boxington option requires it, so `mise install` fails on macos-26-intel.
+    runs-on: macos-latest
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
-      # mise.toml's build cache (mr-boxington) ships no Intel macOS build, so mise install fails on
-      # the Intel runner. The cache only saves build time; this job runs without it.
-      MISE_DISABLE_TOOLS: mr-boxington
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -51,5 +45,5 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-macos-screen-${{ matrix.os }}
+          name: e2e-macos-screen
           path: ${{ runner.temp }}/screen.png

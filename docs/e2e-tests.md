@@ -113,9 +113,9 @@ missing.
 
 ## macOS
 
-On macOS the same cases, plus the macOS-only attach case, run directly on hosted GitHub macOS
-runners, one on Apple silicon and one on Intel (`.github/workflows/e2e-macos.yml`), with no VM. Such
-a runner is a real Mac with a logged-in desktop,
+On macOS the same cases, plus the macOS-only attach case, run directly on a hosted GitHub macOS
+runner on Apple silicon (`.github/workflows/e2e-macos.yml`), with no VM. That runner is a real Mac
+with a logged-in desktop,
 and its image already grants Accessibility to the runner agent and `/bin/bash` in the TCC database
 ([actions/runner-images](https://github.com/actions/runner-images/blob/main/images/macos/scripts/build/configure-tccdb-macos.sh)).
 That is the one grant the macOS read needs, to type and to read the window title. `ssoxy-ui` gets

@@ -284,9 +284,10 @@ experimental.
 - macOS reads the same way, with the Accessibility API (`AXUIElement`) in place of UI Automation:
   `enigo` types `Cmd+L`, the URL and Return, the page is confirmed from the window's accessible title,
   and the body is copied with `Cmd+A`/`Cmd+C` and read off the clipboard. The page body is never read
-  from the accessibility tree, so both systems share one read. The end-to-end cases pass on hosted
-  macOS runners (macOS 26, Apple silicon and Intel), which are Apple hardware with a logged-in desktop
-  whose image already grants Accessibility to the runner. Those runs measured:
+  from the accessibility tree, so both systems share one read. The end-to-end cases pass on a hosted
+  macOS runner (macOS 26 on Apple silicon), which is Apple hardware with a logged-in desktop whose
+  image already grants Accessibility to the runner. Intel Macs are built and linted, not run: the
+  repository's mise toolchain has no Intel macOS build of its build cache. Those runs measured:
   - The accessible title carries the browser name, as on Windows:
     `view-source:127.0.0.1:<port>/plant - Google Chrome`. The window's own title on macOS has no such
     suffix, but the accessible title adds ` - Google Chrome` and, for a named profile, ` - <profile>`. A view-source URL can hold ` - `
