@@ -28,6 +28,9 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
+      # mise.toml's build cache (mr-boxington) ships no Intel macOS build, so mise install fails on
+      # the Intel runner. The cache only saves build time; this job runs without it.
+      MISE_DISABLE_TOOLS: mr-boxington
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
