@@ -193,12 +193,6 @@ fn show_network_panel(
     opts: &CaptureOptions,
     step: Duration,
 ) -> Result<()> {
-    // The panel's root, there even while its log is empty (an empty log shows a placeholder
-    // instead of the request grid).
-    let panel = ["panel", "network"];
-    if devtools.find(ControlType::Group, &panel).is_some() {
-        return Ok(());
-    }
     confirm_foreground(devtools_window, opts)?;
     chord(&[Key::Control, Key::Shift], Key::Unicode('p'))?;
     devtools
@@ -219,8 +213,10 @@ fn show_network_panel(
         bail!("DevTools' command menu did not offer \"Show Network\" (is DevTools in English?)");
     }
     press(Key::Return)?;
+    // The panel's root, there even while its log is empty (an empty log shows a placeholder
+    // instead of the request grid).
     devtools
-        .wait(step, ControlType::Group, &panel)
+        .wait(step, ControlType::Group, &["panel", "network"])
         .map(|_| ())
         .ok_or_else(|| anyhow!("DevTools did not show the Network panel"))
 }

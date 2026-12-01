@@ -379,13 +379,13 @@ with a scripted probe before the backend was written, and it ports with these di
   2026-12-01. "Before" is master's binary (the right-click scan) under the same test build; "after"
   is the UI Automation route. Median of the runs, with the range:
 
-  | Case | Before (2 runs) | After (4 runs) |
+  | Case | Before (2 runs) | After (5 runs) |
   |---|---|---|
   | Launch, `/login` | 29.1 s (23.8 to 34.3) | 5.4 s (5.2 to 11.5) |
-  | Attach, `/redirect` | 26.0 s (23.9 to 28.1) | 4.6 s (4.1 to 6.2) |
-  | No session, `/echo` | 32.2 s (22.0 to 42.3) | 7.6 s (6.8 to 13.2) |
+  | Attach, `/redirect` | 26.0 s (23.9 to 28.1) | 4.5 s (4.1 to 6.2) |
+  | No session, `/echo` | 32.2 s (22.0 to 42.3) | 7.5 s (6.5 to 13.2) |
 
-  The after runs passed all 12 capture cases, and the 3 full-suite runs among them all 7 cases each.
+  The after runs passed all 15 capture cases, and the 4 full-suite runs among them all 7 cases each.
   The before runs passed 5 of 6: one stopped with "DevTools closed during the capture". On the
   hosted macOS runner, where the flow did not change, the 8 cases took 85 s on master and 90 s on
   this branch.
