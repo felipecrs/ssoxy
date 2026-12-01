@@ -1,0 +1,35 @@
+name: e2e-wayland
+# Runs the screen methods' live cases end to end in a Wayland desktop container on a hosted Ubuntu
+# runner: a headless GNOME Shell with the desktop portal and Chrome (e2e/linux/gnome.Dockerfile).
+# ssoxy-ui types through the RemoteDesktop portal and reads Chrome's window title, address bar and
+# page over AT-SPI, against the fake upstream with throwaway profiles. The portal's consent dialog
+# is answered inside the container by e2e/linux/user.py, standing in for the user. No VM and no KVM:
+# the desktop is an ordinary container. See docs/e2e-tests.md.
+on:
+  pull_request:
+    paths:
+      - crates/core/**
+      - crates/ui/**
+      - crates/capture/**
+      - e2e/**
+      - Cargo.lock
+      - xtask/**
+      - .github/workflows/e2e-wayland.yml
+  workflow_dispatch:
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        desktop: [gnome]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      # Builds ssoxy-ui, ssoxy-capture and the tests, builds the desktop image, and runs the tests in
+      # it. GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
+      - run: mise run e2e:wayland ${{ matrix.desktop }}

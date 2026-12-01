@@ -31,13 +31,90 @@ const REGISTER_LOGON_SCRIPT: &str = r#"reg add HKLM\Software\Microsoft\Windows\C
 
 fn main() -> Result {
     let mut args = env::args().skip(1);
-    match args.next().as_deref() {
-        Some("e2e") => {
-            let code = e2e(&args.collect::<Vec<_>>())?;
-            std::process::exit(code)
+    let code = match (args.next().as_deref(), args.next()) {
+        (Some("e2e"), first) => e2e(&first.into_iter().chain(args).collect::<Vec<_>>())?,
+        (Some("e2e-wayland"), Some(desktop)) => e2e_wayland(&desktop, &args.collect::<Vec<_>>())?,
+        _ => {
+            return Err(
+                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome> [test arguments]"
+                    .into(),
+            );
         }
-        _ => Err("usage: cargo xtask e2e [test arguments]".into()),
-    }
+    };
+    std::process::exit(code)
+}
+
+/// Runs the screen-method tests in a Wayland desktop container (`e2e/linux/<desktop>.Dockerfile`)
+/// and returns their exit code. The binaries are Linux builds: native on a Linux host, built in WSL
+/// with the repository's mise toolchain on Windows, where Docker runs too. See docs/e2e-tests.md.
+fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
+    let sh = Shell::new()?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    sh.change_dir(root);
+    let linux = Linux::new(&sh)?;
+    let repo = match &linux.wsl {
+        Some(_) => linux
+            .cmd("wslpath")
+            .args([
+                "-a",
+                root.to_str().ok_or("the repository path is not UTF-8")?,
+            ])
+            .read()?,
+        None => root.display().to_string(),
+    };
+    let cargo = |args: &str| -> Cmd<'_> {
+        match &linux.wsl {
+            // A target directory of its own on WSL's disk: one in the Windows checkout would be slow
+            // and shared with the Windows builds.
+            Some(_) => linux.cmd("bash").args([
+                "-lc",
+                &format!(
+                    "cd '{repo}' && CARGO_TARGET_DIR=\"$HOME/.cache/ssoxy-e2e/linux-target\" \
+                     mise exec -- cargo {args} --message-format=json-render-diagnostics"
+                ),
+            ]),
+            None => sh
+                .cmd("cargo")
+                .args(args.split(' '))
+                .arg("--message-format=json-render-diagnostics"),
+        }
+    };
+    let ui = built_executable(cargo("build --package ssoxy-ui --locked"), "ssoxy-ui")?;
+    let capture = built_executable(
+        cargo("build --package ssoxy-capture --locked"),
+        "ssoxy-capture",
+    )?;
+    let tests = built_executable(
+        cargo("test --package ssoxy-e2e --locked --no-run"),
+        "screen",
+    )?;
+
+    let image = format!("ssoxy-e2e-{desktop}");
+    let context = format!("{repo}/e2e/linux");
+    linux
+        .cmd("docker")
+        .args(["build", "--quiet", "--tag", &image])
+        .args([
+            "--file",
+            &format!("{context}/{desktop}.Dockerfile"),
+            &context,
+        ])
+        .ignore_stdout()
+        .run()?;
+    let mount = |from: &Path, to: &str| format!("{}:{to}:ro", from.display());
+    let run = linux
+        .cmd("docker")
+        .args(["run", "--rm", "--shm-size", "1g"])
+        // Chrome's sandbox needs the namespaces a default seccomp profile blocks in a container.
+        .args(["--security-opt", "seccomp=unconfined"])
+        .args(["--env", "CI=1", "--env", "SSOXY_UI_BIN=/e2e/ssoxy-ui"])
+        .args(["--env", "SSOXY_CAPTURE_BIN=/e2e/ssoxy-capture"])
+        .args(["--volume", &mount(&ui, "/e2e/ssoxy-ui")])
+        .args(["--volume", &mount(&capture, "/e2e/ssoxy-capture")])
+        .args(["--volume", &mount(&tests, "/e2e/screen")])
+        .args([image.as_str(), "/e2e/screen"])
+        .args(test_args);
+    Ok(Command::from(run).status()?.code().unwrap_or(1))
 }
 
 /// Returns the tests' exit code.

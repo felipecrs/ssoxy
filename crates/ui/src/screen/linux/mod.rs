@@ -232,9 +232,7 @@ impl Driver<'_> {
     async fn drive_address_bar(&self, url: &str) -> Result<()> {
         let mut shown = String::new();
         for _ in 0..3 {
-            self.window.ensure(self.a11y).await?;
-            self.keys.ctrl('l').await?;
-            let bar = self.wait_for_address_bar().await?;
+            let bar = self.focus_address_bar().await?;
             self.window.ensure(self.a11y).await?;
             self.keys.type_text(url).await?;
             shown = self.typed_text(&bar, url).await;
@@ -270,12 +268,20 @@ impl Driver<'_> {
         }
     }
 
-    /// Wait for `Ctrl+L` to focus the address bar and select its text: a focused entry in the
-    /// browser's own interface, not in a web page. A window with no address bar (DevTools, an
+    /// Press `Ctrl+L` and wait for it to focus the address bar and select its text: a focused entry
+    /// in the browser's own interface, not in a web page. A window with no address bar (DevTools, an
     /// installed web app) never gets there, so nothing is typed into it. The selection tells that
-    /// `Ctrl+L` itself has landed, even when the address bar had the focus already.
-    async fn wait_for_address_bar(&self) -> Result<Node> {
+    /// `Ctrl+L` itself has landed, even when the address bar had the focus already. A page that
+    /// commits just after `Ctrl+L` resets the address bar, so the key is pressed again every two
+    /// seconds, until the read's deadline.
+    async fn focus_address_bar(&self) -> Result<Node> {
+        let mut pressed: Option<Instant> = None;
         loop {
+            if pressed.is_none_or(|p| p.elapsed() >= Duration::from_secs(2)) {
+                self.window.ensure(self.a11y).await?;
+                self.keys.ctrl('l').await?;
+                pressed = Some(Instant::now());
+            }
             if let Some(bar) = focused_entry(self.a11y, &self.window.frame).await
                 && self.a11y.all_selected(&bar).await.unwrap_or(false)
             {

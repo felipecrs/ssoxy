@@ -14,7 +14,8 @@ use std::time::Duration;
 
 /// `ssoxy-capture`, the visible-capture method, drives the same browser the same way, so its
 /// cases share this test binary, the harness guard and the lock. It sits in a subfolder so Cargo
-/// does not build it as a second test binary.
+/// does not build it as a second test binary. Its Linux driver is not written yet.
+#[cfg(not(target_os = "linux"))]
 #[path = "screen/capture.rs"]
 mod capture;
 
@@ -107,11 +108,16 @@ fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
 fn start_chrome(profile: &Path) -> Child {
     let exe = if cfg!(windows) {
         r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-    } else {
+    } else if cfg!(target_os = "macos") {
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    } else {
+        "/usr/bin/google-chrome-stable"
     };
     let log = std::fs::File::create(profile.join(CHROME_LOG)).expect("create Chrome's log");
     let chrome = Command::new(exe)
+        // On Linux attach mode reads the user's browser over AT-SPI, which Chrome joins only when
+        // accessibility is on at its start; a user who runs attach mode has turned it on.
+        .env("ACCESSIBILITY_ENABLED", "1")
         .args(["--no-first-run", "--no-default-browser-check"])
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg("about:blank")

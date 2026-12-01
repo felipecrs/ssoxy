@@ -17,4 +17,9 @@ exec runuser -u tester -- sh -c '
     gnome-shell --wayland --headless --no-x11 --virtual-monitor 1280x800 >\"\$XDG_RUNTIME_DIR/shell.log\" 2>&1 &
     for _ in \$(seq 100); do [ -S \"\$XDG_RUNTIME_DIR/wayland-0\" ] && break; sleep 0.1; done
     export WAYLAND_DISPLAY=wayland-0
-    exec \"\$@\" 2>&3" sh "$@" 2>>"$XDG_RUNTIME_DIR/session.log"' sh "$@"
+    # The user at this desktop: leaves the overview, answers the portal dialog (see user.py).
+    python3 /usr/local/bin/user.py \"\$XDG_RUNTIME_DIR/user.log\" &
+    \"\$@\" 2>&3 && exit
+    code=\$?
+    echo \"--- what user.py did at the desktop\"; cat \"\$XDG_RUNTIME_DIR/user.log\"
+    exit \$code" sh "$@" 2>>"$XDG_RUNTIME_DIR/session.log"' sh "$@"
