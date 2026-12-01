@@ -28,8 +28,10 @@ use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(300);
-/// How long a right-click gets to open a menu before the scan moves on.
-const MENU_WAIT: Duration = Duration::from_millis(700);
+/// How long a right-click gets to open a menu before the scan moves on. A walk of the app's
+/// accessibility tree takes a few hundred milliseconds on the hosted runner, and 700 ms missed menus
+/// there; a missed menu left open would then catch the next right-click.
+const MENU_WAIT: Duration = Duration::from_millis(2000);
 
 pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
     // Without the Accessibility grant macOS drops synthetic input silently, so stop here.
@@ -136,7 +138,7 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     let area = devtools_area(dt, page);
 
     let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
-    let result = copy_first_row(&mut clip, front, area, opts, step);
+    let result = copy_first_row(&mut clip, front, &devtools_window, area, opts, step);
     // The command holds the session cookies: never leave it on the clipboard. Universal Clipboard
     // may have offered it to the user's other devices for that moment; clearing withdraws it.
     let _ = clip.clear();
@@ -148,6 +150,7 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
 fn copy_first_row(
     clip: &mut Clipboard,
     front: Front,
+    devtools_window: &AXUIElement,
     area: Rect,
     opts: &CaptureOptions,
     step: Duration,
@@ -160,11 +163,20 @@ fn copy_first_row(
     let mut i = 0;
     while let Some(&(x, y)) = points.get(i) {
         front.ensure()?;
-        // Only click where the browser is on top: never into an overlay or another app.
-        if element_pid_at(x, y) != Some(front.pid) {
+        // Only click where DevTools' own window is on top: never into an overlay, another app, or
+        // an open menu, where a right-button release would choose an item. A menu that opened too
+        // late to be seen is closed first.
+        let mut on_top = window_at(x, y).is_some_and(|w| *w == *devtools_window);
+        if !on_top && let Some(open) = menu_items(&app) {
+            cancel(&open);
+            std::thread::sleep(Duration::from_millis(300));
+            on_top = window_at(x, y).is_some_and(|w| *w == *devtools_window);
+        }
+        if !on_top {
             bail!("another window covers DevTools, so ssoxy stopped rather than click into it");
         }
         right_click(x, y)?;
+        std::thread::sleep(Duration::from_millis(400));
         let Some(items) = wait_for(Instant::now() + MENU_WAIT, || menu_items(&app)) else {
             i += 1;
             continue;
@@ -185,10 +197,7 @@ fn copy_first_row(
                     .join("/")
             ));
             // Close it through AX: Escape with no menu open would toggle DevTools' drawer.
-            if let Some(any) = items.first() {
-                // SAFETY: a plain action call on a live element.
-                let _ = unsafe { any.perform_action(&CFString::from_static_str("AXCancel")) };
-            }
+            cancel(&items);
             std::thread::sleep(Duration::from_millis(200));
             i += 1;
             continue;
@@ -325,11 +334,13 @@ fn open_window_in_running_browser(
     opened: &mut Option<CFRetained<AXUIElement>>,
 ) -> Result<i32> {
     let name = browser_name(opts.browser);
-    let pids = browser_pids(opts.browser);
+    // Listed a few times before giving up: in some runner runs one listing missed a browser that
+    // was running.
+    let pids = wait_for(Instant::now() + Duration::from_secs(3), || {
+        Some(browser_pids(opts.browser)).filter(|p| !p.is_empty())
+    })
+    .ok_or_else(|| anyhow!("{name} is not running; start it and log in, or use --launch"))?;
     let known: Vec<_> = pids.iter().flat_map(|&p| windows_of(p)).collect();
-    if pids.is_empty() {
-        bail!("{name} is not running; start it and log in, or use --launch");
-    }
     let mut handoff = launch(opts.browser, opts.user_data_dir.as_deref(), "about:blank")?;
     let deadline = Instant::now() + Duration::from_secs(opts.timeout.max(1));
     let new = wait_for(deadline, || {
@@ -354,9 +365,11 @@ fn open_window_in_running_browser(
              pass --user-data-dir with the profile directory the running {name} uses"
         );
     }
-    let _ = handoff.try_wait();
     let (pid, window) = new?;
     *opened = Some(window.clone());
+    // Let the hand-off process exit before taking the front: while it lives it is an app of its
+    // own, and on the runner it left another app in front as it went.
+    let _ = wait_for(deadline, || handoff.try_wait().ok().flatten());
     // SAFETY: AXRaise on a live window; AXFrontmost takes a CFBoolean.
     let _ = unsafe { window.perform_action(&CFString::from_static_str("AXRaise")) };
     wait_for(deadline, || {
@@ -463,8 +476,9 @@ fn right_click(x: i32, y: i32) -> Result<()> {
         .map_err(|err| anyhow!("mouse click failed: {err}"))
 }
 
-/// The process owning the element on screen at a point.
-fn element_pid_at(x: i32, y: i32) -> Option<i32> {
+/// The window on screen at a point, through the accessibility element there and its parents. An
+/// open menu is not in any window, so a point over one has none.
+fn window_at(x: i32, y: i32) -> Option<CFRetained<AXUIElement>> {
     let mut found: *const AXUIElement = std::ptr::null();
     // SAFETY: the system-wide element is always valid; on success `found` holds a +1 reference.
     let err = unsafe {
@@ -477,10 +491,24 @@ fn element_pid_at(x: i32, y: i32) -> Option<i32> {
     if err != AXError::Success {
         return None;
     }
-    let element = unsafe { CFRetained::from_raw(NonNull::new(found.cast_mut())?) };
-    let mut pid = 0;
-    // SAFETY: `pid` is a valid out-pointer.
-    (unsafe { element.pid(NonNull::from(&mut pid)) } == AXError::Success).then_some(pid)
+    let mut element = unsafe { CFRetained::from_raw(NonNull::new(found.cast_mut())?) };
+    for _ in 0..80 {
+        if role(&element).as_deref() == Some("AXWindow") {
+            return Some(element);
+        }
+        element = copy_attr(&element, "AXParent")?
+            .downcast::<AXUIElement>()
+            .ok()?;
+    }
+    None
+}
+
+/// Close the menu `items` belong to, through AX rather than Escape.
+fn cancel(items: &[CFRetained<AXUIElement>]) {
+    if let Some(any) = items.first() {
+        // SAFETY: a plain action call on a live element.
+        let _ = unsafe { any.perform_action(&CFString::from_static_str("AXCancel")) };
+    }
 }
 
 /// Start the browser binary inside its app bundle directly (not through `open`), so the child's PID

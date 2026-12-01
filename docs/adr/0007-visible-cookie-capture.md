@@ -1,6 +1,7 @@
 # ADR 0007: Copy the session on screen through the browser's own DevTools
 
-Status: proposed (2026-12-01). Ships as the experimental `ssoxy-capture` binary, Windows only.
+Status: proposed (2026-12-01). Ships as the experimental `ssoxy-capture` binary, for Windows and
+macOS.
 
 ## Context
 
@@ -188,8 +189,11 @@ and a copy without cookies is treated as not logged in, never as success.
 
 ## Limits
 
-- Windows only, and Chromium browsers only. The macOS work in ADR 0006's track could carry over (the
-  menus are on the Accessibility API there too), but it is not built.
+- Windows and macOS, and Chromium browsers only. Linux is not built.
+- On macOS it needs the Accessibility permission for the app it runs from (`enigo` shows the system
+  prompt), and it turns on Chrome's web-content accessibility for the capture, which a screen reader
+  would also do; attach mode turns it back off afterwards. macOS has no clipboard history to refuse,
+  but Universal Clipboard offers a copy to the user's nearby devices until ssoxy clears it.
 - The menu items are found by their English names ("Copy", "Copy as cURL (bash)"). DevTools follows the
   browser's UI language, so a localized DevTools fails with an error that says so.
 - It takes the keyboard and mouse for about half a minute at start and again on each refresh (each
@@ -214,6 +218,27 @@ and a copy without cookies is treated as not logged in, never as success.
 - It depends on DevTools' UI: the command menu entry, the Network panel's Name column on the left,
   native context menus and the "Copy as cURL (bash)" wording. A DevTools redesign can break it, loudly.
 
+## On macOS
+
+The same flow was measured on a hosted macOS runner (macOS 26, Apple silicon, Chrome 158.0.8127.37)
+with a scripted probe before the backend was written, and it ports with these differences:
+
+- The keys are Cmd+L, Cmd+Option+I (DevTools), Cmd+Shift+P and Cmd+Shift+R (hard reload). They have
+  to go out as real modifier key events: a probe that set Command only as a flag left it held, so the
+  URL's letters opened new tabs.
+- DevTools content is not on the Accessibility API by default either. Once ssoxy sets
+  `AXEnhancedUserInterface` on Chrome, as VoiceOver does, Chrome builds web-content accessibility,
+  and DevTools appears as an `AXWebArea` whose `AXURL` starts with `devtools://`, spanning the content
+  area with the page's web area inset over it, as on Windows. `AXManualAccessibility` was rejected as
+  unsupported.
+- Chrome's context menus are AX menus in the app's tree (not direct children of the app). The row
+  menu's "Copy" item has the submenu; pressing it and then "Copy as cURL" (no "(bash)" on macOS)
+  through `AXPress` put `-b 'sid=sid-7c1f0e; keep=keep-91ad4b'` on the clipboard. Menus that are not
+  the row's are closed with `AXCancel`, not Escape.
+- The click check asks the Accessibility API which process owns the element under the point.
+- Attach mode lists the browser's processes with libproc into a buffer that grows until the list
+  fits; sizing the buffer from a first call missed the running browser in some runner runs.
+
 ## Verification
 
 - The DevTools mechanics were measured step by step in the e2e VM (Windows 11 LTSC, Chrome
@@ -230,7 +255,7 @@ and a copy without cookies is treated as not logged in, never as success.
   with it (attach through a capture URL that redirects within the site), and a browser with no
   session stops with the not-logged-in error. They pass, alongside
   `ssoxy-ui`'s two cases, locally with `mise run e2e` and in the e2e-windows-vm job on the Ubuntu KVM
-  CI runner.
+  CI runner. The same three cases run on a hosted macOS runner in the e2e-macos-capture job.
 
 ## Sources
 

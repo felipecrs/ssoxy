@@ -95,7 +95,8 @@ cases; keep them using `read_through_browser()` rather than launching Chrome ano
 
 ## Limitations
 
-- The screen methods are Windows only, so these tests are too.
+- `ssoxy-ui` is Windows only on this branch, so its cases run only in the VM. `ssoxy-capture`'s
+  cases also run on macOS, on a hosted runner (below).
 - They read small JSON bodies only; `view-source:` of a large page is slow, and the read is validated
   by a JSON parse.
 - Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
@@ -103,6 +104,16 @@ cases; keep them using `read_through_browser()` rather than launching Chrome ano
 - Only one local run can go at a time, since runs share the VM's container and cache.
 - On Windows, Docker in WSL only stays up while a `wsl.exe` process is open. The xtask keeps one open
   while it runs, but a container started by hand dies shortly after the command returns.
+
+## ssoxy-capture on macOS
+
+`.github/workflows/e2e-macos-capture.yml` runs the three `capture::` cases directly on a hosted macOS
+runner, with no VM: it is Apple hardware with a logged-in desktop, and its image grants Accessibility
+to the runner agent and `/bin/bash`, which typing into Chrome and reading its accessibility tree need.
+It builds `ssoxy-capture`, sets `SSOXY_CAPTURE_BIN`, and runs
+`cargo test --package ssoxy-e2e -- 'capture::'`. On a failure it uploads a screenshot of the desktop.
+The attach case cannot read other apps' window titles there, so it waits a fixed 10 seconds for its own
+Chrome to load `/login`, checks that Chrome is still running, and prints the Chrome processes.
 
 ## How CI runs the live read
 

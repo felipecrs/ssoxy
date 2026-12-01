@@ -11,7 +11,7 @@
 //! them for every method, headers and body (unlike `ssoxy-ui`, which is GET only).
 //!
 //! It captures what the browser sends to the page the capture URL leads to, nothing more: cookies
-//! scoped to another path are missed, which is why the capture URL can be set. Windows only for now.
+//! scoped to another path are missed, which is why the capture URL can be set. Windows and macOS.
 pub mod capture;
 pub mod curl;
 

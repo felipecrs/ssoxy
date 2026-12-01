@@ -19,7 +19,7 @@ struct Cli {
 #[allow(clippy::large_enum_variant, reason = "parsed once at startup")]
 enum Command {
     /// Run a command with a loopback proxy that replays your browser session for TARGET, copied
-    /// once on screen through the browser's DevTools. Experimental, Windows only; see
+    /// once on screen through the browser's DevTools. Experimental, Windows and macOS; see
     /// docs/adr/0007-visible-cookie-capture.md.
     Run(RunCmd),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
