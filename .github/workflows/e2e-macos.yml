@@ -18,7 +18,12 @@ on:
   workflow_dispatch:
 jobs:
   e2e:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple silicon and Intel, both macOS 26.
+        os: [macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
@@ -43,5 +48,5 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-macos-screen
+          name: e2e-macos-screen-${{ matrix.os }}
           path: ${{ runner.temp }}/screen.png

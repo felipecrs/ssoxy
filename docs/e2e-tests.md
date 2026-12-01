@@ -28,7 +28,8 @@ focus and needs an interactive desktop: Windows in a VM, or macOS on a hosted ru
 - `xtask/` boots the VM with QEMU's `-snapshot`, so whatever a run writes to disk is discarded and
   every run starts clean, from the image that already has Chrome.
 - The tests run `ssoxy-ui` in launch mode with a throwaway `--user-data-dir`, so each case opens and
-  closes its own Chrome window on a clean profile. The fake upstream runs in the test process, so the
+  closes its own Chrome window on a clean profile (the one attach-mode case starts its own Chrome the
+  same way). The fake upstream runs in the test process, so the
   whole exchange stays on the VM's loopback.
 
 ## Running them
@@ -59,21 +60,29 @@ mise run e2e -- reads_the_planted_body
 
 ## The cases
 
-Both drive a real Chrome against the fake upstream (`crates/core/src/testkit.rs`):
+All of them drive a real Chrome against the fake upstream (`crates/core/src/testkit.rs`):
 
 - `reads_the_planted_body` fetches `/plant` and asserts the proxy returns a 200 and the planted JSON,
   so the whole chain works: address bar, `view-source`, the browser's copy, the clipboard read.
 - `reports_logged_out_when_the_page_redirects_away` fetches `/redirect`, which bounces to `/echo`, a
   different resource that itself returns valid JSON. The settled-URL guard must notice the browser
   left the requested page and report a logged-out 401, never pass `/echo`'s body off as the answer.
+- `reports_logged_out_when_the_page_redirects_to_another_host` reaches the fake upstream as
+  `localhost`, so `/redirect` lands on another host (`127.0.0.1`), the way an expired session lands on
+  a login page elsewhere. It must read as logged out, not time out. Skipped on Windows until
+  [#7](https://github.com/felipecrs/ssoxy/issues/7), because the Windows read finds its window by the
+  target host.
+- `attach_refuses_when_the_browser_is_not_frontmost` (macOS only) starts Chrome, puts Finder in front,
+  and runs `ssoxy-ui --attach`. It must refuse with a 502 rather than type the URL into Finder.
 
 ## Adding a case
 
 Add a `#[test]` to `e2e/tests/screen.rs`. Call `require_harness()` first (it returns early off the
 harness), then read a path through `read_through_browser()`, which starts the fake upstream, runs
-`ssoxy-ui`, and returns the probe's output. The probe prints `STATUS <code>`, a blank line, then the
+`ssoxy-ui`, and returns the probe's output. For another host name or attach mode, take `SCREEN_LOCK`
+and call `read_as()` instead. The probe prints `STATUS <code>`, a blank line, then the
 body, so assert on that. The screen read steals global focus, so a module-wide lock serializes the
-cases; keep them using `read_through_browser()` rather than launching Chrome another way.
+cases; keep them on these helpers, and take the lock before anything else that moves focus.
 
 ## Limitations
 
@@ -104,16 +113,17 @@ missing.
 
 ## macOS
 
-On macOS the same two cases run directly on a hosted GitHub macOS runner
-(`.github/workflows/e2e-macos.yml`), with no VM. That runner is a real Mac with a logged-in desktop,
+On macOS the same cases, plus the macOS-only attach case, run directly on hosted GitHub macOS
+runners, one on Apple silicon and one on Intel (`.github/workflows/e2e-macos.yml`), with no VM. Such
+a runner is a real Mac with a logged-in desktop,
 and its image already grants Accessibility to the runner agent and `/bin/bash` in the TCC database
 ([actions/runner-images](https://github.com/actions/runner-images/blob/main/images/macos/scripts/build/configure-tccdb-macos.sh)).
 That is the one grant the macOS read needs, to type and to read the window title. `ssoxy-ui` gets
 no grant of its own: macOS attributes it to the app that started it, the runner here and your
 terminal on your own Mac. The job makes sure Chrome is in `/Applications`, builds `ssoxy-ui`, and
 runs `cargo test -p ssoxy-e2e` with `SSOXY_UI_BIN` pointing at it (GitHub sets `CI`). If the read
-fails, it uploads a screenshot of the desktop. Like the Windows VM job, it runs only for changes
-under `crates/ui/`, `e2e/` and its own workflow file.
+fails, it uploads a screenshot of the desktop. It runs only for changes under `crates/core/`,
+`crates/ui/`, `e2e/`, `Cargo.lock` and its own workflow file.
 
 `mise run e2e` always uses the Windows VM. To run the macOS cases by hand on a Mac, allow
 Accessibility for your terminal and expect to lose the keyboard for about 20 seconds:

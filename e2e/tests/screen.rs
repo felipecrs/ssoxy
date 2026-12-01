@@ -85,13 +85,11 @@ fn read_as(host: &str, path: &str, launch: bool) -> Output {
         .output()
         .expect("spawn ssoxy-ui");
     eprintln!(
-        "--- ssoxy-ui stderr ({host} {path}) ---
-{}",
+        "--- ssoxy-ui stderr ({host} {path}) ---\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     eprintln!(
-        "--- probe stdout ({host} {path}) ---
-{}",
+        "--- probe stdout ({host} {path}) ---\n{}",
         String::from_utf8_lossy(&out.stdout)
     );
     out
@@ -155,8 +153,11 @@ fn reports_logged_out_when_the_page_redirects_to_another_host() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains("STATUS 401"),
-        "a redirect to another host should read as logged out (401):
-{stdout}"
+        "a redirect to another host should read as logged out (401):\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("\"host\""),
+        "the redirected page's JSON must not be returned as the body:\n{stdout}"
     );
 }
 
@@ -166,25 +167,36 @@ fn attach_refuses_when_the_browser_is_not_frontmost() {
     if !require_harness() {
         return;
     }
-    // Attach mode types into the frontmost app. With Finder in front, standing in for a terminal,
-    // it must refuse rather than type the URL into it.
+    // Attach mode types into the frontmost app. With Chrome running but Finder in front, standing
+    // in for a terminal, it must refuse rather than type the URL into Finder. Chrome has to be
+    // running, or this would only check the "not running" path.
     let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let mut chrome = Command::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        .arg("about:blank")
+        .args(["--no-first-run", "--no-default-browser-check"])
+        .arg(format!("--user-data-dir={}", profile.path().display()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("launch Chrome");
+    std::thread::sleep(std::time::Duration::from_secs(3));
     let opened = Command::new("open")
         .args(["-a", "Finder"])
         .status()
         .expect("run open");
-    assert!(opened.success(), "could not bring Finder to the front");
     std::thread::sleep(std::time::Duration::from_secs(1));
     let out = read_as("127.0.0.1", "/plant", false);
+    let _ = chrome.kill();
+    let _ = chrome.wait();
+    assert!(opened.success(), "could not bring Finder to the front");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains("STATUS 502") && stdout.contains("is not the frontmost app"),
-        "attach mode should refuse while Chrome is not frontmost:
-{stdout}"
+        "attach mode should refuse while Chrome runs but is not frontmost:\n{stdout}"
     );
     assert!(
         !stdout.contains(upstream::PLANT_BODY),
-        "attach mode must not read anything while Chrome is not frontmost:
-{stdout}"
+        "attach mode must not read anything while Chrome is not frontmost:\n{stdout}"
     );
 }

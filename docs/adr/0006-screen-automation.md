@@ -284,9 +284,9 @@ experimental.
 - macOS reads the same way, with the Accessibility API (`AXUIElement`) in place of UI Automation:
   `enigo` types `Cmd+L`, the URL and Return, the page is confirmed from the window's accessible title,
   and the body is copied with `Cmd+A`/`Cmd+C` and read off the clipboard. The page body is never read
-  from the accessibility tree, so both systems share one read. Both end-to-end cases pass on a hosted
-  macOS runner (image `macos-26-arm64`), which is Apple hardware with a logged-in desktop whose image
-  already grants Accessibility to the runner. That run measured:
+  from the accessibility tree, so both systems share one read. The end-to-end cases pass on hosted
+  macOS runners (macOS 26, Apple silicon and Intel), which are Apple hardware with a logged-in desktop
+  whose image already grants Accessibility to the runner. Those runs measured:
   - The accessible title carries the browser name, as on Windows:
     `view-source:127.0.0.1:<port>/plant - Google Chrome`. The window's own title on macOS has no such
     suffix, but the accessible title adds ` - Google Chrome` and, for a named profile, ` - <profile>`. A view-source URL can hold ` - `
@@ -308,8 +308,14 @@ experimental.
     itself.
   - Attach mode lists the named browser's processes by executable path and checks, before every
     keystroke burst, that one of them is the frontmost app. So on macOS it refuses rather than type
-    the URL into a terminal, and stops if the user switches apps mid-read. The end-to-end test covers
-    that refusal; a successful attach-mode read is not tested on either system.
+    the URL into a terminal, and stops if the user switches apps between bursts (it checks again
+    before Return). The end-to-end test covers that refusal with Chrome running but not in front; a
+    successful attach-mode read is not tested on either system.
+  - Known gaps in attach mode, shared with Windows and left for later: the tab may still show an
+    earlier view-source page, and Chrome keeps the old title until the new load commits, so a slow
+    server can let the old title settle first (a false logged-out, or the previous body for the same
+    URL). And the frontmost check passes any window of the browser's process, including an installed
+    web app's window or DevTools, where `Cmd+L` has no address bar to focus.
   - The shortcuts need a Latin keyboard layout. `enigo` turns `l`, `a` and `c` into key codes through
     the active layout, and when that layout has no such key (Russian, Greek and other non-Latin
     layouts) it falls back to the A key, so Cmd+L and Cmd+C both become Cmd+A. Launch mode then
@@ -318,6 +324,10 @@ experimental.
   - The clipboard caveat on macOS: ssoxy clears the clipboard after the read, even a failed one, but
     a clipboard history or manager may already hold a copy, and with Handoff on, Universal Clipboard
     may already have offered the body to the user's other Apple devices.
+  - Not verified: Apple is moving programmatic reads of the general pasteboard behind a privacy
+    alert (`NSPasteboard.AccessBehavior`). If a macOS release turns it on by default, each read may
+    prompt on behalf of the terminal, and a "Don't Allow" would make every read time out. The runs
+    above are on macOS 26, and no hosted image of a later release exists yet to test.
   - A local macOS VM was considered and rejected. dockur/macos runs macOS in a container, but its
     own documentation permits it only on Apple hardware, its install is manual (Disk Utility, the
     installer, Setup Assistant), and its OpenCore configuration keeps SIP on, which blocks pre-seeding
@@ -350,8 +360,8 @@ read by the browser's own select-all and copy, since UI Automation does not expo
   cookie-source methods as its real options.
 - The 4b prototype ships as its own experimental `ssoxy-ui` binary, so it is off every other
   method's path. `enigo`, `uiautomation` and `arboard` sit behind
-  `[target.'cfg(windows)'.dependencies]`, and `enigo`, `arboard` and the objc2 Accessibility and
-  AppKit bindings behind `[target.'cfg(target_os = "macos")'.dependencies]`; they link into no other
+  `[target.'cfg(windows)'.dependencies]`, and `enigo`, `arboard`, the objc2 Accessibility bindings
+  and `libc` behind `[target.'cfg(target_os = "macos")'.dependencies]`; they link into no other
   binary, so other platforms and the other methods are unaffected. It never reads a cookie and takes no screen-capture dependency.
 - It is verified end to end on Windows, via the browser's own select-all and copy read off the
   clipboard, by the Windows-VM run (local and CI), and on macOS by the same cases on a hosted macOS

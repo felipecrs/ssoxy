@@ -24,7 +24,7 @@ use ssoxy_core::upstream::{BoxErr, RespBody, Upstream, UpstreamRequest, Upstream
 use url::Url;
 
 /// The screen method as a core [`Upstream`]. Each request is one GET driven through the browser;
-/// the body comes back from the accessibility tree, validated as JSON before it is trusted.
+/// the body is read off the clipboard, validated as JSON before it is trusted.
 pub struct ScreenUpstream {
     target_origin: String,
     opts: ScreenOptions,

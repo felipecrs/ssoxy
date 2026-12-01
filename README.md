@@ -283,8 +283,9 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
   off the clipboard with the browser's own copy. Windows and macOS only, GET only, reads small JSON
   bodies, steals keyboard focus while it runs, and passes the response through the clipboard. It
-  clears the clipboard afterward, but Windows clipboard history (Win+V), a macOS clipboard history
-  or manager, and Universal Clipboard (to your other Apple devices) can keep a copy. Verified end to end in a Windows VM, locally and on CI, and on a hosted macOS
+  clears the clipboard after a read (on Windows, after a successful one), but Windows clipboard
+  history (Win+V), a macOS clipboard history or manager, and Universal Clipboard (to your other
+  Apple devices) can keep a copy. Verified end to end in a Windows VM, locally and on CI, and on a hosted macOS
   runner; see [ADR 0006](docs/adr/0006-screen-automation.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method

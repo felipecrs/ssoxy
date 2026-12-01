@@ -33,7 +33,7 @@ struct ScreenCli {
     /// browser; on macOS it types only while this browser is the frontmost app.
     #[arg(long, value_enum)]
     browser: BrowserKind,
-    /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
+    /// Seconds to wait for the page to load and its body to be copied.
     #[arg(long, default_value_t = 20)]
     timeout: u64,
     /// Drive your focused browser window: type Ctrl+L (Cmd+L on macOS), the URL and Enter into it.

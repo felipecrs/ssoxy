@@ -38,6 +38,7 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
     // Without the Accessibility grant macOS drops synthetic keystrokes silently and hides window
     // titles, so stop here, before opening or typing into anything.
     input()?;
+    limit_ax_wait();
 
     let mut child: Option<Child> = None;
     let result = (|| -> Result<Fetched> {
@@ -75,7 +76,7 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
 fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) -> Result<Fetched> {
     let timeout_secs = opts.timeout;
     front.ensure()?;
-    drive_address_bar(&view_source_url(target))?;
+    drive_address_bar(&view_source_url(target), front)?;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
 
     // No page-load event is visible from outside, so a title that holds steady across two reads
@@ -122,7 +123,10 @@ fn copy_until_complete(clip: &mut Clipboard, front: Front, deadline: Instant) ->
             .context("could not arm the clipboard sentinel")?;
         front.ensure()?;
         select_all_copy()?;
-        if let Some(copied) = wait_for_clipboard(clip, &sentinel, deadline) {
+        // A copy that never lands (a dropped keystroke) is retried after a couple of seconds rather
+        // than waited on until the overall deadline.
+        let attempt = deadline.min(Instant::now() + Duration::from_secs(2));
+        if let Some(copied) = wait_for_clipboard(clip, &sentinel, attempt) {
             match interpret(&copied) {
                 // A partial copy mid-stream: let the body finish and try again.
                 Read::Incomplete => {}
@@ -160,13 +164,15 @@ fn command(enigo: &mut Enigo, key: char) -> Result<()> {
     ev(enigo, Key::Meta, Direction::Release)
 }
 
-/// Type `Cmd+L`, the URL, then Return into the frontmost window.
-fn drive_address_bar(url: &str) -> Result<()> {
+/// Type `Cmd+L`, the URL, then Return into the frontmost window. Typing the URL takes a moment, so
+/// the browser is checked again before Return: a Return that lands in a terminal runs a command.
+fn drive_address_bar(url: &str, front: Front) -> Result<()> {
     let mut enigo = input()?;
     command(&mut enigo, 'l')?;
     enigo
         .text(url)
         .map_err(|e| anyhow!("typing the URL failed: {e}"))?;
+    front.ensure()?;
     enigo
         .key(Key::Return, Direction::Click)
         .map_err(|e| anyhow!("key event failed: {e}"))
@@ -259,16 +265,19 @@ impl Front {
     }
 }
 
-/// The accessibility object for app `pid`. Its messaging timeout is cut to one second, so a busy
-/// browser cannot hold a poll past its deadline for the system default of several seconds.
+/// The accessibility object for app `pid`.
 fn app(pid: i32) -> CFRetained<AXUIElement> {
     // SAFETY: AXUIElementCreateApplication accepts any PID; a dead one just yields an element whose
-    // calls fail. Setting the timeout on that element is a plain setter.
-    unsafe {
-        let app = AXUIElement::new_application(pid);
-        let _ = app.set_messaging_timeout(1.0);
-        app
-    }
+    // calls fail.
+    unsafe { AXUIElement::new_application(pid) }
+}
+
+/// Cut the accessibility messaging timeout to one second for every call this process makes, so a
+/// busy browser cannot hold a poll past its deadline for the system default of several seconds.
+/// Set on the system-wide element, it applies process-wide.
+fn limit_ax_wait() {
+    // SAFETY: the system-wide element is always valid, and this is a plain setter.
+    let _ = unsafe { AXUIElement::new_system_wide().set_messaging_timeout(1.0) };
 }
 
 /// Ask app `pid` to become frontmost by setting its `AXFrontmost`. On the hosted runner this took
@@ -297,8 +306,15 @@ fn is_frontmost(pid: i32) -> bool {
 /// the frontmost app, so if that is not the named browser (a terminal, a chat app) this refuses
 /// rather than typing the URL into it.
 fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
-    browser_pids(kind)
-        .into_iter()
+    let pids = browser_pids(kind);
+    if pids.is_empty() {
+        bail!(
+            "{} is not running, so ssoxy did not type anything. Open it, focus its window and keep \
+             it focused while ssoxy runs.",
+            browser_name(kind)
+        );
+    }
+    pids.into_iter()
         .find(|&pid| is_frontmost(pid))
         .with_context(|| {
             format!(
@@ -318,7 +334,7 @@ fn browser_pids(kind: BrowserKind) -> Vec<i32> {
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     // Room for processes started between the two calls.
     let mut pids = vec![0i32; usize::try_from(count).unwrap_or(0) + 64];
-    let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(i32::MAX);
+    let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(0);
     // SAFETY: the buffer is `bytes` long, and the call writes at most that many.
     let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
     pids.truncate(usize::try_from(listed).unwrap_or(0));

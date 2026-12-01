@@ -27,15 +27,15 @@ mod windows;
 /// How the screen method drives the browser. Shared by [`fetch`] and the Upstream that calls it.
 #[derive(Clone, Debug)]
 pub struct ScreenOptions {
-    /// Browser to use. In launch mode, which browser to start. In attach mode it only names the
-    /// browser in messages and matches its window title; attach types into whatever window is
-    /// focused, which may not be this browser. Attach mode's contract is that the caller has focused
-    /// the browser window and keeps it focused for the whole read: ssoxy neither owns nor re-asserts
-    /// focus there. On Windows it cannot guard against the keystrokes landing in another window; on
-    /// macOS it checks before each keystroke burst that this browser is the frontmost app, and
-    /// stops if it is not.
+    /// Browser to use. In launch mode, which browser to start. In attach mode it names the browser
+    /// in messages; on Windows it also matches the window title, and attach types into whatever
+    /// window is focused, which may not be this browser. Attach mode's contract is that the caller
+    /// has focused the browser window and keeps it focused for the whole read: ssoxy neither owns
+    /// nor re-asserts focus there. On Windows it cannot guard against the keystrokes landing in
+    /// another window; on macOS it checks before each keystroke burst that this browser is the
+    /// frontmost app, and stops if it is not.
     pub browser: BrowserKind,
-    /// Seconds to wait for the page to load and its body to appear in the accessibility tree.
+    /// Seconds to wait for the page to load and its body to be copied.
     pub timeout: u64,
     /// Open a browser window and drive that, instead of typing into whatever window the user focused
     /// (attach mode). For demos and tests. With `user_data_dir` the window is a throwaway profile
@@ -82,7 +82,7 @@ pub fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
 }
 
 /// The address-bar form of a target URL. `view-source:` makes the browser render the raw response
-/// bytes as text and bypasses Chrome's JSON viewer, so the accessibility tree holds the real body.
+/// bytes as text and bypasses Chrome's JSON viewer, so select-all copies the real body.
 pub fn view_source_url(target: &Url) -> String {
     format!("view-source:{}", target.as_str())
 }
@@ -172,6 +172,8 @@ pub fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
 /// report, is the tab title, then ` - Google Chrome`, then ` - <profile>` for a named profile. A
 /// view-source tab's title is its URL, which can itself hold ` - ` because Chrome shows `%20` as a
 /// space. So rather than guess how many suffixes follow, try each cut at a ` - ` from the right.
+/// The cost: a page whose URL is the target's plus ` - <more>` also matches, which takes a redirect
+/// to exactly such a URL; the JSON check still applies to whatever is read.
 pub fn title_shows(target: &Url, title: &str) -> Option<bool> {
     let mut page = title.trim();
     if !page.starts_with("view-source:") {
