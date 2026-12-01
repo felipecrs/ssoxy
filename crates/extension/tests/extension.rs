@@ -71,6 +71,7 @@ impl FakeExtension {
 fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir) -> Child {
     Command::new(BIN)
         .args(["run", target, "--no-open"])
+        .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .args(["--token-env", "SSOXY_TOKEN"])
         .args(["--env", &format!("SSOXY_PROBE_URL={target}")])
         .args([
