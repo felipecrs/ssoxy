@@ -47,7 +47,7 @@ seconds apart, and the report should not lag the last read by much more than tha
 | OS | Mechanism | Why |
 |----|-----------|-----|
 | Windows | WinRT toast (`tauri-winrt-notification`) under the AppUserModelID `felipecrs.ssoxy`, registered in `HKCU\Software\Classes\AppUserModelId` with `DisplayName` `ssoxy` | The shell drops toasts from an AppUserModelID it does not know, and an unpackaged console program has none. The Windows App SDK registers unpackaged apps with exactly this key (`RegisterAssets` in [AppNotificationUtility.cpp](https://github.com/microsoft/WindowsAppSDK/blob/main/dev/AppNotifications/AppNotificationUtility.cpp)); the SDK itself needs its runtime package, so ssoxy writes the key and calls WinRT directly. The common fallback, PowerShell's AppUserModelID, would label every toast "Windows PowerShell" and tie muting it to PowerShell. |
-| macOS | AppleScript `display notification` through `osascript`, with the text passed as arguments | `UNUserNotificationCenter`, the current API, works only from an app bundle, and ssoxy is a bare binary. The deprecated `NSUserNotificationCenter` that `notify-rust` uses by default needs a borrowed bundle identifier, and on the hosted macOS 26 runner borrowing Terminal's made `usernoted` ask for a new permission for the binary. `osascript`'s notifications are Script Editor's, which macOS 26 accepted and scheduled as a banner with no prompt. Apple documents the command in the [Mac Automation Scripting Guide](https://developer.apple.com/library/archive/documentation/LanguagesUtilities/Conceptual/MacAutomationScriptingGuide/DisplayNotifications.html). |
+| macOS | AppleScript `display notification` through `osascript`, with the text passed as arguments | `UNUserNotificationCenter`, the current API, works only from an app bundle, and ssoxy is a bare binary. The deprecated `NSUserNotificationCenter` that `notify-rust` uses by default needs a borrowed bundle identifier, and on the hosted macOS 26 runner borrowing Terminal's made `usernoted` ask the user for a new permission for the binary instead of showing anything. `osascript`'s notifications are Script Editor's, which macOS 26 showed as banners with no prompt. Apple documents the command in the [Mac Automation Scripting Guide](https://developer.apple.com/library/archive/documentation/LanguagesUtilities/Conceptual/MacAutomationScriptingGuide/DisplayNotifications.html). |
 | Linux, BSD | `org.freedesktop.Notifications` on the session D-Bus ([Desktop Notifications spec](https://specifications.freedesktop.org/notification-spec/latest/)), through `notify-rust` on `zbus` | Every desktop's notification daemon implements it, and an unsandboxed program needs no app ID for it, unlike the portal's notification interface. `zbus` is pure Rust and runs on the tokio core already has. |
 
 Each notification goes out on its own thread, so a slow or missing notification service never
@@ -57,8 +57,19 @@ holds up a request; a failure prints one line to stderr, once per run.
 
 They live in `ssoxy-core`, since every method notifies, and only on the OS that uses them. On
 Windows, `tauri-winrt-notification` and `windows-registry` add the `windows` crate family the screen
-methods already use. On Linux, `notify-rust` with `zbus` on tokio adds about 19 small crates
-(`cargo tree` against the workspace). macOS adds none.
+methods already use. On Linux, `notify-rust` with `zbus` on tokio adds 19 crates (`cargo tree`
+against core), without zbus's own async runtime. macOS adds none. Release binaries from CI, v0.2.0
+against this change:
+
+| Target | Growth per binary |
+|--------|-------------------|
+| `aarch64-apple-darwin` | 0 to 16 KiB |
+| `x86_64-pc-windows-msvc` | 30 to 48 KiB |
+| `x86_64-unknown-linux-gnu` | 402 to 432 KiB (about 14%) |
+
+Linux pays for a D-Bus client. Shelling out to `notify-send` or `gdbus` would cost nothing but
+works only where libnotify or GLib's tools happen to be installed, and a Wayland screen backend would
+reach the desktop portals (RemoteDesktop, ScreenCast) over the same D-Bus.
 
 ## Consequences
 
@@ -66,10 +77,12 @@ methods already use. On Linux, `notify-rust` with `zbus` on tokio adds about 19 
   which is also the "ssoxy" entry under Settings > System > Notifications, where the user can mute
   it. Removing ssoxy leaves it; `reg delete HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy /f`
   removes it.
-- On macOS the notifications show as Script Editor's. Before macOS 26, users report that
-  `osascript`'s notifications stay silent until Script Editor is allowed to notify (run
-  `display notification "x"` once in Script Editor to get the prompt). The hosted runner has no
-  Notification Center UI agent running, so CI can show that `usernoted` accepts the notification but
-  cannot screenshot the banner.
+- On macOS the notifications show as Script Editor's. On the hosted macOS 26 runner they showed with
+  no prompt. On macOS 15, users report that `osascript`'s notifications stay silent until Script
+  Editor is allowed to notify (run `display notification "x"` once in Script Editor to get the
+  prompt).
+- The hosted macOS runner image disables the Notification Center UI agent
+  (`com.apple.notificationcenterui.agent`), so no app shows a banner there until it is enabled and
+  bootstrapped with `launchctl`. That is how this change was checked; CI does not do it.
 - A user who sees no notification still has the stderr lines, and Do Not Disturb or Focus hides
   notifications like any app's.
