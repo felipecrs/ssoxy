@@ -27,7 +27,11 @@ use std::time::{Duration, Instant};
 pub enum Notify {
     /// On, except when the `CI` environment variable is set.
     Auto,
+    // The usual spellings of a switch, since an unknown value stops ssoxy before it can say why
+    // anywhere but stderr, which an MCP host hides.
+    #[value(aliases = ["on", "true", "1"])]
     Always,
+    #[value(aliases = ["off", "false", "0"])]
     Never,
 }
 
@@ -77,8 +81,12 @@ pub fn tell(status: &str, msg: &str) {
 pub fn heads_up(msg: &str) {
     eprintln!("ssoxy: {msg}");
     let status = format!("takes the keyboard in {} seconds", COUNTDOWN.as_secs());
-    if let Some(sent) = send(&status, msg)
-        && let Ok(Some(shown)) = sent.recv_timeout(COUNTDOWN)
+    // A rendezvous channel: the warning is handed over only while this waits for it. Once this has
+    // given up, the hand-over fails and the thread takes the late warning down itself, so it never
+    // appears in the middle of the takeover.
+    let (shown_to, shown) = mpsc::sync_channel(0);
+    if send(&status, msg, Some(shown_to))
+        && let Ok(Some(shown)) = shown.recv_timeout(COUNTDOWN)
     {
         std::thread::sleep(COUNTDOWN);
         // Its job is done, so take it down before the keyboard is taken: it then covers nothing
@@ -92,7 +100,7 @@ pub fn heads_up(msg: &str) {
 /// Show `msg` on the desktop only, when notifications are on. It goes out on a thread of its own, so
 /// a slow or missing notification service never holds up the caller; [`flush`] waits for it.
 pub fn desktop(status: &str, msg: &str) {
-    send(status, msg);
+    send(status, msg, None);
 }
 
 /// Keep a report to show later: when the method calls [`release`], or at exit through [`flush`],
@@ -113,8 +121,12 @@ pub fn release() {
 /// Before the process exits: show the held report, then give the notifications still going out up
 /// to [`FLUSH`] to reach the desktop, since exiting would drop them.
 pub fn flush() {
+    flush_within(FLUSH);
+}
+
+fn flush_within(bound: Duration) {
     release();
-    let deadline = Instant::now() + FLUSH;
+    let deadline = Instant::now() + bound;
     let sending = std::mem::take(&mut *lock(&SENDING));
     for thread in sending {
         while !thread.is_finished() && Instant::now() < deadline {
@@ -123,15 +135,15 @@ pub fn flush() {
     }
 }
 
-/// Start showing a notification; the receiver gets it once it is on the desktop, or `None` if it
-/// could not be shown.
-fn send(status: &str, msg: &str) -> Option<mpsc::Receiver<Option<Shown>>> {
+/// Start showing a notification on a thread of its own, if notifications are on. `shown_to`, when
+/// given, gets it once it is on the desktop, or `None` if it could not be shown; a notification it no
+/// longer waits for is taken down.
+fn send(status: &str, msg: &str, shown_to: Option<mpsc::SyncSender<Option<Shown>>>) -> bool {
     if !ON.load(Ordering::Relaxed) {
-        return None;
+        return false;
     }
     let title = format!("{} {status}", program());
     let body = capitalized(msg);
-    let (sent, rx) = mpsc::channel();
     let thread = std::thread::spawn(move || {
         let shown = show(&title, &body);
         if let Err(e) = &shown
@@ -143,12 +155,16 @@ fn send(status: &str, msg: &str) -> Option<mpsc::Receiver<Option<Shown>>> {
                  trying"
             );
         }
-        let _ = sent.send(shown.ok());
+        if let Some(to) = shown_to
+            && let Err(mpsc::SendError(Some(late))) = to.send(shown.ok())
+        {
+            late.hide();
+        }
     });
     let mut sending = lock(&SENDING);
     sending.retain(|t| !t.is_finished());
     sending.push(thread);
-    Some(rx)
+    true
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -182,24 +198,31 @@ fn capitalized(msg: &str) -> String {
         .unwrap_or_default()
 }
 
-/// A toast on the desktop, which [`Shown::hide`] takes down.
-#[cfg(windows)]
-struct Shown {
-    notifier: windows::UI::Notifications::ToastNotifier,
-    toast: windows::UI::Notifications::ToastNotification,
-}
+/// A notification on the desktop; [`Shown::hide`] takes it down where the OS allows.
+struct Shown(Box<dyn FnOnce() + Send>);
 
-#[cfg(windows)]
 impl Shown {
     fn hide(self) {
-        let _ = self.notifier.Hide(&self.toast);
+        (self.0)();
     }
 }
 
-#[cfg(windows)]
+/// Put a notification on the desktop. Tests get a fake instead, so no test ever shows one.
+#[cfg(not(test))]
 fn show(title: &str, body: &str) -> anyhow::Result<Shown> {
+    show_on_desktop(title, body)
+}
+
+#[cfg(test)]
+use tests::fake_show as show;
+
+#[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
+fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
     use windows::Data::Xml::Dom::XmlDocument;
-    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::UI::Notifications::{
+        NotificationSetting, ToastNotification, ToastNotificationManager,
+    };
     use windows::core::HSTRING;
     // The Windows App SDK registers an unpackaged app for notifications with this key and a
     // DisplayName, the name the toast shows (RegisterAssets in
@@ -209,6 +232,12 @@ fn show(title: &str, body: &str) -> anyhow::Result<Shown> {
     windows_registry::CURRENT_USER
         .create(format!(r"Software\Classes\AppUserModelId\{AUMID}"))?
         .set_string("DisplayName", "ssoxy")?;
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?;
+    // Muted in Settings, the shell takes the toast and shows nothing, so a heads-up must not wait.
+    anyhow::ensure!(
+        notifier.Setting()? == NotificationSetting::Enabled,
+        "notifications from ssoxy are turned off in Windows Settings"
+    );
     // The generic toast template: a bold title line and the body under it. Built as elements, so
     // the text is never parsed as XML.
     let xml = XmlDocument::new()?;
@@ -225,22 +254,15 @@ fn show(title: &str, body: &str) -> anyhow::Result<Shown> {
     toast.AppendChild(&visual)?;
     xml.AppendChild(&toast)?;
     let toast = ToastNotification::CreateToastNotification(&xml)?;
-    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?;
     notifier.Show(&toast)?;
-    Ok(Shown { notifier, toast })
-}
-
-/// `osascript` leaves nothing to take a banner down with; macOS hides it after about 5 seconds.
-#[cfg(target_os = "macos")]
-struct Shown;
-
-#[cfg(target_os = "macos")]
-impl Shown {
-    fn hide(self) {}
+    Ok(Shown(Box::new(move || {
+        let _ = notifier.Hide(&toast);
+    })))
 }
 
 #[cfg(target_os = "macos")]
-fn show(title: &str, body: &str) -> anyhow::Result<Shown> {
+#[cfg_attr(test, allow(dead_code))]
+fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
     use std::process::{Command, Stdio};
     // The text goes in as arguments, never into the script, so no message can break out of it.
     let out = Command::new("osascript")
@@ -261,33 +283,74 @@ fn show(title: &str, body: &str) -> anyhow::Result<Shown> {
         "osascript failed: {}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
-    Ok(Shown)
-}
-
-/// A notification on the desktop, which [`Shown::hide`] closes.
-#[cfg(all(unix, not(target_os = "macos")))]
-struct Shown(notify_rust::NotificationHandle);
-
-#[cfg(all(unix, not(target_os = "macos")))]
-impl Shown {
-    fn hide(self) {
-        self.0.close();
-    }
+    // osascript leaves nothing to take a banner down with; macOS hides it after about 5 seconds.
+    Ok(Shown(Box::new(|| {})))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn show(title: &str, body: &str) -> anyhow::Result<Shown> {
+#[cfg_attr(test, allow(dead_code))]
+fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
     let handle = notify_rust::Notification::new()
         .appname("ssoxy")
         .summary(title)
-        .body(body)
+        .body(&escape_markup(body))
         .show()?;
-    Ok(Shown(handle))
+    Ok(Shown(Box::new(move || handle.close())))
+}
+
+/// The Desktop Notifications spec lets a server read the body as markup, and notify-rust sends it as
+/// it is, so a page title or an error with `<` or `&` in it could be mangled or styled.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::ValueEnum;
+
+    /// The notifications the fake desktop showed, as `title: body`.
+    static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// Tests that turn notifications on or wait on the threads run one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    /// Stands in for the desktop: records each notification, refuses one whose body says it cannot
+    /// be shown, and takes longer than the countdown over one whose body says it is slow.
+    pub(super) fn fake_show(title: &str, body: &str) -> anyhow::Result<Shown> {
+        anyhow::ensure!(!body.contains("unshowable"), "no notification service");
+        if body.contains("slow") {
+            std::thread::sleep(COUNTDOWN + Duration::from_millis(300));
+        }
+        let shown = format!("{title}: {body}");
+        lock(&SHOWN).push(shown.clone());
+        Ok(Shown(Box::new(move || {
+            lock(&SHOWN).push(format!("taken down: {shown}"))
+        })))
+    }
+
+    #[test]
+    fn a_heads_up_shown_too_late_is_taken_down() {
+        let _serial = lock(&SERIAL);
+        init(Notify::Always);
+        let start = Instant::now();
+        heads_up("a slow warning");
+        let waited = start.elapsed();
+        assert!(
+            waited < COUNTDOWN + Duration::from_secs(1),
+            "it gave up after one countdown, not two: {waited:?}"
+        );
+        flush_within(Duration::from_secs(5));
+        let shown = lock(&SHOWN);
+        assert!(
+            shown
+                .iter()
+                .any(|n| n.starts_with("taken down: ") && n.ends_with("A slow warning")),
+            "{shown:?}"
+        );
+    }
 
     #[test]
     fn auto_turns_notifications_off_on_ci_only() {
@@ -295,6 +358,79 @@ mod tests {
         assert!(!enabled(Notify::Auto, true));
         assert!(enabled(Notify::Always, true));
         assert!(!enabled(Notify::Never, false));
+    }
+
+    #[test]
+    fn the_usual_switch_spellings_are_accepted() {
+        for on in ["always", "on", "true", "1"] {
+            assert_eq!(Notify::from_str(on, true), Ok(Notify::Always), "{on}");
+        }
+        for off in ["never", "off", "false", "0", "OFF"] {
+            assert_eq!(Notify::from_str(off, true), Ok(Notify::Never), "{off}");
+        }
+    }
+
+    #[test]
+    fn flush_waits_for_notifications_going_out_but_not_past_its_deadline() {
+        let _serial = lock(&SERIAL);
+        let start = Instant::now();
+        lock(&SENDING).push(std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(200))
+        }));
+        flush_within(Duration::from_secs(5));
+        assert!(start.elapsed() >= Duration::from_millis(200), "it waited");
+
+        let start = Instant::now();
+        lock(&SENDING).push(std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(30))
+        }));
+        flush_within(Duration::from_millis(300));
+        let took = start.elapsed();
+        assert!(
+            took >= Duration::from_millis(300) && took < Duration::from_secs(3),
+            "stuck notification held the exit {took:?}"
+        );
+    }
+
+    #[test]
+    fn a_heads_up_that_could_not_be_shown_does_not_wait() {
+        let _serial = lock(&SERIAL);
+        init(Notify::Always);
+        let start = Instant::now();
+        heads_up("an unshowable warning");
+        assert!(
+            start.elapsed() < COUNTDOWN,
+            "waited {:?} for a warning nobody saw",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn exit_shows_why_ssoxy_stopped() {
+        let _serial = lock(&SERIAL);
+        init(Notify::Always);
+        let code = crate::run::exit(Err(anyhow::anyhow!(
+            "log in to the site first\nevery profile that was checked"
+        )));
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", std::process::ExitCode::from(70))
+        );
+        let shown = lock(&SHOWN);
+        assert!(
+            shown
+                .iter()
+                .any(|n| n.ends_with(" stopped: Log in to the site first")),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn markup_in_a_linux_body_is_escaped() {
+        assert_eq!(
+            escape_markup("a <b>title</b> & co"),
+            "a &lt;b&gt;title&lt;/b&gt; &amp; co"
+        );
     }
 
     #[test]
