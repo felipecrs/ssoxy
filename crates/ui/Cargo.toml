@@ -57,3 +57,15 @@ objc2-application-services = { version = "0.3.2", default-features = false, feat
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber"] }
 # Attach mode lists the named browser's processes with libproc (proc_listallpids, proc_pidpath).
 libc = "0.2"
+
+# Linux, on Wayland: the desktop's RemoteDesktop portal types (`ashpd`, keyboard only), and the
+# browser's accessibility tree over AT-SPI is read with a few hand-written `zbus` proxies, on the
+# same zbus major `ashpd` uses, so the binary carries one D-Bus stack. Nothing goes through the
+# clipboard, and nothing needs X11.
+[target.'cfg(target_os = "linux")'.dependencies]
+# TODO: drop "screencast" once ashpd's `remote_desktop` feature builds without it (its
+# remote_desktop.rs imports `screencast::Stream`, which only that feature compiles). Not reported
+# upstream yet.
+ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "remote_desktop", "screencast"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+tokio = { version = "1", features = ["sync", "time"] }
