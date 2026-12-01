@@ -39,7 +39,7 @@ jobs:
       - name: Run the capture cases
         env:
           SSOXY_CAPTURE_BIN: ${{ github.workspace }}/target/debug/ssoxy-capture
-        run: mise exec -- cargo test --package ssoxy-e2e --locked -- capture::
+        run: mise exec -- cargo test --package ssoxy-e2e --locked -- 'capture::'
       # The desktop as the run left it, to tell a focus problem from a load problem.
       - if: failure()
         run: screencapture -x "$RUNNER_TEMP/screen.png"
