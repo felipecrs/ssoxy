@@ -201,11 +201,11 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
   logind running, so the entrypoint removes it.
 - `e2e/linux/kde.Dockerfile` is linuxserver.io's webtop (`ubuntu-kde`), as the owner suggested:
   Plasma 6.6 with KWin on Wayland and xdg-desktop-portal-kde. Its own entrypoint starts the desktop.
-  The cases drive Debian's Chromium there (`SSOXY_E2E_BROWSER=chromium`), because Google Chrome 158
-  aborts at start on that Plasma: its Qt 6 shim cannot load Qt 6.10's Wayland platform plugin. The
-  browser keeps its cookie key in the profile (`--password-store=basic`, set in Debian's
-  `/etc/chromium.d`), because nothing unlocks KDE's secret service in a container and the first page
-  load would wait for it forever.
+  The cases drive the image's Chromium 156, xtradeb's build (`SSOXY_E2E_BROWSER=chromium`), because
+  Google Chrome 158 aborts at start on that Plasma: its Qt 6 shim cannot load Qt 6.10's Wayland
+  platform plugin. The browser keeps its cookie key in the profile (`--password-store=basic`, set in
+  the package's `/etc/chromium.d`), because nothing unlocks KDE's secret service in a container and
+  the first page load would wait for it forever.
 - `e2e/linux/in-session.sh` runs a command inside the desktop session as its user: the xtask starts
   the container, then `docker exec`s the tests through it.
 - `e2e/linux/user.py` stands in for the user at the desktop. On GNOME it first leaves the Activities

@@ -65,7 +65,7 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 # TODO: drop "screencast" once ashpd's `remote_desktop` feature builds without it (its
 # remote_desktop.rs imports `screencast::Stream`, which only that feature compiles). Not reported
-# upstream yet.
+# upstream yet; link the issue once it is filed.
 ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "remote_desktop", "screencast"] }
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 tokio = { version = "1", features = ["sync", "time"] }

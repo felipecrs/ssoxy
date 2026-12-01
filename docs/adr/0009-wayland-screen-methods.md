@@ -119,7 +119,7 @@ being controlled only while ssoxy types.
 | Desktop | Status |
 |---|---|
 | GNOME 50 on Wayland, Google Chrome 158 | works; all `ssoxy-ui` e2e cases pass in a container, locally and on CI |
-| KDE Plasma 6.6 on Wayland, Chromium 158 | works; the same cases pass in linuxserver.io's webtop, locally and on CI |
+| KDE Plasma 6.6 on Wayland, Chromium 156 | works; the same cases pass in linuxserver.io's webtop, locally and on CI |
 | Sway, Hyprland, river, labwc and other wlroots compositors | not supported: their portals (`xdg-desktop-portal-wlr`, `-hyprland`) have no RemoteDesktop interface; Hyprland's is an open pull request. ssoxy stops with an error naming the missing portal. |
 | COSMIC, Budgie, others with their own portal | not tested |
 | X11 sessions | not supported |
@@ -140,7 +140,7 @@ container.
   exercises the same portal and AT-SPI path a Plasma user gets. Two things differ from a desktop
   install, both on the browser's side: Google Chrome 158 aborts at start there (its Qt 6 shim fails
   to load Qt 6.10's Wayland plugin; a Google support thread shows the same abort on a user's
-  Ubuntu), so the KDE cases drive Debian's Chromium; and nothing unlocks KDE's secret service in a
+  Ubuntu), so the KDE cases drive the image's Chromium 156 (xtradeb's build); and nothing unlocks KDE's secret service in a
   container, which a real login does, so the browser is told to keep its cookie key in the profile
   (`--password-store=basic`), or its first page load waits forever.
 - Webtop has no GNOME flavour, and its other Wayland flavours run labwc or Sway, which have no
