@@ -2998,6 +2998,7 @@ version = "0.0.0-development"
 dependencies = [
  "ssoxy-core",
  "tempfile",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3033,7 +3034,6 @@ dependencies = [
  "serde_json",
  "ssoxy-core",
  "tokio",
- "uiautomation",
  "url",
  "windows 0.62.2",
 ]
@@ -3415,28 +3415,6 @@ dependencies = [
  "memoffset 0.9.1",
  "tempfile",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "uiautomation"
-version = "0.25.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4915ae07066ba748456eea8551a89b1f8b9bae7abf7de4a4ce26e80e9604aacb"
-dependencies = [
- "uiautomation_derive",
- "windows 0.62.2",
- "windows-core 0.62.2",
-]
-
-[[package]]
-name = "uiautomation_derive"
-version = "0.7.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8baf05e7430496612b91bca9ccf94a26898bef3500d0488efe0e9543327f928e"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]

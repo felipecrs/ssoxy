@@ -9,8 +9,8 @@
 //! checks it. The page body is never read from the accessibility tree: the clipboard read is the one
 //! Windows verified, and it does not depend on how a browser exposes its web content.
 //!
-//! The browser window is always found by its process, never by title, so `--window` does not apply
-//! here.
+//! The browser window is always found by its process, never by title, so a redirect to a login page
+//! on another host reads as logged out instead of timing out.
 use crate::screen::{
     Fetched, Read, ScreenOptions, clipboard_sentinel, interpret, title_shows, view_source_url,
 };

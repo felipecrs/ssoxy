@@ -48,10 +48,6 @@ struct ScreenCli {
     /// With --launch: the (throwaway) profile directory to use.
     #[arg(long)]
     user_data_dir: Option<PathBuf>,
-    /// Substring to match the browser window's title when reading (default: the target host).
-    /// Windows only. Hidden.
-    #[arg(long, hide = true)]
-    window: Option<String>,
 }
 
 /// `run` plus the screen method's own flags.
@@ -102,7 +98,6 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 timeout: s.timeout,
                 launch: s.launch,
                 user_data_dir: s.user_data_dir,
-                window: s.window,
             };
             let upstream = ScreenUpstream::new(&cmd.run.target, opts);
             runtime()?.block_on(ssoxy_core::run::run(cmd.run, upstream))

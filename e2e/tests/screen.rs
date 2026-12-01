@@ -7,9 +7,10 @@
 //! `CI` and `SSOXY_UI_BIN` must be set, so a bare `cargo test -p ssoxy-e2e` refuses to run rather
 //! than hijack your keyboard. See docs/e2e-tests.md.
 use ssoxy_core::testkit as upstream;
-use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// The screen read steals global keyboard focus, so only one read can run at a time. cargo runs
 /// tests in parallel by default; this serializes them whatever the invocation.
@@ -40,19 +41,18 @@ fn ui_bin() -> PathBuf {
 /// probe client.
 fn read_through_browser(path: &str) -> Output {
     let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    read_as("127.0.0.1", path, true)
+    read_as(upstream::start().port, "127.0.0.1", path, true)
 }
 
-/// Run `ssoxy-ui` against the fake upstream's `path`, reached as `host` (it listens on 127.0.0.1),
-/// in launch mode or else attach mode. The caller holds `SCREEN_LOCK`.
+/// Run `ssoxy-ui` against `path` on the fake upstream listening on `port`, reached as `host` (it
+/// listens on 127.0.0.1), in launch mode or else attach mode. The caller holds `SCREEN_LOCK`.
 ///
 /// `ssoxy-ui run <origin>` serves a loopback proxy; the screen method fetches `<origin>` plus each
 /// proxied request's path. The probe is the client: `--env SSOXY_PROBE_URL=<origin>` names the proxy
 /// (ssoxy rewrites that origin to the proxy's address when it spawns the probe, and refuses to run if
 /// the origin appears nowhere in the command), and `--path` picks which page to GET.
-fn read_as(host: &str, path: &str, launch: bool) -> Output {
-    let up = upstream::start();
-    let origin = format!("http://{host}:{}", up.port);
+fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
+    let origin = format!("http://{host}:{port}");
     let probe_url = format!("SSOXY_PROBE_URL={origin}");
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
     let bin = ui_bin();
@@ -95,6 +95,83 @@ fn read_as(host: &str, path: &str, launch: bool) -> Output {
     out
 }
 
+/// Start Chrome on a throwaway `profile` with `args`, for an attach-mode read to drive, and wait for
+/// it to come to the front, as a user focuses their browser before one. The caller kills it.
+fn start_chrome(profile: &Path, args: &[&str]) -> Child {
+    let exe = if cfg!(windows) {
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    } else {
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    };
+    let chrome = Command::new(exe)
+        .args(["--no-first-run", "--no-default-browser-check"])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("launch Chrome");
+    // On macOS, Chrome started this way comes to the front on its own.
+    std::thread::sleep(Duration::from_secs(3));
+    #[cfg(windows)]
+    foreground(chrome.id());
+    chrome
+}
+
+/// Bring process `pid`'s window to the foreground. Windows lets a background process do that only
+/// with its input attached to the foreground thread's, the dance `ssoxy-ui` does in launch mode.
+#[cfg(windows)]
+fn foreground(pid: u32) {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW,
+        GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow,
+    };
+    use windows::core::BOOL;
+
+    unsafe extern "system" fn find(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` is the `&mut (u32, Option<HWND>)` below, alive for the whole EnumWindows.
+        let (pid, found) = unsafe { &mut *(lparam.0 as *mut (u32, Option<HWND>)) };
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+        let shown = unsafe { IsWindowVisible(hwnd).as_bool() && GetWindowTextLengthW(hwnd) > 0 };
+        if owner == *pid && shown {
+            *found = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    for _ in 0..20 {
+        let mut search = (pid, None);
+        // Err only means the callback stopped it early.
+        let _ = unsafe { EnumWindows(Some(find), LPARAM(&mut search as *mut _ as isize)) };
+        if let Some(hwnd) = search.1 {
+            // SAFETY: plain Win32 calls on a window handle; a stale one makes them fail harmlessly.
+            unsafe {
+                let ours = GetCurrentThreadId();
+                let theirs = GetWindowThreadProcessId(GetForegroundWindow(), None);
+                let _ = AttachThreadInput(ours, theirs, true);
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = AttachThreadInput(ours, theirs, false);
+                if GetForegroundWindow() == hwnd {
+                    return;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!("could not bring Chrome to the foreground for the attach-mode read");
+}
+
+/// The body the probe printed: everything after its blank line.
+fn body(stdout: &str) -> &str {
+    stdout
+        .split_once("\n\n")
+        .map_or("", |(_, body)| body.trim())
+}
+
 #[test]
 fn reads_the_planted_body() {
     if !require_harness() {
@@ -133,14 +210,7 @@ fn reports_logged_out_when_the_page_redirects_away() {
     );
 }
 
-// TODO: run this on Windows too once https://github.com/felipecrs/ssoxy/issues/7 is fixed:
-// `windows.rs` finds the window by the target host, which never matches after a redirect to another
-// host, so the read times out (502) instead of reading as logged out.
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "the Windows read finds the window by the target host, so it times out here"
-)]
 fn reports_logged_out_when_the_page_redirects_to_another_host() {
     if !require_harness() {
         return;
@@ -149,7 +219,7 @@ fn reports_logged_out_when_the_page_redirects_to_another_host() {
     // that expired bounces to a login page elsewhere. That must read as logged out (401), not time
     // out waiting for a title that names the requested host.
     let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let out = read_as("localhost", "/redirect", true);
+    let out = read_as(upstream::start().port, "localhost", "/redirect", true);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains("STATUS 401"),
@@ -158,6 +228,44 @@ fn reports_logged_out_when_the_page_redirects_to_another_host() {
     assert!(
         !stdout.contains("\"host\""),
         "the redirected page's JSON must not be returned as the body:\n{stdout}"
+    );
+}
+
+#[test]
+fn attach_reads_the_page_it_asked_for_not_the_one_already_shown() {
+    if !require_harness() {
+        return;
+    }
+    // Attach mode drives a tab that already shows a page, and the browser keeps that page and its
+    // title until the next one commits. `/slow` answers after 3 seconds with a body that changes on
+    // every request, so each read has to wait for the page it asked for: after another view-source
+    // page it must not read as logged out, and after this same URL it must not return the body the
+    // tab already shows.
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let port = upstream::start().port;
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let mut chrome = start_chrome(profile.path(), &["about:blank"]);
+    let reads: Vec<String> = ["/plant", "/slow", "/slow"]
+        .into_iter()
+        .map(|path| String::from_utf8_lossy(&read_as(port, "127.0.0.1", path, false).stdout).into())
+        .collect();
+    let _ = chrome.kill();
+    let _ = chrome.wait();
+    assert!(
+        reads[0].contains("STATUS 200") && reads[0].contains(upstream::PLANT_BODY),
+        "attach mode should read the planted body:\n{}",
+        reads[0]
+    );
+    for read in &reads[1..] {
+        assert!(
+            read.contains("STATUS 200") && body(read).starts_with("{\"slow\":"),
+            "a slow page should be read once it loads, not judged by the page shown before it:\n{read}"
+        );
+    }
+    assert_ne!(
+        body(&reads[1]),
+        body(&reads[2]),
+        "the second read of /slow returned the body the tab already showed"
     );
 }
 
@@ -172,21 +280,13 @@ fn attach_refuses_when_the_browser_is_not_frontmost() {
     // running, or this would only check the "not running" path.
     let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
-    let mut chrome = Command::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-        .arg("about:blank")
-        .args(["--no-first-run", "--no-default-browser-check"])
-        .arg(format!("--user-data-dir={}", profile.path().display()))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("launch Chrome");
-    std::thread::sleep(std::time::Duration::from_secs(3));
+    let mut chrome = start_chrome(profile.path(), &["about:blank"]);
     let opened = Command::new("open")
         .args(["-a", "Finder"])
         .status()
         .expect("run open");
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    let out = read_as("127.0.0.1", "/plant", false);
+    std::thread::sleep(Duration::from_secs(1));
+    let out = read_as(upstream::start().port, "127.0.0.1", "/plant", false);
     let _ = chrome.kill();
     let _ = chrome.wait();
     assert!(opened.success(), "could not bring Finder to the front");

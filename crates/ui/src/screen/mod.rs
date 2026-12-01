@@ -7,8 +7,8 @@
 //! copied with the browser's own Ctrl+A/Ctrl+C and read off the clipboard, not from pixels.
 //! `HttpOnly` blocks `document.cookie`, not the cookie being sent, which is why this works without
 //! ever touching the cookie store. Chrome does not expose the page body to UI Automation, but the
-//! browser window's title carries the page's URL, so the title is read (UI Automation on Windows,
-//! the Accessibility API on macOS) to confirm the page and settle the load.
+//! browser window's title carries the page's URL, so the title is read (the window's caption on
+//! Windows, the Accessibility API on macOS) to confirm the page and settle the load.
 //!
 //! The envelope is narrow and honest: GET only (the address bar cannot POST, set headers or send
 //! a body), body only (no status line, no response headers), one request at a time, slow, and it
@@ -28,12 +28,13 @@ mod windows;
 #[derive(Clone, Debug)]
 pub struct ScreenOptions {
     /// Browser to use. In launch mode, which browser to start. In attach mode it names the browser
-    /// in messages; on Windows it also matches the window title, and attach types into whatever
-    /// window is focused, which may not be this browser. Attach mode's contract is that the caller
-    /// has focused the browser window and keeps it focused for the whole read: ssoxy neither owns
-    /// nor re-asserts focus there. On Windows it cannot guard against the keystrokes landing in
-    /// another window; on macOS it checks before each keystroke burst that this browser is the
-    /// frontmost app, and stops if it is not.
+    /// in messages, and on Windows attach types into whatever window is focused, which may not be
+    /// this browser. Attach mode's contract is that the caller has focused the browser window and
+    /// keeps it focused for the whole read: ssoxy neither owns nor re-asserts focus there. Before
+    /// each keystroke burst it checks that the window focused at the start is still in front, and
+    /// stops if it is not. On macOS it also checks that this browser is the frontmost app and that
+    /// `Cmd+L` focused its address bar, so it refuses a terminal, an installed web app's window or
+    /// DevTools; on Windows it cannot tell those from the browser.
     pub browser: BrowserKind,
     /// Seconds to wait for the page to load and its body to be copied.
     pub timeout: u64,
@@ -47,9 +48,6 @@ pub struct ScreenOptions {
     pub launch: bool,
     /// With `launch`: the (throwaway) profile directory to use.
     pub user_data_dir: Option<PathBuf>,
-    /// Substring to match the browser window's title when reading (default: the target host).
-    /// Windows only: on macOS the window is found by its process.
-    pub window: Option<String>,
 }
 
 /// The outcome of one screen fetch.
