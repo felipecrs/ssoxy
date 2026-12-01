@@ -431,9 +431,9 @@ with a scripted probe before the backend was written, and it ports with these di
   (the cases print their time only when they fail): the launch case took 12 s in 2 runs of the old
   flow and 7 to 9 s in 3 runs of the AX waits, and `/busy` 6 to 9 s. Four runs of the branch's head
   passed all 9 cases each, 16 of 16 capture cases, with no right-click scan. With `/busy` fetching
-  20 times a second, 1 run in 4 passed: DevTools redraws the row's cells as the log grows, and
-  `AXShowMenu` on an element found a moment earlier answered `kAXErrorInvalidUIElement`. The case
-  now fetches twice a second, a page polling its API.
+  20 times a second, 1 run in 5 passed: DevTools redraws the row's cells as the log grows, and
+  `AXShowMenu` on an element found a moment earlier answered `kAXErrorInvalidUIElement`, or the row
+  never turned up within the timeout. The case now fetches twice a second, a page polling its API.
 
 ## Sources
 
