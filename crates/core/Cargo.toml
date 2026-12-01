@@ -32,6 +32,16 @@ cookie_store = "0.22"
 # Used only by the `testkit` fake upstream (the end-to-end test harness), never by the proxy.
 serde_json = { version = "1", optional = true }
 
+# Desktop notifications (src/notify.rs). WinRT toasts on Windows, with the app identity registered in
+# HKCU; org.freedesktop.Notifications over D-Bus on Linux and the BSDs, through zbus on the tokio
+# runtime core already has. macOS runs osascript and needs no crate.
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8"
+windows-registry = "0.6"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+notify-rust = { version = "4.19", default-features = false, features = ["z-with-tokio"] }
+
 [features]
 # The shared end-to-end test harness: a fake SSO-protected upstream each method crate drives from
 # its own e2e tests. Off in release builds; method crates enable it as a dev-dependency feature.

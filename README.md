@@ -111,6 +111,24 @@ Some apps refuse cookie-only calls to their API, for example by answering anythi
 their API path without an `Authorization` header with an empty result. ssoxy cannot help with
 those, because it sends only your cookies.
 
+### Notifications
+
+An MCP host usually hides ssoxy's stderr, so ssoxy also shows a desktop notification when you need
+to know something:
+
+- when you must act: it stopped (with the fix, such as logging in or quitting the browser), or your
+  session expired and it opened the login page;
+- before `ssoxy-ui` or `ssoxy-capture` takes the keyboard and mouse, 5 seconds ahead so you can let
+  go, and after, with what it got (the site, and the cookie names for `ssoxy-capture`, never values).
+
+The other methods stay quiet while they work. Every message is also a line on stderr. Turn
+notifications off with `--notify never` or `SSOXY_NOTIFY=never`; they are off when `CI` is set,
+unless you pass `--notify always`. Windows shows them as "ssoxy" (ssoxy registers that name under
+`HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`), macOS as Script Editor (on macOS 15 and
+earlier, allow Script Editor to notify: run `display notification "ssoxy"` once in Script Editor),
+and Linux through your desktop's notification service. See
+[ADR 0008](docs/adr/0008-notifications.md).
+
 ## How it works
 
 ```mermaid
@@ -141,8 +159,8 @@ into local URLs. Response bodies stream through, so SSE, long polling and stream
 MCP work.
 
 When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
-the server's status, and opens the login page once even if several ssoxy processes hit the
-same site. It then answers `401` and keeps running, so the next call works once you have
+the server's status, and opens the login page and shows one [notification](#notifications) once
+even if several ssoxy processes hit the same site. It then answers `401` and keeps running, so the next call works once you have
 logged in again, with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
 ssoxy is a wrapper you run per command and not a background service.
 

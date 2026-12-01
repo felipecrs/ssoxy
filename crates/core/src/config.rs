@@ -1,6 +1,7 @@
 //! Reusable CLI argument groups, shared by every method binary. Each binary defines its own
 //! `Cli`/`Command` (its method's subcommands and flags differ) and flattens these groups into it.
 //! Owned by the lead.
+use crate::notify::Notify;
 use clap::{Args, ValueEnum};
 use url::Url;
 
@@ -39,6 +40,11 @@ pub struct RunArgs {
     /// Local port (default: ephemeral).
     #[arg(long, default_value_t = 0)]
     pub port: u16,
+    /// Desktop notifications: before ssoxy takes the keyboard and mouse, after it gives them back,
+    /// and when you must act (log in, quit the browser, ...). `auto` turns them off when `CI` is set.
+    /// stderr gets every message either way.
+    #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
+    pub notify: Notify,
     /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable. Hidden.
     #[arg(long = "seed-cookie", value_name = "NAME=VALUE", hide = true)]
     pub seed_cookie: Vec<String>,

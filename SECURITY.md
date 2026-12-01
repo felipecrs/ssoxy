@@ -54,7 +54,10 @@ in constant time and removes the header before forwarding, so the site sees only
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the
   `Cookie` type leaves the value out, and logs name cookies only.
 - The cookie jar lives in memory for one run. The only file ssoxy writes is a timestamp per
-  site in the OS cache directory, used to open the login page once.
+  site in the OS cache directory, used to open the login page once. On Windows it also writes
+  the registry key that names its notifications, `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
+- Desktop notifications name the site and, for `ssoxy-capture`, the cookie names, never values.
+  Windows and macOS keep past notifications in their notification center.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
 

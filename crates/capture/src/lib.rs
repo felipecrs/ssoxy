@@ -20,6 +20,7 @@ pub use capture::CaptureOptions;
 use anyhow::{Result, bail};
 use capture::{Captured, browser_name};
 use ssoxy_core::cookie::{CookieSource, Found, NoCookies};
+use ssoxy_core::notify;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use url::Url;
@@ -59,10 +60,55 @@ impl CookieSource for CaptureSource {
                 RECAPTURE_AFTER.as_secs()
             );
         }
-        let captured = capture::capture(&self.opts);
-        *last = Some(Instant::now());
+        let first = last.is_none();
+        let site = self.opts.capture_url.origin().ascii_serialization();
         let name = browser_name(self.opts.browser);
-        let header = match captured? {
+        notify::heads_up(&format!(
+            "about to use the keyboard and mouse for about half a minute to copy your {site} \
+             session from {name}; let go of them until ssoxy says it is done"
+        ));
+        let found = self.copy(target);
+        *last = Some(Instant::now());
+        match &found {
+            Ok(found) => {
+                let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
+                notify::tell(
+                    "is done",
+                    &format!(
+                        "copied {} cookie(s) for {site} from {name}: {}; the keyboard and mouse \
+                         are yours again",
+                        names.len(),
+                        names.join(", ")
+                    ),
+                );
+            }
+            // The first capture's failure stops ssoxy, which reports it; a later one only fails the
+            // request that asked for it, so say why here.
+            Err(e) if !first => {
+                notify::tell(
+                    "failed",
+                    &format!(
+                        "could not copy the session again: {}; the keyboard and mouse are yours \
+                         again",
+                        notify::first_line(e)
+                    ),
+                );
+            }
+            Err(_) => {}
+        }
+        found
+    }
+
+    fn open_login(&self, login_url: &Url) {
+        capture::open_login(&self.opts, login_url);
+    }
+}
+
+impl CaptureSource {
+    /// Drive the browser once and turn what DevTools copied into cookies for `target`.
+    fn copy(&self, target: &Url) -> Result<Found> {
+        let name = browser_name(self.opts.browser);
+        let header = match capture::capture(&self.opts)? {
             Captured::Cookies(header) => header,
             Captured::NoCookies => {
                 return Err(NoCookies(format!(
@@ -95,10 +141,6 @@ impl CookieSource for CaptureSource {
             ),
             cookies,
         })
-    }
-
-    fn open_login(&self, login_url: &Url) {
-        capture::open_login(&self.opts, login_url);
     }
 }
 

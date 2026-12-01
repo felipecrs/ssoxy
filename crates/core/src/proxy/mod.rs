@@ -11,6 +11,7 @@ use crate::{
         detect::{self, Observed},
         login,
     },
+    notify,
     upstream::{BoxErr, RespBody, Upstream, UpstreamRequest},
 };
 use anyhow::{Context, Result};
@@ -317,11 +318,18 @@ async fn handle<U: Upstream>(
                 state.args.no_open,
                 || state.upstream.open_login(&login_url),
             );
-            eprintln!(
-                "ssoxy: session for {} expired: log in in your browser{}, then retry",
+            let msg = format!(
+                "session for {} expired: log in in your browser{}, then retry",
                 state.target_origin,
                 if opened { " (opened for you)" } else { "" }
             );
+            // Only the wrapper that won the login dedupe notifies, so one expiry is one
+            // notification however many requests and wrappers hit it.
+            if opened {
+                notify::tell("needs you to log in", &msg);
+            } else {
+                eprintln!("ssoxy: {msg}");
+            }
             return Ok(full(
                 StatusCode::UNAUTHORIZED,
                 "ssoxy: upstream session expired; log in in your browser and retry\n",
