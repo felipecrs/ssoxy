@@ -110,9 +110,109 @@ pub fn clipboard_sentinel() -> String {
     )
 }
 
+/// A screen rectangle in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Rect {
+    fn area(&self) -> i64 {
+        i64::from((self.right - self.left).max(0)) * i64::from((self.bottom - self.top).max(0))
+    }
+}
+
+/// Where DevTools is drawn. Docked DevTools' render widget spans the whole content area and the
+/// inspected page is inset over part of it (measured on Chrome 158: DevTools 18,97-1052,734, page
+/// 18,97-497,734 with DevTools docked right), so DevTools is the widest strip the page leaves
+/// uncovered. Undocked, nothing overlaps and DevTools is its whole widget.
+pub fn devtools_area(devtools: Rect, page: Option<Rect>) -> Rect {
+    let Some(p) = page.filter(|p| p.left < devtools.right && p.right > devtools.left) else {
+        return devtools;
+    };
+    [
+        Rect {
+            left: p.right,
+            ..devtools
+        },
+        Rect {
+            right: p.left,
+            ..devtools
+        },
+        Rect {
+            top: p.bottom,
+            ..devtools
+        },
+        Rect {
+            bottom: p.top,
+            ..devtools
+        },
+    ]
+    .into_iter()
+    .max_by_key(Rect::area)
+    .unwrap_or(devtools)
+}
+
+/// Where to right-click, top to bottom, to find the first request row in DevTools' Network panel.
+/// DevTools content is not on UI Automation, so the rows cannot be located directly; the scan
+/// stops at the first point whose context menu has a "Copy" submenu, which only request rows
+/// have. It keeps to the left edge, in the Name column, which stays put when a request's details
+/// open beside it. Rows are about 21 px tall at 100% scaling, so a 12 px step hits every one.
+pub fn scan_points(area: Rect) -> impl Iterator<Item = (i32, i32)> {
+    let x = area.left + 40.min((area.right - area.left) / 4);
+    (area.top + 30..area.bottom - 20)
+        .step_by(12)
+        .map(move |y| (x, y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect {
+        Rect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn devtools_area_is_the_strip_the_page_leaves() {
+        let dt = rect(18, 97, 1052, 734);
+        // Docked right, as measured on Chrome 158.
+        assert_eq!(
+            devtools_area(dt, Some(rect(18, 97, 497, 734))),
+            rect(497, 97, 1052, 734)
+        );
+        // Docked bottom and left.
+        assert_eq!(
+            devtools_area(dt, Some(rect(18, 97, 1052, 400))),
+            rect(18, 400, 1052, 734)
+        );
+        assert_eq!(
+            devtools_area(dt, Some(rect(600, 97, 1052, 734))),
+            rect(18, 97, 600, 734)
+        );
+        // Undocked: its own window, nothing overlaps.
+        assert_eq!(devtools_area(dt, None), dt);
+        assert_eq!(devtools_area(dt, Some(rect(2000, 0, 2500, 500))), dt);
+    }
+
+    #[test]
+    fn scan_walks_down_the_name_column() {
+        let points: Vec<_> = scan_points(rect(497, 97, 1052, 734)).collect();
+        assert_eq!(points.first(), Some(&(537, 127)));
+        assert!(points.iter().all(|&(x, y)| x == 537 && y < 714));
+        // The measured first row (y 338 to 358 on screen) is hit.
+        assert!(points.iter().any(|&(_, y)| (338..358).contains(&y)));
+        // A narrow DevTools still clicks inside it.
+        assert_eq!(scan_points(rect(0, 0, 100, 200)).next(), Some((25, 30)));
+    }
 
     #[test]
     fn capture_url_must_share_the_target_origin() {
