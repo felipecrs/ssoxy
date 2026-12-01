@@ -228,9 +228,9 @@ and a copy without cookies is treated as not logged in, never as success.
 - The end-to-end cases in `e2e/tests/screen/capture.rs` run the real binary in the VM against the fake
   upstream: launch mode and attach mode each capture the `HttpOnly` session cookie and replay a POST
   with it (attach through a capture URL that redirects within the site), and a browser with no
-  session stops with the not-logged-in error. They pass locally with
-  `mise run e2e`, alongside `ssoxy-ui`'s two cases. They have not run on the Ubuntu KVM CI runner
-  yet.
+  session stops with the not-logged-in error. They pass, alongside
+  `ssoxy-ui`'s two cases, locally with `mise run e2e` and in the e2e-windows-vm job on the Ubuntu KVM
+  CI runner.
 
 ## Sources
 
