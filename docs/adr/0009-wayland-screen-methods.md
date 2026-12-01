@@ -51,8 +51,12 @@ one with a consent step the desktop owns. ssoxy asks for the keyboard alone (`ty
 the pointer or a screen. It sends keysyms rather than keycodes: the desktop maps each keysym to a
 key in the user's own layout, and `Ctrl+L` is Control plus whatever key makes `l`. With GNOME on a
 German layout, where `/`, `:` and `y` sit on other keys than on a US one, all the e2e cases passed.
-KDE on another layout, and layouts without Latin letters (where no key makes `l`), are not tested,
-so whether this lifts the Latin-layout limit the macOS backend has (ADR 0006) is not known yet.
+A layout without Latin letters cannot work on GNOME: Mutter types a keysym only if the active layout
+has it (`pick_keycode_for_keyval_in_current_group_in_impl` drops the others with "No keycode found
+for keyval"). With a Russian layout, the URL's letters never reached the address bar and `Ctrl+L`
+did not focus it, so the read stopped with an error that names the layout as a likely cause. That
+is the same Latin-layout limit the macOS backend has (ADR 0006). KDE on other layouts is not
+tested.
 
 Rejected:
 
@@ -105,9 +109,12 @@ asks for an object's attributes, as Orca does.
 
 - Launch mode starts the browser with `ACCESSIBILITY_ENABLED=1`, so it needs nothing from the user.
 - Attach mode drives the user's running browser, which is on AT-SPI only if accessibility was on
-  when it started. If it is not there, ssoxy refuses before typing and says how to turn it on
-  (`gsettings set org.gnome.desktop.interface toolkit-accessibility true`, then restart the
-  browser). ssoxy never flips that session-wide setting itself.
+  when it started. If it is not there, ssoxy refuses before it asks the desktop for the keyboard,
+  so no dialog shows, and says how to turn it on: `ACCESSIBILITY_ENABLED=1` in the browser's
+  environment, or for the whole session `gsettings set org.gnome.desktop.interface
+  toolkit-accessibility true` on GNOME, or `busctl --user set-property org.a11y.Bus /org/a11y/bus
+  org.a11y.Status IsEnabled b true` on KDE Plasma and other desktops; then restart the browser.
+  ssoxy never flips a session-wide setting itself.
 
 ### Consent, as measured
 
@@ -173,10 +180,12 @@ Measured while building this, and handled:
   and the typed URL landed in KRunner. The active-window check is what stops that now.
 - Keys reach the browser after the portal call returns, so the address bar is read until it holds
   the whole URL (within two seconds) rather than once.
-- GNOME drops the first key of each new RemoteDesktop session: the first `a` of a session never
-  reached the page, every later key did. Losing the Control of `Ctrl+L` would type a bare `l` into
-  the page, so each session spends its first key on a Shift tap, which types nothing. KDE does not
-  drop it; the Shift costs nothing there.
+- GNOME drops the first key a new RemoteDesktop session sends right away: the first `a` of a
+  session never reached the page, every later key did. Losing the Control of `Ctrl+L` would type a
+  bare `l` into the page, so each session spends its first key on a Control tap as it starts,
+  before any window is looked at. A lone Control types nothing and, unlike Shift, switches no input
+  method (fcitx and IBus engines toggle on a lone Shift). Without it, 2 of 7 GNOME reads needed
+  `Ctrl+L` twice. KDE does not drop the key; the tap costs nothing there.
 - A navigation that commits just after `Ctrl+L` resets the address bar, which left attach mode's
   second read waiting for a selection that never came. `Ctrl+L` is pressed again every two seconds
   until the address bar takes it.

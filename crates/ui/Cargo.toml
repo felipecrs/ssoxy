@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "ssoxy, screen method (experimental): drive the browser's address bar and read the body off the clipboard, never touching the cookie store"
+description = "ssoxy, screen method (experimental): drive the browser's address bar and read the body back (off the clipboard on Windows and macOS, over AT-SPI on Linux), never touching the cookie store"
 categories = ["command-line-utilities", "web-programming::http-server"]
 keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 

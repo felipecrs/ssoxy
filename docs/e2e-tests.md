@@ -82,6 +82,9 @@ All of them drive a real Chrome against the fake upstream (`crates/core/src/test
 - `attach_types_past_a_completion_from_history` (Linux only) reads `/plant?from=history`, then
   `/plant`, in one attach-mode tab. The address bar completes the second URL inline from the first,
   so the read must drop the completion and press Enter on `/plant` alone.
+- `attach_refuses_when_the_browser_is_not_the_active_window` (Linux only) starts Chrome, then a
+  second Chrome on a profile of its own and without accessibility, which takes the focus and stands
+  in for a terminal. `ssoxy-ui --attach` must refuse with a 502 rather than type the URL there.
 - `attach_refuses_when_the_browser_is_not_frontmost` (macOS only) starts Chrome, puts Finder in front,
   and runs `ssoxy-ui --attach`. It must refuse with a 502 rather than type the URL into Finder.
 
@@ -107,6 +110,10 @@ the cookies and method it received:
 - `capture::a_browser_with_no_session_stops_with_a_clear_error` captures on `/echo` with a fresh
   profile. The copied request carries no cookies, so ssoxy must stop with its failure code and say so
   rather than start the command with an empty jar.
+- `capture::launch_copies_the_navigation_not_a_fetch_of_the_same_url` (Linux only) captures on
+  `/refetch`, which logs in like `/login` and then fetches its own URL once without credentials. Both
+  requests show in the log under the same name, and the capture must copy the navigation's, so the
+  POST arrives with the session.
 - `capture::a_slow_page_is_read_once_it_loads` (Linux only) captures on `/slow`, which answers after
   3 seconds and sets no cookies. The capture must wait for the page, not judge the blank page the
   window opened on, so it ends with the no-session error, not as a redirect to another origin.

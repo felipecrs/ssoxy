@@ -242,8 +242,13 @@ desktop's RemoteDesktop portal, so the first read shows the desktop's own dialog
 default, and later runs start without asking. It reads the browser's window title, address bar and
 page over the accessibility bus, never the clipboard, so launch mode starts the browser with
 accessibility on. Attach mode drives the browser you already run, which has to have started with
-accessibility on (on GNOME, `gsettings set org.gnome.desktop.interface toolkit-accessibility true`,
-then restart the browser); ssoxy refuses otherwise. Before each burst of keys (Ctrl+L, the URL,
+accessibility on: start it with `ACCESSIBILITY_ENABLED=1` in its environment, or turn accessibility
+on for the session (on GNOME, `gsettings set org.gnome.desktop.interface toolkit-accessibility
+true`; on KDE Plasma and others, `busctl --user set-property org.a11y.Bus /org/a11y/bus
+org.a11y.Status IsEnabled b true`), then restart the browser. ssoxy refuses otherwise, before it
+asks for the keyboard. As on macOS, the keyboard layout needs Latin letters: on GNOME, with a
+Russian or other non-Latin layout active, switch layouts first (KDE is not tested). Before each
+burst of keys (Ctrl+L, the URL,
 Enter) it checks that the browser's window is the active one, and stops if it is not. A burst is
 sent whole, so if focus moves while the URL is being typed, the rest of the URL goes to the new
 window, but Enter is not pressed. `ssoxy-capture` works the same way on Linux, with its own

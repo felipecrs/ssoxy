@@ -444,7 +444,8 @@ differences:
   Request URL alone decides, and that case remains.
 - No clipboard. Selecting the row opens its Headers pane, and the request's `Cookie` header is read
   there over AT-SPI: the `header-name` element that reads `cookie`, and the node after it, once
-  User-Agent is in. So the session never lands on the clipboard, where KDE's clipboard history
+  User-Agent is in, from the same reading of the pane that showed the page's navigation. So the
+  session never lands on the clipboard, where KDE's clipboard history
   (Klipper, on by default) would keep it, and there is nothing to clear afterwards.
 - A busy page's row is brought back the Windows way, with the grid focused (AT-SPI `GrabFocus`) and
   Down, but only once every row on screen is new since the reload. Sent sooner, Down left the grid
