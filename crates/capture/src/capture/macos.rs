@@ -229,10 +229,17 @@ fn copy_first_row(
             i += 1;
             continue;
         };
-        // Only a request row's menu has a "Copy" submenu; a text field's "Copy" is a plain item.
+        // Only a request row's menu has a "Copy" submenu holding "Copy as cURL"; a text field's
+        // "Copy" is a plain item, and an Elements node's "Copy" submenu has no cURL. A closed
+        // submenu's items are already in the AX tree, so this is known before opening it.
         let Some(copy) = items
             .iter()
             .find(|e| title(e).as_deref() == Some("Copy") && !children(e).is_empty())
+            .filter(|_| {
+                items
+                    .iter()
+                    .any(|e| title(e).is_some_and(|t| is_copy_as_curl_bash(&t)))
+            })
         else {
             seen.push(format!(
                 "{at}: {}",
