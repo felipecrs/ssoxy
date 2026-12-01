@@ -31,6 +31,14 @@ jobs:
           defaults read com.apple.ncprefs 2>&1 | grep -B2 -A6 -i "scripteditor\|terminal" | head -60 || true
           ls ~/Library/Group\ Containers/ 2>&1 | grep -i usernot || true
           plutil -p ~/Library/Group\ Containers/group.com.apple.usernoted/Library/Preferences/group.com.apple.usernoted.plist 2>&1 | head -40 || true
+      - name: Start the Notification Center UI agent
+        run: |
+          launchctl print gui/$(id -u) 2>/dev/null | grep -i notif | head -20 || true
+          ls /System/Library/CoreServices/ | grep -i notif || true
+          launchctl kickstart -k gui/$(id -u)/com.apple.notificationcenterui.agent 2>&1 || true
+          open -g /System/Library/CoreServices/NotificationCenter.app 2>&1 || true
+          sleep 5
+          pgrep -fl NotificationCenter || echo "NotificationCenter not running"
       - name: osascript display notification
         run: |
           osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "ssoxy probe: osascript" "body from osascript display notification"
@@ -54,10 +62,10 @@ jobs:
           }
           EOF
           cargo build -q
-          timeout 20 ./target/debug/nprobe default || echo "exit $?"
+          perl -e 'alarm 20; exec @ARGV' ./target/debug/nprobe default || echo "exit $?"
           sleep 2
           screencapture -x "$RUNNER_TEMP/2-notify-rust-default.png"
-          timeout 20 ./target/debug/nprobe terminal || echo "exit $?"
+          perl -e 'alarm 20; exec @ARGV' ./target/debug/nprobe terminal || echo "exit $?"
           sleep 2
           screencapture -x "$RUNNER_TEMP/3-notify-rust-terminal.png"
       - name: Notification settings after
@@ -71,6 +79,7 @@ jobs:
           name: notify-probe-macos
           path: ${{ runner.temp }}/*.png
   e2e:
+    if: github.event_name != 'workflow_dispatch' # TEMPORARY (notify branch)
     # Apple silicon only: mise.toml's build cache (mr-boxington) ships no Intel macOS build, and the
     # rust tool's mr_boxington option requires it, so `mise install` fails on macos-26-intel.
     runs-on: macos-latest
