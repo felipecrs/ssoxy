@@ -92,7 +92,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          for bin in ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui; do
+          for bin in ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui ssoxy-capture; do
             codesign --force --sign - "target/${{ matrix.target }}/release/$bin"
           done
       - name: Package each method binary
@@ -101,9 +101,9 @@ jobs:
           # Add a method by listing its binary name here. `cargo build` above already built the
           # whole workspace, so every method's binary is in target/<triple>/release.
           methods="ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension"
-          # ssoxy-ui is an experiment (the screen method) with Windows and macOS backends; on Linux it
-          # builds but every request 502s, so it is not packaged there.
-          if [ "$RUNNER_OS" != Linux ]; then methods="$methods ssoxy-ui"; fi
+          # ssoxy-ui and ssoxy-capture are experiments that drive a browser on screen, with Windows
+          # and macOS backends; on Linux they build but cannot, so they are not packaged there.
+          if [ "$RUNNER_OS" != Linux ]; then methods="$methods ssoxy-ui ssoxy-capture"; fi
           cd "target/${{ matrix.target }}/release"
           for bin in $methods; do
             asset="${bin}-${{ matrix.target }}"
@@ -150,10 +150,10 @@ jobs:
             tool makes, through a `127.0.0.1` proxy. One binary per method; install with mise, as the
             README shows.
 
-            **Verified.** CI exercises every method against a fake upstream. The experimental screen
-            method (`ssoxy-ui`) has end-to-end tests in a Windows VM and on a hosted macOS runner, run
-            on the pull requests that touch it (the Windows one also with `mise run e2e` locally); a
-            tagged release is not re-run through them. Using any method against your own
+            **Verified.** CI exercises every method against a fake upstream. The experimental on-screen
+            methods (`ssoxy-ui`, `ssoxy-capture`) have end-to-end tests in a Windows VM and on a hosted
+            macOS runner, run on the pull requests that touch them (the Windows ones also with
+            `mise run e2e` locally); a tagged release is not re-run through them. Using any method against your own
             authenticated services is yours to confirm.
 
             **Integrity.** Every asset carries a build-provenance attestation (Sigstore keyless); verify

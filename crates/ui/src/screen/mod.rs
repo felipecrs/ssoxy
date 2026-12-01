@@ -19,10 +19,14 @@ use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use url::Url;
 
+/// The macOS driver. [`macos::browser_pids`] is public because `ssoxy-capture` finds the browser
+/// the same way.
 #[cfg(target_os = "macos")]
-mod macos;
+pub mod macos;
+/// The Windows driver. Its launch, focus and address-bar helpers are public because
+/// `ssoxy-capture` drives the browser the same way.
 #[cfg(windows)]
-mod windows;
+pub mod windows;
 
 /// How the screen method drives the browser. Shared by [`fetch`] and the Upstream that calls it.
 #[derive(Clone, Debug)]

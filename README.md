@@ -233,7 +233,7 @@ ssoxy is a gallery of methods for borrowing your browser's session, one per bina
 ships and runs on its own, so you install only the methods you want, and one method's code and
 dependencies never load inside another. That matters because the approaches differ in what they do
 on your machine, and your environment's security software may object to one while leaving the rest
-alone. `ssoxy-cookies` (read the browser's cookie store directly) is the friendly default; the five
+alone. `ssoxy-cookies` (read the browser's cookie store directly) is the friendly default; the six
 methods are listed [below](#methods).
 
 [mise](https://mise.jdx.dev) is the primary path. Its github backend picks the release asset whose
@@ -261,9 +261,10 @@ ssoxy-browser = { version = "latest", matching = "ssoxy-browser" }
 ssoxy-extension = { version = "latest", matching = "ssoxy-extension" }
 ```
 
-`ssoxy-ui` is packaged for Windows and macOS only, so it is left out above (on Linux mise would find
-no matching asset and fail). On Windows or macOS, add it the same way, with an `ssoxy-ui` alias and
-an `ssoxy-ui = { version = "latest", matching = "ssoxy-ui" }` entry.
+`ssoxy-ui` and `ssoxy-capture` are packaged for Windows and macOS only, so they are left out above
+(on Linux mise would find no matching asset and fail). On Windows or macOS, add them the same way,
+for example with an `ssoxy-capture` alias and an
+`ssoxy-capture = { version = "latest", matching = "ssoxy-capture" }` entry.
 
 With Cargo, from source, name the method's crate:
 
@@ -291,6 +292,13 @@ what it does on your machine, and each is its own binary. The release packages a
   history (Win+V), a macOS clipboard history or manager, and Universal Clipboard (to your other
   Apple devices) can keep a copy. Verified end to end in a Windows VM, locally and on CI, and on a hosted macOS
   runner; see [ADR 0006](docs/adr/0006-screen-automation.md).
+- `ssoxy-capture` (experimental): copy the session once on screen, in your own browser, through its
+  DevTools ("Copy as cURL" on the page's request), then replay it for every method, not only GET. It
+  gets `HttpOnly` cookies without reading the cookie store, but only the ones the browser sends to the
+  capture URL, and it needs DevTools allowed and in English. Windows and macOS (where it needs the
+  Accessibility permission), takes the keyboard and mouse for about half a minute at start and on
+  expiry, and on Windows refuses to run while clipboard history is on; see
+  [ADR 0007](docs/adr/0007-visible-cookie-capture.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
 binaries and how a method plugs in.
@@ -310,13 +318,14 @@ launch a real browser on a throwaway profile to reach that server, so those test
 `SSOXY_REQUIRE_BROWSER` is set (CI sets it); `mise run check` starts no browser, and no test ever
 reads your real session.
 
-The screen method (`ssoxy-ui`) drives a real Chrome and injects keystrokes, so its end-to-end test
-runs apart from the rest: `mise run e2e` runs it in a disposable Windows VM, never against your own
-browser. A hosted Windows runner won't deliver the keystrokes to a launched window, so the live read
-runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles and lints the harness.
-Both cases pass there, locally and on the Ubuntu KVM runner. On macOS the same cases run directly on a
-hosted macOS runner, a real Mac whose image already grants Accessibility to the runner, and pass
-there too. See [docs/e2e-tests.md](docs/e2e-tests.md).
+The screen methods (`ssoxy-ui` and `ssoxy-capture`) drive a real Chrome and inject keystrokes, so
+their end-to-end tests run apart from the rest: `mise run e2e` runs them in a disposable Windows VM,
+never against your own browser. A hosted Windows runner won't deliver the keystrokes to a launched
+window, so the live read runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles
+and lints the harness. All five cases pass there, locally and on the Ubuntu KVM runner. On macOS the
+same cases, plus a macOS-only attach case, run directly on a hosted macOS runner, a real Mac whose
+image already grants Accessibility to the runner, and pass there too. See
+[docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License
 

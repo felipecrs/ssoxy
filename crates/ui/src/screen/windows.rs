@@ -200,7 +200,7 @@ fn copy_until_complete(clip: &mut Clipboard, front: Front, deadline: Instant) ->
 /// Windows VM the address bar then held the URL without its first characters, and Enter sent that to
 /// the search engine. So the address bar's text is copied back first, and Enter is pressed only on
 /// the exact URL; otherwise Escape puts the address bar back and it is typed again.
-fn drive_address_bar(url: &str, front: Front) -> Result<()> {
+pub fn drive_address_bar(url: &str, front: Front) -> Result<()> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut enigo = Enigo::new(&Settings::default())
         .map_err(|e| anyhow!("could not start input injection: {e}"))?;
@@ -262,7 +262,7 @@ fn select_all_copy() -> Result<()> {
 
 /// Open a blank browser window to drive (launch mode). With a `user_data_dir` it is a throwaway
 /// profile clear of the real session; without one it opens the user's normal profile.
-fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<Child> {
+pub fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<Child> {
     let exe = browser_exe(kind)?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("about:blank")
@@ -286,7 +286,7 @@ fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<
 /// whatever else had focus and the navigation never happens (the read then times out reading the
 /// title). Fails with a clear error if the window cannot be foregrounded, rather than typing into
 /// the void; a headless or locked desktop session (as on a hosted CI runner) is where that happens.
-fn focus_launched_window(pid: u32, host: &str, timeout_secs: u64) -> Result<HWND> {
+pub fn focus_launched_window(pid: u32, host: &str, timeout_secs: u64) -> Result<HWND> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     let hwnd = loop {
         if let Some(h) = find_window_for_pid(pid) {
@@ -345,7 +345,7 @@ fn find_window_for_pid(pid: u32) -> Option<HWND> {
 /// The background-process foreground dance: a process that is not itself in the foreground cannot
 /// just call `SetForegroundWindow`, so attach our input queue to the current foreground thread's
 /// first, which lets the call through.
-fn bring_to_foreground(hwnd: HWND) {
+pub fn bring_to_foreground(hwnd: HWND) {
     unsafe {
         let our = GetCurrentThreadId();
         let fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
@@ -364,17 +364,17 @@ fn bring_to_foreground(hwnd: HWND) {
     }
 }
 
-fn is_foreground(hwnd: HWND) -> bool {
+pub fn is_foreground(hwnd: HWND) -> bool {
     unsafe { GetForegroundWindow() == hwnd }
 }
 
 /// The browser window the keystrokes go to, and whether ssoxy may bring it back to the foreground.
 #[derive(Clone, Copy)]
-struct Front {
-    hwnd: HWND,
+pub struct Front {
+    pub hwnd: HWND,
     /// Launch mode owns the window it opened, so it may take the foreground back after a transient
     /// focus steal. Attach mode never moves focus itself.
-    reclaim: bool,
+    pub reclaim: bool,
 }
 
 impl Front {
@@ -383,7 +383,7 @@ impl Front {
     /// another window. Launch mode reclaims the foreground once before giving up; attach mode just
     /// stops. Attach mode does not check that the window it started with is the browser (see
     /// [`ScreenOptions::browser`]).
-    fn ensure(self) -> Result<()> {
+    pub fn ensure(self) -> Result<()> {
         if is_foreground(self.hwnd) {
             return Ok(());
         }
@@ -452,7 +452,7 @@ fn wait_for_clipboard(clip: &mut Clipboard, sentinel: &str, deadline: Instant) -
 }
 
 /// First existing executable for `kind` among its standard install locations.
-fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
+pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
     let env = |k: &str| std::env::var(k).ok();
     let pf = env("ProgramFiles");
     let pf86 = env("ProgramFiles(x86)");

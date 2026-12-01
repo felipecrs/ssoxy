@@ -1,0 +1,145 @@
+//! `ssoxy-capture`: the visible-capture method binary (experimental). Parse its CLI, build the
+//! on-screen cookie source, and hand off to core's cookie-replay proxy.
+use anyhow::{Context, Result};
+use clap::{Args, Parser, Subcommand};
+use ssoxy_capture::{CaptureOptions, CaptureSource, capture::check_capture_url};
+use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
+use std::path::PathBuf;
+use std::sync::Arc;
+use url::Url;
+
+#[derive(Parser, Debug)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+#[allow(clippy::large_enum_variant, reason = "parsed once at startup")]
+enum Command {
+    /// Run a command with a loopback proxy that replays your browser session for TARGET, copied
+    /// once on screen through the browser's DevTools. Experimental, Windows and macOS; see
+    /// docs/adr/0007-visible-cookie-capture.md.
+    Run(RunCmd),
+    /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
+    #[command(hide = true)]
+    Probe(ProbeArgs),
+}
+
+/// Which browser instance the capture uses: exactly one of the two.
+#[derive(Args, Debug)]
+#[group(required = true, multiple = false)]
+struct Mode {
+    /// Use your running browser: open a new window in it for the capture, closed again afterwards.
+    #[arg(long)]
+    attach: bool,
+    /// Start the browser for the capture instead. Pass --user-data-dir for a throwaway profile; your
+    /// normal profile only works this way when the browser is not already running.
+    #[arg(long)]
+    launch: bool,
+}
+
+/// How ssoxy drives the browser to copy the session.
+#[derive(Args, Debug)]
+struct CaptureCli {
+    /// Browser to copy the session from.
+    #[arg(long, value_enum)]
+    browser: BrowserKind,
+    #[command(flatten)]
+    mode: Mode,
+    /// The browser's profile directory. With --launch, a throwaway one to start the browser on;
+    /// with --attach, the one the running browser was started with, if it was not the default.
+    #[arg(long)]
+    user_data_dir: Option<PathBuf>,
+    /// The page whose request is copied (default: the target). Its cookies are the ones replayed,
+    /// so pick a page under the path your session cookie is scoped to. Must be on the target's
+    /// origin.
+    #[arg(long)]
+    capture_url: Option<Url>,
+    /// Seconds to wait for each step of the capture.
+    #[arg(long, default_value_t = 30)]
+    timeout: u64,
+}
+
+/// `run` plus the capture's own flags.
+#[derive(Args, Debug)]
+struct RunCmd {
+    #[command(flatten)]
+    run: RunArgs,
+    #[command(flatten)]
+    capture: CaptureCli,
+}
+
+fn main() -> std::process::ExitCode {
+    let cli = Cli::parse();
+    match dispatch(cli) {
+        Ok(code) => std::process::ExitCode::from(code),
+        Err(e) => {
+            eprintln!("ssoxy: {e:#}");
+            std::process::ExitCode::from(70)
+        }
+    }
+}
+
+/// Returns the process exit code.
+fn dispatch(cli: Cli) -> Result<u8> {
+    match cli.command {
+        Command::Run(cmd) => {
+            let RunCmd { run, capture: c } = cmd;
+            let capture_url = c.capture_url.unwrap_or_else(|| run.target.clone());
+            check_capture_url(&run.target, &capture_url)?;
+            let source = Arc::new(CaptureSource::new(CaptureOptions {
+                browser: c.browser,
+                capture_url,
+                timeout: c.timeout,
+                launch: c.mode.launch,
+                user_data_dir: c.user_data_dir,
+            }));
+            runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
+        }
+        Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
+    }
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting tokio runtime")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(extra: &[&str]) -> Result<Cli, clap::Error> {
+        let mut args = vec![
+            "ssoxy-capture",
+            "run",
+            "https://app.example.org",
+            "--browser",
+            "chrome",
+        ];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["--token-env", "T", "--", "tool"]);
+        Cli::try_parse_from(args)
+    }
+
+    #[test]
+    fn exactly_one_mode_and_the_other_flags_alongside() {
+        for mode in ["--attach", "--launch"] {
+            let cli = parse(&[
+                mode,
+                "--capture-url",
+                "https://app.example.org/a",
+                "--timeout",
+                "5",
+            ]);
+            assert!(cli.is_ok(), "{mode}: {:?}", cli.err());
+        }
+        assert!(parse(&["--attach", "--user-data-dir", "p"]).is_ok());
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--attach", "--launch"]).is_err());
+    }
+}

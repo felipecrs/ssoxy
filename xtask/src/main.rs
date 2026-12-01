@@ -2,9 +2,10 @@
 //!
 //! `cargo xtask e2e [test arguments]` runs the screen-method end-to-end tests in a disposable Windows
 //! VM, building its image first if there isn't one. On Windows it drives Docker through WSL; on Linux
-//! it uses the system Docker directly. It builds `ssoxy-ui` and the tests itself, unless
-//! `SSOXY_E2E_UI_EXE` and `SSOXY_E2E_TEST_EXE` point at prebuilt Windows binaries, which is how CI
-//! passes in exes cross-built on a Windows runner. See docs/e2e-tests.md.
+//! it uses the system Docker directly. It builds `ssoxy-ui`, `ssoxy-capture` and the tests itself,
+//! unless `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE_EXE` and `SSOXY_E2E_TEST_EXE` point at prebuilt
+//! Windows binaries, which is how CI passes in exes cross-built on a Windows runner. See
+//! docs/e2e-tests.md.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -47,15 +48,24 @@ fn e2e(test_args: &[String]) -> Result<i32> {
     // The tests run inside the Windows VM, so they need Windows binaries. On a Linux host the xtask
     // can't build those, so CI cross-builds them on a Windows runner and passes them in; everywhere
     // else the xtask builds them itself.
-    let (app, tests) = match (
+    let (app, capture_app, tests) = match (
         env::var_os("SSOXY_E2E_UI_EXE"),
+        env::var_os("SSOXY_E2E_CAPTURE_EXE"),
         env::var_os("SSOXY_E2E_TEST_EXE"),
     ) {
-        (Some(ui), Some(test)) => (PathBuf::from(ui), PathBuf::from(test)),
+        (Some(ui), Some(capture), Some(test)) => (
+            PathBuf::from(ui),
+            PathBuf::from(capture),
+            PathBuf::from(test),
+        ),
         _ => (
             built_executable(
                 cmd!(sh, "cargo build --package ssoxy-ui --release --locked"),
                 "ssoxy-ui",
+            )?,
+            built_executable(
+                cmd!(sh, "cargo build --package ssoxy-capture --release --locked"),
+                "ssoxy-capture",
             )?,
             built_executable(
                 cmd!(sh, "cargo test --package ssoxy-e2e --locked --no-run"),
@@ -171,6 +181,7 @@ fn e2e(test_args: &[String]) -> Result<i32> {
 
     fs::copy(&tests, vm.file("e2e.exe"))?;
     fs::copy(&app, vm.file("ssoxy-ui.exe"))?;
+    fs::copy(&capture_app, vm.file("ssoxy-capture.exe"))?;
     // One line, since logon.ps1 reads only the first.
     fs::write(vm.file("test-args"), test_args.join(" ") + "\n")?;
     // The VM's Samba server reads and writes these as another user.

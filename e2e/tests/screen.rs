@@ -12,6 +12,12 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
+/// `ssoxy-capture`, the visible-capture method, drives the same browser the same way, so its
+/// cases share this test binary, the harness guard and the lock. It sits in a subfolder so Cargo
+/// does not build it as a second test binary.
+#[path = "screen/capture.rs"]
+mod capture;
+
 /// The screen read steals global keyboard focus, so only one read can run at a time. cargo runs
 /// tests in parallel by default; this serializes them whatever the invocation.
 static SCREEN_LOCK: Mutex<()> = Mutex::new(());
