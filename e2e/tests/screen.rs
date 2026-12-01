@@ -140,16 +140,16 @@ fn start_chrome(profile: &Path) -> Child {
     #[cfg(target_os = "macos")]
     wait_until_front(chrome.id());
     #[cfg(target_os = "linux")]
-    wait_until_active(chrome.id());
+    let chrome = wait_until_active(chrome);
     chrome
 }
 
-/// Wait for the Chrome started as process `pid` to be the active window, as a user focuses their
-/// browser before an attach-mode read. A fixed 3 seconds was not enough on a loaded machine: KDE's
-/// Chromium on a fresh profile was not up yet, and the read refused. This asks AT-SPI, through the
-/// screen method's own client.
+/// Wait for the `chrome` just started to be the active window, as a user focuses their browser
+/// before an attach-mode read. A fixed 3 seconds was not enough on a loaded machine: KDE's Chromium
+/// on a fresh profile was not up yet, and the read refused. This asks AT-SPI, through the screen
+/// method's own client.
 #[cfg(target_os = "linux")]
-fn wait_until_active(pid: u32) {
+fn wait_until_active(mut chrome: Child) -> Child {
     use ssoxy_core::config::BrowserKind;
     use ssoxy_ui::screen::linux::{Window, a11y::A11y};
     let kind = if browser() == "chromium" {
@@ -164,10 +164,11 @@ fn wait_until_active(pid: u32) {
         .expect("start a runtime for AT-SPI")
         .block_on(async {
             let a11y = A11y::connect().await.expect("connect to AT-SPI");
-            Window::launched(&a11y, pid, kind, deadline)
+            Window::launched(&a11y, &mut chrome, kind, deadline)
                 .await
                 .expect("Chrome's window did not become the active one");
         });
+    chrome
 }
 
 /// Wait for process `pid` to be the frontmost app. Chrome started this way comes to the front on
@@ -387,6 +388,85 @@ fn attach_types_past_a_completion_from_history() {
             "attach mode should read the planted body:\n{read}"
         );
     }
+}
+
+/// Attach mode types only while the browser's window is the active one. With Chrome on the bus but
+/// another window in front, standing in for a terminal, it must refuse rather than type the URL
+/// there. The other window is a second Chrome on a profile of its own, started without
+/// accessibility, so it is not on the bus and cannot pass for the one attach mode drives.
+#[cfg(target_os = "linux")]
+#[test]
+fn attach_refuses_when_the_browser_is_not_the_active_window() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let mut chrome = start_chrome(profile.path());
+    let other_profile = tempfile::tempdir().expect("make a second throwaway profile");
+    let mut other = Command::new(if browser() == "chromium" {
+        "/usr/bin/chromium"
+    } else {
+        "/usr/bin/google-chrome-stable"
+    })
+    .env_remove("ACCESSIBILITY_ENABLED")
+    .args(["--no-first-run", "--no-default-browser-check"])
+    .arg(format!(
+        "--user-data-dir={}",
+        other_profile.path().display()
+    ))
+    .arg("about:blank")
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .expect("launch a second Chrome");
+    wait_until_inactive(chrome.id());
+    let out = read_as(upstream::start().port, "127.0.0.1", "/plant", false);
+    still_running(&mut chrome, profile.path(), "the read");
+    for c in [&mut chrome, &mut other] {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("STATUS 502") && stdout.contains("is not the active window"),
+        "attach mode should refuse while Chrome runs but is not the active window:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains(upstream::PLANT_BODY),
+        "attach mode must not read anything while Chrome is not the active window:\n{stdout}"
+    );
+}
+
+/// Wait until no window of the Chrome running as `pid` is the active one: another window took the
+/// focus.
+#[cfg(target_os = "linux")]
+fn wait_until_inactive(pid: u32) {
+    use ssoxy_ui::screen::linux::{a11y::A11y, active_frame};
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("start a runtime for AT-SPI")
+        .block_on(async {
+            let a11y = A11y::connect().await.expect("connect to AT-SPI");
+            loop {
+                let mut active = false;
+                for app in a11y.apps().await.unwrap_or_default() {
+                    if a11y.pid(&app).await.ok() == Some(pid) {
+                        active |= active_frame(&a11y, &app).await.is_some();
+                    }
+                }
+                if !active {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the second Chrome never took the focus"
+                );
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        });
 }
 
 #[cfg(target_os = "macos")]

@@ -173,6 +173,25 @@ async fn serve(
             )
             .body(Full::new(Bytes::from("logged in")))
             .unwrap(),
+        // Logs in like `/login`, then fetches its own URL once, without credentials, like a page
+        // that reloads its data from where it was served. A capture that copied that fetch, which
+        // carries no cookies, would read as logged out.
+        (&Method::GET, "/refetch") => Response::builder()
+            .status(200)
+            .header(
+                header::SET_COOKIE,
+                format!("sid={SESSION_VALUE}; Path=/; HttpOnly"),
+            )
+            .header(
+                header::SET_COOKIE,
+                format!("keep={PERSISTENT_VALUE}; Path=/; Max-Age=3600"),
+            )
+            .header(header::CONTENT_TYPE, "text/html")
+            .body(Full::new(Bytes::from(
+                "<!doctype html><title>refetch</title><script>\
+                 fetch(location.href, { credentials: 'omit' });</script>refetch",
+            )))
+            .unwrap(),
         // Logs in like `/login`, and keeps sending requests in the background, twice a second: to
         // its own origin, like a page polling its API, and to another origin (`localhost` against
         // `127.0.0.1`), like a third-party beacon. The poll goes under `/bg`, where one more

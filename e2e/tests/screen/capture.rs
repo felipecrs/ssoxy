@@ -311,3 +311,25 @@ fn a_slow_page_is_read_once_it_loads() {
         "expected the no-session message for the loaded page:\n{stderr}"
     );
 }
+
+/// `/refetch` logs in like `/login`, then fetches its own URL once without credentials, so the
+/// Network log shows two requests of the same name, one with the session and one without. The
+/// capture must copy the navigation's, so the POST arrives with the session. Linux only for now: the
+/// Windows and macOS drivers have not been run against it.
+#[cfg(target_os = "linux")]
+#[test]
+fn launch_copies_the_navigation_not_a_fetch_of_the_same_url() {
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let out = capture_and_post(
+        &up.origin(),
+        "/refetch",
+        &["--launch", "--user-data-dir", dir],
+    );
+    assert_replayed(&out);
+}

@@ -151,15 +151,19 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
         };
         let logs = linux.cmd("docker").args(["logs", &desktop.name]);
         save("desktop.log", logs.ignore_status().quiet().output()?)?;
-        let user = linux.cmd("docker").args([
-            "exec",
-            &desktop.name,
-            "/usr/local/bin/in-session.sh",
-            "sh",
-            "-c",
-            "cat \"$XDG_RUNTIME_DIR/user.err\"",
-        ]);
-        save("user.log", user.ignore_status().quiet().output()?)?;
+        // The session's own logs: user.py's errors, and on GNOME the shell's and the session's
+        // (gnome-session.sh writes them there); `docker logs` has only the entrypoint's.
+        for file in ["user.err", "shell.log", "session.log"] {
+            let read = linux.cmd("docker").args([
+                "exec",
+                &desktop.name,
+                "/usr/local/bin/in-session.sh",
+                "sh",
+                "-c",
+                &format!("cat \"$XDG_RUNTIME_DIR/{file}\""),
+            ]);
+            save(file, read.ignore_status().quiet().output()?)?;
+        }
         eprintln!("the desktop's logs are in {}", dir.display());
     }
     Ok(code)
