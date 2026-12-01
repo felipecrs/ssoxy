@@ -6,8 +6,8 @@ the owner to accept or reject. The verdict changed twice on review: reading the 
 screen stays rejected; a method that never reads the cookie (fetch the response, read the body
 back) is prototyped here; and after UI Automation turned out not to expose Chrome's page body, the
 read was redone to copy the body with the browser's own select-all and read it off the clipboard.
-That read is implemented on Windows but not yet verified by a passing end-to-end run. Details and
-limits below.
+That read is verified end to end by the Windows-VM run, locally and on an Ubuntu KVM CI runner.
+Details and limits below.
 
 ## Context
 
@@ -47,8 +47,8 @@ browser's address bar to GET `view-source:<url>`, let the browser send the sessi
 and read the response body back. The first read tried UI Automation `TextPattern` on the document,
 which on Chrome exposed only the browser frame, not the page body (measurement below). The read was
 then redone around that: select all on the `view-source` page and copy with the browser's own
-Ctrl+A/Ctrl+C, then read the body off the clipboard. That read is implemented on Windows, though not
-yet verified by a passing end-to-end run. The prototype is Windows only, shipped as its own
+Ctrl+A/Ctrl+C, then read the body off the clipboard. That read is verified end to end by the Windows-VM run
+(local and CI). The prototype is Windows only, shipped as its own
 `ssoxy-ui` binary (marked experimental), and it does not change the other methods.
 
 ## Why reading the cookie off the screen does not work
@@ -176,9 +176,10 @@ The method in full:
    then Enter. `view-source:` makes the browser render the raw response bytes as text and skips
    Chrome's JSON viewer, so the body is present verbatim and selectable.
 2. The browser issues an authenticated GET and renders the body.
-3. Confirm the browser settled on that exact `view-source` page by reading the omnibox URL (the
-   browser frame is on UI Automation even though the page body is not), so a stale previous page or
-   a login redirect to another host is caught before anything is read.
+3. Confirm the browser settled on that exact `view-source` page by reading the window title (Chrome
+   puts the page's URL in the title with the scheme stripped, and UI Automation exposes the title
+   even though it does not expose the page body), so a stale previous page or a login redirect to
+   another host is caught before anything is read.
 4. Select all and copy with the browser's own `Ctrl+A`/`Ctrl+C`, then read the body off the
    clipboard, not from pixels. A sentinel placed on the clipboard first catches a copy that silently
    did nothing. Validate the body with a JSON parse: a partial or decorated read fails to parse and
@@ -196,7 +197,7 @@ sequenceDiagram
     Browser->>Site: GET <url> with your session cookie
     Site-->>Browser: 200, the response body
     Browser->>Browser: Render the raw body as selectable text
-    ssoxy->>Tree: Read the omnibox URL (confirm the page), not pixels
+    ssoxy->>Tree: Read the window title (confirm the page), not pixels
     ssoxy->>Browser: Ctrl+A, Ctrl+C
     ssoxy->>ssoxy: Read the clipboard, parse as JSON to check it arrived whole
     Note over You,Browser: You see every navigation in your own window
@@ -255,29 +256,29 @@ experimental.
   Automation `TextPattern` document.
 - The read was redone around that limit: select all on the `view-source` page and copy with the
   browser's own `Ctrl+A`/`Ctrl+C`, then read the body off the clipboard (`arboard`). The browser, not
-  ssoxy, extracts the text, so IAccessible2 versus UI Automation stops mattering. The omnibox URL is
-  still read from the frame (which UI Automation does expose) to confirm the page and settle the load.
-  This is implemented on Windows, though not yet verified by a passing end-to-end run.
+  ssoxy, extracts the text, so IAccessible2 versus UI Automation stops mattering. The page is
+  confirmed by reading the window title (which UI Automation does expose) rather than the omnibox,
+  which did not surface as a reachable UI Automation `Edit` on Chrome; the title carries the settled
+  URL with the scheme stripped. This is verified end to end by the Windows-VM run (local and CI).
 - Its limits: it steals keyboard focus while it runs (the `Ctrl+A`/`Ctrl+C` go to the focused
   window), so it cannot run unattended; GET and text/JSON bodies only; and `view-source:` of a large
   page is slow, so it is bounded to small bodies, the API-response case. The body also passes through
   the Windows clipboard: ssoxy clears it after the read, but if clipboard history (Win+V) is on,
   Windows may have recorded the body when the copy happened, and a later clear cannot retract that
   history entry.
-- What is verified, and what is not: the platform-independent logic is unit-tested in CI (the
-  `view-source:` URL, the JSON-parse integrity check, login-page detection, the omnibox URL match
-  that rejects a stale or redirected page, and the clipboard sentinel). The OS read itself (launch a
-  browser, inject the keystrokes, read the clipboard back) is not yet verified by a passing
-  end-to-end run: no automated run of it has been observed green. An end-to-end test drives a real
-  Chrome against the fake upstream (one case reads the planted body back; one points at a redirect so
-  the omnibox guard reports a logged-out 401 instead of the redirected page's body), but it injects
-  keystrokes and needs a real interactive desktop, so a hosted Windows runner cannot run it: the
-  runner will not deliver synthetic keystrokes to a launched window even once it is foregrounded. It
-  runs instead in a disposable Windows VM, locally and on an Ubuntu runner with KVM (`mise run e2e`;
-  see docs/e2e-tests.md), which gives a real console session. Launch mode foregrounds its window and
-  confirms it before each keystroke burst (the Windows foreground dance), and fails with a clear
-  message if it cannot. Until that VM run is observed passing, treat the OS read as implemented but
-  unverified.
+- What is verified: the platform-independent logic is unit-tested in CI (the `view-source:` URL, the
+  JSON-parse integrity check, login-page detection, the settled-URL match that rejects a stale or
+  redirected page, and the clipboard sentinel). The OS read itself (launch a browser, inject the
+  keystrokes, confirm the page from the window title, read the clipboard back) is verified end to
+  end: an end-to-end test drives a real Chrome against the fake upstream (one case reads the planted
+  body back; one points at a redirect so the title guard reports a logged-out 401 instead of the
+  redirected page's body). It injects keystrokes and needs a real interactive desktop, so a hosted
+  Windows runner cannot run it: the runner will not deliver synthetic keystrokes to a launched window
+  even once it is foregrounded. It runs instead in a disposable Windows VM, locally and on an Ubuntu
+  runner with KVM (`mise run e2e`; see docs/e2e-tests.md), which gives a real console session. Both
+  cases have been observed green there, locally and on the Ubuntu KVM CI runner. Launch mode
+  foregrounds its window and confirms it before each keystroke burst (the Windows foreground dance),
+  and fails with a clear message if it cannot.
 - Not built: the macOS and Linux read paths.
 
 ## How the four methods compare
@@ -288,7 +289,7 @@ experimental.
 | 2. Companion extension | The browser's cookies API, sent over native messaging | the browser's extension install and permission prompt | none | high, structured | partly; install and icon are visible, the read is not |
 | 3. DevTools Protocol client | Calls the cookie APIs over the protocol | a debug endpoint and its own consent step; blocked on the default profile from Chrome 136 | none | high, structured | can be, with a visible window |
 | 4a. Read the cookie off the screen | OCR or clipboard-copy the value from the DevTools panel | OS screen-capture and input grants | macOS and Wayland yes; Windows and X11 no | not viable; OCR lossy, panel copy unreliable, per-version UI | yes |
-| 4b. Fetch the response via the address bar | Type `view-source:<url>`, copy the body with the browser's own select-all | OS input-control grant only, no screen capture | macOS and Wayland (input only); Windows and X11 no | envelope is narrow (GET, body only, slow); read implemented on Windows via clipboard but not yet verified end to end, macOS/Linux not built | yes, every navigation |
+| 4b. Fetch the response via the address bar | Type `view-source:<url>`, copy the body with the browser's own select-all | OS input-control grant only, no screen capture | macOS and Wayland (input only); Windows and X11 no | envelope is narrow (GET, body only, slow); read verified end to end on Windows via clipboard (local + CI VM e2e), macOS/Linux not built | yes, every navigation |
 
 Method 1 is the most robust and the least visible, and hits the Windows App-Bound wall and the
 locked-database problem. Method 2 is robust and reaches the live logged-in profile, at the cost of an
@@ -307,8 +308,8 @@ read by the browser's own select-all and copy, since UI Automation does not expo
   method's path. `enigo`, `uiautomation` and `arboard` sit behind
   `[target.'cfg(windows)'.dependencies]` and link into no other binary, so other platforms and the
   other methods are unaffected. It never reads a cookie and takes no screen-capture dependency.
-- It is implemented on Windows, via the browser's own select-all and copy read off the clipboard,
-  though not yet verified by a passing end-to-end run. It stays experimental: it steals keyboard focus
+- It is verified end to end on Windows, via the browser's own select-all and copy read off the
+  clipboard, by the Windows-VM run (local and CI). It stays experimental: it steals keyboard focus
   while running, is GET and text/JSON only, and is slow on large bodies. The end-to-end tests exercise
   it against a real Chrome with `mise run e2e` (see docs/e2e-tests.md).
 - Shape to keep if it goes further. The method is a separate axis from `--browser`: it drives one of
@@ -318,9 +319,9 @@ read by the browser's own select-all and copy, since UI Automation does not expo
 - The hard limits still bind any future work: go through the macOS TCC and Wayland portal prompts and
   never suppress, auto-approve or hide them; add no fake prompt on Windows or X11 where the OS has
   none; keep the window visible and the typing watchable; never log, print or persist a cookie value.
-  This method helps there: it reads the clipboard and the omnibox frame, not pixels, so it needs the
+  This method helps there: it reads the clipboard and the window title, not pixels, so it needs the
   input-control grant only, not Screen Recording.
-- Next steps, once the Windows read is verified end to end: build the macOS and Linux read paths, and
+- Next steps, now that the Windows read is verified end to end: build the macOS and Linux read paths, and
   widen beyond JSON bodies. Reach for an IAccessible2 reader only if the clipboard read proves inadequate (for
   example if a fork copies decorated text); the clipboard route sidesteps the UI Automation blocker,
   so it is not needed today.
@@ -354,7 +355,7 @@ read by the browser's own select-all and copy, since UI Automation does not expo
 - XDG Desktop Portal, RemoteDesktop interface (Wayland input injection over libei, behind a
   consent dialog):
   <https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop>
-- `uiautomation` crate (the Windows UI Automation `TextPattern` read used by the prototype):
+- `uiautomation` crate (the Windows UI Automation crate the prototype uses to confirm the page from the window title):
   <https://docs.rs/uiautomation>
 - Chromium accessibility, technical documentation (web-content accessibility is built lazily once an
   assistive client is detected, and "IAccessibleEx and UI Automation (very limited)" on Windows):

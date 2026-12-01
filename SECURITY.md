@@ -89,6 +89,36 @@ updates, so one Always Allow lasts. A self-signed certificate is enough for that
 Developer ID also clears the Gatekeeper warning. Releases are not signed with a stable
 identity yet, so expect the prompt after each update.
 
+## Release integrity
+
+Each release asset on GitHub carries a build-provenance attestation: a Sigstore keyless record,
+signed through GitHub's OIDC identity with no private key to guard, that ties the exact archive to
+the workflow run and the commit that built it. Verify a download before you trust it:
+
+```sh
+gh attestation verify ssoxy-cookies-x86_64-unknown-linux-gnu.tar.gz -R felipecrs/ssoxy
+```
+
+Every release also publishes `SHA256SUMS` with each asset's digest.
+
+Platform code-signing is a documented later option, not part of the 0.1.x releases: it needs paid
+certificates ssoxy does not have, and the attestation and checksums above already cover integrity.
+
+- macOS: the binaries are ad-hoc signed only, which gives them a designated requirement whose value
+  is the hash of one build, so the Keychain prompt recurs after each update (see above). A Developer
+  ID signature with notarization would hold that grant across updates and clear the Gatekeeper
+  warning. It needs a $99/year Apple Developer membership; the fee waiver covers nonprofit,
+  accredited-education and government entities only, with no individual or student path. It is also
+  largely moot for the mise install path: a binary fetched by a CLI package manager carries no
+  Gatekeeper quarantine flag, so Gatekeeper does not prompt. It mainly helps someone who downloads a
+  binary from the Releases page in a browser.
+- Windows: the binaries are not Authenticode-signed, so SmartScreen may warn when a binary downloaded
+  in a browser is first run. Azure Artifact Signing (about $10/month, CI-friendly, no hardware token)
+  is the lightest option, but individual sign-up is limited to the US and Canada. SignPath Foundation
+  signs open source for free but excludes security and privacy-circumvention tools, which a
+  cookie-replay tool like this may be judged to be. A traditional OV or EV certificate otherwise,
+  which now needs a hardware token or a cloud HSM.
+
 ## Reporting a vulnerability
 
 Open a private security advisory on the GitHub repository. There is no bug bounty.

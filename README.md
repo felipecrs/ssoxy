@@ -259,6 +259,9 @@ With Cargo, from source, name the method's crate:
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
 
+Each release asset ships a build-provenance attestation and a `SHA256SUMS` file; see
+[SECURITY.md](SECURITY.md#release-integrity) to verify a download.
+
 ### Methods
 
 Each method borrows the session a different way, with different trade-offs in reliability and in
@@ -272,7 +275,7 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
   off the clipboard with the browser's own copy. Windows only, GET only, reads small JSON bodies,
   steals keyboard focus while it runs, and leaves the response on the clipboard (Windows keeps it in
-  clipboard history if that is on). Implemented but not yet verified by a passing end-to-end run; see
+  clipboard history if that is on). Verified end to end by the Windows-VM test, locally and on CI; see
   [ADR 0006](docs/adr/0006-screen-automation.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
@@ -297,7 +300,7 @@ The screen method (`ssoxy-ui`) drives a real Chrome and injects keystrokes, so i
 runs apart from the rest: `mise run e2e` runs it in a disposable Windows VM, never against your own
 browser. A hosted Windows runner won't deliver the keystrokes to a launched window, so the live read
 runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles and lints the harness.
-The read has not yet been observed passing. See [docs/e2e-tests.md](docs/e2e-tests.md).
+Both cases pass there, locally and on the Ubuntu KVM runner. See [docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License
 
