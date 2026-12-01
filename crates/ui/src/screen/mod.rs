@@ -216,6 +216,33 @@ pub fn clipboard_sentinel() -> String {
     format!("ssoxy-view-source-pending-{nanos}-{seq}")
 }
 
+/// Put a fresh [`clipboard_sentinel`] on the clipboard and return it. It is marked the way
+/// password managers mark their copies, so it never shows up in clipboard history or a clipboard
+/// manager: on Windows with the formats that keep it out of clipboard history, the cloud clipboard
+/// and clipboard monitors, on macOS with `org.nspasteboard.ConcealedType`. Only ssoxy's own writes
+/// can carry these marks; the browser's copy that replaces the sentinel carries none.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn arm_sentinel(clip: &mut arboard::Clipboard) -> Result<String> {
+    use anyhow::Context;
+    let sentinel = clipboard_sentinel();
+    let set = clip.set();
+    #[cfg(windows)]
+    let set = {
+        use arboard::SetExtWindows;
+        set.exclude_from_history()
+            .exclude_from_cloud()
+            .exclude_from_monitoring()
+    };
+    #[cfg(target_os = "macos")]
+    let set = {
+        use arboard::SetExtApple;
+        set.exclude_from_history()
+    };
+    set.text(sentinel.as_str())
+        .context("could not arm the clipboard sentinel")?;
+    Ok(sentinel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

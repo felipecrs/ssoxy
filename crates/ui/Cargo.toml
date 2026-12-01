@@ -43,6 +43,10 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Threading",
+    # Clipboard history (Win+V): delete the entries of the browser's copies ssoxy read.
+    "ApplicationModel_DataTransfer",
+    "Foundation_Collections",
+    "Win32_System_Com",
 ] }
 
 # macOS mirrors Windows: `enigo` types (it needs the Accessibility grant and shows the system prompt

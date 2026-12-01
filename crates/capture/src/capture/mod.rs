@@ -26,10 +26,38 @@ mod clipboard {
 
     /// The clipboard for one capture, cleared however the capture ends: by `Drop` on return or
     /// unwind, and by a panic hook on a panic in a release build, which aborts without unwinding
-    /// (`panic = "abort"` in the workspace's release profile), so `Drop` would not run.
-    pub(crate) struct ClipboardGuard(pub(crate) Clipboard);
+    /// (`panic = "abort"` in the workspace's release profile), so `Drop` would not run. On Windows
+    /// `Drop` also deletes what it read from clipboard history.
+    pub(crate) struct ClipboardGuard {
+        pub(crate) clipboard: Clipboard,
+        /// The commands read off the clipboard, which hold the session cookies.
+        // macOS offers no way to remove an entry from a clipboard history or manager.
+        #[cfg_attr(not(windows), allow(dead_code))]
+        copied: Vec<String>,
+    }
 
     impl ClipboardGuard {
+        /// Wait until the clipboard holds something other than `sentinel`, the browser's copy, and
+        /// return it. `None` at the deadline: the copy did nothing.
+        pub(crate) fn wait_for_copy(
+            &mut self,
+            sentinel: &str,
+            deadline: std::time::Instant,
+        ) -> Option<String> {
+            loop {
+                if let Ok(text) = self.clipboard.get_text()
+                    && text != sentinel
+                    && !text.trim().is_empty()
+                {
+                    self.copied.push(text.clone());
+                    return Some(text);
+                }
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
         pub(crate) fn new() -> anyhow::Result<Self> {
             static HOOK: Once = Once::new();
             HOOK.call_once(|| {
@@ -46,14 +74,19 @@ mod clipboard {
             let clip =
                 Clipboard::new().map_err(|e| anyhow::anyhow!("clipboard unavailable: {e}"))?;
             ARMED.store(true, Ordering::SeqCst);
-            Ok(Self(clip))
+            Ok(Self {
+                clipboard: clip,
+                copied: Vec::new(),
+            })
         }
     }
 
     impl Drop for ClipboardGuard {
         fn drop(&mut self) {
-            let _ = self.0.clear();
+            let _ = self.clipboard.clear();
             ARMED.store(false, Ordering::SeqCst);
+            #[cfg(windows)]
+            ssoxy_ui::screen::windows::forget_in_history(&self.copied);
         }
     }
 }
@@ -163,11 +196,18 @@ pub fn is_copy_as_curl_bash(name: &str) -> bool {
     name.eq_ignore_ascii_case("Copy as cURL (bash)") || name.eq_ignore_ascii_case("Copy as cURL")
 }
 
-/// Whether Windows clipboard history is on, from the per-user setting and the machine policy. The
-/// copied command carries the session cookies, and history (and its cloud sync) would keep them
-/// after ssoxy clears the clipboard, so the capture refuses to run while it is on.
-pub fn clipboard_history_on(policy_allow: Option<u32>, user_enabled: Option<u32>) -> bool {
-    policy_allow != Some(0) && user_enabled == Some(1)
+/// Whether a space-separated class list holds `class`. Chrome reports a DevTools element's CSS
+/// classes as its UI Automation class name (measured: `data-grid no-selection small
+/// network-log-grid` for the Network log), so the Windows driver finds DevTools' parts by them.
+pub fn has_class(classes: &str, class: &str) -> bool {
+    classes.split_whitespace().any(|c| c == class)
+}
+
+/// Whether a command-menu entry, by its accessible name, is DevTools' "Show Network" command. The
+/// name is the command and its category (measured: "Show Network Panel"); "Show Network conditions
+/// Drawer" is listed right below it.
+pub fn is_show_network(name: &str) -> bool {
+    name.trim() == "Show Network Panel"
 }
 
 /// A screen rectangle in physical pixels.
@@ -345,6 +385,18 @@ mod tests {
     }
 
     #[test]
+    fn finds_devtools_parts_by_class_and_name() {
+        let grid = "data-grid no-selection small network-log-grid data-grid-fits-viewport";
+        assert!(has_class(grid, "network-log-grid"));
+        assert!(!has_class(grid, "network-log"));
+        assert!(has_class("filtered-list-widget-item selected", "selected"));
+        assert!(!has_class("filtered-list-widget-item", "selected"));
+        assert!(is_show_network("Show Network Panel"));
+        assert!(!is_show_network("Show Network conditions Drawer"));
+        assert!(!is_show_network("Show Elements Panel"));
+    }
+
+    #[test]
     fn matches_the_copy_as_curl_bash_item_only() {
         assert!(is_copy_as_curl_bash("Copy as cURL (bash)"));
         assert!(is_copy_as_curl_bash("Copy as `cURL` (`bash`)"));
@@ -352,14 +404,5 @@ mod tests {
         assert!(!is_copy_as_curl_bash("Copy as cURL (cmd)"));
         assert!(!is_copy_as_curl_bash("Copy all as cURL (bash)"));
         assert!(!is_copy_as_curl_bash("Copy as fetch"));
-    }
-
-    #[test]
-    fn clipboard_history_decision() {
-        assert!(!clipboard_history_on(None, None)); // Windows default: off
-        assert!(clipboard_history_on(None, Some(1)));
-        assert!(!clipboard_history_on(None, Some(0)));
-        assert!(!clipboard_history_on(Some(0), Some(1))); // policy disables it
-        assert!(clipboard_history_on(Some(1), Some(1)));
     }
 }
