@@ -55,9 +55,18 @@ jobs:
       - uses: jdx/mise-action@v5
       - name: Enable KVM
         run: |
+          # Diagnostics first: if the node or module is missing, the capability is simply not on this
+          # runner, and that is worth seeing in the log before the gate below fails.
+          ls -al /dev/kvm 2>&1 || echo "no /dev/kvm node"
+          lsmod | grep -i kvm || echo "no kvm module loaded"
+          grep -Ec '(vmx|svm)' /proc/cpuinfo || echo "no vmx/svm flag in /proc/cpuinfo"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          # The udev rule applies on the next device event, which can race this step, so if the node
+          # is present make it writable directly too.
+          if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
+          ls -al /dev/kvm 2>&1 || true
           # Fail fast if KVM is missing: without it QEMU falls back to slow TCG emulation and the job
           # times out instead of giving a clear error. The capability is undocumented and can regress
           # in a runner-image rollout.
