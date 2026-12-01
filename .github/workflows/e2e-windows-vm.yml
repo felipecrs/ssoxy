@@ -83,21 +83,6 @@ jobs:
         with:
           name: e2e-exes
           path: prebuilt
-      # TEMPORARY (notify branch): screendump the VM every second once its tests start.
-      - name: Screendump the VM in the background
-        run: |
-          mkdir -p "$RUNNER_TEMP/vmshots"
-          cat > "$RUNNER_TEMP/shoot.sh" <<'EOF'
-          while :; do
-            if ls /mnt/ssoxy-e2e/shared.*/started >/dev/null 2>&1; then
-              n=$(date +%H%M%S)
-              docker exec ssoxy-e2e sh -c 'rm -f /tmp/s.img; echo "screendump -f png /tmp/s.img" | nc -q 1 -U /run/shm/monitor.sock; [ -s /tmp/s.img ] || echo "screendump /tmp/s.img" | nc -q 1 -U /run/shm/monitor.sock' >/dev/null 2>&1
-              docker cp ssoxy-e2e:/tmp/s.img "$RUNNER_TEMP/vmshots/$n.img" >/dev/null 2>&1
-            fi
-            sleep 1
-          done
-          EOF
-          nohup bash "$RUNNER_TEMP/shoot.sh" >/dev/null 2>&1 &
       - name: Run the screen-method read in the VM
         env:
           SSOXY_E2E_UI_EXE: ${{ github.workspace }}/prebuilt/ssoxy-ui.exe
@@ -107,8 +92,3 @@ jobs:
           # the xtask default rather than sizing it down.
           SSOXY_E2E_CACHE: /mnt/ssoxy-e2e
         run: mise run e2e
-      - uses: actions/upload-artifact@v7 # TEMPORARY (notify branch)
-        if: always()
-        with:
-          name: notify-windows-vm-shots
-          path: ${{ runner.temp }}/vmshots
