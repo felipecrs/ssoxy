@@ -1,8 +1,8 @@
 # KDE Plasma 6 on Wayland (KWin, with KDE's desktop portal), from linuxserver.io's webtop, for the
 # screen methods' Linux end-to-end tests. Its own entrypoint starts the desktop. See
-# docs/e2e-tests.md. Pulled from GHCR, where linuxserver.io's lscr.io only redirects through Scarf's
-# gateway (https://docs.linuxserver.io/FAQ/#what-is-lscrio), and that gateway answered CI's pulls
-# with 429 Too Many Requests.
+# docs/e2e-tests.md. Pulled from GHCR directly: lscr.io only redirects there through Scarf's gateway
+# (https://docs.linuxserver.io/FAQ/#what-is-lscrio), which answered CI's pulls with 429 Too Many
+# Requests.
 FROM ghcr.io/linuxserver/webtop:ubuntu-kde@sha256:85f86b0848860a7807c419ca893dd977d930601c9d9a29a46f5b10653fe7825c
 # The tests drive the image's own Chromium (xtradeb's build): Google Chrome 158 aborts at start on
 # this Plasma, as its Qt 6 shim cannot load Qt 6.10's Wayland platform plugin.
