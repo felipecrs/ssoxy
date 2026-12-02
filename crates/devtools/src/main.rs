@@ -1,9 +1,10 @@
 //! `ssoxy-devtools`: the DevTools-protocol method binary. Parse its CLI, build the DevTools cookie
 //! source, and hand off to core.
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
+use ssoxy_core::run::runtime;
 use ssoxy_devtools::{DevtoolsMode, DevtoolsSource};
 use std::sync::Arc;
 use url::Url;
@@ -89,12 +90,8 @@ fn main() -> std::process::ExitCode {
 fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Cookies(cmd) => {
-            let found =
-                ssoxy_devtools::load_for(&cmd.target, cmd.devtools.browser, cmd.devtools.devtools)?;
-            eprintln!("ssoxy: from {}", found.profile);
-            for name in found.cookies.iter().map(|c| &c.name) {
-                println!("{name}");
-            }
+            ssoxy_devtools::load_for(&cmd.target, cmd.devtools.browser, cmd.devtools.devtools)?
+                .print_names();
             Ok(0)
         }
         Command::Run(cmd) => {
@@ -113,11 +110,4 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Login(cmd) => ssoxy_devtools::login(cmd.browser, &cmd.url),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
-}
-
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("starting tokio runtime")
 }
