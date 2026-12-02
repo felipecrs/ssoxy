@@ -423,7 +423,8 @@ async function untilWorks(mcp, timeout) {
 let browser;
 async function freshBrowser({ restoreSession }) {
   await browser?.close();
-  await rm(PROFILE, { recursive: true, force: true });
+  // Chromium's helper processes can outlive it for a moment and still write into the profile.
+  await rm(PROFILE, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   if (restoreSession) await setRestoreSession();
   browser = await Browser.start();
   return browser;
@@ -717,9 +718,6 @@ async function main() {
   await lab.ready();
   log(`the lab is up; running ${names.join(', ')}`);
   for (const name of names) {
-    // Each scenario starts from a logged-out browser with "Continue where you left off", unless it
-    // sets the browser up itself.
-    await freshBrowser({ restoreSession: true });
     log(`${name}: start`);
     const t = Date.now();
     // A hang fails the scenario, so the run still ends and the xtask saves the lab's logs.
@@ -732,6 +730,9 @@ async function main() {
       () => {}, // the scenario ended first
     );
     try {
+      // Each scenario starts from a logged-out browser with "Continue where you left off", unless it
+      // sets the browser up itself. Inside the try, so a browser the last scenario broke fails only this one.
+      await freshBrowser({ restoreSession: true });
       const detail = await Promise.race([SCENARIOS[name].run(), timeout]);
       results.push({ name, ok: true, secs: (Date.now() - t) / 1000, detail });
       log(`${name}: PASS (${((Date.now() - t) / 1000).toFixed(1)}s)`);
