@@ -4,14 +4,14 @@ use ssoxy_core::expiry::login::open_once;
 use url::Url;
 
 /// The verdict on a response with `status`, `location` and `content_type`, to a client that asked
-/// for JSON when `json` is set, from a target at `app.example.com`.
+/// for JSON when `json` is set, from a target at `https://app.example.com`.
 fn verdict(status: u16, location: Option<&str>, content_type: Option<&str>, json: bool) -> Verdict {
     judge(&Observed {
         status,
         location,
         content_type,
         client_accepts_json: json,
-        target_host: "app.example.com",
+        target: &Url::parse("https://app.example.com/").unwrap(),
     })
 }
 
@@ -32,6 +32,8 @@ fn judges_what_a_response_says_about_the_session() {
         (401, None, None, false, Expired),
         (401, None, json, true, Expired),
         (302, Some("https://sso.example.com/login"), None, false, Expired),
+        (302, Some("//sso.example.com/login"), None, false, Expired),
+        (302, Some("//app.example.com/home"), None, false, Fine),
         (200, None, html, true, Expired),
         (200, None, Some("TEXT/HTML"), true, Expired),
         // A 403 page might be a sign-in page; a JSON 403 is the API refusing a permission.

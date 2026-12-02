@@ -38,8 +38,6 @@ struct State<U> {
     target: Url,
     /// Origin of the target, e.g. "https://app.example.org".
     target_origin: String,
-    /// Host[:port] of the target, for cross-host redirect detection.
-    target_host: String,
     local_url: String,
     secret: String,
     upstream: U,
@@ -55,7 +53,6 @@ pub struct Proxy {
 pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> Result<Proxy> {
     let target = args.target.clone();
     let target_origin = origin_of(&target);
-    let target_host = host_of(&target);
 
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], args.port)))
         .await
@@ -67,7 +64,6 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         args: args.clone(),
         target,
         target_origin,
-        target_host,
         local_url,
         secret: secret.clone(),
         upstream,
@@ -119,32 +115,48 @@ fn origin_of(u: &Url) -> String {
     u.origin().ascii_serialization()
 }
 
-/// Host[:port] of the target for cross-host redirect detection. Keeps an explicit non-default port
-/// and drops a default one, the same shape `expiry::detect::redirect_host` derives from a Location,
-/// so a same-host redirect to the default port (e.g. an `http://` upstream on :80) is not mistaken
-/// for a cross-host SSO bounce.
-fn host_of(u: &Url) -> String {
-    match (u.host_str(), u.port()) {
-        (Some(h), Some(p)) => format!("{h}:{p}"),
-        (Some(h), None) => h.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn full(status: StatusCode, body: &str) -> Response<RespBody> {
+/// One of ssoxy's own answers, never the site's. JSON when the client takes it, since API clients
+/// parse an error body as JSON and report a parse error for text: mcp-grafana's go-openapi client
+/// reads it into Grafana's `{"message": ...}` error, and argocd-mcp calls `response.json()` on
+/// every answer. `code` names the error for programs; `msg` is for people.
+fn answer(json: bool, status: StatusCode, code: &str, msg: &str) -> Response<RespBody> {
+    let (content_type, body) = match json {
+        true => (
+            "application/json",
+            serde_json::json!({ "error": code, "message": msg }).to_string(),
+        ),
+        false => ("text/plain; charset=utf-8", format!("{msg}\n")),
+    };
     Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CONTENT_TYPE, content_type)
         .body(
-            Full::new(Bytes::from(body.to_owned()))
+            Full::new(Bytes::from(body))
                 .map_err(|e| -> BoxErr { Box::new(e) })
                 .boxed(),
         )
         .unwrap()
 }
 
+/// Whether ssoxy's own answers to a request with this `Accept` are JSON: when it takes
+/// `application/json`, directly, through `application/*` or `*/*` (what Node's `fetch`, Python's
+/// requests and curl send), or as a `+json` type, and when there is none, as from Go's HTTP client.
+fn wants_json(accept: Option<&HeaderValue>) -> bool {
+    let Some(accept) = accept else { return true };
+    accept.to_str().unwrap_or_default().split(',').any(|range| {
+        let media = range.split(';').next().unwrap_or_default();
+        let media = media.trim().to_ascii_lowercase();
+        matches!(media.as_str(), "application/json" | "application/*" | "*/*")
+            || media.ends_with("+json")
+    })
+}
+
 /// Reject requests that are not clearly from the local non-browser client.
-fn security_reject<U>(state: &State<U>, req: &Request<Incoming>) -> Option<Response<RespBody>> {
+fn security_reject<U>(
+    state: &State<U>,
+    req: &Request<Incoming>,
+    json: bool,
+) -> Option<Response<RespBody>> {
     // Host must be the loopback address we advertised. HTTP/2 carries it in `:authority`
     // instead, which hyper puts in the URI.
     let host_ok = req
@@ -157,15 +169,16 @@ fn security_reject<U>(state: &State<U>, req: &Request<Incoming>) -> Option<Respo
             h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}")
         })
         .unwrap_or(false);
+    let forbidden = |code, msg| Some(answer(json, StatusCode::FORBIDDEN, code, msg));
     if !host_ok {
-        return Some(full(StatusCode::FORBIDDEN, "ssoxy: bad Host header\n"));
+        return forbidden("bad_host", "ssoxy: bad Host header");
     }
     // Browsers always attach Origin / Sec-Fetch-Site; the legitimate client does not.
     if req.headers().contains_key(header::ORIGIN) || req.headers().contains_key("sec-fetch-site") {
-        return Some(full(
-            StatusCode::FORBIDDEN,
-            "ssoxy: browser-originated requests are not allowed\n",
-        ));
+        return forbidden(
+            "browser_request",
+            "ssoxy: browser-originated requests are not allowed",
+        );
     }
     // The per-run secret from --token-env, on every request.
     let auth = req
@@ -173,11 +186,11 @@ fn security_reject<U>(state: &State<U>, req: &Request<Incoming>) -> Option<Respo
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok());
     if !token_ok(auth, &state.secret) {
-        return Some(full(
-            StatusCode::FORBIDDEN,
+        return forbidden(
+            "bad_token",
             "ssoxy: missing or wrong token: send the value of the --token-env variable in \
-             Authorization, as `Bearer <token>`, `<scheme> <token>` or the Basic auth password\n",
-        ));
+             Authorization, as `Bearer <token>`, `<scheme> <token>` or the Basic auth password",
+        );
     }
     None
 }
@@ -215,7 +228,8 @@ async fn handle<U: Upstream>(
     state: Arc<State<U>>,
     req: Request<Incoming>,
 ) -> Result<Response<RespBody>, BoxErr> {
-    if let Some(rej) = security_reject(&state, &req) {
+    let json = wants_json(req.headers().get(header::ACCEPT));
+    if let Some(rej) = security_reject(&state, &req, json) {
         return Ok(rej);
     }
     // A WebSocket needs a tunnel through both hops, which ssoxy does not build. Say so, instead of
@@ -228,9 +242,11 @@ async fn handle<U: Upstream>(
         .filter_map(|v| v.to_str().ok())
         .any(|v| v.to_ascii_lowercase().contains("websocket"));
     if websocket {
-        return Ok(full(
+        return Ok(answer(
+            json,
             StatusCode::NOT_IMPLEMENTED,
-            "ssoxy: WebSocket connections are not supported\n",
+            "websocket_unsupported",
+            "ssoxy: WebSocket connections are not supported",
         ));
     }
 
@@ -253,15 +269,19 @@ async fn handle<U: Upstream>(
     let collected = match Limited::new(body, MAX_REQUEST_BODY).collect().await {
         Ok(c) => c.to_bytes(),
         Err(e) if e.is::<LengthLimitError>() => {
-            return Ok(full(
+            return Ok(answer(
+                json,
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "ssoxy: request body too large\n",
+                "body_too_large",
+                "ssoxy: request body too large",
             ));
         }
         Err(e) => {
-            return Ok(full(
+            return Ok(answer(
+                json,
                 StatusCode::BAD_REQUEST,
-                &format!("ssoxy: could not read the request body: {e}\n"),
+                "bad_body",
+                &format!("ssoxy: could not read the request body: {e}"),
             ));
         }
     };
@@ -280,9 +300,11 @@ async fn handle<U: Upstream>(
         let resp = match state.upstream.send(request.clone()).await {
             Ok(r) => r,
             Err(e) => {
-                return Ok(full(
+                return Ok(answer(
+                    json,
                     StatusCode::BAD_GATEWAY,
-                    &format!("ssoxy: upstream request failed: {e:#}\n"),
+                    "upstream_failed",
+                    &format!("ssoxy: upstream request failed: {e:#}"),
                 ));
             }
         };
@@ -293,7 +315,7 @@ async fn handle<U: Upstream>(
             location: get(header::LOCATION),
             content_type: get(header::CONTENT_TYPE),
             client_accepts_json,
-            target_host: &state.target_host,
+            target: &state.target,
         });
         if verdict == Verdict::Fine {
             return Ok(build_response(&state, &method, resp));
@@ -301,53 +323,74 @@ async fn handle<U: Upstream>(
 
         // The upstream backend re-reads its session once before we give up. The response waits,
         // unread, and streams through if it is passed on after all.
-        let refreshed = if retried {
-            Refresh::LoggedOut
-        } else {
-            state.upstream.refresh().await
-        };
-        match (refreshed, verdict) {
-            (Refresh::Renewed, _) => {
-                retried = true;
-                continue;
-            }
-            // A 403 that a fresh session does not fix is the site's own answer: pass it on.
-            (_, Verdict::Suspect) => return Ok(build_response(&state, &method, resp)),
-            // Something other than the login stands in the way (the source printed it in
-            // full): say so, and leave the login page shut. Once a minute across wrappers,
-            // like the expiry notice below.
-            (Refresh::Failed(why), _) => {
-                let msg = format!(
-                    "could not re-read the session for {}: {why}",
-                    state.target_origin
-                );
-                if login::claim(&state.target, state.args.state_dir.as_deref(), "failed") {
-                    notify::desktop("failed", &msg);
+        let failed = match retried {
+            true => None,
+            false => match state.upstream.refresh().await {
+                Refresh::Renewed => {
+                    retried = true;
+                    continue;
                 }
-                return Ok(full(
-                    StatusCode::UNAUTHORIZED,
-                    &format!("ssoxy: the upstream session expired, and ssoxy {msg}\n"),
-                ));
-            }
-            (Refresh::LoggedOut, _) => {}
-        }
-        // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.
+                Refresh::LoggedOut => None,
+                Refresh::Failed(why) => Some(why),
+            },
+        };
+        let dir = state.args.state_dir.as_deref();
         let login_url = state
             .args
             .login_url
             .clone()
             .unwrap_or_else(|| state.target.clone());
-        let opened = login::open_once(
-            &state.target,
-            state.args.state_dir.as_deref(),
-            state.args.no_open,
-            || {
-                // Opening a browser can block (xdg-open waits on some desktops), so it runs off
-                // the async workers, and the client gets its answer meanwhile.
-                let state = Arc::clone(&state);
-                tokio::task::spawn_blocking(move || state.upstream.open_login(&login_url));
-            },
+        // Something other than the login stands in the way (the source printed it in full): say
+        // so, and leave the login page shut. Once a minute across wrappers, like the notices below.
+        let failed = failed.map(|why| {
+            let msg = format!(
+                "could not re-read the session for {}: {why}",
+                state.target_origin
+            );
+            if login::claim(&state.target, dir, "failed") {
+                notify::desktop("failed", &msg);
+            }
+            msg
+        });
+        if verdict == Verdict::Suspect {
+            // A 403 that a fresh read of the session does not fix is the site refusing a
+            // permission, or a browser that is logged out too: Jenkins and oauth2-proxy answer
+            // both with a 403 page. Pass it on as sent and open nothing, but say where to log in.
+            // Not even a read that found no session opens the login page: the capture and
+            // devtools read gates report a recent read as one.
+            if failed.is_none() {
+                let msg = format!(
+                    "{} still answers 403 after ssoxy read your session again; if you are \
+                     logged out, log in at {login_url}, then retry",
+                    state.target_origin
+                );
+                if login::claim(&state.target, dir, "forbidden") {
+                    notify::tell("got a 403", &msg);
+                } else {
+                    eprintln!("ssoxy: {msg}");
+                }
+            }
+            return Ok(build_response(&state, &method, resp));
+        }
+        if let Some(msg) = failed {
+            return Ok(answer(
+                json,
+                StatusCode::UNAUTHORIZED,
+                "session_unreadable",
+                &format!("ssoxy: the upstream session expired, and ssoxy {msg}"),
+            ));
+        }
+        // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.
+        let expired = format!(
+            "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry",
+            state.target_origin
         );
+        let opened = login::open_once(&state.target, dir, state.args.no_open, || {
+            // Opening a browser can block (xdg-open waits on some desktops), so it runs off
+            // the async workers, and the client gets its answer meanwhile.
+            let state = Arc::clone(&state);
+            tokio::task::spawn_blocking(move || state.upstream.open_login(&login_url));
+        });
         let msg = format!(
             "session for {} expired: log in in your browser{}, then retry",
             state.target_origin,
@@ -360,9 +403,11 @@ async fn handle<U: Upstream>(
         } else {
             eprintln!("ssoxy: {msg}");
         }
-        return Ok(full(
+        return Ok(answer(
+            json,
             StatusCode::UNAUTHORIZED,
-            "ssoxy: upstream session expired; log in in your browser and retry\n",
+            "session_expired",
+            &expired,
         ));
     }
 }
@@ -654,6 +699,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_403_a_fresh_session_does_not_fix_says_where_to_log_in() {
+        // Jenkins and oauth2-proxy answer a logged-out browser with a 403 page too, so the user
+        // hears about it, though the answer passes on as sent and no login page opens.
+        for refresh in [Refresh::Renewed, Refresh::LoggedOut] {
+            let mut page = Fake::new(403);
+            page.headers = vec![("content-type", "text/html")];
+            page.refresh = refresh.clone();
+            let seen = page.seen.clone();
+            let (proxy, dir) = serve(page).await;
+            let resp = client()
+                .get(format!("http://127.0.0.1:{}/job", proxy.port))
+                .bearer_auth("s3cret")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{refresh:?}");
+            let told = std::fs::read_dir(dir.path())
+                .unwrap()
+                .any(|e| e.unwrap().path().extension() == Some("forbidden".as_ref()));
+            assert!(told, "no notice after {refresh:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(seen.logins.load(SeqCst), 0, "{refresh:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn api_clients_get_ssoxy_s_own_answers_as_json() {
+        // mcp-grafana's go-openapi client reads a 401 body as JSON, and argocd-mcp calls
+        // `response.json()` on every answer: a text body reached the model as a parse error.
+        for accept in ["application/json", "*/*", "text/html"] {
+            let (proxy, _dir) = serve(Fake::new(401)).await;
+            let resp = client()
+                .get(format!("http://127.0.0.1:{}/api/search", proxy.port))
+                .bearer_auth("s3cret")
+                .header(header::ACCEPT, accept)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 401);
+            let content_type = resp.headers()[header::CONTENT_TYPE].to_str().unwrap();
+            let json = content_type == "application/json";
+            assert_eq!(json, accept != "text/html", "{accept}: {content_type}");
+            let body = resp.text().await.unwrap();
+            let msg = match json {
+                true => {
+                    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(v["error"], "session_expired");
+                    v["message"].as_str().unwrap().to_owned()
+                }
+                false => body,
+            };
+            assert!(msg.contains("log in at http://app.test/"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn json_is_for_clients_that_take_it() {
+        let wants = |accept: Option<&'static str>| {
+            wants_json(accept.map(HeaderValue::from_static).as_ref())
+        };
+        // Go's HTTP client sends no Accept; Node's fetch, Python's requests and curl send `*/*`.
+        for yes in [
+            None,
+            Some("*/*"),
+            Some("application/json, text/event-stream"),
+            Some("application/problem+json"),
+            Some("Application/*;q=0.5"),
+        ] {
+            assert!(wants(yes), "{yes:?}");
+        }
+        for no in [
+            Some("text/html"),
+            Some("text/event-stream"),
+            Some("text/plain, text/*"),
+        ] {
+            assert!(!wants(no), "{no:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_body_the_site_cuts_short_is_not_passed_on_whole() {
         // A same-host redirect goes through the expiry check, which used to buffer it and turn a
         // body that broke off into an empty one.
@@ -832,16 +957,16 @@ mod tests {
         // the bounce is not mistaken for a cross-host SSO redirect and the session is not falsely
         // expired.
         assert_eq!(
-            host_of(&Url::parse("https://app.example.com/").unwrap()),
+            detect::host_of(&Url::parse("https://app.example.com/").unwrap()),
             "app.example.com"
         );
         assert_eq!(
-            host_of(&Url::parse("http://app.example.com/").unwrap()),
+            detect::host_of(&Url::parse("http://app.example.com/").unwrap()),
             "app.example.com"
         );
         // A non-default port is kept, so a redirect to a different port still counts as cross-host.
         assert_eq!(
-            host_of(&Url::parse("https://app.example.com:8443/").unwrap()),
+            detect::host_of(&Url::parse("https://app.example.com:8443/").unwrap()),
             "app.example.com:8443"
         );
     }

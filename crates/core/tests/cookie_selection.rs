@@ -164,7 +164,6 @@ fn jar_header_includes_and_excludes_by_match() {
     // Secure cookie not sent over http, and not to an unrelated host.
     assert_eq!(jar.header_for(&url("http://example.com/")), None);
     assert_eq!(jar.header_for(&url("https://other.com/")), None);
-    assert_eq!(jar.names(), ["sid"]);
 }
 
 #[test]

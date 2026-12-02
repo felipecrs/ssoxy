@@ -105,10 +105,13 @@ The browser makes each request as the page would, so the browser's rules apply:
   bounce to a login page elsewhere, is a cross-origin request. `fetch` follows it, and if that
   origin returns CORS headers allowing the tab, ssoxy sees the cross-origin final URL and
   treats it as an expired session, the same as the other methods treat a cross-host 3xx.
-  Without those CORS headers `fetch` cannot read the response and fails with a network error;
-  ssoxy then answers 502, since a script cannot tell that apart from any other network failure.
-  A 401, a 403, or an HTML page where the command asked for JSON also count as an expired
-  session, as in the other methods.
+  Without those CORS headers `fetch` cannot read the response and fails with a network error.
+  The tab then sends the URL as a GET that does not follow redirects, and if that gets a
+  redirect, as a GET that does: a redirect that fails only when followed went to another
+  origin, so ssoxy treats it as an expired session too. Any other network failure is a 502.
+  As in the other methods, a 401 or an HTML page where the command asked for JSON also counts
+  as an expired session, and a 403 that is not JSON passes on with a notice that says where
+  to log in.
 - The page itself. The request runs in the page's main world. A service worker on the
   origin can answer it, scripts that wrap `window.fetch` (analytics, error reporting) see
   it, and a Content Security Policy whose `connect-src` leaves out the page's own origin
@@ -147,7 +150,7 @@ the DevTools protocol allows in that browser. ssoxy uses only the `Target` comma
 | Browser must keep running | no             | only during a read       | for the whole run  |
 | User clicks Allow        | never           | on every read            | once per run       |
 | Streaming responses      | yes             | yes                      | no                 |
-| Redirect to another site | seen as a 3xx   | seen as a 3xx            | followed: 401 or 502 |
+| Redirect to another site | seen as a 3xx   | seen as a 3xx            | followed, then 401   |
 | Rotated session cookies  | in ssoxy's jar  | in ssoxy's jar           | in the browser     |
 
 ## Verified and not verified
@@ -161,12 +164,13 @@ also runs on Linux and macOS):
 - 12 concurrent requests over the one connection each get their own answer.
 - With no tab on the origin, ssoxy opens one and closes it when the command exits.
 - No cookie value appears on stderr.
+- A redirect to another origin that sends no CORS headers reaches the command as a 401, and
+  stderr says the session expired.
 
 Not verified:
 
 - The consent dialog itself, as in ADR 0003: the test browser uses a debugging port, which
   serves the same endpoint without asking.
-- A redirect to another origin and the 502 the command gets then, and a tab that is closed
-  or leaves the origin mid-run.
+- A tab that is closed or leaves the origin mid-run.
 - Service workers, Content Security Policies, very large bodies, and Edge or Brave.
 - A browser that quits mid-run.

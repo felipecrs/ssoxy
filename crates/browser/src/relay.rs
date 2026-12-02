@@ -29,9 +29,12 @@ const COMMAND: Duration = Duration::from_secs(30);
 /// browser sends: its cookies, `Origin`, and the CORS rules.
 ///
 /// A redirect to another origin that sends no CORS headers, such as an SSO login page, fails
-/// like a network error. On any failure the tab asks again with a GET that does not follow
-/// redirects (safe to send, unlike repeating a POST): if that answer is a redirect, the site sent
-/// the request away, and the result says so.
+/// like a network error. After a network error (a `TypeError`; a timeout is not one) the tab asks
+/// again with GETs, which are safe to repeat, unlike a POST: one that does not follow redirects,
+/// then one that does. A redirect that fails only when followed went to another origin, and the
+/// result says the site sent the request away. A redirect within the origin hides its target from
+/// the first GET, which is why the second one is needed. Neither GET's body is read, so neither
+/// holds a stream open, such as an MCP server's one SSE channel.
 const FETCH_JS: &str = r#"async (req) => {
   if (location.origin !== req.origin) return { wrongOrigin: location.origin };
   const init = { method: req.method, headers: req.headers, credentials: "include",
@@ -41,10 +44,16 @@ const FETCH_JS: &str = r#"async (req) => {
   try {
     res = await fetch(req.url, init);
   } catch (e) {
-    const probe = await fetch(req.url, { headers: req.headers, credentials: "include",
-      cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(req.timeoutMs) })
-      .catch(() => null);
-    if (probe?.type === "opaqueredirect") return { sentAway: true };
+    if (e.name !== "TypeError") throw e;
+    const get = async (redirect) => {
+      const r = await fetch(req.url, { headers: req.headers, credentials: "include",
+        cache: "no-store", redirect, signal: AbortSignal.timeout(30000) });
+      r.body?.cancel().catch(() => {});
+      return r;
+    };
+    const unfollowed = await get("manual").catch(() => null);
+    if (unfollowed?.type === "opaqueredirect" && !(await get("follow").then(() => true, () => false)))
+      return { sentAway: true };
     throw e;
   }
   const bytes = new Uint8Array(await res.arrayBuffer());
@@ -159,7 +168,8 @@ impl Relay {
             if r["sentAway"].as_bool() == Some(true) {
                 let name = self.browser.name();
                 return Err(NoCookies(format!(
-                    "{} sent the request to another site, usually its login page. Log in to {}                      in {name}, then try again.",
+                    "{} sent the request to another site, usually its login page. Log in to {} \
+                     in {name}, then try again.",
                     self.origin, self.root
                 ))
                 .into());

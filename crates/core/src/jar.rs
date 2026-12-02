@@ -70,7 +70,7 @@ impl Jar {
             .iter_unexpired()
             .filter(|c| self.learned.contains(&key(c)))
             .map(|c| Ok::<_, std::convert::Infallible>(c.clone()));
-        let Ok(store) = CookieStore::from_cookies(kept.collect::<Vec<_>>(), false);
+        let Ok(store) = CookieStore::from_cookies(kept, false);
         self.store = store;
         self.seed(&fresh);
     }
@@ -78,14 +78,6 @@ impl Jar {
     /// No unexpired cookie: no session to send.
     pub fn is_empty(&self) -> bool {
         self.store.iter_unexpired().next().is_none()
-    }
-
-    /// Names only, for logging.
-    pub fn names(&self) -> Vec<String> {
-        self.store
-            .iter_unexpired()
-            .map(|c| c.name().to_owned())
-            .collect()
     }
 
     /// Inserts browser cookies by formatting each as a Set-Cookie string and parsing it from a URL
