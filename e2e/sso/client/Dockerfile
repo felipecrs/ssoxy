@@ -12,8 +12,10 @@ RUN curl --fail --location --silent --show-error --output /tmp/mcp-grafana.tar.g
  && echo "${MCP_GRAFANA_SHA256}  /tmp/mcp-grafana.tar.gz" | sha256sum --check \
  && tar -xzf /tmp/mcp-grafana.tar.gz -C /usr/local/bin mcp-grafana \
  && rm /tmp/mcp-grafana.tar.gz
+# The Argo CD MCP server (argoproj-labs/mcp-for-argocd), for compose.argocd.yaml.
+RUN npm install --global argocd-mcp@0.9.0 && npm cache clean --force
 WORKDIR /lab
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
-COPY entrypoint.sh lab.mjs ./
+COPY entrypoint.sh lab.mjs argocd.mjs ./
 ENTRYPOINT ["sh", "/lab/entrypoint.sh"]

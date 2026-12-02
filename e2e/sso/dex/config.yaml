@@ -14,6 +14,48 @@ staticPasswords:
     hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
     username: lab
     userID: 08a8684b-db88-4b73-90a9-3cd1661f5466
+  # Argo CD splits a session token longer than about 4 KB into argocd.token, argocd.token-1, ...
+  # (as with an ID token carrying many groups). This user's long name makes Dex's ID token that long.
+  - email: long@lab.test
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: >-
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+      lab user with a long name lab user with a long name lab user with a long name lab user with a long name
+    userID: 5d2c6a39-7a73-4a56-9c43-1f9a9d0f6d11
 staticClients:
   # The IAP stand-in. Add the callback of every *-iap.lab.test site here.
   - id: oauth2-proxy
@@ -21,9 +63,17 @@ staticClients:
     secret: lab-oauth2-proxy-secret
     redirectURIs:
       - https://grafana-iap.lab.test/oauth2/callback
+      - https://argocd-iap.lab.test/oauth2/callback
   # Grafana's own SSO login.
   - id: grafana
     name: Grafana
     secret: lab-grafana-secret
     redirectURIs:
       - https://grafana.lab.test/login/generic_oauth
+  # Argo CD's own SSO login (compose.argocd.yaml), on either of its URLs.
+  - id: argocd
+    name: Argo CD
+    secret: lab-argocd-secret
+    redirectURIs:
+      - https://argocd.lab.test/auth/callback
+      - https://argocd-iap.lab.test/auth/callback

@@ -23,7 +23,7 @@ The [Argo CD MCP server](https://github.com/argoproj-labs/mcp-for-argocd) (`argo
 
 ## What was tested
 
-The [SSO lab](../e2e-tests.md#the-sso-lab) runs Argo CD v3.6.3, `argocd-mcp` 0.9.0 and Chromium on Linux. Each scenario logs in through the Argo CD web UI, starts `argocd-mcp` through `ssoxy-cookies`, and lists, reads and syncs an application and reads its resource tree:
+The [SSO lab](../e2e-tests.md#argo-cd) runs Argo CD v3.6.3, `argocd-mcp` 0.9.0 and Chromium on Linux. Each scenario logs in through the Argo CD web UI, starts `argocd-mcp` through `ssoxy-cookies`, and lists, reads and syncs an application and reads its resource tree:
 
 | Scenario | Login | Result |
 |---|---|---|

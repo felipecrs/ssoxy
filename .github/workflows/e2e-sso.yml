@@ -2,8 +2,8 @@ name: e2e-sso
 # Runs the SSO lab (e2e/sso) on a hosted Ubuntu runner: Grafana behind an identity-aware proxy
 # standing in for Google IAP and Grafana with its own SSO login, both against Dex, with TLS from a
 # local CA. A Chromium in the lab's client container logs in through the real login form, and the
-# official Grafana MCP server runs through ssoxy-cookies built from this checkout. See
-# docs/e2e-tests.md#the-sso-lab.
+# official Grafana MCP server runs through ssoxy-cookies built from this checkout. A second job does
+# the same with Argo CD and its MCP server. See docs/e2e-tests.md#the-sso-lab.
 on:
   pull_request:
     paths:
@@ -18,16 +18,24 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Argo CD's lab (e2e/sso/compose.argocd.yaml) runs in its own job, beside the Grafanas'.
+        include:
+          - lab: grafana
+          - lab: argocd
+            args: --argocd
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - run: mise run e2e:sso
+      - run: mise run e2e:sso -- ${{ matrix.args }}
       # The lab's logs, which the xtask saves before it takes the lab down when a scenario fails.
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-sso-logs
+          name: e2e-sso-logs-${{ matrix.lab }}
           path: target/e2e-sso-logs

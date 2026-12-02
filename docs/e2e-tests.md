@@ -331,6 +331,46 @@ database, which Chromium writes about 30 seconds after a change. Then it starts 
   intervals, then checks whether the browser is still logged in; the second keeps the browser on a
   Grafana dashboard while ssoxy calls every 20 seconds.
 
+### Argo CD
+
+`compose.argocd.yaml` adds Argo CD and the official Argo CD MCP server, `argocd-mcp` 0.9.0. Run it with
+`--argocd`:
+
+```sh
+mise run e2e:sso -- --argocd                                             # Argo CD's default scenarios
+ARGOCD_SESSION_DURATION=6m mise run e2e:sso -- --argocd argocd-renewal   # the slow one
+```
+
+With `--argocd` the lab starts Caddy, Dex, the IAP stand-in and Argo CD, without the Grafanas; the
+memory caps add up to 2.8 GB, the client's included. CI runs it as a second job of the e2e-sso
+workflow, in parallel with the Grafanas' job.
+
+Argo CD needs a Kubernetes API for its own state, but not a cluster that runs pods. So `argocd-k3s`
+is k3s's control plane alone, with no kubelet, and Argo CD's server, application controller and repo
+server run as plain containers pointed at it, the way Argo CD's Procfile runs them for local
+development ([running locally](https://argo-cd.readthedocs.io/en/stable/developer-guide/running-locally/)).
+`argocd/init.sh` installs Argo CD's CRDs, its settings, and one application, `guestbook` from
+`argocd-example-apps`, whose pods stay Pending; Argo CD still syncs it and reports its resources.
+The same Argo CD has two sites: `https://argocd.lab.test`, with its own login (the local `admin` /
+`password`, or SSO against Dex), and `https://argocd-iap.lab.test`, behind the IAP stand-in too.
+
+Each scenario logs in through Argo CD's web UI and runs `argocd-mcp` through `ssoxy-cookies`. Through
+it, the `-tools` scenarios and `argocd-split-token` list, get and sync `guestbook` and read its
+resource tree.
+
+- `argocd-admin-tools`, `argocd-sso-tools` and `argocd-iap-tools` cover the three logins.
+- `argocd-split-token` logs in as `long@lab.test`, whose ID token is over 4 KB, so Argo CD splits it
+  into `argocd.token` and `argocd.token-1`.
+- `argocd-expiry` logs out in the browser, which revokes the token. The next call must fail with
+  ssoxy's log-in message, and the same ssoxy must work again after a new login.
+- `argocd-session-cookies` checks where `argocd.token`, a session cookie, is while Chromium runs,
+  after it quits, and after it starts again, with and without "Continue where you left off".
+- `argocd-renewal` runs only when named. It needs 6-minute sessions and takes about 9 minutes. It
+  closes the browser after logging in and calls every 30 seconds for 8 minutes. That works past the
+  browser token's expiry only if ssoxy keeps the tokens Argo CD renews with `Set-Cookie`.
+
+[docs/mcp-servers/argocd.md](mcp-servers/argocd.md) has what they found.
+
 ### Adding an app
 
 Each of these files has a comment where a new app plugs in.

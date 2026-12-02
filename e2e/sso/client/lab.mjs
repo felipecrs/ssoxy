@@ -7,6 +7,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { argocdScenarios } from './argocd.mjs';
 
 const PROFILE = `${process.env.HOME}/.config/chromium`;
 const USER = { login: 'lab@lab.test', password: 'password' };
@@ -478,6 +479,19 @@ const SCENARIOS = {
 };
 const SLOW = ['sso-rotation-browser-closed', 'sso-rotation-browser-open'];
 
+// Argo CD's scenarios, when the lab runs with compose.argocd.yaml.
+const argocd = process.env.SSOXY_LAB_ARGOCD
+  ? argocdScenarios({
+      log, check, Failed, stamp, alive, describeCookie, onDisk, waitOnDisk, freshBrowser, Browser,
+      get browser() { return browser; },
+      set browser(b) { browser = b; },
+    })
+  : undefined;
+if (argocd) {
+  Object.assign(SCENARIOS, argocd.scenarios);
+  SLOW.push(...argocd.slow);
+}
+
 async function waitForLab() {
   const ready = async (url, ok, headers = {}) => {
     for (let i = 0; i < 180; i++) {
@@ -510,10 +524,14 @@ async function waitForLab() {
 
 async function main() {
   const wanted = process.argv.slice(2);
-  const names = wanted.length ? wanted : Object.keys(SCENARIOS).filter((n) => !SLOW.includes(n));
+  // Argo CD's lab runs without the Grafanas, so its default is its own scenarios.
+  const pool = Object.keys(argocd?.scenarios ?? SCENARIOS);
+  const names = wanted.length ? wanted : pool.filter((n) => !SLOW.includes(n));
   for (const name of names) check(SCENARIOS[name], `no scenario named ${name}; have: ${Object.keys(SCENARIOS).join(', ')}`);
   log('waiting for the lab');
-  await waitForLab();
+  if (names.some((n) => !n.startsWith('argocd-'))) await waitForLab();
+  if (argocd && names.some((n) => n.startsWith('argocd-')))
+    await argocd.ready((url) => fetch(url).then((r) => r.status, () => 0));
   log(`the lab is up; running ${names.join(', ')}`);
   for (const name of names) {
     // Each scenario starts from a logged-out browser with "Continue where you left off", unless it
