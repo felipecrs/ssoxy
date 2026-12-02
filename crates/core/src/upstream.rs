@@ -76,7 +76,7 @@ pub trait Upstream: Send + Sync + 'static {
     /// Open `login_url` so the user can re-authenticate (core dedupes the call). The default opens
     /// the system's default browser; a backend with its own browser profile opens that instead.
     fn open_login(&self, login_url: &url::Url) {
-        let _ = open::that(login_url.as_str());
+        let _ = crate::browser::open_default(login_url);
     }
 
     /// How the user signs in, for the sign-in dialog. The default opens the system's browser.
