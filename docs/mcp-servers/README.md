@@ -14,6 +14,9 @@ MCP host configs for servers tested through `ssoxy-cookies` against a running ap
 - [TeamCity](teamcity.md): TeamCity's own MCP server reads through the REST API and queues
   builds, and teamcity-mcp does the same where an admin turned that server off.
 
+To run one of them under MCPProxy, see [Run ssoxy under MCPProxy](../mcpproxy.md) for the settings
+it needs there.
+
 ## Known not to work
 
 - [sapientpants' sonarqube-mcp-server](https://github.com/sapientpants/sonarqube-mcp-server)

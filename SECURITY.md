@@ -207,17 +207,53 @@ other methods:
 
 ## macOS Keychain prompts
 
-On macOS, Chromium encrypts cookies with a key stored in the login Keychain ("Chrome Safe
-Storage" and similar). `rookie-cookies` reads that key in-process through Security.framework
-instead of running `/usr/bin/security`, so choosing Always Allow grants ssoxy and no other
-caller of `security`.
+On macOS, Chromium keeps the key it encrypts local data with in the login Keychain ("Chrome Safe
+Storage" and similar,
+[source](https://chromium.googlesource.com/chromium/src/+/28a71edc225a650a481dee1bf5c48ce055c72360/components/os_crypt/common/keychain_password_mac.mm#35)).
+The same key protects cookies, saved passwords
+([source](https://chromium.googlesource.com/chromium/src/+/28a71edc225a650a481dee1bf5c48ce055c72360/components/password_manager/core/browser/password_store/login_database.cc#1093))
+and saved card numbers
+([source](https://chromium.googlesource.com/chromium/src/+/28a71edc225a650a481dee1bf5c48ce055c72360/components/autofill/core/browser/webdata/payments/payments_autofill_table.cc#254)).
+`rookie-cookies` reads it by running `/usr/bin/security`
+([source](https://github.com/teng-lin/rookie-cookies/blob/v0.5.9/rookie-rs/src/macos/mod.rs#L48-L57)),
+so the prompt asks whether `security` may use the item, not ssoxy. On current macOS it also asks
+for your login password
+([report](https://github.com/nicobailon/pi-web-access/issues/9)).
 
-macOS ties that grant to the binary's designated requirement. With ad-hoc signing, the
-requirement is the hash of one build, so every update looks like a new program and macOS
-asks again. A release signed with a stable identity keeps the same requirement across
-updates, so one Always Allow lasts. A self-signed certificate is enough for that, and a
-Developer ID also clears the Gatekeeper warning. Releases are not signed with a stable
-identity yet, so expect the prompt after each update.
+- Allow grants that one run of `security`. macOS asks again the next time ssoxy reads the key: at
+  startup, and after an authentication failure (see [How it works](README.md#how-it-works)).
+- Always Allow adds `security`, an Apple tool, to the item's access list. ssoxy updates don't
+  change that program, so the grant lasts. It also covers every other program that runs
+  `security`: from then on, any process running as you can read the key without a prompt and
+  decrypt the browser's cookies, saved passwords and card numbers with it.
+- The prompt names `security`, never the program that ran it. Once you're used to typing your
+  password into it for ssoxy, you can't tell when another program is asking.
+
+Reading the key in-process through Security.framework would scope the grant to ssoxy, and a
+Developer ID signature would then make it last across updates. Neither is done yet.
+
+### Why signing alone doesn't fix it
+
+Signing ssoxy differently changes nothing today, since ssoxy isn't the program asking. For an
+in-process read, Always Allow records the program's designated requirement and a partition ID
+([securityd](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/securityd/src/acl_keychain.cpp#L98-L120)),
+and for items in the login keychain macOS checks both. The partition depends on how the code is
+signed
+([securityd](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/securityd/src/clientid.cpp#L187-L288)):
+
+- Apple's own code gets `apple:`, or `apple-tool:` for `security`.
+- Code signed with an Apple-issued certificate gets `teamid:` and the developer's team: Developer
+  ID, Mac or Apple Development, Mac distribution, Mac App Store and TestFlight signatures. The team
+  stays the same from one release to the next, so the grant survives updates.
+- Ad-hoc and self-signed code, and anything else macOS can't classify, gets `cdhash:` and the hash
+  of that one build, so macOS asks again for the next build.
+
+A test on a macOS 26 runner showed this: two builds signed with the same self-signed certificate
+had the same designated requirement, yet the second was refused an item that Always Allow had
+opened to the first ([run](https://github.com/felipecrs/ssoxy/actions/runs/46919117453)).
+Of the Apple-issued certificates, only Developer ID may sign software distributed outside the Mac
+App Store
+([ADR 0001](docs/adr/0001-process-model.md#counterpoints-checked-before-deciding) has the terms).
 
 ## The screen methods on Linux (Wayland)
 
@@ -285,14 +321,14 @@ Every release also publishes `SHA256SUMS` with each archive's digest.
 Platform code-signing is a documented later option: it needs paid certificates ssoxy does not have,
 and the packslips, attestations and checksums above already cover integrity.
 
-- macOS: the binaries are ad-hoc signed only, which gives them a designated requirement whose value
-  is the hash of one build, so the Keychain prompt recurs after each update (see above). A Developer
-  ID signature with notarization would hold that grant across updates and clear the Gatekeeper
-  warning. It needs a $99/year Apple Developer membership; the fee waiver covers nonprofit,
-  accredited-education and government entities only, with no individual or student path. It is also
-  largely moot for the mise install path: a binary fetched by a CLI package manager carries no
-  Gatekeeper quarantine flag, so Gatekeeper does not prompt. It mainly helps someone who downloads a
-  binary from the Releases page in a browser.
+- macOS: the binaries are ad-hoc signed only. Neither that nor a self-signed certificate helps with
+  the Keychain prompt ([above](#why-signing-alone-doesnt-fix-it)), and Gatekeeper rejects both
+  ([test run](https://github.com/felipecrs/ssoxy/actions/runs/46919117453)). Signing with a
+  Developer ID and notarizing would clear the Gatekeeper warning. It needs a $99/year Apple Developer
+  membership; the fee waiver covers nonprofit, accredited-education and government entities only,
+  with no individual or student path. Notarization matters little for the mise install path: a
+  binary fetched by a CLI package manager carries no Gatekeeper quarantine flag, so Gatekeeper does
+  not prompt. It mainly helps someone who downloads a binary from the Releases page in a browser.
 - Windows: the binaries are not Authenticode-signed, so SmartScreen may warn when a binary downloaded
   in a browser is first run. Azure Artifact Signing (about $10/month, CI-friendly, no hardware token)
   is the lightest option, but individual sign-up is limited to the US and Canada. SignPath Foundation

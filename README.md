@@ -130,6 +130,10 @@ lists the ones known not to work.
 Verified configurations for specific servers, with what to expect from each:
 [Argo CD](docs/mcp-servers/argocd.md) and [Grafana](docs/mcp-servers/grafana.md).
 
+To keep servers running in the background under [MCPProxy](https://mcpproxy.app), see
+[docs/mcpproxy.md](docs/mcpproxy.md). ssoxy needs Docker isolation turned off there, and a few
+environment variables passed on.
+
 Some apps refuse cookie-only calls to their API, for example by answering anything under
 their API path without an `Authorization` header with an empty result. ssoxy cannot help with
 those, because it sends only your cookies.
@@ -293,9 +297,11 @@ Chromium-based browsers only. ssoxy reads cookies with
 | Chromium | yes   | yes¹  | only closed² |
 | Vivaldi  | yes   | yes¹  | only closed² |
 
-¹ macOS asks for access to the browser's key in the login Keychain on the first run. Choose
-Always Allow. Releases are not yet signed with a stable identity, so macOS asks again after
-each update (see [SECURITY.md](SECURITY.md#macos-keychain-prompts)).
+¹ macOS asks for your login password to let `security` use the browser's key in the login
+Keychain, the key that also protects its saved passwords and card numbers. The dialog names only
+`security`, so it looks the same when another program asks. Allow covers one read, so macOS asks
+again on the next. Always Allow lasts across ssoxy updates, but it also lets any process running
+as you read that key without asking (see [SECURITY.md](SECURITY.md#macos-keychain-prompts)).
 
 ² On Windows, a running Chromium browser keeps its cookie database locked, so ssoxy can only
 read it while that browser is closed. ssoxy stops with an error saying so. Closing the
