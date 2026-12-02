@@ -371,7 +371,10 @@ per browser profile:
 
    It writes the extension to `%LOCALAPPDATA%\ssoxy\extension` on Windows,
    `~/Library/Application Support/ssoxy/extension` on macOS and `~/.local/share/ssoxy/extension` on
-   Linux, and prints the steps below with the exact folder.
+   Linux, and prints the steps below with the exact folder. A browser installed as a snap or a
+   Flatpak, like Ubuntu's Chromium, can't start a native messaging host outside its sandbox
+   ([LP: #2052343](https://bugs.launchpad.net/ubuntu/+source/chromium-browser/+bug/2052343)), so
+   this method doesn't work with one. ssoxy hasn't been tested with them.
 3. Open `chrome://extensions` (`edge://extensions` in Edge, `brave://extensions` in Brave), turn on
    Developer mode, click "Load unpacked" and choose that folder. The folder picker may hide it:
    paste the path into its address bar (Cmd+Shift+G on macOS). The extension shows up as ssoxy, ID
@@ -391,8 +394,8 @@ within a minute of the fix.
 
 To update the extension after an upgrade, run `ssoxy-extension install --browser <browser>` again
 and click the extension's reload button on the extensions page. The host itself keeps working
-across mise upgrades, because the registration points at mise's `latest` link and not at one
-version's folder. If the program the browser starts is gone, `ssoxy-extension run` says so and
+across mise upgrades, because the registration points at mise's `global` or `latest` link and not
+at one version's folder. If the program the browser starts is gone, `ssoxy-extension run` says so and
 prints the command that repairs it. `ssoxy-extension uninstall --browser <browser>` removes the
 registration, and the extension's folder once no browser is registered.
 

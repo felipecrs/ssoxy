@@ -179,6 +179,7 @@ fn run_fails_fast_when_no_host_is_listening() {
     assert_eq!(out.status.code(), Some(70));
     assert!(
         stderr(&out).contains("ssoxy native messaging host is not installed")
+            || stderr(&out).contains("which no longer exists")
             || stderr(&out).contains("could not reach the ssoxy browser extension"),
         "stderr: {}",
         stderr(&out)
@@ -203,4 +204,107 @@ fn a_second_host_says_the_endpoint_is_taken() {
     );
     assert!(!second.host.wait().unwrap().success());
     first.disconnect();
+}
+
+/// What `run` says for each state of the setup, and what `uninstall` leaves. Unix only: on Windows
+/// `install` writes the user's own `HKCU` keys.
+#[cfg(unix)]
+#[test]
+fn run_names_the_broken_registration_and_uninstall_cleans_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let cli = |args: &[&str]| {
+        Command::new(BIN)
+            .args(args)
+            .env("HOME", home) // macOS
+            .env("XDG_CONFIG_HOME", home.join(".config")) // Linux: the host manifests
+            .env("XDG_DATA_HOME", home.join(".local/share")) // Linux: the extension
+            .env("SSOXY_ENDPOINT", home.join("host.sock"))
+            .env("SSOXY_STATE_DIR", home)
+            .env("SSOXY_NOTIFY", "never")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let run = || {
+        let target = "https://example.test/";
+        let out = cli(&[
+            "run",
+            target,
+            "--no-open",
+            "--token-env",
+            "T",
+            "--",
+            "true",
+            target,
+        ]);
+        assert_eq!(out.status.code(), Some(70), "{}", stderr(&out));
+        stderr(&out)
+    };
+    #[cfg(target_os = "linux")]
+    let (chrome, chromium, extension) = {
+        let config = home.join(".config");
+        let data = home.join(".local/share");
+        (
+            config.join("google-chrome"),
+            config.join("chromium"),
+            data.join("ssoxy/extension"),
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let (chrome, chromium, extension) = {
+        let support = home.join("Library/Application Support");
+        (
+            support.join("Google/Chrome"),
+            support.join("Chromium"),
+            support.join("ssoxy/extension"),
+        )
+    };
+    // Points the host manifest in `browser` at a program that no longer exists.
+    let break_host = |browser: &std::path::Path| {
+        let manifest = browser.join("NativeMessagingHosts/io.github.felipecrs.ssoxy.json");
+        let mut m: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        m["path"] = json!(home.join("removed/ssoxy-extension"));
+        std::fs::write(&manifest, m.to_string()).unwrap();
+    };
+
+    assert!(run().contains("host is not installed"));
+    for browser in ["chrome", "chromium"] {
+        let out = cli(&["install", "--browser", browser]);
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    let gone = "registered for chromium starts";
+    break_host(&chromium);
+    let said = run();
+    assert!(
+        said.contains("could not reach") && said.contains(gone),
+        "Chrome's host is fine, so its browser may just be closed: {said}"
+    );
+    break_host(&chrome);
+    let said = run();
+    assert!(
+        !said.contains("could not reach") && said.contains(gone) && said.contains("for chrome"),
+        "every host is gone: {said}"
+    );
+
+    assert!(
+        cli(&["uninstall", "--browser", "chromium"])
+            .status
+            .success()
+    );
+    assert!(
+        !chromium.exists(),
+        "the directories install made for Chromium"
+    );
+    assert!(
+        extension.join("manifest.json").exists(),
+        "Chrome still uses it"
+    );
+    std::fs::write(extension.join("notes.txt"), "the user's").unwrap();
+    assert!(cli(&["uninstall", "--browser", "chrome"]).status.success());
+    assert!(!extension.join("manifest.json").exists());
+    assert!(
+        extension.join("notes.txt").exists(),
+        "only what install wrote goes"
+    );
 }

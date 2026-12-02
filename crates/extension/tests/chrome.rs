@@ -4,7 +4,7 @@
 //! `SSOXY_REQUIRE_BROWSER` is set (as it is in CI). It also checks that the extension reconnects by
 //! itself once a missing host appears. On Windows the registration is the user's own
 //! `HKCU` key and the extension goes to `%LOCALAPPDATA%\ssoxy`, so there the test refuses to run if
-//! ssoxy is already registered for Chrome, and removes both when it ends.
+//! ssoxy is already set up for any browser, and removes both when it ends.
 use serde_json::{Value, json};
 use ssoxy_cdp as cdp;
 use ssoxy_core::{config::BrowserKind, testkit as common};
@@ -48,26 +48,34 @@ fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
     #[cfg(windows)]
     let (profile, manifest, extension) = {
         let key = r"HKCU\Software\Google\Chrome\NativeMessagingHosts\io.github.felipecrs.ssoxy";
-        let taken = Command::new("reg").args(["query", key]).output().unwrap();
-        assert!(
-            !taken.status.success(),
-            "refusing to replace your own registration in {key}; run `ssoxy-extension uninstall \
-             --browser chrome` first"
-        );
         let ssoxy =
             Path::new(&std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("ssoxy");
+        let taken = Command::new("reg").args(["query", key]).output().unwrap();
+        // Any browser's manifest would change what `run` says, and they all share the extension.
+        let used = ["chrome", "edge", "brave", "chromium", "extension"].map(|d| ssoxy.join(d));
+        assert!(
+            !taken.status.success() && !used.iter().any(|d| d.exists()),
+            "refusing to replace your own ssoxy setup ({key} or {}); run `ssoxy-extension \
+             uninstall --browser <browser>` for each browser first",
+            ssoxy.display()
+        );
         let manifest = ssoxy.join("chrome").join(manifest);
         (home.join("profile"), manifest, ssoxy.join("extension"))
     };
     (profile, manifest, extension)
 }
 
-/// Undoes `install` when the test ends, also when it fails.
-struct Uninstall<'a>(&'a Path);
+/// Undoes `install` when the test ends, also when it fails: first the host manifest the test hid
+/// at `hidden`, then the rest.
+struct Uninstall<'a> {
+    home: &'a Path,
+    hidden: PathBuf,
+}
 
 impl Drop for Uninstall<'_> {
     fn drop(&mut self) {
-        ssoxy(self.0, &["uninstall", "--browser", "chrome"]);
+        let _ = std::fs::remove_file(&self.hidden);
+        ssoxy(self.home, &["uninstall", "--browser", "chrome"]);
     }
 }
 
@@ -96,8 +104,12 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     unsafe { std::env::set_var("SSOXY_ENDPOINT", &endpoint) };
 
     let (profile, host_manifest, extension) = paths(home.path());
+    let hidden = host_manifest.with_extension("hidden");
     let out = ssoxy(home.path(), &["install", "--browser", "chrome"]);
-    let _uninstall = Uninstall(home.path());
+    let _uninstall = Uninstall {
+        home: home.path(),
+        hidden: hidden.clone(),
+    };
     assert!(out.status.success(), "install: {}", text(&out.stderr));
     // A user allows the site from the extension's popup, behind a browser prompt this test cannot
     // click. An unpacked extension gets the host permissions its manifest requires without one.
@@ -106,7 +118,6 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     m["host_permissions"] = json!(["http://127.0.0.1/*"]);
     std::fs::write(&manifest, m.to_string()).unwrap();
     // The extension loads while its host is missing, as when an upgrade removed it.
-    let hidden = host_manifest.with_extension("hidden");
     std::fs::rename(&host_manifest, &hidden).unwrap();
 
     let flags = ["--headless", "--enable-unsafe-extension-debugging"];

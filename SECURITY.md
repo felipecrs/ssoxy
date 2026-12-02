@@ -53,7 +53,8 @@ in constant time and removes the header before forwarding, so the site sees only
 
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the
   `Cookie` type leaves the value out, and logs name cookies only.
-- The cookie jar lives in memory for one run. The only file ssoxy writes is a timestamp per
+- The cookie jar lives in memory for one run. Apart from the extension method's setup
+  ([below](#the-extension-method)), the only file ssoxy writes is a timestamp per
   site in the OS cache directory, used to open the login page once. On Windows it also writes
   the registry key that names its notifications, `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
 - Desktop notifications name the site and, for `ssoxy-capture`, the cookie names, never values.
@@ -104,6 +105,37 @@ elevated process, and endpoint security products flag it.
 ssoxy builds `rookie-cookies` without its `appbound` feature, so the default binary does not
 contain that code at all. To opt in, build ssoxy with its `app-bound` feature
 (`cargo install ... --features app-bound`) and run it from an elevated terminal.
+
+## The extension method
+
+`ssoxy-extension` gets the cookies from a companion extension in the running browser
+([ADR 0002](docs/adr/0002-browser-extension.md)). Its setup leaves more on the machine than the
+other methods:
+
+- `ssoxy-extension install` writes the extension's four files to `ssoxy/extension` in the local
+  data directory (`%LOCALAPPDATA%\ssoxy\extension`, `~/Library/Application Support/ssoxy/extension`
+  or `~/.local/share/ssoxy/extension`). It writes the native messaging host manifest to the
+  browser's `NativeMessagingHosts` directory on macOS and Linux, and on Windows to
+  `%LOCALAPPDATA%\ssoxy\<browser>` with an `HKCU\Software\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy`
+  key that points to it. `ssoxy-extension uninstall` removes them.
+- While the browser runs with the extension, the host listens on a Unix socket in a 0700
+  `ssoxy-extension` directory under `/run/user/<uid>` or the cache directory, or on a named pipe
+  whose ACL names only the current user. On Windows, `run` checks that the pipe belongs to the
+  current user before it sends anything.
+- The host gives the cookies of the sites allowed in the extension's popup to any process of the
+  same user that connects. On Windows that goes around App-Bound Encryption
+  ([above](#windows-app-bound-encryption)) for those sites. On Linux and macOS such a process can
+  already read the cookie database.
+- The browser runs the extension from that folder, which the user can write to, and the `key` in
+  its manifest, which fixes the extension's ID, is public. So a process of the same user can
+  rewrite the extension and keep the ID that the host manifest trusts, as with any extension
+  loaded unpacked; ssoxy only picks the folder. Chrome skips its permission-increase check for
+  unpacked extensions, the check that disables a store extension and asks the user when an update
+  wants more access
+  ([source](https://github.com/chromium/chromium/blob/1bdb8478ca6d49a03c8fb7f8e06d6eb642ccbbad/chrome/browser/extensions/chrome_extension_registrar_delegate.cc)),
+  so a rewrite that widens the extension's host access is not flagged. Whether Chrome then grants
+  that access when it next starts has not been tested: an extension loaded through the DevTools
+  protocol, as the tests load it, does not survive a restart.
 
 ## macOS Keychain prompts
 

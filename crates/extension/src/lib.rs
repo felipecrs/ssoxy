@@ -183,7 +183,8 @@ fn read_answer(conn: std::fs::File) -> Result<Vec<u8>> {
 /// Why nothing is listening, as precisely as ssoxy can tell from outside the browser.
 fn not_connected(e: io::Error) -> anyhow::Error {
     use clap::ValueEnum;
-    if !install::any_installed() {
+    let registered = install::registered();
+    if registered.is_empty() {
         let browsers: Vec<_> = install::HostBrowser::value_variants()
             .iter()
             .map(|b| b.name())
@@ -195,57 +196,97 @@ fn not_connected(e: io::Error) -> anyhow::Error {
             browsers.join("|")
         );
     }
-    if let Some((browser, host)) = install::missing_host() {
-        return anyhow::anyhow!(
-            "the ssoxy native messaging host registered for {} starts {}, which no longer exists \
-             (it moved, or an upgrade removed that version). Run `ssoxy-extension install \
-             --browser {0}` to register this one; the extension reconnects within a minute",
-            browser.name(),
-            host.display()
-        );
+    let gone: Vec<_> = registered
+        .iter()
+        .filter_map(|(browser, host)| {
+            let host = host.as_ref().filter(|h| !h.exists())?;
+            Some(format!(
+                "the ssoxy native messaging host registered for {} starts {}, which no longer \
+                 exists (it moved, or an upgrade removed that version). Run `ssoxy-extension \
+                 install --browser {0}` to register this one; the extension reconnects within a \
+                 minute",
+                browser.name(),
+                host.display()
+            ))
+        })
+        .collect();
+    // With every registration broken, that is the cause. Otherwise the browser may just be closed.
+    if gone.len() == registered.len() {
+        return anyhow::anyhow!("{}", gone.join(". "));
     }
     let at = endpoint().map_or_else(|_| String::new(), |p| format!(" at {}", p.display()));
+    let gone = gone.iter().map(|g| format!(". Also, {g}"));
     anyhow::anyhow!(
         "could not reach the ssoxy browser extension{at} ({e}). Start the browser that has the \
          ssoxy extension. If it is already running, click the extension's icon: it reconnects and \
-         shows what went wrong"
+         shows what went wrong{}",
+        gone.collect::<String>()
     )
 }
 
-/// Where the host listens. `SSOXY_ENDPOINT` replaces it, so tests can run their own host.
+/// Where the host listens: the first of [`endpoints`].
 fn endpoint() -> io::Result<std::path::PathBuf> {
+    Ok(endpoints()?.swap_remove(0))
+}
+
+/// Where the host may listen, best first: the host takes the first, and `run` tries each in turn.
+/// `SSOXY_ENDPOINT` replaces them, so tests can run their own host.
+fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
     if let Some(p) = std::env::var_os("SSOXY_ENDPOINT") {
-        return Ok(p.into());
+        return Ok(vec![p.into()]);
     }
     #[cfg(unix)]
     {
         // Not XDG_RUNTIME_DIR: the browser that starts the host and the program that runs ssoxy can
         // have different environments (a cron job, an IDE's server, `env -i`), and both must pick
         // the same path. logind makes /run/user/<uid> for each logged-in user, which is where
-        // XDG_RUNTIME_DIR points; macOS and systems without logind use the cache directory.
+        // XDG_RUNTIME_DIR points. It counts only when this user owns it, as the XDG spec requires:
+        // older WSL versions mounted a directory owned by UID 1000 there for every user
+        // (https://github.com/microsoft/WSL/issues/9025). macOS and systems without logind use the
+        // cache directory, as does a host started before /run/user/<uid> existed, so `run` tries
+        // that one second.
         // SAFETY: getuid has no preconditions and cannot fail.
-        let run = std::path::PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
-        let base = if run.is_dir() {
-            run
+        let uid = unsafe { libc::getuid() };
+        let run = std::path::PathBuf::from(format!("/run/user/{uid}"));
+        let cache = dirs::cache_dir()
+            .ok_or_else(|| io::Error::other("no cache directory for this user"))?;
+        let bases = if owned_by(&run, uid) {
+            vec![run, cache]
         } else {
-            dirs::cache_dir().ok_or_else(|| io::Error::other("no cache directory for this user"))?
+            vec![cache]
         };
-        Ok(base.join("ssoxy-extension").join("host.sock"))
+        Ok(bases
+            .into_iter()
+            .map(|d| d.join("ssoxy-extension").join("host.sock"))
+            .collect())
     }
     #[cfg(windows)]
     {
         // Pipe names are global to the machine; the SID keeps each user's apart.
-        Ok(format!(
-            r"\\.\pipe\ssoxy-extension-{}",
-            win::UserSid::current()?.string()?
-        )
-        .into())
+        Ok(vec![
+            format!(
+                r"\\.\pipe\ssoxy-extension-{}",
+                win::UserSid::current()?.string()?
+            )
+            .into(),
+        ])
     }
+}
+
+/// Whether `dir` is a directory that `uid` owns.
+#[cfg(unix)]
+fn owned_by(dir: &std::path::Path, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(dir).is_ok_and(|m| m.is_dir() && m.uid() == uid)
 }
 
 #[cfg(unix)]
 fn connect() -> io::Result<std::os::unix::net::UnixStream> {
-    let conn = std::os::unix::net::UnixStream::connect(endpoint()?)?;
+    use std::os::unix::net::UnixStream;
+    let mut tries = endpoints()?.into_iter().map(UnixStream::connect);
+    let first = tries.next().expect("endpoints returns at least one");
+    // Report the first endpoint's error: that is where a host started now would listen.
+    let conn = first.or_else(|e| tries.find_map(Result::ok).ok_or(e))?;
     conn.set_read_timeout(Some(ANSWER_TIMEOUT))?;
     Ok(conn)
 }
@@ -366,6 +407,20 @@ mod tests {
         assert!(map("ci.example.com", pk("https://other.test", false)).is_none());
         assert!(map("ci.example.com", pk("https://example.com", true)).is_none());
         assert!(map("ci.example.com", pk("https://ample.com", false)).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uses_a_runtime_directory_only_when_this_user_owns_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        assert!(owned_by(dir.path(), uid));
+        assert!(
+            !owned_by(dir.path(), uid + 1),
+            "as on older WSL, owned by UID 1000"
+        );
+        assert!(!owned_by(&dir.path().join("missing"), uid));
     }
 
     #[test]

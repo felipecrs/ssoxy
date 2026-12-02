@@ -89,22 +89,18 @@ impl HostBrowser {
     }
 }
 
-/// Whether a host manifest exists for any supported browser.
-pub(crate) fn any_installed() -> bool {
+/// Each browser that has a host manifest, with the program it starts (`None` if unreadable).
+pub(crate) fn registered() -> Vec<(HostBrowser, Option<PathBuf>)> {
     HostBrowser::value_variants()
         .iter()
-        .any(|b| b.manifest_path().is_ok_and(|p| p.exists()))
-}
-
-/// A registration whose host program is gone, because it moved or an upgrade removed that
-/// version, with the program it names.
-pub(crate) fn missing_host() -> Option<(HostBrowser, PathBuf)> {
-    HostBrowser::value_variants().iter().find_map(|&b| {
-        let manifest = std::fs::read(b.manifest_path().ok()?).ok()?;
-        let manifest: serde_json::Value = serde_json::from_slice(&manifest).ok()?;
-        let host = PathBuf::from(manifest["path"].as_str()?);
-        (!host.exists()).then_some((b, host))
-    })
+        .filter_map(|&b| {
+            let manifest = std::fs::read(b.manifest_path().ok()?).ok()?;
+            let host = serde_json::from_slice::<serde_json::Value>(&manifest)
+                .ok()
+                .and_then(|m| Some(PathBuf::from(m["path"].as_str()?)));
+            Some((b, host))
+        })
+        .collect()
 }
 
 /// Where `install` writes the extension for the browser to load unpacked.
@@ -113,19 +109,19 @@ fn extension_dir() -> Result<PathBuf> {
     Ok(dir.join("ssoxy").join("extension"))
 }
 
-/// The program the browser should start: `exe`, or a `latest` link that resolves to it. mise keeps
-/// such a link next to the versions it installs and removes a version some time after upgrading
-/// from it, so the link keeps the registration working where `exe`'s own path would break.
+/// The program the browser should start: `exe`, or a link that resolves to it. mise keeps such
+/// links next to the versions it installs and removes a version some time after upgrading from it,
+/// so a link keeps the registration working where `exe`'s own path would break. `global` follows
+/// the version `mise use -g` selects, the one `ssoxy-extension run` gets in a terminal; `latest` is
+/// the newest installed.
 fn host_path(exe: &Path) -> PathBuf {
     let Ok(real) = exe.canonicalize() else {
         return exe.to_owned();
     };
     exe.ancestors()
         .skip(1)
-        .filter_map(|version| {
-            let rest = exe.strip_prefix(version).ok()?;
-            Some(version.parent()?.join("latest").join(rest))
-        })
+        .filter_map(|version| Some((version.parent()?, exe.strip_prefix(version).ok()?)))
+        .flat_map(|(tool, rest)| ["global", "latest"].map(|link| tool.join(link).join(rest)))
         .find(|link| link != exe && link.canonicalize().is_ok_and(|l| l == real))
         .unwrap_or_else(|| exe.to_owned())
 }
@@ -180,21 +176,25 @@ pub fn install(args: HostArgs) -> Result<u8> {
     Ok(0)
 }
 
+/// Removes the file at `path`, if there is one.
+fn remove(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn uninstall(args: HostArgs) -> Result<u8> {
     let path = args.browser.manifest_path()?;
-    match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(e).with_context(|| format!("removing {}", path.display()));
-        }
-        _ => {}
+    remove(&path)?;
+    // The directories `install` made for the manifest; a browser's own are never empty.
+    for dir in path.ancestors().skip(1).take(2) {
+        let _ = std::fs::remove_dir(dir);
     }
     #[cfg(windows)]
     {
-        // The manifest's directories are ssoxy's own here (elsewhere, the browser's). Only empty
-        // ones go.
-        for dir in path.ancestors().skip(1).take(2) {
-            let _ = std::fs::remove_dir(dir);
-        }
         // Brave and Chromium share a key: leave it to the other one if that is still installed.
         let key = args.browser.registry_key();
         let other = HostBrowser::value_variants()
@@ -211,8 +211,12 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
         args.browser.name()
     );
     let ext = extension_dir()?;
-    if !any_installed() && ext.exists() {
-        std::fs::remove_dir_all(&ext).with_context(|| format!("removing {}", ext.display()))?;
+    if registered().is_empty() && ext.exists() {
+        // Only the files `install` wrote, in case the user keeps something of theirs there.
+        for (name, _) in EXTENSION_FILES {
+            remove(&ext.join(name))?;
+        }
+        let _ = std::fs::remove_dir(&ext);
         println!(
             "Removed the ssoxy extension's files from {}. Remove the extension on {} too.",
             ext.display(),
@@ -226,32 +230,43 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn registers_a_latest_link_that_resolves_to_this_binary() {
-        let root = tempfile::tempdir().unwrap();
-        let version = root.path().join("tool").join("1.2.3");
-        std::fs::create_dir_all(&version).unwrap();
-        let exe = version.join("ssoxy-extension");
-        std::fs::write(&exe, "").unwrap();
-        assert_eq!(host_path(&exe), exe, "no link: the binary itself");
-
-        let latest = root.path().join("tool").join("latest");
+    /// A link at `link` to the directory `to`, as mise makes them.
+    fn link(to: &Path, link: &Path) {
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&version, &latest).unwrap();
+        std::os::unix::fs::symlink(to, link).unwrap();
         // A junction, as mise makes on Windows; unlike a symlink it needs no privilege.
         #[cfg(windows)]
         assert!(
             std::process::Command::new("cmd")
                 .args(["/c", "mklink", "/J"])
-                .args([&latest, &version])
+                .args([link, to])
                 .output()
                 .unwrap()
                 .status
                 .success()
         );
-        assert_eq!(host_path(&exe), latest.join("ssoxy-extension"));
+    }
 
-        let older = root.path().join("tool").join("1.2.2");
+    #[test]
+    fn registers_a_mise_link_that_resolves_to_this_binary() {
+        let root = tempfile::tempdir().unwrap();
+        let tool = root.path().join("tool");
+        let version = tool.join("1.2.3");
+        std::fs::create_dir_all(&version).unwrap();
+        let exe = version.join("ssoxy-extension");
+        std::fs::write(&exe, "").unwrap();
+        assert_eq!(host_path(&exe), exe, "no link: the binary itself");
+
+        link(&version, &tool.join("latest"));
+        assert_eq!(host_path(&exe), tool.join("latest").join("ssoxy-extension"));
+        link(&version, &tool.join("global"));
+        assert_eq!(
+            host_path(&exe),
+            tool.join("global").join("ssoxy-extension"),
+            "the version `mise use -g` selects comes first"
+        );
+
+        let older = tool.join("1.2.2");
         std::fs::create_dir_all(&older).unwrap();
         let older = older.join("ssoxy-extension");
         std::fs::write(&older, "").unwrap();
