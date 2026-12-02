@@ -24,14 +24,14 @@ fn run(args: &[&str]) -> (Output, tempfile::TempDir) {
 const REQUIRED: [&str; 7] = [
     "--browser",
     "chrome",
-    "--token-env",
-    "SSOXY_TOKEN",
+    "--env",
+    "SSOXY_TOKEN={token}",
     "--no-open",
     "--seed-cookie",
     "s=1",
 ];
 
-/// `ssoxy run <up> --env SSOXY_PROBE_URL=<up> <REQUIRED> <extra> -- ssoxy probe --bearer-env
+/// `ssoxy run <up> --env SSOXY_PROBE_URL={url} <REQUIRED> <extra> -- ssoxy probe --bearer-env
 /// SSOXY_TOKEN <probe>`: the probe sends the token as a Bearer, as most clients would.
 fn run_probe(
     up: &common::FakeUpstream,
@@ -49,7 +49,7 @@ fn run_probe_with(
     probe: &[&str],
 ) -> (Output, tempfile::TempDir) {
     let target = up.origin();
-    let env = format!("SSOXY_PROBE_URL={target}");
+    let env = "SSOXY_PROBE_URL={url}".to_owned();
     let mut args = vec!["run", &target, "--env", &env];
     args.extend_from_slice(&REQUIRED);
     args.extend_from_slice(extra);
@@ -110,8 +110,8 @@ fn injects_cookie_and_rewrites_headers() {
 }
 
 #[test]
-fn rewrites_target_url_in_child_args() {
-    // No --env: the target URL in the child's own arguments is what points it at the proxy.
+fn replaces_url_in_child_args() {
+    // No URL in --env: {url} in the child's own arguments is what points it at the proxy.
     let up = common::start();
     let target = up.origin();
     let (out, _s) = run(&[
@@ -119,8 +119,8 @@ fn rewrites_target_url_in_child_args() {
         &target,
         "--browser",
         "chrome",
-        "--token-env",
-        "SSOXY_TOKEN",
+        "--env",
+        "SSOXY_TOKEN={token}",
         "--no-open",
         "--seed-cookie",
         "session=xyz",
@@ -130,7 +130,7 @@ fn rewrites_target_url_in_child_args() {
         "--bearer-env",
         "SSOXY_TOKEN",
         "--url",
-        &target,
+        "{url}",
         "--path",
         "/echo",
     ]);
@@ -142,16 +142,17 @@ fn rewrites_target_url_in_child_args() {
 }
 
 #[test]
-fn fails_early_when_target_is_not_in_the_command() {
+fn fails_early_without_url_in_the_command() {
     let up = common::start();
     let target = up.origin();
     let mut args = vec!["run", target.as_str()];
     args.extend_from_slice(&REQUIRED);
-    args.extend_from_slice(&["--", BIN, "probe", "--path", "/echo"]);
+    // The site's own URL would bypass the proxy, so it does not count.
+    args.extend_from_slice(&["--", BIN, "probe", "--url", &target, "--path", "/echo"]);
     let (out, _s) = run(&args);
     assert_eq!(out.status.code(), Some(70), "stderr: {}", stderr(&out));
     assert!(
-        stderr(&out).contains("does not appear"),
+        stderr(&out).contains("put {url} where"),
         "stderr: {}",
         stderr(&out)
     );
@@ -210,6 +211,37 @@ fn requires_the_token_as_bearer_or_basic_and_strips_it() {
         "stdout: {}",
         stdout(&out)
     );
+}
+
+#[test]
+fn passes_the_token_inside_an_env_value() {
+    // Vault's clients send the headers in VAULT_HEADERS, which needs no shell to build.
+    let up = common::start();
+    let target = up.origin();
+    let url = "SSOXY_PROBE_URL={url}".to_owned();
+    let (out, _s) = run(&[
+        "run",
+        &target,
+        "--browser",
+        "chrome",
+        "--no-open",
+        "--seed-cookie",
+        "s=1",
+        "--env",
+        &url,
+        "--env",
+        r#"VAULT_HEADERS={"Authorization":"Bearer {token}"}"#,
+        "--",
+        BIN,
+        "probe",
+        "--headers-env",
+        "VAULT_HEADERS",
+    ]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let (head, body) = parse(&out);
+    assert!(has(&head, "STATUS 200"), "head: {head:?} body: {body}");
+    let v: serde_json::Value = serde_json::from_str(body.trim()).unwrap();
+    assert_eq!(v["authorization"], "", "the token reached upstream");
 }
 
 #[test]
@@ -356,21 +388,16 @@ fn kills_a_command_that_ignores_sigterm() {
     );
 }
 
-/// `ssoxy run <up> --env SSOXY_PROBE_URL=<up> <REQUIRED> -- <command>`
+/// `ssoxy run <up> --env SSOXY_PROBE_URL={url} <REQUIRED> -- <command>`
 fn run_command(up: &common::FakeUpstream, command: &[&str]) -> Command {
     let target = up.origin();
     let mut cmd = Command::new(BIN);
-    cmd.args([
-        "run",
-        &target,
-        "--env",
-        &format!("SSOXY_PROBE_URL={target}"),
-    ])
-    .args(REQUIRED)
-    .arg("--")
-    .args(command)
-    .env("SSOXY_NOTIFY", "never")
-    .stdin(Stdio::null());
+    cmd.args(["run", &target, "--env", "SSOXY_PROBE_URL={url}"])
+        .args(REQUIRED)
+        .arg("--")
+        .args(command)
+        .env("SSOXY_NOTIFY", "never")
+        .stdin(Stdio::null());
     cmd
 }
 

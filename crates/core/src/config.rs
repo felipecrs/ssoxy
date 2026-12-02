@@ -48,14 +48,22 @@ pub struct RunArgs {
     /// Target origin, e.g. https://app.example.org
     #[arg(value_parser = parse_target)]
     pub target: Url,
-    /// Set an env var for the child. The target URL inside VALUE is replaced with the local proxy URL,
-    /// like in the command's arguments. Repeatable.
+    /// Set an env var for the child. Repeatable. ssoxy replaces `{token}` in VALUE with a random
+    /// per-run secret, which the command must send on every request in `Authorization`: as
+    /// `Bearer <secret>`, another `<scheme> <secret>`, or the Basic password. At least one VALUE
+    /// needs it: `API_TOKEN={token}`, or `VAULT_HEADERS={"Authorization":"Bearer {token}"}` for a
+    /// command that reads extra headers from a variable. ssoxy refuses `{token}` in the command's
+    /// arguments, which other users can read. `{url}` becomes the local proxy's origin,
+    /// `http://127.0.0.1:<port>`, as in the command's arguments: a site at
+    /// https://example.org/grafana is `{url}/grafana`. Quote VALUE in PowerShell and fish, which
+    /// expand `{...}`.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
-    /// Env var that receives a random per-run secret. The command must send it on every request
-    /// in `Authorization`: as `Bearer <secret>`, another `<scheme> <secret>`, or the Basic password.
-    #[arg(long = "token-env", value_name = "VAR")]
-    pub token_env: String,
+    /// The removed `--token-env VAR`, kept to say what replaced it. Hidden.
+    // TODO: remove in a release after v0.5.0, which replaced it with `{token}`
+    // (https://github.com/felipecrs/ssoxy/issues/63).
+    #[arg(long = "token-env", value_name = "VAR", hide = true, value_parser = token_env_removed)]
+    pub removed_token_env: Option<std::convert::Infallible>,
     /// Pass on requests that carry no `Authorization` at all, without your session: no cookies, and
     /// the site's `Set-Cookie` is dropped. For a command that calls a public endpoint, such as a
     /// status check, without the token. A wrong token is still refused.
@@ -88,7 +96,9 @@ pub struct RunArgs {
     /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
     #[arg(long, hide = true, env = "SSOXY_STATE_DIR")]
     pub state_dir: Option<std::path::PathBuf>,
-    /// The command to run, after `--`.
+    /// The command to run, after `--`. ssoxy replaces `{url}` in its arguments with the local
+    /// proxy's URL, `http://127.0.0.1:<port>`: put it where the command takes the site's URL, such
+    /// as `--url '{url}/api'`. ssoxy changes nothing else.
     #[arg(last = true, required = true, num_args = 1..)]
     pub command: Vec<String>,
 }
@@ -118,6 +128,9 @@ pub struct ProbeArgs {
     /// Send Basic auth with user `ssoxy` and the value of this env var as the password.
     #[arg(long, value_name = "VAR")]
     pub basic_env: Option<String>,
+    /// Send the headers in this env var, a JSON object, as Vault's clients do with `VAULT_HEADERS`.
+    #[arg(long, value_name = "VAR")]
+    pub headers_env: Option<String>,
     /// Print `SLEEPING` and sleep this many seconds instead of making a request (for
     /// signal-propagation tests).
     #[arg(long)]
@@ -153,10 +166,28 @@ fn parse_env(s: &str) -> Result<(String, String), String> {
     }
 }
 
+fn token_env_removed(var: &str) -> Result<std::convert::Infallible, String> {
+    Err(format!(
+        "--token-env is gone: write --env '{var}={{token}}' instead"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BrowserKind, parse_target};
-    use clap::ValueEnum;
+    use super::{BrowserKind, RunArgs, parse_target};
+    use clap::{Parser, ValueEnum};
+
+    #[test]
+    fn the_removed_token_env_says_what_replaced_it() {
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: RunArgs,
+        }
+        let argv = ["t", "https://app.test", "--token-env", "X", "--", "x"];
+        let e = Cli::try_parse_from(argv).err().unwrap().to_string();
+        assert!(e.contains("write --env 'X={token}' instead"), "{e}");
+    }
 
     #[test]
     fn browser_id_is_the_name_browser_takes() {
