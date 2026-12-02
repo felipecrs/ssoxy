@@ -147,7 +147,7 @@ sequenceDiagram
     Proxy->>Site: GET /api/json with your cookies, Origin and Referer set for the site, no token
     Site-->>Proxy: 200, maybe with Set-Cookie
     Proxy-->>Tool: 200 (Set-Cookie stays in ssoxy's memory)
-    Note over Proxy,Site: The site answers 401, 403 or redirects to a login page
+    Note over Proxy,Site: The site answers 401, redirects to a login site, or serves a login page
     Proxy->>Store: Read the cookies again, retry once
     Proxy-->>Tool: Still failing: 401, and the login page opens in your browser
 ```
@@ -156,10 +156,15 @@ ssoxy keeps the cookies in memory and reads the browser's store again only after
 authentication failure. Chromium writes cookies to disk lazily, so a session you just
 refreshed can take a moment to appear there.
 
+An expired session is a `401`, a redirect to another host, or an HTML page served with `2xx` to a
+client that asked for JSON. A `403` that is not JSON may be a sign-in page or a refused permission,
+so ssoxy reads the session again and retries once, then passes the site's answer on unchanged
+and opens no login page. A JSON `403`, a `404` or a `5xx` page always passes straight through.
+
 It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
 cookie-authenticated writes, and it turns `Location` headers that point at the site back
 into local URLs. Response bodies stream through, so SSE, long polling and streamable HTTP
-MCP work.
+MCP work. WebSocket connections are not supported: ssoxy answers them `501`.
 
 When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
 the server's status, and opens the login page and shows a [notification](#notifications), once
