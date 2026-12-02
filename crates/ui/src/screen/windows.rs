@@ -453,7 +453,7 @@ fn wait_for_stable_title(target: &Url, hwnd: HWND, deadline: Instant) -> Option<
 
 /// How long [`forget_in_history`] looks for the copies in clipboard history. History records a copy
 /// only while it is on the clipboard, and on a Windows 11 desktop it listed every copy it had
-/// recorded within 38 ms of the clear (71 runs); none of 196 copies cleared before it read them
+/// recorded within 19 ms of the clear (72 copies); none of 133 copies cleared before it read them
 /// ever showed up (ADR 0007, "The clipboard"). A copy listed after this would go unreported, so
 /// the margin stays wide.
 const HISTORY_WAIT: Duration = Duration::from_secs(1);

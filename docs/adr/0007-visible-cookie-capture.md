@@ -260,11 +260,11 @@ So ssoxy works around the browser's copy:
   (measured: `0x8000001D`), and UI Automation makes ssoxy's thread one, so this runs on a
   single-threaded apartment of its own. That thread blocks on each call's result without a message
   loop, which C++/WinRT forbids on an STA and windows-rs#317 calls unreliable there; in the VM the
-  calls returned in 30 to 180 ms (on a desktop, a listing took 9 to 15 ms), and ssoxy stops
-  waiting after four seconds, so a call that hangs costs a warning, not a stuck capture. An entry
-  history listed but would not delete, a listing that fails and a call that hangs are each a
-  warning on stderr that names the copy. A panic only clears the clipboard: the release build
-  aborts on panic, and the panic hook does not wait on WinRT.
+  calls returned in 30 to 180 ms (on a desktop, a listing took 9 to 14 ms, at most 135 ms), and
+  ssoxy stops waiting after four seconds, so a call that hangs costs a warning, not a stuck
+  capture. An entry history listed but would not delete, a listing that fails and a call that
+  hangs are each a warning on stderr that names the copy. A panic only clears the clipboard: the
+  release build aborts on panic, and the panic hook does not wait on WinRT.
 - Microsoft documents that an app can use the clipboard only while it has the focus. A Windows
   engineer explains in windows-rs#317 that this applies to UWP and AppContainer apps, not to
   full-trust desktop programs such as ssoxy, which matches the VM: called from a background console
@@ -297,22 +297,33 @@ running, as ssoxy's copy does after its sentinel, history reads it when the earl
 
 | Last change before the copy | History recorded the copy after | Copy cleared at 100 ms | at 300 ms |
 |---|---|---|---|
-| 150 ms earlier | 70 to 85 ms | recorded, 3 of 3 | recorded, 3 of 3 |
-| 200 ms earlier | 17 to 37 ms | recorded, 3 of 3 | recorded, 3 of 3 |
-| 250 ms earlier | 216 to 248 ms | never, 3 of 3 | recorded, 3 of 3 |
-| 500 ms earlier | 218 to 234 ms | never, 3 of 3 | recorded, 3 of 3 |
+| 150 ms earlier | 67 to 77 ms | recorded, 3 of 3 | recorded, 3 of 3 |
+| 200 ms earlier | 11 to 30 ms | recorded, 3 of 3 | recorded, 3 of 3 |
+| 250 ms earlier | 225 to 227 ms | never, 3 of 3 | recorded, 3 of 3 |
+| 500 ms earlier | 217 to 228 ms | never, 3 of 3 | recorded, 3 of 3 |
+
+The 200 ms row covers 67 copies, the others 2 or 3. In three batches at 150 and 200 ms, the first
+copy, made right after the previous batch's last clipboard change, was recorded 214 to 218 ms after
+it landed, as if its sentinel had landed during an earlier wait; the table leaves those out.
 
 ssoxy clears its copy within 100 ms, so history often never sees it. In 60 runs of ssoxy's own loop
-(the copy landing 150, 250 or 350 ms after the sentinel, the clipboard read every 100 ms and
-cleared at once), history recorded none. Over every run of the probe:
+(the copy landing 160 to 446 ms after the sentinel, the clipboard read every 100 ms and cleared at
+once), history recorded 2: both landed 205 ms after the sentinel, just before history read the
+clipboard, and stayed 96 ms. Listing after the clear found each within 14 ms and deleted it. Over
+all 283 copies of the probe:
 
-- 196 copies cleared before history read them never showed up, in 2 to 5 seconds of listing or
+- 133 copies cleared before history read them never showed up, in 2 to 5 seconds of listing or
   in a sweep after each batch.
-- The 71 copies cleared after history read them were each listed within 38 ms of the clear, and
-  the 79 left on the clipboard within 62 ms of being recorded. One more left on the clipboard for
-  5 seconds was never recorded.
+- The 72 copies cleared after history read them were each listed within 19 ms of the clear, and
+  the 78 left on the clipboard within 47 ms of being recorded.
 - `DeleteItemFromHistory` deleted every entry it was given, and history returned each text as
   written, LF and CRLF line ends included.
+- Deleting history's newest entry also empties the clipboard, whatever is on it then: 6 of 6 times,
+  with the clipboard empty or holding other text excluded from history. ssoxy deletes only after
+  its own clear.
+
+The probe skipped any run in which something else changed the clipboard or added to history; none
+needed skipping.
 
 So a copy history has not listed a second after ssoxy's clear never reached history, and ssoxy
 says nothing about it; it used to warn that such a copy "did not show up there to delete". The
