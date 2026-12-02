@@ -6,8 +6,9 @@ address bar to `view-source:<url>`, read the body back (copied with the browser'
 Windows and macOS, read over AT-SPI on Linux), and check it through the proxy. For `ssoxy-capture`
 they check the DevTools capture: read the page's request in DevTools (copied as cURL on Windows and
 macOS, from the Headers pane on Linux), take its `Cookie` header, and replay it. The other methods' browser
-end-to-end tests live with their crates and run in the normal suite; this harness is only for the
-screen methods, which need a real desktop.
+end-to-end tests live with their crates and run in the normal suite; this harness is for the screen
+methods, which need a real desktop, and for [the SSO lab](#the-sso-lab), which runs real MCP servers
+through `ssoxy-cookies` against real apps behind single sign-on.
 
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
 `cargo build` never touches them and their dependencies stay out of every shipping binary. The screen
@@ -274,8 +275,10 @@ mise run e2e:sso -- sso-rotation-browser-closed    # only the named scenarios, s
 
 On Windows the task builds `ssoxy-cookies` for Linux in WSL, with the same target directory as
 [the Wayland cases](#linux-wayland), and drives Docker in WSL; on Linux it does both directly. It
-starts the lab, runs the client container, and takes the lab down with its volumes afterwards, even
-when a scenario fails. When one fails, it first saves every container's log to
+builds it against the build host's glibc, so that glibc must be no newer than the client's (Debian
+trixie, 2.41). It starts the lab, runs the client container, and takes the lab down with its volumes
+afterwards, even when a scenario fails. Runs share the lab, so a second run refuses to start while
+one is running. When one fails, it first saves every container's log to
 `target/e2e-sso-logs/lab.log`, which CI uploads. CI runs the default scenarios in the e2e-sso
 workflow on an Ubuntu runner for pull requests that touch core, `ssoxy-cookies`, the lab or the
 xtask.
@@ -294,7 +297,7 @@ cores.
 | `grafana-iap` | Grafana behind the IAP stand-in, signing users in from the IAP's JWT header (`auth.jwt`) |
 | `grafana` | Grafana with its own SSO login: generic OAuth against Dex, so the session is `grafana_session` |
 | `prometheus` | A datasource with real data for both Grafanas, which also have a TestData datasource and an "SSO lab" dashboard |
-| `client` | Chromium, `ssoxy-cookies`, `mcp-grafana` 2.4.0, and `client/lab.mjs`, which drives Chromium over CDP and is the MCP host, with the official TypeScript SDK |
+| `client` | Chromium, `ssoxy-cookies`, `mcp-grafana` 2.4.0, and `client/lab.mjs`, which drives Chromium over CDP and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
 
 ### The IAP stand-in
 
@@ -303,14 +306,16 @@ Google IAP's documented behavior, and how the lab matches it with oauth2-proxy b
 
 | | Google IAP | The lab |
 | --- | --- | --- |
-| Session cookie | `__Host-GCP_IAP_AUTH_TOKEN_<id>`: Secure, HttpOnly, SameSite=None, a session cookie ([sessions](https://cloud.google.com/iap/docs/sessions-howto)) | `__Host-GCP_IAP_AUTH_TOKEN_LAB`, with the same attributes (`--cookie-expire=0`) |
+| Session cookie | `__Host-GCP_IAP_AUTH_TOKEN_<id>`: Secure, HttpOnly, SameSite=None, a session cookie. Google documents neither the name nor the attributes ([sessions](https://cloud.google.com/iap/docs/sessions-howto) covers only how sessions end); these come from third-party write-ups | `__Host-GCP_IAP_AUTH_TOKEN_LAB`, with the same attributes (`--cookie-expire=0`) |
 | A request without a session | 401 for XHR (`X-Requested-With: XMLHttpRequest`), non-GET and non-HTML requests; a 302 to the Google sign-in for a page load ([FAQ](https://cloud.google.com/iap/docs/faq)) | The same split, made in Caddy: oauth2-proxy alone looks only at `Accept: application/json` |
-| Who the user is, for the app | `x-goog-iap-jwt-assertion`, a JWT Google signs, and `x-goog-authenticated-user-email` | Dex's ID token in `x-goog-iap-jwt-assertion`, verified by Grafana against Dex's keys, and the email header |
+| Who the user is, for the app | `x-goog-iap-jwt-assertion`, a JWT Google signs, and `x-goog-authenticated-user-email` ([identity](https://cloud.google.com/iap/docs/identity-howto)) | Dex's ID token in `x-goog-iap-jwt-assertion`, verified by Grafana against Dex's keys, and the email header |
 
 The gaps: IAP signs its JWT with ES256 and its own keys (`https://www.gstatic.com/iap/verify/public_key-jwk`)
 and an audience naming the backend service, where the lab has Dex's RS256 ID token for the
-`oauth2-proxy` client; IAP removes its cookie before the request reaches the app, and the lab passes
-it on (Grafana ignores it); and the lab has no IAP re-authentication policy.
+`oauth2-proxy` client; IAP's email header reads `accounts.google.com:<email>`, where the lab sends
+the bare email; IAP removes its cookie before the request reaches the app, and the lab passes it on
+(Grafana ignores it); IAP refreshes its sessions periodically, and the lab never does; and the lab has
+no IAP re-authentication policy.
 
 ### The scenarios
 
@@ -319,20 +324,26 @@ logs in through Dex's login form, and waits for the session cookie to reach Chro
 database, which Chromium writes about 30 seconds after a change. Then it starts `mcp-grafana` through
 `ssoxy-cookies run`, over stdio, as an MCP host would.
 
-- `iap-tools` and `sso-tools` list the tools and call the read ones on lab data (`search_dashboards`,
+- `iap` and `sso` list the tools and call the read ones on lab data (`search_dashboards`,
   `list_datasources`, `get_dashboard_summary`, `query_prometheus`), then a cheap write
-  (`create_annotation`, read back with `get_annotations`).
-- `iap-expiry` and `sso-expiry` sign out in the browser. The next call must fail with ssoxy's log-in
-  message on its stderr, and ssoxy must keep running; after the browser logs in again, the same ssoxy
-  process must work again without a restart.
+  (`create_annotation`, read back with `get_annotations`). Then they sign out in the browser, which
+  must remove the session cookie. The next call must fail with ssoxy's log-in message on its stderr,
+  and ssoxy must keep running; after the browser logs in again, the same ssoxy process must work
+  again without a restart.
 - `session-cookies` checks where the IAP's session-only cookie is: while Chromium runs, after it
   quits, and after it starts again, once with Chromium's default startup and once with "Continue
-  where you left off".
+  where you left off". The cookie must reach the disk while Chromium runs and stay there after it
+  quits, and with "Continue where you left off" it must survive the restart and keep the browser
+  logged in. What the default startup does after the restart is recorded, not checked.
 - `sso-rotation-browser-closed` and `sso-rotation-browser-open` are slow (about 5 minutes each), so
   they run only when named. The `grafana` service rotates its session token every 2 minutes,
   Grafana's minimum. The first closes the browser and calls through ssoxy across two rotation
   intervals, then checks whether the browser is still logged in; the second keeps the browser on a
-  Grafana dashboard while ssoxy calls every 20 seconds.
+  Grafana dashboard while ssoxy calls every 20 seconds. The second passes. The first fails today:
+  only Grafana's web page rotates the token, so once the interval passes, ssoxy's calls get a 401
+  `session.token.rotate` although the session is still valid.
+
+A scenario still running after 5 minutes (15 for the slow ones) fails, so a hang still ends the run.
 
 ### Argo CD
 

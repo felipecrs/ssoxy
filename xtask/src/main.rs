@@ -161,6 +161,8 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
     sh.change_dir(root);
     let linux = Linux::new(&sh)?;
     let repo = linux.repo(root)?;
+    // Built against the host's glibc, so the host's must be no newer than the client's (Debian trixie,
+    // 2.41).
     let cookies = built_executable(
         linux.cargo(&repo, "build --package ssoxy-cookies --locked"),
         "ssoxy-cookies",
@@ -174,6 +176,24 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
         files,
         cookies: cookies.display().to_string(),
     };
+    // Runs share the project, its ports and volumes, so only one can run at a time.
+    let running = lab
+        .compose()
+        .args(["ps", "--format", "{{.Project}}"])
+        .read()?;
+    if let Some(project) = running.lines().next() {
+        let docker = if cfg!(windows) {
+            "wsl.exe docker"
+        } else {
+            "docker"
+        };
+        return Err(format!(
+            "Another run is using the SSO lab. If none is, take it down with: {docker} compose --project-name {project} down --volumes"
+        )
+        .into());
+    }
+    let _down = TakeDown(&lab);
+    // Removes what an interrupted run left behind.
     lab.down();
     // Argo CD's lab starts only what its scenarios use, without the Grafanas, to stay under 3 GB.
     let services: &[&str] = if argocd {
@@ -212,8 +232,7 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
     Ok(code)
 }
 
-/// The SSO lab's compose project, taken down with its volumes on drop (and before it starts, in case
-/// an interrupted run left it behind).
+/// The SSO lab's compose project.
 struct Lab<'a> {
     linux: &'a Linux<'a>,
     /// compose.yaml and its overlays, as the Linux side sees them.
@@ -252,9 +271,12 @@ impl Lab<'_> {
     }
 }
 
-impl Drop for Lab<'_> {
+/// Takes the lab down with its volumes on drop.
+struct TakeDown<'a>(&'a Lab<'a>);
+
+impl Drop for TakeDown<'_> {
     fn drop(&mut self) {
-        self.down();
+        self.0.down();
     }
 }
 

@@ -2,8 +2,8 @@
 // three ways, then run the Argo CD MCP server (argocd-mcp) through ssoxy-cookies. lab.mjs passes its
 // browser and helpers in as `lab`.
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 const ADMIN = { login: 'admin', password: 'password' }; // argocd/init.sh
 const DEX_USER = { login: 'lab@lab.test', password: 'password' }; // dex/config.yaml
