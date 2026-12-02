@@ -145,13 +145,17 @@ fn origin_of(u: &Url) -> String {
 /// parse an error body as JSON and report a parse error for text: mcp-grafana's go-openapi client
 /// reads it into Grafana's `{"message": ...}` error, and argocd-mcp calls `response.json()` on
 /// every answer. `code` names the error for programs; `msg` is for people.
-fn answer(json: bool, status: StatusCode, code: &str, msg: &str) -> Response<RespBody> {
+fn answer(json: Json, status: StatusCode, code: &str, msg: &str) -> Response<RespBody> {
     let (content_type, body) = match json {
-        true => (
+        Json::Yes => (
             "application/json",
             serde_json::json!({ "error": code, "message": msg }).to_string(),
         ),
-        false => ("text/plain; charset=utf-8", format!("{msg}\n")),
+        Json::WithErrors => (
+            "application/json",
+            serde_json::json!({ "error": code, "message": msg, "errors": [msg] }).to_string(),
+        ),
+        Json::No => ("text/plain; charset=utf-8", format!("{msg}\n")),
     };
     Response::builder()
         .status(status)
@@ -162,6 +166,19 @@ fn answer(json: bool, status: StatusCode, code: &str, msg: &str) -> Response<Res
                 .boxed(),
         )
         .unwrap()
+}
+
+/// The form of ssoxy's own answer to a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Json {
+    /// Plain text, for a client that doesn't take JSON.
+    No,
+    /// `{"error": code, "message": msg}`, for every other client.
+    Yes,
+    /// JSON with the message in an `errors` list too, for Vault's Go client, which prints only
+    /// that list (`api.ResponseError`) and sends `X-Vault-Request: true` on every request. Other
+    /// clients read `errors` their own way: go-containerregistry's expects objects in it.
+    WithErrors,
 }
 
 /// What a request's `Accept` says about JSON.
@@ -200,7 +217,7 @@ impl Accept {
 fn security_reject<U>(
     state: &State<U>,
     req: &Request<Incoming>,
-    json: bool,
+    json: Json,
     anonymous: bool,
 ) -> Option<Response<RespBody>> {
     // Host must be the loopback address we advertised. HTTP/2 carries it in `:authority`
@@ -278,8 +295,16 @@ async fn handle<U: Upstream>(
     req: Request<Incoming>,
 ) -> Result<Response<RespBody>, BoxErr> {
     let accept = Accept::of(req.headers().get(header::ACCEPT));
+    let vault = req
+        .headers()
+        .get("x-vault-request")
+        .is_some_and(|v| v == "true");
     // ssoxy's own answers are JSON for every client that takes it.
-    let json = accept != Accept::Other;
+    let json = match accept {
+        Accept::Other => Json::No,
+        _ if vault => Json::WithErrors,
+        _ => Json::Yes,
+    };
     // With --allow-anonymous, a request with no Authorization at all goes to the site without the
     // session, through this client. Decided once, so the token check and the session agree.
     let anonymous = state
@@ -1007,25 +1032,43 @@ mod tests {
     #[tokio::test]
     async fn api_clients_get_ssoxy_s_own_answers_as_json() {
         // mcp-grafana's go-openapi client reads a 401 body as JSON, and argocd-mcp calls
-        // `response.json()` on every answer: a text body reached the model as a parse error.
-        for accept in ["application/json", "*/*", "text/html"] {
+        // `response.json()` on every answer: a text body reached the model as a parse error. Vault's
+        // Go client prints only an `errors` list, and without one the model read "Code: 401.
+        // Errors:" and nothing more.
+        for (accept, vault_request) in [
+            ("application/json", None),
+            ("*/*", None),
+            ("text/html", None),
+            ("*/*", Some("true")),
+            ("*/*", Some("false")),
+            ("text/html", Some("true")),
+        ] {
+            let vault = vault_request == Some("true");
             let (proxy, _dir) = serve(Fake::new(401)).await;
-            let resp = client()
+            let mut req = client()
                 .get(format!("http://127.0.0.1:{}/api/search", proxy.port))
                 .bearer_auth("s3cret")
-                .header(header::ACCEPT, accept)
-                .send()
-                .await
-                .unwrap();
+                .header(header::ACCEPT, accept);
+            if let Some(value) = vault_request {
+                req = req.header("x-vault-request", value);
+            }
+            let resp = req.send().await.unwrap();
             assert_eq!(resp.status(), 401);
             let content_type = resp.headers()[header::CONTENT_TYPE].to_str().unwrap();
             let json = content_type == "application/json";
-            assert_eq!(json, accept != "text/html", "{accept}: {content_type}");
+            let case = format!("{accept}, X-Vault-Request {vault_request:?}");
+            assert_eq!(json, accept != "text/html", "{case}: {content_type}");
             let body = resp.text().await.unwrap();
             let msg = match json {
                 true => {
                     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
                     assert_eq!(v["error"], "session_expired");
+                    // Only for Vault: argocd-mcp would show the message twice, and
+                    // go-containerregistry reads `errors` as a list of objects.
+                    match vault {
+                        true => assert_eq!(v["errors"], serde_json::json!([v["message"]])),
+                        false => assert!(v.get("errors").is_none(), "{case}: {body}"),
+                    }
                     v["message"].as_str().unwrap().to_owned()
                 }
                 false => body,
