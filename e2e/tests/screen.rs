@@ -502,3 +502,74 @@ fn attach_refuses_when_the_browser_is_not_frontmost() {
         "attach mode must not read anything while Chrome is not frontmost:\n{stdout}"
     );
 }
+
+/// While a read drives the browser, the user moves the mouse: the read stops before its next keys
+/// and says why, rather than type into whatever the user is doing. The moves come from this test,
+/// another process than ssoxy, which is all that tells a user's input from ssoxy's own (see
+/// crates/ui/src/screen/hands.rs). Linux has no such watch: the portal shows no input.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn stops_when_the_user_moves_the_mouse() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let done = Arc::new(AtomicBool::new(false));
+    let mover = std::thread::spawn({
+        let done = Arc::clone(&done);
+        move || {
+            let mut step = 0;
+            while !done.load(Ordering::Relaxed) {
+                step += 1;
+                nudge_mouse(if step % 2 == 0 { 40 } else { -40 });
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    });
+    let out = read_as(upstream::start().port, "127.0.0.1", "/plant", true);
+    done.store(true, Ordering::Relaxed);
+    mover.join().expect("the mouse mover panicked");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("STATUS 503") && stdout.contains("used the keyboard or mouse"),
+        "a read the user interrupts should stop and say why:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains(upstream::PLANT_BODY),
+        "an interrupted read must not return a body:\n{stdout}"
+    );
+}
+
+/// Moves the mouse `dx` pixels sideways, as a user would: an event without ssoxy's marker.
+#[cfg(windows)]
+fn nudge_mouse(dx: i32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+    };
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dwFlags: MOUSEEVENTF_MOVE,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: one well-formed INPUT, sized as SendInput expects.
+    let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    assert_eq!(sent, 1, "SendInput did not move the mouse");
+}
+
+/// Moves the mouse `dx` pixels sideways, as a user would: an event without ssoxy's marker.
+#[cfg(target_os = "macos")]
+fn nudge_mouse(dx: i32) {
+    use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton};
+    let at = CGEvent::location(CGEvent::new(None).as_deref());
+    let to = objc2_core_foundation::CGPoint::new(at.x + f64::from(dx), at.y);
+    let event = CGEvent::new_mouse_event(None, CGEventType::MouseMoved, to, CGMouseButton::Left);
+    assert!(event.is_some(), "could not make a mouse event");
+    CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
+}

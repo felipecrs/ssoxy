@@ -23,7 +23,9 @@ use anyhow::Result;
 use capture::Captured;
 use ssoxy_core::cookie::{CookieSource, Found, NoCookies};
 use ssoxy_core::expiry::login::SignIn;
-use ssoxy_core::{ask, notify, takeover};
+use ssoxy_core::takeover::{self, Interrupted};
+use ssoxy_core::{ask, notify};
+use ssoxy_ui::screen::hands;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use url::Url;
@@ -53,8 +55,9 @@ impl CookieSource for CaptureSource {
         // reaches core as `Declined`: at start ssoxy runs without a session, later the request
         // that needed one fails, and either way the next one asks again a minute on.
         let _screen = takeover::lock()?;
+        let what = format!("copy your {site} session");
         takeover::consent(
-            &format!("copy your {site} session"),
+            &what,
             &format!(
                 "To copy your {site} session, ssoxy-capture will open a {name} window with \
                  DevTools and copy the request DevTools shows, for about {CAPTURE_SECS} seconds. \
@@ -65,7 +68,27 @@ impl CookieSource for CaptureSource {
                  the keyboard and mouse alone until ssoxy says it is done"
             ),
         )?;
-        let found = self.copy(target);
+        // Until the user lets the capture finish: Try again counts as their consent.
+        let found = loop {
+            let watch = hands::watch();
+            let found = self.copy(target);
+            drop(watch);
+            match &found {
+                Err(e) if e.is::<Interrupted>() => {
+                    ssoxy_core::eprintln!("ssoxy: could not copy the {site} session: {e:#}");
+                }
+                _ => break found,
+            }
+            takeover::try_again(
+                &what,
+                &format!(
+                    "ssoxy-capture stopped typing into {name} as soon as you used the keyboard or \
+                     mouse, so its keys would not land in what you were doing. Try again to copy \
+                     your {site} session, about {CAPTURE_SECS} seconds, and don't type or click \
+                     until it says it's done."
+                ),
+            )?;
+        };
         match &found {
             // At start core prints the same names on stderr ("sending N cookie(s)"), so only the
             // desktop gets this one.

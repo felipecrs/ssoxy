@@ -1,5 +1,6 @@
 //! Before a screen method (`ssoxy-ui`, `ssoxy-capture`) takes the keyboard and mouse: one ssoxy
-//! process at a time, and only once the user agreed in a dialog. See docs/adr/0011-dialogs.md.
+//! process at a time, and only once the user agreed in a dialog. If the user then types or clicks,
+//! the method stops ([`Interrupted`]) and asks whether to try again. See docs/adr/0011-dialogs.md.
 use crate::{
     ask::{self, Answer, Question},
     notify,
@@ -19,8 +20,8 @@ const ASK_AGAIN_AFTER: Duration = Duration::from_secs(60);
 /// a few reads.
 const WAIT_FOR_SCREEN: Duration = Duration::from_secs(180);
 
-/// When the user last declined, in this process.
-static DECLINED: Mutex<Option<Instant>> = Mutex::new(None);
+/// When the user last declined, in this process, and the error that said so.
+static DECLINED: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 /// Whether the user just agreed to a takeover in another dialog (the sign-in guide's Continue).
 static GRANTED: AtomicBool = AtomicBool::new(false);
 
@@ -91,15 +92,11 @@ pub fn consent(what: &str, text: &str, heads_up: &str) -> Result<bool, Declined>
         return Ok(true);
     }
     let program = notify::program();
-    let not_now = |when: &str| {
-        Declined(format!(
-            "{program} did not {what}: {when} it asked to use your screen. It asks again on a \
-             request a minute later"
-        ))
-    };
     let mut declined = DECLINED.lock().unwrap_or_else(|e| e.into_inner());
-    if declined.is_some_and(|at| at.elapsed() < ASK_AGAIN_AFTER) {
-        return Err(not_now("you chose Not now when"));
+    if let Some((at, why)) = &*declined
+        && at.elapsed() < ASK_AGAIN_AFTER
+    {
+        return Err(Declined(why.clone()));
     }
     let heading = format!("Can {program} use your screen?");
     let answer = ask::question(&Question {
@@ -118,15 +115,68 @@ pub fn consent(what: &str, text: &str, heads_up: &str) -> Result<bool, Declined>
             Ok(false)
         }
         Some(answer) => {
-            *declined = Some(Instant::now());
-            eprintln!("ssoxy: left the screen alone, as you answered");
-            Err(not_now(if answer == Answer::No {
+            let when = if answer == Answer::No {
                 "you chose Not now when"
             } else {
                 "nobody answered within a minute when"
-            }))
+            };
+            let why = format!(
+                "{program} did not {what}: {when} it asked to use your screen. It asks again on a \
+                 request a minute later"
+            );
+            *declined = Some((Instant::now(), why.clone()));
+            eprintln!("ssoxy: left the screen alone, as you answered");
+            Err(Declined(why))
         }
     }
+}
+
+/// The user typed or clicked while a screen method drove the browser, so it stopped before its
+/// next keys could land in what they were doing.
+#[derive(Debug)]
+pub struct Interrupted;
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("stopped because you used the keyboard or mouse while ssoxy was typing")
+    }
+}
+
+impl std::error::Error for Interrupted {}
+
+/// After an [`Interrupted`] takeover, asks whether to try again, with `text` saying what that
+/// does. Try again counts as the user's consent. Cancel or no answer fails the request, and the
+/// takeovers of the next minute, as Not now does ([`consent`]); without a dialog only this request
+/// fails. Blocking.
+pub fn try_again(what: &str, text: &str) -> Result<(), Declined> {
+    let program = notify::program();
+    let heading = format!("{program} stopped when you used the keyboard or mouse");
+    let answer = ask::question(&Question {
+        heading: &heading,
+        text,
+        yes: "Try again",
+        no: "Cancel",
+        yes_by_default: false,
+        warning: true,
+        wait: ANSWER_WITHIN,
+    });
+    let stopped = format!(
+        "{program} did not {what}: it stopped when you used the keyboard or mouse, so its keys \
+         would not land in what you were doing"
+    );
+    let when = match answer {
+        Some(Answer::Yes) => return Ok(()),
+        None => {
+            return Err(Declined(format!(
+                "{stopped}. Retry once you can leave them alone for a few seconds"
+            )));
+        }
+        Some(Answer::No) => "you chose Cancel",
+        Some(Answer::Unanswered) => "nobody answered within a minute",
+    };
+    let why = format!("{stopped}, and {when}. It asks again on a request a minute later");
+    *DECLINED.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), why.clone()));
+    Err(Declined(why))
 }
 
 /// The user just agreed to the next takeover in another dialog: [`consent`] lets it through
@@ -166,7 +216,7 @@ mod tests {
         assert!(consent("read S", "text", "heads-up").is_err());
         assert_eq!(asked().len(), 1, "the second call fails without a dialog");
         // A minute on, it asks again.
-        *DECLINED.lock().unwrap() = Some(Instant::now() - ASK_AGAIN_AFTER);
+        *DECLINED.lock().unwrap() = Some((Instant::now() - ASK_AGAIN_AFTER, String::new()));
         assert!(consent("read S", "text", "heads-up").unwrap());
         assert_eq!(asked().len(), 2);
     }
@@ -180,6 +230,27 @@ mod tests {
         assert!(consent("read S", "text", "heads-up").unwrap());
         assert!(asked().is_empty());
         assert!(consent("read S", "text", "heads-up").is_err(), "only one");
+        *DECLINED.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn try_again_goes_on_and_cancel_holds_for_a_minute() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        answering(&[Answer::Yes, Answer::No]);
+        *DECLINED.lock().unwrap() = None;
+        assert!(try_again("read S", "text").is_ok());
+        let e = try_again("read S", "text").unwrap_err();
+        assert!(
+            e.0.contains("did not read S: it stopped when you used the keyboard"),
+            "{}",
+            e.0
+        );
+        assert!(e.0.contains("you chose Cancel"), "{}", e.0);
+        assert_eq!(asked().len(), 2);
+        // The next takeover fails without a dialog, saying why.
+        let again = consent("read S", "text", "heads-up").unwrap_err();
+        assert_eq!(again.0, e.0);
+        assert_eq!(asked().len(), 2);
         *DECLINED.lock().unwrap() = None;
     }
 }

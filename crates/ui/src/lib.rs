@@ -23,9 +23,10 @@ use hyper::{
     Method, StatusCode,
     header::{self, HeaderMap, HeaderValue},
 };
+use screen::hands;
 use ssoxy_core::expiry::login::SignIn;
 use ssoxy_core::notify;
-use ssoxy_core::takeover::{self, Declined};
+use ssoxy_core::takeover::{self, Declined, Interrupted};
 use ssoxy_core::upstream::{BoxErr, RespBody, Upstream, UpstreamRequest, UpstreamResponse};
 use std::sync::Arc;
 use std::time::Duration;
@@ -79,6 +80,26 @@ impl ScreenUpstream {
             )
         }
     }
+
+    /// What the question after the user typed or clicked during a read says Try again does.
+    fn again(&self) -> String {
+        let (site, browser) = (&self.target_origin, self.opts.browser.name());
+        let first = format!(
+            "ssoxy-ui stopped typing into {browser} as soon as you used the keyboard or mouse, so \
+             its keys would not land in what you were doing."
+        );
+        if self.opts.launch {
+            format!(
+                "{first} Try again to read {site}, and don't type or click until it says it's done."
+            )
+        } else {
+            format!(
+                "{first} To read {site}, click Try again, click into a {browser} window within {} \
+                 seconds, then don't type or click until it says it's done.",
+                notify::COUNTDOWN.as_secs()
+            )
+        }
+    }
 }
 
 /// The reads since ssoxy last announced it would take the keyboard, so that a run of reads
@@ -93,6 +114,9 @@ struct Takeover {
     last_error: Option<String>,
     /// Bumped by every read, so the done report a read schedules stands down when another follows.
     seq: u64,
+    /// The user typed or clicked during a read and did not choose Try again, so the next read asks
+    /// for the screen again.
+    stopped: bool,
 }
 
 impl Takeover {
@@ -160,7 +184,11 @@ impl Upstream for ScreenUpstream {
         // gate stays shut until the browser is free, and a heads-up always gets its report.
         let mut takeover = Arc::clone(&self.gate).lock_owned().await;
         let (opts, site, path) = (self.opts.clone(), self.site(), req.path_and_query);
-        let (what, question) = (format!("read {}", self.target_origin), self.takeover());
+        let (what, question, again) = (
+            format!("read {}", self.target_origin),
+            self.takeover(),
+            self.again(),
+        );
         let (gate, runtime) = (Arc::clone(&self.gate), tokio::runtime::Handle::current());
         // fetch drives the browser and reads the body back; both block, so run it off the async
         // runtime. A logged-out read becomes a 401 so the proxy runs its expiry path (refresh, then
@@ -170,7 +198,7 @@ impl Upstream for ScreenUpstream {
             // One ssoxy process on the screen at a time, and a run of reads only once the user
             // agreed: a declined one reads nothing and leaves the tally at zero, so it asks again.
             let _screen = takeover::lock()?;
-            if takeover.reads == 0 {
+            if takeover.reads == 0 || takeover.stopped {
                 let heads_up = format!(
                     "about to type into the browser to read {site}; leave the keyboard and mouse \
                      alone until ssoxy says it is done"
@@ -179,8 +207,27 @@ impl Upstream for ScreenUpstream {
                 if takeover::consent(&what, &question, &heads_up)? && !opts.launch {
                     std::thread::sleep(notify::COUNTDOWN);
                 }
+                takeover.stopped = false;
             }
-            let fetched = screen::fetch(&url, &opts);
+            // Until the user lets the read finish: Try again counts as their consent.
+            let fetched = loop {
+                let watch = hands::watch();
+                let fetched = screen::fetch(&url, &opts);
+                drop(watch);
+                match &fetched {
+                    Err(e) if e.is::<Interrupted>() => {
+                        ssoxy_core::eprintln!("ssoxy: could not read {path}: {e:#}");
+                    }
+                    _ => break fetched,
+                }
+                if let Err(declined) = takeover::try_again(&what, &again) {
+                    takeover.stopped = true;
+                    return Err(declined.into());
+                }
+                if !opts.launch {
+                    std::thread::sleep(notify::COUNTDOWN);
+                }
+            };
             if let Err(e) = &fetched {
                 ssoxy_core::eprintln!("ssoxy: could not read {path}: {e:#}");
             }

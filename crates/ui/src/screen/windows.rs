@@ -400,6 +400,7 @@ impl Front {
     /// stops. Attach mode does not check that the window it started with is the browser (see
     /// [`ScreenOptions::browser`]).
     pub fn ensure(self) -> Result<()> {
+        super::hands::check()?;
         if is_foreground(self.hwnd) {
             return Ok(());
         }

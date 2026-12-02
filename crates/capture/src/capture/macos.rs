@@ -18,7 +18,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use enigo::{Direction, Enigo, Key, Keyboard, NewConError, Settings};
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CFURL, CGPoint};
-use ssoxy_ui::screen::arm_sentinel;
+use ssoxy_ui::screen::{arm_sentinel, hands};
 // Shared with the screen method, whose browser_pids also handles a browser that updated itself
 // mid-run.
 use ssoxy_ui::screen::macos::{browser_pids, launch};
@@ -503,6 +503,7 @@ struct Front {
 impl Front {
     #[track_caller]
     fn ensure(self) -> Result<()> {
+        hands::check()?;
         let at = std::panic::Location::caller().line();
         if in_front(self.pid) {
             return Ok(());
@@ -557,6 +558,7 @@ fn front_app() -> Option<(String, i32)> {
 /// An input injector, or a clear error when macOS has not granted Accessibility. `enigo` shows the
 /// system's own permission prompt the first time; ssoxy never grants or bypasses it.
 fn input() -> Result<Enigo> {
+    hands::check()?;
     Enigo::new(&Settings::default()).map_err(|e| match e {
         NewConError::NoPermission => anyhow!(
             "macOS has not given this program the Accessibility permission, which driving the \

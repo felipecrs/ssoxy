@@ -130,6 +130,12 @@ dialog, or take that lock and hold the screen methods back, as it could already 
 browser itself. Where no dialog can show, or with `--ask never`, ssoxy takes the screen after a
 5-second notification, as before.
 
+While it types, ssoxy watches the keyboard and mouse so it can stop when you use them: a low-level
+keyboard and mouse hook on Windows, an event tap on macOS. It looks only at what kind of event came
+(a key or button pressed, a scroll, a move) and whether ssoxy sent it, never at which key, and keeps
+nothing. The watch starts with ssoxy's first key and ends with the read. On macOS the tap needs no
+permission beyond the Accessibility one ssoxy already uses to type.
+
 ### The clipboard, for the screen methods
 
 On Windows and macOS, `ssoxy-ui` and `ssoxy-capture` read what the browser copies: `ssoxy-ui` the

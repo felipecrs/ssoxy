@@ -12,7 +12,7 @@ use crate::capture::{
 use crate::curl;
 use anyhow::{Result, anyhow, bail};
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-use ssoxy_ui::screen::{arm_sentinel, windows as ui};
+use ssoxy_ui::screen::{arm_sentinel, hands, windows as ui};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::process::Child;
@@ -85,6 +85,7 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
 /// a lost foreground means the user is working elsewhere: it stops rather than pull the focus back
 /// under their typing.
 fn confirm_foreground(w: HWND, opts: &CaptureOptions) -> Result<()> {
+    hands::check()?;
     if opts.launch {
         return ui::Front {
             hwnd: w,
@@ -680,6 +681,7 @@ fn wait_for<T>(deadline: Instant, mut f: impl FnMut() -> Option<T>) -> Option<T>
 }
 
 fn enigo() -> Result<Enigo> {
+    hands::check()?;
     Enigo::new(&Settings::default()).map_err(|e| anyhow!("could not start input injection: {e}"))
 }
 

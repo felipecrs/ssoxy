@@ -23,10 +23,17 @@ tempfile = "3"
 ssoxy-ui = { path = "../crates/ui" }
 tokio = { version = "1", features = ["rt", "time"] }
 
-# The Windows attach-mode case brings the Chrome it starts to the foreground, as a user would.
+# The Windows attach-mode case brings the Chrome it starts to the foreground, as a user would, and
+# another case moves the mouse during a read.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Threading",
 ] }
+
+# A case moves the mouse during a read, as a user would.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }

@@ -89,6 +89,59 @@ window", `--devtools running` adds that Chrome then asks to allow remote debuggi
   dialog. The next read may come minutes later, from an agent, so it asks then.
 - Before showing it, ssoxy waits for the screen lock and lets go of it, so the dialog does not
   appear in the middle of another process's takeover, where it could catch the keys being typed.
+- For `ssoxy-cookies`, Continue keeps re-reading for up to 35 seconds, every 3 seconds, and the
+  dialog says the browser can take half a minute to save the sign-in. Chrome writes its cookie
+  database about every 30 seconds (24.7 to 30.8 seconds in five runs), so a read right after the
+  sign-in finds the old cookies. Cookies equal to the ones that expired count as not signed in yet.
+- When the command ssoxy runs exits, ssoxy closes its open dialogs within a fifth of a second and
+  exits with it. Its async runtime would otherwise wait for the answer, up to ten minutes for this
+  dialog.
+
+### Stop when the user types or clicks
+
+While a screen method drives the browser, a thread watches the keyboard and mouse, from ssoxy's
+first key until the read ends. The driver checks it before every burst of keys. Once the user typed,
+clicked, scrolled or moved the pointer, ssoxy sends nothing more, the read fails, and ssoxy asks:
+
+> **ssoxy-ui stopped when you used the keyboard or mouse**
+>
+> ssoxy-ui stopped typing into Chrome as soon as you used the keyboard or mouse, so its keys would
+> not land in what you were doing. Try again to read https://grafana.example.org, and don't type or
+> click until it says it's done.
+>
+> [Try again] [Cancel]
+
+- Try again reads again and counts as consent; in `--attach` mode it gives the five seconds to
+  click into the browser again. Cancel is the default button, for the same reason as Not now, and
+  Cancel or no answer works as Not now does: a 503 that says why, and the same for a minute without
+  asking. With dialogs off, the request fails with that 503 and nothing waits for an answer.
+- ssoxy's own events carry enigo's marker (`enigo::EVENT_MARKER`): the `dwExtraInfo` of each
+  `SendInput` event on Windows, the `kCGEventSourceUserData` field on macOS. Every other event is
+  the user's, including one another program injects: an on-screen keyboard, a remote desktop, the
+  end-to-end test. Windows' `LLKHF_INJECTED` flag would count those as ssoxy's.
+- Windows: [`WH_KEYBOARD_LL`](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc)
+  and `WH_MOUSE_LL` hooks, on a thread that runs the message loop they need. Windows calls them
+  before any window gets the event and gives each at most a second (`LowLevelHooksTimeout`). They
+  read the event's kind and marker and set a flag.
+- macOS: an event tap. A listen-only tap needs the Input Monitoring permission
+  (`kTCCServiceListenEvent`) as well; an active tap (`kCGEventTapOptionDefault`) needs only
+  Accessibility, which ssoxy already needs to type, so it uses an active tap that passes every event
+  on untouched. Without Accessibility no tap can be made, and the read fails anyway when enigo
+  cannot type.
+- Linux: ssoxy types through the RemoteDesktop portal, which shows nothing of the user's input, and
+  Wayland lets no client see another's. There only the focus checks before each burst stop a read,
+  as before.
+- Not counted: a key or button let go (one held from before), a modifier let go on macOS, and a
+  pointer that drifts within 8 pixels of where it was first seen (a mouse knocked on the desk, a
+  touchpad's jitter). The watch starts at the first key, not at the dialog, so moving the mouse off
+  the dialog does not stop the read.
+- Once it stops, ssoxy sends no key at all, not even Escape to restore the address bar: a key sent
+  now could land in what the user is doing. In launch mode the window ssoxy opened closes, as
+  before; in attach mode the address bar can keep part of the URL. ssoxy never holds a key across a
+  check, so no key is left down. The clipboard is cleared, and its history entries removed, as on
+  any failed read.
+- The watch costs one thread and two hooks (or one tap) for the length of a read, and a comparison
+  per event.
 
 ### `--ask auto|always|never`
 
@@ -139,12 +192,17 @@ build), and none needs GTK for a message box with these features.
   one only while no ssoxy process drives the screen.
 - On Linux without zenity or kdialog (a minimal desktop or container), ssoxy falls back to
   notifications and says so once on stderr.
+- On Windows and macOS a screen read stops when the user touches the keyboard or mouse, instead of
+  typing on into whatever they do. On Linux it still stops only when the browser loses the focus.
 
 ## Verification
 
 The unit tests in `crates/core/src/ask.rs`, `takeover.rs` and `expiry/login.rs` answer the
-dialogs through a fake: the screen lock, the minute after a Not now, Continue's grant and re-reads,
-and the dialog texts. The end-to-end workflows (e2e-macos, e2e-wayland, e2e-windows-vm, e2e-sso)
+dialogs through a fake: the screen lock, the minute after a Not now or a Cancel, Continue's grant
+and re-reads, and the dialog texts. `crates/ui/src/screen/hands.rs` tests which events count as the
+user's. The end-to-end test `stops_when_the_user_moves_the_mouse` moves the mouse from the test
+process during a read, on the Windows VM and the macOS runner, and expects the read to stop with a
+503 that says why. The end-to-end workflows (e2e-macos, e2e-wayland, e2e-windows-vm, e2e-sso)
 run with dialogs off and passed unchanged.
 
 On Windows 11 Pro (26300), debug builds ran with no console (`CreateNoWindow`, as an MCP host
