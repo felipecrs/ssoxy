@@ -19,15 +19,15 @@ path = "src/main.rs"
 [dependencies]
 ssoxy-core = { path = "../core" }
 ssoxy-cdp = { path = "../cdp" }
-anyhow = "1"
-clap = { version = "4", features = ["derive", "env"] }
-url = "2"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+url = "2.5.9"
 # The DevTools protocol is JSON.
-serde_json = "1"
+serde_json = "1.0.154"
 # Locating the browser's profile directory and executable.
 dirs = "6"
 
 [dev-dependencies]
 ssoxy-core = { path = "../core", features = ["testkit"] }
-tempfile = "3"
-serde_json = "1"
+tempfile = "3.27.0"
+serde_json = "1.0.154"

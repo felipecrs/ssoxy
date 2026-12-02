@@ -209,8 +209,8 @@ fn relevant(i: &rookie_cookies::report::ExtractionIssue) -> bool {
 
 /// Maps one rookie cookie into ours.
 ///
-/// shortcut: partition_key is always None here — rookie 0.5's report/flat `Cookie` drops the CHIPS
-/// top-frame site (only its `*_detailed` explicit-path APIs expose it). So partitioned cookies are
+/// shortcut: partition_key is always None here — rookie's report `Cookie` drops the CHIPS
+/// top-frame site (only its `read` and `*_detailed` APIs expose it). So partitioned cookies are
 /// treated as unpartitioned and selected by domain/path alone, which can over-include cookies
 /// partitioned under another site. Upgrade to the detailed extraction path if strict CHIPS
 /// isolation is needed. `select_cookies` already enforces partitioning when a key is present.
