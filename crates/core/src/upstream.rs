@@ -21,6 +21,7 @@ use hyper::{
 };
 use std::{
     future::Future,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -123,6 +124,8 @@ pub struct CookieReplayUpstream {
     last_refresh: Arc<tokio::sync::Mutex<Option<(Instant, Refresh)>>>,
     /// The cookies the source gave last. A read after the user signed in must find others.
     seen: Arc<Mutex<Vec<Cookie>>>,
+    /// Where the sign-in lock is: `--state-dir`, or the cache dir.
+    state_dir: Option<PathBuf>,
 }
 
 impl CookieReplayUpstream {
@@ -148,7 +151,14 @@ impl CookieReplayUpstream {
             client,
             source,
             last_refresh: Arc::new(tokio::sync::Mutex::new(Some((Instant::now(), startup)))),
+            state_dir: None,
         })
+    }
+
+    /// Looks for the sign-in lock in `dir` (`--state-dir`) instead of the cache dir.
+    pub fn in_state_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.state_dir = dir;
+        self
     }
 
     /// The startup read's outcome, when it was not what the seed says: the source's browser was
@@ -229,10 +239,10 @@ impl Upstream for CookieReplayUpstream {
 
     async fn refresh(&self, sent: Instant) -> Refresh {
         let gap = self.source.reread_after();
-        // While ssoxy's sign-in dialog is open, its Continue reads the session. A source whose read
-        // costs the user something (the screen, an Allow click) waits for it; another reads as
-        // usual, so a sign-in works on the next request even before Continue.
-        if gap > REREAD_AFTER && login::guiding() {
+        // While a sign-in dialog for this site is open, its Continue reads the session. A source
+        // whose read costs the user something (the screen, an Allow click) waits for it; another
+        // reads as usual, so a sign-in works on the next request even before Continue.
+        if gap > REREAD_AFTER && login::signing_in(&self.target, self.state_dir.as_deref()) {
             return Refresh::LoggedOut;
         }
         // Single-flight + a cooldown. The proxy calls this on every auth failure; with a
@@ -408,6 +418,19 @@ mod tests {
         login::set_guiding(false);
         assert_eq!(upstream.refresh(Instant::now()).await, Refresh::Renewed);
         assert_eq!(slow.reads(), 1);
+        // Another wrapper's dialog for the site holds the read back too.
+        let dir = tempfile::tempdir().unwrap();
+        let upstream = upstream.in_state_dir(Some(dir.path().to_owned()));
+        forget_startup(&upstream).await;
+        let site = Url::parse("https://app.test/").unwrap();
+        let login::Start::Here(held) = login::start(&site, Some(dir.path())) else {
+            panic!("nothing else holds the site");
+        };
+        assert_eq!(upstream.refresh(Instant::now()).await, Refresh::LoggedOut);
+        assert_eq!(slow.reads(), 1, "left to the other wrapper's Continue");
+        drop(held);
+        assert_eq!(upstream.refresh(Instant::now()).await, Refresh::Renewed);
+        assert_eq!(slow.reads(), 2);
     }
 
     /// As if ssoxy had started longer ago than any source's gap, so the next refresh reads.

@@ -29,6 +29,9 @@ bytes = "1.12.2"
 # The screen read is validated as JSON before it is trusted.
 serde_json = "1.0.154"
 
+[dev-dependencies]
+tempfile = "3.27.0"
+
 # The screen method drives the address bar and reads the raw body back. On Windows:
 # `enigo` injects the keystrokes (built-in SendInput backend, so no X11 default feature), and
 # `arboard` reads the body off the clipboard after the browser's own select-all + copy. `windows`

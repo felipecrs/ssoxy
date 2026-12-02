@@ -43,7 +43,8 @@ dialog also gives the user five seconds after they answer to click into the brow
 `ssoxy-capture` asks before each capture, and says it takes about 10 seconds (ADR 0007 measured 4
 to 7). With dialogs on it doesn't capture at startup: the first request that needs the session
 asks, since the lock and the question can take longer than the 30 seconds an MCP host gives a
-server to start.
+server to start. That helps `run` only. Under `mcp` the first request is the bridge's `initialize`,
+so the question still runs inside the host's wait for it.
 
 - Not now is the default button, so a dialog that appears while the user types cannot be answered
   by a stray Enter. A question nobody answers within a minute counts as Not now.
@@ -52,7 +53,8 @@ server to start.
 - For a minute after that, requests that need the screen fail the same way without asking. Then
   the next one asks again. A minute is the rhythm of ssoxy's other prompts (the login page and the
   failure notices are deduped per minute): an agent that retries in a loop cannot pop a dialog per
-  call, and every failed call still tells it why, so the problem never goes quiet.
+  call, and every failed call still tells it why, so the problem never goes quiet. The minute lives
+  in the process's memory, so a host that restarts ssoxy gets the question again at once.
 - The lock waits up to three minutes, the length of a question and a few reads, then fails the
   request.
 
@@ -82,9 +84,13 @@ window", `--devtools running` adds that Chrome then asks to allow remote debuggi
   cooldown starts again when it closes, so a closed dialog does not come back at once. In that
   minute the 401 says to log in in the browser, as before.
 - While it is open, a request leaves the read to Continue when the read takes the screen or an
-  Allow click (`ssoxy-ui`, `ssoxy-capture`, `ssoxy-devtools`), so `ssoxy-capture` cannot take the
-  screen while the user types their password. Other methods read as usual, and a request that
-  finds the session working closes the dialog.
+  Allow click (`ssoxy-ui`, `ssoxy-capture`, `ssoxy-devtools`). That holds for every ssoxy process
+  that serves the same site, since they see the site's sign-in lock, so none of them takes the
+  screen while the user types their password. A process for another site may still ask for it.
+  Other methods read as usual, and a request that finds the session working closes the dialog.
+- A read that fails while this process's dialog is open answers with the sign-in message, with no
+  "failed" notification on top of the dialog: `ssoxy-cookies` on Windows cannot read Chrome's
+  cookies until the user quits Chrome, which the dialog asks them to do.
 - An `mcp` server that starts logged out notifies instead, as before. mcpproxy stops a server whose
   `initialize` fails, and in the lab ssoxy was gone 0.15 seconds after it started, its dialog with
   it. Once a request has gone through, an expiry shows the dialog as it does for `run`.

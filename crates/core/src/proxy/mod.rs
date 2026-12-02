@@ -548,6 +548,9 @@ async fn handle<U: Upstream>(
                 }
                 Refresh::LoggedOut => (None, None),
                 Refresh::Stale(left) => (None, Some(left)),
+                // The sign-in this process guides is under way: Chrome on Windows keeps its
+                // cookies locked until the user quits it, as the dialog asks.
+                Refresh::Failed(_) if login::guiding() => (None, None),
                 // No `Retry-After`: the fix (a browser to start, a keychain to unlock) is the
                 // user's, and a retry within seconds would only fail the same way.
                 Refresh::Failed(why) => (Some(why), None),
@@ -1033,6 +1036,61 @@ mod tests {
         assert_eq!(status, 401);
         assert!(body.contains("log in"), "{body}");
         logins_reach(&seen, 1).await;
+    }
+
+    /// A site that answers 401 until the proxy reads the session again, then 200.
+    #[derive(Default)]
+    struct Relogged(std::sync::atomic::AtomicBool);
+
+    impl Upstream for Relogged {
+        async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
+            let status = if self.0.load(SeqCst) { 200 } else { 401 };
+            Fake::new(status).send(req).await
+        }
+
+        async fn refresh(&self, _: Instant) -> Refresh {
+            self.0.store(true, SeqCst);
+            Refresh::Renewed
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_that_works_on_a_session_read_again_closes_the_sign_in() {
+        let (proxy, _dir) = serve_at("http://app.test", Relogged::default()).await;
+        let resp = client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert!(login::was_renewed());
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_while_this_process_guides_a_sign_in_is_that_sign_in() {
+        crate::ask::tests::answering(&[]);
+        login::set_guiding(true);
+        let mut locked = Fake::new(401);
+        locked.refresh = Refresh::Failed("quit Chrome first".into());
+        let (proxy, dir) = serve(locked).await;
+        let resp = client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .unwrap();
+        login::set_guiding(false);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("as ssoxy's dialog asks"), "{body}");
+        let failed = std::fs::read_dir(dir.path()).unwrap().any(|f| {
+            f.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".failed")
+        });
+        assert!(!failed, "no failure notice over the dialog");
     }
 
     #[tokio::test]

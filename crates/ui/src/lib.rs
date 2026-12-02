@@ -28,6 +28,7 @@ use ssoxy_core::expiry::login::{self, SignIn};
 use ssoxy_core::notify;
 use ssoxy_core::takeover::{self, Declined, Interrupted};
 use ssoxy_core::upstream::{BoxErr, RespBody, Upstream, UpstreamRequest, UpstreamResponse};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
@@ -47,14 +48,17 @@ pub struct ScreenUpstream {
     /// so two in flight would interleave keystrokes and read each other's page. It also holds the
     /// tally a done report needs after the reads stop.
     gate: Arc<tokio::sync::Mutex<Takeover>>,
+    /// Where the sign-in lock is: `--state-dir`, or the cache dir.
+    state_dir: Option<PathBuf>,
 }
 
 impl ScreenUpstream {
-    pub fn new(target: &Url, opts: ScreenOptions) -> Self {
+    pub fn new(target: &Url, opts: ScreenOptions, state_dir: Option<PathBuf>) -> Self {
         Self {
             target_origin: target.origin().ascii_serialization(),
             opts,
             gate: Arc::default(),
+            state_dir,
         }
     }
 
@@ -186,9 +190,9 @@ impl Upstream for ScreenUpstream {
         // request is cancelled meanwhile (hyper drops the handler when the client hangs up): the
         // gate stays shut until the browser is free, and a heads-up always gets its report.
         let mut takeover = Arc::clone(&self.gate).lock_owned().await;
-        // The user is signing in through ssoxy's dialog, in the browser the reads type into: there
+        // The user is signing in through an ssoxy dialog, in the browser the reads type into: there
         // is nothing to read until they click Continue.
-        if login::guiding() {
+        if login::signing_in(&url, self.state_dir.as_deref()) {
             return Ok(logged_out());
         }
         let (opts, site, path) = (self.opts.clone(), self.site(), req.path_and_query);
@@ -374,5 +378,43 @@ mod tests {
         // The proxy now opens the login page, and the user may sign in in the tab ssoxy types into.
         t.record(&Ok(screen::Fetched::LoggedOut));
         assert!(t.ask_again);
+    }
+
+    #[test]
+    fn reads_nothing_while_the_user_signs_in_through_a_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = Url::parse("http://app.test/").unwrap();
+        let login::Start::Here(_dialog) = login::start(&target, Some(dir.path())) else {
+            panic!("nothing else signs in to the site");
+        };
+        // Were the read to go ahead anyway, it would wait here for the screen instead of taking it.
+        let screen = takeover::lock().unwrap();
+        let opts = ScreenOptions {
+            browser: ssoxy_core::config::BrowserKind::Chrome,
+            timeout: 1,
+            launch: true,
+            user_data_dir: None,
+        };
+        let upstream = ScreenUpstream::new(&target, opts, Some(dir.path().to_owned()));
+        let req = UpstreamRequest {
+            method: Method::GET,
+            path_and_query: "/data".into(),
+            headers: HeaderMap::new(),
+            body: Bytes::new(),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let sent = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), upstream.send(req)).await
+        });
+        let Ok(Ok(resp)) = sent else {
+            // Leave the read waiting for the screen until the tests exit.
+            std::mem::forget(screen);
+            rt.shutdown_background();
+            panic!("the read went for the screen");
+        };
+        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
     }
 }

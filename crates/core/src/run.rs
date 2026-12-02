@@ -76,8 +76,19 @@ pub async fn run_signed_out<U: Upstream>(
     ask::init(args.ask);
     ensure_target_reachable(&args)?;
     eprintln!("ssoxy: {why:#}. {MEANWHILE}");
-    let fallback = signed_out_notice(&why, &args);
-    serve(args, upstream, Some(fallback)).await
+    let notice = signed_out_notice(&why, &args);
+    // Not for `mcp`, as in run_with_cookie_source: open the login page and notify instead.
+    if args.bridge {
+        let login_url = args.login_url.as_ref().unwrap_or(&args.target);
+        let dir = args.state_dir.as_deref();
+        if login::open_once(&args.target, dir, args.no_open, || {
+            upstream.open_login(login_url)
+        }) {
+            notify::desktop("needs you to log in", &notice);
+        }
+        return serve(args, upstream, None).await;
+    }
+    serve(args, upstream, Some(notice)).await
 }
 
 const MEANWHILE: &str = "The command runs meanwhile, and its requests get 401 until ssoxy reads \
@@ -127,7 +138,8 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     // as well, and so does one that reads on the first request instead.
     if !seeded && !source.read_at_start() {
         eprintln!("ssoxy: reads the session for {origin} on the first request that needs it");
-        let upstream = CookieReplayUpstream::new(target, Vec::new(), source)?;
+        let upstream = CookieReplayUpstream::new(target, Vec::new(), source)?
+            .in_state_dir(args.state_dir.clone());
         return serve(args, upstream.started(None).await, None).await;
     }
     let mut sign_in = None;
@@ -200,7 +212,8 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
         }
     };
 
-    let mut upstream = CookieReplayUpstream::new(target, seed, source)?;
+    let mut upstream =
+        CookieReplayUpstream::new(target, seed, source)?.in_state_dir(args.state_dir.clone());
     if let Some(outcome) = startup {
         upstream = upstream.started(Some(outcome)).await;
     }

@@ -5,8 +5,8 @@ use clap::Parser;
 use ssoxy_core::config::RunArgs;
 use ssoxy_core::cookie::{CookieSource, Found, NoCookies, NotReady};
 use ssoxy_core::testkit::{Login, SESSION_VALUE};
-use ssoxy_core::upstream::CookieReplayUpstream;
-use std::sync::atomic::Ordering;
+use ssoxy_core::upstream::{CookieReplayUpstream, Upstream, UpstreamRequest, UpstreamResponse};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
@@ -175,6 +175,33 @@ async fn starts_the_command_before_the_browser() {
     .await
     .unwrap();
     assert_eq!(code, 0, "the command's request got another answer");
+}
+
+#[tokio::test]
+async fn an_mcp_server_started_signed_out_opens_the_login_page() {
+    /// A method the user is signed out of, which counts the login pages it opened.
+    struct SignedOut(Arc<AtomicUsize>);
+    impl Upstream for SignedOut {
+        async fn send(&self, _: UpstreamRequest) -> Result<UpstreamResponse> {
+            unreachable!("the command sends no request")
+        }
+        fn open_login(&self, _: &Url) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let state = tempfile::tempdir().unwrap();
+    let me = std::env::current_exe().unwrap();
+    let command = [me.to_str().unwrap(), "--exact", "no such test"];
+    let mut args = args("https://app.test", state.path(), &command);
+    (args.bridge, args.no_open) = (true, false);
+    let opened = Arc::new(AtomicUsize::new(0));
+    let why = NoCookies("Log in to https://app.test".into()).into();
+    let code = ssoxy_core::run::run_signed_out(args, SignedOut(opened.clone()), why)
+        .await
+        .unwrap();
+    assert_eq!(code, 0);
+    // With no dialog to guide the user, as for every other method.
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
 }
 
 /// The command `starts_the_command_before_the_browser` runs: a request through ssoxy, whose 401

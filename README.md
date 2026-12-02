@@ -184,13 +184,14 @@ sign in:
   the site and the browser. "Not now" is the default button, and no answer within a minute counts as
   Not now. Then nothing touches the screen, and the request fails with a message that says so
   (`503`). For a minute after that, requests that need the screen fail the same way without asking
-  again; then the next one asks. Only one ssoxy process drives the screen at a time: the others
-  wait for it. `ssoxy-capture` asks at the first request that needs your session, not when it
-  starts.
+  again; then the next one asks, and a restarted ssoxy asks at once. Only one ssoxy process drives
+  the screen at a time: the others wait for it. `ssoxy-capture` asks at the first request that
+  needs your session, not when it starts. Under [`mcp`](#remote-mcp-servers) that request is the
+  host's `initialize`, so the question still comes while the host waits for the server to start.
 - If you type, click, scroll or move the mouse while it drives the browser, it stops before its
-  next burst of keys and asks whether to try again. Try again counts as your OK; Cancel, the default, works as
-  Not now. This works on Windows and macOS; on Linux the read stops only if the browser loses the
-  focus.
+  next burst of keys and asks whether to try again. Try again counts as your OK; Cancel, the
+  default, works as Not now. This works on Windows and macOS; on Linux the read stops only if the
+  browser loses the focus.
 - When you must sign in, at start or when your session expired, it opens the login page and asks
   you to sign in there, with your method's extra step, then click Continue. Continue reads your
   session at once; for `ssoxy-capture` it also lets the capture take the screen, which the dialog

@@ -5,7 +5,7 @@ use crate::{
     notify, takeover,
     upstream::Refresh,
 };
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -142,7 +142,16 @@ pub fn renewed() {
     with(&RENEWED, |r| r.store(true, Ordering::Relaxed));
 }
 
-fn was_renewed() -> bool {
+/// Whether the user is signing in to `target`'s site through a dialog: this process's
+/// ([`guiding`]) or another wrapper's, which holds the site's lock ([`start`]).
+pub fn signing_in(target: &Url, dir: Option<&Path>) -> bool {
+    guiding()
+        || path(target, dir, "signin.lock")
+            .and_then(|p| File::open(p).ok())
+            .is_some_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
+pub(crate) fn was_renewed() -> bool {
     with(&RENEWED, |r| r.load(Ordering::Relaxed))
 }
 

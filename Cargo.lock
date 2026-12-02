@@ -2947,6 +2947,7 @@ dependencies = [
  "objc2-core-graphics",
  "serde_json",
  "ssoxy-core",
+ "tempfile",
  "tokio",
  "url",
  "windows 0.101.0",

@@ -366,7 +366,7 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .ok()?;
     // Polled rather than waited on, so the alert goes when ssoxy stops; it gives up by itself.
@@ -382,7 +382,9 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
         }
     };
     if !status.success() {
-        return None;
+        let mut err = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take()?, &mut err).ok()?;
+        return alert_failed(&err);
     }
     // A line that fits the pipe's buffer.
     let mut out = String::new();
@@ -401,6 +403,15 @@ fn alert_answer(out: &str, yes: &str) -> Answer {
     } else {
         Answer::No
     }
+}
+
+/// What a failed `osascript` printed on stderr. "User canceled. (-128)" is the user's No: Apple
+/// documents `display alert` as having no cancel button unless the script names one, but a Cancel
+/// press that raises it anyway must not turn into a notification. Any other failure is an alert
+/// that could not show.
+#[cfg(any(test, target_os = "macos"))]
+fn alert_failed(stderr: &str) -> Option<Answer> {
+    stderr.contains("(-128)").then_some(Answer::No)
 }
 
 /// What zenity's or kdialog's exit means. 0 is the first button, 1 the second or (zenity) a closed
@@ -632,5 +643,11 @@ pub(crate) mod tests {
             Answer::Unanswered
         );
         assert_eq!(alert(""), Answer::No);
+        let canceled = "0:180: execution error: User canceled. (-128)\n";
+        assert_eq!(alert_failed(canceled), Some(Answer::No));
+        assert_eq!(
+            alert_failed("execution error: No user interaction allowed. (-1713)"),
+            None
+        );
     }
 }

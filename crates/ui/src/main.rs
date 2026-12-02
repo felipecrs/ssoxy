@@ -99,7 +99,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 launch: s.launch,
                 user_data_dir: s.user_data_dir,
             };
-            let upstream = ScreenUpstream::new(&cmd.run.target, opts);
+            let upstream = ScreenUpstream::new(&cmd.run.target, opts, cmd.run.state_dir.clone());
             runtime()?.block_on(ssoxy_core::run::run(cmd.run, upstream))
         }
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
