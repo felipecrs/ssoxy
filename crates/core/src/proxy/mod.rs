@@ -981,6 +981,18 @@ mod tests {
         assert_eq!(site.rotations.load(SeqCst), 1);
     }
 
+    #[tokio::test]
+    async fn grafana_s_token_is_rotated_again_when_it_falls_due_again() {
+        let (proxy, _dir, site) = grafana("stale").await;
+        assert_eq!(get(&proxy, "/grafana/api/search").await.0, 200);
+        // A later call, made after the first rotation finished, must rotate again, not take that
+        // rotation's outcome.
+        let (status, body) = get(&proxy, "/grafana/api/later").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body, r#"{"cookie":"grafana_session=fresher"}"#);
+        assert_eq!(site.rotations.load(SeqCst), 2);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn concurrent_calls_rotate_grafana_s_token_once() {
         let (proxy, _dir, site) = grafana("stale").await;

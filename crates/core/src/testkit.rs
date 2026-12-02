@@ -194,27 +194,33 @@ async fn serve(
         (&Method::GET, "/always401") => body(StatusCode::UNAUTHORIZED, "nope"),
         // Grafana under the sub path `/grafana`, with a session token due for rotation: its API
         // answers 401 `session.token.rotate` until the rotate endpoint swaps `grafana_session` for
-        // `fresh`. The swap takes a moment, so concurrent 401s overlap it, and a session `gone`
-        // cannot be rotated.
+        // `fresh`, and `fresh` for `fresher`. The swap takes a moment, so concurrent 401s overlap
+        // it, and a session `gone` cannot be rotated.
         (&Method::POST, "/grafana/api/user/auth-tokens/rotate") => {
             rotations.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(200)).await;
             if h(&req, header::COOKIE).contains("grafana_session=gone") {
                 body(StatusCode::UNAUTHORIZED, r#"{"message":"Unauthorized"}"#)
             } else {
+                let next = match h(&req, header::COOKIE) {
+                    "grafana_session=fresh" => "fresher",
+                    _ => "fresh",
+                };
                 Response::builder()
                     .header(
                         header::SET_COOKIE,
-                        "grafana_session=fresh; Path=/grafana; HttpOnly",
+                        format!("grafana_session={next}; Path=/grafana; HttpOnly"),
                     )
                     .body(Full::new(Bytes::from("{}")))
                     .unwrap()
             }
         }
-        // Its 401 is gzipped for a client that takes gzip, as Grafana's is.
+        // Its 401 is gzipped for a client that takes gzip, as Grafana's is. `/grafana/api/later`
+        // is a call made once `fresh` is due for rotation in turn.
         (&Method::GET, p) if p.starts_with("/grafana/api") => {
             let cookie = h(&req, header::COOKIE);
-            if cookie.contains("grafana_session=fresh") {
+            let due = p == "/grafana/api/later";
+            if cookie == "grafana_session=fresher" || (cookie == "grafana_session=fresh" && !due) {
                 return Ok(body(
                     StatusCode::OK,
                     &serde_json::json!({ "cookie": cookie }).to_string(),
