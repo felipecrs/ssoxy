@@ -57,11 +57,41 @@ impl Default for SignIn {
     }
 }
 
+/// Who guides the user to sign in to a site now, from [`start`].
+#[derive(Debug)]
+pub enum Start {
+    /// This wrapper: pass it to [`guide`]. Holds the site's sign-in lock across wrappers.
+    Here(File),
+    /// Another wrapper's dialog for the site is open.
+    Elsewhere,
+    /// A dialog or login page for the site closed or opened within the cooldown, or there is
+    /// nowhere to record one: the caller says to log in, as ssoxy did before it asked.
+    Skip,
+}
+
+/// Claims the sign-in to `target` for this wrapper, deduped as [`open_once`] dedupes. Quick, so a
+/// caller knows at once whether a dialog is guiding the user.
+pub fn start(target: &Url, dir: Option<&Path>) -> Start {
+    let Some(file) = path(target, dir, "signin.lock").and_then(|p| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(p)
+            .ok()
+    }) else {
+        return Start::Skip;
+    };
+    match file.try_lock() {
+        Ok(()) if claim(target, dir, "login") => Start::Here(file),
+        Err(std::fs::TryLockError::WouldBlock) => Start::Elsewhere,
+        _ => Start::Skip,
+    }
+}
+
 /// What [`guide`] did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Guide {
-    /// Another wrapper is guiding the user to sign in to the site, or did within the cooldown.
-    Elsewhere,
     /// The dialog showed until the user signed in, gave up, or did not answer.
     Shown,
     /// No dialog could show. The login page opened (unless `no_open`): the caller tells the user
@@ -76,10 +106,11 @@ pub fn guiding() -> bool {
 
 /// Opens the login page with `open` and asks the user in a dialog to sign in, then click
 /// Continue. Continue re-reads the session with `reread`: until it is renewed, the dialog shows
-/// again with what went wrong. One guide per site across wrappers, deduped as [`open_once`]
-/// dedupes, and the cooldown starts again when it closes, so a closed dialog does not come back
-/// at once. Blocking.
+/// again with what went wrong. `held` is this wrapper's claim from [`start`], and the cooldown
+/// starts again when the dialog closes, so a closed dialog does not come back at once. Blocking.
+#[allow(clippy::too_many_arguments)]
 pub fn guide(
+    held: File,
     target: &Url,
     login_url: &Url,
     dir: Option<&Path>,
@@ -88,11 +119,8 @@ pub fn guide(
     open: impl FnOnce(),
     mut reread: impl FnMut() -> Refresh,
 ) -> Guide {
-    let Some(_held) = hold(target, dir, "signin") else {
-        return Guide::Elsewhere;
-    };
-    if !open_once(target, dir, no_open, open) {
-        return Guide::Elsewhere;
+    if !no_open {
+        open();
     }
     GUIDING.store(true, Ordering::Relaxed);
     let host = target.host_str().unwrap_or_default();
@@ -133,6 +161,7 @@ pub fn guide(
     };
     GUIDING.store(false, Ordering::Relaxed);
     stamp(target, dir, "login");
+    drop(held);
     guided
 }
 
@@ -184,18 +213,6 @@ fn stamp(target: &Url, dir: Option<&Path>, what: &str) {
     }
 }
 
-/// A lock on `what` for `target` across wrappers, held until it drops; None while another holds it.
-fn hold(target: &Url, dir: Option<&Path>, what: &str) -> Option<File> {
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path(target, dir, &format!("{what}.lock"))?)
-        .ok()?;
-    file.try_lock().ok()?;
-    Some(file)
-}
-
 /// The file for `what` for `target`, its directory created.
 fn path(target: &Url, dir: Option<&Path>, what: &str) -> Option<PathBuf> {
     let base = cache_base(dir)?;
@@ -236,7 +253,11 @@ mod tests {
     fn run_guide(dir: &Path, how: &SignIn, rereads: &mut Vec<Refresh>) -> Guide {
         let target = Url::parse("https://app.test/api").unwrap();
         let login = Url::parse("https://app.test/login").unwrap();
+        let Start::Here(held) = start(&target, Some(dir)) else {
+            panic!("another guide holds the site");
+        };
         guide(
+            held,
             &target,
             &login,
             Some(dir),
@@ -285,7 +306,8 @@ mod tests {
         let how = SignIn::default();
         assert_eq!(run_guide(dir.path(), &how, &mut vec![]), Guide::Shown);
         // Cancelled: the next expiry within the cooldown leaves the user alone.
-        assert_eq!(run_guide(dir.path(), &how, &mut vec![]), Guide::Elsewhere);
+        let target = Url::parse("https://app.test/").unwrap();
+        assert!(matches!(start(&target, Some(dir.path())), Start::Skip));
         assert_eq!(asked().len(), 1);
     }
 
@@ -294,11 +316,9 @@ mod tests {
         answering(&[]);
         let dir = tempfile::tempdir().unwrap();
         let target = Url::parse("https://app.test/").unwrap();
-        let _other = hold(&target, Some(dir.path()), "signin").unwrap();
-        assert_eq!(
-            run_guide(dir.path(), &SignIn::default(), &mut vec![]),
-            Guide::Elsewhere
-        );
+        let other = start(&target, Some(dir.path()));
+        assert!(matches!(other, Start::Here(_)));
+        assert!(matches!(start(&target, Some(dir.path())), Start::Elsewhere));
     }
 
     #[test]

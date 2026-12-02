@@ -135,18 +135,25 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
 }
 
 /// When dialogs are on, opens the login page and guides the user through signing in, on a thread
-/// of its own ([`login::guide`]), and returns true. When they are off it returns false, and the
+/// of its own ([`login::guide`]), and returns true, as it does while another wrapper's dialog is
+/// open. When they are off, or a dialog closed within the cooldown, it returns false, and the
 /// caller tells the user as before. `fallback` is that notice, for a dialog that could not show.
 fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
     if !ask::available() {
         return false;
     }
+    let held = match login::start(&state.target, state.args.state_dir.as_deref()) {
+        login::Start::Here(held) => held,
+        login::Start::Elsewhere => return true,
+        login::Start::Skip => return false,
+    };
     let state = Arc::clone(state);
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let args = &state.args;
         let login_url = args.login_url.as_ref().unwrap_or(&state.target);
         let guided = login::guide(
+            held,
             &state.target,
             login_url,
             args.state_dir.as_deref(),
