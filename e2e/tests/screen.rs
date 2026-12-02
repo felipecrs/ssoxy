@@ -325,9 +325,7 @@ fn history_records_a_copy() {
 #[cfg(windows)]
 fn history_since(since: std::time::SystemTime) -> Vec<String> {
     sta();
-    // History stamps entries in 100 ns ticks since 1601.
-    let since = since.duration_since(std::time::UNIX_EPOCH).unwrap();
-    let since = 116_444_736_000_000_000 + (since.as_nanos() / 100) as i64;
+    let since = windows::Foundation::DateTime::try_from(since).expect("a time WinRT can hold");
     let deadline = std::time::Instant::now() + HISTORY_LATE;
     loop {
         let added: Vec<String> = history_entries()
@@ -346,7 +344,7 @@ fn history_since(since: std::time::SystemTime) -> Vec<String> {
 /// and its text.
 #[cfg(windows)]
 fn history_entries() -> Vec<(
-    i64,
+    windows::Foundation::DateTime,
     String,
     windows::ApplicationModel::DataTransfer::ClipboardHistoryItem,
 )> {
@@ -363,9 +361,11 @@ fn history_entries() -> Vec<(
         .expect("read the history entries")
         .into_iter()
         .map(|item| {
-            let at = item.Timestamp().map_or(i64::MAX, |t| t.UniversalTime);
+            let at = item
+                .Timestamp()
+                .unwrap_or(windows::Foundation::DateTime::MAX);
             let text = item.Content().and_then(|c| c.GetTextAsync()?.join());
-            let text = text.map_or_else(|e| format!("(no text: {e})"), |t| t.to_string());
+            let text = text.map_or_else(|e| format!("(no text: {e})"), |t| t.to_string_lossy());
             (at, text, item)
         })
         .collect()

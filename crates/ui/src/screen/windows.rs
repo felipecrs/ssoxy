@@ -505,8 +505,13 @@ fn delete_from_history(
     since: std::time::SystemTime,
 ) -> windows::core::Result<usize> {
     use windows::ApplicationModel::DataTransfer::{Clipboard, ClipboardHistoryItemsResultStatus};
+    use windows::Foundation::{DateTime, TimeSpan};
     sta()?;
-    let since = history_time(since);
+    // A second early: history stamps an entry when it records the copy, which can be a moment
+    // before ssoxy's clock reading.
+    let since = DateTime::try_from(since).map_or(DateTime::MIN, |t| {
+        t.saturating_sub(TimeSpan::from_seconds(1))
+    });
     let deadline = Instant::now() + HISTORY_WAIT;
     let mut deleted = Vec::new();
     loop {
@@ -522,11 +527,11 @@ fn delete_from_history(
             }
         }
         let added = history.Items()?.into_iter().filter_map(|item| {
-            if item.Timestamp().is_ok_and(|t| t.UniversalTime < since) {
+            if item.Timestamp().is_ok_and(|t| t < since) {
                 return None;
             }
             let text = item.Content().and_then(|c| c.GetTextAsync()?.join());
-            Some((text.ok().map(|t| t.to_string()), item))
+            Some((text.ok().map(|t| t.to_string_lossy()), item))
         });
         let left = sweep(
             &texts,
@@ -568,16 +573,6 @@ fn sweep<T>(
 fn all_deleted(texts: &[String], deleted: &[String]) -> bool {
     let count = |of: &[String], text: &String| of.iter().filter(|t| *t == text).count();
     texts.iter().all(|t| count(texts, t) <= count(deleted, t))
-}
-
-/// `at` as WinRT's `DateTime` counts it (100 ns ticks since 1601), a second early: history stamps
-/// an entry when it records the copy, which can be a moment before ssoxy's clock reading.
-fn history_time(at: std::time::SystemTime) -> i64 {
-    const UNIX_EPOCH_IN_TICKS: i64 = 116_444_736_000_000_000;
-    let ticks = at
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_nanos() / 100).unwrap_or(i64::MAX));
-    UNIX_EPOCH_IN_TICKS + ticks - 10_000_000
 }
 
 /// Whether Windows uploads every copy to the cloud clipboard ([`uploads_every_copy`]). Sync is on

@@ -27,7 +27,7 @@ tokio = { version = "1.54.1", features = ["rt", "time"] }
 # every Windows case lists clipboard history (Win+V) afterwards. Another case moves the mouse during
 # a read.
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

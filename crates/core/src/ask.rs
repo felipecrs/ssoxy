@@ -190,11 +190,12 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
 
     unsafe extern "system" fn callback(
         hwnd: HWND,
-        msg: TASKDIALOG_NOTIFICATIONS,
+        msg: u32,
         wparam: WPARAM,
         _: LPARAM,
         data: isize,
     ) -> HRESULT {
+        let msg = TASKDIALOG_NOTIFICATIONS(msg as i32);
         // SAFETY: `data` is the `Waiting` below, which outlives the dialog.
         let waiting = unsafe { &mut *(data as *mut Waiting) };
         if msg == TDN_CREATED {
