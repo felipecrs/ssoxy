@@ -176,7 +176,8 @@ pub fn open(browser: BrowserKind, url: &Url, profile: Option<&Path>) {
     let mut args = Vec::new();
     if let Some(dir) = profile {
         let mut arg = OsString::from("--user-data-dir=");
-        arg.push(dir);
+        // Absolute: on Windows the browser starts in Explorer's working directory, not ssoxy's.
+        arg.push(std::path::absolute(dir).as_deref().unwrap_or(dir));
         args.push(arg);
     }
     args.push(url.as_str().into());
@@ -190,8 +191,9 @@ pub fn open(browser: BrowserKind, url: &Url, profile: Option<&Path>) {
 }
 
 /// Starts the browser at `exe` with `args` so that it outlives ssoxy: it is the one the user logs
-/// in with, and a host that stops ssoxy must not close it under them.
-fn start(exe: &Path, args: &[OsString]) -> Result<()> {
+/// in with, and a host that stops ssoxy must not close it under them. On Windows it gets
+/// Explorer's working directory, so a path in `args` must be absolute.
+pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
     // On Windows Explorer starts it, outside the job an MCP host may run ssoxy in: mcpproxy's job
     // kills everything in it once ssoxy exits, and lets nothing break away. Only an .exe that is
     // there: Explorer would open a console window for a script (a test's stand-in browser), and an
@@ -263,7 +265,7 @@ mod shell {
 
     /// Runs `file` with the command line `args` through Explorer's own ShellExecute, so that
     /// Explorer starts it: outside any job ssoxy is in, with none of ssoxy's stdio, unelevated and
-    /// on the user's desktop, in ssoxy's working directory but with Explorer's environment. False
+    /// on the user's desktop, with Explorer's working directory and environment. False
     /// where Explorer is not this user's shell in this session (SSH, a service, `runas`): COM would
     /// still reach the interactive user's, and the program would start there.
     pub fn execute(file: &OsStr, args: &[u16]) -> bool {
@@ -273,7 +275,6 @@ mod shell {
         }
         let wide = |s: &OsStr| s.encode_wide().collect::<Vec<u16>>();
         let (file, args) = (wide(file), args.to_vec());
-        let dir = std::env::current_dir().map_or_else(|_| Vec::new(), |d| wide(d.as_os_str()));
         let (done, outcome) = channel();
         // On a thread of its own, whose COM apartment cannot clash with the caller's.
         std::thread::spawn(move || {
@@ -282,15 +283,14 @@ mod shell {
                 return;
             }
             let started = desktop_shell().and_then(|shell| {
-                let (mut vargs, mut vdir) = (string(&args), string(&dir));
+                let mut vargs = string(&args);
                 // Left empty, the show command is SW_SHOWNORMAL, as in Microsoft's sample.
                 let none = VARIANT::default();
-                // SAFETY: VariantClear frees the strings the VARIANTs took over.
+                // SAFETY: VariantClear frees the string the VARIANT took over.
                 unsafe {
                     let file = BSTR::from_wide(&file);
-                    let started = shell.ShellExecute(&file, &vargs, &vdir, &none, &none);
+                    let started = shell.ShellExecute(&file, &vargs, &none, &none, &none);
                     let _ = VariantClear(&mut vargs);
-                    let _ = VariantClear(&mut vdir);
                     started
                 }
             });
