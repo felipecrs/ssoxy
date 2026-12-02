@@ -1,6 +1,6 @@
 // The SSO lab's runner: logs in to the lab's sites in a real Chromium over CDP, the way a user would,
 // then runs the official MCP servers through ssoxy-cookies and checks what comes back. SSOXY_LAB
-// names the lab that is up (`argocd` from compose.argocd.yaml; the Grafanas' without it). Arguments
+// names the lab that is up (`argocd` or `vault`, from compose.<lab>.yaml; the Grafanas' without it). Arguments
 // name the scenarios to run; with none, it runs that lab's scenarios not marked slow. See SCENARIOS
 // below and docs/e2e-tests.md#the-sso-lab.
 import { execFile, spawn } from 'node:child_process';
@@ -37,6 +37,41 @@ const ARGOCD = {
   ready: waitForArgocd,
 };
 
+const VAULT_TOKEN = 'lab-agent-token'; // vault/init.sh
+/** Vault's own token in VAULT_TOKEN, and ssoxy's per-run token in SSOXY_TOKEN. */
+const vaultEnv = (url, token = VAULT_TOKEN) => [
+  '--token-env', 'SSOXY_TOKEN', '--env', `VAULT_ADDR=${url}`, '--env', `VAULT_TOKEN=${token}`,
+];
+/**
+ * Vault's clients send Vault's token in X-Vault-Token and never send Authorization, where ssoxy wants
+ * its per-run token. Vault's Go client adds the headers of VAULT_HEADERS, a JSON object, to every
+ * request, so this runs `command` with VAULT_HEADERS={"Authorization":"Bearer <ssoxy's token>"}.
+ */
+const withSsoxyToken = (command) => [
+  'sh', '-c', `VAULT_HEADERS=$(printf '{"Authorization":"Bearer %s"}' "$SSOXY_TOKEN") exec "$@"`, 'sh', ...command,
+];
+const VAULT = {
+  // Behind the IAP stand-in, Vault's own login is a token in the page's local storage: the
+  // proxy's cookie is the session.
+  loggedIn: async (page, site) => (await page.status(`${site.url}/v1/sys/health`)) === 200,
+  mcp: (url) => [...vaultEnv(url), '--', ...withSsoxyToken(['vault-mcp-server', 'stdio'])],
+  probe: ['read_secret', { mount: 'secret', path: 'lab/database' }, 'lab-db-password'],
+  // Vault's client keeps only the "errors" list of an error body, so ssoxy's JSON message never
+  // reaches the model: the status code is all that is left of it.
+  expiredAnswer: /Code: 401\b/,
+  useTools: useVaultTools,
+  ready: waitForVault,
+};
+// The same tools, from the Vault MCP server deployed behind the IAP stand-in (compose.vault.yaml),
+// through `ssoxy-cookies mcp`.
+const VAULT_MCP = {
+  ...VAULT,
+  // ssoxy answers the call itself, with its message as a JSON-RPC error.
+  expiredAnswer: /session for \S+ expired; log in/,
+  loggedIn: async (page, site) => (await page.status(`${site.url}/health`)) === 200,
+  ssoxy: (site) => ['mcp', `${site.url}/mcp`, '--browser', 'chromium'],
+};
+
 const SITES = {
   // Grafana behind the IAP stand-in: the session is the proxy's cookie.
   iap: {
@@ -64,6 +99,14 @@ const SITES = {
     session: 'argocd.token',
     iap: '__Host-GCP_IAP_AUTH_TOKEN_LAB',
     signIn: argocdForm,
+  },
+  // Vault behind the IAP stand-in: the session is the proxy's cookie, and Vault's token the client's.
+  vault: { app: VAULT, url: 'https://vault.lab.test', session: '__Host-GCP_IAP_AUTH_TOKEN_LAB', logout: '/oauth2/sign_out' },
+  'vault-mcp': {
+    app: VAULT_MCP,
+    url: 'https://vault-mcp.lab.test',
+    session: '__Host-GCP_IAP_AUTH_TOKEN_LAB',
+    logout: '/oauth2/sign_out',
   },
 };
 
@@ -228,26 +271,30 @@ async function login(page, site, user = USER) {
   for (const deadline = Date.now() + 60_000; Date.now() < deadline; await sleep(250)) {
     const href = await page.href();
     if (href.startsWith('https://dex.lab.test/dex/auth')) {
-      const submitted = await page
-        .eval(
-          `(() => {
-            const login = document.querySelector('#login');
-            if (!login || login.dataset.lab) return false;
-            login.dataset.lab = 'submitted';
-            login.value = ${JSON.stringify(user.login)};
-            document.querySelector('#password').value = ${JSON.stringify(user.password)};
-            login.form.submit();
-            return true;
-          })()`,
-        )
-        .catch(() => false);
-      dex ||= submitted;
+      dex ||= await submitDex(page, user);
     } else if (href.startsWith(site.url)) {
       if (await site.app.loggedIn(page, site)) return dex || signedIn;
       if (site.signIn && !signedIn && href.includes('/login')) signedIn = await site.signIn(page).catch(() => false);
     }
   }
   throw new Failed(`could not log in to ${site.url}; the page is at ${await page.href()}`);
+}
+
+/** Fills in and submits Dex's login form once. Returns whether it did. */
+function submitDex(page, user) {
+  return page
+    .eval(
+      `(() => {
+        const login = document.querySelector('#login');
+        if (!login || login.dataset.lab) return false;
+        login.dataset.lab = 'submitted';
+        login.value = ${JSON.stringify(user.login)};
+        document.querySelector('#password').value = ${JSON.stringify(user.password)};
+        login.form.submit();
+        return true;
+      })()`,
+    )
+    .catch(() => false);
 }
 
 /** Argo CD's own login form, as the local admin (argocd/init.sh). Returns whether it signed in. */
@@ -266,9 +313,9 @@ function argocdSso(page) {
 
 // --- ssoxy and the MCP servers -------------------------------------------------------------------
 
-function run(cmd, args) {
+function run(cmd, args, options) {
   return new Promise((resolve) =>
-    execFile(cmd, args, { timeout: 30_000 }, (error, stdout, stderr) =>
+    execFile(cmd, args, { timeout: 30_000, ...options }, (error, stdout, stderr) =>
       resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr }),
     ),
   );
@@ -292,11 +339,14 @@ async function waitOnDisk(site, timeout = 90_000) {
   throw new Failed(`${site.session} never reached the cookie store: ${last.error ?? last.names}`);
 }
 
-/** Starts the site's MCP server through `ssoxy-cookies run <site>`, as an MCP host would, over stdio. */
+/**
+ * Starts the site's MCP server through `ssoxy-cookies run <site>` (or the app's own ssoxy command), as
+ * an MCP host would, over stdio.
+ */
 async function appMcp(site) {
   const transport = new StdioClientTransport({
     command: 'ssoxy-cookies',
-    args: ['run', site.url, '--browser', 'chromium', ...site.app.mcp(site.url)],
+    args: site.app.ssoxy?.(site) ?? ['run', site.url, '--browser', 'chromium', ...site.app.mcp(site.url)],
     env: { ...process.env },
     stderr: 'pipe',
   });
@@ -309,9 +359,15 @@ async function appMcp(site) {
   const client = new Client({ name: 'ssoxy-sso-lab', version: '1.0.0' });
   await client.connect(transport);
   const call = async (name, args = {}) => {
-    const r = await client.callTool({ name, arguments: args });
-    const text = (r.content ?? []).map((c) => c.text ?? '').join('\n');
-    return { ok: !r.isError, text };
+    try {
+      const r = await client.callTool({ name, arguments: args });
+      const text = (r.content ?? []).map((c) => c.text ?? '').join('\n');
+      return { ok: !r.isError, text };
+    } catch (e) {
+      // `ssoxy-cookies mcp` answers a call it can't pass on with a JSON-RPC error.
+      if (typeof e.code !== 'number') throw e;
+      return { ok: false, text: e.message };
+    }
   };
   return {
     client,
@@ -413,6 +469,35 @@ async function useArgocdTools(mcp) {
   log(`  list_applications and get_application returned the lab data; the sync ${user} started succeeded`);
 }
 
+/**
+ * Lists, reads and a write through ssoxy, then a read Vault's policy denies: Vault's own 403 must
+ * reach the model as Vault sent it, and ssoxy must not take it for an expired session.
+ */
+async function useVaultTools(mcp) {
+  const { tools } = await mcp.client.listTools();
+  log(`  ${tools.length} tools listed`);
+  check(tools.some((t) => t.name === 'write_secret'), `no write_secret among ${tools.map((t) => t.name)}`);
+
+  const mounts = await mcp.call('list_mounts');
+  check(mounts.ok && mounts.text.includes('secret'), `list_mounts: ${mounts.text.slice(0, 300)}`);
+  const list = await mcp.call('list_secrets', { mount: 'secret', path: 'lab' });
+  check(list.ok && list.text.includes('database') && list.text.includes('api'), `list_secrets: ${list.text.slice(0, 300)}`);
+  const read = await mcp.call('read_secret', { mount: 'secret', path: 'lab/database' });
+  check(read.ok && read.text.includes('lab-db-password'), `read_secret: ${read.text.slice(0, 300)}`);
+
+  const value = `ssoxy lab ${Date.now()}`;
+  const write = await mcp.call('write_secret', { mount: 'secret', path: 'lab/written', key: 'note', value });
+  check(write.ok, `write_secret: ${write.text.slice(0, 300)}`);
+  const back = await mcp.call('read_secret', { mount: 'secret', path: 'lab/written' });
+  check(back.ok && back.text.includes(value), `read_secret after write_secret: ${back.text.slice(0, 300)}`);
+
+  const denied = await mcp.call('read_secret', { mount: 'secret', path: 'admin/root' });
+  log(`  a read the policy denies answered: ${denied.text.slice(0, 200).replaceAll('\n', ' ')}`);
+  check(!denied.ok && denied.text.includes('permission denied'), `read_secret of secret/admin/root: ${denied.text.slice(0, 300)}`);
+  check(!/expired: log in/.test(mcp.stderr()), "ssoxy took Vault's permission denied for an expired session");
+  log('  list_mounts, list_secrets, read_secret and write_secret returned the lab data');
+}
+
 /** Calls the app's cheap read until it works. Returns the seconds it took, or throws after `timeout`. */
 async function untilWorks(mcp, timeout) {
   const start = Date.now();
@@ -503,9 +588,12 @@ async function toolsAndExpiry(site) {
     const expired = await mcp.probe();
     log(`  after logging out, the tool answered: ${expired.text.slice(0, 200).replaceAll('\n', ' ')}`);
     // ssoxy answers with its JSON error: argocd-mcp (which ignores the status code) returns it as a
-    // result, and mcp-grafana as an error. Either way, the text carries it.
-    const told = expired.text.includes('session_expired') && expired.text.includes('log in');
-    check(told, "the call after logging out did not carry ssoxy's log-in message");
+    // result, and mcp-grafana as an error. Either way, the text carries it, unless the app says
+    // what is left of it.
+    const told =
+      site.app.expiredAnswer?.test(expired.text) ??
+      (expired.text.includes('session_expired') && expired.text.includes('log in'));
+    check(told, 'the call after logging out did not say the session expired');
     check(/session for \S+ expired: log in/.test(mcp.stderr()), 'ssoxy did not say to log in');
     check(alive(mcp.pid), 'ssoxy stopped');
     const relogin = Date.now();
@@ -700,7 +788,105 @@ async function logoutAfterRenewal(site) {
   }
 }
 
-// Each scenario belongs to one lab: the Grafanas' (compose.yaml) or Argo CD's (compose.argocd.yaml).
+/** A command's exit code and the first lines of its output, without ssoxy's own lines. */
+const outcome = (r) =>
+  `exit ${r.code}: ${`${r.stdout}\n${r.stderr}`.split('\n').filter((l) => l.trim() && !l.startsWith('ssoxy')).join(' ').slice(0, 400)}`;
+
+/** Runs `command` through `ssoxy-cookies run <site>` with `ssoxyArgs`, and waits for it to end. */
+const ssoxyRun = (site, ssoxyArgs, command, options) =>
+  run('ssoxy-cookies', ['run', site.url, '--browser', 'chromium', ...ssoxyArgs, '--', ...command], options);
+
+/**
+ * The vault CLI through `ssoxy-cookies run`, with ssoxy's token in VAULT_HEADERS: a read, a write, a list,
+ * and a read Vault's policy denies. Then `vault login -method=oidc` through ssoxy against Dex, finished
+ * in the same Chromium, must give a token that reads the lab's secrets.
+ */
+async function vaultCli(site) {
+  const page = await browser.page();
+  await login(page, site);
+  await waitOnDisk(site);
+  const kv = (...args) => ssoxyRun(site, vaultEnv(site.url), withSsoxyToken(['vault', 'kv', ...args]));
+
+  const got = await kv('get', '-format=json', 'secret/lab/database');
+  check(got.code === 0 && got.stdout.includes('lab-db-password'), `vault kv get: ${outcome(got)}`);
+  const value = `ssoxy-lab-${Date.now()}`;
+  const put = await kv('put', 'secret/lab/cli', `note=${value}`);
+  check(put.code === 0, `vault kv put: ${outcome(put)}`);
+  const list = await kv('list', '-format=json', 'secret/lab');
+  check(list.code === 0 && list.stdout.includes('"cli"'), `vault kv list: ${outcome(list)}`);
+  const denied = await kv('get', 'secret/admin/root');
+  log(`  a read the policy denies: ${outcome(denied)}`);
+  check(denied.code !== 0 && denied.stderr.includes('permission denied'), `vault kv get secret/admin/root: ${outcome(denied)}`);
+  check(!/expired: log in/.test(denied.stderr), "ssoxy took Vault's permission denied for an expired session");
+  log('  vault kv get, put and list worked');
+
+  // `vault login -method=oidc` prints Dex's URL, listens on localhost:8250 for the browser to come
+  // back from Dex, and trades the code for a Vault token, all its calls to Vault going through ssoxy.
+  const loginArgs = ['vault', 'login', '-method=oidc', '-token-only', 'skip_browser=true'];
+  const cli = spawn(
+    'ssoxy-cookies',
+    ['run', site.url, '--browser', 'chromium', '--token-env', 'SSOXY_TOKEN', '--env', `VAULT_ADDR=${site.url}`, '--', ...withSsoxyToken(loginArgs)],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let stdout = '';
+  let stderr = '';
+  cli.stdout.on('data', (d) => (stdout += d));
+  cli.stderr.on('data', (d) => (stderr += d));
+  const exited = new Promise((resolve) => cli.on('exit', resolve));
+  try {
+    let url;
+    for (const deadline = Date.now() + 30_000; !url && Date.now() < deadline; await sleep(250))
+      url = stderr.match(/https:\/\/dex\.lab\.test\/dex\/auth\S+/)?.[0];
+    check(url, `vault login printed no Dex URL: ${stderr.slice(0, 400)}`);
+    await page.goto(url);
+    for (const deadline = Date.now() + 30_000; cli.exitCode === null && Date.now() < deadline; await sleep(250))
+      if ((await page.href()).startsWith('https://dex.lab.test/dex/auth')) await submitDex(page, USER);
+    const code = await Promise.race([exited, sleep(30_000, 'still running')]);
+    check(code === 0, `vault login -method=oidc ended with ${code}: ${stderr.slice(0, 400)}`);
+  } finally {
+    cli.kill();
+  }
+  const token = stdout.trim();
+  const oidc = await ssoxyRun(site, vaultEnv(site.url, token), withSsoxyToken(['vault', 'kv', 'get', '-format=json', 'secret/lab/database']));
+  check(oidc.code === 0 && oidc.stdout.includes('lab-db-password'), `vault kv get with the OIDC token: ${outcome(oidc)}`);
+  log('  vault login -method=oidc through ssoxy gave a token that reads the lab secrets');
+  return { denied: outcome(denied) };
+}
+
+/**
+ * What the vault CLI and the Vault MCP server do through ssoxy when configured the obvious way, with
+ * no way to send ssoxy's token: recorded, not checked.
+ */
+async function vaultNoAuthorization(site) {
+  const page = await browser.page();
+  await login(page, site);
+  await waitOnDisk(site);
+  const get = ['vault', 'kv', 'get', 'secret/lab/database'];
+  const out = {};
+  // ssoxy's token in VAULT_TOKEN, which Vault's clients send as X-Vault-Token.
+  out.cliTokenInVaultToken = outcome(await ssoxyRun(site, ['--token-env', 'VAULT_TOKEN', '--env', `VAULT_ADDR=${site.url}`], get));
+  // Vault's token in VAULT_TOKEN, and ssoxy's in a variable the CLI never reads.
+  out.cliVaultTokenAndSsoxyToken = outcome(await ssoxyRun(site, vaultEnv(site.url), get));
+  // The same, letting requests without Authorization through without the session.
+  out.cliAllowAnonymous = outcome(await ssoxyRun(site, ['--allow-anonymous', ...vaultEnv(site.url)], get));
+  const mcp = await appMcp({ ...site, app: { ...VAULT, mcp: (url) => [...vaultEnv(url), '--', 'vault-mcp-server', 'stdio'] } });
+  try {
+    const r = await mcp.call('read_secret', { mount: 'secret', path: 'lab/database' });
+    out.mcpVaultTokenAndSsoxyToken = `${r.ok ? 'ok' : 'error'}: ${r.text.slice(0, 400)}`;
+  } finally {
+    await mcp.close();
+  }
+  // The other way in: ssoxy's token as VAULT_ADDR's user info, which Go's HTTP client sends as Basic
+  // auth. It works, but Vault's client writes the URL, user info and all, into each error.
+  const inAddr = ['sh', '-c', 'VAULT_ADDR="http://ssoxy:$SSOXY_TOKEN@${VAULT_ADDR#http://}" exec "$@"', 'sh'];
+  out.cliTokenInAddr = outcome(await ssoxyRun(site, vaultEnv(site.url), [...inAddr, ...get]));
+  out.cliTokenInAddrDenied = outcome(await ssoxyRun(site, vaultEnv(site.url), [...inAddr, 'vault', 'kv', 'get', 'secret/admin/root']));
+  for (const [k, v] of Object.entries(out)) log(`  ${k}: ${v.replaceAll('\n', ' ')}`);
+  return out;
+}
+
+// Each scenario belongs to one lab: the Grafanas' (compose.yaml), Argo CD's (compose.argocd.yaml) or
+// Vault's (compose.vault.yaml).
 const SCENARIOS = {
   iap: { app: GRAFANA, run: () => toolsAndExpiry(SITES.iap) },
   sso: { app: GRAFANA, run: () => toolsAndExpiry(SITES.sso) },
@@ -725,6 +911,11 @@ const SCENARIOS = {
   // Slow, and need ARGOCD_SESSION_DURATION=6m.
   'argocd-renewal': { app: ARGOCD, slow: true, run: () => renewal(SITES.argocd) },
   'argocd-logout-after-renewal': { app: ARGOCD, slow: true, run: () => logoutAfterRenewal(SITES.argocd) },
+  vault: { app: VAULT, run: () => toolsAndExpiry(SITES.vault) },
+  'vault-mcp': { app: VAULT, run: () => toolsAndExpiry(SITES['vault-mcp']) },
+  'vault-cli': { app: VAULT, run: () => vaultCli(SITES.vault) },
+  // Runs only when named: it records, and checks nothing.
+  'vault-no-authorization': { app: VAULT, slow: true, run: () => vaultNoAuthorization(SITES.vault) },
 };
 
 /** Waits until `url` answers with a status `ok` accepts, for up to 3 minutes. */
@@ -743,6 +934,14 @@ async function ready(url, ok, headers = {}) {
 async function waitForArgocd() {
   await ready('https://dex.lab.test/dex/.well-known/openid-configuration', (s) => s === 200);
   await ready('https://argocd.lab.test/api/version', (s) => s === 200);
+}
+
+async function waitForVault() {
+  await ready('https://dex.lab.test/dex/.well-known/openid-configuration', (s) => s === 200);
+  // The IAP stand-in answers for both sites; vault-init creates the agent token last.
+  await ready('https://vault.lab.test/v1/sys/health', (s) => s === 401);
+  await ready('https://vault-mcp.lab.test/health', (s) => s === 401);
+  await ready('http://vault:8200/v1/auth/token/lookup-self', (s) => s === 200, { 'X-Vault-Token': VAULT_TOKEN });
 }
 
 async function waitForGrafanas() {
@@ -766,7 +965,7 @@ async function waitForGrafanas() {
 }
 
 async function main() {
-  const lab = { grafana: GRAFANA, argocd: ARGOCD }[process.env.SSOXY_LAB ?? 'grafana'];
+  const lab = { grafana: GRAFANA, argocd: ARGOCD, vault: VAULT }[process.env.SSOXY_LAB ?? 'grafana'];
   check(lab, `no lab named ${process.env.SSOXY_LAB}`);
   const own = Object.keys(SCENARIOS).filter((n) => SCENARIOS[n].app === lab);
   const wanted = process.argv.slice(2);

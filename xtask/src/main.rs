@@ -7,9 +7,9 @@
 //! Windows binaries, which is how CI passes in exes cross-built on a Windows runner.
 //!
 //! `cargo xtask e2e-wayland <gnome|kde> [test arguments]` runs the same tests in a Wayland desktop
-//! container, and `cargo xtask e2e-sso [--argocd] [scenarios]` runs the SSO lab: real MCP servers
-//! through `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers. See
-//! docs/e2e-tests.md.
+//! container, and `cargo xtask e2e-sso [--argocd|--vault] [scenarios]` runs the SSO lab: real MCP
+//! servers through `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers.
+//! See docs/e2e-tests.md.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -41,7 +41,7 @@ fn main() -> Result {
         (Some("e2e-sso"), first) => e2e_sso(&first.into_iter().chain(args).collect::<Vec<_>>())?,
         _ => {
             return Err(
-                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [--argocd] [scenarios]"
+                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [--argocd|--vault] [scenarios]"
                     .into(),
             );
         }
@@ -151,11 +151,16 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
 
 /// Runs the SSO lab (`e2e/sso/compose.yaml`) and returns the exit code of its runner, which runs the
 /// named scenarios (all but the slow ones when none is named). It builds a Linux `ssoxy-cookies` the
-/// way [`e2e_wayland`] builds its binaries and mounts it into the lab's client. With `--argocd` the
-/// lab is Argo CD's (`e2e/sso/compose.argocd.yaml`) instead of the Grafanas. See docs/e2e-tests.md.
+/// way [`e2e_wayland`] builds its binaries and mounts it into the lab's client. With `--argocd` or
+/// `--vault` the lab is that app's (`e2e/sso/compose.<app>.yaml`) instead of the Grafanas. See
+/// docs/e2e-tests.md.
 fn e2e_sso(args: &[String]) -> Result<i32> {
-    let argocd = args.iter().any(|a| a == "--argocd");
-    let scenarios = args.iter().filter(|a| *a != "--argocd");
+    let (labs, scenarios): (Vec<_>, Vec<_>) = args
+        .iter()
+        .partition(|a| ["--argocd", "--vault"].contains(&a.as_str()));
+    if labs.len() > 1 {
+        return Err("pick one of --argocd and --vault".into());
+    }
     let sh = Shell::new()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     sh.change_dir(root);
@@ -168,8 +173,8 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
         "ssoxy-cookies",
     )?;
     let mut files = vec![format!("{repo}/e2e/sso/compose.yaml")];
-    if argocd {
-        files.push(format!("{repo}/e2e/sso/compose.argocd.yaml"));
+    for lab in labs {
+        files.push(format!("{repo}/e2e/sso/compose.{}.yaml", &lab[2..]));
     }
     let lab = Lab {
         linux: &linux,
