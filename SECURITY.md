@@ -108,13 +108,26 @@ before anything reaches the site.
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the
   `Cookie` type leaves the value out, and logs name cookies only.
 - The cookie jar lives in memory for one run. Apart from the extension method's setup
-  ([below](#the-extension-method)), the only file ssoxy writes is a timestamp per
-  site in the OS cache directory, used to open the login page once. On Windows it also writes
-  the registry key that names its notifications, `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
+  ([below](#the-extension-method)), the only files ssoxy writes are in the OS cache directory: a
+  timestamp per site, used to open the login page once, and empty lock files, one per site for its
+  sign-in dialog and `screen.lock` for the screen methods. On Windows it also writes the registry
+  key that names its notifications, `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
 - Desktop notifications name the site and, for `ssoxy-capture`, the cookie names, never values.
-  Windows and macOS keep past notifications in their notification center.
+  Windows and macOS keep past notifications in their notification center. Dialogs name the site,
+  the login page and the browser.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
+
+### Taking the screen
+
+`ssoxy-ui` and `ssoxy-capture` type into your browser. Before they do, ssoxy asks in a dialog and
+goes ahead only on "Use the screen"; Not now, closing the dialog or no answer within a minute leaves
+the screen alone ([ADR 0011](docs/adr/0011-dialogs.md)). Not now is the default button, so a key
+pressed while the dialog appears does not agree to it. One ssoxy process drives the screen at a
+time, through a lock file in the OS cache directory. A program running as you can still answer the
+dialog, or take that lock and hold the screen methods back, as it could already type into your
+browser itself. Where no dialog can show, or with `--ask never`, ssoxy takes the screen after a
+5-second notification, as before.
 
 ### The clipboard, for the screen methods
 

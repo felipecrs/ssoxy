@@ -72,6 +72,7 @@ fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir) -> Child {
     Command::new(BIN)
         .args(["run", target, "--no-open"])
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+        .env("SSOXY_ASK", "never") // nor dialogs
         .args(["--token-env", "SSOXY_TOKEN"])
         .args(["--env", &format!("SSOXY_PROBE_URL={target}")])
         .args([
@@ -222,6 +223,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
             .env("SSOXY_ENDPOINT", home.join("host.sock"))
             .env("SSOXY_STATE_DIR", home)
             .env("SSOXY_NOTIFY", "never")
+            .env("SSOXY_ASK", "never") // nor dialogs
             .stdin(Stdio::null())
             .output()
             .unwrap()

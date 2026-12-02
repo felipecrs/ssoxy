@@ -1,9 +1,23 @@
-//! Open the login page in the browser, deduped across wrappers.
+//! Open the login page in the browser, deduped across wrappers, and guide the user through signing
+//! in.
+use crate::{
+    ask::{self, Answer, Question},
+    notify, takeover,
+    upstream::Refresh,
+};
+use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
 const COOLDOWN_SECS: i64 = 60;
+/// How long the sign-in dialog waits for Continue: time to find the window and sign in, with a
+/// second factor.
+const SIGN_IN_WITHIN: Duration = Duration::from_secs(600);
+
+/// Whether this process is guiding the user through signing in.
+static GUIDING: AtomicBool = AtomicBool::new(false);
 
 /// Runs `open` to open the login page unless another wrapper opened one for `target` within the
 /// cooldown. The method supplies `open` (which browser, which profile); `no_open` suppresses it
@@ -18,17 +32,139 @@ pub fn open_once(target: &Url, dir: Option<&Path>, no_open: bool, open: impl FnO
     true
 }
 
+/// How a method's user signs in, for the sign-in dialog.
+#[derive(Clone, Debug)]
+pub struct SignIn {
+    /// Where the login page opens, such as `Chrome`.
+    pub browser: String,
+    /// What the user does after signing in, before Continue, such as `quit Chrome`.
+    pub then: Option<String>,
+    /// A sentence on what happens after Continue, when the user has a part in it.
+    pub after: Option<String>,
+    /// Whether Continue has the method take the screen to read the session. Continue then counts
+    /// as the user's consent to it, and Enter does not press it.
+    pub takes_screen: bool,
+}
+
+impl Default for SignIn {
+    fn default() -> Self {
+        Self {
+            browser: "your browser".to_owned(),
+            then: None,
+            after: None,
+            takes_screen: false,
+        }
+    }
+}
+
+/// What [`guide`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Guide {
+    /// Another wrapper is guiding the user to sign in to the site, or did within the cooldown.
+    Elsewhere,
+    /// The dialog showed until the user signed in, gave up, or did not answer.
+    Shown,
+    /// No dialog could show. The login page opened (unless `no_open`): the caller tells the user
+    /// as ssoxy did before it asked.
+    Unshown,
+}
+
+/// Whether this process is guiding the user to sign in, in [`guide`].
+pub fn guiding() -> bool {
+    GUIDING.load(Ordering::Relaxed)
+}
+
+/// Opens the login page with `open` and asks the user in a dialog to sign in, then click
+/// Continue. Continue re-reads the session with `reread`: until it is renewed, the dialog shows
+/// again with what went wrong. One guide per site across wrappers, deduped as [`open_once`]
+/// dedupes, and the cooldown starts again when it closes, so a closed dialog does not come back
+/// at once. Blocking.
+pub fn guide(
+    target: &Url,
+    login_url: &Url,
+    dir: Option<&Path>,
+    no_open: bool,
+    how: &SignIn,
+    open: impl FnOnce(),
+    mut reread: impl FnMut() -> Refresh,
+) -> Guide {
+    let Some(_held) = hold(target, dir, "signin") else {
+        return Guide::Elsewhere;
+    };
+    if !open_once(target, dir, no_open, open) {
+        return Guide::Elsewhere;
+    }
+    GUIDING.store(true, Ordering::Relaxed);
+    let host = target.host_str().unwrap_or_default();
+    let steps = instructions(how, login_url, !no_open);
+    let (mut heading, mut text) = (format!("Sign in to {host}"), steps.clone());
+    let guided = loop {
+        // Not over another ssoxy process's takeover, where it could catch the keys it types.
+        #[cfg(not(test))]
+        drop(takeover::lock());
+        let answer = ask::question(&Question {
+            heading: &heading,
+            text: &text,
+            yes: "Continue",
+            no: "Cancel",
+            yes_by_default: !how.takes_screen,
+            warning: false,
+            wait: SIGN_IN_WITHIN,
+        });
+        match answer {
+            Some(Answer::Yes) => {}
+            Some(_) => break Guide::Shown,
+            None => break Guide::Unshown,
+        }
+        if how.takes_screen {
+            takeover::grant();
+        }
+        match reread() {
+            Refresh::Renewed => break Guide::Shown,
+            Refresh::LoggedOut => {
+                heading = format!("Still not signed in to {host}");
+                text = format!("ssoxy found no session for {host} yet. {steps}");
+            }
+            Refresh::Failed(why) | Refresh::Declined(why) => {
+                heading = format!("ssoxy could not read your session for {host}");
+                text = format!("{}.\n\nThen click Continue.", notify::capitalized(&why));
+            }
+        }
+    };
+    GUIDING.store(false, Ordering::Relaxed);
+    stamp(target, dir, "login");
+    guided
+}
+
+/// The sign-in steps, the same for every method but where and what to do after.
+fn instructions(how: &SignIn, login_url: &Url, opened: bool) -> String {
+    let then = how
+        .then
+        .as_ref()
+        .map(|t| format!(", then {t}"))
+        .unwrap_or_default();
+    let after = how
+        .after
+        .as_ref()
+        .map(|a| format!(" {a}"))
+        .unwrap_or_default();
+    let browser = &how.browser;
+    if opened {
+        format!(
+            "ssoxy opened {login_url} in {browser}. Sign in there{then}, and click Continue.{after}"
+        )
+    } else {
+        format!("Sign in at {login_url} in {browser}{then}, and click Continue.{after}")
+    }
+}
+
 /// Whether this wrapper is the first to do `what` for `target` within the cooldown, across every
 /// wrapper of the same user: a timestamp file per site and `what` under the OS cache dir (`dir`
 /// overrides it for tests). Records the claim when it wins.
 pub fn claim(target: &Url, dir: Option<&Path>, what: &str) -> bool {
-    let Some(base) = cache_base(dir) else {
+    let Some(path) = path(target, dir, what) else {
         return false;
     };
-    if std::fs::create_dir_all(&base).is_err() {
-        return false;
-    }
-    let path = base.join(format!("{}.{what}", encode_origin(target)));
     let now = now_unix();
     // shortcut: best-effort read-then-write dedupe (same-user, same-machine). A rare concurrent
     // interleaving may open two tabs; harmless. Upgrade to O_EXCL claiming if that ever bites.
@@ -39,6 +175,32 @@ pub fn claim(target: &Url, dir: Option<&Path>, what: &str) -> bool {
         return false;
     }
     std::fs::write(&path, now.to_string()).is_ok()
+}
+
+/// Starts the cooldown of `what` for `target` again, from now.
+fn stamp(target: &Url, dir: Option<&Path>, what: &str) {
+    if let Some(path) = path(target, dir, what) {
+        let _ = std::fs::write(path, now_unix().to_string());
+    }
+}
+
+/// A lock on `what` for `target` across wrappers, held until it drops; None while another holds it.
+fn hold(target: &Url, dir: Option<&Path>, what: &str) -> Option<File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path(target, dir, &format!("{what}.lock"))?)
+        .ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+/// The file for `what` for `target`, its directory created.
+fn path(target: &Url, dir: Option<&Path>, what: &str) -> Option<PathBuf> {
+    let base = cache_base(dir)?;
+    std::fs::create_dir_all(&base).ok()?;
+    Some(base.join(format!("{}.{what}", encode_origin(target))))
 }
 
 /// `dir` if given, else `<cache>/ssoxy`.
@@ -64,4 +226,88 @@ fn now_unix() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ask::tests::{answering, asked};
+
+    fn run_guide(dir: &Path, how: &SignIn, rereads: &mut Vec<Refresh>) -> Guide {
+        let target = Url::parse("https://app.test/api").unwrap();
+        let login = Url::parse("https://app.test/login").unwrap();
+        guide(
+            &target,
+            &login,
+            Some(dir),
+            false,
+            how,
+            || {},
+            || rereads.remove(0),
+        )
+    }
+
+    #[test]
+    fn continue_rereads_until_the_session_is_back() {
+        answering(&[Answer::Yes, Answer::Yes, Answer::Yes]);
+        let dir = tempfile::tempdir().unwrap();
+        let how = SignIn {
+            browser: "Chrome".into(),
+            then: Some("quit Chrome".into()),
+            ..SignIn::default()
+        };
+        let mut rereads = vec![
+            Refresh::LoggedOut,
+            Refresh::Failed("quit Chrome first".into()),
+            Refresh::Renewed,
+        ];
+        assert_eq!(run_guide(dir.path(), &how, &mut rereads), Guide::Shown);
+        assert!(rereads.is_empty());
+        assert_eq!(
+            asked(),
+            [
+                "Sign in to app.test: ssoxy opened https://app.test/login in Chrome. Sign in \
+                 there, then quit Chrome, and click Continue.",
+                "Still not signed in to app.test: ssoxy found no session for app.test yet. ssoxy \
+                 opened https://app.test/login in Chrome. Sign in there, then quit Chrome, and \
+                 click Continue.",
+                "ssoxy could not read your session for app.test: Quit Chrome first.\n\nThen \
+                 click Continue.",
+            ]
+        );
+        assert!(!guiding());
+    }
+
+    #[test]
+    fn one_guide_per_site_and_minute() {
+        answering(&[Answer::No]);
+        let dir = tempfile::tempdir().unwrap();
+        let how = SignIn::default();
+        assert_eq!(run_guide(dir.path(), &how, &mut vec![]), Guide::Shown);
+        // Cancelled: the next expiry within the cooldown leaves the user alone.
+        assert_eq!(run_guide(dir.path(), &how, &mut vec![]), Guide::Elsewhere);
+        assert_eq!(asked().len(), 1);
+    }
+
+    #[test]
+    fn a_guide_open_elsewhere_holds_the_site() {
+        answering(&[]);
+        let dir = tempfile::tempdir().unwrap();
+        let target = Url::parse("https://app.test/").unwrap();
+        let _other = hold(&target, Some(dir.path()), "signin").unwrap();
+        assert_eq!(
+            run_guide(dir.path(), &SignIn::default(), &mut vec![]),
+            Guide::Elsewhere
+        );
+    }
+
+    #[test]
+    fn without_a_dialog_the_caller_tells_the_user() {
+        answering(&[]);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            run_guide(dir.path(), &SignIn::default(), &mut vec![]),
+            Guide::Unshown
+        );
+    }
 }

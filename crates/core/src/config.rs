@@ -1,7 +1,7 @@
 //! Reusable CLI argument groups, shared by every method binary. Each binary defines its own
 //! `Cli`/`Command` (its method's subcommands and flags differ) and flattens these groups into it.
 //! Owned by the lead.
-use crate::notify::Notify;
+use crate::{ask::Ask, notify::Notify};
 use clap::{Args, ValueEnum};
 use url::Url;
 
@@ -65,6 +65,10 @@ pub struct RunArgs {
     /// stderr gets every message either way.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     pub notify: Notify,
+    /// Native dialogs: ask before ssoxy takes the keyboard and mouse, and guide you through signing
+    /// in. `auto` turns them off when `CI` is set or no dialog can show; then ssoxy notifies instead.
+    #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]
+    pub ask: Ask,
     /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable. Hidden.
     #[arg(long = "seed-cookie", value_name = "NAME=VALUE", hide = true)]
     pub seed_cookie: Vec<String>,

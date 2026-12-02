@@ -1,0 +1,182 @@
+//! Before a screen method (`ssoxy-ui`, `ssoxy-capture`) takes the keyboard and mouse: one ssoxy
+//! process at a time, and only once the user agreed in a dialog. See docs/adr/0011-dialogs.md.
+use crate::{
+    ask::{self, Answer, Question},
+    notify,
+};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// How long the question waits for an answer; no answer counts as Not now.
+const ANSWER_WITHIN: Duration = Duration::from_secs(60);
+/// After a Not now, how long a takeover fails at once instead of asking again: the once-a-minute
+/// rhythm of ssoxy's other prompts, so a client retrying in a loop cannot pop a dialog per call.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(60);
+/// How long a takeover waits for another ssoxy process to give the screen back: its question and
+/// a few reads.
+const WAIT_FOR_SCREEN: Duration = Duration::from_secs(180);
+
+/// When the user last declined, in this process.
+static DECLINED: Mutex<Option<Instant>> = Mutex::new(None);
+/// Whether the user just agreed to a takeover in another dialog (the sign-in guide's Continue).
+static GRANTED: AtomicBool = AtomicBool::new(false);
+
+/// The screen, held: no other ssoxy process takes it until this drops.
+pub struct Screen(#[allow(dead_code)] Option<File>);
+
+/// Waits for any other ssoxy process to finish with the screen, and holds it. Without a cache
+/// directory to lock in, it goes ahead unlocked, as ssoxy did before it locked.
+pub fn lock() -> anyhow::Result<Screen> {
+    let Some(dir) = dirs::cache_dir().map(|d| d.join("ssoxy")) else {
+        return Ok(Screen(None));
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    lock_in(&dir, WAIT_FOR_SCREEN)
+}
+
+fn lock_in(dir: &Path, wait: Duration) -> anyhow::Result<Screen> {
+    let Ok(file) = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("screen.lock"))
+    else {
+        return Ok(Screen(None));
+    };
+    let deadline = Instant::now() + wait;
+    let mut told = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Screen(Some(file))),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                if !std::mem::replace(&mut told, true) {
+                    eprintln!("ssoxy: waiting for another ssoxy process to finish with the screen");
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(TryLockError::WouldBlock) => anyhow::bail!(
+                "another ssoxy process kept the screen for {} seconds; retry once it is done",
+                wait.as_secs()
+            ),
+            // A file system without locks: go ahead, as ssoxy did before it locked.
+            Err(TryLockError::Error(_)) => return Ok(Screen(None)),
+        }
+    }
+}
+
+/// The user declined a takeover: the method left the screen alone.
+#[derive(Debug)]
+pub struct Declined(pub String);
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Declined {}
+
+/// Asks whether the method may take the screen to do `what` (such as `read https://app.test`),
+/// with `text` saying what it does there. Call it holding the [`lock`]. Returns whether the user
+/// answered a dialog. Without one, it shows `heads_up` and counts down as before
+/// ([`notify::heads_up`]) and returns false. Blocking.
+pub fn consent(what: &str, text: &str, heads_up: &str) -> Result<bool, Declined> {
+    if GRANTED.swap(false, Ordering::Relaxed) {
+        return Ok(true);
+    }
+    let program = notify::program();
+    let not_now = |when: &str| {
+        Declined(format!(
+            "{program} did not {what}: {when} it asked to use your screen. It asks again on a \
+             request a minute later"
+        ))
+    };
+    let mut declined = DECLINED.lock().unwrap_or_else(|e| e.into_inner());
+    if declined.is_some_and(|at| at.elapsed() < ASK_AGAIN_AFTER) {
+        return Err(not_now("you chose Not now when"));
+    }
+    let heading = format!("Can {program} use your screen?");
+    let answer = ask::question(&Question {
+        heading: &heading,
+        text,
+        yes: "Use the screen",
+        no: "Not now",
+        yes_by_default: false,
+        warning: true,
+        wait: ANSWER_WITHIN,
+    });
+    match answer {
+        Some(Answer::Yes) => Ok(true),
+        None => {
+            notify::heads_up(heads_up);
+            Ok(false)
+        }
+        Some(answer) => {
+            *declined = Some(Instant::now());
+            eprintln!("ssoxy: left the screen alone, as you answered");
+            Err(not_now(if answer == Answer::No {
+                "you chose Not now when"
+            } else {
+                "nobody answered within a minute when"
+            }))
+        }
+    }
+}
+
+/// The user just agreed to the next takeover in another dialog: [`consent`] lets it through
+/// without asking again.
+pub fn grant() {
+    GRANTED.store(true, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ask::tests::{answering, asked};
+
+    /// The tests below share the process-wide answers.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn one_process_at_a_time_holds_the_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = lock_in(dir.path(), Duration::ZERO).unwrap();
+        assert!(held.0.is_some());
+        let e = lock_in(dir.path(), Duration::from_millis(300))
+            .err()
+            .expect("a second holder waits, then gives up");
+        assert!(e.to_string().contains("another ssoxy process"), "{e}");
+        drop(held);
+        assert!(lock_in(dir.path(), Duration::ZERO).unwrap().0.is_some());
+    }
+
+    #[test]
+    fn a_not_now_holds_for_a_minute_without_asking_again() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        answering(&[Answer::No, Answer::Yes]);
+        *DECLINED.lock().unwrap() = None;
+        let e = consent("read S", "text", "heads-up").unwrap_err();
+        assert!(e.0.contains("did not read S: you chose Not now"), "{}", e.0);
+        assert!(consent("read S", "text", "heads-up").is_err());
+        assert_eq!(asked().len(), 1, "the second call fails without a dialog");
+        // A minute on, it asks again.
+        *DECLINED.lock().unwrap() = Some(Instant::now() - ASK_AGAIN_AFTER);
+        assert!(consent("read S", "text", "heads-up").unwrap());
+        assert_eq!(asked().len(), 2);
+    }
+
+    #[test]
+    fn a_grant_lets_one_takeover_through_unasked() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        answering(&[Answer::No]);
+        *DECLINED.lock().unwrap() = None;
+        grant();
+        assert!(consent("read S", "text", "heads-up").unwrap());
+        assert!(asked().is_empty());
+        assert!(consent("read S", "text", "heads-up").is_err(), "only one");
+        *DECLINED.lock().unwrap() = None;
+    }
+}

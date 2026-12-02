@@ -29,6 +29,8 @@ fn args(target: &str, state: &std::path::Path, command: &[&str]) -> RunArgs {
         "--no-open",
         "--notify",
         "never",
+        "--ask",
+        "never",
         "--state-dir",
         state,
         "--",

@@ -6,6 +6,7 @@
 //! SSE / streamable-HTTP work. The cookie-replay backend lives behind the seam, so a method that
 //! proxies through the browser plugs in without touching this loop.
 use crate::{
+    ask,
     config::RunArgs,
     expiry::{
         detect::{self, Observed, Verdict},
@@ -59,6 +60,14 @@ pub struct Proxy {
     pub port: u16,
     pub secret: String,
     _task: tokio::task::JoinHandle<()>,
+    sign_in: Box<dyn Fn(String) -> bool + Send + Sync>,
+}
+
+impl Proxy {
+    /// Guides the user through signing in, as an expired session does: see [`guide`].
+    pub fn sign_in(&self, fallback: String) -> bool {
+        (self.sign_in)(fallback)
+    }
 }
 
 /// Bind 127.0.0.1:args.port, spawn the accept loop, return once listening.
@@ -93,6 +102,7 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         csrf: Default::default(),
     });
 
+    let guided = Arc::clone(&state);
     let task = tokio::spawn(async move {
         loop {
             let (stream, _peer) = match listener.accept().await {
@@ -120,7 +130,36 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         port,
         secret,
         _task: task,
+        sign_in: Box::new(move |fallback| guide(&guided, fallback)),
     })
+}
+
+/// When dialogs are on, opens the login page and guides the user through signing in, on a thread
+/// of its own ([`login::guide`]), and returns true. When they are off it returns false, and the
+/// caller tells the user as before. `fallback` is that notice, for a dialog that could not show.
+fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
+    if !ask::available() {
+        return false;
+    }
+    let state = Arc::clone(state);
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let args = &state.args;
+        let login_url = args.login_url.as_ref().unwrap_or(&state.target);
+        let guided = login::guide(
+            &state.target,
+            login_url,
+            args.state_dir.as_deref(),
+            args.no_open,
+            &state.upstream.sign_in(),
+            || state.upstream.open_login(login_url),
+            || runtime.block_on(state.upstream.reread()),
+        );
+        if guided == login::Guide::Unshown {
+            notify::tell("needs you to log in", &fallback);
+        }
+    });
+    true
 }
 
 /// How long to wait after a failed accept. A connection reset or aborted before it was accepted is
@@ -446,6 +485,8 @@ async fn handle<U: Upstream>(
         // unread, and streams through if it is passed on after all.
         let failed = match retried {
             true => None,
+            // The user is signing in through ssoxy's dialog, whose Continue reads the session.
+            false if login::guiding() => None,
             false => match state.upstream.refresh(sent).await {
                 Refresh::Renewed => {
                     // A new session wants a new token.
@@ -454,6 +495,15 @@ async fn handle<U: Upstream>(
                 }
                 Refresh::LoggedOut => None,
                 Refresh::Failed(why) => Some(why),
+                // The user said no to the screen just now: nothing to notify or open.
+                Refresh::Declined(why) => {
+                    return Ok(answer(
+                        json,
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "screen_declined",
+                        &format!("ssoxy: {why}"),
+                    ));
+                }
             },
         };
         let dir = state.args.state_dir.as_deref();
@@ -503,6 +553,33 @@ async fn handle<U: Upstream>(
             ));
         }
         // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.
+        let notice = |opened: bool| {
+            format!(
+                "session for {} expired: log in in your browser{}, then retry",
+                state.target_origin,
+                if opened {
+                    " (ssoxy is opening the login page)"
+                } else {
+                    ""
+                }
+            )
+        };
+        if guide(&state, notice(!state.args.no_open)) {
+            eprintln!(
+                "ssoxy: session for {} expired: sign in as ssoxy's dialog asks, then retry",
+                state.target_origin
+            );
+            return Ok(answer(
+                json,
+                StatusCode::UNAUTHORIZED,
+                "session_expired",
+                &format!(
+                    "ssoxy: the session for {} expired; sign in at {login_url} as ssoxy's dialog \
+                     asks, then retry",
+                    state.target_origin
+                ),
+            ));
+        }
         let expired = format!(
             "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry",
             state.target_origin
@@ -513,15 +590,7 @@ async fn handle<U: Upstream>(
             let state = Arc::clone(&state);
             tokio::task::spawn_blocking(move || state.upstream.open_login(&login_url));
         });
-        let msg = format!(
-            "session for {} expired: log in in your browser{}, then retry",
-            state.target_origin,
-            if opened {
-                " (ssoxy is opening the login page)"
-            } else {
-                ""
-            }
-        );
+        let msg = notice(opened);
         // Only the wrapper that won the login dedupe notifies, so one expiry is one
         // notification however many requests and wrappers hit it.
         if opened {

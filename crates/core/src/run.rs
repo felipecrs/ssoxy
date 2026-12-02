@@ -2,11 +2,13 @@
 //! A method binary parses its CLI, builds its [`Upstream`] (or [`CookieSource`]) and hands off
 //! here. OWNER: proxy worker (lead).
 use crate::{
+    ask,
     config::RunArgs,
     cookie::{Cookie, CookieSource, Found, NoCookies},
     expiry::login,
     notify, proxy,
-    upstream::{CookieReplayUpstream, Upstream},
+    takeover::Declined,
+    upstream::{CookieReplayUpstream, Refresh, Upstream},
 };
 use anyhow::{Context, Result, bail};
 use std::process::{ExitCode, ExitStatus};
@@ -50,8 +52,40 @@ pub fn exit(result: Result<u8>) -> ExitCode {
 /// the process exit code.
 pub async fn run<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
     notify::init(args.notify);
+    ask::init(args.ask);
     ensure_target_reachable(&args)?;
-    serve(args, upstream).await
+    serve(args, upstream, None).await
+}
+
+/// [`run`] for a method that found the user signed out before it started, with dialogs on
+/// ([`ask::available`]): it starts anyway and guides the user through signing in. `why` is the
+/// [`NoCookies`] it found.
+pub async fn run_signed_out<U: Upstream>(
+    args: RunArgs,
+    upstream: U,
+    why: anyhow::Error,
+) -> Result<u8> {
+    notify::init(args.notify);
+    ask::init(args.ask);
+    ensure_target_reachable(&args)?;
+    eprintln!("ssoxy: {why:#}. {MEANWHILE}");
+    let fallback = signed_out_notice(&why, &args);
+    serve(args, upstream, Some(fallback)).await
+}
+
+const MEANWHILE: &str = "The command runs meanwhile, and its requests get 401 until ssoxy reads \
+                         your session; no restart needed.";
+
+/// The notice for a user who must sign in before the first request can work, when no dialog can
+/// guide them. The error's first line says how to log in for this method (in which browser or
+/// window, and whether to quit or close it after).
+fn signed_out_notice(why: &anyhow::Error, args: &RunArgs) -> String {
+    let opened = if args.no_open {
+        ""
+    } else {
+        " ssoxy opened the login page."
+    };
+    format!("{}{opened} {MEANWHILE}", notify::first_line(why))
 }
 
 /// Run a command against a loopback proxy that replays the cookies `source` supplies. The startup
@@ -60,6 +94,7 @@ pub async fn run<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
 /// process exit code.
 pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>) -> Result<u8> {
     notify::init(args.notify);
+    ask::init(args.ask);
     // Fail before touching any cookie if the command would never reach the proxy.
     ensure_target_reachable(&args)?;
 
@@ -79,6 +114,10 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     // finds the session, so an MCP host keeps the server instead of marking it failed. Any other
     // failure (a locked store, a keychain prompt, an unknown profile) needs a fix the login page
     // does not bring, so it stops ssoxy here.
+    // With dialogs on, the proxy guides a signed-out user once it runs; this is the notice for a
+    // dialog that could not show. A declined read starts the jar empty as well.
+    let mut sign_in = None;
+    let mut declined = None;
     let seed = {
         let s = source.clone();
         let t = target.clone();
@@ -98,6 +137,11 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
                 }
                 found.cookies
             }
+            Err(e) if e.is::<NoCookies>() && source.start_logged_out() && ask::available() => {
+                eprintln!("ssoxy: {e:#}. {MEANWHILE}");
+                sign_in = Some(signed_out_notice(&e, &args));
+                Vec::new()
+            }
             Err(e) if e.is::<NoCookies>() => {
                 let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
                 let first =
@@ -107,40 +151,44 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
                 if !source.start_logged_out() {
                     return Err(e);
                 }
-                let meanwhile = "The command runs meanwhile, and its requests get 401 until ssoxy \
-                                 reads your session; no restart needed.";
-                eprintln!("ssoxy: {e:#}. {meanwhile}");
+                eprintln!("ssoxy: {e:#}. {MEANWHILE}");
                 // One notification however many wrappers start logged out together, as for an
-                // expiry. The source's first line says how to log in for this method (in which
-                // browser or window, and whether to quit or close it after).
+                // expiry.
                 if first {
-                    let opened = if args.no_open {
-                        ""
-                    } else {
-                        " ssoxy opened the login page."
-                    };
-                    notify::desktop(
-                        "needs you to log in",
-                        &format!("{}{opened} {meanwhile}", notify::first_line(&e)),
-                    );
+                    notify::desktop("needs you to log in", &signed_out_notice(&e, &args));
                 }
+                Vec::new()
+            }
+            // The user said no to the screen: start without a session, as when logged out, and
+            // ask again on a request.
+            Err(e) if e.is::<Declined>() => {
+                eprintln!("ssoxy: {e:#}. The command runs meanwhile.");
+                declined = Some(e.to_string());
                 Vec::new()
             }
             Err(e) => return Err(e),
         }
     };
 
-    let upstream = CookieReplayUpstream::new(target, seed, source)?;
-    serve(args, upstream).await
+    let mut upstream = CookieReplayUpstream::new(target, seed, source)?;
+    if let Some(why) = declined {
+        upstream = upstream.started(Refresh::Declined(why)).await;
+    }
+    serve(args, upstream, sign_in).await
 }
 
 /// Start the proxy, spawn the child pointed at it, and wait for it to exit or for a shutdown signal.
-async fn serve<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
+/// With `sign_in`, the user is signed out: the proxy guides them, with that notice for a dialog that
+/// could not show.
+async fn serve<U: Upstream>(args: RunArgs, upstream: U, sign_in: Option<String>) -> Result<u8> {
     let target = args.target.clone();
     let origin = target.origin().ascii_serialization();
 
     let secret = random_secret();
     let proxy = proxy::start(&args, upstream, secret.clone()).await?;
+    if let Some(fallback) = sign_in {
+        proxy.sign_in(fallback);
+    }
     let local_url = format!("http://127.0.0.1:{}", proxy.port);
 
     // Listen before the child exists: a signal that lands right after the spawn would otherwise

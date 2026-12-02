@@ -23,7 +23,9 @@ use hyper::{
     Method, StatusCode,
     header::{self, HeaderMap, HeaderValue},
 };
+use ssoxy_core::expiry::login::SignIn;
 use ssoxy_core::notify;
+use ssoxy_core::takeover::{self, Declined};
 use ssoxy_core::upstream::{BoxErr, RespBody, Upstream, UpstreamRequest, UpstreamResponse};
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,6 +60,24 @@ impl ScreenUpstream {
     /// What the heads-up and the done report name: the target and the browser.
     fn site(&self) -> String {
         format!("{} in {}", self.target_origin, self.opts.browser.name())
+    }
+
+    /// What the question before a run of reads says ssoxy-ui does with the screen.
+    fn takeover(&self) -> String {
+        let (site, browser) = (&self.target_origin, self.opts.browser.name());
+        if self.opts.launch {
+            format!(
+                "To read {site}, ssoxy-ui will open a {browser} window and type into it, a few \
+                 seconds per page. Don't type or click until it says it's done."
+            )
+        } else {
+            format!(
+                "To read {site}, ssoxy-ui will type into the {browser} window in front, a few \
+                 seconds per page. After you click Use the screen, click into a {browser} window \
+                 within {} seconds, then don't type or click until it says it's done.",
+                notify::COUNTDOWN.as_secs()
+            )
+        }
     }
 }
 
@@ -140,17 +160,25 @@ impl Upstream for ScreenUpstream {
         // gate stays shut until the browser is free, and a heads-up always gets its report.
         let mut takeover = Arc::clone(&self.gate).lock_owned().await;
         let (opts, site, path) = (self.opts.clone(), self.site(), req.path_and_query);
+        let (what, question) = (format!("read {}", self.target_origin), self.takeover());
         let (gate, runtime) = (Arc::clone(&self.gate), tokio::runtime::Handle::current());
         // fetch drives the browser and reads the body back; both block, so run it off the async
         // runtime. A logged-out read becomes a 401 so the proxy runs its expiry path (refresh, then
         // open the login page); an unreadable one propagates as an error, which the proxy answers
         // 502 with the message, rather than inventing a body.
         let fetched = tokio::task::spawn_blocking(move || {
+            // One ssoxy process on the screen at a time, and a run of reads only once the user
+            // agreed: a declined one reads nothing and leaves the tally at zero, so it asks again.
+            let _screen = takeover::lock()?;
             if takeover.reads == 0 {
-                notify::heads_up(&format!(
+                let heads_up = format!(
                     "about to type into the browser to read {site}; leave the keyboard and mouse \
                      alone until ssoxy says it is done"
-                ));
+                );
+                // In attach mode the user brings the browser to the front once they answered.
+                if takeover::consent(&what, &question, &heads_up)? && !opts.launch {
+                    std::thread::sleep(notify::COUNTDOWN);
+                }
             }
             let fetched = screen::fetch(&url, &opts);
             if let Err(e) = &fetched {
@@ -171,6 +199,15 @@ impl Upstream for ScreenUpstream {
         })
         .await
         .map_err(|e| anyhow!("the screen read task panicked: {e}"))?;
+        // Not now: a 503 that says so, rather than the 502 of a read that failed.
+        if let Err(e) = &fetched
+            && e.is::<Declined>()
+        {
+            return Ok(text(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &format!("ssoxy: {e}"),
+            ));
+        }
         Ok(match fetched? {
             screen::Fetched::Body(body) => json_ok(body),
             screen::Fetched::LoggedOut => logged_out(),
@@ -182,6 +219,14 @@ impl Upstream for ScreenUpstream {
     fn open_login(&self, login_url: &Url) {
         let profile = self.opts.user_data_dir.as_deref();
         ssoxy_core::browser::open(self.opts.browser, login_url, profile);
+    }
+
+    /// Continue only closes the dialog: the next read asks for the screen as every run does.
+    fn sign_in(&self) -> SignIn {
+        SignIn {
+            browser: self.opts.browser.name().to_owned(),
+            ..SignIn::default()
+        }
     }
 }
 

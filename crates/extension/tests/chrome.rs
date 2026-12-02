@@ -20,6 +20,7 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
     Command::new(BIN)
         .args(args)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+        .env("SSOXY_ASK", "never") // nor dialogs
         .env("SSOXY_STATE_DIR", home)
         .env("XDG_CONFIG_HOME", home) // Linux: the host manifest
         .env("XDG_DATA_HOME", home) // Linux: the extension

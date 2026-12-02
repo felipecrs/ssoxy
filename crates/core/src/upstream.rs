@@ -5,8 +5,10 @@
 //! [`CookieSource`]. Methods that proxy through the browser itself implement [`Upstream`] directly.
 use crate::{
     cookie::{Cookie, CookieSource, NoCookies, REREAD_AFTER},
+    expiry::login::SignIn,
     jar::Jar,
     notify,
+    takeover::Declined,
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -68,6 +70,18 @@ pub trait Upstream: Send + Sync + 'static {
     fn open_login(&self, login_url: &url::Url) {
         let _ = open::that(login_url.as_str());
     }
+
+    /// How the user signs in, for the sign-in dialog. The default opens the system's browser.
+    fn sign_in(&self) -> SignIn {
+        SignIn::default()
+    }
+
+    /// Re-read the session now, after the user said in the sign-in dialog that they signed in.
+    /// The default has nothing to read and calls it renewed, which suits a backend that proxies
+    /// through a live browser: its next request uses the new session.
+    fn reread(&self) -> impl Future<Output = Refresh> + Send {
+        async { Refresh::Renewed }
+    }
 }
 
 /// What [`Upstream::refresh`] found, which decides what the proxy does about an expired session.
@@ -80,10 +94,13 @@ pub enum Refresh {
     /// Reading it failed for another reason (a locked keychain, a dialog to allow, a browser to
     /// quit), which the login page would not fix. Holds the error's first line, which names the fix.
     Failed(String),
+    /// The read needed the screen and the user said no ([`Declined`]); holds why.
+    Declined(String),
 }
 
 /// Core's built-in [`Upstream`]: replay cookies from a [`CookieSource`] through a normal HTTP
 /// client. Shared by every cookie-extracting method; the method differs only in the source.
+#[derive(Clone)]
 pub struct CookieReplayUpstream {
     target: Url,
     /// `scheme://host[:port]` of the target, with no trailing slash.
@@ -118,6 +135,12 @@ impl CookieReplayUpstream {
             source,
             last_refresh: Arc::new(tokio::sync::Mutex::new(Some((Instant::now(), startup)))),
         })
+    }
+
+    /// The startup read's outcome, when it was not what the seed says: the user declined it.
+    pub(crate) async fn started(self, outcome: Refresh) -> Self {
+        *self.last_refresh.lock().await = Some((Instant::now(), outcome));
+        self
     }
 }
 
@@ -194,7 +217,7 @@ impl Upstream for CookieReplayUpstream {
         // browser-driven source each call launches a browser and may pop an Allow dialog, so a
         // burst of concurrent or rapid failures must not each start one. The mutex serializes the
         // reads, and within the source's gap later callers reuse the last outcome instead.
-        let mut last = Arc::clone(&self.last_refresh).lock_owned().await;
+        let last = Arc::clone(&self.last_refresh).lock_owned().await;
         let gap = self.source.reread_after();
         if let Some((when, outcome)) = &*last
             && let Some(left) = gap.checked_sub(when.elapsed()).filter(|l| !l.is_zero())
@@ -218,6 +241,29 @@ impl Upstream for CookieReplayUpstream {
             }
             return outcome;
         }
+        self.read(last).await
+    }
+
+    fn open_login(&self, login_url: &Url) {
+        self.source.open_login(login_url);
+    }
+
+    fn sign_in(&self) -> SignIn {
+        self.source.sign_in()
+    }
+
+    async fn reread(&self) -> Refresh {
+        let last = Arc::clone(&self.last_refresh).lock_owned().await;
+        self.read(last).await
+    }
+}
+
+impl CookieReplayUpstream {
+    /// Reads the session and records the outcome in `last`, the gate [`Upstream::refresh`] holds.
+    async fn read(
+        &self,
+        mut last: tokio::sync::OwnedMutexGuard<Option<(Instant, Refresh)>>,
+    ) -> Refresh {
         // The read runs in a task of its own that records its outcome, holding the gate until it
         // has. If the request that triggered it is cancelled mid-read (hyper drops the handler
         // once the client hangs up), the read still finishes, and the next caller waits for it and
@@ -232,10 +278,6 @@ impl Upstream for CookieReplayUpstream {
         read.await.unwrap_or_else(|e| {
             Refresh::Failed(format!("re-reading the session stopped unexpectedly: {e}"))
         })
-    }
-
-    fn open_login(&self, login_url: &Url) {
-        self.source.open_login(login_url);
     }
 }
 
@@ -271,6 +313,8 @@ async fn read_session(
             eprintln!("ssoxy: could not re-read the session for {origin}: {e:#}");
             if e.is::<NoCookies>() {
                 Refresh::LoggedOut
+            } else if e.is::<Declined>() {
+                Refresh::Declined(e.to_string())
             } else {
                 Refresh::Failed(notify::first_line(&e))
             }

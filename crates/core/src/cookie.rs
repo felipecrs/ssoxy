@@ -52,6 +52,10 @@ pub trait CookieSource: Send + Sync + 'static {
     fn open_login(&self, login_url: &Url) {
         let _ = open::that(login_url.as_str());
     }
+    /// How the user signs in, for the sign-in dialog: in which browser, and what to do after.
+    fn sign_in(&self) -> crate::expiry::login::SignIn {
+        crate::expiry::login::SignIn::default()
+    }
 
     /// Whether core starts the command when the first read finds no session, answering 401 until a
     /// later read finds one. A source whose every read is a burden on the user can stop instead.

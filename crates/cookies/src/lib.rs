@@ -56,6 +56,16 @@ impl CookieSource for RookieSource {
     fn open_login(&self, login_url: &Url) {
         ssoxy_core::browser::open(self.src.browser, login_url, None);
     }
+
+    fn sign_in(&self) -> ssoxy_core::expiry::login::SignIn {
+        let name = self.src.browser.name();
+        ssoxy_core::expiry::login::SignIn {
+            browser: name.to_owned(),
+            // The browser holds its cookie database locked while it runs (see load_for).
+            then: cfg!(windows).then(|| format!("quit {name}")),
+            ..Default::default()
+        }
+    }
 }
 
 /// Reads the cookie store of the browser named in `src` and returns exactly the cookies it would

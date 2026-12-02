@@ -22,7 +22,8 @@ pub use capture::CaptureOptions;
 use anyhow::Result;
 use capture::Captured;
 use ssoxy_core::cookie::{CookieSource, Found, NoCookies};
-use ssoxy_core::notify;
+use ssoxy_core::expiry::login::SignIn;
+use ssoxy_core::{ask, notify, takeover};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use url::Url;
@@ -48,10 +49,22 @@ impl CookieSource for CaptureSource {
         let first = !self.captured.swap(true, Ordering::Relaxed);
         let site = self.opts.capture_url.origin().ascii_serialization();
         let name = self.opts.browser.name();
-        notify::heads_up(&format!(
-            "about to type into {name} for a few seconds to copy your {site} session; leave the \
-             keyboard and mouse alone until ssoxy says it is done"
-        ));
+        // One ssoxy process on the screen at a time, and only once the user agreed. A Not now
+        // reaches core as `Declined`: at start ssoxy runs without a session, later the request
+        // that needed one fails, and either way the next one asks again a minute on.
+        let _screen = takeover::lock()?;
+        takeover::consent(
+            &format!("copy your {site} session"),
+            &format!(
+                "To copy your {site} session, ssoxy-capture will open a {name} window with \
+                 DevTools and copy the request DevTools shows, for about {CAPTURE_SECS} seconds. \
+                 Don't type or click until it says it's done."
+            ),
+            &format!(
+                "about to type into {name} for a few seconds to copy your {site} session; leave \
+                 the keyboard and mouse alone until ssoxy says it is done"
+            ),
+        )?;
         let found = self.copy(target);
         match &found {
             // At start core prints the same names on stderr ("sending N cookie(s)"), so only the
@@ -69,10 +82,24 @@ impl CookieSource for CaptureSource {
         capture::open_login(&self.opts, login_url);
     }
 
-    /// Every read takes the keyboard, so with no session at start ssoxy stops (ADR 0007) rather
-    /// than run a command whose requests would capture again.
+    /// Continue captures right away, so it counts as the user's consent, and the dialog says so.
+    fn sign_in(&self) -> SignIn {
+        SignIn {
+            browser: self.opts.browser.name().to_owned(),
+            after: Some(format!(
+                "ssoxy-capture then uses your screen for about {CAPTURE_SECS} seconds to copy the \
+                 session: don't type or click until it says it's done."
+            )),
+            takes_screen: true,
+            ..SignIn::default()
+        }
+    }
+
+    /// Every read takes the keyboard, so with no session at start and no dialog to guide the user,
+    /// ssoxy stops (ADR 0007) rather than run a command whose requests would capture again. With
+    /// one, the capture waits for the user's Continue.
     fn start_logged_out(&self) -> bool {
-        false
+        ask::available()
     }
 
     /// A capture takes the keyboard for a few seconds: a logged-out session must not take it back
@@ -81,6 +108,10 @@ impl CookieSource for CaptureSource {
         Duration::from_secs(60)
     }
 }
+
+/// About how long a capture holds the screen, which the questions quote: ADR 0007 measured 4 to 7
+/// seconds.
+const CAPTURE_SECS: u64 = 10;
 
 /// The done report: the takeaway first, since a notification cuts long text, then the cookie names,
 /// never their values.

@@ -57,12 +57,17 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Run(cmd) => runtime()?.block_on(async move {
             // Before the connection, whose refusal the user must fix (core's run sets it again).
             ssoxy_core::notify::init(cmd.run.notify);
+            ssoxy_core::ask::init(cmd.run.ask);
             // Fail before the "Allow remote debugging?" dialog if the command would never reach
             // the proxy.
             ssoxy_core::run::ensure_target_reachable(&cmd.run)?;
-            let relay = Arc::new(connect(cmd.browser, &cmd.run.target).await?);
+            let (relay, signed_out) = connect(cmd.browser, &cmd.run.target).await?;
+            let relay = Arc::new(relay);
             let upstream = BrowserUpstream::new(&cmd.run.target, relay.clone());
-            let code = ssoxy_core::run::run(cmd.run, upstream).await;
+            let code = match signed_out {
+                Some(why) => ssoxy_core::run::run_signed_out(cmd.run, upstream, why).await,
+                None => ssoxy_core::run::run(cmd.run, upstream).await,
+            };
             relay.close().await;
             code
         }),

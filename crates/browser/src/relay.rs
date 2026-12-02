@@ -122,7 +122,9 @@ struct Tab {
 
 /// Checks the policies, connects (the user clicks Allow once), and attaches to a tab on the
 /// target's origin, so a missing session shows before the command starts.
-pub async fn connect(browser: BrowserKind, target: &Url) -> Result<Relay> {
+/// The relay, and the [`NoCookies`] error when the tab found the user logged out, which stops ssoxy
+/// unless a dialog can guide the user.
+pub async fn connect(browser: BrowserKind, target: &Url) -> Result<(Relay, Option<anyhow::Error>)> {
     tokio::task::spawn_blocking(move || cdp::check_policies(browser))
         .await
         .context("policy check panicked")??;
@@ -145,8 +147,11 @@ pub async fn connect(browser: BrowserKind, target: &Url) -> Result<Relay> {
         root: target.join("/").unwrap_or_else(|_| target.clone()),
         tab: tokio::sync::Mutex::new(None),
     };
-    relay.session().await?;
-    Ok(relay)
+    match relay.session().await {
+        // Logged out, with a dialog to guide the user: start, and ssoxy guides them (main.rs).
+        Err(e) if e.is::<NoCookies>() && ssoxy_core::ask::available() => Ok((relay, Some(e))),
+        r => r.map(|_| (relay, None)),
+    }
 }
 
 impl Relay {

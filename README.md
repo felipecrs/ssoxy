@@ -63,20 +63,24 @@ ssoxy stops before it starts the command, with an error that says what to do, wh
 - the browser's cookie store cannot be read, or more than one of its profiles has cookies for
   the site (choose one with `--profile`). The error lists every profile it checked.
 
-When the browser has no session for the site yet, ssoxy opens the login page, tells you so, and
-starts the command anyway. Until it has read your session, ssoxy answers the command's requests
-with `401` instead of sending them without your cookies. Once you have logged in, a later request
-picks the session up, with no restart. An MCP host then lists the server as connected instead of
-failed: hosts give a server little time to start (Claude Code 30 seconds), often less than a login
-through SSO takes. Some methods need one more step after the login, which the notification names:
+When the browser has no session for the site yet, ssoxy opens the login page, asks you in a
+[dialog](#dialogs) to sign in and click Continue, and starts the command anyway. Until it has read
+your session, ssoxy answers the command's requests with `401` instead of sending them without your
+cookies. Continue reads it right away, with no restart, and the dialog comes back if the session is
+still missing. An MCP host then lists the server as connected instead of failed: hosts give a server
+little time to start (Claude Code 30 seconds), often less than a login through SSO takes. Some
+methods need one more step after the login, which the dialog names:
 
 - `ssoxy-cookies` on Windows: quit the browser, since ssoxy can read its cookies only while it is
   closed (see [Supported browsers](#supported-browsers)).
 - `ssoxy-devtools --devtools dedicated`: close the window ssoxy opened, since ssoxy can read that
   profile only while nothing else has it open.
-- `ssoxy-capture` and `ssoxy-browser` stop instead of starting logged out: each read of
-  `ssoxy-capture` takes the keyboard, and `ssoxy-browser` stops when its tab lands on the login
-  page.
+- `ssoxy-capture` and `ssoxy-browser` stop instead of starting logged out where no dialog can show
+  (with `--ask never`, or with `CI` set): each read of `ssoxy-capture` takes the keyboard, and
+  `ssoxy-browser` stops when its tab lands on the login page.
+
+Without a dialog, ssoxy tells you in a [notification](#notifications) instead, and a later request
+picks the session up once you have logged in.
 
 To see which cookies would be sent, names only:
 
@@ -154,8 +158,8 @@ local server on stdio that sends every message on to the remote one, with your s
 ```
 
 It takes the method's own flags, as `run` does, with no command and no token. When your session
-expires, the call fails with an error that says to log in and ssoxy opens the login page; once you
-have logged in, the next call works. It speaks MCP's Streamable HTTP transport, in the versions
+expires, the call fails with an error that says to log in, and ssoxy opens the login page and asks
+you to sign in; once you have, the next call works. It speaks MCP's Streamable HTTP transport, in the versions
 with sessions (2025-03-26 to 2025-11-25) and in stateless 2026-07-28, and starts a new MCP session
 when the server drops one. It does not speak the deprecated HTTP+SSE transport. Every method has
 `mcp` except `ssoxy-ui`, which can only make GET requests. With `ssoxy-browser`, streamed answers
@@ -163,6 +167,30 @@ such as progress notifications reach the host only when the call ends, and the s
 anything between calls. A server on a 2025 version that asks the host something during a call
 (sampling, elicitation, its roots) never gets the answer there, so the call fails after the
 browser's 5 minute limit. See [ADR 0010](docs/adr/0010-remote-mcp-servers.md).
+
+### Dialogs
+
+ssoxy asks in a native dialog before it does something on your screen, and guides you when you must
+sign in:
+
+- Before `ssoxy-ui` or `ssoxy-capture` takes the keyboard and mouse, it asks whether it may, naming
+  the site and the browser. "Not now" is the default button, and no answer within a minute counts as
+  Not now. Then nothing touches the screen, and the request fails with a message that says so
+  (`503`). For a minute after that, requests that need the screen fail the same way without asking
+  again; then the next one asks. Only one ssoxy process drives the screen at a time: the others
+  wait for it.
+- When you must sign in, at start or when your session expired, it opens the login page and asks
+  you to sign in there, with your method's extra step, then click Continue. Continue reads your
+  session at once; for `ssoxy-capture` it also lets the capture take the screen, which the dialog
+  says. One dialog per site, however many ssoxy processes need it.
+
+Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
+to run a screen method unattended. They are off when `CI` is set, unless you pass `--ask always`, and
+where no dialog can show: no desktop session, or Linux without `zenity` or `kdialog`. ssoxy then
+does what it did before: a notification, and for the screen methods a 5-second heads-up before it
+takes the keyboard. Windows shows a task dialog, macOS an alert through `osascript`, and Linux
+`zenity` or `kdialog`. They work with no terminal, as under an MCP host that runs in the background.
+See [ADR 0011](docs/adr/0011-dialogs.md).
 
 ### Notifications
 
@@ -173,8 +201,9 @@ to know something:
   found no session at start or your session expired and it opened the login page, re-reading your
   session failed for another reason (with the fix, once a minute across all ssoxy processes), the
   browser asks you to allow remote debugging, or `ssoxy-browser` lost the browser;
-- before `ssoxy-ui` or `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, and
-  after, with what it got (the site, and the cookie names for `ssoxy-capture`, never values).
+- before `ssoxy-ui` or `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, when
+  no [dialog](#dialogs) asked you, and after, with what it got (the site, and the cookie names for
+  `ssoxy-capture`, never values).
 
 The other methods stay quiet while they work. Every message is also a line on stderr. Turn
 notifications off with `--notify never` or `SSOXY_NOTIFY=never` (`off`, `false` and `0` work too);
@@ -241,8 +270,8 @@ Python ignore the system proxy for every host. If a client sends `127.0.0.1` to 
 `127.0.0.1` to the proxy exceptions in the system settings.
 
 When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
-the server's status, and opens the login page and shows a [notification](#notifications), once
-even if several ssoxy processes hit the same site. A method that takes `--browser` opens it in that
+the server's status, and opens the login page and shows a [dialog](#dialogs) (or a
+[notification](#notifications)), once even if several ssoxy processes hit the same site. A method that takes `--browser` opens it in that
 browser, since logging in to another one would not help. It then answers `401` and keeps running,
 so the next call works once you have logged in again (with ssoxy-devtools and ssoxy-capture, up to
 a minute after their last read), with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
@@ -427,7 +456,7 @@ after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
 - `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort and read the body
   back from the page. GET only, reads small JSON bodies, and steals
-  keyboard focus while it runs (a [notification](#notifications) warns you first). On Windows and
+  keyboard focus while it runs (a [dialog](#dialogs) asks you first). On Windows and
   macOS it passes the response through the clipboard. It clears the clipboard after every read, even
   a failed one, and on Windows asks clipboard history (Win+V) to delete the copy, warning if it stays
   (not yet verified on a desktop where history records). A program watching the clipboard, Windows'
@@ -445,7 +474,7 @@ after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
   in English. Windows, macOS (where it needs the Accessibility permission) and Linux on Wayland
   (GNOME and KDE Plasma). It drives DevTools with keystrokes and the accessibility tree, not the
   mouse, and takes the keyboard for a few seconds at start and on expiry, after a
-  [notification](#notifications) warns you. On Windows and macOS the copied command passes through
+  [dialog](#dialogs) asks you. On Windows and macOS the copied command passes through
   the clipboard as the `ssoxy-ui` read does, with the same cleanup, and on Windows the capture
   refuses to run while every copy is synced to the cloud clipboard. On Linux it reads the request's
   `Cookie` header from DevTools over the accessibility bus instead, and the clipboard is never
