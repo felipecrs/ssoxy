@@ -1,0 +1,30 @@
+name: chrome-probe
+# Temporary: times Chrome's first and second start on fresh runners. Removed before merge.
+on:
+  push:
+    branches: [e2e-flakes]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        run: [1, 2, 3, 4]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Windows'
+        run: sc.exe query GoogleChromeElevationService; Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled
+      - if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -e "$RUNNER_TEMP/xvfb.log" -s "-screen 0 1280x1024x24 -audit 4" python3 .github/chrome-probe.py || status=$?
+          echo "--- Xvfb log ---"
+          cat "$RUNNER_TEMP/xvfb.log"
+          exit ${status:-0}
+      - if: runner.os == 'Windows'
+        run: python .github/chrome-probe.py
+      - if: always() && runner.os == 'Windows'
+        run: sc.exe query GoogleChromeElevationService
