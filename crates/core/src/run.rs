@@ -9,9 +9,20 @@ use crate::{
     upstream::{CookieReplayUpstream, Upstream},
 };
 use anyhow::{Context, Result, bail};
-use std::process::ExitCode;
-use std::sync::Arc;
+use std::process::{ExitCode, ExitStatus};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use url::Url;
+
+/// How long the child gets to exit once ssoxy is asked to stop, before ssoxy kills it. It must end
+/// before the host's SIGKILL reaches ssoxy, which would leave the child running on macOS. The MCP
+/// SDKs' `close()` sends SIGKILL 2 s after SIGTERM, and the TypeScript SDK's version-negotiation
+/// probe (`versionNegotiation: 'auto'`, since v2.4.0) only 1 s after it.
+const STOP_GRACE: Duration = Duration::from_millis(900);
+
+/// The child's exit code when it does not fit the `u8` that [`ExitCode`] holds: Windows codes are 32
+/// bits, such as an NTSTATUS after a crash. [`exit`] passes it on whole.
+static WIDE_CODE: OnceLock<i32> = OnceLock::new();
 
 /// A method binary's exit: the command's own code, or for an error the message on stderr and 70. The
 /// error's first line also goes to the desktop when notifications are on, since an MCP host hides
@@ -27,7 +38,11 @@ pub fn exit(result: Result<u8>) -> ExitCode {
         }
     };
     notify::flush();
-    ExitCode::from(code)
+    match WIDE_CODE.get() {
+        // 1 is what [`exit_code`] returned in its place.
+        Some(&wide) if code == 1 => std::process::exit(wide),
+        _ => ExitCode::from(code),
+    }
 }
 
 /// Run a command against a loopback proxy fulfilled by `upstream`. For methods that proxy through
@@ -41,7 +56,8 @@ pub async fn run<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
 
 /// Run a command against a loopback proxy that replays the cookies `source` supplies. The startup
 /// read prints which profile was used and the cookie names (never values); with no session it
-/// opens the login page and returns the error. Returns the process exit code.
+/// opens the login page and starts the command anyway, unless the source says not to. Returns the
+/// process exit code.
 pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>) -> Result<u8> {
     notify::init(args.notify);
     // Fail before touching any cookie if the command would never reach the proxy.
@@ -58,8 +74,11 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
         source
     };
 
-    // Seed the jar once. No session means nothing to do, so fail now; when the user is simply not
-    // logged in, open the login page first.
+    // Seed the jar once. When the user is simply not logged in, open the login page and start
+    // anyway with an empty jar: the proxy answers 401 without contacting the site until a re-read
+    // finds the session, so an MCP host keeps the server instead of marking it failed. Any other
+    // failure (a locked store, a keychain prompt, an unknown profile) needs a fix the login page
+    // does not bring, so it stops ssoxy here.
     let seed = {
         let s = source.clone();
         let t = target.clone();
@@ -79,15 +98,35 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
                 }
                 found.cookies
             }
-            Err(e) => {
-                if e.is::<NoCookies>() {
-                    let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
+            Err(e) if e.is::<NoCookies>() => {
+                let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
+                let first =
                     login::open_once(&target, args.state_dir.as_deref(), args.no_open, || {
                         source.open_login(&login_url)
                     });
+                if !source.start_logged_out() {
+                    return Err(e);
                 }
-                return Err(e);
+                let meanwhile = "The command runs meanwhile, and its requests get 401 until ssoxy \
+                                 reads your session; no restart needed.";
+                eprintln!("ssoxy: {e:#}. {meanwhile}");
+                // One notification however many wrappers start logged out together, as for an
+                // expiry. The source's first line says how to log in for this method (in which
+                // browser or window, and whether to quit or close it after).
+                if first {
+                    let opened = if args.no_open {
+                        ""
+                    } else {
+                        " ssoxy opened the login page."
+                    };
+                    notify::desktop(
+                        "needs you to log in",
+                        &format!("{}{opened} {meanwhile}", notify::first_line(&e)),
+                    );
+                }
+                Vec::new()
             }
+            Err(e) => return Err(e),
         }
     };
 
@@ -109,17 +148,95 @@ async fn serve<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
     let shutdown = shutdown_signal()?;
     let mut child = build_child(&args, &origin, &local_url, &secret)
         .spawn()
-        .with_context(|| format!("spawning child: {}", args.command.join(" ")))?;
+        .map_err(|e| spawn_error(&args.command[0], e))?;
+    #[cfg(windows)]
+    kill_on_exit(&child);
 
     // Wait for the child to exit, or for Ctrl-C/SIGTERM to stop it.
-    let code = tokio::select! {
-        status = child.wait() => exit_code(status.context("waiting on child")?),
-        _ = shutdown => {
-            let _ = child.start_kill();
-            exit_code(child.wait().await.context("waiting on child after signal")?)
-        }
+    let status = tokio::select! {
+        status = child.wait() => status.context("waiting on child")?,
+        signal = shutdown => stop(&mut child, signal).await?,
     };
-    Ok(code)
+    Ok(exit_code(status))
+}
+
+/// Stop the child after ssoxy got `signal`: pass a SIGTERM on, give the child [`STOP_GRACE`] to
+/// exit, then kill it. A SIGINT is not passed on: Ctrl-C in a terminal already reached the child,
+/// which is in the same process group (on Windows, every process on the console gets it), and a
+/// second one makes some programs quit at once. MCP hosts stop a stdio server with SIGTERM.
+async fn stop(child: &mut tokio::process::Child, signal: Signal) -> Result<ExitStatus> {
+    #[cfg(unix)]
+    if signal == libc::SIGTERM
+        && let Some(pid) = child.id()
+    {
+        // SAFETY: kill(2) takes no pointers. The pid is our own child, not reaped yet (id() is
+        // Some until wait() reaps it), so it cannot name another process.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    }
+    #[cfg(windows)]
+    let () = signal;
+    if let Ok(status) = tokio::time::timeout(STOP_GRACE, child.wait()).await {
+        return status.context("waiting on child after signal");
+    }
+    let _ = child.start_kill();
+    child
+        .wait()
+        .await
+        .context("waiting on child after killing it")
+}
+
+/// Put the child in a job object that Windows kills when ssoxy exits, however it exits: an MCP host
+/// that stops ssoxy with TerminateProcess would otherwise leave the child, and everything it
+/// started, running. Best effort: without the job the run goes on as before.
+/// shortcut: the child joins the job just after it starts, so a grandchild it spawns in that first
+/// moment stays outside; spawn suspended if that ever matters.
+#[cfg(windows)]
+fn kill_on_exit(child: &tokio::process::Child) {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    let Some(process) = child.raw_handle() else {
+        return;
+    };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: `limits` outlives the call that reads it, with its size passed alongside, and
+    // `process` is the live child's handle, which `child` keeps open. The job handle is never
+    // closed: Windows closes it when ssoxy exits, which is what kills the job.
+    let joined = unsafe {
+        CreateJobObjectW(None, windows::core::PCWSTR::null()).and_then(|job| {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            )?;
+            AssignProcessToJobObject(job, HANDLE(process))
+        })
+    };
+    if let Err(e) = joined {
+        eprintln!("ssoxy: could not tie the command to ssoxy's lifetime: {e}");
+    }
+}
+
+/// Why the command did not start, with the fix first since a notification shows only that.
+fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
+    if e.kind() != std::io::ErrorKind::NotFound {
+        return anyhow::Error::new(e).context(format!("could not start {program}"));
+    }
+    // Windows looks a bare name up as `<name>.exe` only, so script shims such as `npx.cmd` are
+    // not found, while they work in a shell. On Unix NotFound also means a script's `#!`
+    // interpreter is missing.
+    let hint = if cfg!(windows) {
+        ": install it or give its full path. On Windows only .exe files are found by name, so \
+         start Node and Python tools through `mise x`, as the README shows"
+    } else {
+        ", or the interpreter its #! line names: install it or give its full path"
+    };
+    anyhow::anyhow!("could not find {program}{hint}")
 }
 
 /// Fail before starting the command if the target origin appears in neither the command's arguments
@@ -189,8 +306,92 @@ fn build_child(
     for (k, v) in &args.env {
         cmd.env(k, replace_origin(v, origin, local_url).0);
     }
+    for (k, v) in loopback_no_proxy(|name| child_var(args, name)) {
+        cmd.env(k, v);
+    }
     cmd.env(&args.token_env, secret);
+    #[cfg(target_os = "linux")]
+    {
+        // The kernel kills the child when the thread that spawned it exits. That is the main
+        // thread, which `block_on` runs ssoxy on, so it means when ssoxy exits, even by SIGKILL.
+        // macOS has no equivalent.
+        let parent = std::process::id() as libc::pid_t;
+        // SAFETY: prctl(2) and getppid(2) are async-signal-safe, and nothing here allocates: the
+        // child of a multi-threaded process may not call malloc before exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // ssoxy died before the prctl took effect. Nobody is left to read a message.
+                if libc::getppid() != parent {
+                    return Err(std::io::ErrorKind::Other.into());
+                }
+                Ok(())
+            });
+        }
+    }
     cmd
+}
+
+/// The value the child gets for `name`: the last `--env` that sets it, else ssoxy's own.
+fn child_var(args: &RunArgs, name: &str) -> Option<String> {
+    // Windows environment names are case-insensitive.
+    let same = |k: &str| k == name || (cfg!(windows) && k.eq_ignore_ascii_case(name));
+    match args.env.iter().rev().find(|(k, _)| same(k)) {
+        Some((_, v)) => Some(v.clone()),
+        None => std::env::var(name).ok(),
+    }
+}
+
+/// `NO_PROXY` and `no_proxy` with `127.0.0.1` and `localhost` added, so a child whose HTTP client
+/// takes a proxy from `HTTP(S)_PROXY` or `ALL_PROXY` reaches the loopback proxy directly. Nothing
+/// is added when none of those is set: Python reads the system proxy (Windows Internet settings,
+/// macOS network settings) only when no `*_proxy` variable exists, so a lone `no_proxy` would turn
+/// it off for every host. Each variable the child already gets keeps its list. When neither is
+/// set both are, since clients differ in which one they read, and when both are set Python, Node
+/// and curl prefer the lowercase one, so creating only the missing one would hide the user's list.
+fn loopback_no_proxy(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    const PROXIES: [&str; 6] = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ];
+    if !PROXIES
+        .iter()
+        .any(|&n| get(n).is_some_and(|v| !v.is_empty()))
+    {
+        return Vec::new();
+    }
+    const NAMES: [&str; 2] = ["NO_PROXY", "no_proxy"];
+    let set: Vec<_> = NAMES.iter().filter_map(|&n| Some((n, get(n)?))).collect();
+    if set.is_empty() {
+        return NAMES.map(|n| (n, "127.0.0.1,localhost".to_owned())).into();
+    }
+    set.into_iter()
+        .map(|(n, list)| (n, with_loopback(&list)))
+        .collect()
+}
+
+/// `list` with `127.0.0.1` and `localhost` appended where missing. A lone `*` already bypasses
+/// every host, and curl and Python recognise it only as the whole value, so it stays as is.
+fn with_loopback(list: &str) -> String {
+    if list.trim() == "*" {
+        return list.to_owned();
+    }
+    let mut out = list.trim_end_matches([',', ' ']).to_owned();
+    for host in ["127.0.0.1", "localhost"] {
+        if !list.split(',').any(|e| e.trim().eq_ignore_ascii_case(host)) {
+            if !out.is_empty() {
+                out.push(',');
+            }
+            out.push_str(host);
+        }
+    }
+    out
 }
 
 /// Replaces each `origin` in `s` that is not followed by more host or port characters, so
@@ -219,7 +420,11 @@ fn replace_origin(s: &str, origin: &str, with: &str) -> (String, usize) {
 
 fn exit_code(status: std::process::ExitStatus) -> u8 {
     if let Some(code) = status.code() {
-        return code as u8;
+        // Only Windows codes can be wider; truncating them would make 256 a success.
+        return u8::try_from(code).unwrap_or_else(|_| {
+            let _ = WIDE_CODE.set(code);
+            1
+        });
     }
     #[cfg(unix)]
     {
@@ -231,9 +436,15 @@ fn exit_code(status: std::process::ExitStatus) -> u8 {
     1
 }
 
+/// The signal that asked ssoxy to stop: its number on Unix; on Windows only Ctrl-C is caught.
+#[cfg(unix)]
+type Signal = libc::c_int;
+#[cfg(windows)]
+type Signal = ();
+
 /// Registers the Ctrl-C/SIGTERM handlers now (tokio's `ctrl_c()` would wait for its first poll)
 /// and returns a future that resolves on the first of them.
-fn shutdown_signal() -> Result<impl Future<Output = ()>> {
+fn shutdown_signal() -> Result<impl Future<Output = Signal>> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -241,8 +452,8 @@ fn shutdown_signal() -> Result<impl Future<Output = ()>> {
         let mut term = signal(SignalKind::terminate()).context("listening for SIGTERM")?;
         Ok(async move {
             tokio::select! {
-                _ = int.recv() => {},
-                _ = term.recv() => {},
+                _ = int.recv() => libc::SIGINT,
+                _ = term.recv() => libc::SIGTERM,
             }
         })
     }
@@ -263,7 +474,95 @@ fn random_secret() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::replace_origin;
+    use super::{build_child, loopback_no_proxy, replace_origin, with_loopback};
+
+    #[test]
+    fn the_child_s_no_proxy_takes_the_last_env_and_gets_loopback() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: crate::config::RunArgs,
+        }
+        let cli = Cli::try_parse_from([
+            "t",
+            "http://app.test",
+            "--token-env",
+            "T",
+            "--env",
+            "https_proxy=http://corp:3128",
+            "--env",
+            "NO_PROXY=old.example",
+            "--env",
+            "NO_PROXY=corp.example",
+            "--",
+            "x",
+        ])
+        .unwrap();
+        let cmd = build_child(&cli.run, "http://app.test", "http://127.0.0.1:1", "s");
+        // Windows keeps one variable whatever the case, so look it up the way it does.
+        let no_proxy = cmd
+            .as_std()
+            .get_envs()
+            .find(|(k, _)| k.eq_ignore_ascii_case("NO_PROXY"))
+            .and_then(|(_, v)| v?.to_str());
+        assert_eq!(no_proxy, Some("corp.example,127.0.0.1,localhost"));
+    }
+
+    #[test]
+    fn adds_loopback_to_no_proxy_and_keeps_the_users_list() {
+        let cases = [
+            ("", "127.0.0.1,localhost"),
+            ("corp.example", "corp.example,127.0.0.1,localhost"),
+            ("corp.example, ", "corp.example,127.0.0.1,localhost"),
+            ("localhost", "localhost,127.0.0.1"),
+            ("127.0.0.1, LOCALHOST", "127.0.0.1, LOCALHOST"),
+            ("*", "*"),
+            (
+                ".corp.example,10.0.0.0/8",
+                ".corp.example,10.0.0.0/8,127.0.0.1,localhost",
+            ),
+        ];
+        for (input, want) in cases {
+            assert_eq!(with_loopback(input), want, "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn sets_both_no_proxy_names_only_when_neither_is_set() {
+        let proxy = |n: &str| (n == "https_proxy").then(|| "http://corp:3128".to_owned());
+        let none = loopback_no_proxy(proxy);
+        assert_eq!(
+            none,
+            [
+                ("NO_PROXY", "127.0.0.1,localhost".into()),
+                ("no_proxy", "127.0.0.1,localhost".into())
+            ]
+        );
+        // Adding the lowercase one would hide the user's uppercase list from clients that prefer
+        // lowercase.
+        let upper = loopback_no_proxy(|n| match n {
+            "NO_PROXY" => Some("corp".into()),
+            n => proxy(n),
+        });
+        assert_eq!(upper, [("NO_PROXY", "corp,127.0.0.1,localhost".into())]);
+        let both = loopback_no_proxy(|n| Some(n.into()));
+        assert_eq!(
+            both,
+            [
+                ("NO_PROXY", "NO_PROXY,127.0.0.1,localhost".into()),
+                ("no_proxy", "no_proxy,127.0.0.1,localhost".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn leaves_no_proxy_alone_without_a_proxy_variable() {
+        // A system proxy only: a new no_proxy would make Python ignore it for every host.
+        assert!(loopback_no_proxy(|_| None).is_empty());
+        assert!(loopback_no_proxy(|n| (n == "HTTP_PROXY").then(String::new)).is_empty());
+        assert!(loopback_no_proxy(|n| (n == "no_proxy").then(|| "corp".into())).is_empty());
+    }
 
     const O: &str = "https://app.example.org";
     const L: &str = "http://127.0.0.1:5555";

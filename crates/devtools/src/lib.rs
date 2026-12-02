@@ -77,13 +77,13 @@ pub fn load_for(target: &Url, browser: BrowserKind, mode: DevtoolsMode) -> Resul
         DevtoolsMode::Running => (
             format!("the running {name} (the profile it started with)"),
             running(browser)?,
-            format!("Log in to {target} in {name}, then run ssoxy again."),
+            format!("Log in to {target} in {name}, then try again."),
         ),
         DevtoolsMode::Dedicated => {
             let dir = dedicated_dir(browser)?;
             let again = format!(
                 "Log in to {target} in the window that opens (or with `ssoxy-devtools login \
-                 {target} --browser {}`), close the window, then run ssoxy again.",
+                 {target} --browser {}`), close the window, then try again.",
                 flag(browser)
             );
             if !dir.exists() {
@@ -208,9 +208,8 @@ fn dedicated(browser: BrowserKind, dir: &Path) -> Result<Vec<Cookie>> {
             return Err(cdp::policy_error(browser, cdp::REMOTE_DEBUGGING));
         }
         Some(cdp::Stop::Closed) => bail!(
-            "{name} exited before answering. If the ssoxy {name} window is still open, close it \
-             and run ssoxy again; ssoxy can only start that profile when nothing else has it \
-             open.\n{}",
+            "{name} exited before answering. If the ssoxy {name} window is still open, close it, \
+             then try again; ssoxy can only read that profile when nothing else has it open.\n{}",
             b.stderr_tail()
         ),
         Some(cdp::Stop::TimedOut) => bail!(

@@ -35,6 +35,7 @@ impl BrowserKind {
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
     /// Target origin, e.g. https://app.example.org
+    #[arg(value_parser = parse_target)]
     pub target: Url,
     /// Set an env var for the child. The target URL inside VALUE is replaced with the local proxy URL,
     /// like in the command's arguments. Repeatable.
@@ -44,13 +45,14 @@ pub struct RunArgs {
     /// in `Authorization`: as `Bearer <secret>`, another `<scheme> <secret>`, or the Basic password.
     #[arg(long = "token-env", value_name = "VAR")]
     pub token_env: String,
-    /// URL opened in the browser on session expiry (default: the target root).
+    /// URL opened in the browser when you need to log in: at start without a session, or when it
+    /// expires (default: the target).
     #[arg(long)]
     pub login_url: Option<Url>,
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
-    /// Local port (default: ephemeral).
+    /// Local port for the proxy; 0 picks a free one.
     #[arg(long, default_value_t = 0)]
     pub port: u16,
     /// Desktop notifications: before ssoxy takes the keyboard and mouse, after it gives them back,
@@ -116,9 +118,44 @@ pub struct ProbeArgs {
     pub exit_code: u8,
 }
 
+/// An `http` or `https` URL with a host, the only kind the proxy can reach.
+fn parse_target(s: &str) -> Result<Url, String> {
+    match Url::parse(s) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") && u.host().is_some() => Ok(u),
+        _ if !s.contains("://") => Err(format!("expected the site's URL, such as https://{s}")),
+        _ => Err("expected an http:// or https:// URL, such as https://app.example.org".into()),
+    }
+}
+
 fn parse_env(s: &str) -> Result<(String, String), String> {
     match s.split_once('=') {
         Some((k, v)) if !k.is_empty() => Ok((k.to_owned(), v.to_owned())),
         _ => Err(format!("expected KEY=VALUE, got {s:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_target;
+
+    #[test]
+    fn target_must_be_an_http_url_and_a_bare_host_gets_a_hint() {
+        assert!(parse_target("https://app.example.org").is_ok());
+        assert!(parse_target("http://127.0.0.1:8080/x").is_ok());
+        assert_eq!(
+            parse_target("app.example.org").unwrap_err(),
+            "expected the site's URL, such as https://app.example.org"
+        );
+        assert!(
+            parse_target("localhost:3000")
+                .unwrap_err()
+                .contains("https://localhost:3000")
+        );
+        assert!(
+            parse_target("ftp://files.example.org")
+                .unwrap_err()
+                .contains("http://")
+        );
+        assert!(parse_target("file:///etc/passwd").is_err());
     }
 }

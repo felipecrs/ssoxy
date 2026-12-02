@@ -60,8 +60,8 @@ impl CookieSource for RookieSource {
 
 /// Reads the cookie store of the browser named in `src` and returns exactly the cookies it would
 /// send to `target`, applying RFC 6265 selection via [`select_cookies`]. Fails when no profile,
-/// or more than one, has cookies for the target: ssoxy never runs without a session, and never
-/// guesses which profile you meant.
+/// or more than one, has cookies for the target: ssoxy never sends a request without a session,
+/// and never guesses which profile you meant.
 ///
 /// Blocking (SQLite + decryption); core calls it from a blocking thread.
 pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
@@ -128,7 +128,7 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
         bail!(
             "could not read the cookies for {host}: {browser} is running and keeps its cookie \
              database locked. Quit {browser} completely (check for it in the system tray too), \
-             then run ssoxy again.\n{checked}"
+             then try again.\n{checked}"
         );
     }
     if issues(&report).any(|i| i.code.as_str() == "decrypt_failed" || i.stage.as_str() == "decrypt")
@@ -150,9 +150,15 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
     if issues(&report).any(|i| i.severity.as_str() == "error") {
         bail!("could not read the {browser} cookies for {host}.\n{checked}");
     }
+    // On Windows the browser holds its cookie database locked while it runs (see above).
+    let quit = if cfg!(windows) {
+        format!(" and quit it (ssoxy cannot read {browser}'s cookies while it runs)")
+    } else {
+        String::new()
+    };
     Err(NoCookies(format!(
-        "no {browser} profile has cookies for {host}. Log in to {target} in {browser}, then \
-         run ssoxy again.\n{checked}"
+        "no {browser} profile has cookies for {host}. Log in to {target} in {browser}{quit}, \
+         then try again.\n{checked}"
     ))
     .into())
 }

@@ -3045,6 +3045,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "notify-rust",
  "open",
  "reqwest",

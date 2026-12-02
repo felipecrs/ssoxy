@@ -57,9 +57,23 @@ ssoxy stops before it starts the command, with an error that says what to do, wh
   command would never reach the proxy. The match is exact: `https://app.example.org` is
   replaced in `https://app.example.org/api`, and left alone in
   `https://app.example.org.evil.net` and `https://app.example.org:8443`;
-- the browser has no cookies for the site, its cookie store cannot be read, or more than one
-  of its profiles has cookies for the site (choose one with `--profile`). The error lists
-  every profile it checked.
+- the browser's cookie store cannot be read, or more than one of its profiles has cookies for
+  the site (choose one with `--profile`). The error lists every profile it checked.
+
+When the browser has no session for the site yet, ssoxy opens the login page, tells you so, and
+starts the command anyway. Until it has read your session, ssoxy answers the command's requests
+with `401` instead of sending them without your cookies. Once you have logged in, a later request
+picks the session up, with no restart. An MCP host then lists the server as connected instead of
+failed: hosts give a server little time to start (Claude Code 30 seconds), often less than a login
+through SSO takes. Some methods need one more step after the login, which the notification names:
+
+- `ssoxy-cookies` on Windows: quit the browser, since ssoxy can read its cookies only while it is
+  closed (see [Supported browsers](#supported-browsers)).
+- `ssoxy-devtools --devtools dedicated`: close the window ssoxy opened, since ssoxy can read that
+  profile only while nothing else has it open.
+- `ssoxy-capture` and `ssoxy-browser` stop instead of starting logged out: each read of
+  `ssoxy-capture` takes the keyboard, and `ssoxy-browser` stops when its tab lands on the login
+  page.
 
 To see which cookies would be sent, names only:
 
@@ -122,10 +136,10 @@ those, because it sends only your cookies.
 An MCP host usually hides ssoxy's stderr, so ssoxy also shows a desktop notification when you need
 to know something:
 
-- when you must act: it stopped (with the fix, such as logging in or quitting the browser), your
-  session expired and it opened the login page, re-reading your session failed for another reason
-  (with the fix, once a minute across all ssoxy processes), the browser asks you to allow remote
-  debugging, or `ssoxy-browser` lost the browser;
+- when you must act: it stopped (with the fix, such as logging in or quitting the browser), it
+  found no session at start or your session expired and it opened the login page, re-reading your
+  session failed for another reason (with the fix, once a minute across all ssoxy processes), the
+  browser asks you to allow remote debugging, or `ssoxy-browser` lost the browser;
 - before `ssoxy-ui` or `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, and
   after, with what it got (the site, and the cookie names for `ssoxy-capture`, never values).
 
@@ -177,6 +191,15 @@ It sets `Host`, `Origin` and `Referer` to the site, because many apps check them
 cookie-authenticated writes, and it turns `Location` headers that point at the site back
 into local URLs. Response bodies stream through, so SSE, long polling and streamable HTTP
 MCP work. WebSocket connections are not supported: ssoxy answers them `501`.
+
+Behind a corporate proxy, ssoxy's own requests to the site follow `HTTPS_PROXY` and `NO_PROXY`.
+When the command gets `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` (in either case), ssoxy adds
+`127.0.0.1` and `localhost` to whichever of `NO_PROXY` and `no_proxy` it gets, after any hosts
+already there, or sets both when it gets neither, so its HTTP client reaches the local proxy
+directly. A proxy set only in the system settings (the
+Windows Internet settings, macOS network settings) is left alone: a `no_proxy` on its own makes
+Python ignore the system proxy for every host. If a client sends `127.0.0.1` to that proxy, add
+`127.0.0.1` to the proxy exceptions in the system settings.
 
 When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
 the server's status, and opens the login page and shows a [notification](#notifications), once
@@ -280,17 +303,24 @@ window, but Enter is not pressed. `ssoxy-capture` works the same way on Linux, w
 dialog the first time, and reads the session from DevTools over the accessibility bus too. See
 [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 
-When ssoxy finds no session, it stops and lists every profile it checked and what went
-wrong with each. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
+When `ssoxy-cookies` finds no session, it lists every profile it checked and what went wrong
+with each on stderr. Run `ssoxy-cookies cookies <url> --browser <browser>` to see that list
 without starting anything.
 
 ## Exit codes
 
 | Code | Meaning |
 |------|---------|
-| the command's own code | the command exited on its own |
+| the command's own code | the command exited on its own (on Windows, all 32 bits of it) |
 | `128` + signal number | the command was killed by a signal (Linux and macOS) |
 | `70` | ssoxy failed before or while running the command (details on stderr) |
+| `2` | the arguments to ssoxy are wrong (usage on stderr) |
+
+To stop, ssoxy passes `SIGTERM` on to the command, as MCP hosts send it, and kills the command if
+it is still running 0.9 seconds later, before the host's own kill 1 or 2 seconds after its
+`SIGTERM`. On Ctrl-C the terminal has already signalled the command too. If ssoxy itself is killed,
+the command ends with it on Windows (with anything it started) and on Linux; on macOS it keeps
+running.
 
 ## Install
 
