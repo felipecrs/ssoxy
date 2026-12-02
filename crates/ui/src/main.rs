@@ -2,9 +2,10 @@
 //! and hand off to core. The screen method drives the browser's address bar and reads the body back
 //! (off the clipboard on Windows and macOS, over AT-SPI on Linux); it is a prototype for Windows,
 //! macOS and Linux (Wayland) that steals keyboard focus while it runs.
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
+use ssoxy_core::run::runtime;
 use ssoxy_ui::{ScreenOptions, ScreenUpstream};
 use std::path::PathBuf;
 
@@ -103,11 +104,4 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
-}
-
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("starting tokio runtime")
 }

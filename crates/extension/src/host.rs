@@ -29,11 +29,7 @@ const ALREADY_SERVED: &str = "another browser or browser profile is already serv
 /// Entry point when the browser starts `ssoxy-extension chrome-extension://<id>/`. Stdout carries
 /// the protocol, so diagnostics go to stderr, which the browser writes to its own log.
 pub fn main() -> ! {
-    let result = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("starting tokio runtime")
-        .and_then(|rt| rt.block_on(serve()));
+    let result = ssoxy_core::run::runtime().and_then(|rt| rt.block_on(serve()));
     if let Err(e) = &result {
         eprintln!("ssoxy native host: {e:#}");
     }
