@@ -61,7 +61,7 @@ jobs:
       # files this job does not set up. Linux needs a virtual display for the test that opens a
       # window. `-noreset` stops Xvfb resetting whenever its last client leaves: a headless Chrome's
       # GPU process is a client too, and a windowed Chrome that connects during a reset is dropped
-      # ("Missing X server or $DISPLAY"; 5 of 60 starts in a probe, none with `-noreset`). `-s`
+      # ("Missing X server or $DISPLAY"; 6 of 120 starts in a probe, none with `-noreset`). `-s`
       # replaces xvfb-run's server arguments, so its default screen is repeated. No `--workspace`:
       # the default members are the shipping crates, so this skips the Windows-VM harness
       # (`e2e`/`xtask`), which `mise run e2e` drives instead.
