@@ -11,5 +11,5 @@ WORKDIR /lab
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force \
  && ln -s /lab/node_modules/.bin/argocd-mcp /usr/local/bin/argocd-mcp
-COPY entrypoint.sh lab.mjs argocd.mjs ./
+COPY entrypoint.sh lab.mjs ./
 ENTRYPOINT ["sh", "/lab/entrypoint.sh"]
