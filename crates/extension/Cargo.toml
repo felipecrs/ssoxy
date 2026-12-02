@@ -28,6 +28,10 @@ serde_json = "1"
 # Locating the host endpoint and the native messaging manifest directories.
 dirs = "6"
 
+# The host's socket directory, /run/user/<uid>, needs the user ID.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # The extension's named pipe: an ACL naming only the current user, the owner check, and the
 # registry key the browser reads.
 [target.'cfg(windows)'.dependencies]
@@ -35,5 +39,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 ssoxy-core = { path = "../core", features = ["testkit"] }
+# Loads the extension into a real browser for the end-to-end test.
+ssoxy-cdp = { path = "../cdp" }
 tempfile = "3"
 serde_json = "1"
