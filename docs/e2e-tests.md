@@ -326,9 +326,9 @@ database, which Chromium writes about 30 seconds after a change. Then it starts 
 - `iap` and `sso` list the tools and call the read ones on lab data (`search_dashboards`,
   `list_datasources`, `get_dashboard_summary`, `query_prometheus`), then a cheap write
   (`create_annotation`, read back with `get_annotations`). Then they sign out in the browser, which
-  must remove the session cookie. The next call must fail with ssoxy's log-in message on its stderr,
-  and ssoxy must keep running; after the browser logs in again, the same ssoxy process must work
-  again without a restart.
+  must remove the session cookie. The next call's answer must carry ssoxy's log-in message, ssoxy
+  must also say on its stderr to log in, and it must keep running. After the browser logs in again,
+  the same ssoxy process must work again without a restart.
 - `session-cookies` checks where the IAP's session-only cookie is: while Chromium runs, after it
   quits, and after it starts again, once with Chromium's default startup and once with "Continue
   where you left off". The cookie must reach the disk while Chromium runs and stay there after it
@@ -378,8 +378,8 @@ results, so a sync call that merely returns proves nothing.
 The default scenarios:
 
 - `argocd` logs in to Argo CD's own form as the local `admin`, then logs out in the browser, which
-  revokes the token: like `iap` and `sso`, the next call must fail with ssoxy's log-in message, and
-  the same ssoxy must work again after a new login.
+  revokes the token: like `iap` and `sso`, the next call's answer must carry ssoxy's log-in
+  message, and the same ssoxy must work again after a new login.
 - `argocd-iap` logs in as the local `admin` behind the IAP stand-in.
 - `argocd-split-token` logs in through SSO against Dex as `long@lab.test`, whose ID token is over
   4 KB, so Argo CD splits it into `argocd.token` and `argocd.token-1`.
