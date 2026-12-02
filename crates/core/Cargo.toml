@@ -16,9 +16,14 @@ hyper = { version = "1.13.0", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "server-auto"] }
 http-body-util = "0.1.5"
 bytes = "1.12.2"
-# Upstream client: rustls + OS trust store (survives corporate TLS inspection), HTTP/1+2,
-# env proxy (HTTPS_PROXY/NO_PROXY), and streaming bodies. Redirects disabled so we can see 3xx.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream", "http2"] }
+# Upstream client: rustls with the OS certificate verifier (survives corporate TLS inspection),
+# HTTP/1+2, env proxy (HTTPS_PROXY/NO_PROXY), and streaming bodies. `query` is for the probe client.
+# Redirects disabled so we can see 3xx. Build every client through `upstream::http_client`.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "query", "stream", "http2"] }
+# rustls' crypto provider: ring, not reqwest's default aws-lc-rs. Under cargo-zigbuild, aws-lc-sys
+# compiles with the host's gcc and fails to link against glibc 2.28; it also adds ~390 KB per binary.
+# TODO: reconsider aws-lc-rs, which adds post-quantum key exchange, once https://github.com/aws/aws-lc-rs/issues/1338 is fixed and released.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
 open = "5.4.5"

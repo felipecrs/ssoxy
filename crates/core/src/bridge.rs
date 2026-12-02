@@ -168,7 +168,7 @@ where
     });
 
     let bridge = Arc::new(Bridge {
-        http: reqwest::Client::builder()
+        http: crate::upstream::http_client()
             .no_proxy() // the proxy is on loopback; HTTP_PROXY must not catch it
             // As the proxy's own client: a redirect is the server's answer, and following one
             // could leave the proxy.

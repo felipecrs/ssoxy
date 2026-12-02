@@ -12,7 +12,9 @@ use crate::{
         login,
     },
     notify,
-    upstream::{BoxErr, Refresh, RespBody, Upstream, UpstreamRequest, UpstreamResponse},
+    upstream::{
+        BoxErr, Refresh, RespBody, Upstream, UpstreamRequest, UpstreamResponse, http_client,
+    },
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -74,7 +76,7 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
     let direct = args
         .allow_anonymous
         .then(|| {
-            reqwest::Client::builder()
+            http_client()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .context("building the HTTP client for requests without the token")
@@ -859,7 +861,7 @@ mod tests {
     }
 
     fn client() -> reqwest::Client {
-        reqwest::Client::builder()
+        http_client()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap()
@@ -1546,7 +1548,7 @@ mod tests {
     #[tokio::test]
     async fn http2_requests_pass_the_host_check() {
         let (proxy, _dir) = serve(Fake::new(200)).await;
-        let resp = reqwest::Client::builder()
+        let resp = http_client()
             .http2_prior_knowledge()
             .build()
             .unwrap()

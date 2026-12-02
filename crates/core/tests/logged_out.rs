@@ -95,7 +95,9 @@ async fn answers_401_until_the_session_appears_then_uses_it() {
         .await
         .unwrap();
     let get = || {
-        reqwest::Client::new()
+        ssoxy_core::upstream::http_client()
+            .build()
+            .unwrap()
             .get(format!("http://127.0.0.1:{}/api", proxy.port))
             .bearer_auth("s3cret")
             .send()
