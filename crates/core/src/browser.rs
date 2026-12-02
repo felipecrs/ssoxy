@@ -195,13 +195,14 @@ fn start(exe: &Path, args: &[OsString]) -> Result<()> {
     // On Windows Explorer starts it, outside the job an MCP host may run ssoxy in: mcpproxy's job
     // kills everything in it once ssoxy exits, and lets nothing break away. Only an .exe that is
     // there: Explorer would open a console window for a script (a test's stand-in browser), and an
-    // error dialog for a missing file.
+    // error dialog for a missing file. Absolute, as Explorer may look for a relative one elsewhere.
     #[cfg(windows)]
     if exe
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
         && exe.is_file()
-        && shell::execute(exe.as_os_str(), &shell::command_line(args)).is_ok()
+        && std::path::absolute(exe)
+            .is_ok_and(|exe| shell::execute(exe.as_os_str(), &shell::command_line(args)))
     {
         return Ok(());
     }
@@ -225,9 +226,9 @@ fn start(exe: &Path, args: &[OsString]) -> Result<()> {
 }
 
 /// Opens `url` in the system's default browser: through Explorer on Windows, as [`start`] does.
-fn open_default(url: &Url) -> std::io::Result<()> {
+pub(crate) fn open_default(url: &Url) -> std::io::Result<()> {
     #[cfg(windows)]
-    if shell::execute(url.as_str().as_ref(), &[]).is_ok() {
+    if shell::execute(url.as_str().as_ref(), &[]) {
         return Ok(());
     }
     open::that_detached(url.as_str())
@@ -239,52 +240,121 @@ mod shell {
     use std::ffi::{OsStr, OsString};
     use std::mem::ManuallyDrop;
     use std::os::windows::ffi::OsStrExt;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::Duration;
+    use windows::Win32::Foundation::{E_ACCESSDENIED, HANDLE, HWND, S_OK};
+    use windows::Win32::Security::{
+        GetLengthSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenSessionId, TokenUser,
+    };
     use windows::Win32::System::Com::{
         CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
         CoUninitialize, IDispatch, IServiceProvider,
     };
-    use windows::Win32::System::Variant::{VARIANT, VT_BSTR, VT_I4, VariantClear};
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::System::Variant::{VARIANT, VT_BSTR, VariantClear};
     use windows::Win32::UI::Shell::{
         IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser,
         SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
     };
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{BSTR, Interface, Result};
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    use windows::core::{BSTR, Interface, Owned, Result};
 
     /// Runs `file` with the command line `args` through Explorer's own ShellExecute, so that
     /// Explorer starts it: outside any job ssoxy is in, with none of ssoxy's stdio, unelevated and
-    /// on the user's desktop. Fails where Explorer is not the running shell.
-    pub fn execute(file: &OsStr, args: &[u16]) -> Result<()> {
-        let (file, args): (Vec<u16>, Vec<u16>) = (file.encode_wide().collect(), args.to_vec());
+    /// on the user's desktop, in ssoxy's working directory but with Explorer's environment. False
+    /// where Explorer is not this user's shell in this session (SSH, a service, `runas`): COM would
+    /// still reach the interactive user's, and the program would start there.
+    pub fn execute(file: &OsStr, args: &[u16]) -> bool {
+        // SAFETY: takes nothing.
+        if !ours(unsafe { GetShellWindow() }) {
+            return false;
+        }
+        let wide = |s: &OsStr| s.encode_wide().collect::<Vec<u16>>();
+        let (file, args) = (wide(file), args.to_vec());
+        let dir = std::env::current_dir().map_or_else(|_| Vec::new(), |d| wide(d.as_os_str()));
+        let (done, outcome) = channel();
         // On a thread of its own, whose COM apartment cannot clash with the caller's.
         std::thread::spawn(move || {
             // SAFETY: COM stays initialized on this thread until every object is released.
-            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-            let done = desktop_shell().and_then(|shell| {
-                let mut vargs = VARIANT::default();
-                let mut show = VARIANT::default();
+            if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
+                return;
+            }
+            let started = desktop_shell().and_then(|shell| {
+                let (mut vargs, mut vdir) = (string(&args), string(&dir));
+                // Left empty, the show command is SW_SHOWNORMAL, as in Microsoft's sample.
                 let none = VARIANT::default();
-                // SAFETY: each VARIANT's type tag matches the field set, and VariantClear frees
-                // the string `vargs` took over.
+                // SAFETY: VariantClear frees the strings the VARIANTs took over.
                 unsafe {
-                    let a = &mut *vargs.Anonymous.Anonymous;
-                    a.vt = VT_BSTR;
-                    a.Anonymous.bstrVal = ManuallyDrop::new(BSTR::from_wide(&args));
-                    let s = &mut *show.Anonymous.Anonymous;
-                    s.vt = VT_I4;
-                    s.Anonymous.lVal = SW_SHOWNORMAL.0;
-                    let done =
-                        shell.ShellExecute(&BSTR::from_wide(&file), &vargs, &none, &none, &show);
+                    let file = BSTR::from_wide(&file);
+                    let started = shell.ShellExecute(&file, &vargs, &vdir, &none, &none);
                     let _ = VariantClear(&mut vargs);
-                    done
+                    let _ = VariantClear(&mut vdir);
+                    started
                 }
             });
+            // Only the code: an error may hold COM error info, released before COM goes.
+            let started = started.map_or_else(|e| e.code(), |()| S_OK);
             // SAFETY: pairs the CoInitializeEx above.
             unsafe { CoUninitialize() };
-            done
-        })
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            let _ = done.send(started);
+        });
+        // A hung Explorer must not hang ssoxy, which may be waiting to serve.
+        match outcome.recv_timeout(Duration::from_secs(5)) {
+            Ok(started) => started.is_ok(),
+            // Explorer may yet start it: starting it another way could open it twice.
+            Err(RecvTimeoutError::Timeout) => true,
+            Err(RecvTimeoutError::Disconnected) => false,
+        }
+    }
+
+    /// A VARIANT holding the string `s`, to free with VariantClear.
+    fn string(s: &[u16]) -> VARIANT {
+        let mut v = VARIANT::default();
+        // SAFETY: the type tag matches the field set.
+        unsafe {
+            let a = &mut *v.Anonymous.Anonymous;
+            a.vt = VT_BSTR;
+            a.Anonymous.bstrVal = ManuallyDrop::new(BSTR::from_wide(s));
+        }
+        v
+    }
+
+    /// Whether `window` belongs to a process of this process's user, in its session.
+    pub(super) fn ours(window: HWND) -> bool {
+        let mut pid = 0;
+        // SAFETY: GetWindowThreadProcessId only writes `pid`, and Owned closes the handle.
+        unsafe {
+            if GetWindowThreadProcessId(window, Some(&mut pid)) == 0 {
+                return false;
+            }
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let process = Owned::new(process);
+            identity(*process).is_some_and(|it| identity(GetCurrentProcess()) == Some(it))
+        }
+    }
+
+    /// The user SID and the session of `process`'s token.
+    fn identity(process: HANDLE) -> Option<(Vec<u8>, u32)> {
+        let (mut token, mut len, mut session) = (HANDLE::default(), 0, 0u32);
+        // SAFETY: Owned closes the token. The TokenUser buffer is sized by the first call and
+        // aligned for TOKEN_USER, and the SID inside it is copied out before it goes.
+        unsafe {
+            OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+            let token = Owned::new(token);
+            let _ = GetTokenInformation(*token, TokenUser, None, 0, &mut len);
+            let mut user = vec![0u64; (len as usize).div_ceil(8)];
+            let buf = Some(user.as_mut_ptr().cast());
+            GetTokenInformation(*token, TokenUser, buf, len, &mut len).ok()?;
+            let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let sid = std::slice::from_raw_parts(sid.0.cast::<u8>(), GetLengthSid(sid) as usize);
+            let buf = Some((&raw mut session).cast());
+            GetTokenInformation(*token, TokenSessionId, buf, 4, &mut len).ok()?;
+            Some((sid.to_vec(), session))
+        }
     }
 
     /// The ShellExecute of the desktop window that Explorer runs, found as
@@ -299,6 +369,10 @@ mod shell {
                 CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
             let desktop =
                 windows.FindWindowSW(&any, &any, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+            // The Explorer that owns the shell window [`execute`] checked, not another's.
+            if hwnd as isize != GetShellWindow().0 as isize {
+                return Err(E_ACCESSDENIED.into());
+            }
             let browser: IShellBrowser = desktop
                 .cast::<IServiceProvider>()?
                 .QueryService(&SID_STopLevelBrowser)?;
@@ -344,7 +418,9 @@ mod shell {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
     use std::io::{ErrorKind, Read, Write};
+    use std::net::TcpListener;
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::process::Output;
@@ -423,6 +499,13 @@ mod tests {
         assert_ran(&cmd.output().unwrap());
     }
 
+    /// Over SSH or in a service there is no shell window, so ssoxy starts the browser itself
+    /// rather than have COM find the interactive user's Explorer.
+    #[test]
+    fn no_shell_window_is_not_ours() {
+        assert!(!shell::ours(windows::Win32::Foundation::HWND::default()));
+    }
+
     /// A job like the one mcpproxy runs each server in: closing it kills everything in it, and
     /// nothing may break away.
     fn mcpproxy_job() -> OwnedHandle {
@@ -444,31 +527,22 @@ mod tests {
         }
     }
 
-    /// A browser ssoxy starts must outlive the job its host runs it in: the user logs in there.
-    /// The browser is headless on a throwaway profile, and opens a page this test holds the answer
-    /// to: its open connection shows the browser is alive after the job closes.
-    #[test]
-    #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
-    fn a_browser_it_starts_outlives_the_job_ssoxy_runs_in() {
-        const URL: &str = "SSOXY_TEST_LOGIN_URL";
-        const PROFILE: &str = "SSOXY_TEST_PROFILE";
-        let exe = executable(BrowserKind::Chrome).unwrap();
-        if let (Some(url), Some(profile)) = (std::env::var_os(URL), std::env::var_os(PROFILE)) {
-            // Inside the job once the parent says so: start the browser and exit, as a logged-out
-            // `ssoxy-cookies mcp` does. `--timeout` ends the browser if the page never loads.
-            std::io::stdin().read_line(&mut String::new()).unwrap();
-            let mut dir = OsString::from("--user-data-dir=");
-            dir.push(profile);
-            let args = ["--headless", "--dump-dom", "--timeout=15000"].map(OsString::from);
-            start(&exe, &[&args[..], &[dir, url]].concat()).unwrap();
-            return;
-        }
-        let profile = tempfile::tempdir().unwrap();
-        let page = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/login", page.local_addr().unwrap());
-        let mut ssoxy = this_test("a_browser_it_starts_outlives_the_job_ssoxy_runs_in")
-            .env(URL, &url)
-            .env(PROFILE, profile.path())
+    /// A headless browser on a throwaway `profile` that opens `url`, then quits once the page
+    /// loads, or after 15 s if it never does.
+    fn headless(profile: &Path, url: &str) -> Vec<OsString> {
+        let mut dir = OsString::from("--user-data-dir=");
+        dir.push(profile);
+        let args = ["--headless", "--dump-dom", "--timeout=15000"].map(OsString::from);
+        [&args[..], &[dir, url.into()]].concat()
+    }
+
+    /// Runs this module's test `name` inside a job like mcpproxy's, where it opens the page `page`
+    /// serves in a browser and exits. Then closes the job and says whether that browser is still
+    /// alive: the connection its request came on is still open. The page answers last, so the
+    /// browser quits.
+    fn browser_outlives_the_job(name: &str, page: TcpListener, env: &[(&str, &OsStr)]) -> bool {
+        let mut ssoxy = this_test(name)
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -483,21 +557,125 @@ mod tests {
         ssoxy.stdin.take().unwrap().write_all(b"\n").unwrap();
         assert_ran(&ssoxy.wait_with_output().unwrap());
 
-        let (mut conn, _) = page.accept().unwrap();
+        // The browser may also open a spare connection that never carries a request, and close
+        // it whenever it likes, so watch the one the request comes on.
+        page.set_nonblocking(true).unwrap();
+        let started = std::time::Instant::now();
+        let mut conns = Vec::new();
+        let mut request = loop {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "no request came"
+            );
+            if let Ok((conn, _)) = page.accept() {
+                conn.set_nonblocking(true).unwrap();
+                conns.push(conn);
+            }
+            if let Some(i) = conns
+                .iter()
+                .position(|c| c.peek(&mut [0]).is_ok_and(|n| n > 0))
+            {
+                break conns.swap_remove(i);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
         drop(job); // kills whatever is still in it
         std::thread::sleep(Duration::from_secs(2));
-        conn.set_read_timeout(Some(Duration::from_millis(500)))
-            .unwrap();
         let alive = loop {
-            match conn.read(&mut [0; 1024]) {
+            match request.read(&mut [0; 1024]) {
                 Ok(0) => break false,
                 Ok(_) => continue, // the request
-                Err(e) => break matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+                Err(e) => break e.kind() == ErrorKind::WouldBlock,
             }
         };
-        // The page loads, so the browser dumps it and quits.
+        request.set_nonblocking(false).unwrap();
         let _ =
-            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        assert!(alive, "the browser died with the job");
+            request.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        alive
+    }
+
+    /// In the job, once the parent has put this process there.
+    fn wait_for_the_job() {
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+    }
+
+    /// A browser ssoxy starts must outlive the job its host runs it in: the user logs in there.
+    #[test]
+    #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+    fn a_browser_it_starts_outlives_the_job_ssoxy_runs_in() {
+        const URL: &str = "SSOXY_TEST_LOGIN_URL";
+        const PROFILE: &str = "SSOXY_TEST_PROFILE";
+        if let (Some(url), Some(profile)) = (std::env::var_os(URL), std::env::var_os(PROFILE)) {
+            // Start the browser and exit, as a logged-out `ssoxy-cookies mcp` does.
+            wait_for_the_job();
+            let args = headless(Path::new(&profile), url.to_str().unwrap());
+            start(&executable(BrowserKind::Chrome).unwrap(), &args).unwrap();
+            return;
+        }
+        let profile = tempfile::tempdir().unwrap();
+        let page = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = OsString::from(format!("http://{}/", page.local_addr().unwrap()));
+        let env = [
+            (URL, url.as_os_str()),
+            (PROFILE, profile.path().as_os_str()),
+        ];
+        let name = "a_browser_it_starts_outlives_the_job_ssoxy_runs_in";
+        assert!(
+            browser_outlives_the_job(name, page, &env),
+            "the browser died with the job"
+        );
+    }
+
+    /// Core's default [`CookieSource::open_login`] opens the login page with whatever Windows opens
+    /// its URL with, and that must outlive the job too. A `file:` URL of a shortcut to a headless
+    /// browser stands in for the page: Windows opens it the same way, and no window shows.
+    #[test]
+    #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+    fn what_the_default_login_opens_outlives_the_job_ssoxy_runs_in() {
+        use crate::cookie::{CookieSource, Found};
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            IPersistFile,
+        };
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows::core::{HSTRING, Interface};
+        const URL: &str = "SSOXY_TEST_LOGIN_URL";
+        if let Some(url) = std::env::var_os(URL) {
+            struct NoSession;
+            impl CookieSource for NoSession {
+                fn load(&self, _: &Url) -> Result<Found> {
+                    unreachable!()
+                }
+            }
+            wait_for_the_job();
+            NoSession.open_login(&Url::parse(url.to_str().unwrap()).unwrap());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let page = TcpListener::bind("127.0.0.1:0").unwrap();
+        let page_url = format!("http://{}/", page.local_addr().unwrap());
+        let mut args = shell::command_line(&headless(&dir.path().join("profile"), &page_url));
+        args.push(0);
+        let lnk = dir.path().join("browser.lnk");
+        // SAFETY: COM calls on this test's own thread, with `args` NUL-terminated.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&HSTRING::from(
+                executable(BrowserKind::Chrome).unwrap().as_path(),
+            ))
+            .unwrap();
+            link.SetArguments(PCWSTR(args.as_ptr())).unwrap();
+            let file = link.cast::<IPersistFile>().unwrap();
+            file.Save(&HSTRING::from(lnk.as_path()), true).unwrap();
+        }
+
+        let name = "what_the_default_login_opens_outlives_the_job_ssoxy_runs_in";
+        let url = OsString::from(Url::from_file_path(&lnk).unwrap().as_str());
+        assert!(
+            browser_outlives_the_job(name, page, &[(URL, &url)]),
+            "the browser died with the job"
+        );
     }
 }
