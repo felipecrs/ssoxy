@@ -6,9 +6,9 @@
 //! unless `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE_EXE` and `SSOXY_E2E_TEST_EXE` point at prebuilt
 //! Windows binaries, which is how CI passes in exes cross-built on a Windows runner.
 //!
-//! `cargo xtask e2e-wayland <gnome|kde>` runs the same tests in a Wayland desktop container, and
-//! `cargo xtask e2e-sso [--argocd] [scenarios]` runs the SSO lab: real MCP servers through
-//! `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers. See
+//! `cargo xtask e2e-wayland <gnome|kde> [test arguments]` runs the same tests in a Wayland desktop
+//! container, and `cargo xtask e2e-sso [--argocd] [scenarios]` runs the SSO lab: real MCP servers
+//! through `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers. See
 //! docs/e2e-tests.md.
 
 use std::path::{Path, PathBuf};

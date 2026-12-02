@@ -1,7 +1,7 @@
 # ADR 0003: Ask the browser for cookies through its DevTools protocol
 
-Status: proposed (2026-11-28). Built on its own branch so it can be compared with the other
-cookie sources; the owner decides whether it merges.
+Status: proposed (2026-11-28), then merged. It has shipped as the `ssoxy-devtools` method since
+v0.1.0.
 
 ## Context
 
@@ -9,7 +9,7 @@ ssoxy needs the cookies a browser would send to one site. Master reads the brows
 database with `rookie-cookies`. On Windows that mostly fails: Chrome and Edge keep the
 database share-locked while they run, and Chrome 127 and later and Edge encrypt it with
 App-Bound Encryption, which `rookie-cookies` can only defeat by impersonating SYSTEM. ADR 0002
-(on its own branch) asks the browser through an extension instead.
+asks the browser through an extension instead.
 
 This record covers a third way: ask the browser itself, over the Chrome DevTools Protocol
 (CDP), through the two channels the vendor provides and guards. Out of scope, and never to be
