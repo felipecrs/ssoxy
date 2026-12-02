@@ -1,0 +1,53 @@
+# The lab's front door: TLS for every *.lab.test site from Caddy's internal CA, and the IAP stand-in.
+{
+	# The client trusts the CA's root from the caddy-data volume (pki/authorities/local/root.crt).
+	skip_install_trust
+	admin off
+}
+
+# An app behind the identity-aware proxy, the way Google IAP answers
+# (https://cloud.google.com/iap/docs/sessions-howto, https://cloud.google.com/iap/docs/faq):
+# - with a session, the app gets the user's signed identity in x-goog-iap-jwt-assertion;
+# - without one, a browser navigation (GET that accepts text/html, no X-Requested-With) is sent to
+#   the login, and anything else (AJAX, POST, API clients) gets 401.
+# Usage: `import iap <app upstream>` in a *-iap.lab.test site.
+(iap) {
+	handle /oauth2/* {
+		reverse_proxy oauth2-proxy:4180
+	}
+	handle {
+		forward_auth oauth2-proxy:4180 {
+			uri /oauth2/auth
+			copy_headers Authorization>X-Goog-Iap-Jwt-Assertion X-Auth-Request-Email>X-Goog-Authenticated-User-Email
+			@denied status 401
+			handle_response @denied {
+				@navigation {
+					method GET
+					header Accept *text/html*
+					not header X-Requested-With XMLHttpRequest
+				}
+				redir @navigation /oauth2/start?rd={http.request.uri_escaped} 302
+				respond "Unauthorized" 401
+			}
+		}
+		reverse_proxy {args[0]} {
+			# oauth2-proxy sends the ID token as "Bearer <jwt>"; IAP sends the bare JWT.
+			header_up X-Goog-Iap-Jwt-Assertion "^Bearer " ""
+		}
+	}
+}
+
+dex.lab.test {
+	tls internal
+	reverse_proxy dex:5556
+}
+
+grafana.lab.test {
+	tls internal
+	reverse_proxy grafana:3000
+}
+
+grafana-iap.lab.test {
+	tls internal
+	import iap grafana-iap:3000
+}
