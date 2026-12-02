@@ -1,0 +1,67 @@
+# Vault in the SSO lab, on top of compose.yaml: `docker compose -f compose.yaml -f compose.vault.yaml`.
+#
+# HashiCorp Vault behind the IAP stand-in at https://vault.lab.test, the way a company puts it behind
+# Google IAP, with Vault's own auth behind that: a token for the MCP server and the CLI, and OIDC
+# against Dex for people (vault/init.sh). And HashiCorp's Vault MCP server deployed behind the IAP
+# stand-in too, at https://vault-mcp.lab.test/mcp, for `ssoxy-cookies mcp`.
+x-vault: &vault
+  image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+
+services:
+  caddy:
+    networks:
+      default:
+        aliases: [vault.lab.test, vault-mcp.lab.test]
+
+  # A dev server: in-memory storage, unsealed at start, KV v2 at secret/, and a root token that only
+  # vault-init uses.
+  vault:
+    <<: *vault
+    command: [server, -dev]
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: lab-root
+      # A dev server doesn't lock its memory, so it needs no IPC_LOCK.
+      SKIP_SETCAP: "true"
+      GOMEMLIMIT: 160MiB
+    mem_limit: 256m
+    cpus: 0.5
+
+  vault-init:
+    <<: *vault
+    entrypoint: [/bin/sh, /vault-lab/init.sh]
+    # The image's user is vault, and only root may read the lab CA in Caddy's data.
+    user: root
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: lab-root
+    volumes:
+      - ./vault:/vault-lab:ro
+      - caddy-data:/caddy:ro
+    depends_on: [vault, caddy, dex]
+    mem_limit: 128m
+    cpus: 0.5
+
+  # HashiCorp's Vault MCP server over Streamable HTTP, deployed with the agent token. It listens beyond
+  # localhost only with a TLS certificate of its own, so it shares Caddy's network namespace and
+  # listens on localhost there.
+  vault-mcp:
+    image: hashicorp/vault-mcp-server:0.2.0@sha256:e4e8df2fb7d27f12c5cb8d1c5b37663a9569ad5ce0047fa0281c56a1769222aa
+    command: [/bin/vault-mcp-server, streamable-http]
+    network_mode: service:caddy
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: lab-agent-token
+    depends_on:
+      vault-init:
+        condition: service_completed_successfully
+    mem_limit: 64m
+    cpus: 0.2
+
+  # Runs Vault's scenarios, and starts only what they use: without the Grafanas. The image adds the
+  # vault CLI and the Vault MCP server (client/Dockerfile).
+  client:
+    build:
+      target: vault
+    environment:
+      SSOXY_LAB: vault
+    depends_on: !override [caddy, dex, oauth2-proxy, valkey, vault, vault-mcp]

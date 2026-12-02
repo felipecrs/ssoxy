@@ -20,7 +20,7 @@ pub async fn run(args: ProbeArgs) -> Result<u8> {
     }
 
     let url = args.url.join(&args.path).context("joining probe path")?;
-    let client = reqwest::Client::builder()
+    let client = crate::upstream::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let mut rb = match &args.data {

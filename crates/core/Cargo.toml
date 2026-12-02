@@ -16,13 +16,18 @@ hyper = { version = "1.13.0", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "server-auto"] }
 http-body-util = "0.1.5"
 bytes = "1.12.2"
-# Upstream client: rustls + OS trust store (survives corporate TLS inspection), HTTP/1+2,
-# env proxy (HTTPS_PROXY/NO_PROXY), and streaming bodies. Redirects disabled so we can see 3xx.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream", "http2"] }
+# Upstream client: rustls with the OS certificate verifier (survives corporate TLS inspection),
+# HTTP/1+2, env proxy (HTTPS_PROXY/NO_PROXY), and streaming bodies. `query` is for the probe client.
+# Redirects disabled so we can see 3xx. Build every client through `upstream::http_client`.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "query", "stream", "http2"] }
+# rustls' crypto provider: ring, not reqwest's default aws-lc-rs. Under cargo-zigbuild, aws-lc-sys
+# compiles with the host's gcc and fails to link against glibc 2.28; it also adds ~390 KB per binary.
+# TODO: reconsider aws-lc-rs, which adds post-quantum key exchange, once https://github.com/aws/aws-lc-rs/issues/1338 is fixed and released.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
 open = "5.4.5"
-getrandom = "0.3"
+getrandom = "0.4.3"
 # Decodes `Authorization: Basic` to check the per-run secret; already in the tree via reqwest.
 base64 = "0.23.1"
 dirs = "7.0.0"
@@ -42,9 +47,10 @@ flate2 = "1.1.11"
 # HKCU; org.freedesktop.Notifications over D-Bus on Linux and the BSDs, through zbus with its tokio
 # feature (tokio for I/O instead of zbus's default async-io stack; its blocking calls run on a small
 # current-thread runtime of its own). macOS runs osascript and needs no crate. On Windows the
-# Win32 features also give the child a kill-on-close job object (src/run.rs).
+# Win32 features also give the child a kill-on-close job object (src/run.rs), and find Program Files
+# and start the browser through Explorer (src/browser.rs).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.6"
 
 # Passing SIGTERM on to the child (src/run.rs).
@@ -61,3 +67,5 @@ testkit = []
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# The integration tests in tests/ use the testkit too.
+ssoxy-core = { path = ".", features = ["testkit"] }
