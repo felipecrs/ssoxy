@@ -1,56 +1,22 @@
 name: chrome-probe
-# Temporary: loops the browser e2e suites on master (before) and this branch (after). Removed before
-# merge.
+# Temporary: probes for the e2e flakes. Removed before merge.
 on:
   push:
     branches: [e2e-flakes]
 permissions:
   contents: read
 jobs:
-  loop:
+  xrace:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        variant: [before, after]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+        run: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
-      CARGO_TERM_COLOR: never
-      SSOXY_REQUIRE_BROWSER: "1"
-      VARIANT: ${{ matrix.variant }}
+      ROUNDS: "60"
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ matrix.variant == 'before' && '8faa809f2483bed315def274cbedc0a682625742' || github.sha }}
-      - uses: jdx/mise-action@v5
-      - uses: jdx/mr-boxington-action@v1
-      - run: mise exec -- cargo test --locked -p ssoxy-browser -p ssoxy-devtools --no-run
-      - if: matrix.variant == 'after'
-        timeout-minutes: 2
-        shell: bash
-        run: |
-          case "$RUNNER_OS" in
-            Linux) chrome=google-chrome ;;
-            Windows) chrome="C:/Program Files/Google/Chrome/Application/chrome.exe" ;;
-          esac
-          time "$chrome" --headless --no-first-run --user-data-dir="$RUNNER_TEMP/chrome-once" \
-            --dump-dom about:blank > /dev/null
-      - shell: bash
-        run: |
-          noreset=$([ "$VARIANT" = after ] && echo -noreset || true)
-          wrap=()
-          [ "$RUNNER_OS" = Linux ] && wrap=(xvfb-run -a -s "-screen 0 1280x1024x24 $noreset")
-          pass=0
-          for i in $(seq 10); do
-            start=$SECONDS
-            if "${wrap[@]}" mise exec -- cargo test --locked -p ssoxy-browser -p ssoxy-devtools \
-              --no-fail-fast -- --include-ignored --skip policy > "log.$i" 2>&1; then
-              pass=$((pass + 1))
-              echo "iteration $i: pass ($((SECONDS - start)) s)"
-            else
-              echo "iteration $i: FAIL ($((SECONDS - start)) s)"
-              grep -E -A2 "panicked|^test .* FAILED" "log.$i" | head -20
-            fi
-          done
-          echo "RESULT $VARIANT $RUNNER_OS: $pass of 10 passed"
+      - run: google-chrome --headless --dump-dom about:blank > /dev/null
+      - run: xvfb-run -a -s "-screen 0 1280x1024x24" python3 .github/xrace.py default
+      - run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" python3 .github/xrace.py noreset
