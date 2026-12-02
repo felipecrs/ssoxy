@@ -14,10 +14,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use url::Url;
 
-/// How long the child gets to exit once ssoxy is asked to stop, before ssoxy kills it. The MCP SDKs
-/// send SIGTERM 2 s after closing stdin and SIGKILL 2 s after that, so this ends before the SIGKILL
-/// reaches ssoxy, which would leave the child running on macOS.
-const STOP_GRACE: Duration = Duration::from_millis(1500);
+/// How long the child gets to exit once ssoxy is asked to stop, before ssoxy kills it. It must end
+/// before the host's SIGKILL reaches ssoxy, which would leave the child running on macOS. The MCP
+/// SDKs' `close()` sends SIGKILL 2 s after SIGTERM, and the TypeScript SDK's version-negotiation
+/// probe (`versionNegotiation: 'auto'`, since v2.4.0) only 1 s after it.
+const STOP_GRACE: Duration = Duration::from_millis(900);
 
 /// The child's exit code when it does not fit the `u8` that [`ExitCode`] holds: Windows codes are 32
 /// bits, such as an NTSTATUS after a crash. [`exit`] passes it on whole.
@@ -99,29 +100,30 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
             }
             Err(e) if e.is::<NoCookies>() => {
                 let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
-                let opened =
+                let first =
                     login::open_once(&target, args.state_dir.as_deref(), args.no_open, || {
                         source.open_login(&login_url)
                     });
                 if !source.start_logged_out() {
                     return Err(e);
                 }
-                eprintln!("ssoxy: {e:#}");
-                // The source's first line says how to log in for this method (in which browser or
-                // window, and whether to quit or close it after), which a generic line could not.
-                notify::tell(
-                    "needs you to log in",
-                    &format!(
-                        "{}{} The command runs meanwhile, and its requests get 401 until ssoxy \
-                         reads your session; no restart needed.",
-                        notify::first_line(&e),
-                        if opened {
-                            " ssoxy opened the login page."
-                        } else {
-                            ""
-                        }
-                    ),
-                );
+                let meanwhile = "The command runs meanwhile, and its requests get 401 until ssoxy \
+                                 reads your session; no restart needed.";
+                eprintln!("ssoxy: {e:#}. {meanwhile}");
+                // One notification however many wrappers start logged out together, as for an
+                // expiry. The source's first line says how to log in for this method (in which
+                // browser or window, and whether to quit or close it after).
+                if first {
+                    let opened = if args.no_open {
+                        ""
+                    } else {
+                        " ssoxy opened the login page."
+                    };
+                    notify::desktop(
+                        "needs you to log in",
+                        &format!("{}{opened} {meanwhile}", notify::first_line(&e)),
+                    );
+                }
                 Vec::new()
             }
             Err(e) => return Err(e),
@@ -314,17 +316,16 @@ fn build_child(
         // thread, which `block_on` runs ssoxy on, so it means when ssoxy exits, even by SIGKILL.
         // macOS has no equivalent.
         let parent = std::process::id() as libc::pid_t;
-        // SAFETY: prctl(2) and getppid(2) are async-signal-safe and touch no memory of ours.
+        // SAFETY: prctl(2) and getppid(2) are async-signal-safe, and nothing here allocates: the
+        // child of a multi-threaded process may not call malloc before exec.
         unsafe {
             cmd.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
-                // ssoxy died before the prctl took effect.
+                // ssoxy died before the prctl took effect. Nobody is left to read a message.
                 if libc::getppid() != parent {
-                    return Err(std::io::Error::other(
-                        "ssoxy exited while starting the command",
-                    ));
+                    return Err(std::io::ErrorKind::Other.into());
                 }
                 Ok(())
             });
@@ -473,7 +474,40 @@ fn random_secret() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{loopback_no_proxy, replace_origin, with_loopback};
+    use super::{build_child, loopback_no_proxy, replace_origin, with_loopback};
+
+    #[test]
+    fn the_child_s_no_proxy_takes_the_last_env_and_gets_loopback() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: crate::config::RunArgs,
+        }
+        let cli = Cli::try_parse_from([
+            "t",
+            "http://app.test",
+            "--token-env",
+            "T",
+            "--env",
+            "https_proxy=http://corp:3128",
+            "--env",
+            "NO_PROXY=old.example",
+            "--env",
+            "NO_PROXY=corp.example",
+            "--",
+            "x",
+        ])
+        .unwrap();
+        let cmd = build_child(&cli.run, "http://app.test", "http://127.0.0.1:1", "s");
+        // Windows keeps one variable whatever the case, so look it up the way it does.
+        let no_proxy = cmd
+            .as_std()
+            .get_envs()
+            .find(|(k, _)| k.eq_ignore_ascii_case("NO_PROXY"))
+            .and_then(|(_, v)| v?.to_str());
+        assert_eq!(no_proxy, Some("corp.example,127.0.0.1,localhost"));
+    }
 
     #[test]
     fn adds_loopback_to_no_proxy_and_keeps_the_users_list() {

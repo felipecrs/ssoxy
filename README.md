@@ -136,11 +136,10 @@ those, because it sends only your cookies.
 An MCP host usually hides ssoxy's stderr, so ssoxy also shows a desktop notification when you need
 to know something:
 
-- when you must act: it stopped (with the fix, such as logging in or quitting the browser), it found no session
-  at start or your session expired and it opened the login page, re-reading your session failed for
-  another reason
-  (with the fix, once a minute across all ssoxy processes), the browser asks you to allow remote
-  debugging, or `ssoxy-browser` lost the browser;
+- when you must act: it stopped (with the fix, such as logging in or quitting the browser), it
+  found no session at start or your session expired and it opened the login page, re-reading your
+  session failed for another reason (with the fix, once a minute across all ssoxy processes), the
+  browser asks you to allow remote debugging, or `ssoxy-browser` lost the browser;
 - before `ssoxy-ui` or `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, and
   after, with what it got (the site, and the cookie names for `ssoxy-capture`, never values).
 
@@ -192,8 +191,9 @@ MCP work. WebSocket connections are not supported: ssoxy answers them `501`.
 
 Behind a corporate proxy, ssoxy's own requests to the site follow `HTTPS_PROXY` and `NO_PROXY`.
 When the command gets `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` (in either case), ssoxy adds
-`127.0.0.1` and `localhost` to its `NO_PROXY` and `no_proxy`, after any hosts already there, so
-its HTTP client reaches the local proxy directly. A proxy set only in the system settings (the
+`127.0.0.1` and `localhost` to whichever of `NO_PROXY` and `no_proxy` it gets, after any hosts
+already there, or sets both when it gets neither, so its HTTP client reaches the local proxy
+directly. A proxy set only in the system settings (the
 Windows Internet settings, macOS network settings) is left alone: a `no_proxy` on its own makes
 Python ignore the system proxy for every host. If a client sends `127.0.0.1` to that proxy, add
 `127.0.0.1` to the proxy exceptions in the system settings.
@@ -313,10 +313,11 @@ without starting anything.
 | `70` | ssoxy failed before or while running the command (details on stderr) |
 | `2` | the arguments to ssoxy are wrong (usage on stderr) |
 
-To stop, ssoxy passes `SIGTERM` on to the command, as MCP hosts send it, and kills the command if it
-is still running 1.5 seconds later, before the host's own kill 2 seconds after its `SIGTERM`. On
-Ctrl-C the terminal has already signalled the command too. If ssoxy itself is killed, the command
-ends with it on Windows (with anything it started) and on Linux; on macOS it keeps running.
+To stop, ssoxy passes `SIGTERM` on to the command, as MCP hosts send it, and kills the command if
+it is still running 0.9 seconds later, before the host's own kill 1 or 2 seconds after its
+`SIGTERM`. On Ctrl-C the terminal has already signalled the command too. If ssoxy itself is killed,
+the command ends with it on Windows (with anything it started) and on Linux; on macOS it keeps
+running.
 
 ## Install
 

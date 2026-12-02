@@ -348,9 +348,10 @@ fn forwards_shutdown_signal_to_child() {
 fn kills_a_command_that_ignores_sigterm() {
     let (status, took) = sigterm_ssoxy(&["sh", "-c", "trap '' TERM; echo SLEEPING; exec sleep 30"]);
     assert_eq!(status.code(), Some(128 + libc::SIGKILL));
-    // The grace is 1.5 s, short of the 2 s MCP SDKs give ssoxy before they kill it.
+    // The grace is 0.9 s, short of the 1 s the TypeScript MCP SDK's probe gives ssoxy before it
+    // kills it.
     assert!(
-        took > std::time::Duration::from_secs(1) && took < std::time::Duration::from_secs(5),
+        took > std::time::Duration::from_millis(800) && took < std::time::Duration::from_secs(5),
         "ssoxy took {took:?} to kill the command"
     );
 }
