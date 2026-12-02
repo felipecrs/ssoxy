@@ -84,10 +84,11 @@ pub enum Refresh {
 /// is allowed, so a burst of auth failures shares one browser read instead of each starting its own.
 const REFRESH_COOLDOWN: Duration = Duration::from_secs(3);
 
-/// How long one that found the user logged out, or failed, is reused. A read can cost the user an
-/// "Allow remote debugging?" dialog or the keyboard and screen for a few seconds, and nothing
-/// changes until they act (log in, unlock the keychain), so a client retrying in a loop must not
-/// set off a read each time. The login page opens at most once a minute too.
+/// How long one that failed is reused. A read can cost the user an "Allow remote debugging?" dialog
+/// or the keyboard and screen for a few seconds, and nothing changes until they act (unlock the
+/// keychain, allow the dialog), so a client retrying in a loop must not set off a read each time.
+/// One that found the user logged out waits [`CookieSource::reread_logged_out_after`] instead. The
+/// login page opens at most once a minute too.
 pub const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(60);
 
 /// Core's built-in [`Upstream`]: replay cookies from a [`CookieSource`] through a normal HTTP
@@ -186,7 +187,8 @@ impl Upstream for CookieReplayUpstream {
         if let Some((when, outcome)) = &*last {
             let reuse = match outcome {
                 Refresh::Renewed => REFRESH_COOLDOWN,
-                Refresh::LoggedOut | Refresh::Failed(_) => RETRY_AFTER_FAILURE,
+                Refresh::LoggedOut => self.source.reread_logged_out_after(),
+                Refresh::Failed(_) => RETRY_AFTER_FAILURE,
             };
             if when.elapsed() < reuse {
                 return outcome.clone();
@@ -298,6 +300,11 @@ mod tests {
                 cookies: vec![],
             })
         }
+
+        // A read as costly as DevTools', so a logged-out result is reused for the full minute.
+        fn reread_logged_out_after(&self) -> Duration {
+            RETRY_AFTER_FAILURE
+        }
     }
 
     fn upstream_on(target: &str, source: &Arc<Counting>) -> CookieReplayUpstream {
@@ -341,7 +348,20 @@ mod tests {
     #[tokio::test]
     async fn a_set_cookie_without_a_path_applies_under_the_url_that_set_it() {
         let up = crate::testkit::start();
-        let upstream = upstream_on(&up.origin(), &Counting::new(Duration::ZERO, true));
+        let target = Url::parse(&up.origin()).unwrap();
+        // A session to send: with an empty jar the upstream answers 401 without going out.
+        let session = crate::cookie::Cookie {
+            name: "session".into(),
+            value: "1".into(),
+            domain: target.host_str().unwrap().into(),
+            path: "/".into(),
+            secure: false,
+            http_only: false,
+            expires: None,
+            partition_key: None,
+        };
+        let source: Arc<dyn CookieSource> = Counting::new(Duration::ZERO, true);
+        let upstream = CookieReplayUpstream::new(target, vec![session], source).unwrap();
         let get = |path: &str| UpstreamRequest {
             method: Method::GET,
             path_and_query: path.into(),

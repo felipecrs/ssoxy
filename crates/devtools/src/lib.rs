@@ -60,6 +60,12 @@ impl CookieSource for DevtoolsSource {
             DevtoolsMode::Running => cdp::open_login(self.browser, login_url),
         }
     }
+
+    // A read in running mode can ask "Allow remote debugging?", and one in dedicated mode starts a
+    // browser, so a command retrying while the user logs in must not set one off every few seconds.
+    fn reread_logged_out_after(&self) -> Duration {
+        ssoxy_core::upstream::RETRY_AFTER_FAILURE
+    }
 }
 
 /// The cookies `browser` would send to `target`, read through the DevTools protocol.

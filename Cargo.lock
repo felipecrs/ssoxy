@@ -3046,7 +3046,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
- "log",
  "notify-rust",
  "open",
  "reqwest",

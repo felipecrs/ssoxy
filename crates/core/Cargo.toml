@@ -21,7 +21,6 @@ bytes = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream", "http2"] }
 futures-util = { version = "0.3", default-features = false }
 url = "2"
-log = "0.4"
 open = "5"
 getrandom = "0.3"
 # Decodes `Authorization: Basic` to check the per-run secret; already in the tree via reqwest.

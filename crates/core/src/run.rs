@@ -206,7 +206,7 @@ fn kill_on_exit(child: &tokio::process::Child) {
         })
     };
     if let Err(e) = joined {
-        log::warn!("could not tie the command to ssoxy's lifetime: {e}");
+        eprintln!("ssoxy: could not tie the command to ssoxy's lifetime: {e}");
     }
 }
 
