@@ -371,22 +371,27 @@ The same Argo CD has two sites: `https://argocd.lab.test`, with its own login (t
 `password`, or SSO against Dex), and `https://argocd-iap.lab.test`, behind the IAP stand-in too.
 
 Each scenario logs in through Argo CD's web UI and runs `argocd-mcp` through `ssoxy-cookies`, the way
-the Grafana scenarios do. Through it, all but the last two list and get `guestbook`, then sync it
-and wait until Argo CD reports that sync as succeeded: `argocd-mcp` returns Argo CD's errors as
-ordinary results, so a sync call that merely returns proves nothing.
+the Grafana scenarios do. Through it, `argocd`, `argocd-iap`, `argocd-split-token` and `argocd-sso`
+list and get `guestbook`, then sync it and wait until Argo CD reports that sync as succeeded: `argocd-mcp` returns Argo CD's errors as ordinary
+results, so a sync call that merely returns proves nothing.
+
+The default scenarios:
 
 - `argocd` logs in to Argo CD's own form as the local `admin`, then logs out in the browser, which
   revokes the token: like `iap` and `sso`, the next call must fail with ssoxy's log-in message, and
   the same ssoxy must work again after a new login.
-- `argocd-sso` and `argocd-iap` cover the other two logins: SSO against Dex, and the local `admin`
-  behind the IAP stand-in.
-- `argocd-split-token` logs in as `long@lab.test`, whose ID token is over 4 KB, so Argo CD splits it
-  into `argocd.token` and `argocd.token-1`.
+- `argocd-iap` logs in as the local `admin` behind the IAP stand-in.
+- `argocd-split-token` logs in through SSO against Dex as `long@lab.test`, whose ID token is over
+  4 KB, so Argo CD splits it into `argocd.token` and `argocd.token-1`.
+
+These run only when named:
+
+- `argocd-sso` is `argocd-split-token` with an ordinary user, `lab@lab.test`.
 - `argocd-session-cookies` is `session-cookies` for `argocd.token`, also a session cookie, with the
   same checks.
-- `argocd-renewal` runs only when named. It needs 6-minute sessions and takes about 9 minutes. It
-  closes the browser after logging in and calls every 30 seconds for 8 minutes. That works past the
-  browser token's expiry only if ssoxy keeps the tokens Argo CD renews with `Set-Cookie`.
+- `argocd-renewal` needs 6-minute sessions and takes about 9 minutes. It closes the browser after
+  logging in and calls every 30 seconds for 8 minutes. That works past the browser token's expiry
+  only if ssoxy keeps the tokens Argo CD renews with `Set-Cookie`.
 
 [docs/mcp-servers/argocd.md](mcp-servers/argocd.md) has what they found.
 

@@ -660,7 +660,9 @@ const SCENARIOS = {
   'sso-rotation-browser-closed': { app: GRAFANA, slow: true, run: () => rotationBrowserClosed(SITES.sso) },
   'sso-rotation-browser-open': { app: GRAFANA, slow: true, run: () => rotationBrowserOpen(SITES.sso) },
   argocd: { app: ARGOCD, run: () => toolsAndExpiry(SITES.argocd) },
-  'argocd-sso': { app: ARGOCD, run: () => tools(SITES['argocd-sso']) },
+  // argocd-sso and argocd-session-cookies run only when named: argocd-split-token covers the Dex login,
+  // and session-cookies a session-only cookie like argocd.token.
+  'argocd-sso': { app: ARGOCD, slow: true, run: () => tools(SITES['argocd-sso']) },
   'argocd-iap': { app: ARGOCD, run: () => tools(SITES['argocd-iap']) },
   'argocd-split-token': {
     app: ARGOCD,
@@ -670,7 +672,7 @@ const SCENARIOS = {
       return out;
     },
   },
-  'argocd-session-cookies': { app: ARGOCD, run: () => sessionCookies(SITES.argocd) },
+  'argocd-session-cookies': { app: ARGOCD, slow: true, run: () => sessionCookies(SITES.argocd) },
   // Slow, and needs ARGOCD_SESSION_DURATION=6m.
   'argocd-renewal': { app: ARGOCD, slow: true, run: () => renewal(SITES.argocd) },
 };
