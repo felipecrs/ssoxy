@@ -43,12 +43,11 @@ pub fn watch() -> Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        let state = std::mem::replace(
+        // Taken out under the lock, and dropped (which stops the watching thread) outside it.
+        let _stopped = std::mem::replace(
             &mut *STATE.lock().unwrap_or_else(|e| e.into_inner()),
             State::Off,
         );
-        // Stops the watching thread outside the lock.
-        drop(state);
     }
 }
 
