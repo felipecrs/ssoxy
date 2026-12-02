@@ -1,7 +1,7 @@
 //! `ssoxy-ui`: the screen method binary (experimental). Parse its CLI, build the screen Upstream,
 //! and hand off to core. The screen method drives the browser's address bar and reads the body back
-//! off the screen; it is a prototype for Windows, macOS and Linux (Wayland) that steals keyboard
-//! focus while it runs.
+//! (off the clipboard on Windows and macOS, over AT-SPI on Linux); it is a prototype for Windows,
+//! macOS and Linux (Wayland) that steals keyboard focus while it runs.
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
@@ -18,7 +18,7 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Run a command with a loopback proxy that fetches each GET for TARGET through your browser's
-    /// address bar. Experimental, Windows, macOS and Linux (Wayland), GET only; see
+    /// address bar. Experimental and GET only; Windows, macOS and Linux (Wayland); see
     /// docs/adr/0006-screen-automation.md.
     Run(RunCmd),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
@@ -32,10 +32,11 @@ struct ScreenCli {
     /// Browser to use. With --launch, which browser to start. With --attach it names the browser in
     /// messages: on Windows attach types into whatever window is focused, which may not be this
     /// browser; on macOS it types only while this browser is the frontmost app and, except for
-    /// Vivaldi, Cmd+L has focused its address bar.
+    /// Vivaldi, Cmd+L has focused its address bar; on Linux it types only while this browser's
+    /// window is the active one, checked over AT-SPI before every burst of keys.
     #[arg(long, value_enum)]
     browser: BrowserKind,
-    /// Seconds to wait for the page to load and its body to be copied.
+    /// Seconds to wait for the page to load and its body to be read back.
     #[arg(long, default_value_t = 20)]
     timeout: u64,
     /// Drive your focused browser window: type Ctrl+L (Cmd+L on macOS), the URL and Enter into it.

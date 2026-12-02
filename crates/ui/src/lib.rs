@@ -1,5 +1,6 @@
 //! ssoxy, screen method (experimental): drive the browser's address bar and read the response body
-//! off the clipboard, never touching the cookie store. See docs/adr/0006-screen-automation.md.
+//! back (off the clipboard on Windows and macOS, over AT-SPI on Linux), never touching the cookie
+//! store. See docs/adr/0006-screen-automation.md.
 //!
 //! The method is a prototype for Windows, macOS and Linux (Wayland). It types `view-source:<url>`
 //! and reads the body back: on Windows and macOS it copies the body with the browser's own
@@ -34,7 +35,8 @@ use url::Url;
 const QUIET: Duration = Duration::from_secs(10);
 
 /// The screen method as a core [`Upstream`]. Each request is one GET driven through the browser;
-/// the body is read off the clipboard, validated as JSON before it is trusted.
+/// the body is read back (off the clipboard, or over AT-SPI on Linux) and validated as JSON before
+/// it is trusted.
 pub struct ScreenUpstream {
     target_origin: String,
     opts: ScreenOptions,
@@ -139,7 +141,7 @@ impl Upstream for ScreenUpstream {
         let mut takeover = Arc::clone(&self.gate).lock_owned().await;
         let (opts, site, path) = (self.opts.clone(), self.site(), req.path_and_query);
         let (gate, runtime) = (Arc::clone(&self.gate), tokio::runtime::Handle::current());
-        // fetch drives the browser and reads the clipboard; both block, so run it off the async
+        // fetch drives the browser and reads the body back; both block, so run it off the async
         // runtime. A logged-out read becomes a 401 so the proxy runs its expiry path (refresh, then
         // open the login page); an unreadable one propagates as an error, which the proxy answers
         // 502 with the message, rather than inventing a body.

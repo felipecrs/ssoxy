@@ -1,20 +1,23 @@
 //! The screen method: fetch one authenticated GET through the user's own browser by driving its
-//! address bar, and read the response body off the clipboard. See
-//! [ADR 0006](../../../docs/adr/0006-screen-automation.md).
+//! address bar, and read the response body back. See
+//! [ADR 0006](../../../docs/adr/0006-screen-automation.md), and for Linux
+//! [ADR 0009](../../../docs/adr/0009-wayland-screen-methods.md).
 //!
 //! This never reads the cookie. It types `view-source:<url>` into the address bar; the browser
 //! sends the `HttpOnly` session cookie itself, as it would for any navigation; and the raw body is
-//! copied with the browser's own Ctrl+A/Ctrl+C and read off the clipboard, not from pixels.
+//! read back, not from pixels: on Windows and macOS it is copied with the browser's own
+//! Ctrl+A/Ctrl+C and read off the clipboard, and on Linux the page's text is read over AT-SPI.
 //! `HttpOnly` blocks `document.cookie`, not the cookie being sent, which is why this works without
 //! ever touching the cookie store. Chrome does not expose the page body to UI Automation, but the
 //! browser window's title carries the page's URL, so the title is read (the window's caption on
-//! Windows, the Accessibility API on macOS) to confirm the page and settle the load.
+//! Windows, the Accessibility API on macOS, AT-SPI on Linux) to confirm the page and settle the
+//! load.
 //!
 //! The envelope is narrow and honest: GET only (the address bar cannot POST, set headers or send
 //! a body), body only (no status line, no response headers), one request at a time, slow, and it
-//! steals keyboard focus while it runs. The prototype runs on Windows, macOS and Linux (Wayland) and
-//! validates JSON bodies, so a bad or partial read is caught by `serde_json` rather than trusted
-//! blind.
+//! steals keyboard focus while it runs. The prototype runs on Windows, macOS and Linux (Wayland)
+//! and validates JSON bodies, so a bad or partial read is caught by `serde_json` rather than
+//! trusted blind.
 use anyhow::Result;
 use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;

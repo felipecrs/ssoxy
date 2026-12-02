@@ -22,9 +22,10 @@ choice the user makes, with no silent fallback between them:
 1. Read and decrypt the browser's cookie store in process. This is what ssoxy does today
    (`src/cookies/mod.rs`, via `rookie-cookies`).
 2. A companion browser extension that calls the browser's own cookies API and hands the
-   result to ssoxy over native messaging. On its own branch.
+   result to ssoxy over native messaging. On its own branch then; since merged as
+   `ssoxy-extension` (ADR 0002).
 3. A client that speaks the browser's DevTools Protocol and calls the cookie APIs. On its own
-   branch.
+   branch then; since merged as `ssoxy-devtools` (ADR 0003).
 4. Drive the user's own browser through screen capture and synthetic input, so the user can
    watch the extraction happen. This record evaluates method 4.
 

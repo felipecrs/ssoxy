@@ -1,5 +1,6 @@
-//! The on-screen capture: drive a browser window to copy one request as cURL in DevTools, and read
-//! the command back. The platform driver lives in a submodule; this module holds the options and
+//! The on-screen capture: drive a browser window to read one request's headers in DevTools (copied
+//! as cURL on Windows and macOS, read from the Headers pane on Linux). The platform driver lives in
+//! a submodule; this module holds the options and
 //! the pure decisions the driver makes, so they are unit-tested without a browser.
 use anyhow::{Result, bail};
 use ssoxy_core::config::BrowserKind;
