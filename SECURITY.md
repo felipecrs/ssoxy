@@ -160,12 +160,14 @@ On macOS, Chromium keeps the key it encrypts local data with in the login Keycha
 Storage" and similar,
 [source](https://chromium.googlesource.com/chromium/src/+/28a71edc225a650a481dee1bf5c48ce055c72360/components/os_crypt/common/keychain_password_mac.mm#35)).
 The same key protects cookies, saved passwords
-([source](https://chromium.googlesource.com/chromium/src/+/28a71edc225a650a481dee1bf5c48ce055c72360/components/password_manager/core/browser/password_store/login_database.cc#772))
+([source](https://chromium.googlesource.com/chromium/src/+/28a71edc225a650a481dee1bf5c48ce055c72360/components/password_manager/core/browser/password_store/login_database.cc#1093))
 and saved card numbers
 ([source](https://chromium.googlesource.com/chromium/src/+/28a71edc225a650a481dee1bf5c48ce055c72360/components/autofill/core/browser/webdata/payments/payments_autofill_table.cc#254)).
 `rookie-cookies` reads it by running `/usr/bin/security`
 ([source](https://github.com/teng-lin/rookie-cookies/blob/v0.5.9/rookie-rs/src/macos/mod.rs#L48-L57)),
-so the prompt asks whether `security` may use the item, not ssoxy.
+so the prompt asks whether `security` may use the item, not ssoxy. On current macOS it also asks
+for your login password
+([report](https://github.com/nicobailon/pi-web-access/issues/9)).
 
 - Allow grants that one run of `security`. macOS asks again the next time ssoxy reads the key: at
   startup, and after an authentication failure (see [How it works](README.md#how-it-works)).
@@ -173,16 +175,11 @@ so the prompt asks whether `security` may use the item, not ssoxy.
   change that program, so the grant lasts. It also covers every other program that runs
   `security`: from then on, any process running as you can read the key without a prompt and
   decrypt the browser's cookies, saved passwords and card numbers with it.
-- The prompt names `security`, never the program that ran it. Once you're used to allowing it for
-  ssoxy, you can't tell when another program is asking.
+- The prompt names `security`, never the program that ran it. Once you're used to typing your
+  password into it for ssoxy, you can't tell when another program is asking.
 
-Two changes would scope the grant to ssoxy. Neither is done yet:
-
-- Read the key in-process through Security.framework. Always Allow then covers only ssoxy, and
-  macOS asks again after each update.
-- Also sign releases with a Developer ID. The grant then covers only ssoxy and lasts across
-  updates. No other signature a public release may use makes it last
-  ([why](#why-signing-alone-doesnt-fix-it)).
+Reading the key in-process through Security.framework would scope the grant to ssoxy, and a
+Developer ID signature would then make it last across updates. Neither is done yet.
 
 ### Why signing alone doesn't fix it
 
@@ -203,19 +200,9 @@ signed
 A test on a macOS 26 runner showed this: two builds signed with the same self-signed certificate
 had the same designated requirement, yet the second was refused an item that Always Allow had
 opened to the first ([run](https://github.com/felipecrs/ssoxy/actions/runs/46919117453)).
-
-Of the Apple-issued certificates, Developer ID is the one for Mac software distributed outside the
-Mac App Store
-([Apple](https://developer.apple.com/help/account/certificates/certificates-overview/)), and Apple
-issues it only to members of the Apple Developer Program
-([Apple](https://developer.apple.com/help/glossary/developer-id-certificate/)). A free Apple
-Account does get an Apple Development certificate, and its leaf carries the Mac Development
-extension that earns a `teamid:` partition
-([Apple WWDR CPS v2.0](https://images.apple.com/certificateauthority/pdf/Apple_WWDR_CPS_v2.0.pdf),
-§4.2 and §4.11.23). But Apple issues that certificate so an app can be tested (CPS §2.2.26), and
-the [Xcode and Apple SDKs Agreement](https://www.apple.com/legal/sla/docs/xcode.pdf) §2.2.A(iv)
-allows Apple's services, certificate issuance included, solely to test and develop. Signing public
-releases with it isn't covered.
+Of the Apple-issued certificates, only Developer ID may sign software distributed outside the Mac
+App Store
+([ADR 0001](docs/adr/0001-process-model.md#counterpoints-checked-before-deciding) has the terms).
 
 ## The screen methods on Linux (Wayland)
 
@@ -285,8 +272,8 @@ and the packslips, attestations and checksums above already cover integrity.
 
 - macOS: the binaries are ad-hoc signed only. Neither that nor a self-signed certificate helps with
   the Keychain prompt ([above](#why-signing-alone-doesnt-fix-it)), and Gatekeeper rejects both
-  (`spctl` in the same test run). A Developer ID would keep an in-process Keychain grant across
-  updates and, with notarization, clear the Gatekeeper warning. It needs a $99/year Apple Developer
+  ([test run](https://github.com/felipecrs/ssoxy/actions/runs/46919117453)). Signing with a
+  Developer ID and notarizing would clear the Gatekeeper warning. It needs a $99/year Apple Developer
   membership; the fee waiver covers nonprofit, accredited-education and government entities only,
   with no individual or student path. Notarization matters little for the mise install path: a
   binary fetched by a CLI package manager carries no Gatekeeper quarantine flag, so Gatekeeper does
