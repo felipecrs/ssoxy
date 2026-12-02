@@ -170,8 +170,10 @@ MCP work. WebSocket connections are not supported: ssoxy answers them `501`.
 
 When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
 the server's status, and opens the login page and shows a [notification](#notifications), once
-even if several ssoxy processes hit the same site. It then answers `401` and keeps running, so the
-next call works once you have logged in again, with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
+even if several ssoxy processes hit the same site. A method that takes `--browser` opens it in that
+browser, since logging in to another one would not help. It then answers `401` and keeps running,
+so the next call works once you have logged in again (for the methods that read cookies, a minute
+after the read that found you logged out), with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
 ssoxy is a wrapper you run per command and not a background service.
 
 The proxy is plain HTTP on a local URL, so a remote HTTP MCP server behind a browser login

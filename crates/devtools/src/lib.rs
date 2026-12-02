@@ -56,10 +56,8 @@ impl CookieSource for DevtoolsSource {
         match self.mode {
             // Reopen ssoxy's own profile, the one `dedicated` reads from.
             DevtoolsMode::Dedicated => open_dedicated(self.browser, login_url),
-            // The running browser already holds the session; the system default opens it.
-            DevtoolsMode::Running => {
-                let _ = open::that(login_url.as_str());
-            }
+            // The running browser holds the session, whichever one is the system default.
+            DevtoolsMode::Running => cdp::open_login(self.browser, login_url),
         }
     }
 }

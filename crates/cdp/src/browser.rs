@@ -13,7 +13,7 @@ pub const APPROVAL: Duration = Duration::from_secs(120);
 
 /// Hidden overrides for tests and unusual installs.
 pub const USER_DATA_DIR_ENV: &str = "SSOXY_USER_DATA_DIR";
-pub const BROWSER_PATH_ENV: &str = "SSOXY_BROWSER_PATH";
+pub use ssoxy_core::browser::{BROWSER_PATH_ENV, executable};
 
 pub const REMOTE_DEBUGGING: &str = "RemoteDebuggingAllowed";
 pub const DEVTOOLS: &str = "DeveloperToolsAvailability";
@@ -134,65 +134,13 @@ pub fn user_data_dir(browser: BrowserKind) -> Result<PathBuf> {
     Ok(base.context("no data directory for this user")?.join(rel))
 }
 
-/// The browser's executable: `SSOXY_BROWSER_PATH`, else the standard install locations.
-pub fn executable(browser: BrowserKind) -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os(BROWSER_PATH_ENV) {
-        return Ok(p.into());
-    }
-    use BrowserKind::*;
-    let candidates: Vec<PathBuf> = if cfg!(windows) {
-        let rel = match browser {
-            Chrome => r"Google\Chrome\Application\chrome.exe",
-            Edge => r"Microsoft\Edge\Application\msedge.exe",
-            Brave => r"BraveSoftware\Brave-Browser\Application\brave.exe",
-            Chromium => r"Chromium\Application\chrome.exe",
-            Vivaldi => r"Vivaldi\Application\vivaldi.exe",
-        };
-        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
-            .iter()
-            .filter_map(std::env::var_os)
-            .map(|base| PathBuf::from(base).join(rel))
-            .collect()
-    } else if cfg!(target_os = "macos") {
-        let app = match browser {
-            Chrome => "Google Chrome",
-            Edge => "Microsoft Edge",
-            Brave => "Brave Browser",
-            Chromium => "Chromium",
-            Vivaldi => "Vivaldi",
-        };
-        let rel = format!("{app}.app/Contents/MacOS/{app}");
-        [
-            Some(PathBuf::from("/Applications")),
-            dirs::home_dir().map(|h| h.join("Applications")),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|base| base.join(&rel))
-        .collect()
-    } else {
-        let names: &[&str] = match browser {
-            Chrome => &["google-chrome", "google-chrome-stable"],
-            Edge => &["microsoft-edge", "microsoft-edge-stable"],
-            Brave => &["brave-browser", "brave"],
-            Chromium => &["chromium", "chromium-browser"],
-            Vivaldi => &["vivaldi", "vivaldi-stable"],
-        };
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path)
-            .flat_map(|d| names.iter().map(move |n| d.join(n)))
-            .collect()
-    };
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .with_context(|| {
-            format!(
-                "{} is not installed in a standard location. Install it, or set {BROWSER_PATH_ENV} \
-             to its executable.",
-                browser.name()
-            )
-        })
+/// Opens `login_url` in `browser` (see [`ssoxy_core::browser::open`]), on the profile ssoxy talks
+/// to: the test override's `--user-data-dir` when it is set, so the tab lands in that browser
+/// instance and not the user's everyday one.
+pub fn open_login(browser: BrowserKind, login_url: &url::Url) {
+    let profile = std::env::var_os(USER_DATA_DIR_ENV)
+        .map(|dir| format!("--user-data-dir={}", std::path::Path::new(&dir).display()));
+    ssoxy_core::browser::open(browser, login_url, profile.as_slice());
 }
 
 /// The scheme of the browser's internal pages, as in `edge://inspect`.

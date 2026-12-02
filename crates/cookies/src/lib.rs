@@ -48,6 +48,14 @@ impl CookieSource for RookieSource {
     fn load(&self, target: &Url) -> Result<Found> {
         load_for(target, &self.src)
     }
+
+    /// In the browser ssoxy reads, whichever one is the system default.
+    /// shortcut: opens the browser's last-used profile, not the one `--profile` names (it may be a
+    /// display name, which `--profile-directory` would take for a new profile); pass the matched
+    /// profile's directory if users with several profiles log in to the wrong one.
+    fn open_login(&self, login_url: &Url) {
+        ssoxy_core::browser::open(self.src.browser, login_url, &[]);
+    }
 }
 
 /// Reads the cookie store of the browser named in `src` and returns exactly the cookies it would

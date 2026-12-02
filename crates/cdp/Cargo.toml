@@ -14,6 +14,7 @@ path = "src/lib.rs"
 ssoxy-core = { path = "../core" }
 anyhow = "1"
 serde_json = "1"
+url = "2"
 # The DevTools protocol is JSON; for a running browser it travels over a WebSocket (loopback, no TLS).
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # Locating the browser's executable and default user data directory.
