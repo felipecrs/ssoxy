@@ -85,7 +85,20 @@ EOF
 
 # One application, left for the MCP server to sync. The lab's k3s has no nodes, so its pods stay
 # Pending; Argo CD still reports the app, its manifests and its resource tree.
+# Its project comes first, as argocd-server would create it (initializeDefaultProject in
+# server/server.go). Left to argocd-server, the controller can reach the app before the project
+# exists, mark it InvalidSpecError, and fail the first sync.
 kubectl apply -f - >/dev/null <<EOF
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: default
+  namespace: argocd
+spec:
+  sourceRepos: ["*"]
+  destinations: [{server: "*", namespace: "*"}]
+  clusterResourceWhitelist: [{group: "*", kind: "*"}]
+---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
