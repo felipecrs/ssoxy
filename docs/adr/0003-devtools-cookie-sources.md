@@ -3,10 +3,16 @@
 Status: proposed (2026-11-28), then merged. It has shipped as the `ssoxy-devtools` method since
 v0.1.0.
 
+Note (2026-12-02): since ADR 0005 each method is a binary of its own, so `--devtools` is required
+and never falls back to the cookie database, which is `ssoxy-cookies`. The code lives in
+`crates/devtools`, with the CDP client and the policy check in `crates/cdp`. The policy check runs
+before each read only until one passes, then never again in that process.
+
 ## Context
 
-ssoxy needs the cookies a browser would send to one site. Master reads the browser's cookie
-database with `rookie-cookies`. On Windows that mostly fails: Chrome and Edge keep the
+ssoxy needs the cookies a browser would send to one site. The cookie-database method
+(`ssoxy-cookies`) reads the browser's cookie database with `rookie-cookies`. On Windows that
+mostly fails: Chrome and Edge keep the
 database share-locked while they run, and Chrome 127 and later and Edge encrypt it with
 App-Bound Encryption, which `rookie-cookies` can only defeat by impersonating SYSTEM. ADR 0002
 asks the browser through an extension instead.
@@ -236,7 +242,7 @@ points ssoxy at any other Chromium build, Chrome for Testing included.
 
 ## Comparison
 
-|                              | Cookie database (master) | Extension (ADR 0002) | `--devtools running` | `--devtools dedicated` |
+|                              | Cookie database (`ssoxy-cookies`) | Extension (ADR 0002) | `--devtools running` | `--devtools dedicated` |
 |------------------------------|--------------------------|----------------------|----------------------|------------------------|
 | Profile                      | the user's               | the user's           | the user's (the one it started with) | ssoxy's own |
 | Windows Chrome/Edge, running | no (locked)              | yes                  | yes                  | yes                    |

@@ -521,10 +521,11 @@ The screen methods (`ssoxy-ui` and `ssoxy-capture`) drive a real Chrome and inje
 their end-to-end tests run apart from the rest: `mise run e2e` runs them in a disposable Windows VM,
 never against your own browser. A hosted Windows runner won't deliver the keystrokes to a launched
 window, so the live read runs in the same VM on an Ubuntu runner with KVM; the normal CI only compiles
-and lints the harness. All five cases pass there, locally and on the Ubuntu KVM runner. On macOS the
-same cases, plus a macOS-only attach case, run directly on a hosted macOS runner, a real Mac whose
-image already grants Accessibility to the runner, and pass there too. On Linux the same cases
-run in Wayland desktop containers, a headless GNOME Shell and linuxserver.io's KDE webtop, through
+and lints the harness. All eight cases, four per binary, pass there, locally and on the Ubuntu KVM
+runner. On macOS the same cases, plus a macOS-only attach case, run directly on a hosted macOS runner,
+a real Mac whose image already grants Accessibility to the runner, and pass there too. On Linux the
+same cases, plus two Linux-only attach cases, run in Wayland desktop containers, a headless GNOME
+Shell and linuxserver.io's KDE webtop, through
 Docker (in WSL on Windows) and on an Ubuntu runner, and pass on both. See
 [docs/e2e-tests.md](docs/e2e-tests.md).
 
