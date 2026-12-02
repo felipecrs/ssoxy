@@ -131,12 +131,14 @@ local server on stdio that sends every message on to the remote one, with your s
 
 It takes the method's own flags, as `run` does, with no command and no token. When your session
 expires, the call fails with an error that says to log in and ssoxy opens the login page; once you
-have logged in, the next call works. It speaks MCP's Streamable HTTP transport, in the versions with sessions (2025-03-26 to
-2025-11-25) and in stateless 2026-07-28, and starts a new MCP session when the server drops one. It does
-not speak the deprecated HTTP+SSE transport. Every method has `mcp` except `ssoxy-ui`, which can only
-make GET requests. With `ssoxy-browser`, streamed answers such as progress notifications reach the
-host only when the call ends, and the server cannot send anything between calls. See
-[ADR 0010](docs/adr/0010-remote-mcp-servers.md).
+have logged in, the next call works. It speaks MCP's Streamable HTTP transport, in the versions
+with sessions (2025-03-26 to 2025-11-25) and in stateless 2026-07-28, and starts a new MCP session
+when the server drops one. It does not speak the deprecated HTTP+SSE transport. Every method has
+`mcp` except `ssoxy-ui`, which can only make GET requests. With `ssoxy-browser`, streamed answers
+such as progress notifications reach the host only when the call ends, and the server cannot send
+anything between calls. A server on a 2025 version that asks the host something during a call
+(sampling, elicitation, its roots) never gets the answer there, so the call fails after the
+browser's 5 minute limit. See [ADR 0010](docs/adr/0010-remote-mcp-servers.md).
 
 ### Notifications
 

@@ -48,11 +48,15 @@ const META_VERSION: &str = "/params/_meta/io.modelcontextprotocol~1protocolVersi
 /// How long a notification or response from the host may take to be accepted before the next
 /// message goes out anyway.
 const IN_ORDER: Duration = Duration::from_secs(10);
-/// How long the DELETE that ends the session may take at exit.
-const CLOSE: Duration = Duration::from_secs(5);
-/// Longest wait between attempts to reopen the GET stream.
+/// How long the requests still running when stdin ends may take, and then the DELETE that ends the
+/// session. A stdio server should exit promptly then, and the TypeScript SDK's stdio client sends
+/// SIGTERM 2 seconds after closing stdin.
+const DRAIN: Duration = Duration::from_secs(1);
+const CLOSE: Duration = Duration::from_secs(1);
+/// Longest wait between attempts to reopen a stream.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
-/// How many times a response stream that broke off is resumed before the request fails.
+/// How many attempts in a row to resume a response stream that broke off may fail before the
+/// request does.
 const RESUMES: u32 = 3;
 
 /// The `mcp` subcommand: what to bridge, and the parts of `run` that apply to it.
@@ -139,8 +143,8 @@ fn child() -> Result<()> {
 
 /// Bridge the JSON-RPC messages on `input` to the Streamable HTTP endpoint at `url` and write what
 /// comes back to `output`, one message per line, until `input` ends. `token` goes in
-/// `Authorization` on every request, for ssoxy's proxy. At the end it waits for the requests still
-/// running, then ends the MCP session.
+/// `Authorization` on every request, for ssoxy's proxy. At the end it gives the requests still
+/// running a moment, then ends the MCP session.
 pub async fn serve<R, W>(url: Url, token: String, input: R, output: W) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -234,7 +238,9 @@ where
                         }
                     }
                     Ok(Ok(())) => {}
-                    Ok(Err(e)) => eprintln!("ssoxy: could not send {}: {e}", what(&msg)),
+                    Ok(Err(e)) => {
+                        eprintln!("ssoxy: could not send {}: {}", what(&msg), summary(&e))
+                    }
                     Err(_) => eprintln!(
                         "ssoxy: the MCP server took too long to accept {}",
                         what(&msg)
@@ -244,7 +250,8 @@ where
         }
     }
 
-    // The host is done. Answer what is still running, except streams that never end by themselves.
+    // The host is done. Streams that never end by themselves close now; the requests still running
+    // get DRAIN to answer.
     {
         let mut s = bridge.state();
         s.wants_stream = false;
@@ -255,7 +262,11 @@ where
             .filter_map(|p| p.abort.as_ref());
         long.chain(s.listener.as_ref()).for_each(AbortHandle::abort);
     }
-    while tasks.join_next().await.is_some() {}
+    let drain = async { while tasks.join_next().await.is_some() {} };
+    if tokio::time::timeout(DRAIN, drain).await.is_err() {
+        eprintln!("ssoxy: stdin closed; left the requests still running unanswered");
+        tasks.shutdown().await;
+    }
     let _ = tokio::time::timeout(CLOSE, bridge.close()).await;
     drop(bridge);
     writer
@@ -325,7 +336,7 @@ impl Bridge {
         let result = self.exchange(&raw, &msg, Some(id)).await;
         self.state().pending.remove(&id.to_string());
         if let Err(e) = result {
-            eprintln!("ssoxy: {}: {e}", what(&msg));
+            eprintln!("ssoxy: {}: {}", what(&msg), summary(&e));
             self.write(error(id, -32000, &format!("ssoxy: {e}"))).await;
         }
     }
@@ -339,12 +350,13 @@ impl Bridge {
         own: Option<&Value>,
     ) -> Result<(), String> {
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let modern = msg.pointer(META_VERSION).is_some();
         if method == "initialize" {
             self.state().initialize = Some(msg.clone());
         }
-        let mut retried = false;
+        let (mut renewed, mut relisted) = (false, false);
         loop {
-            let session = self
+            let mut session = self
                 .state()
                 .session
                 .clone()
@@ -354,18 +366,34 @@ impl Bridge {
             // The spec: a 404 to a request with a session id means the session is gone, and the
             // client starts a new one. Without an id it is an ordinary 404.
             if status == StatusCode::NOT_FOUND
-                && !retried
+                && !renewed
                 && let Some(stale) = &session
             {
                 self.reinitialize(stale).await?;
-                retried = true;
+                renewed = true;
                 continue;
             }
             if !status.is_success() {
-                return self.failed(resp, own).await;
+                let body = resp.text().await.unwrap_or_default();
+                // A `HeaderMismatch`: the tool's `x-mcp-header`s may have changed since its schema
+                // was listed, and the 2026-07-28 transport asks the client to list the tools again
+                // and retry.
+                let mismatch = serde_json::from_str::<Value>(&body)
+                    .is_ok_and(|v| v.pointer("/error/code") == Some(&json!(-32020)));
+                if mismatch && method == "tools/call" && modern && !relisted {
+                    relisted = true;
+                    match self.relist(msg).await {
+                        Ok(()) => continue,
+                        Err(e) => {
+                            eprintln!("ssoxy: listing the tools again failed: {}", summary(&e))
+                        }
+                    }
+                }
+                return self.failed(status, &body, own).await;
             }
             if method == "initialize" {
-                self.state().session = header(&resp, "mcp-session-id");
+                session = header(&resp, "mcp-session-id");
+                self.state().session.clone_from(&session);
             }
             if status == StatusCode::ACCEPTED {
                 return match own {
@@ -376,8 +404,8 @@ impl Bridge {
             // The answers ssoxy reads before the host does: what `initialize` negotiated, and the
             // tools' `x-mcp-header` arguments.
             let keep = matches!(method, "initialize" | "tools/list");
-            if let Some(answer) = self.read(resp, own, keep).await? {
-                self.learn(&answer);
+            if let Some(answer) = self.read(resp, own, keep, session.as_deref()).await? {
+                let (answer, _) = self.learn(answer, modern);
                 self.write(answer).await;
             }
             // A working session is the moment to open the GET stream again, if it closed.
@@ -392,32 +420,69 @@ impl Bridge {
         }
     }
 
-    /// Note what an answer to `initialize` or `tools/list` tells the transport. Returns whether the
-    /// answer is a result, not an error.
-    fn learn(&self, answer: &str) -> bool {
-        let v: Value = serde_json::from_str(answer).unwrap_or_default();
+    /// Note what an answer to `initialize` or `tools/list` tells the transport: the negotiated
+    /// version, and each tool's `x-mcp-header` arguments. From a 2026-07-28 answer (`modern`), drop
+    /// the tools whose annotations break that revision's rules, as it requires of a client. Returns
+    /// the answer to forward, and the answer parsed.
+    fn learn(&self, answer: String, modern: bool) -> (String, Value) {
+        let mut v: Value = serde_json::from_str(&answer).unwrap_or_default();
         let mut s = self.state();
         if let Some(version) = v.pointer("/result/protocolVersion").and_then(Value::as_str) {
             s.version = Some(version.to_owned());
         }
-        for tool in v
-            .pointer("/result/tools")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(name) = tool.get("name").and_then(Value::as_str) {
-                let mut found = vec![];
-                header_params(&tool["inputSchema"], &mut vec![], &mut found);
-                s.params.insert(name.to_owned(), found);
+        let Some(tools) = v.pointer_mut("/result/tools").and_then(Value::as_array_mut) else {
+            return (answer, v);
+        };
+        let listed = tools.len();
+        tools.retain(|tool| {
+            let name = tool["name"].as_str().unwrap_or_default();
+            match header_params(&tool["inputSchema"]) {
+                Ok(found) => {
+                    s.params.insert(name.to_owned(), found);
+                    true
+                }
+                Err(why) => {
+                    s.params.remove(name);
+                    if modern {
+                        eprintln!("ssoxy: left out the MCP server's tool {name:?}: {why}");
+                    }
+                    !modern
+                }
+            }
+        });
+        let answer = if tools.len() < listed {
+            v.to_string()
+        } else {
+            answer
+        };
+        (answer, v)
+    }
+
+    /// List the tools again for their current `x-mcp-header`s, with the `_meta` of the 2026-07-28
+    /// request `msg` that needs them. The answers stay with ssoxy.
+    async fn relist(&self, msg: &Value) -> Result<(), String> {
+        let id = json!("ssoxy-relist");
+        let mut params = json!({"_meta": msg["params"]["_meta"]});
+        loop {
+            let list =
+                json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params});
+            let resp = self.post(&list.to_string(), &list, None).await?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status()));
+            }
+            let answer = self.read(resp, Some(&id), true, None).await?;
+            let (_, v) = self.learn(answer.unwrap_or_default(), true);
+            match v.pointer("/result/nextCursor") {
+                Some(cursor) if !cursor.is_null() => params["cursor"] = cursor.clone(),
+                _ => return Ok(()),
             }
         }
-        v.get("result").is_some()
     }
 
     /// The server ended the session that `stale` named: send the host's `initialize` again (without
     /// a session id) and `notifications/initialized`, as mcp-remote does. Whatever the server kept
-    /// for the old session (subscriptions, log level) is gone.
+    /// for the old session (subscriptions, log level) is gone. On failure the stale session stays,
+    /// so the next request that finds it gone tries again.
     async fn reinitialize(self: &Arc<Self>, stale: &str) -> Result<(), String> {
         let _one = self.reinit.lock().await;
         let mut init = {
@@ -425,7 +490,6 @@ impl Bridge {
             if s.session.as_deref() != Some(stale) {
                 return Ok(()); // another request already started a new one
             }
-            s.session = None;
             if let Some(l) = s.listener.take() {
                 l.abort();
             }
@@ -443,16 +507,30 @@ impl Bridge {
                 resp.status()
             ));
         }
-        self.state().session = header(&resp, "mcp-session-id");
-        let answer = self.read(resp, Some(&id), true).await?.unwrap_or_default();
-        if !self.learn(&answer) {
-            return Err(format!("starting a new MCP session failed: {answer}"));
+        let session = header(&resp, "mcp-session-id");
+        let answer = self.read(resp, Some(&id), true, session.as_deref()).await?;
+        let (answer, v) = self.learn(answer.unwrap_or_default(), false);
+        if v.get("result").is_none() {
+            return Err(format!("starting a new MCP session failed:\n{answer}"));
         }
         let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-        let session = self.state().session.clone();
-        self.post(&initialized.to_string(), &initialized, session.as_deref())
+        let resp = self
+            .post(&initialized.to_string(), &initialized, session.as_deref())
             .await?;
-        if self.state().wants_stream {
+        if !resp.status().is_success() {
+            return Err(format!(
+                "starting a new MCP session failed: HTTP {} to notifications/initialized",
+                resp.status()
+            ));
+        }
+        // Only now do other requests get the new session, so none reaches the server before its
+        // `notifications/initialized`. Until then they carry the old one, get a 404 and wait here.
+        let listen = {
+            let mut s = self.state();
+            s.session = session;
+            s.wants_stream
+        };
+        if listen {
             self.listen();
         }
         Ok(())
@@ -460,42 +538,34 @@ impl Bridge {
 
     /// An HTTP error. A JSON-RPC error that answers `own` is the answer (2026-07-28 servers send
     /// their validation errors this way); anything else becomes the error the host sees.
-    async fn failed(&self, resp: Response, own: Option<&Value>) -> Result<(), String> {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+    async fn failed(
+        &self,
+        status: StatusCode,
+        body: &str,
+        own: Option<&Value>,
+    ) -> Result<(), String> {
         if let Some(id) = own
-            && let Ok(v) = serde_json::from_str::<Value>(&body)
+            && let Ok(v) = serde_json::from_str::<Value>(body)
             && v.get("id") == Some(id)
             && v.get("error").is_some()
         {
-            self.write(one_line(&body)).await;
+            self.write(one_line(body)).await;
             return Ok(());
         }
-        let body = body.trim();
-        // ssoxy's proxy speaks for itself: the session expired, the browser could not be read, ...
-        if let Some(own) = body.strip_prefix("ssoxy: ") {
-            return Err(own.to_owned());
-        }
-        let mut msg = format!("the MCP server answered HTTP {}", status.as_u16());
-        if !body.is_empty() {
-            let cut: String = body.chars().take(500).collect();
-            msg.push_str(&format!(": {cut}"));
-        }
-        Err(msg)
+        Err(why(status, body))
     }
 
     /// Read the messages in one response (one JSON object, or an event stream) and forward them. The
     /// answer to `own` is returned instead when `keep` is set. A stream that breaks off before that
-    /// answer is resumed with `Last-Event-ID`, when the server gave its events ids.
+    /// answer is resumed with `Last-Event-ID` in `session`, when the server gave its events ids.
     async fn read(
         &self,
         mut resp: Response,
         own: Option<&Value>,
         keep: bool,
+        session: Option<&str>,
     ) -> Result<Option<String>, String> {
-        let kind = header(&resp, "content-type")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let kind = content_type(&resp);
         if kind.starts_with("application/json") {
             let body = resp
                 .text()
@@ -513,46 +583,58 @@ impl Bridge {
             ));
         }
         let mut sse = Sse::default();
-        let mut resumes = 0;
         loop {
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .map_err(|e| format!("reading the stream: {e}"))?
-            {
+            // A stream that broke off (a network error) ends like one the server closed.
+            while let Ok(Some(chunk)) = resp.chunk().await {
                 for data in sse.feed(&chunk) {
                     if let Some(answer) = self.deliver(&data, own, keep).await {
                         return Ok(answer);
                     }
                 }
             }
-            // The stream ended. Notifications need nothing more; a request needs its answer.
-            let Some(last) = sse
-                .id
-                .clone()
-                .filter(|_| own.is_some() && resumes < RESUMES)
-            else {
+            // Notifications need nothing more; a request needs its answer, from where the stream
+            // left off when its events had ids.
+            let (Some(_), Some(last)) = (own, sse.id.clone()) else {
                 return match own {
                     Some(_) => Err("the MCP server closed the stream without answering".into()),
                     None => Ok(None),
                 };
             };
-            resumes += 1;
-            tokio::time::sleep(Duration::from_millis(sse.retry.unwrap_or(1000))).await;
+            resp = self.resume(&last, sse.retry, session).await?;
+            // Drop the cut-off event.
             sse = Sse {
+                next_id: sse.id.clone(),
                 id: sse.id,
                 retry: sse.retry,
                 ..Sse::default()
-            }; // drop the cut-off event
-            let session = self.state().session.clone();
-            resp = self.get(session.as_deref(), Some(&last)).await?;
-            if !resp.status().is_success() {
-                return Err(format!(
-                    "resuming the stream failed: HTTP {}",
-                    resp.status()
-                ));
+            };
+        }
+    }
+
+    /// Reconnect to a response stream that broke off, from the event after `last`. As in the
+    /// TypeScript SDK, RESUMES failed attempts in a row end it, and a stream that connects starts
+    /// the count again, so a server may close the stream after every event (polling).
+    async fn resume(
+        &self,
+        last: &str,
+        retry: Option<u64>,
+        session: Option<&str>,
+    ) -> Result<Response, String> {
+        let mut wait = Duration::from_millis(retry.unwrap_or(1000));
+        for _ in 0..RESUMES {
+            tokio::time::sleep(wait).await;
+            match self.get(session, Some(last)).await {
+                Ok(resp) if resp.status().is_success() => return Ok(resp),
+                // No resuming here (405), the session is gone (404), the login expired (401), ...
+                Ok(resp) if resp.status().is_client_error() => {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(why(status, &body));
+                }
+                _ => wait = (wait * 2).min(MAX_BACKOFF),
             }
         }
+        Err("the MCP server's stream broke off and could not be resumed".into())
     }
 
     /// Check one message from the server and forward it. Returns `Some` when it is the answer to
@@ -579,8 +661,9 @@ impl Bridge {
     }
 
     /// Open (or reopen) the GET stream, on which a 2025-era server sends what does not answer a
-    /// request. It closes on a 405 (the server has none), when the session ends, and on an auth
-    /// failure, which would make the proxy re-read the browser on every retry: the next request
+    /// request. A 405 says the server has none, so it is never asked again. It also closes when the
+    /// session ends, on an auth failure, which would make the proxy re-read the browser on every
+    /// retry, and on an answer that is no event stream, such as a login page: the next request
     /// that works opens it again.
     fn listen(self: &Arc<Self>) {
         let b = self.clone();
@@ -589,7 +672,14 @@ impl Bridge {
             loop {
                 let session = b.state().session.clone();
                 match b.get(session.as_deref(), last.as_deref()).await {
-                    Ok(resp) if resp.status().is_success() => {
+                    Ok(resp) if resp.status() == StatusCode::METHOD_NOT_ALLOWED => {
+                        b.state().wants_stream = false;
+                        break;
+                    }
+                    Ok(resp)
+                        if resp.status().is_success()
+                            && content_type(&resp).starts_with("text/event-stream") =>
+                    {
                         wait = Duration::from_secs(1);
                         let mut sse = Sse::default();
                         let mut resp = resp;
@@ -601,7 +691,9 @@ impl Bridge {
                         last = sse.id.or(last);
                         wait = sse.retry.map_or(wait, Duration::from_millis);
                     }
-                    Ok(resp) if resp.status().is_client_error() => break,
+                    Ok(resp) if resp.status().is_success() || resp.status().is_client_error() => {
+                        break;
+                    }
                     _ => wait = (wait * 2).min(MAX_BACKOFF),
                 }
                 tokio::time::sleep(wait).await;
@@ -723,24 +815,63 @@ impl Bridge {
     }
 }
 
-/// The arguments a tool's input schema mirrors into headers: every property reached from the root
-/// through `properties` alone that has an `x-mcp-header`, as (path, header name).
-/// shortcut: annotations that break the spec's rules are used as they are, not rejected with their
-/// tool; add the checks if a server ever relies on a host to filter them.
-fn header_params(schema: &Value, path: &mut Vec<String>, found: &mut Vec<(Vec<String>, String)>) {
-    for (name, prop) in schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
+/// The arguments a tool's input schema mirrors into headers, as (path, header name), or why its
+/// `x-mcp-header`s break the 2026-07-28 rules: each must be an HTTP token, unique whatever its
+/// case, on a string, integer or boolean property that the root reaches through `properties` alone.
+fn header_params(schema: &Value) -> Result<Vec<(Vec<String>, String)>, String> {
+    let mut found = vec![];
+    annotations(schema, Some(&mut vec![]), &mut found)?;
+    let mut seen = std::collections::HashSet::new();
+    match found
+        .iter()
+        .find(|(_, h)| !seen.insert(h.to_ascii_lowercase()))
     {
-        path.push(name.clone());
-        if let Some(h) = prop.get("x-mcp-header").and_then(Value::as_str) {
-            found.push((path.clone(), h.to_owned()));
-        }
-        header_params(prop, path, found);
-        path.pop();
+        Some((_, h)) => Err(format!("x-mcp-header {h:?} is used twice")),
+        None => Ok(found),
     }
+}
+
+/// Collects the `x-mcp-header`s in `v`. `path` is where `v` is, when the root reaches it through
+/// `properties` alone; an annotation anywhere else is invalid.
+fn annotations(
+    v: &Value,
+    mut path: Option<&mut Vec<String>>,
+    found: &mut Vec<(Vec<String>, String)>,
+) -> Result<(), String> {
+    let o = match v {
+        Value::Object(o) => o,
+        Value::Array(items) => return items.iter().try_for_each(|i| annotations(i, None, found)),
+        _ => return Ok(()),
+    };
+    if let Some(h) = o.get("x-mcp-header") {
+        let tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+        let h = h
+            .as_str()
+            .filter(|h| !h.is_empty() && h.bytes().all(tchar))
+            .ok_or_else(|| format!("x-mcp-header {h} is not an HTTP field name"))?;
+        let Some(at) = path.as_deref().filter(|p| !p.is_empty()) else {
+            return Err(format!("x-mcp-header {h:?} is not on a plain property"));
+        };
+        if !matches!(o["type"].as_str(), Some("string" | "integer" | "boolean")) {
+            return Err(format!(
+                "x-mcp-header {h:?} is not on a string, integer or boolean"
+            ));
+        }
+        found.push((at.to_vec(), h.to_owned()));
+    }
+    for (key, child) in o {
+        match (key.as_str(), child, path.as_deref_mut()) {
+            ("properties", Value::Object(props), Some(at)) => {
+                for (name, prop) in props {
+                    at.push(name.clone());
+                    annotations(prop, Some(at), found)?;
+                    at.pop();
+                }
+            }
+            _ => annotations(child, None, found)?,
+        }
+    }
+    Ok(())
 }
 
 /// A header value as the 2026-07-28 transport encodes `Mcp-Name` and `Mcp-Param-*`: as it is when it
@@ -768,6 +899,34 @@ fn header(resp: &Response, name: &str) -> Option<String> {
     resp.headers().get(name)?.to_str().ok().map(str::to_owned)
 }
 
+fn content_type(resp: &Response) -> String {
+    header(resp, "content-type")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+/// What an HTTP error tells the host. ssoxy's proxy speaks for itself (the session expired, the
+/// browser could not be read, ...); otherwise the status, then the start of the body on lines of
+/// its own, which the log leaves out (see [`summary`]).
+fn why(status: StatusCode, body: &str) -> String {
+    let body = body.trim();
+    if let Some(own) = body.strip_prefix("ssoxy: ") {
+        return own.to_owned();
+    }
+    let mut msg = format!("the MCP server answered HTTP {}", status.as_u16());
+    if !body.is_empty() {
+        msg.push_str(":\n");
+        msg.extend(body.chars().take(500));
+    }
+    msg
+}
+
+/// An error's first line, for stderr. The lines after it quote what the server answered, which
+/// may echo anything the request carried, the session's cookies included, into the host's logs.
+fn summary(e: &str) -> &str {
+    e.lines().next().unwrap_or_default()
+}
+
 /// A JSON-RPC error response, as one line.
 fn error(id: &Value, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
@@ -790,7 +949,10 @@ struct Sse {
     /// How much of `buf` has been searched for a line break, so a long line is scanned once.
     scanned: usize,
     data: String,
+    /// The id of the last event dispatched, which resuming starts after ("last event ID string").
     id: Option<String>,
+    /// The id the event being read will have ("last event ID buffer").
+    next_id: Option<String>,
     retry: Option<u64>,
 }
 
@@ -813,6 +975,8 @@ impl Sse {
             events.extend(self.line(&line));
             (start, self.scanned) = (next, next);
         }
+        // The rest has no line break, but for a `\r` at the very end.
+        self.scanned = self.buf.len() - usize::from(self.buf.last() == Some(&b'\r'));
         self.buf.drain(..start);
         self.scanned -= start;
         events
@@ -820,6 +984,7 @@ impl Sse {
 
     fn line(&mut self, line: &str) -> Option<String> {
         if line.is_empty() {
+            self.id.clone_from(&self.next_id); // even for an event with no data
             let mut data = std::mem::take(&mut self.data);
             data.pop()?; // nothing in it: no event
             return Some(data);
@@ -833,7 +998,10 @@ impl Sse {
                 self.data.push_str(value);
                 self.data.push('\n');
             }
-            "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
+            // An empty id clears it.
+            "id" if !value.contains('\0') => {
+                self.next_id = Some(value.to_owned()).filter(|v| !v.is_empty());
+            }
             "retry" => self.retry = value.parse().ok().or(self.retry),
             _ => {}
         }
@@ -847,15 +1015,43 @@ mod tests {
 
     #[test]
     fn parses_events_split_anywhere() {
-        let stream = b"id: 7\nretry: 250\ndata:\n\n: comment\nevent: message\r\ndata: {\"a\":\r\ndata: 1}\r\n\r\ndata: x\r\rdata: y\n\n";
-        // Fed whole, and one byte at a time, including between `\r` and `\n`.
-        for size in [stream.len(), 1] {
+        // The last event never ends, so its id is not the stream's yet.
+        let stream = b"id: 7\nretry: 250\ndata:\n\n: comment\nevent: message\r\ndata: {\"a\":\r\ndata: 1}\r\n\r\ndata: x\r\rdata: y\n\nid: 8\ndata: cut";
+        // Fed whole, and in pieces that split lines anywhere, `\r\n` included.
+        for size in [stream.len(), 1, 2, 3, 5, 7] {
             let mut sse = Sse::default();
             let events: Vec<_> = stream.chunks(size).flat_map(|c| sse.feed(c)).collect();
             assert_eq!(events, ["", "{\"a\":\n1}", "x", "y"], "chunks of {size}");
-            assert_eq!(sse.id.as_deref(), Some("7"));
+            assert_eq!(sse.id.as_deref(), Some("7"), "chunks of {size}");
             assert_eq!(sse.retry, Some(250));
         }
+    }
+
+    #[test]
+    fn scans_a_long_line_once() {
+        let mut sse = Sse::default();
+        for _ in 0..1000 {
+            assert!(sse.feed(&[b'x'; 1000]).is_empty());
+            assert_eq!(sse.scanned, sse.buf.len());
+        }
+        assert_eq!(sse.feed(b"\r").len(), 0);
+        assert_eq!(
+            sse.scanned,
+            sse.buf.len() - 1,
+            "a lone `\\r` waits for its `\\n`"
+        );
+    }
+
+    #[test]
+    fn logs_the_status_but_not_the_body() {
+        let e = why(StatusCode::BAD_GATEWAY, "<p>Cookie: sid=secret</p>\n");
+        assert_eq!(
+            e,
+            "the MCP server answered HTTP 502:\n<p>Cookie: sid=secret</p>"
+        );
+        assert_eq!(summary(&e), "the MCP server answered HTTP 502:");
+        let own = why(StatusCode::UNAUTHORIZED, "ssoxy: upstream session expired");
+        assert_eq!(summary(&own), "upstream session expired");
     }
 
     #[test]
@@ -885,13 +1081,31 @@ mod tests {
             "query": {"type": "string"},
             "opts": {"type": "object", "properties": {"dry": {"type": "boolean", "x-mcp-header": "Dry"}}},
         }});
-        let mut found = vec![];
-        header_params(&schema, &mut vec![], &mut found);
+        let mut found = header_params(&schema).unwrap();
         found.sort();
         let want = [
             (vec!["opts".into(), "dry".into()], "Dry".into()),
             (vec!["region".into()], "Region".into()),
         ];
         assert_eq!(found, want);
+    }
+
+    #[test]
+    fn refuses_annotations_the_spec_forbids() {
+        let bad = [
+            json!({"properties": {"a": {"type": "string", "x-mcp-header": ""}}}),
+            json!({"properties": {"a": {"type": "string", "x-mcp-header": "Two Words"}}}),
+            json!({"properties": {"a": {"type": "string", "x-mcp-header": 7}}}),
+            json!({"properties": {"a": {"type": "number", "x-mcp-header": "A"}}}),
+            json!({"properties": {"a": {"type": "string", "x-mcp-header": "A"},
+                                  "b": {"type": "string", "x-mcp-header": "a"}}}),
+            json!({"properties": {"a": {"type": "array", "items": {"type": "string", "x-mcp-header": "A"}}}}),
+            json!({"properties": {"a": {"oneOf": [{"type": "string", "x-mcp-header": "A"}]}}}),
+            json!({"$defs": {"a": {"type": "string", "x-mcp-header": "A"}}}),
+            json!({"type": "string", "x-mcp-header": "Root"}),
+        ];
+        for schema in bad {
+            assert!(header_params(&schema).is_err(), "{schema}");
+        }
     }
 }

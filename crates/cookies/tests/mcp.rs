@@ -21,12 +21,18 @@ struct Host {
 
 impl Host {
     fn start(url: &str, cookie: &str) -> Self {
+        Self::start_with(url, cookie, &[])
+    }
+
+    /// With extra environment variables, which reach the bridge through `run`.
+    fn start_with(url: &str, cookie: &str, env: &[(&str, &str)]) -> Self {
         let state = tempfile::tempdir().unwrap();
         let mut child = Command::new(BIN)
             .args(["mcp", url, "--browser", "chrome", "--no-open"])
             .args(["--seed-cookie", cookie])
             .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
             .env("SSOXY_STATE_DIR", state.path())
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -93,6 +99,19 @@ impl Host {
         self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     }
 
+    /// Read up to the answers to all of `ids`, in any order. Returns them sorted by id.
+    fn answers(&self, ids: &[i64]) -> Vec<Value> {
+        let mut found = Vec::new();
+        while found.len() < ids.len() {
+            let msg = self.next();
+            if msg.get("method").is_none() && ids.iter().any(|id| msg["id"] == json!(id)) {
+                found.push(msg);
+            }
+        }
+        found.sort_by_key(|m| m["id"].as_i64());
+        found
+    }
+
     /// Close stdin, as a host does when it shuts the server down, and wait for the exit.
     fn close(mut self) -> ExitStatus {
         drop(self.stdin.take());
@@ -121,6 +140,11 @@ fn text(answer: &Value) -> &str {
     answer["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or_else(|| panic!("no text in {answer}"))
+}
+
+/// How many times the fake server logged `line`.
+fn count(mcp: &common::FakeMcp, line: &str) -> usize {
+    mcp.log().iter().filter(|l| *l == line).count()
 }
 
 /// Wait until the fake server logged `line`.
@@ -174,10 +198,16 @@ fn bridges_a_session() {
     let (big, _) = host.tool(5, "big", json!({}));
     assert_eq!(text(&big).len(), 3 << 20);
 
-    // The stream breaks off before the answer; a GET with Last-Event-ID resumes it.
+    // The stream ends before the answer; a GET with Last-Event-ID resumes it. Also when the
+    // connection breaks, and for as long as each GET connects (a server that polls).
     let (cut, _) = host.tool(6, "cut", json!({}));
     assert_eq!(text(&cut), "resumed");
     logged(&mcp, "resumed s1");
+    let (cut, _) = host.tool(61, "cut", json!({"broken": true}));
+    assert_eq!(text(&cut), "resumed", "{cut}");
+    let (cut, _) = host.tool(62, "cut", json!({"times": 5}));
+    assert_eq!(text(&cut), "resumed", "{cut}");
+    assert_eq!(count(&mcp, "resumed s1"), 7);
 
     // The server forgets the session: the next request gets a 404, and the bridge starts a new
     // session and sends it again, without the host seeing any of it.
@@ -208,8 +238,18 @@ fn sends_modern_requests_with_their_headers() {
     let mut host = Host::start(&format!("{}/mcp", mcp.origin()), &cookie());
     let meta = json!({"io.modelcontextprotocol/protocolVersion": MODERN});
 
-    let (list, _) = host.call(1, "tools/list", json!({"_meta": meta}));
-    assert_eq!(list["result"]["tools"][0]["name"], "where", "{list}");
+    // Called before the host listed the tools, the bridge does not know `where` mirrors `region`.
+    // The server answers HeaderMismatch, and the bridge lists the tools itself and tries again.
+    let where_ = json!({"name": "where", "arguments": {"region": "eu"}, "_meta": meta});
+    let (here, _) = host.call(1, "tools/call", where_);
+    assert_eq!(text(&here), "region=eu", "{here}");
+    logged(&mcp, "listed tools");
+
+    // `bad` puts `x-mcp-header` on a number, which the spec forbids: the host never sees it.
+    let (list, _) = host.call(2, "tools/list", json!({"_meta": meta}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1, "{list}");
+    assert_eq!(tools[0]["name"], "where", "{list}");
 
     // The `region` argument goes into Mcp-Param-Region, as the tool's schema says.
     let (here, _) = host.call(
@@ -231,7 +271,7 @@ fn sends_modern_requests_with_their_headers() {
     // Cancelling closes the request's stream, which is how 2026-07-28 cancels.
     host.send(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
         "params": {"name": "wait", "arguments": {}, "_meta": meta}}));
-    std::thread::sleep(Duration::from_millis(300));
+    logged(&mcp, "started wait");
     host.send(
         json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
         "params": {"requestId": 5, "_meta": meta}}),
@@ -270,4 +310,130 @@ fn says_to_log_in_when_logged_out() {
         assert!(message.contains("log in"), "{init}");
     }
     assert!(host.close().success());
+}
+
+/// A session the server forgot: one new session serves every request that found it gone, and a
+/// failed attempt keeps the old one, so the next request tries again.
+#[test]
+fn starts_one_new_session_when_the_server_forgets() {
+    let mcp = common::start_mcp();
+    let mut host = Host::start(&format!("{}/mcp", mcp.origin()), &cookie());
+    host.initialize();
+
+    // The server refuses the first new session: that request fails, and the next one works.
+    host.tool(2, "forget", json!({"refuse": 1}));
+    let (failed, _) = host.tool(3, "echo", json!({"text": "a"}));
+    let message = failed["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("HTTP 503"), "{failed}");
+    logged(&mcp, "refused initialize");
+    let (echo, _) = host.tool(4, "echo", json!({"text": "b"}));
+    assert_eq!(text(&echo), "b", "{echo}");
+    logged(&mcp, "initialize s2");
+
+    // A request that comes while the new session starts waits for it.
+    host.tool(5, "forget", json!({"slow": true}));
+    host.send(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+        "params": {"name": "echo", "arguments": {"text": "c"}}}));
+    logged(&mcp, "404 s2");
+    host.send(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": "echo", "arguments": {"text": "d"}}}));
+    let answers = host.answers(&[6, 7]);
+    assert_eq!(text(&answers[0]), "c", "{answers:?}");
+    assert_eq!(text(&answers[1]), "d", "{answers:?}");
+    assert!(host.close().success());
+    let log = mcp.log();
+    assert_eq!(count(&mcp, "initialize s3"), 1, "{log:?}");
+    assert!(
+        !log.iter().any(|l| l.starts_with("initialize s4")),
+        "{log:?}"
+    );
+    assert!(!log.iter().any(|l| l.starts_with("early")), "{log:?}");
+}
+
+/// `notifications/initialized` reaches the server before the request the host sent right after it,
+/// although the server takes its time to accept it (https://github.com/geelen/mcp-remote/issues/310).
+#[test]
+fn keeps_initialized_before_the_next_request() {
+    let mcp = common::start_mcp();
+    let mut host = Host::start(&format!("{}/mcp", mcp.origin()), &cookie());
+    let params = json!({"protocolVersion": LEGACY, "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"}});
+    host.call(1, "initialize", params);
+    host.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let (list, _) = host.call(2, "tools/list", json!({}));
+    assert!(list["result"]["tools"].is_array(), "{list}");
+    assert!(host.close().success());
+    assert_eq!(count(&mcp, "early s1"), 0, "{:?}", mcp.log());
+}
+
+/// A 2025-era cancel goes to the server as `notifications/cancelled`, the request's stream closes,
+/// and the host gets no answer to it.
+#[test]
+fn cancels_a_legacy_request() {
+    let mcp = common::start_mcp();
+    let mut host = Host::start(&format!("{}/mcp", mcp.origin()), &cookie());
+    host.initialize();
+    host.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "wait", "arguments": {}}}));
+    logged(&mcp, "started wait");
+    host.send(
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": {"requestId": 2}}),
+    );
+    logged(&mcp, "notified notifications/cancelled");
+    logged(&mcp, "closed wait");
+    let (echo, before) = host.tool(3, "echo", json!({"text": "after"}));
+    assert_eq!(text(&echo), "after");
+    assert!(!before.iter().any(|m| m["id"] == json!(2)), "{before:?}");
+    assert!(host.close().success());
+}
+
+/// Closing stdin while a request still runs: the bridge gives it a moment, then ends the session
+/// and exits instead of waiting for an answer that may never come.
+#[test]
+fn exits_soon_after_stdin_closes() {
+    let mcp = common::start_mcp();
+    let mut host = Host::start(&format!("{}/mcp", mcp.origin()), &cookie());
+    host.initialize();
+    host.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "wait", "arguments": {}}}));
+    logged(&mcp, "started wait");
+    let start = Instant::now();
+    assert!(host.close().success());
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    logged(&mcp, "closed wait");
+    logged(&mcp, "DELETE s1");
+}
+
+/// The GET stream: never opened with `SSOXY_MCP_NO_STREAM`, never asked again after a 405, and not
+/// polled when it answers with a web page.
+#[test]
+fn opens_the_get_stream_only_where_it_works() {
+    // The GETs while the host makes three calls, and then after a while with none.
+    let gets = |path: &str, env: &[(&str, &str)]| {
+        let mcp = common::start_mcp();
+        let mut host = Host::start_with(&format!("{}{path}", mcp.origin()), &cookie(), env);
+        host.initialize();
+        for id in 2..5 {
+            let (echo, _) = host.tool(id, "echo", json!({"text": "hi"}));
+            assert_eq!(text(&echo), "hi");
+        }
+        std::thread::sleep(Duration::from_millis(500)); // for the last GET to arrive
+        let busy = count(&mcp, "GET s1");
+        std::thread::sleep(Duration::from_millis(2500)); // long enough for a poll or two
+        assert!(host.close().success());
+        (busy, count(&mcp, "GET s1"))
+    };
+    assert_eq!(gets("/mcp", &[("SSOXY_MCP_NO_STREAM", "1")]), (0, 0));
+    assert_eq!(gets("/no-get/mcp", &[]), (1, 1));
+    // At most once after `initialized` and once after each request that worked.
+    let (busy, idle) = gets("/html-get/mcp", &[]);
+    assert!(
+        (1..=4).contains(&busy) && idle == busy,
+        "{busy} GETs, then {idle}"
+    );
 }

@@ -56,9 +56,9 @@ struct CaptureCli {
     /// with --attach, the one the running browser was started with, if it was not the default.
     #[arg(long)]
     user_data_dir: Option<PathBuf>,
-    /// The page whose request is copied (default: the target). Its cookies are the ones replayed,
-    /// so pick a page under the path your session cookie is scoped to. Must be on the target's
-    /// origin.
+    /// The page whose request is copied (default: the target; for `mcp`, the server's origin). Its
+    /// cookies are the ones replayed, so pick a page under the path your session cookie is scoped
+    /// to. Must be on the target's origin.
     #[arg(long)]
     capture_url: Option<Url>,
     /// Seconds to wait for each step of the capture.
@@ -107,12 +107,18 @@ fn dispatch(cli: Cli) -> Result<u8> {
             }));
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
-        Command::Mcp(cmd) => dispatch(Cli {
-            command: Command::Run(RunCmd {
-                run: cmd.mcp.into_run()?,
-                capture: cmd.capture,
-            }),
-        }),
+        Command::Mcp(cmd) => {
+            let mut capture = cmd.capture;
+            // The endpoint is no page to open, like for the login page: its site's home page is.
+            let origin = Url::parse(&cmd.mcp.url.origin().ascii_serialization())?;
+            capture.capture_url.get_or_insert(origin);
+            dispatch(Cli {
+                command: Command::Run(RunCmd {
+                    run: cmd.mcp.into_run()?,
+                    capture,
+                }),
+            })
+        }
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }

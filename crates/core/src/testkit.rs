@@ -243,22 +243,30 @@ async fn serve(
 /// session. For 2025-11-25 it hands out a session at `initialize` (`s1`, `s2`, ...), wants it and the
 /// negotiated version on every request after, and keeps a GET stream that sends one notification.
 ///
+/// It refuses a 2025-11-25 request before the session's `notifications/initialized`, which it takes
+/// 200 ms to accept.
+///
 /// Its 2025-11-25 tools: `echo` (a log notification, then the text, on an event stream), `ask` (asks
 /// the host for its roots and answers with them), `big` (a 3 MB answer streamed in pieces), `cut`
-/// (the stream breaks off before the answer, which a GET with `Last-Event-ID` resumes) and `forget`
-/// (ends the session, so the next request gets a 404). Its 2026-07-28 ones: `where` (answers with
-/// its `Mcp-Param-Region`) and `wait` (answers nothing until the client closes the stream).
-/// `/flaky/mcp` answers the first request 401, like a session the browser renewed meanwhile.
+/// (the stream ends before the answer, which a GET with `Last-Event-ID` resumes; `times` cuts in a
+/// row, and `broken` breaks the connection the first time instead of closing the stream), `wait`
+/// (answers nothing until the client closes the stream) and `forget` (ends the session, so the
+/// next request gets a 404; `refuse` new sessions are then refused, and `slow` makes the next one
+/// take 500 ms). Its 2026-07-28 ones: `where` (answers with its `Mcp-Param-Region`; it is listed
+/// next to `bad`, whose `x-mcp-header` the spec forbids) and `wait`.
+/// `/flaky/mcp` answers the first request 401, like a session the browser renewed meanwhile;
+/// `/no-get/mcp` has no GET stream (405), and `/html-get/mcp` answers it with a web page.
 ///
-/// [`FakeMcp::log`] records what it saw: `initialize s1`, `GET s1`, `resumed s1`, `DELETE s2`,
-/// `404 s1`, `notified <method>`, `answered <id>`, `closed wait`.
+/// [`FakeMcp::log`] records what it saw: `initialize s1`, `refused initialize`, `GET s1`,
+/// `resumed s1`, `DELETE s2`, `404 s1`, `early s1`, `notified <method>`, `answered <id>`,
+/// `listed tools`, `started wait`, `closed wait`.
 pub struct FakeMcp {
     pub port: u16,
     state: McpShared,
 }
 
 type McpShared = Arc<std::sync::Mutex<McpState>>;
-type McpBody = http_body_util::combinators::BoxBody<Bytes, std::convert::Infallible>;
+type McpBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 
 #[derive(Default)]
 struct McpState {
@@ -268,8 +276,13 @@ struct McpState {
     flaky: bool,
     /// What the host answered to the server's own requests, by id.
     answers: std::collections::HashMap<String, serde_json::Value>,
-    /// The answer `cut` left for the resumed stream.
-    cut: Option<String>,
+    /// Sessions whose `notifications/initialized` arrived.
+    ready: Vec<String>,
+    /// The answer `cut` left for the resumed stream, and how many more times to cut it.
+    cut: Option<(String, u64)>,
+    /// How many new sessions to refuse, and whether the next one is slow (`forget`).
+    refuse: u64,
+    slow: bool,
 }
 
 impl FakeMcp {
@@ -319,7 +332,7 @@ fn reply(status: u16, kind: &str, body: impl Into<Bytes>) -> Response<McpBody> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, kind)
-        .body(Full::new(body.into()).boxed())
+        .body(Full::new(body.into()).map_err(|e| match e {}).boxed())
         .unwrap()
 }
 
@@ -353,6 +366,37 @@ fn stream(
         .unwrap()
 }
 
+/// An event stream that sends `first`, then breaks the connection, as a network failure would.
+fn broken(first: String) -> Response<McpBody> {
+    let body = futures_util::stream::unfold(Some(first), |first| async move {
+        match first {
+            Some(f) => Some((Ok(hyper::body::Frame::data(Bytes::from(f))), None)),
+            None => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Some((Err(std::io::Error::other("cut")), None))
+            }
+        }
+    });
+    Response::builder()
+        .header(header::CONTENT_TYPE, SSE)
+        .body(http_body_util::StreamBody::new(body).boxed())
+        .unwrap()
+}
+
+/// `wait`: an event stream that answers nothing until the client closes it.
+fn wait(state: &McpShared) -> Response<McpBody> {
+    state.lock().unwrap().log.push("started wait".into());
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    tokio::spawn(async move { tx.closed().await });
+    let state = state.clone();
+    stream(rx, move || {
+        state.lock().unwrap().log.push("closed wait".into())
+    })
+}
+
+/// The event that cuts a stream short: an id to resume from, and a short `retry`.
+const CUT: &str = "id: cut-1\nretry: 100\ndata:\n\n";
+
 fn event(msg: &serde_json::Value) -> String {
     format!("data: {msg}\n\n")
 }
@@ -369,7 +413,10 @@ async fn mcp(
     use serde_json::{Value, json};
     let log = |line: String| state.lock().unwrap().log.push(line);
     let path = req.uri().path().to_owned();
-    if !matches!(path.as_str(), "/mcp" | "/flaky/mcp") {
+    if !matches!(
+        path.as_str(),
+        "/mcp" | "/flaky/mcp" | "/no-get/mcp" | "/html-get/mcp"
+    ) {
         return Ok(reply(404, "text/plain", "not found"));
     }
     if path == "/flaky/mcp" && !std::mem::replace(&mut state.lock().unwrap().flaky, true) {
@@ -394,10 +441,27 @@ async fn mcp(
     match *req.method() {
         Method::GET if known && version.as_deref() == Some("2025-11-25") => {
             let (tx, rx) = tokio::sync::mpsc::channel(4);
+            if path == "/no-get/mcp" || path == "/html-get/mcp" {
+                log(format!("GET {session}"));
+                return Ok(match path.as_str() {
+                    "/no-get/mcp" => reply(405, "text/plain", ""),
+                    _ => reply(200, "text/html", "<html>log in</html>"),
+                });
+            }
             if get("last-event-id").as_deref() == Some("cut-1") {
                 log(format!("resumed {session}"));
-                let answer = state.lock().unwrap().cut.take().unwrap_or_default();
-                tx.send(answer).await.ok(); // and the stream ends with the sender
+                let event = {
+                    let mut st = state.lock().unwrap();
+                    match st.cut.take() {
+                        Some((answer, 0)) => answer,
+                        Some((answer, more)) => {
+                            st.cut = Some((answer, more - 1));
+                            CUT.to_owned()
+                        }
+                        None => String::new(),
+                    }
+                };
+                tx.send(event).await.ok(); // and the stream ends with the sender
             } else {
                 log(format!("GET {session}"));
                 let note = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
@@ -443,10 +507,14 @@ async fn mcp(
         }
         return Ok(match (method, name) {
             ("tools/list", _) => {
+                log("listed tools".into());
                 let schema = json!({"type": "object",
                     "properties": {"region": {"type": "string", "x-mcp-header": "Region"}}});
+                let bad = json!({"type": "object",
+                    "properties": {"n": {"type": "number", "x-mcp-header": "N"}}});
                 let r = json!({"jsonrpc": "2.0", "id": id, "result": {"resultType": "complete",
-                    "tools": [{"name": "where", "inputSchema": schema}]}});
+                    "tools": [{"name": "where", "inputSchema": schema},
+                              {"name": "bad", "inputSchema": bad}]}});
                 reply(200, "application/json", r.to_string())
             }
             ("tools/call", "where") => {
@@ -457,19 +525,25 @@ async fn mcp(
                 let text = format!("region={}", region.unwrap_or_default());
                 reply(200, "application/json", tool_result(&id, &text).to_string())
             }
-            ("tools/call", "wait") => {
-                let (tx, rx) = tokio::sync::mpsc::channel(1);
-                tokio::spawn(async move { tx.closed().await });
-                let state = state.clone();
-                stream(rx, move || {
-                    state.lock().unwrap().log.push("closed wait".into())
-                })
-            }
+            ("tools/call", "wait") => wait(&state),
             _ => reply(404, "application/json", "{}"),
         });
     }
 
     if method == "initialize" {
+        let (refuse, slow) = {
+            let mut st = state.lock().unwrap();
+            let refuse = st.refuse > 0;
+            st.refuse = st.refuse.saturating_sub(1);
+            (refuse, std::mem::take(&mut st.slow))
+        };
+        if slow {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if refuse {
+            log("refused initialize".into());
+            return Ok(reply(503, "text/plain", "try later"));
+        }
         let s = {
             let mut st = state.lock().unwrap();
             st.started += 1;
@@ -500,9 +574,21 @@ async fn mcp(
             log(format!("answered {id}"));
             state.lock().unwrap().answers.insert(id.to_string(), msg);
         } else {
+            if method == "notifications/initialized" {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                state.lock().unwrap().ready.push(session.clone());
+            }
             log(format!("notified {method}"));
         }
         return Ok(reply(202, "text/plain", ""));
+    }
+    if !state.lock().unwrap().ready.contains(&session) {
+        log(format!("early {session}"));
+        return Ok(reply(
+            400,
+            "text/plain",
+            "the session is not initialized yet",
+        ));
     }
     Ok(match (method, name) {
         ("tools/list", _) => {
@@ -562,11 +648,22 @@ async fn mcp(
             stream(rx, || {})
         }
         ("tools/call", "cut") => {
-            state.lock().unwrap().cut = Some(event(&tool_result(&id, "resumed")));
-            reply(200, SSE, "id: cut-1\nretry: 100\ndata:\n\n")
+            let args = &msg["params"]["arguments"];
+            let more = args["times"].as_u64().unwrap_or(1).saturating_sub(1);
+            state.lock().unwrap().cut = Some((event(&tool_result(&id, "resumed")), more));
+            match args["broken"].as_bool() {
+                Some(true) => broken(CUT.to_owned()),
+                _ => reply(200, SSE, CUT),
+            }
         }
+        ("tools/call", "wait") => wait(&state),
         ("tools/call", "forget") => {
-            state.lock().unwrap().sessions.retain(|s| *s != session);
+            let args = &msg["params"]["arguments"];
+            let mut st = state.lock().unwrap();
+            st.sessions.retain(|s| *s != session);
+            st.refuse = args["refuse"].as_u64().unwrap_or(0);
+            st.slow = args["slow"].as_bool().unwrap_or(false);
+            drop(st);
             reply(
                 200,
                 "application/json",

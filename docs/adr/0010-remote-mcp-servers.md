@@ -49,13 +49,13 @@ and in the stateless
 |---------|----------------------|--------|
 | Order | Requests go out at once and concurrently. Notifications and responses go out one at a time, in the order the host wrote them, each waiting up to 10 seconds for the server to accept it. | A server that gets `notifications/initialized` after the next request may refuse it: [mcp-remote#310](https://github.com/geelen/mcp-remote/issues/310). |
 | Answers | `application/json` and `text/event-stream` (parsed as the [HTML standard](https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation) says). Each message becomes one stdout line: a raw CR or LF in JSON can only be whitespace, so the bridge drops them. | 2025-11-25 "Sending Messages to the Server" |
-| Session | Records `Mcp-Session-Id` from the `initialize` answer and sends it on every request. On a 404 to a request that carried it, replays the host's own `initialize` and `notifications/initialized` once, coalesced across concurrent requests, then retries the request. The host sees no error. | 2025-11-25 "Session Management"; mcp-remote does the same in [`utils.ts`](https://github.com/punkpeye/mcp-remote/blob/edf15ef30b86492b598a437ed9967abb3ca58e80/src/lib/utils.ts) (`isSessionExpired`, `reinitializeSession`). |
+| Session | Records `Mcp-Session-Id` from the `initialize` answer and sends it on every request. On a 404 to a request that carried it, replays the host's own `initialize` and `notifications/initialized` once, then retries the request. Other requests get the new session only once the server accepted `notifications/initialized`; those that found the old one gone meanwhile wait for it. A failed attempt keeps the old session, so the next request tries again. The host sees no error. | 2025-11-25 "Session Management"; mcp-remote does the same in [`utils.ts`](https://github.com/punkpeye/mcp-remote/blob/edf15ef30b86492b598a437ed9967abb3ca58e80/src/lib/utils.ts) (`isSessionExpired`, `reinitializeSession`). |
 | Version header | `MCP-Protocol-Version` with the version the `initialize` answer negotiated, or a 2026-07-28 request's own version from its `_meta`. | 2025-11-25 "Protocol Version Header" |
-| Server messages between calls | Opens the GET stream after `notifications/initialized` is accepted. A 4xx answer (405 for a server without one, 401 for an expired login) closes it until the next request succeeds, so the proxy does not re-read the browser in a loop; other failures retry with backoff up to 30 seconds. | 2025-11-25 "Listening for Messages from the Server"; the TypeScript SDK's [`streamableHttp.ts`](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/packages/client/src/client/streamableHttp.ts) also opens it after `initialized` and treats 405 as normal. |
-| Broken streams | Resumes a response stream that ends before its answer with a GET carrying `Last-Event-ID`, after the server's `retry`, up to 3 times. | 2025-11-25 "Resumability and Redelivery" |
-| Shutdown | On stdin EOF, waits for requests in flight, closes long-lived streams, sends `DELETE` with the session (5 second limit), and exits 0 through `run`. | 2025-11-25 "Session Management" |
-| HTTP errors | A JSON-RPC error body that answers the request, such as the 2026-07-28 `HeaderMismatch`, goes to the host as it is. Anything else becomes a JSON-RPC error `-32000` for that request: the proxy's expiry message, which says to log in, or the status and the start of the body. | |
-| 2026-07-28 | Sends `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` for tool arguments whose schema in the last `tools/list` carries `x-mcp-header`, base64-encoded with the `=?base64?…?=` sentinel where the spec requires it. Cancels a request by closing its stream instead of forwarding `notifications/cancelled`. Keeps `subscriptions/listen` open until EOF. | The 2026-07-28 transport |
+| Server messages between calls | Opens the GET stream after `notifications/initialized` is accepted. A 405 says the server has none, and the bridge stops asking. Another 4xx (401 for an expired login, 404 for a lost session) or an answer that is no event stream, such as a login page, closes it until the next request succeeds, so the proxy does not re-read the browser in a loop; other failures retry with backoff up to 30 seconds. | 2025-11-25 "Listening for Messages from the Server"; the TypeScript SDK's [`streamableHttp.ts`](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/packages/client/src/client/streamableHttp.ts) also opens it after `initialized` and treats 405 as normal. |
+| Broken streams | Resumes a response stream that ends or breaks before its answer with a GET carrying `Last-Event-ID`, the id of the last event dispatched, after the server's `retry`. Three failed attempts in a row fail the request, and a stream that connects starts the count again, so a server may close the stream after every event. | 2025-11-25 "Resumability and Redelivery"; the TypeScript SDK counts the same way (`_scheduleReconnection` in `streamableHttp.ts`). |
+| Shutdown | On stdin EOF, closes long-lived streams, gives the requests in flight 1 second, sends `DELETE` with the session (1 second limit), and exits 0 through `run`. | 2025-11-25 "Session Management"; 2026-07-28 stdio "Shutdown": servers "SHOULD exit promptly" when stdin closes. The TypeScript SDK's stdio client sends SIGTERM 2 seconds after closing stdin (`close` in `stdio.ts`). |
+| HTTP errors | A JSON-RPC error body that answers the request, such as the 2026-07-28 `HeaderMismatch`, goes to the host as it is. Anything else becomes a JSON-RPC error `-32000` for that request: the proxy's expiry message, which says to log in, or the status and the start of the body. stderr gets only the status, since an error page may echo the request, cookies included. | |
+| 2026-07-28 | Sends `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` for tool arguments whose schema in the last `tools/list` carries `x-mcp-header`, base64-encoded with the `=?base64?…?=` sentinel where the spec requires it. Drops from `tools/list` the tools whose annotations break the spec's constraints, with a warning on stderr. On `HeaderMismatch` to `tools/call`, lists the tools again and retries once. Cancels a request by closing its stream instead of forwarding `notifications/cancelled`. Keeps `subscriptions/listen` open until EOF. | The 2026-07-28 transport: clients "MUST exclude the invalid tool from the result of `tools/list`", and on `HeaderMismatch` "SHOULD call `tools/list`" and retry. |
 
 ## Alternatives considered
 
@@ -79,9 +79,12 @@ and in the stateless
 - `ssoxy-browser`'s relay hands back a response only once it is complete, with a 5 minute limit. A
   call's SSE answer still works, but its progress notifications arrive with the result, closing the
   stream does not stop the browser's request, and the GET stream would never deliver anything. That
-  method sets `SSOXY_MCP_NO_STREAM`, so the bridge never opens it.
-- The bridge does not check that an `x-mcp-header` annotation is valid before mirroring the
-  argument; a server that rejects the header answers `HeaderMismatch`, which reaches the host.
+  method sets `SSOXY_MCP_NO_STREAM`, so the bridge never opens it. A 2025-era server that asks the
+  host something during a call (sampling, elicitation, roots) sends the question on that call's
+  stream, which the relay holds until it ends, so the call fails at the 5 minute limit. A
+  2026-07-28 server asks by answering the call instead, which works.
+- The bridge holds a server's event until its end arrives, however large; a server that streams one
+  endless event grows the bridge's memory.
 - A 2026-07-28 stream that breaks before its answer fails the request; that version has no
   resumption, and re-sending with a new id is left to the host.
 - JSON-RPC batches (removed in 2025-06-18) are sent on as they are, in order, with no special
@@ -110,4 +113,5 @@ profile:
 
 Not tested against a real server: the `ssoxy-devtools`, `ssoxy-extension`, `ssoxy-capture` and
 `ssoxy-browser` binaries (they share the bridge and only differ in how `run` reads the session),
-Windows and macOS, and resumption of a broken 2025-era stream (the fake server covers it).
+Windows and macOS, and resuming a 2025-era stream. The fake server covers resuming a stream it
+closed, one whose connection broke, and one it closes after every event.

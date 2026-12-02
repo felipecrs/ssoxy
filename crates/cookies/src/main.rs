@@ -28,11 +28,9 @@ enum Command {
     Probe(ProbeArgs),
 }
 
-/// `run` plus the cookie-database method's own flags.
+/// The cookie-database method's own flags, for `run` and `mcp`.
 #[derive(Args, Debug)]
-struct RunCmd {
-    #[command(flatten)]
-    run: RunArgs,
+struct Store {
     /// Browser to read cookies from. ssoxy reads only this browser.
     #[arg(long, value_enum)]
     browser: BrowserKind,
@@ -42,18 +40,22 @@ struct RunCmd {
     profile: Option<String>,
 }
 
-/// `mcp` plus the cookie-database method's own flags, as `run` takes them.
+/// `run` plus the cookie-database method's own flags.
+#[derive(Args, Debug)]
+struct RunCmd {
+    #[command(flatten)]
+    run: RunArgs,
+    #[command(flatten)]
+    store: Store,
+}
+
+/// `mcp` plus the cookie-database method's own flags.
 #[derive(Args, Debug)]
 struct McpCmd {
     #[command(flatten)]
     mcp: McpArgs,
-    /// Browser to read cookies from. ssoxy reads only this browser.
-    #[arg(long, value_enum)]
-    browser: BrowserKind,
-    /// Profile to read, by directory name ("Default", "Profile 2") or full path. Needed when
-    /// more than one profile of the browser has cookies for the server.
-    #[arg(long)]
-    profile: Option<String>,
+    #[command(flatten)]
+    store: Store,
 }
 
 fn main() -> std::process::ExitCode {
@@ -75,8 +77,8 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Run(cmd) => {
             let src = SourceArgs {
                 target: cmd.run.target.clone(),
-                browser: cmd.browser,
-                profile: cmd.profile,
+                browser: cmd.store.browser,
+                profile: cmd.store.profile,
             };
             let source = Arc::new(RookieSource::new(src));
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(cmd.run, source))
@@ -84,8 +86,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Mcp(cmd) => dispatch(Cli {
             command: Command::Run(RunCmd {
                 run: cmd.mcp.into_run()?,
-                browser: cmd.browser,
-                profile: cmd.profile,
+                store: cmd.store,
             }),
         }),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
