@@ -126,7 +126,7 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
         std::thread::sleep(Duration::from_secs(2));
         let _ = clip.clear();
     }
-    // Clearing does not touch clipboard history (Win+V), which recorded the browser's copy.
+    // Clearing does not touch clipboard history (Win+V), which may have recorded the browser's copy.
     forget_in_history(&copied, since, "the response body");
 
     match read? {
@@ -451,18 +451,26 @@ fn wait_for_stable_title(target: &Url, hwnd: HWND, deadline: Instant) -> Option<
     }
 }
 
-/// How long [`forget_in_history`] looks for the copies in clipboard history.
-const HISTORY_WAIT: Duration = Duration::from_secs(2);
+/// How long [`forget_in_history`] looks for the copies in clipboard history. History records a copy
+/// only while it is on the clipboard, and on a Windows 11 desktop it listed every copy it had
+/// recorded within 38 ms of the clear (71 runs); none of 196 copies cleared before it read them
+/// ever showed up (ADR 0007, "The clipboard"). A copy listed after this would go unreported, so
+/// the margin stays wide.
+const HISTORY_WAIT: Duration = Duration::from_secs(1);
 
 /// Delete the clipboard history (Win+V) entries that hold one of `texts`, the browser's copies ssoxy
 /// read, and that history added at or after `since`, so an identical entry of the user's own is
 /// never touched; `what` names them in the warning. The browser writes those copies, and Chrome marks only
 /// password and incognito copies as excluded from history (`ScopedClipboardWriter::MarkAsConfidential`,
-/// `MarkAsOffTheRecord`), so with history on Windows records them, and clearing the clipboard leaves
-/// the history entry. The service may record a copy a moment after it lands, so this looks again
-/// until every text has been found and deleted, for up to two seconds. With history off it returns
-/// at once. Anything left over is a warning on stderr, not an error: the clipboard is already
-/// cleared, and this only shortens what history keeps.
+/// `MarkAsOffTheRecord`), so with history on Windows may record them, and clearing the clipboard
+/// leaves the history entry. History reads the clipboard about 225 ms after it changes, or sooner
+/// when its wait for an earlier change, such as ssoxy's sentinel, ends first. So a copy ssoxy
+/// clears within 100 ms often never reaches history, and a text history never lists within
+/// [`HISTORY_WAIT`] is not there to delete. This looks again until every text has been found and
+/// deleted or that time is up. With history off it returns at once. A warning on stderr is left
+/// for what may really remain: an entry history listed but would not delete, a failed listing, or
+/// no answer. It is not an error: the clipboard is already cleared, and this only shortens what
+/// history keeps.
 pub fn forget_in_history(texts: &[String], since: std::time::SystemTime, what: &str) {
     if texts.is_empty() {
         return;
@@ -478,7 +486,7 @@ pub fn forget_in_history(texts: &[String], since: std::time::SystemTime, what: &
     });
     let problem = match outcome.recv_timeout(HISTORY_WAIT + Duration::from_secs(3)) {
         Ok(Ok(0)) => return,
-        Ok(Ok(left)) => format!("{left} of them did not show up there to delete"),
+        Ok(Ok(left)) => format!("{left} of them could not be deleted there"),
         Ok(Err(e)) => e.message().to_string(),
         Err(_) => "clipboard history did not answer".to_owned(),
     };
@@ -488,8 +496,8 @@ pub fn forget_in_history(texts: &[String], since: std::time::SystemTime, what: &
     );
 }
 
-/// Delete the history entries holding `pending`. Returns how many of the texts were never found;
-/// 0 also when history is off.
+/// Delete the history entries holding `pending`. Returns how many of the texts history listed but
+/// would not delete; 0 also when history is off.
 fn delete_from_history(
     mut pending: Vec<String>,
     since: std::time::SystemTime,
@@ -498,6 +506,7 @@ fn delete_from_history(
     sta()?;
     let since = history_time(since);
     let deadline = Instant::now() + HISTORY_WAIT;
+    let mut seen = Vec::new();
     loop {
         let history = Clipboard::GetHistoryItemsAsync()?.join()?;
         match history.Status()? {
@@ -510,7 +519,7 @@ fn delete_from_history(
                 ));
             }
         }
-        let mut found = Vec::new();
+        let mut deleted = Vec::new();
         for item in history.Items()? {
             if item.Timestamp().is_ok_and(|t| t.UniversalTime < since) {
                 continue;
@@ -519,15 +528,16 @@ fn delete_from_history(
             let Ok(text) = item.Content().and_then(|c| c.GetTextAsync()?.join()) else {
                 continue;
             };
-            if let Some(t) = pending.iter().find(|t| text == **t)
-                && Clipboard::DeleteItemFromHistory(&item)?
-            {
-                found.push(t.clone());
+            if let Some(t) = pending.iter().find(|t| text == **t) {
+                seen.push(t.clone());
+                if Clipboard::DeleteItemFromHistory(&item)? {
+                    deleted.push(t.clone());
+                }
             }
         }
-        pending.retain(|t| !found.contains(t));
+        pending.retain(|t| !deleted.contains(t));
         if pending.is_empty() || Instant::now() >= deadline {
-            return Ok(pending.len());
+            return Ok(pending.iter().filter(|t| seen.contains(t)).count());
         }
         std::thread::sleep(POLL);
     }
