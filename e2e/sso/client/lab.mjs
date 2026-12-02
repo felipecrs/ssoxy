@@ -402,7 +402,10 @@ async function useArgocdTools(mcp) {
     state = json((await mcp.call('get_application', app)).text)?.status?.operationState;
     if (Date.parse(state?.startedAt) >= since && state.phase !== 'Running') break;
   }
-  check(state?.phase === 'Succeeded', `the sync ended ${state?.phase ?? 'never'}: ${state?.message}`);
+  check(
+    Date.parse(state?.startedAt) >= since && state.phase === 'Succeeded',
+    `the sync ended ${state?.phase ?? 'never'} (started ${state?.startedAt}): ${state?.message}`,
+  );
   log(`  list_applications and get_application returned the lab data; the sync ${user} started succeeded`);
 }
 
