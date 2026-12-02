@@ -322,7 +322,7 @@ async function appMcp(site) {
     async probe() {
       const [name, args, expect] = site.app.probe;
       const r = await call(name, args);
-      return { ...r, isError: !r.ok, ok: r.ok && r.text.includes(expect) };
+      return { ...r, ok: r.ok && r.text.includes(expect) };
     },
     close: () => client.close(),
   };

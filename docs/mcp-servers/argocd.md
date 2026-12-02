@@ -29,7 +29,7 @@ tools that change things (sync, create, update, delete, resource actions).
 
 ## What was tested
 
-The scenarios below last passed with Argo CD v3.6.4 and `argocd-mcp` 0.9.0, in the
+The scenarios below passed with Argo CD v3.6.4 and `argocd-mcp` 0.9.0, in the
 [SSO lab](../e2e-tests.md#argo-cd) with Chromium on Linux. The lab's
 [`compose.argocd.yaml`](../../e2e/sso/compose.argocd.yaml) and its client's
 [`package.json`](../../e2e/sso/client/package.json) pin the versions it runs now. Each scenario
@@ -96,14 +96,10 @@ same way, in a `Set-Cookie`, so ssoxy should keep it too; that's untested, becau
 gives Argo CD no refresh tokens.
 
 When the session ends, ssoxy prints that it expired, opens the Argo CD login page in your browser,
-and answers 401 with a JSON error. `argocd-mcp` returns any JSON answer as the tool's result,
-whatever its status, so the model reads ssoxy's message:
-
-```json
-{"error":"session_expired","message":"ssoxy: the session for https://argocd.example.com expired; log in at https://argocd.example.com/ in your browser, then retry"}
-```
-
-Log in again and retry; the MCP server doesn't need a restart.
+and answers 401 with a JSON error. Every `argocd-mcp` tool but `get_application_workload_logs`
+returns a JSON answer as its result, whatever the status, so the model reads ssoxy's message, such
+as `{"error":"session_expired","message":"ssoxy: the session for https://argocd.example.com
+expired; log in at …"}`. Log in again and retry; the MCP server doesn't need a restart.
 
 ### Logging out
 
@@ -130,5 +126,12 @@ that Argo CD refreshed is untested.
 - `argocd-mcp`'s advice to set `NODE_TLS_REJECT_UNAUTHORIZED` for private certificates doesn't
   apply: it talks plain HTTP to ssoxy on `127.0.0.1`, and ssoxy checks Argo CD's certificate against
   your system's trust store.
+- Argo CD answers `403 permission denied` for an application that doesn't exist, even for `admin`,
+  so as not to reveal which applications exist
+  ([API docs](https://argo-cd.readthedocs.io/en/stable/developer-guide/api-docs/#how-to-avoid-403-errors-for-missing-applications)).
+  A misspelled application name can look like an access problem. ssoxy passes that 403 on as Argo CD
+  sent it.
 - `get_application_workload_logs` wasn't tested: the lab's Kubernetes has no nodes, so its pods
-  never start.
+  never start. It reads Argo CD's answer as a stream of JSON lines and drops a last line with no
+  newline ([`requestStream`](https://github.com/argoproj-labs/mcp-for-argocd/blob/v0.9.0/src/argocd/http.ts#L46-L83)),
+  so when the session ends it returns `[]`, and the model never sees ssoxy's message.
