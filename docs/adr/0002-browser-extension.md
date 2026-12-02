@@ -140,9 +140,9 @@ impersonation.
   silently after every upgrade.
 - Chrome's remote debugging protocol. It returns every cookie, but Chrome 136 and later refuse
   `--remote-debugging-port` on the default profile, and an open debugging port gives any local
-  process full control of the browser. (2026-12-02: ADR 0003 later shipped it as `ssoxy-devtools`,
-  without either problem: it asks the running browser through its approval dialog, or reads a
-  profile of ssoxy's own over a pipe.)
+  process full control of the browser. (2026-12-02: ADR 0003 later shipped it as `ssoxy-devtools`:
+  the running browser asks before each connection through its approval dialog, or ssoxy reads a
+  profile of its own over a pipe.)
 - `chrome.runtime.sendNativeMessage`. The browser starts a new host for every message, so the
   host could not stay up to serve `ssoxy-extension run`.
 - An extension that sends cookies to a local HTTP port. It needs no registration, but the
