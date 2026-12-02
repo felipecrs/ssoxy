@@ -12,7 +12,7 @@ MCP host configs for servers tested through `ssoxy-cookies` against a running ap
 - [SonarQube](sonarqube.md): SonarSource's server searches projects and issues and changes an
   issue's status.
 - [TeamCity](teamcity.md): TeamCity's own MCP server reads through the REST API and queues
-  builds.
+  builds, and teamcity-mcp does the same where an admin turned that server off.
 - [Vault](vault.md): HashiCorp's vault-mcp-server and the `vault` CLI read, write and list secrets
   in a Vault behind IAP, verified in the [SSO lab](../e2e-tests.md#vault).
 
