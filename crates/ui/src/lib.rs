@@ -182,7 +182,7 @@ impl Upstream for ScreenUpstream {
             }
             let fetched = screen::fetch(&url, &opts);
             if let Err(e) = &fetched {
-                eprintln!("ssoxy: could not read {path}: {e:#}");
+                ssoxy_core::eprintln!("ssoxy: could not read {path}: {e:#}");
             }
             let seq = takeover.record(&fetched);
             // Held, not sent: it goes out once the screen has been quiet a while, or at exit if

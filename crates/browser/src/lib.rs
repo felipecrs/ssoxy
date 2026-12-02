@@ -73,7 +73,7 @@ impl Upstream for BrowserUpstream {
             Ok(f) => f,
             // The tab is not logged in. Core's 401 path opens the login page and keeps running.
             Err(e) if e.is::<NoCookies>() => {
-                eprintln!("ssoxy: {e}");
+                ssoxy_core::eprintln!("ssoxy: {e}");
                 return Ok(status_only(StatusCode::UNAUTHORIZED));
             }
             // Anything else (a closed connection, a fetch exception) is an upstream failure, which

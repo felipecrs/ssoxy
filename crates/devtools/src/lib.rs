@@ -136,7 +136,7 @@ pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
     let name = browser.name();
     let dir = dedicated_dir(browser)?;
     let mut cmd = login_command(browser, &dir, url)?;
-    eprintln!(
+    ssoxy_core::eprintln!(
         "ssoxy: opening {url} in the ssoxy {name} profile ({}). Log in, then close the window.",
         dir.display()
     );
@@ -144,7 +144,7 @@ pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
     if !status.success() {
         bail!("{name} exited with {status}");
     }
-    eprintln!(
+    ssoxy_core::eprintln!(
         "ssoxy: done. Pass `--browser {} --devtools dedicated` to `ssoxy-devtools run` to use this session.",
         browser.id()
     );
