@@ -16,6 +16,7 @@ on:
       - crates/ui/**
       - crates/capture/**
       - e2e/**
+      - '!e2e/sso/**'
       - Cargo.lock
       - .github/workflows/e2e-macos.yml
   workflow_dispatch:
