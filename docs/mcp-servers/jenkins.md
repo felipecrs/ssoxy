@@ -22,9 +22,8 @@ your Jenkins login, for writes as well as reads: it can list jobs and start buil
   as you.
 - Writes such as `build_item` work because mcp-jenkins gets a CSRF crumb from `/crumbIssuer`
   with your session. By default mcp-jenkins is meant to cache the crumb. After a Jenkins
-  restart a cached crumb gets a 403, which ssoxy reports as an expired session, so mcp-jenkins
-  never retries with a fresh one. `--no-jenkins-session-singleton` makes it fetch a new crumb
-  for every tool call, one more request each.
+  restart a cached crumb gets a 403. `--no-jenkins-session-singleton` makes mcp-jenkins fetch a
+  new crumb for every tool call, one more request each, so writes keep working.
 - The tools include `run_groovy_script`, which runs any Groovy script if your account is an
   admin; add `--read-only` to mcp-jenkins' arguments to keep only the tools that read.
 - Jenkins forgets every session when it restarts. If your login page has "Keep me signed in",

@@ -105,14 +105,23 @@ The browser makes each request as the page would, so the browser's rules apply:
   bounce to a login page elsewhere, is a cross-origin request. `fetch` follows it, and if that
   origin returns CORS headers allowing the tab, ssoxy sees the cross-origin final URL and
   treats it as an expired session, the same as the other methods treat a cross-host 3xx.
-  Without those CORS headers `fetch` cannot read the response and fails with a network error;
-  ssoxy then answers 502, since a script cannot tell that apart from any other network failure.
-  A 401, a 403, or an HTML page where the command asked for JSON also count as an expired
-  session, as in the other methods.
+  Without those CORS headers, or when the page's Content Security Policy does not let it
+  connect to that origin, `fetch` fails with a network error. The tab then sends the URL again
+  as a `no-cors` GET, whose answer turns opaque once a hop leaves the origin. CSP reports a
+  blocked redirect hop under the request's own URL, the same as a block of that URL itself, so
+  after such a report a `redirect: "manual"` GET tells them apart: if the URL answers with a
+  redirect, the block was on a hop to another origin. Either one means an expired session too.
+  Any other network failure is a 502, a CSP block of the URL itself included. Report-only
+  policies don't count.
+  As in the other methods, a 401 or an HTML page where the command asked for JSON also counts
+  as an expired session, and a 403 that is not JSON passes on with a notice that says where
+  to log in.
 - The page itself. The request runs in the page's main world. A service worker on the
   origin can answer it, scripts that wrap `window.fetch` (analytics, error reporting) see
   it, and a Content Security Policy whose `connect-src` leaves out the page's own origin
-  blocks it.
+  blocks it, which is a 502. A sandboxed page (CSP `sandbox`, as Jenkins serves workspace and
+  artifact files) has no origin to send the site's cookies from, so ssoxy opens a tab of its
+  own instead.
 - Bodies. `fetch` returns a response once its body is complete, so nothing streams. A
   request that never ends, such as a long-lived event stream, times out after five minutes.
   The browser has already undone any `Content-Encoding`, so ssoxy drops that header.
@@ -147,7 +156,7 @@ the DevTools protocol allows in that browser. ssoxy uses only the `Target` comma
 | Browser must keep running | no             | only during a read       | for the whole run  |
 | User clicks Allow        | never           | on every read            | once per run       |
 | Streaming responses      | yes             | yes                      | no                 |
-| Redirect to another site | seen as a 3xx   | seen as a 3xx            | followed: 401 or 502 |
+| Redirect to another site | seen as a 3xx   | seen as a 3xx            | followed, then 401   |
 | Rotated session cookies  | in ssoxy's jar  | in ssoxy's jar           | in the browser     |
 
 ## Verified and not verified
@@ -161,12 +170,13 @@ also runs on Linux and macOS):
 - 12 concurrent requests over the one connection each get their own answer.
 - With no tab on the origin, ssoxy opens one and closes it when the command exits.
 - No cookie value appears on stderr.
+- A redirect to another origin that sends no CORS headers reaches the command as a 401, and
+  stderr says the session expired.
 
 Not verified:
 
 - The consent dialog itself, as in ADR 0003: the test browser uses a debugging port, which
   serves the same endpoint without asking.
-- A redirect to another origin and the 502 the command gets then, and a tab that is closed
-  or leaves the origin mid-run.
+- A tab that is closed or leaves the origin mid-run.
 - Service workers, Content Security Policies, very large bodies, and Edge or Brave.
 - A browser that quits mid-run.

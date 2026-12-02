@@ -1,7 +1,7 @@
 //! The native messaging host. The browser starts it when the extension connects and stops it when
 //! the extension disconnects. It sends the extension `{ready}` once it listens, or `{error}` when it
 //! cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
-use crate::{encode, endpoint, frame_len};
+use crate::{encode, frame_len};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
@@ -152,31 +152,59 @@ async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u
 }
 
 #[cfg(unix)]
-struct Listener(tokio::net::UnixListener);
+struct Listener {
+    listener: tokio::net::UnixListener,
+    /// Held while the host runs, so that only one host replaces the socket file and listens.
+    _lock: std::fs::File,
+}
 
 #[cfg(unix)]
 impl Listener {
     fn bind() -> Result<Self> {
+        Self::bind_at(&crate::endpoints()?)
+    }
+
+    /// Listens on the first of `paths`, unless a host already serves one of them.
+    fn bind_at(paths: &[std::path::PathBuf]) -> Result<Self> {
         use std::{fs, os::unix::fs::PermissionsExt};
-        let path = endpoint()?;
+        let path = &paths[0];
         let dir = path.parent().context("the socket path has no directory")?;
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         // Only this user may reach the socket, whatever mode the directory had before.
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
             .with_context(|| format!("making {} private", dir.display()))?;
-        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+        // Two hosts that start together, as when the browser restores two profiles, would
+        // otherwise remove each other's socket.
+        let lock_path = dir.join("host.lock");
+        let lock = fs::File::create(&lock_path)
+            .with_context(|| format!("creating {}", lock_path.display()))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => anyhow::bail!(ALREADY_SERVED),
+            Err(fs::TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("locking {}", lock_path.display()));
+            }
+        }
+        // Also where a host that started before /run/user/<uid> existed listens.
+        if paths
+            .iter()
+            .any(|p| std::os::unix::net::UnixStream::connect(p).is_ok())
+        {
             anyhow::bail!(ALREADY_SERVED);
         }
         // A socket file left by a host that was killed.
-        let _ = fs::remove_file(&path);
-        let listener = tokio::net::UnixListener::bind(&path)
+        let _ = fs::remove_file(path);
+        let listener = tokio::net::UnixListener::bind(path)
             .with_context(|| format!("listening on {}", path.display()))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        Ok(Self(listener))
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        Ok(Self {
+            listener,
+            _lock: lock,
+        })
     }
 
     async fn accept(&mut self) -> io::Result<tokio::net::UnixStream> {
-        Ok(self.0.accept().await?.0)
+        Ok(self.listener.accept().await?.0)
     }
 }
 
@@ -191,7 +219,7 @@ struct Listener {
 #[cfg(windows)]
 impl Listener {
     fn bind() -> Result<Self> {
-        let name = endpoint()?.into_os_string();
+        let name = crate::endpoint()?.into_os_string();
         let security = crate::win::PipeSecurity::current_user_only()?;
         let next = Self::create(&name, &security, true).map_err(|e| {
             if e.kind() == io::ErrorKind::PermissionDenied {
@@ -225,5 +253,32 @@ impl Listener {
         self.next.connect().await?;
         let fresh = Self::create(&self.name, &self.security, false)?;
         Ok(std::mem::replace(&mut self.next, fresh))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_host_stays_out_while_another_serves_either_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [
+            dir.path().join("run/host.sock"),
+            dir.path().join("host.sock"),
+        ];
+        let taken = |r: Result<Listener>| r.err().is_some_and(|e| e.to_string() == ALREADY_SERVED);
+        let old = std::os::unix::net::UnixListener::bind(&paths[1]).unwrap();
+        assert!(
+            taken(Listener::bind_at(&paths)),
+            "a host on the second path"
+        );
+        drop(old);
+        let first = Listener::bind_at(&paths).unwrap();
+        // The lock keeps a second host out even where the socket file is gone.
+        std::fs::remove_file(&paths[0]).unwrap();
+        assert!(taken(Listener::bind_at(&paths)), "the lock");
+        drop(first);
+        Listener::bind_at(&paths).unwrap();
     }
 }

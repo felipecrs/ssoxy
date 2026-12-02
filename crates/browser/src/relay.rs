@@ -27,12 +27,52 @@ const COMMAND: Duration = Duration::from_secs(30);
 
 /// Runs in the tab. `req` is JSON from [`Relay::fetch`]. The tab's own origin decides what the
 /// browser sends: its cookies, `Origin`, and the CORS rules.
+///
+/// A redirect to another origin, such as an SSO login page, fails like a network error when that
+/// origin sends no CORS headers or the page's CSP does not let it connect there. After a network
+/// error (a `TypeError`; a timeout is not one) the tab asks again with GETs, which are safe to
+/// repeat, unlike a POST:
+///
+/// - A `no-cors` GET whose answer turns opaque left the origin.
+/// - CSP reports a blocked redirect hop under the request's own URL, as it does a block of that URL
+///   itself. After such a report, a `redirect: "manual"` GET that the URL answers with a redirect
+///   tells the two apart: the block was on a hop, and a hop the page's CSP blocks leaves the origin.
+///
+/// Either means the site sent the request away; any other failure stays a network error. The
+/// report comes within a millisecond of the failure (measured in Chrome, in a hidden tab too), so
+/// it is in before a `no-cors` GET that goes back to the site settles. One that CSP blocks outright
+/// fails at once, maybe before the report, and a network error is then the answer either way. The
+/// GETs' bodies are not read, so they hold no stream open, such as an MCP server's one SSE channel.
+/// One timeout covers every request. A sandboxed page (CSP `sandbox`) has no origin, so it counts
+/// as another origin.
 const FETCH_JS: &str = r#"async (req) => {
-  if (location.origin !== req.origin) return { wrongOrigin: location.origin };
+  if (self.origin !== req.origin) return { wrongOrigin: self.origin };
+  const signal = AbortSignal.timeout(req.timeoutMs);
   const init = { method: req.method, headers: req.headers, credentials: "include",
-    cache: "no-store", redirect: "follow", signal: AbortSignal.timeout(req.timeoutMs) };
+    cache: "no-store", redirect: "follow", signal };
   if (req.body !== null) init.body = Uint8Array.from(atob(req.body), (c) => c.charCodeAt(0));
-  const res = await fetch(req.url, init);
+  const url = new URL(req.url, location.href).href;
+  let blocked = false;
+  const csp = (v) => {
+    if (v.disposition === "enforce" && v.effectiveDirective === "connect-src"
+        && new URL(v.blockedURI, location.href).href === url) blocked = true;
+  };
+  document.addEventListener("securitypolicyviolation", csp);
+  let res;
+  try {
+    res = await fetch(req.url, init);
+  } catch (e) {
+    if (e.name !== "TypeError") throw e;
+    const probe = (how) => fetch(req.url, { headers: req.headers, credentials: "include",
+      cache: "no-store", signal, ...how })
+      .then((r) => { r.body?.cancel().catch(() => {}); return r.type; }, () => null);
+    if (await probe({ mode: "no-cors" }) === "opaque") return { sentAway: true };
+    if (blocked && await probe({ redirect: "manual" }) === "opaqueredirect")
+      return { sentAway: true };
+    throw e;
+  } finally {
+    document.removeEventListener("securitypolicyviolation", csp);
+  }
   const bytes = new Uint8Array(await res.arrayBuffer());
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000)
@@ -142,10 +182,26 @@ impl Relay {
                 bail!("{}", what.or(ex["text"].as_str()).unwrap_or("fetch failed"));
             }
             let r = &v["result"]["value"];
+            if r["sentAway"].as_bool() == Some(true) {
+                let name = self.browser.name();
+                return Err(NoCookies(format!(
+                    "{} sent the request to another site, usually its login page. Log in to {} \
+                     in {name}, then try again.",
+                    self.origin, self.root
+                ))
+                .into());
+            }
             if let Some(other) = r["wrongOrigin"].as_str() {
                 self.release_tab().await;
                 if retry {
                     return Err(self.not_logged_in(other));
+                }
+                // A sandboxed page shows the target's URL, so attaching again would find it again.
+                if other == "null" {
+                    let mut tab = self.tab.lock().await;
+                    if tab.is_none() {
+                        *tab = Some(self.attach(false).await?);
+                    }
                 }
                 continue;
             }
@@ -183,7 +239,7 @@ impl Relay {
     async fn session(&self) -> Result<String> {
         let mut tab = self.tab.lock().await;
         if tab.is_none() {
-            *tab = Some(self.attach().await?);
+            *tab = Some(self.attach(true).await?);
         }
         Ok(tab
             .as_ref()
@@ -191,9 +247,13 @@ impl Relay {
             .unwrap_or_default())
     }
 
-    /// Attaches to a tab already on the target's origin, or opens one in the background.
-    async fn attach(&self) -> Result<Tab> {
-        let targets = self.call("Target.getTargets", json!({}), None).await?;
+    /// Attaches to a tab already on the target's origin when `reuse` is set, or opens one in the
+    /// background.
+    async fn attach(&self, reuse: bool) -> Result<Tab> {
+        let targets = match reuse {
+            true => self.call("Target.getTargets", json!({}), None).await?,
+            false => Value::Null,
+        };
         let on_origin = targets["targetInfos"]
             .as_array()
             .into_iter()

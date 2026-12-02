@@ -614,29 +614,6 @@ async fn open_window_in_running_browser(
     })
 }
 
-/// Open `login_url` in the browser the capture reads, handed to the running one or started on the
-/// `--user-data-dir` profile, rather than the system default browser.
-pub(crate) fn open_login(opts: &CaptureOptions, login_url: &Url) {
-    let Ok(exe) = ui::browser_exe(opts.browser) else {
-        return;
-    };
-    let mut cmd = std::process::Command::new(exe);
-    if let Some(dir) = &opts.user_data_dir {
-        cmd.arg(format!("--user-data-dir={}", dir.display()));
-    }
-    // Reaped on a thread of its own: the launcher exits once it hands the URL to the running
-    // browser, or runs as the browser it started until the user closes it.
-    if let Ok(mut child) = cmd
-        .arg(login_url.as_str())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        std::thread::spawn(move || child.wait());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

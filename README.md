@@ -153,25 +153,43 @@ sequenceDiagram
     Proxy->>Site: GET /api/json with your cookies, Origin and Referer set for the site, no token
     Site-->>Proxy: 200, maybe with Set-Cookie
     Proxy-->>Tool: 200 (Set-Cookie stays in ssoxy's memory)
-    Note over Proxy,Site: The site answers 401, 403 or redirects to a login page
-    Proxy->>Store: Read the cookies again, retry once
+    Note over Proxy,Site: The site answers 401, redirects to a login site, or serves a login page
+    Proxy->>Store: Read the cookies again, unless read moments ago, and retry once
     Proxy-->>Tool: Still failing: 401, and the login page opens in your browser
 ```
 
 ssoxy keeps the cookies in memory and reads the browser's store again only after an
-authentication failure. Chromium writes cookies to disk lazily, so a session you just
-refreshed can take a moment to appear there.
+authentication failure, at most once every 3 seconds, counting the read at startup (once a
+minute for ssoxy-devtools and ssoxy-capture, whose reads pop a dialog or take over a window). A
+failure within that time skips the read: ssoxy retries only if the last read came after the
+request went out, and otherwise answers 401 and opens the login page. Chromium writes cookies
+to disk lazily, so a session you just refreshed can take a moment to appear there.
+
+An expired session is a `401`, a redirect to another host, or an HTML page served with `2xx` to a
+client that asked for JSON. A `403` that is not JSON may be a refused permission or a sign-in page
+(Jenkins and oauth2-proxy answer a logged-out browser with a `403` page), so ssoxy reads the
+session again and retries once. If the `403` stays, ssoxy passes it on unchanged and opens no
+login page, but says where to log in in case you are logged out. A JSON `403`, a `404` or a `5xx`
+page always passes straight through. ssoxy-devtools and ssoxy-capture read the session at most
+once a minute, because each read costs you an Allow dialog, a browser start or the keyboard.
 
 It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
 cookie-authenticated writes, and it turns `Location` headers that point at the site back
 into local URLs. Response bodies stream through, so SSE, long polling and streamable HTTP
-MCP work.
+MCP work. WebSocket connections are not supported: ssoxy answers them `501`.
 
 When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
 the server's status, and opens the login page and shows a [notification](#notifications), once
-even if several ssoxy processes hit the same site. It then answers `401` and keeps running, so the
-next call works once you have logged in again, with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
+even if several ssoxy processes hit the same site. A method that takes `--browser` opens it in that
+browser, since logging in to another one would not help. It then answers `401` and keeps running,
+so the next call works once you have logged in again (with ssoxy-devtools and ssoxy-capture, up to
+a minute after their last read), with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
 ssoxy is a wrapper you run per command and not a background service.
+
+That `401` and ssoxy's other answers of its own are JSON, such as
+`{"error": "session_expired", "message": "ssoxy: the session for … expired; log in at …"}`, for a
+client that accepts JSON or sends no `Accept`, and plain text otherwise. API clients read error
+bodies as JSON, so the message reaches the model instead of a parse error.
 
 The proxy is plain HTTP on a local URL, so a remote HTTP MCP server behind a browser login
 can work the same way: point any MCP HTTP client at the local URL.
@@ -366,6 +384,59 @@ after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
 binaries and how a method plugs in.
+
+## Set up the extension method
+
+`ssoxy-extension` gets the cookies from your running browser through a small companion extension,
+so it works while the browser is open, including Chrome and Edge on Windows, whose cookie store
+`ssoxy-cookies` cannot read. The extension is not in a web store yet, so you load it unpacked, once
+per browser profile:
+
+1. Install `ssoxy-extension` as shown in [Install](#install).
+2. Write the extension and register the native messaging host, the part of `ssoxy-extension` that
+   the browser starts to talk to the extension. `--browser` takes `chrome`, `edge`, `brave` or
+   `chromium`:
+
+   ```sh
+   ssoxy-extension install --browser chrome
+   ```
+
+   It writes the extension to `%LOCALAPPDATA%\ssoxy\extension` on Windows,
+   `~/Library/Application Support/ssoxy/extension` on macOS and `~/.local/share/ssoxy/extension` on
+   Linux, and prints the steps below with the exact folder. A browser installed as a snap or a
+   Flatpak, like Ubuntu's Chromium, can't start a native messaging host outside its sandbox
+   ([LP: #2052343](https://bugs.launchpad.net/ubuntu/+source/chromium-browser/+bug/2052343)), so
+   this method doesn't work with one. ssoxy hasn't been tested with them.
+3. Open `chrome://extensions` (`edge://extensions` in Edge, `brave://extensions` in Brave), turn on
+   Developer mode, click "Load unpacked" and choose that folder. The folder picker may hide it:
+   paste the path into its address bar (Cmd+Shift+G on macOS). The extension shows up as ssoxy, ID
+   `mgdfnbnppokoknjioeopghebffgomfjk`.
+4. Open the site in that browser, click the ssoxy icon in the toolbar (it starts under the puzzle
+   piece) and allow the site. If the site keeps its session cookie on a parent domain, allow that
+   domain too; the popup lists them.
+5. Run your command as with any other method:
+
+   ```sh
+   ssoxy-extension run https://app.example.org --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
+   ```
+
+The popup says whether ssoxy is connected. Only one browser profile can serve ssoxy at a time. When
+the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
+within a minute of the fix.
+
+To update the extension after an upgrade, run `ssoxy-extension install --browser <browser>` again
+and click the extension's reload button on the extensions page. The host itself keeps working
+across mise upgrades, because the registration points at mise's `global` or `latest` link and not
+at one version's folder. If the program the browser starts is gone, `ssoxy-extension run` says so and
+prints the command that repairs it. `ssoxy-extension uninstall --browser <browser>` removes the
+registration, and the extension's folder once no browser is registered.
+
+Companies can turn this method off by policy: Developer mode on the extensions page
+([`ExtensionDeveloperModeSettings`](https://chromeenterprise.google/policies/#ExtensionDeveloperModeSettings)),
+user-level native messaging hosts
+([`NativeMessagingUserLevelHosts`](https://chromeenterprise.google/policies/#NativeMessagingUserLevelHosts)),
+or this one host (`NativeMessagingBlocklist`). See
+[ADR 0002](docs/adr/0002-browser-extension.md) for the design.
 
 ## Development
 

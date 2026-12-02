@@ -176,6 +176,13 @@ impl Upstream for ScreenUpstream {
             screen::Fetched::LoggedOut => logged_out(),
         })
     }
+
+    /// In the browser the reads drive, on the `--user-data-dir` profile if one is set, rather than
+    /// the system default browser.
+    fn open_login(&self, login_url: &Url) {
+        let profile = self.opts.user_data_dir.as_deref();
+        ssoxy_core::browser::open(self.opts.browser, login_url, profile);
+    }
 }
 
 /// A 401 so the proxy runs its expiry path (refresh, then open the login page) instead of passing a
