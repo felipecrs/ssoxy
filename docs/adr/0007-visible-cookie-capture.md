@@ -254,23 +254,35 @@ So ssoxy works around the browser's copy:
   `Clipboard.GetHistoryItemsAsync` and `Clipboard.DeleteItemFromHistory`: the command, and the
   address bar's URL that ssoxy copies to check what it typed. Only entries history added since the
   copying began (`ClipboardHistoryItem.Timestamp`) are deleted, so an identical entry of the user's
-  own stays. It looks again until each
-  copy has been found and deleted, for up to two seconds, since the history service may record a
-  copy a moment late; entries it cannot read are skipped. With history off, the call answers
+  own stays. It looks again until each copy has had its entry deleted, identical copies counted
+  one by one, for up to two seconds. A copy history has not listed by then was usually cleared
+  before history read it ([measured below](#clipboard-history-on-a-desktop)); one history lists
+  later stays in Win+V, and ssoxy says nothing about either. An entry added since that ssoxy
+  cannot read, or whose text is none of its copies, stays: it may hold a copy ssoxy never read,
+  such as one a slow browser wrote after the read, so it counts toward the warning. That includes
+  a copy of the user's own made meanwhile, or one synced from another device, which ssoxy leaves
+  alone. With history off, the call answers
   `ClipboardHistoryDisabled` at once (measured). `Clipboard` refuses a multithreaded COM apartment
   (measured: `0x8000001D`), and UI Automation makes ssoxy's thread one, so this runs on a
   single-threaded apartment of its own. That thread blocks on each call's result without a message
   loop, which C++/WinRT forbids on an STA and windows-rs#317 calls unreliable there; in the VM the
-  calls returned in 30 to 180 ms, and ssoxy stops waiting after five seconds, so a call that hangs
-  costs a warning, not a stuck capture. Whatever is left is a warning on
-  stderr that names it, never silence. A panic only clears the clipboard: the release build aborts
-  on panic, and the panic hook does not wait on WinRT.
+  calls returned in 30 to 180 ms (on a desktop, a listing took 9 to 14 ms, at most 135 ms), and
+  ssoxy stops waiting after five seconds, so a call that hangs costs a warning, not a stuck
+  capture. Such an entry, an entry history would not delete, a listing that fails and a call that
+  hangs are each a warning on stderr that names the copy. A panic only clears the clipboard: the
+  release build aborts on panic, and the panic hook does not wait on WinRT.
 - Microsoft documents that an app can use the clipboard only while it has the focus. A Windows
   engineer explains in windows-rs#317 that this applies to UWP and AppContainer apps, not to
   full-trust desktop programs such as ssoxy, which matches the VM: called from a background console
-  process, `GetHistoryItemsAsync` answered `Success`. The deletion itself is not verified yet: the
-  VM's clipboard history records nothing, not even a copy in Notepad (Win+V showed "Nothing here"
-  right after DevTools' copy), with UAC off as dockur sets it up and with UAC turned on.
+  process, `GetHistoryItemsAsync` answered `Success`. The VM's clipboard history records nothing,
+  not even a copy in Notepad (Win+V showed "Nothing here" right after DevTools' copy), with UAC off
+  as dockur sets it up and with UAC turned on, so the deletion was measured on a desktop instead
+  ([below](#clipboard-history-on-a-desktop)). It records once Suggested actions is off (`Disabled`
+  = 1 under `HKCU\Software\Microsoft\Windows\CurrentVersion\SmartActionPlatform\SmartClipboard`;
+  measured on two fresh boots of build 26100.1742, with history on and nothing else changed).
+  `e2e/logon.ps1` now sets both, and the Windows e2e cases check that history records a canary
+  copy, then fail if history lists an entry added during a run or ssoxy warned about it
+  ([Verification](#verification)).
 - Its own sentinel writes carry the marker, so they never show up in history, the cloud clipboard or
   a clipboard manager.
 
@@ -284,6 +296,64 @@ keep=keep-91ad4b`), so the header could be read without any copy. It was not ado
 the cookie values on screen, it depends on more of DevTools' layout (the details tab DevTools
 remembers, the Raw toggle), and whether Chrome's accessibility tree carries a very long cookie
 header whole is not verified.
+
+#### Clipboard history on a desktop
+
+On a Windows 11 desktop (build 26300) with clipboard history on, a clipboard-only probe (no browser,
+no keystrokes) wrote ssoxy's excluded sentinel, then a copy without the marker, either plain text
+or text with Chrome's two `Chromium internal source` formats, cleared it after a set time, and
+listed history from a single-threaded apartment the way ssoxy does. History reads the clipboard
+about 225 ms after it changes; when a change lands while that wait for an earlier change is still
+running, as ssoxy's copy does after its sentinel, history reads it when the earlier wait ends:
+
+| Last change before the copy | History recorded the copy after | Copy cleared at 100 ms | at 300 ms |
+|---|---|---|---|
+| 150 ms earlier | 67 to 77 ms | recorded, 3 of 3 | recorded, 3 of 3 |
+| 200 ms earlier | 11 to 30 ms | recorded, 3 of 3 | recorded, 3 of 3 |
+| 250 ms earlier | 225 to 227 ms | never, 3 of 3 | recorded, 3 of 3 |
+| 500 ms earlier | 217 to 228 ms | never, 3 of 3 | recorded, 3 of 3 |
+
+The 200 ms row covers 67 copies, the others 2 or 3. In three batches at 150 and 200 ms, the first
+copy, made right after the previous batch's last clipboard change, was recorded 214 to 218 ms after
+it landed, as if its sentinel had landed during an earlier wait; the table leaves those out.
+
+ssoxy usually clears its copy within 100 ms, so history often never sees it. In 60 runs of ssoxy's
+own loop (the copy landing 160 to 446 ms after the sentinel, the clipboard read every 100 ms and
+cleared at once), history recorded 2: both landed 205 ms after the sentinel, just before history
+read the clipboard, and stayed 96 ms. Listing after the clear found each within 14 ms and deleted
+it. A real capture's copy is recorded more often: through UI Automation, DevTools' Copy as cURL
+lands 150 to 250 ms after ssoxy arms the sentinel ([Verification](#verification)), about when
+history reads the clipboard. Over all 283 copies of the probe:
+
+- 133 copies cleared before history read them never showed up, in 2 to 5 seconds of listing or
+  in a sweep after each batch.
+- The 72 copies cleared after history read them were each listed within 19 ms of the clear, and
+  the 78 left on the clipboard within 47 ms of being recorded.
+- `DeleteItemFromHistory` deleted every entry it was given, and history returned each text as
+  written, LF and CRLF line ends included.
+- Deleting history's newest entry also empties the clipboard, whatever is on it then: 9 of 9
+  times, 3 with that copy still on the clipboard and 6 after a clear, with the clipboard empty or
+  holding other text excluded from history. ssoxy deletes only after its own clear.
+
+The probe skipped any run in which something else changed the clipboard or added to history; none
+needed skipping.
+
+The same probe ran in the e2e VM (4 vCPUs) with history recording there (see above). Copies
+cleared 300 ms after they landed were listed within 22 ms of the clear at 100 KB, 33 ms at 1 MB
+and 58 ms at 3 MB (3 each). With all four vCPUs busy at normal priority, history read the
+clipboard 288 to 797 ms after the copy instead of about 225 ms, so none of the 15 copies cleared
+by 300 ms was recorded, and each of the 5 left on the clipboard took 250 ms to 1.7 s after being
+recorded to show up in a listing; one listing took 1.1 s.
+
+So a copy history has not listed after ssoxy's clear was usually cleared before history read it,
+and ssoxy says nothing about it; it used to warn that such a copy "did not show up there to
+delete". Under load, though, a recorded copy took up to 1.7 s to show up, and an entry history
+lists after ssoxy stops looking stays in Win+V without a warning, so ssoxy looks for two seconds,
+as before. A browser busy loading a page or recording a reload is not measured. A one-second wait
+was considered and rejected: it saves about 0.9 s, only on calls where history never recorded the
+copy (2.2 s against 1.3 s, 3 runs each), and would have missed the 1.7 s case. Chrome's own copy
+is checked in the VM's e2e cases ([Verification](#verification)), but its timing is not
+measured.
 
 ## What it captures, and what it does not
 
@@ -358,10 +428,10 @@ and a copy without cookies is treated as not logged in, never as success.
 - On Windows and macOS the command passes through the clipboard for a moment
   ([above](#the-clipboard)); on Linux nothing does. ssoxy clears the
   clipboard after reading it, so whatever the user had copied before is gone, and on Windows asks
-  clipboard history to delete the copy, which is not verified on a desktop yet. Any program watching
-  the clipboard during the copy can see the command, as with any copy, and macOS offers no way to
-  remove it from a clipboard manager's history. On Windows the capture does not run while every copy
-  is uploaded to the cloud clipboard.
+  clipboard history to delete the copy, which a desktop has confirmed only for a clipboard-only
+  probe's copies so far. Any program watching the clipboard during the copy can see the command,
+  as with any copy, and macOS offers no way to remove it from a clipboard manager's history. On
+  Windows the capture does not run while every copy is uploaded to the cloud clipboard.
 - It depends on DevTools' UI: the command menu entry, the Network panel's Name and Type columns,
   native context menus and the "Copy as cURL (bash)" wording, and the CSS class names DevTools gives
   its tabs, command menu, panel and log rows. A DevTools redesign can break it, loudly.
@@ -532,9 +602,17 @@ differences:
   or the row never turned up within the timeout. The case now fetches twice a second, a page
   polling its API.
 - Not exercised: a hidden Type column (the error that says how to show it again) and a cell that
-  goes stale between finding it and opening its menu (the retry). The clipboard-history deletion
-  was not watched on a desktop where history records: the VM's history records nothing, and the
-  probe on a real desktop was not run.
+  goes stale between finding it and opening its menu (the retry).
+- In the VM, with history on, the tests first copy a canary and fail unless history lists it
+  within 3 s; each `ssoxy-ui` and `ssoxy-capture` case then lists history for 3 s and fails on any
+  entry added during the run or a warning about it. Local runs, one each:
+  - A build whose `forget_in_history` returned at once (before the canary and the 3 s listing):
+    1 of the 3 DevTools commands copied stayed in Win+V and failed its case
+    (`a_browser_with_no_session_...`); the other copies, 3 URLs, 3 bodies and 2 commands, were
+    cleared before history read them.
+  - With Suggested actions left on: history never listed the canary, and all 9 cases failed on it
+    in 18 s, so a history that records nothing cannot pass.
+  - The normal build passed all 9 cases, before and after the canary and the 3 s listing.
 
 ## Sources
 

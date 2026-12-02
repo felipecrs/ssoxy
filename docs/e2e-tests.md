@@ -65,8 +65,13 @@ mise run e2e -- reads_the_planted_body
 
 ## The cases
 
-All of them drive a real Chrome against the fake upstream (`crates/core/src/testkit.rs`). For
-`ssoxy-ui`:
+All of them drive a real Chrome against the fake upstream (`crates/core/src/testkit.rs`). On
+Windows, each `ssoxy-ui` and `ssoxy-capture` run is then checked against clipboard history (Win+V),
+which `e2e/logon.ps1` turns on. Before the first run, the tests copy a canary and fail unless
+history lists it within 3 seconds, so a history that records nothing can't pass. After each run
+they list history for 3 seconds, since history can list a copy late, and fail if ssoxy warned
+about history or if an entry was added during the run: ssoxy deletes the browser's copies (the URL
+it typed, the body, the DevTools command), and nothing else in the VM copies. For `ssoxy-ui`:
 
 - `reads_the_planted_body` fetches `/plant` and asserts the proxy returns a 200 and the planted JSON,
   so the whole chain works: address bar, `view-source`, and the read back (the browser's copy and
@@ -142,10 +147,11 @@ cases; keep them on these helpers, and take the lock before anything else that m
 - Chrome is not version-pinned: the image installs the latest enterprise MSI. The image is a
   rebuilt-rarely cache, so this is reproducible enough.
 - Only one local run can go at a time, since runs share the VM's container and cache.
-- Clipboard history records nothing in the VM, not even a copy made in Notepad, with UAC off as
-  dockur sets it up and with UAC turned on. So the cleanup that deletes the browser's copy from
-  history (Win+V) is not exercised here; the WinRT call it makes is, and answers that history is
-  off.
+- Clipboard history in the VM records nothing, not even a copy made in Notepad, until Suggested
+  actions is off too (ADR 0007, "The clipboard"), so `e2e/logon.ps1` turns history on and Suggested
+  actions off at logon. History reads the clipboard about a quarter of a second after it changes,
+  and ssoxy clears most copies sooner, so a run usually has few or no copies to delete: the check
+  catches a copy left behind, not every path of the cleanup.
 - On Windows, Docker in WSL only stays up while a `wsl.exe` process is open. The xtask keeps one open
   while it runs, but a container started by hand dies shortly after the command returns.
 
