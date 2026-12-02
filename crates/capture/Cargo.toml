@@ -20,9 +20,9 @@ path = "src/main.rs"
 ssoxy-core = { path = "../core" }
 # Shares the clipboard sentinel and the screen method's helpers that find, launch and drive the browser.
 ssoxy-ui = { path = "../ui" }
-anyhow = "1"
-clap = { version = "4", features = ["derive", "env"] }
-url = "2"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+url = "2.5.9"
 
 # On Windows, the same input and read stack as ssoxy-ui: `enigo` types, `arboard` reads what
 # DevTools copies, `uiautomation` reads DevTools' content and drives its request row and the
@@ -30,7 +30,7 @@ url = "2"
 [target."cfg(windows)".dependencies]
 enigo = { version = "0.6.1", default-features = false }
 uiautomation = "0.25.3"
-arboard = { version = "3", default-features = false }
+arboard = { version = "3.7.0", default-features = false }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
@@ -43,11 +43,11 @@ windows = { version = "0.62", features = [
 # title and web areas, and finds the context-menu items by name.
 [target.'cfg(target_os = "macos")'.dependencies]
 enigo = { version = "0.6.1", default-features = false }
-arboard = { version = "3", default-features = false }
+arboard = { version = "3.7.0", default-features = false }
 objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXError", "AXValue", "libc"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFArray", "CFURL", "CFCGTypes"] }
 
 # Linux, on Wayland: ssoxy-ui's portal keyboard and AT-SPI reader drive the browser and DevTools, so
 # this crate adds nothing of its own beyond a handle to the runtime and its timer.
 [target.'cfg(target_os = "linux")'.dependencies]
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1.54.1", features = ["rt", "time"] }
