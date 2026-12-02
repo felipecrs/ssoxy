@@ -107,8 +107,8 @@ The browser makes each request as the page would, so the browser's rules apply:
   treats it as an expired session, the same as the other methods treat a cross-host 3xx.
   Without those CORS headers `fetch` cannot read the response and fails with a network error.
   The tab then sends the URL as a GET that does not follow redirects, and if that gets a
-  redirect, as a GET that does: a redirect that fails only when followed went to another
-  origin, so ssoxy treats it as an expired session too. Any other network failure is a 502.
+  redirect, as a `no-cors` GET that does, which comes back opaque only when it ended on another
+  origin: ssoxy treats that as an expired session too. Any other network failure is a 502.
   As in the other methods, a 401 or an HTML page where the command asked for JSON also counts
   as an expired session, and a 403 that is not JSON passes on with a notice that says where
   to log in.
