@@ -1,77 +1,56 @@
 //! Tests for session-expiry detection and the login dedupe.
-use ssoxy_core::expiry::detect::{Observed, is_expired};
+use ssoxy_core::expiry::detect::{Observed, Verdict, judge};
 use ssoxy_core::expiry::login::open_once;
 use url::Url;
 
-fn obs<'a>(
-    status: u16,
-    location: Option<&'a str>,
-    content_type: Option<&'a str>,
-    client_accepts_json: bool,
-    target_host: &'a str,
-) -> Observed<'a> {
-    Observed {
+/// The verdict on a response with `status`, `location` and `content_type`, to a client that asked
+/// for JSON when `json` is set, from a target at `app.example.com`.
+fn verdict(status: u16, location: Option<&str>, content_type: Option<&str>, json: bool) -> Verdict {
+    judge(&Observed {
         status,
         location,
         content_type,
-        client_accepts_json,
-        target_host,
-    }
+        client_accepts_json: json,
+        target_host: "app.example.com",
+    })
 }
 
 #[test]
-fn is_expired_table() {
-    // 200 JSON -> not expired.
-    assert!(!is_expired(&obs(
-        200,
-        None,
-        Some("application/json"),
-        true,
-        "app.example.com"
-    )));
-    // 401 / 403 -> expired.
-    assert!(is_expired(&obs(401, None, None, false, "app.example.com")));
-    assert!(is_expired(&obs(403, None, None, false, "app.example.com")));
-    // 302 to same host -> not expired.
-    assert!(!is_expired(&obs(
-        302,
-        Some("https://app.example.com/dashboard"),
-        None,
-        false,
-        "app.example.com"
-    )));
-    // 302 to a different host (SSO) -> expired.
-    assert!(is_expired(&obs(
-        302,
-        Some("https://sso.example.com/login"),
-        None,
-        false,
-        "app.example.com"
-    )));
-    // 200 text/html while client asked for JSON -> expired.
-    assert!(is_expired(&obs(
-        200,
-        None,
-        Some("text/html; charset=utf-8"),
-        true,
-        "app.example.com"
-    )));
-    // 200 text/html but client did not ask for JSON -> not expired.
-    assert!(!is_expired(&obs(
-        200,
-        None,
-        Some("text/html"),
-        false,
-        "app.example.com"
-    )));
-    // Relative Location -> same host -> not expired.
-    assert!(!is_expired(&obs(
-        302,
-        Some("/login"),
-        None,
-        false,
-        "app.example.com"
-    )));
+fn judges_what_a_response_says_about_the_session() {
+    use Verdict::*;
+    let html = Some("text/html; charset=utf-8");
+    let json = Some("application/json");
+    #[rustfmt::skip]
+    let table = [
+        // Ordinary answers.
+        (200, None, json, true, Fine),
+        (200, None, html, false, Fine),
+        (302, Some("https://app.example.com/dashboard"), None, false, Fine),
+        (302, Some("/login"), None, false, Fine),
+        // An expired session: 401 (IAP and oauth2-proxy answer XHR and JSON clients that way), a
+        // bounce to the SSO host, or a login page served as 200 to a JSON client.
+        (401, None, None, false, Expired),
+        (401, None, json, true, Expired),
+        (302, Some("https://sso.example.com/login"), None, false, Expired),
+        (200, None, html, true, Expired),
+        (200, None, Some("TEXT/HTML"), true, Expired),
+        // A 403 page might be a sign-in page; a JSON 403 is the API refusing a permission.
+        (403, None, html, true, Suspect),
+        (403, None, None, false, Suspect),
+        (403, None, json, true, Fine),
+        (403, None, Some("application/problem+json"), true, Fine),
+        // Error pages are not login pages, whatever the client asked for.
+        (404, None, html, true, Fine),
+        (502, None, html, true, Fine),
+        (500, None, html, true, Fine),
+    ];
+    for (status, location, content_type, accepts_json, want) in table {
+        assert_eq!(
+            verdict(status, location, content_type, accepts_json),
+            want,
+            "{status} {location:?} {content_type:?} json={accepts_json}"
+        );
+    }
 }
 
 #[test]

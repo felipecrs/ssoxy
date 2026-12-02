@@ -111,35 +111,8 @@ impl Upstream for BrowserUpstream {
     }
 
     fn open_login(&self, login_url: &Url) {
-        // Open the login page in the browser ssoxy drives, not the system default: this method's
-        // session lives in that browser, so logging in anywhere else does not fix it. A second
-        // launch of the same browser opens a tab in the already-running one.
-        match cdp::executable(self.relay.browser()) {
-            Ok(exe) => {
-                let mut cmd = std::process::Command::new(exe);
-                // Match the profile ssoxy connected to (the test/override dir), so the tab lands in
-                // that browser instance and not the user's default one.
-                if let Some(dir) = std::env::var_os(cdp::USER_DATA_DIR_ENV) {
-                    cmd.arg(format!(
-                        "--user-data-dir={}",
-                        std::path::Path::new(&dir).display()
-                    ));
-                }
-                // Silence the browser's stdio: on Linux a hand-off to an already-running Chrome
-                // prints "Opening in existing browser session." which would otherwise land in the
-                // wrapped command's stdout, i.e. an MCP server's JSON-RPC channel. open::that nulls
-                // it too.
-                let _ = cmd
-                    .arg(login_url.as_str())
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
-            }
-            Err(_) => {
-                let _ = open::that(login_url.as_str());
-            }
-        }
+        // In the browser ssoxy drives, not the system default: this method's session lives there.
+        cdp::open_login(self.relay.browser(), login_url);
     }
 }
 
