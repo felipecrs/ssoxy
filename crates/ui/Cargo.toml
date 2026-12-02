@@ -18,16 +18,16 @@ path = "src/main.rs"
 
 [dependencies]
 ssoxy-core = { path = "../core" }
-anyhow = "1"
-clap = { version = "4", features = ["derive", "env"] }
-tokio = { version = "1", features = ["rt"] }
-url = "2"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+tokio = { version = "1.54.1", features = ["rt"] }
+url = "2.5.9"
 # The seam exposes hyper types; a direct Upstream builds its responses with them.
-hyper = "1"
-http-body-util = "0.1"
-bytes = "1"
+hyper = "1.13.0"
+http-body-util = "0.1.5"
+bytes = "1.12.2"
 # The screen read is validated as JSON before it is trusted.
-serde_json = "1"
+serde_json = "1.0.154"
 
 # The screen method drives the address bar and reads the raw body back. On Windows:
 # `enigo` injects the keystrokes (built-in SendInput backend, so no X11 default feature), and
@@ -38,7 +38,7 @@ serde_json = "1"
 [target."cfg(windows)".dependencies]
 enigo = { version = "0.6.1", default-features = false }
 # Text clipboard only; the default image-data feature pulls the heavy `image` crate, unused here.
-arboard = { version = "3", default-features = false }
+arboard = { version = "3.7.0", default-features = false }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
@@ -58,11 +58,11 @@ windows = { version = "0.62", features = [
 # omits other apps' window titles without the Screen Recording grant this method avoids.
 [target.'cfg(target_os = "macos")'.dependencies]
 enigo = { version = "0.6.1", default-features = false }
-arboard = { version = "3", default-features = false }
+arboard = { version = "3.7.0", default-features = false }
 objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXError", "libc"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber"] }
 # Attach mode lists the named browser's processes with libproc (proc_listallpids, proc_pidpath).
-libc = "0.2"
+libc = "0.2.191"
 
 # Linux, on Wayland: the desktop's RemoteDesktop portal types (`ashpd`, keyboard only), and the
 # browser's accessibility tree over AT-SPI is read with a few hand-written `zbus` proxies, on the
@@ -73,5 +73,5 @@ libc = "0.2"
 # `screencast::Stream`, which only the `screencast` feature compiles.
 # TODO: drop "screencast" once https://github.com/bilelmoussaoui/ashpd/issues/514 is fixed and released
 ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "remote_desktop", "screencast"] }
-zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
-tokio = { version = "1", features = ["sync", "time"] }
+zbus = { version = "6.6.0", default-features = false, features = ["tokio", "proxy"] }
+tokio = { version = "1.54.1", features = ["sync", "time"] }
