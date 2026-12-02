@@ -186,7 +186,7 @@ fn e2e_sso(scenarios: &[String]) -> Result<i32> {
         .into());
     }
     let _down = TakeDown(&lab);
-    // Removes what an interrupted run left behind.
+    // Clears stopped containers an interrupted run left (the guard above refuses a running lab).
     lab.down();
     lab.compose()
         .args(["up", "--detach", "--quiet-pull"])

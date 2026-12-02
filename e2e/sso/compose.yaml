@@ -108,6 +108,8 @@ services:
         GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
         GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
         GF_NEWS_NEWS_FEED_ENABLED: "false"
+        # No plugin downloads from grafana.com at startup: the bundled ones are all the lab uses.
+        GF_PLUGINS_PREINSTALL_DISABLED: "true"
     volumes: &grafana-provisioning
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
     mem_limit: 320m
@@ -144,7 +146,7 @@ services:
     build: ./client
     profiles: [client]
     environment:
-      CI: "1"
+      SSOXY_NOTIFY: never
       # Node's own fetch (lab.mjs waiting for the lab) trusts the lab CA too.
       NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/ssoxy-lab.crt
     volumes:

@@ -198,7 +198,7 @@ async function login(page, site) {
 
 function run(cmd, args) {
   return new Promise((resolve) =>
-    execFile(cmd, args, (error, stdout, stderr) =>
+    execFile(cmd, args, { timeout: 30_000 }, (error, stdout, stderr) =>
       resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr }),
     ),
   );
@@ -419,6 +419,7 @@ async function sessionCookies(site) {
  * Grafana rotates grafana_session from the client: once the token is older than the rotation
  * interval, API calls get 401 `session.token.rotate` until something calls
  * POST /api/user/auth-tokens/rotate. With the browser closed nothing does, so ssoxy must.
+ * TODO: expect a pass once https://github.com/felipecrs/ssoxy/issues/27 is fixed.
  */
 async function rotationBrowserClosed(site) {
   const page = await browser.page();
@@ -526,6 +527,7 @@ async function main() {
   log('waiting for the lab');
   await waitForLab();
   log(`the lab is up; running ${names.join(', ')}`);
+  let timedOut = false;
   for (const name of names) {
     // Each scenario starts from a logged-out browser with "Continue where you left off", unless it
     // sets the browser up itself.
@@ -537,6 +539,7 @@ async function main() {
     const done = new AbortController();
     const timeout = sleep(minutes * 60_000, undefined, { signal: done.signal }).then(
       () => {
+        timedOut = true;
         throw new Failed(`still running after ${minutes} minutes`);
       },
       () => {}, // the scenario ended first
@@ -551,6 +554,8 @@ async function main() {
     } finally {
       done.abort();
     }
+    // The timed-out scenario keeps running and shares the browser, so the next ones can't be trusted.
+    if (timedOut) break;
   }
   await browser?.close();
   console.log(`\nRESULTS ${JSON.stringify(results, null, 2)}`);
