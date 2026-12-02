@@ -46,6 +46,7 @@ const vaultEnv = (url, token = VAULT_TOKEN) => [
  * Vault's clients send Vault's token in X-Vault-Token and never send Authorization, where ssoxy wants
  * its per-run token. Vault's Go client adds the headers of VAULT_HEADERS, a JSON object, to every
  * request, so this runs `command` with VAULT_HEADERS={"Authorization":"Bearer <ssoxy's token>"}.
+ * TODO: drop the shell once https://github.com/felipecrs/ssoxy/issues/57 is fixed and released.
  */
 const withSsoxyToken = (command) => [
   'sh', '-c', `VAULT_HEADERS=$(printf '{"Authorization":"Bearer %s"}' "$SSOXY_TOKEN") exec "$@"`, 'sh', ...command,
@@ -311,9 +312,9 @@ function argocdSso(page) {
 
 // --- ssoxy and the MCP servers -------------------------------------------------------------------
 
-function run(cmd, args, options) {
+function run(cmd, args) {
   return new Promise((resolve) =>
-    execFile(cmd, args, { timeout: 30_000, ...options }, (error, stdout, stderr) =>
+    execFile(cmd, args, { timeout: 30_000 }, (error, stdout, stderr) =>
       resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr }),
     ),
   );
@@ -791,8 +792,8 @@ const outcome = (r) =>
   `exit ${r.code}: ${`${r.stdout}\n${r.stderr}`.split('\n').filter((l) => l.trim() && !l.startsWith('ssoxy')).join(' ').slice(0, 400)}`;
 
 /** Runs `command` through `ssoxy-cookies run <site>` with `ssoxyArgs`, and waits for it to end. */
-const ssoxyRun = (site, ssoxyArgs, command, options) =>
-  run('ssoxy-cookies', ['run', site.url, '--browser', 'chromium', ...ssoxyArgs, '--', ...command], options);
+const ssoxyRun = (site, ssoxyArgs, command) =>
+  run('ssoxy-cookies', ['run', site.url, '--browser', 'chromium', ...ssoxyArgs, '--', ...command]);
 
 /**
  * The vault CLI through `ssoxy-cookies run`, with ssoxy's token in VAULT_HEADERS: a read, a write, a list,
