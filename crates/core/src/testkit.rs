@@ -9,7 +9,7 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, header};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
@@ -23,6 +23,34 @@ pub const BACKGROUND_COOKIE: &str = "bg";
 /// A fixed JSON body served at `/plant`, for the screen method's manual read check: the captured
 /// body should equal this exactly.
 pub const PLANT_BODY: &str = "{\"ssoxy_screen_probe\":\"ok\"}";
+
+/// A cookie source that is logged out until `.0` is set, then has `/login`'s session for
+/// 127.0.0.1. `.1` counts the reads.
+#[derive(Default)]
+pub struct Login(pub AtomicBool, pub AtomicUsize);
+
+impl crate::cookie::CookieSource for Login {
+    fn load(&self, _: &url::Url) -> anyhow::Result<crate::cookie::Found> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        if !self.0.load(Ordering::SeqCst) {
+            return Err(crate::cookie::NoCookies("log in first".into()).into());
+        }
+        let sid = crate::cookie::Cookie {
+            name: "sid".into(),
+            value: SESSION_VALUE.into(),
+            domain: "127.0.0.1".into(),
+            path: "/".into(),
+            secure: false,
+            http_only: true,
+            expires: None,
+            partition_key: None,
+        };
+        Ok(crate::cookie::Found {
+            profile: "test".into(),
+            cookies: vec![sid],
+        })
+    }
+}
 
 pub struct FakeUpstream {
     pub port: u16,

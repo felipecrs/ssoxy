@@ -19,13 +19,13 @@ path = "src/main.rs"
 
 [dependencies]
 ssoxy-core = { path = "../core" }
-anyhow = "1"
-clap = { version = "4", features = ["derive", "env"] }
-url = "2"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+url = "2.5.9"
 # Cross-platform Chromium cookie extraction + decryption (maintained fork of rookie).
 # Default features off: its `appbound` feature decrypts Windows Chrome 127+ (v20) cookies by
 # impersonating SYSTEM through lsass.exe, which must never run unless the user opted in at build time.
-rookie-cookies = { version = "0.5", default-features = false }
+rookie-cookies = { version = "0.6.0", default-features = false }
 
 [features]
 # Windows Chrome 127+ App-Bound (v20) cookies. Needs an elevated terminal at run time. This is the
@@ -34,8 +34,8 @@ app-bound = ["rookie-cookies/appbound"]
 
 [dev-dependencies]
 ssoxy-core = { path = "../core", features = ["testkit"] }
-tempfile = "3"
-serde_json = "1"
+tempfile = "3.27.0"
+serde_json = "1.0.154"
 
 [target.'cfg(unix)'.dev-dependencies]
-libc = "0.2"
+libc = "0.2.191"

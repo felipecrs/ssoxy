@@ -170,7 +170,7 @@ pub fn guide(
         };
         match read {
             Refresh::Renewed => break Guide::Shown,
-            Refresh::LoggedOut => {
+            Refresh::LoggedOut | Refresh::Stale(_) => {
                 heading = format!("Still not signed in to {host}");
                 text = format!("ssoxy found no session for {host} yet. {steps}");
             }

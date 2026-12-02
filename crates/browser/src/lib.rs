@@ -164,6 +164,6 @@ fn redirect_to(url: &str) -> UpstreamResponse {
 
 fn full(body: Bytes) -> RespBody {
     Full::new(body)
-        .map_err(|e| -> BoxErr { Box::new(e) })
+        .map_err(|e| -> BoxErr { match e {} })
         .boxed()
 }

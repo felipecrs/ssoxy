@@ -7,11 +7,11 @@
 //! to stdout. The session, its expiry, the re-read and the login page are the proxy's, so they work
 //! exactly as for `run`, and the bridge never holds a cookie. See docs/adr/0010-remote-mcp-servers.md.
 //!
-//! The bridge moves messages and leaves them alone: the host and the server negotiate the protocol
-//! between themselves. It speaks both shapes of the transport: the 2025-03-26 to 2025-11-25 one
-//! (sessions, the GET stream, resumable streams, DELETE) and the 2026-07-28 one (request metadata
-//! headers, closing the stream to cancel).
-use crate::{ask::Ask, config::RunArgs, notify::Notify};
+//! The bridge moves messages and leaves them alone, but for `ping`, which it answers itself: the
+//! host and the server negotiate the protocol between themselves. It speaks both shapes of the
+//! transport: the 2025-03-26 to 2025-11-25 one (sessions, the GET stream, resumable streams,
+//! DELETE) and the 2026-07-28 one (request metadata headers, closing the stream to cancel).
+use crate::{ask::Ask, config::RunArgs, cookie::REREAD_AFTER, notify::Notify};
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use clap::Args;
@@ -173,7 +173,7 @@ where
     });
 
     let bridge = Arc::new(Bridge {
-        http: reqwest::Client::builder()
+        http: crate::upstream::http_client()
             .no_proxy() // the proxy is on loopback; HTTP_PROXY must not catch it
             // As the proxy's own client: a redirect is the server's answer, and following one
             // could leave the proxy.
@@ -208,6 +208,13 @@ where
         };
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         match msg.get("id") {
+            // Whether the bridge answers: either side may ask, and the bridge is the host's
+            // server. Forwarded, a host's health checks would read the session every time, and
+            // while logged out open the login page and notify once a minute.
+            Some(id) if method == "ping" => {
+                let pong = json!({"jsonrpc": "2.0", "id": id, "result": {}});
+                bridge.write(pong.to_string()).await;
+            }
             // A request: concurrent with the others, answered when the server answers.
             Some(id) if !method.is_empty() => {
                 let key = id.to_string();
@@ -384,7 +391,7 @@ impl Bridge {
         if method == "initialize" {
             self.state().initialize = Some(msg.clone());
         }
-        let (mut renewed, mut relisted) = (false, false);
+        let (mut renewed, mut relisted, mut waited) = (false, false, false);
         loop {
             let mut session = self
                 .state()
@@ -401,6 +408,21 @@ impl Bridge {
             {
                 self.reinitialize(stale).await?;
                 renewed = true;
+                continue;
+            }
+            // The proxy answered from a read of the session older than the request, and says when
+            // it reads again: a login may have finished since, so a request asks once more then. A
+            // notification or response does not wait, since it holds up the next one.
+            if status == StatusCode::UNAUTHORIZED
+                && own.is_some()
+                && !waited
+                && let Some(after) = header(&resp, "retry-after")
+                    .and_then(|s| s.parse().ok())
+                    .map(Duration::from_secs)
+                    .filter(|after| *after <= REREAD_AFTER)
+            {
+                waited = true;
+                tokio::time::sleep(after).await;
                 continue;
             }
             if !status.is_success() {
@@ -1084,6 +1106,167 @@ impl Sse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cookie::{CookieSource, Found, NoCookies};
+    use crate::testkit::Login;
+    use crate::upstream::CookieReplayUpstream;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    fn init(id: u64) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"}}})
+    }
+
+    /// `mcp <url>`'s `run`, which writes its login dedupe file to `state`.
+    fn mcp_run(url: &str, state: &tempfile::TempDir) -> RunArgs {
+        McpArgs {
+            url: Url::parse(url).unwrap(),
+            login_url: None,
+            notify: Notify::Never,
+            ask: Ask::Never,
+            seed_cookie: vec![],
+            no_open: true,
+            state_dir: Some(state.path().to_owned()),
+        }
+        .into_run()
+        .unwrap()
+    }
+
+    /// What a bridged test keeps running: the fake MCP server, the login dedupe's directory and
+    /// ssoxy's proxy.
+    type Running = (
+        crate::testkit::FakeMcp,
+        tempfile::TempDir,
+        crate::proxy::Proxy,
+    );
+
+    /// The bridge, in front of ssoxy's proxy, in front of the fake MCP server, with the session
+    /// `source` reads: the host's ends of stdin and stdout.
+    async fn bridged(
+        source: Arc<dyn CookieSource>,
+    ) -> (
+        tokio::io::DuplexStream,
+        tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+        Running,
+    ) {
+        let mcp = crate::testkit::start_mcp();
+        let state = tempfile::tempdir().unwrap();
+        let args = mcp_run(&format!("{}/mcp", mcp.origin()), &state);
+        let upstream = CookieReplayUpstream::new(args.target.clone(), vec![], source);
+        let proxy = crate::proxy::start(&args, upstream.unwrap(), "s3cret".into());
+        let proxy = proxy.await.unwrap();
+        let url = Url::parse(&format!("http://127.0.0.1:{}/mcp", proxy.port)).unwrap();
+        let (host, input) = tokio::io::duplex(1 << 16);
+        let (output, answers) = tokio::io::duplex(1 << 16);
+        tokio::spawn(serve(url, "s3cret".into(), input, output));
+        (host, BufReader::new(answers).lines(), (mcp, state, proxy))
+    }
+
+    /// The bridge answers a host's `ping` itself, so a health check reads no session: one that
+    /// finds it logged out opens the login page.
+    #[tokio::test]
+    async fn answers_a_ping_itself() {
+        let login = Arc::new(Login::default());
+        let (mut host, mut answers, _running) = bridged(login.clone()).await;
+        let ping = json!({"jsonrpc": "2.0", "id": 7, "method": "ping"});
+        host.write_all(format!("{ping}\n").as_bytes())
+            .await
+            .unwrap();
+        let answer = answers.next_line().await.unwrap().unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer, json!({"jsonrpc": "2.0", "id": 7, "result": {}}));
+        assert_eq!(login.1.load(SeqCst), 0);
+    }
+
+    /// `mcp` reads the session for the endpoint, but the page to log in on is the server's origin
+    /// (or `--login-url`), so a start while logged out names that.
+    #[tokio::test]
+    async fn a_logged_out_start_names_the_login_page() {
+        struct LoggedOut;
+        impl CookieSource for LoggedOut {
+            fn load(&self, target: &Url) -> Result<Found> {
+                Err(NoCookies(format!("Log in to {target} in the browser")).into())
+            }
+            fn start_logged_out(&self) -> bool {
+                false
+            }
+        }
+        let state = tempfile::tempdir().unwrap();
+        let args = mcp_run("https://mcp.example.org/v1/mcp", &state);
+        let run = crate::run::run_with_cookie_source(args, Arc::new(LoggedOut));
+        let e = run.await.unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Log in to https://mcp.example.org/ in the browser"
+        );
+    }
+
+    /// A method that reads the session once a minute (ssoxy-devtools, ssoxy-capture) gets the
+    /// proxy's word on when it reads again at once: the bridge waits for 3 seconds at most.
+    #[tokio::test]
+    async fn passes_a_long_wait_on_at_once() {
+        struct Rarely;
+        impl CookieSource for Rarely {
+            fn load(&self, _: &Url) -> Result<Found> {
+                Err(NoCookies("log in first".into()).into())
+            }
+            fn reread_after(&self) -> Duration {
+                Duration::from_secs(60)
+            }
+        }
+        let (mut host, mut answers, _running) = bridged(Arc::new(Rarely)).await;
+        let start = std::time::Instant::now();
+        host.write_all(format!("{}\n", init(1)).as_bytes())
+            .await
+            .unwrap();
+        let answer = answers.next_line().await.unwrap().unwrap();
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        let wait: u64 = message
+            .split_once("then retry in ")
+            .and_then(|(_, rest)| rest.split_once('s'))
+            .and_then(|(secs, _)| secs.parse().ok())
+            .unwrap_or_else(|| panic!("{answer}"));
+        assert!(wait > REREAD_AFTER.as_secs(), "{answer}");
+    }
+
+    /// The proxy answers from its last read of the session until it may read again: a login (an
+    /// SSO with a live session at the identity provider) that finishes right after a logged-out
+    /// answer works on the next request, which waits for that read.
+    #[tokio::test]
+    async fn picks_up_a_login_right_after_a_logged_out_answer() {
+        let login = Arc::new(Login::default());
+        let (mut host, mut answers, _running) = bridged(login.clone()).await;
+
+        let changed = json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"});
+
+        // Logged out since the startup read: both requests wait for the next read, which finds the
+        // session logged out still. The notification between them waits for nothing, or it would
+        // hold up the second request until after that read, and then that one for another.
+        let start = std::time::Instant::now();
+        let lines = format!("{}\n{changed}\n{}\n", init(1), init(2));
+        host.write_all(lines.as_bytes()).await.unwrap();
+        for _ in [1, 2] {
+            let answer = answers.next_line().await.unwrap().unwrap();
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            let message = answer["error"]["message"].as_str().unwrap_or_default();
+            assert!(message.contains("log in"), "{answer}");
+        }
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert_eq!(login.1.load(SeqCst), 1);
+
+        login.0.store(true, SeqCst);
+        host.write_all(format!("{}\n", init(3)).as_bytes())
+            .await
+            .unwrap();
+        let answer = answers.next_line().await.unwrap().unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert!(answer.get("result").is_some(), "{answer}");
+        assert_eq!(login.1.load(SeqCst), 2);
+    }
 
     #[test]
     fn parses_events_split_anywhere() {

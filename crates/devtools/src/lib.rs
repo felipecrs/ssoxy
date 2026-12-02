@@ -18,6 +18,7 @@ use ssoxy_cdp as cdp;
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::{Cookie, CookieSource, Found, NoCookies, select_cookies};
 use ssoxy_core::expiry::login::SignIn;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -135,7 +136,11 @@ pub fn load_for(target: &Url, browser: BrowserKind, mode: DevtoolsMode) -> Resul
 pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
     let name = browser.name();
     let dir = dedicated_dir(browser)?;
-    let mut cmd = login_command(browser, &dir, url)?;
+    let mut cmd = Command::new(executable(browser)?);
+    cmd.args(login_args(&dir, url)?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     ssoxy_core::eprintln!(
         "ssoxy: opening {url} in the ssoxy {name} profile ({}). Log in, then close the window.",
         dir.display()
@@ -151,28 +156,30 @@ pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
     Ok(0)
 }
 
-/// Opens `url` in the dedicated profile without waiting, for when the session has expired.
+/// Opens `url` in the dedicated profile without waiting, for when the session has expired. Started
+/// as core starts every login browser, so that it outlives ssoxy: a host that stops ssoxy must not
+/// close it before the user logs in and Chromium saves the cookies.
 pub fn open_dedicated(browser: BrowserKind, url: &Url) {
     let Ok(dir) = dedicated_dir(browser) else {
         return;
     };
-    if let Ok(mut cmd) = login_command(browser, &dir, url) {
-        let _ = cmd.spawn();
+    if let (Ok(exe), Ok(args)) = (executable(browser), login_args(&dir, url)) {
+        let _ = ssoxy_core::browser::start(&exe, &args);
     }
 }
 
-/// A plain browser window on the dedicated profile: no DevTools switch, so the site sees an
-/// ordinary browser (`--remote-debugging-pipe` would set `navigator.webdriver`).
-fn login_command(browser: BrowserKind, dir: &Path, url: &Url) -> Result<Command> {
-    let mut cmd = Command::new(executable(browser)?);
+/// A plain browser window on the dedicated profile, which this creates: no DevTools switch, so the
+/// site sees an ordinary browser (`--remote-debugging-pipe` would set `navigator.webdriver`).
+fn login_args(dir: &Path, url: &Url) -> Result<Vec<OsString>> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    cmd.arg(format!("--user-data-dir={}", dir.display()))
-        .args(["--no-first-run", "--no-default-browser-check"])
-        .arg(url.as_str())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    Ok(cmd)
+    let mut profile = OsString::from("--user-data-dir=");
+    profile.push(std::path::absolute(dir)?);
+    Ok(vec![
+        profile,
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        url.as_str().into(),
+    ])
 }
 
 /// Runs `check` (the policy check) until it first passes, then never again in this process, which

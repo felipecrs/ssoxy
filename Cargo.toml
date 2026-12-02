@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/core", "crates/cdp", "crates/cookies", "crates/devtools", "crates/browser", "crates/extension", "crates/ui", "crates/capture", "e2e", "xtask"]
 # `e2e` and `xtask` are the Windows-VM end-to-end harness (see docs/e2e-tests.md). They are not
 # default members, so a plain `cargo build`/`cargo test` never builds them and their dev-only
