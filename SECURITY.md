@@ -84,10 +84,12 @@ clipboard ([below](#the-screen-methods-on-linux-wayland)). What ssoxy does:
   fails. Whatever you had copied before is gone.
 - On Windows it then asks clipboard history (Win+V) to delete that copy, if history is on.
   History reads the clipboard about a quarter of a second after it changes, sooner right after
-  another change, so it often never sees ssoxy's copy, which ssoxy clears within a tenth of a
-  second. ssoxy prints a warning if history kept a copy and would not delete it, or did not
-  answer. Measured on a Windows 11 desktop with a clipboard-only probe, not yet with the
-  browser's own copy.
+  another change, so it often never sees ssoxy's copy, which ssoxy usually clears within a tenth
+  of a second. A copy ssoxy has to take again stays longer: a partial body up to about a third of
+  a second, and a DevTools command copied before its cookies showed about a second. ssoxy prints a
+  warning when it cannot confirm that history kept no copy: an entry history would not delete, a
+  new entry it cannot read or match to a copy, a failed request, or no answer. Measured on a
+  Windows 11 desktop with a clipboard-only probe, not yet with the browser's own copy.
 - On Windows `ssoxy-capture` refuses to run while "Automatically sync text that I copy" is on for the
   cloud clipboard: Windows would upload the session cookies the moment DevTools copies them.
 - Its own placeholder writes are marked to stay out of clipboard history, the cloud clipboard and
