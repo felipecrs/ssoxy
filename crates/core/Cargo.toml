@@ -23,7 +23,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no
 # rustls' crypto provider: ring, not reqwest's default aws-lc-rs. Under cargo-zigbuild, aws-lc-sys
 # compiles with the host's gcc and fails to link against glibc 2.28; it also adds ~390 KB per binary.
 # TODO: reconsider aws-lc-rs, which adds post-quantum key exchange, once https://github.com/aws/aws-lc-rs/issues/1338 is fixed and released.
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23.47", default-features = false, features = ["ring", "std"] }
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
 open = "5.4.5"
