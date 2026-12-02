@@ -41,9 +41,10 @@ What this shows:
 
 ### How command-line tools take a server and a token
 
-ssoxy hands the child a random per-run secret where an argument or `--env` value says `{token}`, and
-its own address where one says `{url}` ([#57](https://github.com/felipecrs/ssoxy/issues/57)). The
-child must send the secret in `Authorization`. Whether a tool works through `run` depends on whether it can do that:
+ssoxy hands the child a random per-run secret where an `--env` value says `{token}`, and its own
+address where an argument or `--env` value says `{url}`
+([#57](https://github.com/felipecrs/ssoxy/issues/57)). The child must send the secret in
+`Authorization`. Whether a tool works through `run` depends on whether it can do that:
 
 | Tool | Server | Credentials | Through `run` |
 |------|--------|-------------|---------------|
@@ -95,9 +96,12 @@ then names the shim alone. Logging out, expiry, exit codes and signals behave as
 
 ### What the shim changes in the `run`
 
-- The arguments typed after the shim's name reach the tool as typed: `run` changes only `{token}`
-  and `{url}`. A person typing `vault kv put secret/x url=https://vault.example.org/ui`
-  means the site, and Vault stores the site.
+- The arguments typed after the shim's name reach the tool as typed. `run` replaces `{url}` in the
+  command's arguments, which suits a line written for ssoxy, but a person typing a Mustache
+  template with `{{url}}` means it literally, so the shim tells `run` which arguments are the
+  user's and `run` leaves those alone. A site URL typed as `url=https://vault.example.org/ui` stays
+  the site's too. `{token}` goes only into `--env` values, never into arguments, which other local
+  users can read.
 - `--quiet`, unless `SSOXY_QUIET` is set: no "sending N cookie(s)" line and no notice of a CSRF retry
   or a Grafana token rotation on every call. Errors and whatever needs the user (log in, a
   notification) stay. `SSOXY_QUIET=0` shows the lines again; `--quiet` works for `run` too.
@@ -236,6 +240,20 @@ symbolic link, both cases started by name from PowerShell in turn, n=21 (`measur
 A second round gave 80.1 and 72.8 ms (medians): the shim stays within the noise of typing the
 `run` line.
 
+With `ssoxy-extension`, the method a Windows shim should use: the extension loaded unpacked in
+headless Chrome 160 on a throwaway profile, the test suite's fake site as the target, the CPU 70–100%
+busy with other builds, n=21, two rounds (`measure-ext.ps1` below):
+
+| Case | Median (round 1, 2) | Min (round 1, 2) |
+|------|--------------------:|-----------------:|
+| `cmd /c exit 0` alone | 19.7, 14.9 ms | 13.4, 12.7 ms |
+| `run` with a seeded jar (no read) | 60.5, 47.0 ms | 48.1, 41.1 ms |
+| `run` reading the session from the extension | 66.2, 47.3 ms | 51.1, 41.1 ms |
+| the same `run` through a shim | 66.0, 50.9 ms | 53.7, 45.5 ms |
+
+Reading the session from the running browser costs 0 to 6 ms, and the shim stays within the noise,
+so a shimmed call with the extension costs what a `run` with no read does.
+
 Linux: WSL2 (kernel 6.18) on the same machine, release build, seeded jar, child `true`, n=31, the
 quietest of three rounds (`measure-linux.sh` below). `true` alone takes about 6 ms and
 `ssoxy-cookies --version` about 8 ms.
@@ -264,7 +282,7 @@ A tenth of a second per call is below what a person notices next to the tool's o
 the server, so the wrapper-per-command model stays. The cost that matters is elsewhere: on Windows
 `ssoxy-cookies` can read only a closed browser, which a person running CLI tools all day rarely has,
 and on macOS it prompts as above. There, shims use `ssoxy-extension`, which reads the running
-browser.
+browser in a few milliseconds.
 
 A long-lived helper, where the first call leaves a proxy running for a few minutes and later calls
 reuse it, would save the read but cost:
@@ -375,6 +393,55 @@ foreach ($k in $cases.Keys) {
   '{0,-30} median {1,7:N1} ms  min {2,7:N1} ms  (n={3})' -f $k, $s[[int]($N / 2)], $s[0], $N
 }
 "PATH entries: $(($env:Path -split ';').Count); the shim is a $((Get-Item (Join-Path $env:SSOXY_HOME 'shims\mycmd.exe')).LinkType)"
+$env:Path = $oldPath
+Remove-Item -Recurse -Force $tmp
+```
+
+</details>
+
+<details>
+<summary>measure-ext.ps1</summary>
+
+Needs the extension installed as the README says and the browser running, and a `Target` site
+whose session the browser has. The numbers above came from a throwaway headless Chrome with the
+extension loaded through CDP's `Extensions.loadUnpacked` and a cookie set for the fake site.
+
+```powershell
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Target, [int]$N = 21)
+# What a call costs with ssoxy-extension on Windows: a `run` that reads the session from the extension
+# in a running browser, the same `run` through a shim, and a `run` with a seeded jar (no read), taken
+# in turn so load hits all alike, each started by name.
+$env:SSOXY_NOTIFY = 'never'
+$oldPath = $env:Path
+$tmp = Join-Path $env:TEMP "ssoxy-measure-ext-$PID"
+$env:SSOXY_HOME = Join-Path $tmp 'ssoxy'
+$env:SSOXY_STATE_DIR = Join-Path $tmp 'state'
+New-Item -ItemType Directory -Force $env:SSOXY_STATE_DIR | Out-Null
+$env:Path = (Split-Path $Exe) + ';' + $env:Path
+$opts = @($Target, '--env', 'T={token}', '--no-open', '--quiet', '--env', 'U={url}')
+$cmd = (Get-Command cmd.exe).Source
+ssoxy-extension shim add mycmd @opts -- $cmd /d /c exit 0 2>&1 | Out-Null
+$env:Path = (Join-Path $env:SSOXY_HOME 'shims') + ';' + $env:Path
+$cases = [ordered]@{
+  'cmd /c exit 0 alone'              = { & $cmd /d /c exit 0 }
+  'run, seeded jar (no read)'        = { ssoxy-extension run @opts --seed-cookie a=b -- $cmd /d /c exit 0 2>$null }
+  'run, read from the extension'     = { ssoxy-extension run @opts -- $cmd /d /c exit 0 2>$null }
+  'the same run through a shim'      = { mycmd 2>$null }
+}
+$ms = @{}
+foreach ($k in $cases.Keys) {
+  $ms[$k] = [Collections.Generic.List[double]]::new()
+  & $cases[$k] | Out-Null
+  if ($LASTEXITCODE -ne 0) { "warm-up of '$k' exited $LASTEXITCODE" }
+}
+for ($i = 0; $i -lt $N; $i++) {
+  foreach ($k in $cases.Keys) { $ms[$k].Add((Measure-Command { & $cases[$k] | Out-Null }).TotalMilliseconds) }
+}
+foreach ($k in $cases.Keys) {
+  $s = $ms[$k] | Sort-Object
+  '{0,-32} median {1,7:N1} ms  min {2,7:N1} ms  (n={3})' -f $k, $s[[int]($N / 2)], $s[0], $N
+}
+"the shim is a $((Get-Item (Join-Path $env:SSOXY_HOME 'shims\mycmd.exe')).LinkType)"
 $env:Path = $oldPath
 Remove-Item -Recurse -Force $tmp
 ```

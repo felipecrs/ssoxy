@@ -12,8 +12,9 @@ ssoxy-cookies shim add grafanactl https://grafana.example.org --browser chrome \
 ```
 
 The part from `--` on has mise fetch grafanactl on first use; leave it out when `grafanactl` is
-already installed. Use the URL you open Grafana at, including its sub path if it has one
-(`https://example.org/grafana`). On Windows, where `ssoxy-cookies` reads only a closed browser, use
+already installed. `{url}` is ssoxy's local address without a path, so for a Grafana under a sub
+path, give the site with it and add the path to the variable: `https://example.org/grafana` and
+`GRAFANA_SERVER={url}/grafana`. On Windows, where `ssoxy-cookies` reads only a closed browser, use
 `ssoxy-extension shim add` with the same options except `--browser`. Then `grafanactl` works as
 usual, with your Grafana role:
 
