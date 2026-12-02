@@ -82,18 +82,32 @@ class Browser {
     });
     this.ws.onmessage = (event) => {
       const msg = JSON.parse(event.data);
-      const call = this.pending.get(msg.id);
-      if (!call) return;
-      this.pending.delete(msg.id);
-      if (msg.error) call.reject(new Error(`${call.method}: ${msg.error.message}`));
-      else call.resolve(msg.result);
+      if (msg.id) this.settle(msg.id, msg.error?.message, msg.result);
+    };
+    // A dropped connection fails the calls still waiting, rather than leaving them to hang the run.
+    this.ws.onclose = () => {
+      for (const id of [...this.pending.keys()]) this.settle(id, 'the connection to Chromium closed');
     };
   }
 
+  /** One CDP call. Chromium must answer within a minute, or the call fails. */
   send(method, params = {}, sessionId) {
     const id = this.next++;
-    this.ws.send(JSON.stringify({ id, method, params, sessionId }));
-    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject, method }));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => this.settle(id, 'no answer within 60s'), 60_000);
+      this.pending.set(id, { resolve, reject, method, timer });
+      if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ id, method, params, sessionId }));
+      else this.settle(id, 'the connection to Chromium is closed');
+    });
+  }
+
+  settle(id, error, result) {
+    const call = this.pending.get(id);
+    if (!call) return;
+    this.pending.delete(id);
+    clearTimeout(call.timer);
+    if (error) call.reject(new Error(`${call.method}: ${error}`));
+    else call.resolve(result);
   }
 
   async page() {
@@ -109,10 +123,13 @@ class Browser {
     return cookies.filter((c) => host === c.domain.replace(/^\./, '') || host.endsWith(c.domain));
   }
 
-  /** Quits the way a user does, so Chromium writes its cookie store and exits cleanly. */
+  /** Quits the way a user does, so Chromium writes its cookie store and exits cleanly; kills it if it hangs. */
   async close() {
     await this.send('Browser.close').catch(() => {});
-    await this.exited;
+    if (!(await Promise.race([this.exited.then(() => true), sleep(30_000, false)]))) {
+      this.proc.kill('SIGKILL');
+      await this.exited;
+    }
   }
 }
 
@@ -318,8 +335,18 @@ async function setRestoreSession() {
   await writeFile(file, JSON.stringify(prefs));
 }
 
-/** A tool session through ssoxy against a site the browser is logged in to. */
-async function toolsThroughSsoxy(site) {
+function describeCookie(c) {
+  if (!c) return 'missing';
+  const expiry = c.session ? 'session-only' : `expires in ${Math.round((c.expires - Date.now() / 1000) / 3600)}h`;
+  return `${expiry}, ${[c.secure && 'Secure', c.httpOnly && 'HttpOnly', c.sameSite && `SameSite=${c.sameSite}`].filter(Boolean).join(', ')}`;
+}
+
+/**
+ * Logs in through the site and calls the tools through ssoxy. Then logs out in the browser, so the
+ * session ssoxy holds is dead too: ssoxy must answer the tool with its log-in message and keep
+ * running, and once the user logs in again, the next call must work.
+ */
+async function toolsAndExpiry(site) {
   const page = await browser.page();
   await login(page, site);
   const attrs = (await browser.cookies(site.url)).find((c) => c.name === site.session);
@@ -328,31 +355,10 @@ async function toolsThroughSsoxy(site) {
   const mcp = await grafanaMcp(site);
   try {
     await useGrafanaTools(mcp);
-  } finally {
-    await mcp.close();
-  }
-}
-
-function describeCookie(c) {
-  if (!c) return 'missing';
-  const expiry = c.session ? 'session-only' : `expires in ${Math.round((c.expires - Date.now() / 1000) / 3600)}h`;
-  return `${expiry}, ${[c.secure && 'Secure', c.httpOnly && 'HttpOnly', c.sameSite && `SameSite=${c.sameSite}`].filter(Boolean).join(', ')}`;
-}
-
-/**
- * Logs out in the browser, so the session ssoxy holds is dead too. ssoxy must answer the tool with
- * its log-in message and keep running; once the user logs in again, the next call must work.
- */
-async function expiryAndRecovery(site) {
-  const page = await browser.page();
-  await login(page, site);
-  await waitOnDisk(site);
-  const mcp = await grafanaMcp(site);
-  try {
-    check((await mcp.call('search_dashboards', { query: 'SSO lab' })).ok, 'the first call failed');
     await page.goto(`${site.url}${site.logout}`);
     await sleep(1000);
-    check((await page.status()) !== 200, 'still logged in after logging out');
+    const left = (await browser.cookies(site.url)).some((c) => c.name === site.session);
+    check(!left, `the browser still has ${site.session} after logging out`);
     const expired = await mcp.call('search_dashboards', { query: 'SSO lab' });
     log(`  after logging out, the tool answered: ${expired.text.slice(0, 200).replaceAll('\n', ' ')}`);
     check(!expired.ok, 'the call still worked after logging out');
@@ -370,20 +376,20 @@ async function expiryAndRecovery(site) {
 }
 
 /**
- * Whether ssoxy-cookies can read a session-only cookie, with and without "Continue where you left
- * off", while the browser runs and after it quits.
+ * Where a session-only cookie is, with and without "Continue where you left off": while the browser
+ * runs, after it quits, and after it starts again. ssoxy-cookies needs it on disk while the browser
+ * runs and after it quits (Windows reads only a closed browser's store), and session restore to keep
+ * it across a restart. Without session restore, the restart deletes it; that is only recorded.
  */
 async function sessionCookies(site) {
   const out = {};
+  const where = (r) => (r.names?.includes(site.session) ? 'on disk' : r.error ? `unreadable: ${r.error}` : 'gone');
   for (const restoreSession of [false, true]) {
     const key = restoreSession ? 'continueWhereYouLeftOff' : 'defaultStartup';
     await freshBrowser({ restoreSession });
     await login(await browser.page(), site);
     const attrs = (await browser.cookies(site.url)).find((c) => c.name === site.session);
-    const running = await waitOnDisk(site).then(
-      (s) => `on disk after ${s}s`,
-      (e) => `not on disk: ${e.message}`,
-    );
+    const running = await waitOnDisk(site);
     await browser.close();
     const closed = await onDisk(site);
     browser = await Browser.start();
@@ -393,13 +399,19 @@ async function sessionCookies(site) {
     const asked = await login(page, site);
     out[key] = {
       cookie: describeCookie(attrs),
-      whileRunning: running,
-      afterQuit: closed.names?.includes(site.session) ? 'on disk' : 'gone',
-      afterRestart: restarted.names?.includes(site.session) ? 'on disk' : 'gone',
+      whileRunning: `on disk after ${running}s`,
+      afterQuit: where(closed),
+      afterRestart: where(restarted),
       restartedBrowserLoggedIn: !asked,
     };
     log(`  ${key}: ${JSON.stringify(out[key])}`);
+    check(out[key].afterQuit === 'on disk', `${key}: ${site.session} is not on disk after quitting Chromium`);
   }
+  const restored = out.continueWhereYouLeftOff;
+  check(
+    restored.afterRestart === 'on disk' && restored.restartedBrowserLoggedIn,
+    `with "Continue where you left off", the restart lost ${site.session}: ${JSON.stringify(restored)}`,
+  );
   return out;
 }
 
@@ -467,10 +479,8 @@ async function rotationBrowserOpen(site, minutes = 5) {
 }
 
 const SCENARIOS = {
-  'iap-tools': () => toolsThroughSsoxy(SITES.iap),
-  'sso-tools': () => toolsThroughSsoxy(SITES.sso),
-  'iap-expiry': () => expiryAndRecovery(SITES.iap),
-  'sso-expiry': () => expiryAndRecovery(SITES.sso),
+  iap: () => toolsAndExpiry(SITES.iap),
+  sso: () => toolsAndExpiry(SITES.sso),
   'session-cookies': () => sessionCookies(SITES.iap),
   // Slow: each waits out Grafana's 2-minute rotation interval at least twice.
   'sso-rotation-browser-closed': () => rotationBrowserClosed(SITES.sso),
@@ -506,6 +516,7 @@ async function waitForLab() {
     if (r.data?.result?.length) return;
     await sleep(1000);
   }
+  throw new Error('Prometheus scraped nothing in 60s');
 }
 
 async function main() {
@@ -521,18 +532,30 @@ async function main() {
     await freshBrowser({ restoreSession: true });
     log(`${name}: start`);
     const t = Date.now();
+    // A hang fails the scenario, so the run still ends and the xtask saves the lab's logs.
+    const minutes = SLOW.includes(name) ? 15 : 5;
+    const done = new AbortController();
+    const timeout = sleep(minutes * 60_000, undefined, { signal: done.signal }).then(
+      () => {
+        throw new Failed(`still running after ${minutes} minutes`);
+      },
+      () => {}, // the scenario ended first
+    );
     try {
-      const detail = await SCENARIOS[name]();
+      const detail = await Promise.race([SCENARIOS[name](), timeout]);
       results.push({ name, ok: true, secs: (Date.now() - t) / 1000, detail });
       log(`${name}: PASS (${((Date.now() - t) / 1000).toFixed(1)}s)`);
     } catch (e) {
       results.push({ name, ok: false, secs: (Date.now() - t) / 1000, detail: e.message });
       log(`${name}: FAIL: ${e instanceof Failed ? e.message : e.stack}`);
+    } finally {
+      done.abort();
     }
   }
   await browser?.close();
   console.log(`\nRESULTS ${JSON.stringify(results, null, 2)}`);
-  process.exitCode = results.every((r) => r.ok) ? 0 : 1;
+  // Exits even when a timed-out scenario left ssoxy or an MCP server running.
+  process.exit(results.every((r) => r.ok) ? 0 : 1);
 }
 
 await main();
