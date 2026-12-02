@@ -3,6 +3,7 @@
 # Argo CD containers. Runs once, in the k3s image (kubectl, sed, busybox), before Argo CD starts.
 set -eu
 
+# Renovate bumps this with the image (renovate.json), so the CRDs match the Argo CD that uses them.
 version=v3.6.3 # quay.io/argoproj/argocd in compose.argocd.yaml
 root=/caddy/caddy/pki/authorities/local/root.crt
 
