@@ -58,6 +58,51 @@ in which of these they can send. The secret goes through the environment, never 
 line, since other users can read a process's command line on most systems. ssoxy compares it
 in constant time and removes the header before forwarding, so the site sees only the cookies.
 
+### Calls without the token
+
+Some tools call a public endpoint without the token: SonarSource's SonarQube MCP server checks
+SonarQube's version that way when it starts. With `--allow-anonymous`, ssoxy passes on a request
+that carries no `Authorization` header at all, without your session. No cookie goes with it, it
+gets none of the CSRF tokens below, and ssoxy drops the `Set-Cookie` headers of the answer, so a
+caller cannot plant a cookie in the session ssoxy replays. The checks against web pages above run
+first, and a request with a wrong token is still refused. The site's answer comes back as it was
+sent: a `401` there is not your session expiring, so ssoxy reads nothing and opens no login page.
+
+Any local user can then make such calls through the port, and gets what calling the site from
+your machine would give them. The calls go out through the `HTTPS_PROXY` ssoxy was started with,
+so if that variable holds proxy credentials, those serve the call too.
+
+It is off by default. Without the flag, a tool that fails to send the token gets ssoxy's
+`bad_token` error. With it, the tool gets the site's anonymous answer instead, and some sites
+answer that with data: Wikipedia's API tells an anonymous caller it is `"anon"` rather than
+refusing it ([Try it with Wikipedia](README.md#try-it-with-wikipedia)). Of the MCP servers tested
+through ssoxy, only SonarSource's needs it.
+
+### CSRF tokens
+
+Sites protect writes made with a session cookie against cross-site requests with a token that
+their own pages send, and they refuse a write without it. ssoxy adds it to writes (every method
+but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
+
+- A token cookie copied into a header: the site's `XSRF-TOKEN` cookie into `X-XSRF-TOKEN`
+  ([Angular](https://angular.dev/best-practices/security), SonarQube,
+  Laravel) and Django's `csrftoken` into `X-CSRFToken`
+  ([Django](https://docs.djangoproject.com/en/stable/howto/csrf/#using-csrf-protection-with-ajax)).
+  ssoxy copies it only when the request carries that cookie anyway and the command did not set the
+  header itself.
+- A token tied to the session: when a write gets a `403` page, ssoxy asks the site for Jenkins'
+  crumb (`/crumbIssuer/api/json`,
+  [Jenkins](https://www.jenkins.io/doc/book/security/csrf-protection/#working-with-scripted-clients))
+  or TeamCity's token (`/authenticationTest.html?csrf`,
+  [TeamCity](https://www.jetbrains.com/help/teamcity/csrf-protection.html)) with your session,
+  retries once with it, and sends it with every later write. It looks for them at the site's root
+  and under the first two directories of the request's path.
+
+The tokens go only to the site that issued them, and the command never sees them. This gives the
+command nothing new: it could fetch the same crumb through the proxy itself, as mcp-jenkins does.
+A web page still cannot make the proxy write for it, because the checks above refuse its requests
+before anything reaches the site.
+
 ### Leaking cookie values
 
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the

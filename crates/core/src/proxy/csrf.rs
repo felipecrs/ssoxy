@@ -25,8 +25,11 @@ pub(super) struct Token {
     pub value: HeaderValue,
 }
 
+/// Reads a token from an issuer's answer.
+type Parse = fn(&[u8]) -> Option<Token>;
+
 /// Where a site hands out its token, under the site's root, and how to read the answer.
-const ISSUERS: [(&str, fn(&[u8]) -> Option<Token>); 2] = [
+const ISSUERS: [(&str, Parse); 2] = [
     ("/crumbIssuer/api/json", jenkins),
     ("/authenticationTest.html?csrf", teamcity),
 ];

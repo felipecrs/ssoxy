@@ -42,7 +42,10 @@ The command has to send that token on every request, the way it would send an AP
 as `Authorization: Bearer <token>`, as `Authorization: <scheme> <token>` with another
 scheme, or as the password of `Authorization: Basic`. ssoxy rejects requests without it and
 removes the header before forwarding, so the site sees only your cookies and other programs
-on your machine cannot use the proxy.
+on your machine cannot use the proxy. A tool that calls a public endpoint without the token, such
+as a status check, needs `--allow-anonymous`: ssoxy then passes on requests with no
+`Authorization` header at all without your session, as if the tool called the site itself (see
+[SECURITY.md](SECURITY.md#calls-without-the-token)).
 
 When a tool reads its URL, user name or token from environment variables, set them with
 `--env`. ssoxy replaces the site's URL in those values too:
@@ -221,7 +224,10 @@ once (see [the Grafana recipe](docs/mcp-servers/grafana.md#session-token-rotatio
 
 It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
 cookie-authenticated writes, and it turns `Location` headers that point at the site back
-into local URLs. Response bodies stream through, so SSE, long polling and streamable HTTP
+into local URLs. Writes also get the CSRF token the site's own pages send: its `XSRF-TOKEN` or
+Django `csrftoken` cookie copied into `X-XSRF-TOKEN` or `X-CSRFToken`, and, after a `403` page,
+Jenkins' crumb or TeamCity's `X-TC-CSRF-Token`, which ssoxy fetches with your session and then
+sends with every write (see [SECURITY.md](SECURITY.md#csrf-tokens)). Response bodies stream through, so SSE, long polling and streamable HTTP
 MCP work. WebSocket connections are not supported: ssoxy answers them `501`.
 
 Behind a corporate proxy, ssoxy's own requests to the site follow `HTTPS_PROXY` and `NO_PROXY`.
@@ -258,7 +264,8 @@ ssoxy defends against callers that do not share your access:
   `Sec-Fetch-Site` header.
 - Other programs and users on the same machine can reach `127.0.0.1` too, so every request
   must carry the random token ssoxy put in the `--token-env` variable. ssoxy removes it
-  before forwarding.
+  before forwarding. With `--allow-anonymous`, a request with no token at all goes to the site
+  without your session.
 - ssoxy reads only the browser you name with `--browser`, and sends cookies only to the site
   you name.
 - Cookie values never go to disk, logs or error messages, and the command never sees the
