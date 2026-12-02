@@ -7,8 +7,8 @@
 //! to stdout. The session, its expiry, the re-read and the login page are the proxy's, so they work
 //! exactly as for `run`, and the bridge never holds a cookie. See docs/adr/0010-remote-mcp-servers.md.
 //!
-//! The bridge moves messages and leaves them alone: the host and the server negotiate the protocol
-//! between themselves. It speaks both shapes of the transport: the 2025-03-26 to 2025-11-25 one
+//! The bridge moves messages and leaves them alone, but for `ping`, which it answers itself: the
+//! host and the server negotiate the protocol between themselves. It speaks both shapes of the transport: the 2025-03-26 to 2025-11-25 one
 //! (sessions, the GET stream, resumable streams, DELETE) and the 2026-07-28 one (request metadata
 //! headers, closing the stream to cancel).
 use crate::{config::RunArgs, cookie::REREAD_AFTER, notify::Notify};
@@ -201,6 +201,13 @@ where
         };
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         match msg.get("id") {
+            // Whether the bridge answers: either side may ask, and the bridge is the host's
+            // server. Forwarded, a host's health checks would read the session every time, and
+            // while logged out open the login page and notify once a minute.
+            Some(id) if method == "ping" => {
+                let pong = json!({"jsonrpc": "2.0", "id": id, "result": {}});
+                bridge.write(pong.to_string()).await;
+            }
             // A request: concurrent with the others, answered when the server answers.
             Some(id) if !method.is_empty() => {
                 let key = id.to_string();
@@ -1123,15 +1130,10 @@ mod tests {
         }
     }
 
-    /// The proxy answers from its last read of the session until it may read again: a login (an
-    /// SSO with a live session at the identity provider) that finishes right after a logged-out
-    /// answer works on the next request, which waits for that read.
-    #[tokio::test]
-    async fn picks_up_a_login_right_after_a_logged_out_answer() {
-        let mcp = crate::testkit::start_mcp();
-        let state = tempfile::tempdir().unwrap();
-        let args = McpArgs {
-            url: Url::parse(&format!("{}/mcp", mcp.origin())).unwrap(),
+    /// `mcp <url>`'s `run`, which writes its login dedupe file to `state`.
+    fn mcp_run(url: &str, state: &tempfile::TempDir) -> RunArgs {
+        McpArgs {
+            url: Url::parse(url).unwrap(),
             login_url: None,
             notify: Notify::Never,
             seed_cookie: vec![],
@@ -1139,16 +1141,85 @@ mod tests {
             state_dir: Some(state.path().to_owned()),
         }
         .into_run()
-        .unwrap();
-        let login = Arc::new(Login::default());
-        let upstream = CookieReplayUpstream::new(args.target.clone(), vec![], login.clone());
+        .unwrap()
+    }
+
+    /// What a bridged test keeps running: the fake MCP server, the login dedupe's directory and
+    /// ssoxy's proxy.
+    type Running = (
+        crate::testkit::FakeMcp,
+        tempfile::TempDir,
+        crate::proxy::Proxy,
+    );
+
+    /// The bridge, in front of ssoxy's proxy, in front of the fake MCP server, with the session
+    /// `login` reads: the host's ends of stdin and stdout.
+    async fn bridged(
+        login: Arc<Login>,
+    ) -> (
+        tokio::io::DuplexStream,
+        tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+        Running,
+    ) {
+        let mcp = crate::testkit::start_mcp();
+        let state = tempfile::tempdir().unwrap();
+        let args = mcp_run(&format!("{}/mcp", mcp.origin()), &state);
+        let upstream = CookieReplayUpstream::new(args.target.clone(), vec![], login);
         let proxy = crate::proxy::start(&args, upstream.unwrap(), "s3cret".into());
         let proxy = proxy.await.unwrap();
         let url = Url::parse(&format!("http://127.0.0.1:{}/mcp", proxy.port)).unwrap();
-        let (mut host, input) = tokio::io::duplex(1 << 16);
+        let (host, input) = tokio::io::duplex(1 << 16);
         let (output, answers) = tokio::io::duplex(1 << 16);
         tokio::spawn(serve(url, "s3cret".into(), input, output));
-        let mut answers = BufReader::new(answers).lines();
+        (host, BufReader::new(answers).lines(), (mcp, state, proxy))
+    }
+
+    /// The bridge answers a host's `ping` itself, so a health check reads no session: one that
+    /// finds it logged out opens the login page.
+    #[tokio::test]
+    async fn answers_a_ping_itself() {
+        let login = Arc::new(Login::default());
+        let (mut host, mut answers, _running) = bridged(login.clone()).await;
+        let ping = json!({"jsonrpc": "2.0", "id": 7, "method": "ping"});
+        host.write_all(format!("{ping}\n").as_bytes())
+            .await
+            .unwrap();
+        let answer = answers.next_line().await.unwrap().unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer, json!({"jsonrpc": "2.0", "id": 7, "result": {}}));
+        assert_eq!(login.1.load(SeqCst), 0);
+    }
+
+    /// `mcp` reads the session for the endpoint, but the page to log in on is the server's origin
+    /// (or `--login-url`), so a start while logged out names that.
+    #[tokio::test]
+    async fn a_logged_out_start_names_the_login_page() {
+        struct LoggedOut;
+        impl CookieSource for LoggedOut {
+            fn load(&self, target: &Url) -> Result<Found> {
+                Err(NoCookies(format!("Log in to {target} in the browser")).into())
+            }
+            fn start_logged_out(&self) -> bool {
+                false
+            }
+        }
+        let state = tempfile::tempdir().unwrap();
+        let args = mcp_run("https://mcp.example.org/v1/mcp", &state);
+        let run = crate::run::run_with_cookie_source(args, Arc::new(LoggedOut));
+        let e = run.await.unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Log in to https://mcp.example.org/ in the browser"
+        );
+    }
+
+    /// The proxy answers from its last read of the session until it may read again: a login (an
+    /// SSO with a live session at the identity provider) that finishes right after a logged-out
+    /// answer works on the next request, which waits for that read.
+    #[tokio::test]
+    async fn picks_up_a_login_right_after_a_logged_out_answer() {
+        let login = Arc::new(Login::default());
+        let (mut host, mut answers, _running) = bridged(login.clone()).await;
 
         let init = |id| {
             json!({"jsonrpc": "2.0", "id": id, "method": "initialize",

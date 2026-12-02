@@ -108,6 +108,10 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
             }
             Err(e) if e.is::<NoCookies>() => {
                 let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
+                // The source names the URL it read the session for. `mcp` reads it for the
+                // endpoint, which is no page to log in on.
+                let e: anyhow::Error =
+                    NoCookies(format!("{e:#}").replace(target.as_str(), login_url.as_str())).into();
                 let first =
                     login::open_once(&target, args.state_dir.as_deref(), args.no_open, || {
                         source.open_login(&login_url)
