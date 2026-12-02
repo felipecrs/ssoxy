@@ -215,6 +215,8 @@ with `WM_CLOSE`, as Esc does, without clicking or typing:
 | `ssoxy-ui`, first read | "Can ssoxy-ui use your screen?", Not now the default and focused button. Closed: 503 "ssoxy-ui did not read …: you chose Not now …", and no browser started |
 | `ssoxy-ui`, the next request | the same 503 at once, with no second dialog |
 | `ssoxy-capture`, Not now at startup | kept running; the request got 503 `screen_declined` |
+| The question after the user typed or clicked (`takeover::try_again`, from a throwaway example) | Try again and Cancel, Cancel the default and focused button. Closed: "… did not read …: it stopped when you used the keyboard or mouse … and you chose Cancel" |
+| A dialog left open when ssoxy's command exits | ssoxy exited with its command, about 4 seconds after the dialog appeared, and the dialog closed |
 | All of them | no console window, and no window of ssoxy's but the dialog |
 
 On Linux, `ssoxy-ui` and `ssoxy-cookies` ran in Ubuntu containers on WSL 2, against a local site
@@ -227,9 +229,15 @@ a display nobody sees, `xdotool` pressed keys in it:
 | Enter, Space or Esc in the consent dialog, zenity and kdialog | Not now. Before the swap above, Enter in kdialog answered Use the screen |
 | Tab, then Enter | Use the screen: `ssoxy-ui` went on to take the screen |
 | No answer | after 60 seconds, 503 "nobody answered within a minute" |
-| Enter on the sign-in dialog (Continue), seeded session | re-read the session and closed; the next 401 within the minute said to log in in the browser, with no new dialog |
+| Enter on the sign-in dialog (Continue), seeded session, zenity and kdialog | "the browser still holds the session … that expired", and the dialog came back as "Still not signed in" (the seeded test source has no 35-second window). ssoxy exited with its command 8 to 9 seconds after it started, with no dialog left |
+
+`stops_when_the_user_moves_the_mouse` passed on the Windows VM and the macOS runner, and the
+other reads there, which type with enigo's marker, did not stop themselves.
 
 Not tested: the dialogs on macOS (the runners set `CI`, so they stay off there); whether the
 Windows dialog shows in front when a background MCP host starts ssoxy (the test's launcher was
 allowed to take the foreground); "Still not signed in" and Continue after a real sign-in in a
-browser; and `ssoxy-capture`'s sign-in, whose texts only the unit tests cover.
+browser, including the 35-second window, which only a unit test covers; `ssoxy-capture`'s sign-in,
+whose texts only the unit tests cover; and the stop with a person's own keyboard and mouse,
+followed by Try again, on a desktop: the end-to-end test moves the mouse from another process,
+with dialogs off.
