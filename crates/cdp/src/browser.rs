@@ -11,6 +11,9 @@ use std::time::Duration;
 /// How long the user has to answer the browser's "Allow remote debugging?" dialog.
 pub const APPROVAL: Duration = Duration::from_secs(120);
 
+/// How long a started browser has to come up and answer (cold starts can be slow).
+pub const ANSWER: Duration = Duration::from_secs(60);
+
 /// Hidden overrides for tests and unusual installs.
 pub const USER_DATA_DIR_ENV: &str = "SSOXY_USER_DATA_DIR";
 pub use ssoxy_core::browser::{BROWSER_PATH_ENV, executable};
@@ -61,14 +64,21 @@ pub fn check_policies(browser: BrowserKind) -> Result<()> {
     let dir =
         tempfile::TempDir::new().context("creating a temporary profile for the policy check")?;
     let checked = Browser::launch(&exe, dir.path(), &["--headless"]).and_then(|mut b| {
-        let t = Duration::from_secs(20);
-        let page = b
-            .session
-            .call("Target.createTarget", json!({ "url": "about:blank" }), t)?;
+        // The first call also waits out the browser's start.
+        let page = b.session.call(
+            "Target.createTarget",
+            json!({ "url": "about:blank" }),
+            ANSWER,
+        )?;
         let attach = json!({ "targetId": page["targetId"], "flatten": true });
-        let allowed = b.session.call("Target.attachToTarget", attach, t).is_ok();
+        let attached = b.session.call("Target.attachToTarget", attach, ANSWER);
         b.close();
-        Ok(allowed)
+        match attached {
+            Ok(_) => Ok(true),
+            // Only the browser's own refusal answers the question; a timeout or a closed pipe doesn't.
+            Err(e) if e.downcast_ref::<Stop>().is_some() => Err(e),
+            Err(_) => Ok(false),
+        }
     });
     match checked {
         Ok(true) => Ok(()),
