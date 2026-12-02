@@ -322,7 +322,7 @@ async function appMcp(site) {
     async probe() {
       const [name, args, expect] = site.app.probe;
       const r = await call(name, args);
-      return { ...r, isError: !r.ok, ok: r.ok && r.text.includes(expect) };
+      return { ...r, ok: r.ok && r.text.includes(expect) };
     },
     close: () => client.close(),
   };
@@ -502,11 +502,10 @@ async function toolsAndExpiry(site) {
     check(!left, `the browser still has ${site.session} after logging out`);
     const expired = await mcp.probe();
     log(`  after logging out, the tool answered: ${expired.text.slice(0, 200).replaceAll('\n', ' ')}`);
-    // Today ssoxy answers plain text, which the MCP servers fail to parse. With its JSON error, argocd-mcp
-    // (which ignores the status code) returns it as a result, and mcp-grafana as an error.
-    // TODO: check `told` alone once https://github.com/felipecrs/ssoxy/pull/20 is merged.
+    // ssoxy answers with its JSON error: argocd-mcp (which ignores the status code) returns it as a
+    // result, and mcp-grafana as an error. Either way, the text carries it.
     const told = expired.text.includes('session_expired') && expired.text.includes('log in');
-    check(expired.isError || told, "the call after logging out neither failed nor carried ssoxy's log-in message");
+    check(told, "the call after logging out did not carry ssoxy's log-in message");
     check(/session for \S+ expired: log in/.test(mcp.stderr()), 'ssoxy did not say to log in');
     check(alive(mcp.pid), 'ssoxy stopped');
     const relogin = Date.now();

@@ -602,34 +602,13 @@ fn user_dword(key: windows::core::PCWSTR, value: windows::core::PCWSTR) -> Optio
 }
 
 /// First existing executable for `kind` among its standard install locations.
+// Ignores SSOXY_BROWSER_PATH like the other screen backends, which match the browser by name.
 pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
-    let env = |k: &str| std::env::var(k).ok();
-    let pf = env("ProgramFiles");
-    let pf86 = env("ProgramFiles(x86)");
-    let local = env("LOCALAPPDATA");
-    let join =
-        |base: &Option<String>, rest: &str| base.as_ref().map(|b| PathBuf::from(b).join(rest));
-
-    let rel: &[&str] = match kind {
-        BrowserKind::Chrome => &[r"Google\Chrome\Application\chrome.exe"],
-        BrowserKind::Edge => &[r"Microsoft\Edge\Application\msedge.exe"],
-        BrowserKind::Brave => &[r"BraveSoftware\Brave-Browser\Application\brave.exe"],
-        BrowserKind::Chromium => &[r"Chromium\Application\chrome.exe"],
-        BrowserKind::Vivaldi => &[r"Vivaldi\Application\vivaldi.exe"],
-    };
-    let candidates = rel.iter().flat_map(|r| {
-        [join(&pf, r), join(&pf86, r), join(&local, r)]
-            .into_iter()
-            .flatten()
-    });
-    for path in candidates {
-        if path.exists() {
-            return Ok(path);
-        }
-    }
-    bail!(
-        "could not find {} in its standard install locations; the screen method's launch mode needs \
-         it on disk",
-        kind.name()
-    )
+    ssoxy_core::browser::installed(kind).with_context(|| {
+        format!(
+            "could not find {} in its standard install locations; the screen method's launch \
+                 mode needs it on disk",
+            kind.name()
+        )
+    })
 }

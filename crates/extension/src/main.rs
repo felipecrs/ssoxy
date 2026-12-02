@@ -1,10 +1,11 @@
 //! `ssoxy-extension`: the extension method binary. When the browser starts it as the native
 //! messaging host it runs the host loop; otherwise it parses its CLI and hands off to core with
 //! the extension cookie source.
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
 use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{ProbeArgs, RunArgs};
+use ssoxy_core::run::runtime;
 use ssoxy_extension::{ExtensionSource, HostArgs, install, uninstall};
 use std::sync::Arc;
 use url::Url;
@@ -61,11 +62,7 @@ fn main() -> std::process::ExitCode {
 fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Cookies(cmd) => {
-            let found = ssoxy_extension::load_for(&cmd.target)?;
-            eprintln!("ssoxy: from {}", found.profile);
-            for name in found.cookies.iter().map(|c| &c.name) {
-                println!("{name}");
-            }
+            ssoxy_extension::load_for(&cmd.target)?.print_names();
             Ok(0)
         }
         Command::Run(run) => runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(
@@ -79,11 +76,4 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Uninstall(args) => uninstall(args),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
-}
-
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("starting tokio runtime")
 }

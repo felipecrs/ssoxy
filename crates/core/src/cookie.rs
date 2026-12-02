@@ -39,6 +39,17 @@ pub struct Found {
     pub cookies: Vec<Cookie>,
 }
 
+impl Found {
+    /// What a method's `cookies` subcommand prints: the profile on stderr, then each cookie's name
+    /// (never its value) on stdout.
+    pub fn print_names(&self) {
+        eprintln!("ssoxy: from {}", self.profile);
+        for c in &self.cookies {
+            println!("{}", c.name);
+        }
+    }
+}
+
 /// A method that supplies the cookies to send to a target. Implemented per method (method 1 reads
 /// the browser store; method 3 will read DevTools); core replays whatever it returns. Blocking
 /// (DB read + decryption): core calls it from a blocking thread. Return a [`NoCookies`] error when
