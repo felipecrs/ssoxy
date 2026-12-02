@@ -30,22 +30,32 @@ const COMMAND: Duration = Duration::from_secs(30);
 ///
 /// A redirect to another origin, such as an SSO login page, fails like a network error when that
 /// origin sends no CORS headers or the page's CSP does not let it connect there. After a network
-/// error (a `TypeError`; a timeout is not one) the tab asks again with a `no-cors` GET, which is
-/// safe to repeat, unlike a POST, and whose answer turns opaque once a hop leaves the origin. That,
-/// or a CSP report of a blocked request to the page's own origin (CSP reports a redirect under its
-/// first URL, and the page's own requests reach that), means the site sent the request away; any
-/// other failure stays a network error. The GET's body is not read, so it holds no stream open,
-/// such as an MCP server's one SSE channel. One timeout covers the request and the GET.
+/// error (a `TypeError`; a timeout is not one) the tab asks again with GETs, which are safe to
+/// repeat, unlike a POST:
+///
+/// - A `no-cors` GET whose answer turns opaque left the origin.
+/// - CSP reports a blocked redirect hop under the request's own URL, as it does a block of that URL
+///   itself. After such a report, a `redirect: "manual"` GET that the URL answers with a redirect
+///   tells the two apart: the block was on a hop, and a hop the page's CSP blocks leaves the origin.
+///
+/// Either means the site sent the request away; any other failure stays a network error. The
+/// report comes within a millisecond of the failure (measured in Chrome, in a hidden tab too), so
+/// it is in before a `no-cors` GET that goes back to the site settles. One that CSP blocks outright
+/// fails at once, maybe before the report, and a network error is then the answer either way. The
+/// GETs' bodies are not read, so they hold no stream open, such as an MCP server's one SSE channel.
+/// One timeout covers every request. A sandboxed page (CSP `sandbox`) has no origin, so it counts
+/// as another origin.
 const FETCH_JS: &str = r#"async (req) => {
-  if (location.origin !== req.origin) return { wrongOrigin: location.origin };
+  if (self.origin !== req.origin) return { wrongOrigin: self.origin };
   const signal = AbortSignal.timeout(req.timeoutMs);
   const init = { method: req.method, headers: req.headers, credentials: "include",
     cache: "no-store", redirect: "follow", signal };
   if (req.body !== null) init.body = Uint8Array.from(atob(req.body), (c) => c.charCodeAt(0));
+  const url = new URL(req.url, location.href).href;
   let blocked = false;
   const csp = (v) => {
-    if (v.effectiveDirective === "connect-src"
-        && new URL(v.blockedURI, location.href).origin === location.origin) blocked = true;
+    if (v.disposition === "enforce" && v.effectiveDirective === "connect-src"
+        && new URL(v.blockedURI, location.href).href === url) blocked = true;
   };
   document.addEventListener("securitypolicyviolation", csp);
   let res;
@@ -53,12 +63,12 @@ const FETCH_JS: &str = r#"async (req) => {
     res = await fetch(req.url, init);
   } catch (e) {
     if (e.name !== "TypeError") throw e;
-    const type = await fetch(req.url, { headers: req.headers, mode: "no-cors",
-      credentials: "include", cache: "no-store", signal })
+    const probe = (how) => fetch(req.url, { headers: req.headers, credentials: "include",
+      cache: "no-store", signal, ...how })
       .then((r) => { r.body?.cancel().catch(() => {}); return r.type; }, () => null);
-    // CSP reports a block a moment after the fetch fails.
-    if (type === null && !blocked) await new Promise((r) => setTimeout(r, 100));
-    if (type === "opaque" || blocked) return { sentAway: true };
+    if (await probe({ mode: "no-cors" }) === "opaque") return { sentAway: true };
+    if (blocked && await probe({ redirect: "manual" }) === "opaqueredirect")
+      return { sentAway: true };
     throw e;
   } finally {
     document.removeEventListener("securitypolicyviolation", csp);
@@ -186,6 +196,13 @@ impl Relay {
                 if retry {
                     return Err(self.not_logged_in(other));
                 }
+                // A sandboxed page shows the target's URL, so attaching again would find it again.
+                if other == "null" {
+                    let mut tab = self.tab.lock().await;
+                    if tab.is_none() {
+                        *tab = Some(self.attach(false).await?);
+                    }
+                }
                 continue;
             }
             let body = b64
@@ -222,7 +239,7 @@ impl Relay {
     async fn session(&self) -> Result<String> {
         let mut tab = self.tab.lock().await;
         if tab.is_none() {
-            *tab = Some(self.attach().await?);
+            *tab = Some(self.attach(true).await?);
         }
         Ok(tab
             .as_ref()
@@ -230,9 +247,13 @@ impl Relay {
             .unwrap_or_default())
     }
 
-    /// Attaches to a tab already on the target's origin, or opens one in the background.
-    async fn attach(&self) -> Result<Tab> {
-        let targets = self.call("Target.getTargets", json!({}), None).await?;
+    /// Attaches to a tab already on the target's origin when `reuse` is set, or opens one in the
+    /// background.
+    async fn attach(&self, reuse: bool) -> Result<Tab> {
+        let targets = match reuse {
+            true => self.call("Target.getTargets", json!({}), None).await?,
+            false => Value::Null,
+        };
         let on_origin = targets["targetInfos"]
             .as_array()
             .into_iter()

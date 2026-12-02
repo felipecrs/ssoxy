@@ -54,7 +54,7 @@ impl CookieSource for RookieSource {
     /// display name, which `--profile-directory` would take for a new profile); pass the matched
     /// profile's directory if users with several profiles log in to the wrong one.
     fn open_login(&self, login_url: &Url) {
-        ssoxy_core::browser::open(self.src.browser, login_url, &[]);
+        ssoxy_core::browser::open(self.src.browser, login_url, None);
     }
 }
 

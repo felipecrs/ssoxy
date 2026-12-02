@@ -183,13 +183,16 @@ sequenceDiagram
     Site-->>Proxy: 200, maybe with Set-Cookie
     Proxy-->>Tool: 200 (Set-Cookie stays in ssoxy's memory)
     Note over Proxy,Site: The site answers 401, redirects to a login site, or serves a login page
-    Proxy->>Store: Read the cookies again, retry once
+    Proxy->>Store: Read the cookies again, unless read moments ago, and retry once
     Proxy-->>Tool: Still failing: 401, and the login page opens in your browser
 ```
 
 ssoxy keeps the cookies in memory and reads the browser's store again only after an
-authentication failure. Chromium writes cookies to disk lazily, so a session you just
-refreshed can take a moment to appear there.
+authentication failure, at most once every 3 seconds, counting the read at startup (once a
+minute for ssoxy-devtools and ssoxy-capture, whose reads pop a dialog or take over a window). A
+failure within that time skips the read: ssoxy retries only if the last read came after the
+request went out, and otherwise answers 401 and opens the login page. Chromium writes cookies
+to disk lazily, so a session you just refreshed can take a moment to appear there.
 
 An expired session is a `401`, a redirect to another host, or an HTML page served with `2xx` to a
 client that asked for JSON. A `403` that is not JSON may be a refused permission or a sign-in page

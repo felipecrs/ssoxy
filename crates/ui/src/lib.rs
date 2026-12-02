@@ -180,11 +180,8 @@ impl Upstream for ScreenUpstream {
     /// In the browser the reads drive, on the `--user-data-dir` profile if one is set, rather than
     /// the system default browser.
     fn open_login(&self, login_url: &Url) {
-        let profile = self.opts.user_data_dir.iter();
-        let args: Vec<String> = profile
-            .map(|d| format!("--user-data-dir={}", d.display()))
-            .collect();
-        ssoxy_core::browser::open(self.opts.browser, login_url, &args);
+        let profile = self.opts.user_data_dir.as_deref();
+        ssoxy_core::browser::open(self.opts.browser, login_url, profile);
     }
 }
 

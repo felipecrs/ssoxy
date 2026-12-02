@@ -150,11 +150,7 @@ pub fn capture(opts: &CaptureOptions) -> Result<Captured> {
 /// Open `login_url` where the capture will look for the session: the named browser, on the
 /// `--user-data-dir` profile if one is set, rather than the system default browser.
 pub fn open_login(opts: &CaptureOptions, login_url: &Url) {
-    let profile = opts.user_data_dir.iter();
-    let args: Vec<String> = profile
-        .map(|d| format!("--user-data-dir={}", d.display()))
-        .collect();
-    ssoxy_core::browser::open(opts.browser, login_url, &args);
+    ssoxy_core::browser::open(opts.browser, login_url, opts.user_data_dir.as_deref());
 }
 
 /// The capture URL must be on the target's origin: its cookies are replayed to the target only.

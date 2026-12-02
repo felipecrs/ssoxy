@@ -3,7 +3,8 @@
 //! talk DevTools.
 use crate::config::BrowserKind;
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use url::Url;
 
@@ -72,18 +73,23 @@ pub fn executable(browser: BrowserKind) -> Result<PathBuf> {
 }
 
 /// Opens `url` in `browser` rather than the system's default browser: the session ssoxy reads lives
-/// in that browser, so logging in anywhere else would not fix it. `args` go before the URL. A
-/// browser that is already running opens a tab in its window. Falls back to the default browser
-/// when `browser` is not where ssoxy looks for it or does not start (a stale `SSOXY_BROWSER_PATH`),
-/// and says so on stderr when that fails too.
-pub fn open(browser: BrowserKind, url: &Url, args: &[String]) {
+/// in that browser, so logging in anywhere else would not fix it. `profile` is the
+/// `--user-data-dir` to open it on, if not the browser's default. A browser that is already
+/// running opens a tab in its window. Falls back to the default browser when `browser` is not where
+/// ssoxy looks for it or does not start (a stale `SSOXY_BROWSER_PATH`), and says so on stderr when
+/// that fails too.
+pub fn open(browser: BrowserKind, url: &Url, profile: Option<&Path>) {
     let started = executable(browser).and_then(|exe| {
         let mut cmd = Command::new(exe);
+        if let Some(dir) = profile {
+            let mut arg = OsString::from("--user-data-dir=");
+            arg.push(dir);
+            cmd.arg(arg);
+        }
         // Silence the browser's stdio: on Linux a hand-off to an already-running Chrome prints
         // "Opening in existing browser session.", which would otherwise land in the wrapped
         // command's stdout, i.e. an MCP server's JSON-RPC channel. open::that nulls it too.
-        cmd.args(args)
-            .arg(url.as_str())
+        cmd.arg(url.as_str())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
