@@ -279,10 +279,10 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
     }
     if args.command[1..].iter().any(|a| a.contains(TOKEN)) {
         bail!(
-            "pass {{token}} through --env, not in the command's arguments\nother users on the \
-             machine can read a command's arguments, so ssoxy puts its token only in the \
-             environment. If {{token}} is the command's own template syntax, as in curl's \
-             {{{{token}}}}, give its variable another name"
+            "{{token}} can't go in the command's arguments: pass it through --env, or rename the \
+             command's own variable if it's template syntax, such as curl's {{{{token}}}}\nother \
+             users on the machine can read a command's arguments, so ssoxy puts its token only in \
+             the environment"
         );
     }
     Ok(())
@@ -553,15 +553,13 @@ mod tests {
         // Other users on the machine can read the command's arguments.
         fails(
             &[&site[..], &["{url}", "--token={token}"]].concat(),
-            "pass {token} through --env",
+            "{token} can't go in the command's arguments: pass it through --env",
         );
-        // A tool's own template syntax, such as curl's, gets a hint for it.
+        // A tool's own template syntax, such as curl's, gets its fix on the same first line.
         let curl = ["{url}", "--expand-user", "ssoxy:{{token}}"];
         let e = ensure_target_reachable(&run_args(&[&site[..], &curl].concat())).unwrap_err();
-        assert!(
-            e.to_string()
-                .ends_with("curl's {{token}}, give its variable another name")
-        );
+        let first = e.to_string().lines().next().unwrap().to_owned();
+        assert!(first.ends_with("such as curl's {{token}}"), "{e}");
         for ok in [
             &["--env", "U={url}", "--env", "T={token}", "--", "x"][..],
             &["--env", "T={token}", "--", "x", "--url={url}/api"],

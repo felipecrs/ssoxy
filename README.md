@@ -73,8 +73,9 @@ such as `VAULT_HEADERS`; PowerShell 7.3 and later pass it whole. MCP host config
 need no quotes. A variable that must hold the text `{url}` or `{token}` itself can be set before
 ssoxy starts: the command inherits it unchanged. An argument can't hold them: ssoxy replaces
 `{url}` anywhere in the arguments (curl's `-w '%{url}'` becomes `%http://127.0.0.1:<port>`) and
-refuses `{token}` there. Write a tool's own `{url}` or `{token}` another way, such as under a
-different variable name.
+refuses `{token}` there. Write a tool's own `{url}` or `{token}` another way: curl's
+`-w '%{url_effective}'`, or a format file read with `-w @file`, instead of `%{url}`, and another
+variable name instead of curl's `{{token}}`.
 
 ssoxy stops before it starts the command, with an error that says what to do, when:
 
