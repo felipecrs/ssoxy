@@ -14,7 +14,6 @@ use crate::screen::{
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
 use ssoxy_core::config::BrowserKind;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
@@ -461,11 +460,12 @@ const HISTORY_WAIT: Duration = Duration::from_secs(2);
 /// password and incognito copies as excluded from history (`ScopedClipboardWriter::MarkAsConfidential`,
 /// `MarkAsOffTheRecord`), so with history on Windows may record them, and clearing the clipboard
 /// leaves the history entry. History reads the clipboard a moment after it changes (ADR 0007 has
-/// the timing), so a copy ssoxy clears at once often never reaches history, and a text history
-/// never lists within [`HISTORY_WAIT`] is not there to delete. This looks again until every text
-/// has been deleted or that time is up. With history off it returns at once. A warning on stderr
-/// is left for what may really remain ([`sweep`]), a failed listing, or no answer. It is not an
-/// error: the clipboard is already cleared, and this only shortens what history keeps.
+/// the timing), so a copy ssoxy clears at once often never reaches history. This looks again until
+/// each copy has had its entry deleted, identical copies counted one by one, or [`HISTORY_WAIT`]
+/// is up; a copy history lists only after that stays without a warning. With history off it
+/// returns at once. A warning on stderr is left for what may really remain ([`sweep`]), a failed
+/// listing, or no answer. It is not an error: the clipboard is already cleared, and this only
+/// shortens what history keeps.
 pub fn forget_in_history(texts: &[String], since: std::time::SystemTime, what: &str) {
     if texts.is_empty() {
         return;
@@ -481,10 +481,13 @@ pub fn forget_in_history(texts: &[String], since: std::time::SystemTime, what: &
     });
     let problem = match outcome.recv_timeout(HISTORY_WAIT + Duration::from_secs(3)) {
         Ok(Ok(0)) => return,
-        Ok(Ok(1)) => "1 entry it added meanwhile could not be deleted or checked".to_owned(),
-        Ok(Ok(left)) => {
-            format!("{left} entries it added meanwhile could not be deleted or checked")
-        }
+        Ok(Ok(1)) => "1 entry added to it during the run was left in place: ssoxy could not \
+                      check or delete it"
+            .to_owned(),
+        Ok(Ok(left)) => format!(
+            "{left} entries added to it during the run were left in place: ssoxy could not check \
+             or delete them"
+        ),
         Ok(Err(e)) => e.message().to_string(),
         Err(_) => "clipboard history did not answer".to_owned(),
     };
@@ -504,7 +507,7 @@ fn delete_from_history(
     sta()?;
     let since = history_time(since);
     let deadline = Instant::now() + HISTORY_WAIT;
-    let mut deleted = HashSet::new();
+    let mut deleted = Vec::new();
     loop {
         let history = Clipboard::GetHistoryItemsAsync()?.join()?;
         match history.Status()? {
@@ -530,7 +533,7 @@ fn delete_from_history(
             |item| Clipboard::DeleteItemFromHistory(&item),
             &mut deleted,
         )?;
-        if texts.iter().all(|t| deleted.contains(t)) || Instant::now() >= deadline {
+        if all_deleted(&texts, &deleted) || Instant::now() >= deadline {
             return Ok(left);
         }
         std::thread::sleep(POLL);
@@ -541,24 +544,29 @@ fn delete_from_history(
 /// could be read: delete every entry holding one of `texts`, adding its text to `deleted`, and
 /// count the entries that may still hold a copy. Those are an entry that would not delete, and one
 /// whose text cannot be read or is none of `texts`, since it may be a copy ssoxy never read (one
-/// a slow browser wrote after the read). A copy history never listed is not counted: it was
-/// cleared before history read it.
+/// a slow browser wrote after the read); such an entry is never deleted. A copy history has not
+/// listed is not counted: usually it was cleared before history read it.
 fn sweep<T>(
     texts: &[String],
     added: impl IntoIterator<Item = (Option<String>, T)>,
     mut delete: impl FnMut(T) -> windows::core::Result<bool>,
-    deleted: &mut HashSet<String>,
+    deleted: &mut Vec<String>,
 ) -> windows::core::Result<usize> {
     let mut left = 0;
     for (text, entry) in added {
         match text.filter(|t| texts.contains(t)) {
-            Some(text) if delete(entry)? => {
-                deleted.insert(text);
-            }
+            Some(text) if delete(entry)? => deleted.push(text),
             _ => left += 1,
         }
     }
     Ok(left)
+}
+
+/// Whether each copy in `texts` has had an entry deleted, identical copies counted one by one, so
+/// the second of two identical copies is still looked for after the first is deleted.
+fn all_deleted(texts: &[String], deleted: &[String]) -> bool {
+    let count = |of: &[String], text: &String| of.iter().filter(|t| *t == text).count();
+    texts.iter().all(|t| count(texts, t) <= count(deleted, t))
 }
 
 /// `at` as WinRT's `DateTime` counts it (100 ns ticks since 1601), a second early: history stamps
@@ -635,36 +643,46 @@ pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
-    /// [`sweep`] over entries given as (text, whether deleting it works): what it leaves, and the
-    /// texts it deleted.
-    fn sweep_of(texts: &[&str], added: &[(Option<&str>, bool)]) -> (usize, Vec<String>) {
+    /// [`sweep`] over entries given as (text, whether deleting it works): what it leaves, the texts
+    /// it deleted, and the entries (by index) it asked to delete.
+    fn sweep_of(
+        texts: &[&str],
+        added: &[(Option<&str>, bool)],
+    ) -> (usize, Vec<String>, Vec<usize>) {
         let texts: Vec<String> = texts.iter().map(|t| (*t).to_owned()).collect();
-        let mut deleted = HashSet::new();
+        let mut deleted = Vec::new();
+        let mut asked = Vec::new();
         let entries = added
             .iter()
-            .map(|(t, works)| (t.map(str::to_owned), *works));
-        let left = sweep(&texts, entries, Ok, &mut deleted).unwrap();
-        let mut deleted: Vec<String> = deleted.into_iter().collect();
-        deleted.sort();
-        (left, deleted)
+            .enumerate()
+            .map(|(i, (t, works))| (t.map(str::to_owned), (i, *works)));
+        let delete = |(i, works)| {
+            asked.push(i);
+            Ok(works)
+        };
+        let left = sweep(&texts, entries, delete, &mut deleted).unwrap();
+        (left, deleted, asked)
     }
 
     #[test]
     fn a_copy_history_never_listed_is_not_left_behind() {
-        assert_eq!(sweep_of(&["url"], &[]), (0, vec![]));
+        assert_eq!(sweep_of(&["url"], &[]), (0, vec![], vec![]));
     }
 
     #[test]
     fn a_listed_copy_is_deleted() {
         assert_eq!(
             sweep_of(&["url"], &[(Some("url"), true)]),
-            (0, vec!["url".into()])
+            (0, vec!["url".into()], vec![0])
         );
     }
 
     #[test]
     fn a_listed_copy_that_would_not_delete_is_left_behind() {
-        assert_eq!(sweep_of(&["url"], &[(Some("url"), false)]), (1, vec![]));
+        assert_eq!(
+            sweep_of(&["url"], &[(Some("url"), false)]),
+            (1, vec![], vec![0])
+        );
     }
 
     #[test]
@@ -673,18 +691,25 @@ mod tests {
         let added = [(Some("body"), true), (Some("body"), false)];
         assert_eq!(
             sweep_of(&["body", "body"], &added),
-            (1, vec!["body".into()])
+            (1, vec!["body".into()], vec![0, 1])
         );
         assert_eq!(
             sweep_of(&["body", "body"], &[(Some("body"), false)]),
-            (1, vec![])
+            (1, vec![], vec![0])
         );
     }
 
     #[test]
-    fn an_entry_it_cannot_read_or_match_is_left_and_kept() {
-        // Deleting would work, so a 0 here would mean it deleted an entry it could not check.
-        let added = [(None, true), (Some("url "), true)];
-        assert_eq!(sweep_of(&["url"], &added), (2, vec![]));
+    fn an_entry_it_cannot_read_or_match_is_left_and_never_deleted() {
+        let added = [(None, true), (Some("url "), true), (Some("url"), true)];
+        assert_eq!(sweep_of(&["url"], &added), (2, vec!["url".into()], vec![2]));
+    }
+
+    #[test]
+    fn it_looks_for_each_identical_copy() {
+        let texts = ["body".to_owned(), "body".to_owned()];
+        assert!(!all_deleted(&texts, &["body".to_owned()]));
+        assert!(all_deleted(&texts, &["body".to_owned(), "body".to_owned()]));
+        assert!(!all_deleted(&["url".to_owned()], &[]));
     }
 }

@@ -67,9 +67,11 @@ mise run e2e -- reads_the_planted_body
 
 All of them drive a real Chrome against the fake upstream (`crates/core/src/testkit.rs`). On
 Windows, each `ssoxy-ui` and `ssoxy-capture` run is then checked against clipboard history (Win+V),
-which `e2e/logon.ps1` turns on: the case fails if ssoxy warned about history or if history gained
-an entry during the run, since ssoxy deletes the browser's copies (the URL it typed, the body, the
-DevTools command) and nothing else in the VM copies. For `ssoxy-ui`:
+which `e2e/logon.ps1` turns on. Before the first run, the tests copy a canary and fail unless
+history lists it within 3 seconds, so a history that records nothing can't pass. After each run
+they list history for 3 seconds, since history can list a copy late, and fail if ssoxy warned
+about history or if an entry was added during the run: ssoxy deletes the browser's copies (the URL
+it typed, the body, the DevTools command), and nothing else in the VM copies. For `ssoxy-ui`:
 
 - `reads_the_planted_body` fetches `/plant` and asserts the proxy returns a 200 and the planted JSON,
   so the whole chain works: address bar, `view-source`, and the read back (the browser's copy and

@@ -80,7 +80,7 @@ fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
         cmd.arg("--attach");
     }
     #[cfg(windows)]
-    let since = std::time::SystemTime::now();
+    let since = history_check_start();
     let out = cmd
         .args([
             "--token-env",
@@ -245,10 +245,31 @@ fn foreground(pid: u32) {
     panic!("could not bring Chrome to the foreground for the attach-mode read");
 }
 
-/// Fail if ssoxy warned about clipboard history (Win+V), or if history kept an entry added since
-/// `since`, taken before the run. ssoxy deletes the browser's copies it read (the URL it typed, the
-/// body, the DevTools command) from history; e2e/logon.ps1 turns history on, and nothing else in
-/// the VM copies, so an entry added since is one ssoxy left there.
+/// How long [`assert_history_clean`] keeps listing after ssoxy exits, and how long the canary may
+/// take to show up: under load history listed a copy up to 1.7 s late (ADR 0007, "The clipboard").
+#[cfg(windows)]
+const HISTORY_LATE: Duration = Duration::from_secs(3);
+
+/// The time a run starts, for [`assert_history_clean`]. The first call also checks that clipboard
+/// history records a copy at all ([`history_records_a_copy`]): history that is on but records
+/// nothing, as on build 26100 with Suggested actions on, would otherwise pass every case.
+#[cfg(windows)]
+fn history_check_start() -> std::time::SystemTime {
+    static RECORDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // WinRT's Clipboard refuses a multithreaded apartment, so it runs on a thread of its own.
+    let records = RECORDS.get_or_init(|| std::thread::spawn(history_records_a_copy).join().is_ok());
+    assert!(
+        *records,
+        "clipboard history did not record a canary copy, so nothing would check what ssoxy leaves \
+         there; the first case's output says why"
+    );
+    std::time::SystemTime::now()
+}
+
+/// Fail if ssoxy warned about clipboard history (Win+V), or if history lists an entry added since
+/// `since` ([`history_check_start`]) within [`HISTORY_LATE`]. ssoxy deletes the browser's copies it
+/// read (the URL it typed, the body, the DevTools command) from history; e2e/logon.ps1 turns
+/// history on, and nothing else in the VM copies, so an entry added since is one ssoxy left there.
 #[cfg(windows)]
 fn assert_history_clean(since: std::time::SystemTime, stderr: &[u8]) {
     let stderr = String::from_utf8_lossy(stderr);
@@ -256,7 +277,6 @@ fn assert_history_clean(since: std::time::SystemTime, stderr: &[u8]) {
         !stderr.contains("clipboard history (Win+V)"),
         "ssoxy warned about clipboard history:\n{stderr}"
     );
-    // WinRT's Clipboard refuses a multithreaded apartment, so this lists it on a thread of its own.
     let left = std::thread::spawn(move || history_since(since))
         .join()
         .expect("list clipboard history");
@@ -267,22 +287,70 @@ fn assert_history_clean(since: std::time::SystemTime, stderr: &[u8]) {
     );
 }
 
-/// The texts of the clipboard history entries added at or after `since`. Call it on a new thread.
+/// Copy a canary text that is not excluded from history, wait for history to list it, then delete
+/// it. Panics if history is off or never lists it. Call it on a new thread.
 #[cfg(windows)]
-fn history_since(since: std::time::SystemTime) -> Vec<String> {
-    use windows::ApplicationModel::DataTransfer::{Clipboard, ClipboardHistoryItemsResultStatus};
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-    // SAFETY: makes this new thread a single-threaded apartment; no COM object exists on it yet.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-        .ok()
-        .expect("enter a single-threaded apartment");
+fn history_records_a_copy() {
+    use windows::ApplicationModel::DataTransfer::{Clipboard, DataPackage};
+    sta();
     assert!(
         Clipboard::IsHistoryEnabled().expect("ask whether clipboard history is on"),
-        "clipboard history is off, so nothing checks what ssoxy leaves there; e2e/logon.ps1 turns it on"
+        "clipboard history is off; e2e/logon.ps1 turns it on"
     );
+    let canary = format!("ssoxy-e2e-canary-{:?}", std::time::SystemTime::now());
+    let package = DataPackage::new().expect("make a data package");
+    package
+        .SetText(&windows::core::HSTRING::from(canary.as_str()))
+        .expect("put the canary in it");
+    Clipboard::SetContent(&package).expect("copy the canary");
+    Clipboard::Flush().expect("leave the canary on the clipboard");
+    let deadline = std::time::Instant::now() + HISTORY_LATE;
+    loop {
+        if let Some((_, _, entry)) = history_entries().into_iter().find(|e| e.1 == canary) {
+            let gone = Clipboard::DeleteItemFromHistory(&entry).expect("delete the canary");
+            assert!(gone, "clipboard history would not delete the canary");
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "clipboard history did not list a canary copy within {HISTORY_LATE:?}: is Suggested \
+             actions on? (e2e/logon.ps1 turns it off)"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The texts of the clipboard history entries added at or after `since`, listed until one shows up
+/// or [`HISTORY_LATE`] is up. Call it on a new thread.
+#[cfg(windows)]
+fn history_since(since: std::time::SystemTime) -> Vec<String> {
+    sta();
     // History stamps entries in 100 ns ticks since 1601.
     let since = since.duration_since(std::time::UNIX_EPOCH).unwrap();
     let since = 116_444_736_000_000_000 + (since.as_nanos() / 100) as i64;
+    let deadline = std::time::Instant::now() + HISTORY_LATE;
+    loop {
+        let added: Vec<String> = history_entries()
+            .into_iter()
+            .filter(|(at, ..)| *at >= since)
+            .map(|(_, text, _)| text)
+            .collect();
+        if !added.is_empty() || std::time::Instant::now() >= deadline {
+            return added;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Clipboard history's entries, each with its time stamp (the latest possible when it has none)
+/// and its text.
+#[cfg(windows)]
+fn history_entries() -> Vec<(
+    i64,
+    String,
+    windows::ApplicationModel::DataTransfer::ClipboardHistoryItem,
+)> {
+    use windows::ApplicationModel::DataTransfer::{Clipboard, ClipboardHistoryItemsResultStatus};
     let history = Clipboard::GetHistoryItemsAsync()
         .and_then(|listing| listing.join())
         .expect("list clipboard history");
@@ -294,12 +362,23 @@ fn history_since(since: std::time::SystemTime) -> Vec<String> {
         .Items()
         .expect("read the history entries")
         .into_iter()
-        .filter(|item| item.Timestamp().is_ok_and(|t| t.UniversalTime >= since))
         .map(|item| {
+            let at = item.Timestamp().map_or(i64::MAX, |t| t.UniversalTime);
             let text = item.Content().and_then(|c| c.GetTextAsync()?.join());
-            text.map_or_else(|e| format!("(no text: {e})"), |t| t.to_string())
+            let text = text.map_or_else(|e| format!("(no text: {e})"), |t| t.to_string());
+            (at, text, item)
         })
         .collect()
+}
+
+/// Make this thread a single-threaded apartment, which WinRT's Clipboard needs.
+#[cfg(windows)]
+fn sta() {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: called first thing on a new thread, before any COM object exists on it.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+        .ok()
+        .expect("enter a single-threaded apartment");
 }
 
 /// Where [`start_chrome`] keeps Chrome's stderr, inside the profile.

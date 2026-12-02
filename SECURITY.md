@@ -88,9 +88,11 @@ clipboard ([below](#the-screen-methods-on-linux-wayland)). What ssoxy does:
   of a second. A copy ssoxy has to take again stays longer: a partial body up to about a third of
   a second, and a DevTools command copied before its cookies showed about a second. ssoxy prints a
   warning when it cannot confirm that history kept no copy: an entry history would not delete, a
-  new entry it cannot read or match to a copy, a failed request, or no answer. Measured on a
-  Windows 11 desktop with a clipboard-only probe; the Windows end-to-end tests check with Chrome's
-  own copies that history keeps none.
+  new entry it cannot read or match to a copy (even one you copied yourself meanwhile, which it
+  leaves alone), a failed request, or no answer. Measured on a Windows 11 desktop with a
+  clipboard-only probe. The Windows end-to-end tests drive Chrome in a VM with history on: they
+  first check that history records a test copy, then fail if ssoxy warns or if history lists an
+  entry added during a run.
 - On Windows `ssoxy-capture` refuses to run while "Automatically sync text that I copy" is on for the
   cloud clipboard: Windows would upload the session cookies the moment DevTools copies them.
 - Its own placeholder writes are marked to stay out of clipboard history, the cloud clipboard and

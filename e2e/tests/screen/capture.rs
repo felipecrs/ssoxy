@@ -96,7 +96,7 @@ fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
     ]);
     let started = std::time::Instant::now();
     #[cfg(windows)]
-    let since = std::time::SystemTime::now();
+    let since = super::history_check_start();
     let out = Command::new(&bin)
         .args(&args)
         .env("SSOXY_TOKEN", "e2e-token")
