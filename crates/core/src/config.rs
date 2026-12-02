@@ -27,6 +27,17 @@ impl BrowserKind {
             Self::Vivaldi => "Vivaldi",
         }
     }
+
+    /// The browser's id, as `--browser` takes it: chrome, edge, ...
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Chrome => "chrome",
+            Self::Edge => "edge",
+            Self::Brave => "brave",
+            Self::Chromium => "chromium",
+            Self::Vivaldi => "vivaldi",
+        }
+    }
 }
 
 /// The method-independent `run` arguments: the target, how the child is wired to the proxy, and the
@@ -45,6 +56,11 @@ pub struct RunArgs {
     /// in `Authorization`: as `Bearer <secret>`, another `<scheme> <secret>`, or the Basic password.
     #[arg(long = "token-env", value_name = "VAR")]
     pub token_env: String,
+    /// Pass on requests that carry no `Authorization` at all, without your session: no cookies, and
+    /// the site's `Set-Cookie` is dropped. For a command that calls a public endpoint, such as a
+    /// status check, without the token. A wrong token is still refused.
+    #[arg(long)]
+    pub allow_anonymous: bool,
     /// URL opened in the browser when you need to log in: at start without a session, or when it
     /// expires (default: the target).
     #[arg(long)]
@@ -52,6 +68,9 @@ pub struct RunArgs {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
+    /// Set by `mcp`, not a flag: the command is its bridge to a remote MCP server.
+    #[arg(skip)]
+    pub bridge: bool,
     /// Local port for the proxy; 0 picks a free one.
     #[arg(long, default_value_t = 0)]
     pub port: u16,
@@ -136,7 +155,15 @@ fn parse_env(s: &str) -> Result<(String, String), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_target;
+    use super::{BrowserKind, parse_target};
+    use clap::ValueEnum;
+
+    #[test]
+    fn browser_id_is_the_name_browser_takes() {
+        for b in BrowserKind::value_variants() {
+            assert_eq!(b.id(), b.to_possible_value().unwrap().get_name());
+        }
+    }
 
     #[test]
     fn target_must_be_an_http_url_and_a_bare_host_gets_a_hint() {

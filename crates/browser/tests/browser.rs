@@ -177,15 +177,23 @@ fn browser_makes_the_requests() {
     let login = format!("{}/login", up.origin());
     let (_browser, mut session) = debuggable_browser(&exe, dir.path(), &login);
     wait_for_login(&mut session);
+    // A double-submit CSRF cookie, which a write copies into its header and a read does not.
+    let xsrf =
+        json!({ "cookies": [{ "name": "XSRF-TOKEN", "value": "x%3Dy", "url": up.origin() }] });
+    let t = Duration::from_secs(10);
+    session.call("Storage.setCookies", xsrf, t).unwrap();
 
     // Through the tab already on the site: the browser attaches its own cookies.
-    assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), &[]));
+    let get = run_probe(&up, &exe, dir.path(), &[]);
+    assert_session_reached_upstream(&get);
+    assert_eq!(echoed(&get)["csrf"], json!({}));
     let rpc = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
     let post = echoed(&run_probe(&up, &exe, dir.path(), &["--data", rpc]));
     assert_eq!(post["method"], "POST");
     assert_eq!(post["body"], rpc);
     let sid = format!("sid={}", common::SESSION_VALUE);
     assert!(post["cookie"].as_str().unwrap().contains(&sid), "{post}");
+    assert_eq!(post["csrf"], json!({ "x-xsrf-token": "x=y" }), "{post}");
 
     // Requests in flight at the same time share the one connection, and each caller gets its own
     // answer back.

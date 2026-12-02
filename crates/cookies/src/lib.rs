@@ -71,7 +71,7 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
         None => bail!("target URL has no host"),
     };
     let hints = domain_hints(&host);
-    let browser = browser_id(src.browser);
+    let browser = src.browser.id();
     // The report groups cookies per profile (every installation of the browser, such as Beta and
     // Dev channels) and lists what failed for each, which the errors below are built from.
     let report = rookie_cookies::browser_report(browser, None, Some(hints))
@@ -224,16 +224,6 @@ fn map_rookie(c: &rookie_cookies::enums::Cookie) -> Cookie {
         http_only: c.http_only,
         expires: c.expires.map(|e| e as i64),
         partition_key: None,
-    }
-}
-
-fn browser_id(kind: BrowserKind) -> &'static str {
-    match kind {
-        BrowserKind::Chrome => "chrome",
-        BrowserKind::Edge => "edge",
-        BrowserKind::Brave => "brave",
-        BrowserKind::Chromium => "chromium",
-        BrowserKind::Vivaldi => "vivaldi",
     }
 }
 

@@ -1,10 +1,11 @@
 //! `ssoxy-cookies`: the cookie-database method binary. Parse its CLI, build the rookie cookie
 //! source, and hand off to core. The friendly default among ssoxy's per-method binaries.
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use ssoxy_cookies::{RookieSource, SourceArgs};
 use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
+use ssoxy_core::run::runtime;
 use std::sync::Arc;
 
 #[derive(Parser, Debug)]
@@ -67,11 +68,7 @@ fn main() -> std::process::ExitCode {
 fn dispatch(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Cookies(src) => {
-            let found = ssoxy_cookies::load_for(&src.target, &src)?;
-            eprintln!("ssoxy: from {}", found.profile);
-            for name in found.cookies.iter().map(|c| &c.name) {
-                println!("{name}");
-            }
+            ssoxy_cookies::load_for(&src.target, &src)?.print_names();
             Ok(0)
         }
         Command::Run(cmd) => {
@@ -91,13 +88,6 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
-}
-
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("starting tokio runtime")
 }
 
 #[cfg(test)]
