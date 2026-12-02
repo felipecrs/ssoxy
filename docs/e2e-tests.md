@@ -1,18 +1,20 @@
 # End-to-end tests
 
 The tests in `e2e/` run the real `ssoxy-ui` and `ssoxy-capture` binaries against the fake upstream
-and drive a real Chrome. For `ssoxy-ui` they check the clipboard read from the outside: navigate the
-address bar to `view-source:<url>`, copy the body with the browser's own select-all, and read it back
-through the proxy. For `ssoxy-capture` they check the DevTools capture: copy the page's request as
-cURL, read the `Cookie` header off the clipboard, and replay it. The other methods' browser
+and drive a real Chrome. For `ssoxy-ui` they check the body read from the outside: navigate the
+address bar to `view-source:<url>`, read the body back (copied with the browser's own select-all on
+Windows and macOS, read over AT-SPI on Linux), and check it through the proxy. For `ssoxy-capture`
+they check the DevTools capture: read the page's request in DevTools (copied as cURL on Windows and
+macOS, from the Headers pane on Linux), take its `Cookie` header, and replay it. The other methods' browser
 end-to-end tests live with their crates and run in the normal suite; this harness is only for the
 screen methods, which need a real desktop.
 
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
 `cargo build` never touches them and their dependencies stay out of every shipping binary. The screen
-read launches Chrome and injects `Ctrl+L` / `Ctrl+A` / `Ctrl+C` (Cmd on macOS), so it steals keyboard
-focus and needs an interactive desktop: Windows in a VM, macOS on a hosted runner
-([below](#macos)), or a Wayland desktop in a container on Linux ([below](#linux-wayland)). The tests refuse to run unless `CI` is set, so a stray
+read launches Chrome and injects keys (`Ctrl+L`, plus `Ctrl+A` / `Ctrl+C` on Windows and macOS, Cmd
+on macOS), so it steals keyboard focus and needs an interactive desktop: Windows in a VM, macOS on a
+hosted runner ([below](#macos)), or a Wayland desktop in a container on Linux
+([below](#linux-wayland)). The tests refuse to run unless `CI` is set, so a stray
 `cargo test -p ssoxy-e2e` on your desktop cannot hijack your keyboard.
 
 ## How it works
@@ -66,7 +68,8 @@ All of them drive a real Chrome against the fake upstream (`crates/core/src/test
 `ssoxy-ui`:
 
 - `reads_the_planted_body` fetches `/plant` and asserts the proxy returns a 200 and the planted JSON,
-  so the whole chain works: address bar, `view-source`, the browser's copy, the clipboard read.
+  so the whole chain works: address bar, `view-source`, and the read back (the browser's copy and
+  the clipboard on Windows and macOS, the page over AT-SPI on Linux).
 - `reports_logged_out_when_the_page_redirects_away` fetches `/redirect`, which bounces to `/echo`, a
   different resource that itself returns valid JSON. The settled-URL guard must notice the browser
   left the requested page and report a logged-out 401, never pass `/echo`'s body off as the answer.

@@ -4,14 +4,16 @@
 //!
 //! The cookie DB method reads the browser's store behind the user's back; this one gets the same
 //! cookies from the browser's own UI. It opens the capture URL in a browser window, opens DevTools
-//! on the Network panel, reloads, and uses DevTools' "Copy as cURL (bash)" on the page's request.
-//! DevTools builds that command from the headers the browser actually sent, so the `Cookie` header
-//! in it includes `HttpOnly` cookies, which page script can never see. The command is read off the
-//! clipboard, checked to be for the capture URL's site, and its cookies handed to core, which replays
-//! them for every method, headers and body (unlike `ssoxy-ui`, which is GET only).
+//! on the Network panel, reloads, and reads the page's request as DevTools shows it: on Windows and
+//! macOS through "Copy as cURL" and the clipboard, on Linux from the Headers pane over
+//! AT-SPI. DevTools shows the headers the browser actually sent, so the `Cookie` header includes
+//! `HttpOnly` cookies, which page script can never see. The request is checked to be for the
+//! capture URL's site, and its cookies handed to core, which replays them for every method, headers
+//! and body (unlike `ssoxy-ui`, which is GET only).
 //!
 //! It captures what the browser sends to the page the capture URL leads to, nothing more: cookies
-//! scoped to another path are missed, which is why the capture URL can be set. Windows and macOS.
+//! scoped to another path are missed, which is why the capture URL can be set. Windows, macOS and
+//! Linux (Wayland).
 pub mod capture;
 pub mod curl;
 
