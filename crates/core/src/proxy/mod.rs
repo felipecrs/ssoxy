@@ -1020,6 +1020,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rotation_that_changes_no_token_is_tried_once() {
+        let (proxy, _dir, site) = grafana("stuck").await;
+        // Grafana answers 2xx but sets no cookie, so the retry still gets `session.token.rotate`.
+        let call = get(&proxy, "/grafana/api/search");
+        let (status, body) = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("the call kept rotating");
+        assert_eq!(status, 401);
+        assert!(body.contains("session_expired"), "{body}");
+        assert_eq!(site.rotations.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn another_401_rotates_nothing() {
         let (proxy, _dir, site) = grafana("stale").await;
         let (status, body) = get(&proxy, "/always401").await;

@@ -195,12 +195,14 @@ async fn serve(
         // Grafana under the sub path `/grafana`, with a session token due for rotation: its API
         // answers 401 `session.token.rotate` until the rotate endpoint swaps `grafana_session` for
         // `fresh`, and `fresh` for `fresher`. The swap takes a moment, so concurrent 401s overlap
-        // it, and a session `gone` cannot be rotated.
+        // it. A session `gone` cannot be rotated, and rotating `stuck` succeeds but sets no cookie.
         (&Method::POST, "/grafana/api/user/auth-tokens/rotate") => {
             rotations.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(200)).await;
             if h(&req, header::COOKIE).contains("grafana_session=gone") {
                 body(StatusCode::UNAUTHORIZED, r#"{"message":"Unauthorized"}"#)
+            } else if h(&req, header::COOKIE) == "grafana_session=stuck" {
+                body(StatusCode::OK, "{}")
             } else {
                 let next = match h(&req, header::COOKIE) {
                     "grafana_session=fresh" => "fresher",
