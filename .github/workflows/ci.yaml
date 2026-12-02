@@ -48,11 +48,11 @@ jobs:
       - if: runner.os == 'Windows'
         run: mise exec -- cargo clippy --locked -p ssoxy-e2e -p xtask --all-targets
 
-  # One release asset per method per target, named `ssoxy-<method>-<target>.<ext>`. The packslip jobs
-  # below sign one manifest per method, from which mise's packslip backend picks the asset for the
+  # One release asset per method per target, named `ssoxy-<method>-<target>.<ext>`. The packslip job
+  # below signs one manifest per method, from which mise's packslip backend picks the asset for the
   # user's OS and architecture (packslip reads them from the target triple). Adding a method is one
-  # entry in the `methods` list below and one in the packslip matrix; the target matrix and the
-  # release job stay as they are.
+  # entry in `METHODS` below and one in the packslip matrix; the target matrix and the release job
+  # stay as they are.
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: ci
@@ -68,6 +68,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
+      # The method binaries. `cargo build` builds the whole workspace, so each is in
+      # target/<triple>/release.
+      METHODS: ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui ssoxy-capture
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -93,17 +96,14 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          for bin in ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui ssoxy-capture; do
+          for bin in $METHODS; do
             codesign --force --sign - "target/${{ matrix.target }}/release/$bin"
           done
       - name: Package each method binary
         shell: bash
         run: |
-          # Add a method by listing its binary name here. `cargo build` above already built the
-          # whole workspace, so every method's binary is in target/<triple>/release.
-          methods="ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui ssoxy-capture"
           cd "target/${{ matrix.target }}/release"
-          for bin in $methods; do
+          for bin in $METHODS; do
             asset="${bin}-${{ matrix.target }}"
             if [ "$RUNNER_OS" = Windows ]; then
               7z a "$GITHUB_WORKSPACE/${asset}.zip" "${bin}.exe"
@@ -118,13 +118,15 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    # After packslip, so the release goes up with its signed bundles or not at all.
+    needs: [build, packslip]
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release and upload its assets
       id-token: write # Sigstore OIDC for the build-provenance attestation
       attestations: write # record the attestation on the repository
     steps:
+      # The archives and the packslip bundles (`packslip.ssoxy-<method>.sigstore.json`).
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
@@ -165,13 +167,18 @@ jobs:
           files: |
             ssoxy-*
             SHA256SUMS
+            packslip.*.sigstore.json
 
   # A signed packslip per method: a manifest of that method's assets (digest, platform, executable)
   # signed keylessly with this workflow's identity, which mise's packslip backend verifies against
   # this repository before it installs anything. Each method is its own packslip project,
   # `github.com/<owner>/<repo>/<method>`, so one install names one binary. This job may sign but
-  # cannot change the release (`contents: read`); `packslip-publish` uploads the bundles. See
+  # cannot change the release (`contents: read`); the release job uploads the bundles. See
   # https://packslip.dev/docs/publishing/#keep-the-action-away-from-release-write-access.
+  # mise remembers the signer (this workflow file) and that every archive links provenance (the
+  # release job's attestation). Renaming this file, signing from another one, or dropping that
+  # attestation makes mise refuse the next release for every existing user. See
+  # https://packslip.dev/docs/trust/#no-downgrade-and-approvals.
   packslip:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
@@ -187,6 +194,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: assets-*
           merge-multiple: true
           path: dist
       # The action's code decides what gets signed, so it is pinned to a commit, as packslip's docs
@@ -205,24 +213,3 @@ jobs:
           name: packslip-${{ matrix.method }}
           path: ${{ steps.packslip.outputs.bundle }}
           if-no-files-found: error
-
-  packslip-publish:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [release, packslip]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write # upload the bundles to the release
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: packslip-*
-          merge-multiple: true
-          path: packslip
-      - name: Upload the signed bundles
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          ls packslip
-          gh release upload "$GITHUB_REF_NAME" packslip/packslip.*.sigstore.json \
-            --repo "$GITHUB_REPOSITORY" --clobber

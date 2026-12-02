@@ -80,9 +80,11 @@ Adding another cookie method is a `CookieSource` plus a thin `main`, not a secon
 
 ## Consequences
 
-- Packaging is per method. Each binary ships as `ssoxy-<method>-<target>.<ext>`. mise's github
-  backend picks the right asset by a `matching` substring (the method) and the target triple (the
-  OS and architecture). Adding a method is one crate and one entry in the CI packaging list.
+- Packaging is per method. Each binary ships as `ssoxy-<method>-<target>.<ext>`, and each method is
+  its own [packslip](https://packslip.dev) project, `github.com/felipecrs/ssoxy/<method>`, whose
+  signed manifest lists that method's archives. mise's packslip backend picks the archive for the
+  user's OS and architecture from it. Adding a method is one crate, one entry in the CI `METHODS`
+  list and one in its packslip matrix.
 - The shared test harness (a fake session-protected upstream and the hidden `probe` client) lives in
   core behind a `testkit` feature. Every method's end-to-end tests drive that same fake server. The
   browser-backed methods launch a real browser on a throwaway profile to reach it, so those tests
