@@ -181,7 +181,30 @@ the browser over the accessibility bus (AT-SPI). See
 
 ## Release integrity
 
-Each release asset on GitHub carries a build-provenance attestation: a Sigstore keyless record,
+Each release since v0.3.1 publishes a signed [packslip](https://packslip.dev) per method,
+`packslip.ssoxy-<method>.sigstore.json`: a manifest of that method's archives with their digests and
+platforms, signed keylessly by this repository's release workflow and logged in Sigstore's Rekor.
+mise's packslip backend, the install path the README gives, verifies it against this repository and
+checks the download's digest before it unpacks anything, so a replaced archive fails the install
+whatever `SHA256SUMS` says. It also remembers the repository it first installed from, by its ID
+(1475058242, in `mise packslip pins --json`), and refuses a later release signed elsewhere; run
+`mise lock` and commit `mise.lock` to carry that to other machines.
+
+With the packslip CLI you can check a download by hand. `--pin` makes it refuse a manifest signed by
+any other repository, including one that takes this repository's name later, as long as you keep
+your own copy of the fingerprint. `ps1_5cehwyp2ie72heizvy5yvxdo2i` is this repository's, the same for
+every method:
+
+```sh
+packslip verify packslip.ssoxy-cookies.sigstore.json \
+  --pin ps1_5cehwyp2ie72heizvy5yvxdo2i \
+  --artifact ssoxy-cookies-x86_64-unknown-linux-gnu.tar.gz
+```
+
+Then check that its `ok:` line names `github.com/felipecrs/ssoxy/ssoxy-cookies` and the version you
+meant: one repository signs every method, so the signature alone does not tell them apart.
+
+Each archive on GitHub also carries a build-provenance attestation: a Sigstore keyless record,
 signed through GitHub's OIDC identity with no private key to guard, that ties the exact archive to
 the workflow run and the commit that built it. Verify a download before you trust it:
 
@@ -189,10 +212,10 @@ the workflow run and the commit that built it. Verify a download before you trus
 gh attestation verify ssoxy-cookies-x86_64-unknown-linux-gnu.tar.gz -R felipecrs/ssoxy
 ```
 
-Every release also publishes `SHA256SUMS` with each asset's digest.
+Every release also publishes `SHA256SUMS` with each archive's digest.
 
-Platform code-signing is a documented later option, not part of the 0.1.x releases: it needs paid
-certificates ssoxy does not have, and the attestation and checksums above already cover integrity.
+Platform code-signing is a documented later option: it needs paid certificates ssoxy does not have,
+and the packslips, attestations and checksums above already cover integrity.
 
 - macOS: the binaries are ad-hoc signed only, which gives them a designated requirement whose value
   is the hash of one build, so the Keychain prompt recurs after each update (see above). A Developer

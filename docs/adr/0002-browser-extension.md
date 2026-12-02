@@ -1,7 +1,7 @@
 # ADR 0002: Get cookies from the running browser through a companion extension
 
-Status: proposed (2026-11-28). Experimental, kept on its own branch until the extension can be
-reviewed.
+Status: proposed (2026-11-28), then merged. It has shipped as the `ssoxy-extension` method since
+v0.1.0.
 
 ## Context
 
@@ -119,10 +119,11 @@ and the user reloads it.
 An extension that combines `cookies`, host access and `nativeMessaging` to give cookies to a
 local program is exactly what store reviewers and security teams look hardest at. Until it
 passes a store review or a company's own review, the only way to use it is to load it unpacked
-in developer mode, which many companies turn off by policy. That is why it lives on its own
-branch for now. The trade-off is still better than the alternative: a reviewer can read about
-two hundred lines of extension code and a host manifest, and can approve or block each piece
-by policy, while reading the database needs either a closed browser or SYSTEM impersonation.
+in developer mode, which many companies turn off by policy. That is why it ships as a method
+of its own that the user opts into. The trade-off is still better than the alternative: a
+reviewer can read about two hundred lines of extension code and a host manifest, and can approve
+or block each piece by policy, while reading the database needs either a closed browser or SYSTEM
+impersonation.
 
 ## Alternatives considered
 

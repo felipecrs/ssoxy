@@ -4,8 +4,10 @@
 //! VM, building its image first if there isn't one. On Windows it drives Docker through WSL; on Linux
 //! it uses the system Docker directly. It builds `ssoxy-ui`, `ssoxy-capture` and the tests itself,
 //! unless `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE_EXE` and `SSOXY_E2E_TEST_EXE` point at prebuilt
-//! Windows binaries, which is how CI passes in exes cross-built on a Windows runner. See
-//! docs/e2e-tests.md.
+//! Windows binaries, which is how CI passes in exes cross-built on a Windows runner.
+//!
+//! `cargo xtask e2e-wayland <gnome|kde> [test arguments]` runs the same tests in a Wayland desktop
+//! container. See docs/e2e-tests.md.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
