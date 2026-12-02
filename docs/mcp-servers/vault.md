@@ -12,7 +12,7 @@ object that Vault's Go client adds to every request
 ([`NewClient`](https://github.com/hashicorp/vault/blob/api/v1.23.0/api/client.go#L669-L692)). So
 the configurations below start the server through a one-line shell that puts ssoxy's token there.
 
-<!-- TODO: drop the shell once ssoxy can write its token into an --env value. -->
+<!-- TODO: drop the shell once https://github.com/felipecrs/ssoxy/issues/57 is fixed and released. -->
 
 ## MCP host configuration
 
@@ -96,13 +96,8 @@ mcp` connects to it as to any [remote MCP server](../../README.md#remote-mcp-ser
 
 The server then calls Vault with the token it was deployed with (its `VAULT_TOKEN`), the same for
 everyone who gets past IAP: `ssoxy-cookies mcp` can't send a token of your own in `X-Vault-Token`.
-
-ssoxy's bridge sends the site's origin in an `Origin` header, and the server's default `strict`
-CORS mode refuses any origin it doesn't list with `403 Origin not allowed`. Until that changes, the
-deployment needs its own origin in `MCP_ALLOWED_ORIGINS`, such as
-`MCP_ALLOWED_ORIGINS=https://vault-mcp.example.com`.
-
-<!-- TODO: drop the MCP_ALLOWED_ORIGINS paragraph once https://github.com/felipecrs/ssoxy/pull/42 is merged: its bridge sends no Origin. -->
+The server's default `strict` CORS mode refuses requests whose `Origin` it doesn't list. ssoxy's
+bridge sends no `Origin`, so the default works.
 
 ## What was tested
 
@@ -113,11 +108,11 @@ oauth2-proxy standing in for Google IAP. The token's policy reads, writes and li
 
 | Scenario | What it does | Result |
 |---|---|---|
-| `vault` | `vault-mcp-server stdio` through `ssoxy-cookies run`: list mounts and secrets, read, write and read back, read a denied path; then log out of IAP in the browser, call again, log in again | works. The denied read returns Vault's `permission denied`, and ssoxy doesn't take it for an expired session. After the logout, see [When the session ends](#when-the-session-ends); the same ssoxy works again about 26 s after the new login |
-| `vault-mcp` | the same tools from `vault-mcp-server streamable-http` behind IAP, through `ssoxy-cookies mcp` | works with `MCP_ALLOWED_ORIGINS` set (see above); without it, every call fails with `403 Origin not allowed`. With [PR #42](https://github.com/felipecrs/ssoxy/pull/42)'s build, it works without it. After the logout, the call fails with ssoxy's message to log in, and works again about 27 s after the new login |
-| `vault-cli` | `vault kv get`, `put`, `list` and a denied read through `ssoxy-cookies run`, then `vault login -method=oidc` through ssoxy, against Dex | works. The token from the OIDC login reads the lab's secrets |
+| `vault` | `vault-mcp-server stdio` through `ssoxy-cookies run`: list mounts and secrets, read, write and read back, read a denied path; then log out of IAP in the browser, call again, log in again | works. The denied read returns Vault's `permission denied`, and ssoxy doesn't take it for an expired session. After the logout, the tool returns ssoxy's message to log in (see [When the session ends](#when-the-session-ends)), and the same ssoxy works again about 25 s after the new login |
+| `vault-mcp` | the same tools from `vault-mcp-server streamable-http` behind IAP, with its default CORS, through `ssoxy-cookies mcp` | works. After the logout, the call fails with ssoxy's message to log in, and works again about 22 s after the new login |
+| `vault-cli` | `vault kv get`, `put`, `list` and a denied read through `ssoxy-cookies run`; the same read without the `VAULT_HEADERS` shell; `vault login -method=oidc` through ssoxy, against Dex; a read after logging out of IAP | works. Without the shell, the CLI prints ssoxy's refusal. The token from the OIDC login reads the lab's secrets. After the logout, the CLI prints ssoxy's message to log in |
 
-The 26 to 27 seconds after a new login are Chromium writing the new cookie to disk, as in the other
+The 20 to 25 seconds after a new login are Chromium writing the new cookie to disk, as in the other
 labs (see [Grafana](grafana.md#the-first-30-seconds-after-you-log-in)).
 
 Without the `VAULT_HEADERS` shell, nothing reaches Vault. The `vault-no-authorization` scenario
@@ -125,20 +120,19 @@ recorded this:
 
 | Setup | What the client said |
 |---|---|
-| ssoxy's token in `VAULT_TOKEN` (`--token-env VAULT_TOKEN`) | `Code: 403. Errors:` (ssoxy's `bad_token`, with its message dropped) |
+| ssoxy's token in `VAULT_TOKEN` (`--token-env VAULT_TOKEN`) | `Code: 403. Errors: * ssoxy: missing or wrong token: send the value of the --token-env variable in Authorization, …` |
 | your Vault token in `VAULT_TOKEN`, ssoxy's token unused | the same, for the CLI and `vault-mcp-server` |
-| `--allow-anonymous` (PR #42's build) | `Code: 401. Raw Message: Unauthorized`: the request goes without cookies, and IAP refuses it |
+| `--allow-anonymous` | `Code: 401. Raw Message: Unauthorized`: the request goes without cookies, and IAP refuses it |
 | ssoxy's token as the password in `VAULT_ADDR` (`http://ssoxy:<token>@127.0.0.1:<port>`) | works, since Go sends it as Basic auth. But Vault's client prints the full URL in every error, token included, so don't use it |
 
 ## When the session ends
 
 When the IAP session ends, ssoxy prints that it expired, opens the login page in your browser, and
-answers 401 with a JSON error. Vault's client reads only the
-`errors` list of an error body, so the model sees just the status, as `Code: 401. Errors:` with
-nothing after it. Log in again and retry; the MCP server doesn't need a restart.
+answers 401 with a JSON error. Vault's client prints the `errors` list of that error, so the model
+reads `Code: 401. Errors: * ssoxy: the session for https://vault.example.com expired; log in at …
+in your browser, then retry`. Log in again and retry; the MCP server doesn't need a restart.
 
-Through `ssoxy-cookies mcp`, the model sees ssoxy's own message instead: the call fails with "the
-session for https://vault-mcp.example.com expired; log in at … in your browser, then retry".
+Through `ssoxy-cookies mcp`, the call fails with the same message from ssoxy itself.
 
 A denied path is different: Vault answers `403` with a JSON body, which ssoxy passes on as it is,
 so the model reads Vault's `permission denied`.

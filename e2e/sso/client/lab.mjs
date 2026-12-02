@@ -56,9 +56,9 @@ const VAULT = {
   loggedIn: async (page, site) => (await page.status(`${site.url}/v1/sys/health`)) === 200,
   mcp: (url) => [...vaultEnv(url), '--', ...withSsoxyToken(['vault-mcp-server', 'stdio'])],
   probe: ['read_secret', { mount: 'secret', path: 'lab/database' }, 'lab-db-password'],
-  // Vault's client keeps only the "errors" list of an error body, so ssoxy's JSON message never
-  // reaches the model: the status code is all that is left of it.
-  expiredAnswer: /Code: 401\b/,
+  // Vault's client prints only the "errors" list of an error body, where ssoxy puts its message,
+  // and `ssoxy-cookies mcp` answers with the message alone: the session_expired code shows in neither.
+  expiredAnswer: /session for \S+ expired; log in/,
   useTools: useVaultTools,
   ready: waitForVault,
 };
@@ -66,8 +66,6 @@ const VAULT = {
 // through `ssoxy-cookies mcp`.
 const VAULT_MCP = {
   ...VAULT,
-  // ssoxy answers the call itself, with its message as a JSON-RPC error.
-  expiredAnswer: /session for \S+ expired; log in/,
   loggedIn: async (page, site) => (await page.status(`${site.url}/health`)) === 200,
   ssoxy: (site) => ['mcp', `${site.url}/mcp`, '--browser', 'chromium'],
 };
@@ -588,8 +586,8 @@ async function toolsAndExpiry(site) {
     const expired = await mcp.probe();
     log(`  after logging out, the tool answered: ${expired.text.slice(0, 200).replaceAll('\n', ' ')}`);
     // ssoxy answers with its JSON error: argocd-mcp (which ignores the status code) returns it as a
-    // result, and mcp-grafana as an error. Either way, the text carries it, unless the app says
-    // what is left of it.
+    // result, and mcp-grafana as an error. Either way, the text carries it, in the form the app
+    // names when its client shows only part of it.
     const told =
       site.app.expiredAnswer?.test(expired.text) ??
       (expired.text.includes('session_expired') && expired.text.includes('log in'));
@@ -798,8 +796,9 @@ const ssoxyRun = (site, ssoxyArgs, command, options) =>
 
 /**
  * The vault CLI through `ssoxy-cookies run`, with ssoxy's token in VAULT_HEADERS: a read, a write, a list,
- * and a read Vault's policy denies. Then `vault login -method=oidc` through ssoxy against Dex, finished
- * in the same Chromium, must give a token that reads the lab's secrets.
+ * and a read Vault's policy denies; without VAULT_HEADERS, the CLI must print ssoxy's refusal. Then
+ * `vault login -method=oidc` through ssoxy against Dex, finished in the same Chromium, must give a token
+ * that reads the lab's secrets. Last, after logging out, the CLI must print ssoxy's word to log in.
  */
 async function vaultCli(site) {
   const page = await browser.page();
@@ -819,6 +818,10 @@ async function vaultCli(site) {
   check(denied.code !== 0 && denied.stderr.includes('permission denied'), `vault kv get secret/admin/root: ${outcome(denied)}`);
   check(!/expired: log in/.test(denied.stderr), "ssoxy took Vault's permission denied for an expired session");
   log('  vault kv get, put and list worked');
+  // Without the VAULT_HEADERS shell, ssoxy refuses the call, and Vault's client prints why.
+  const refused = await ssoxyRun(site, vaultEnv(site.url), ['vault', 'kv', 'get', 'secret/lab/database']);
+  log(`  without ssoxy's token: ${outcome(refused)}`);
+  check(refused.stderr.includes('ssoxy: missing or wrong token'), `vault kv get without ssoxy's token: ${outcome(refused)}`);
 
   // `vault login -method=oidc` prints Dex's URL, listens on localhost:8250 for the browser to come
   // back from Dex, and trades the code for a Vault token, all its calls to Vault going through ssoxy.
@@ -850,7 +853,13 @@ async function vaultCli(site) {
   const oidc = await ssoxyRun(site, vaultEnv(site.url, token), withSsoxyToken(['vault', 'kv', 'get', '-format=json', 'secret/lab/database']));
   check(oidc.code === 0 && oidc.stdout.includes('lab-db-password'), `vault kv get with the OIDC token: ${outcome(oidc)}`);
   log('  vault login -method=oidc through ssoxy gave a token that reads the lab secrets');
-  return { denied: outcome(denied) };
+
+  // Logged out of the IAP, the CLI prints ssoxy's word to log in.
+  await page.goto(`${site.url}${site.logout}`);
+  const expired = await kv('get', 'secret/lab/database');
+  log(`  after logging out: ${outcome(expired)}`);
+  check(/Code: 401[\s\S]*session for \S+ expired; log in/.test(expired.stderr), `vault kv get after logging out: ${outcome(expired)}`);
+  return { denied: outcome(denied), refused: outcome(refused), expired: outcome(expired) };
 }
 
 /**

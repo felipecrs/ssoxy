@@ -142,12 +142,13 @@ fn origin_of(u: &Url) -> String {
 /// One of ssoxy's own answers, never the site's. JSON when the client takes it, since API clients
 /// parse an error body as JSON and report a parse error for text: mcp-grafana's go-openapi client
 /// reads it into Grafana's `{"message": ...}` error, and argocd-mcp calls `response.json()` on
-/// every answer. `code` names the error for programs; `msg` is for people.
+/// every answer. Vault's Go client prints only an `errors` list (`api.ResponseError`), so `msg` goes
+/// there too. `code` names the error for programs; `msg` is for people.
 fn answer(json: bool, status: StatusCode, code: &str, msg: &str) -> Response<RespBody> {
     let (content_type, body) = match json {
         true => (
             "application/json",
-            serde_json::json!({ "error": code, "message": msg }).to_string(),
+            serde_json::json!({ "error": code, "message": msg, "errors": [msg] }).to_string(),
         ),
         false => ("text/plain; charset=utf-8", format!("{msg}\n")),
     };
@@ -1002,6 +1003,16 @@ mod tests {
             };
             assert!(msg.contains("log in at http://app.test/"), "{msg}");
         }
+    }
+
+    #[tokio::test]
+    async fn vault_clients_find_ssoxy_s_message_in_errors() {
+        // Vault's Go client prints only the `errors` list of an error body, so without it the model
+        // read "Code: 401. Errors:" and nothing more.
+        let resp = answer(true, StatusCode::UNAUTHORIZED, "session_expired", "log in");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["errors"], serde_json::json!(["log in"]));
     }
 
     #[test]

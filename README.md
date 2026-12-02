@@ -257,9 +257,10 @@ a minute after their last read), with no restart. [ADR 0001](docs/adr/0001-proce
 ssoxy is a wrapper you run per command and not a background service.
 
 That `401` and ssoxy's other answers of its own are JSON, such as
-`{"error": "session_expired", "message": "ssoxy: the session for … expired; log in at …"}`, for a
-client that accepts JSON or sends no `Accept`, and plain text otherwise. API clients read error
-bodies as JSON, so the message reaches the model instead of a parse error.
+`{"error": "session_expired", "message": "ssoxy: the session for … expired; log in at …", "errors": ["ssoxy: …"]}`,
+for a client that accepts JSON or sends no `Accept`, and plain text otherwise. API clients read
+error bodies as JSON, so the message reaches the model instead of a parse error. `errors` repeats
+it for Vault's client, which prints only that list.
 
 For a remote MCP server behind a browser login, `mcp` runs ssoxy's own MCP client against
 the proxy; see [Remote MCP servers](#remote-mcp-servers).

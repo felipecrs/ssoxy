@@ -425,9 +425,8 @@ image gets a `vault` stage with the CLI and the MCP server, so the other labs do
 550 MB CLI. `vault-mcp` is the same MCP server deployed over Streamable HTTP behind the IAP
 stand-in, at `https://vault-mcp.lab.test/mcp`, with the agent token in its environment. It listens
 beyond localhost only with a TLS certificate of its own, so it shares Caddy's network namespace and
-listens on localhost there, and it lists its own origin in `MCP_ALLOWED_ORIGINS`, since ssoxy's
-bridge sends one (until [PR #42](https://github.com/felipecrs/ssoxy/pull/42)). CI runs the default
-scenarios as a third job of the e2e-sso workflow.
+listens on localhost there. It keeps its default strict CORS, which works because ssoxy's bridge
+sends no `Origin`. CI runs the default scenarios as a third job of the e2e-sso workflow.
 
 Vault's clients send Vault's token in `X-Vault-Token` and nothing in `Authorization`, where ssoxy
 wants its per-run token, so the lab starts them through `sh -c` with `VAULT_HEADERS` set to
@@ -439,14 +438,14 @@ The default scenarios:
   secrets under `secret/lab`, reads one, writes one and reads it back. A read of `secret/admin/root`
   must come back as Vault's own `permission denied`, without ssoxy saying to log in. Then the
   `toolsAndExpiry` check: sign out of the IAP stand-in in the browser, and the same ssoxy must work
-  again after a new login. Vault's client drops ssoxy's JSON message, so the call after the logout
-  must only come back as a 401.
-- `vault-mcp` does the same through `ssoxy-cookies mcp https://vault-mcp.lab.test/mcp`, where the
-  call after the logout must fail with ssoxy's message.
+  again after a new login. The call after the logout must carry ssoxy's message to log in, which
+  Vault's client prints from the `errors` list of ssoxy's JSON error.
+- `vault-mcp` does the same through `ssoxy-cookies mcp https://vault-mcp.lab.test/mcp`.
 - `vault-cli` runs `vault kv get`, `put` and `list` and the denied read through `ssoxy-cookies run`,
-  then `vault login -method=oidc` through ssoxy: Chromium follows the Dex URL the CLI prints, Dex
+  and the same read without the `VAULT_HEADERS` shell, where the CLI must print ssoxy's refusal.
+  Then `vault login -method=oidc` through ssoxy: Chromium follows the Dex URL the CLI prints, Dex
   sends it back to the CLI on `localhost:8250`, and the token the CLI gets must read the lab's
-  secrets.
+  secrets. Last, after a sign-out, a read must print ssoxy's message to log in.
 
 `vault-no-authorization` runs only when named. It records, and checks nothing, what the CLI and the
 MCP server do through ssoxy without the `VAULT_HEADERS` shell: with ssoxy's token in `VAULT_TOKEN`,
@@ -471,8 +470,8 @@ sets the client's `SSOXY_LAB` to the app's name, plus its `--<app>` flag in the 
   site.
 - In `client/lab.mjs`: what its MCP server needs, next to `GRAFANA`, `ARGOCD` and `VAULT` (how to
   tell the page is logged in, the server's command, or the whole ssoxy command for a remote server
-  as in `VAULT_MCP`, a cheap read to probe with, its tool checks, a readiness check, and what is
-  left of ssoxy's expiry message if the client drops it, as Vault's does); its sites in `SITES`
-  (URL, session cookie, sign-out path, and a `signIn` step if the app has a login page of its own);
-  and its scenarios in `SCENARIOS`. `login` fills Dex's form for any site, and `toolsAndExpiry` and
-  `sessionCookies` work for any app.
+  as in `VAULT_MCP`, a cheap read to probe with, its tool checks, a readiness check, and the form
+  ssoxy's expiry message takes if the client shows only part of it, as Vault's does); its sites in
+  `SITES` (URL, session cookie, sign-out path, and a `signIn` step if the app has a login page of its
+  own); and its scenarios in `SCENARIOS`. `login` fills Dex's form for any site, and
+  `toolsAndExpiry` and `sessionCookies` work for any app.
