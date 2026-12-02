@@ -51,10 +51,6 @@ services:
     environment:
       VAULT_ADDR: http://vault:8200
       VAULT_TOKEN: lab-agent-token
-      # ssoxy's bridge sends the site's origin, which the server's default strict CORS refuses unless
-      # it is listed here.
-      # TODO: remove once https://github.com/felipecrs/ssoxy/pull/42 is merged: its bridge sends no Origin.
-      MCP_ALLOWED_ORIGINS: https://vault-mcp.lab.test
     depends_on:
       vault-init:
         condition: service_completed_successfully
