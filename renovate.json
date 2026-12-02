@@ -31,6 +31,11 @@
       "description": "Argo CD's image and its CRDs in one update",
       "matchPackageNames": ["quay.io/argoproj/argocd"],
       "groupName": "Argo CD"
+    },
+    {
+      "description": "The windows-rs crates release together, so they update together",
+      "matchPackageNames": ["windows", "windows-sys", "windows-registry"],
+      "groupName": "windows-rs"
     }
   ]
 }
