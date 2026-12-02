@@ -25,7 +25,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
@@ -311,9 +311,6 @@ struct State {
     listener: Option<AbortHandle>,
     /// stdin ended, so no GET stream opens any more: one would keep the bridge from exiting.
     closing: bool,
-    /// When the proxy last answered 401 from a read of the session it made for that answer (see
-    /// [`Bridge::unauthorized`]).
-    expired: Option<Instant>,
 }
 
 struct Pending {
@@ -399,14 +396,19 @@ impl Bridge {
                 renewed = true;
                 continue;
             }
+            // The proxy answered from a read of the session older than the request, and says when
+            // it reads again: a login may have finished since, so a request asks once more then. A
+            // notification or response does not wait, since it holds up the next one.
             if status == StatusCode::UNAUTHORIZED
-                && let Some(left) = self.unauthorized()
+                && own.is_some()
                 && !waited
+                && let Some(after) = header(&resp, "retry-after")
+                    .and_then(|s| s.parse().ok())
+                    .map(Duration::from_secs)
+                    .filter(|after| *after <= REREAD_AFTER)
             {
-                // A login may have finished since the read behind this answer: ask again once the
-                // proxy reads the session anew.
                 waited = true;
-                tokio::time::sleep(left).await;
+                tokio::time::sleep(after).await;
                 continue;
             }
             if !status.is_success() {
@@ -458,23 +460,6 @@ impl Bridge {
             }
             return Ok(());
         }
-    }
-
-    /// The proxy answered 401: by its last read of the session, it expired. The proxy reads it at
-    /// most once every [`REREAD_AFTER`] and answers from the last read meanwhile, so a 401 that
-    /// soon after one from a read of its own may predate a login since. Returns how long until the
-    /// proxy reads again then; otherwise notes this 401 as one from a read of its own. A method
-    /// that reads less often says when to retry instead.
-    fn unauthorized(&self) -> Option<Duration> {
-        let mut s = self.state();
-        let left = s
-            .expired
-            .map_or(Duration::ZERO, |t| REREAD_AFTER.saturating_sub(t.elapsed()));
-        if left.is_zero() {
-            s.expired = Some(Instant::now());
-            return None;
-        }
-        Some(left)
     }
 
     /// Note what an answer to `initialize` or `tools/list` tells the transport: the negotiated
@@ -840,15 +825,9 @@ impl Bridge {
         if let Some(id) = last_event {
             req = req.header("last-event-id", id);
         }
-        let resp = req
-            .send()
+        req.send()
             .await
-            .map_err(|e| format!("could not reach ssoxy's proxy: {e}"))?;
-        // Noted, so the next request knows whether the proxy's answer to it may be this one's.
-        if resp.status() == StatusCode::UNAUTHORIZED {
-            self.unauthorized();
-        }
-        Ok(resp)
+            .map_err(|e| format!("could not reach ssoxy's proxy: {e}"))
     }
 
     /// The headers every request carries: the proxy's token, the session, and the protocol version.
@@ -1144,8 +1123,9 @@ mod tests {
         }
     }
 
-    /// A login (an SSO with a live session at the identity provider) that finishes right after a
-    /// logged-out answer: the next request works, after one more read of the session.
+    /// The proxy answers from its last read of the session until it may read again: a login (an
+    /// SSO with a live session at the identity provider) that finishes right after a logged-out
+    /// answer works on the next request, which waits for that read.
     #[tokio::test]
     async fn picks_up_a_login_right_after_a_logged_out_answer() {
         let mcp = crate::testkit::start_mcp();
@@ -1170,19 +1150,37 @@ mod tests {
         tokio::spawn(serve(url, "s3cret".into(), input, output));
         let mut answers = BufReader::new(answers).lines();
 
-        for (id, logged_in, reads) in [(1, false, 0), (2, true, 1)] {
-            login.0.store(logged_in, SeqCst);
-            let init = json!({"jsonrpc": "2.0", "id": id, "method": "initialize",
+        let init = |id| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "initialize",
                 "params": {"protocolVersion": "2025-11-25", "capabilities": {},
-                    "clientInfo": {"name": "test", "version": "1"}}});
-            host.write_all(format!("{init}\n").as_bytes())
-                .await
-                .unwrap();
+                    "clientInfo": {"name": "test", "version": "1"}}})
+        };
+        let changed = json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"});
+
+        // Logged out since the startup read: both requests wait for the next read, which finds the
+        // session logged out still. The notification between them waits for nothing, or it would
+        // hold up the second request until after that read, and then that one for another.
+        let start = std::time::Instant::now();
+        let lines = format!("{}\n{changed}\n{}\n", init(1), init(2));
+        host.write_all(lines.as_bytes()).await.unwrap();
+        for _ in [1, 2] {
             let answer = answers.next_line().await.unwrap().unwrap();
             let answer: Value = serde_json::from_str(&answer).unwrap();
-            assert_eq!(answer.get("result").is_some(), logged_in, "{answer}");
-            assert_eq!(login.1.load(SeqCst), reads, "reads after request {id}");
+            let message = answer["error"]["message"].as_str().unwrap_or_default();
+            assert!(message.contains("log in"), "{answer}");
         }
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert_eq!(login.1.load(SeqCst), 1);
+
+        login.0.store(true, SeqCst);
+        host.write_all(format!("{}\n", init(3)).as_bytes())
+            .await
+            .unwrap();
+        let answer = answers.next_line().await.unwrap().unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert!(answer.get("result").is_some(), "{answer}");
+        assert_eq!(login.1.load(SeqCst), 2);
     }
 
     #[test]

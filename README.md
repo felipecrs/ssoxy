@@ -205,8 +205,10 @@ ssoxy keeps the cookies in memory and reads the browser's store again only after
 authentication failure, at most once every 3 seconds, counting the read at startup (once a
 minute for ssoxy-devtools and ssoxy-capture, whose reads pop a dialog or take over a window). A
 failure within that time skips the read: ssoxy retries only if the last read came after the
-request went out, and otherwise answers 401 and opens the login page. Chromium writes cookies
-to disk lazily, so a session you just refreshed can take a moment to appear there.
+request went out, and otherwise answers 401 and opens the login page. When that read is older
+than the request, the 401 says when ssoxy reads again, in its message and in `Retry-After`.
+Chromium writes cookies to disk lazily, so a session you just refreshed can take a moment to
+appear there.
 
 An expired session is a `401`, a redirect to another host, or an HTML page served with `2xx` to a
 client that asked for JSON. A `403` that is not JSON may be a refused permission or a sign-in page

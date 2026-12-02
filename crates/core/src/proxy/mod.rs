@@ -368,15 +368,16 @@ async fn handle<U: Upstream>(
 
         // The upstream backend re-reads its session once before we give up. The response waits,
         // unread, and streams through if it is passed on after all.
-        let failed = match retried {
-            true => None,
+        let (failed, next_read) = match retried {
+            true => (None, None),
             false => match state.upstream.refresh(sent).await {
                 Refresh::Renewed => {
                     retried = true;
                     continue;
                 }
-                Refresh::LoggedOut => None,
-                Refresh::Failed(why) => Some(why),
+                Refresh::LoggedOut => (None, None),
+                Refresh::Stale(left) => (None, Some(left)),
+                Refresh::Failed(why) => (Some(why), None),
             },
         };
         let dir = state.args.state_dir.as_deref();
@@ -425,10 +426,15 @@ async fn handle<U: Upstream>(
                 &format!("ssoxy: the upstream session expired, and ssoxy {msg}"),
             ));
         }
-        // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.
+        // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies. By a
+        // read older than the request, the answer says when the next read is, in whole seconds, in
+        // words and in `Retry-After`: a login since then works from then on. The mcp bridge waits
+        // for a short one.
+        let after = next_read.map(|left| left.as_millis().div_ceil(1000) as u64);
         let expired = format!(
-            "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry",
-            state.target_origin
+            "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry{}",
+            state.target_origin,
+            after.map(|s| format!(" in {s}s")).unwrap_or_default()
         );
         let opened = login::open_once(&state.target, dir, state.args.no_open, || {
             // Opening a browser can block (xdg-open waits on some desktops), so it runs off
@@ -452,12 +458,12 @@ async fn handle<U: Upstream>(
         } else {
             eprintln!("ssoxy: {msg}");
         }
-        return Ok(answer(
-            json,
-            StatusCode::UNAUTHORIZED,
-            "session_expired",
-            &expired,
-        ));
+        let mut resp = answer(json, StatusCode::UNAUTHORIZED, "session_expired", &expired);
+        if let Some(s) = after {
+            resp.headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from(s));
+        }
+        return Ok(resp);
     }
 }
 
@@ -772,6 +778,28 @@ mod tests {
         assert_eq!(status, 401);
         assert!(body.contains("log in"), "{body}");
         logins_reach(&seen, 1).await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_by_an_older_read_says_when_the_next_one_is() {
+        let stale = Refresh::Stale(Duration::from_millis(2100));
+        for (refresh, after) in [(stale, Some("3")), (Refresh::LoggedOut, None)] {
+            let mut site = Fake::new(401);
+            site.refresh = refresh;
+            let (proxy, _dir) = serve(site).await;
+            let resp = client()
+                .get(format!("http://127.0.0.1:{}/data", proxy.port))
+                .bearer_auth("s3cret")
+                .header(header::ACCEPT, "application/json")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 401);
+            let retry_after = resp.headers().get(header::RETRY_AFTER);
+            assert_eq!(retry_after.map(|v| v.to_str().unwrap()), after);
+            let body = resp.text().await.unwrap();
+            assert_eq!(body.contains("then retry in 3s"), after.is_some(), "{body}");
+        }
     }
 
     #[tokio::test]
