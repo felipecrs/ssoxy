@@ -223,12 +223,20 @@ fn run_argv(
     Ok(out)
 }
 
-/// `path` without the directory `dir`.
+/// `path` without the directory `dir`, however it is spelled. Only entries that end in the same two
+/// names as `dir` (`ssoxy/shims`) are resolved: WSL puts dozens of `/mnt/c` directories on `PATH`,
+/// mise's `shims` among them, and resolving them all took 0.4 s.
 fn without(path: &OsStr, dir: &Path) -> OsString {
-    let Ok(dir) = dir.canonicalize() else {
+    let Ok(real) = dir.canonicalize() else {
         return path.to_owned();
     };
-    let kept = std::env::split_paths(path).filter(|d| d.canonicalize().ok().as_ref() != Some(&dir));
+    let tail = |p: &Path| -> Vec<OsString> {
+        let names = p.components().rev().take(2);
+        names.map(|c| c.as_os_str().to_ascii_lowercase()).collect()
+    };
+    let dir_tail = tail(dir);
+    let kept = std::env::split_paths(path)
+        .filter(|d| !(tail(d) == dir_tail && d.canonicalize().is_ok_and(|d| d == real)));
     std::env::join_paths(kept).unwrap_or_else(|_| path.to_owned())
 }
 
@@ -753,6 +761,28 @@ mod tests {
             find_program("tool", &path).unwrap(),
             bin.path().join("tool.cmd")
         );
+    }
+
+    #[test]
+    fn path_loses_the_shim_directory_however_it_is_spelled() {
+        let root = tempfile::tempdir().unwrap();
+        let shims = root.path().join("ssoxy").join("shims");
+        std::fs::create_dir_all(&shims).unwrap();
+        let alias = tempfile::tempdir().unwrap();
+        dir_link(root.path(), &alias.path().join("root"));
+        let other = tempfile::tempdir().unwrap();
+        let mise = other.path().join("mise").join("shims");
+        std::fs::create_dir_all(&mise).unwrap();
+        let missing = other.path().join("ssoxy").join("shims");
+        let path = std::env::join_paths([
+            alias.path().join("root").join("ssoxy").join("shims"),
+            mise.clone(),
+            missing.clone(),
+            shims.join(""),
+        ])
+        .unwrap();
+        let want = std::env::join_paths([&mise, &missing]).unwrap();
+        assert_eq!(without(&path, &shims), want);
     }
 
     /// A link at `link` to the directory `to`, as mise makes them.
