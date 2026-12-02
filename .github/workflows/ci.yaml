@@ -68,7 +68,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
-          mise exec -- cargo test --locked -- --include-ignored --skip policy
+          mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
       # The policy tests, one policy at a time, so the run above and each test see only their own.
       # Google Chrome reads machine policies from this directory at every start
       # (https://www.chromium.org/administrators/linux-quick-start/). `--tests` builds what the run
@@ -82,13 +82,15 @@ jobs:
           sudo mkdir -p "$dir"
           with_policy() {
             echo "$1" | sudo tee "$dir/ssoxy-test.json"
-            mise exec -- cargo test --locked --tests -- --include-ignored "$2"
+            mise exec -- cargo test --locked --tests -- --include-ignored "$2" | tee "$RUNNER_TEMP/policy.out"
             sudo rm "$dir/ssoxy-test.json"
+            # One test each in ssoxy-devtools and ssoxy-browser: a renamed test must not pass unrun.
+            test "$(grep -c "^test $2.* ok$" "$RUNNER_TEMP/policy.out")" -eq 2
           }
           with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging
           with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools
       - if: runner.os != 'Linux'
-        run: mise exec -- cargo test --locked -- --include-ignored --skip policy
+        run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
       # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`), which the default-members run
       # above skips, so a build break or warning in it still fails CI. The live screen read itself is
       # NOT run on this hosted Windows runner: it injects keystrokes into a launched Chrome window,
