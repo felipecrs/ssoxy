@@ -61,7 +61,7 @@ pub struct RunArgs {
     pub env: Vec<(String, String)>,
     /// The removed `--token-env VAR`, kept to say what replaced it. Hidden.
     // TODO: remove in a release after v0.5.0, which replaced it with `{token}`
-    // (https://github.com/felipecrs/ssoxy/issues/57).
+    // (https://github.com/felipecrs/ssoxy/issues/63).
     #[arg(long = "token-env", value_name = "VAR", hide = true, value_parser = token_env_removed)]
     pub removed_token_env: Option<std::convert::Infallible>,
     /// Pass on requests that carry no `Authorization` at all, without your session: no cookies, and
@@ -174,8 +174,20 @@ fn token_env_removed(var: &str) -> Result<std::convert::Infallible, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowserKind, parse_target};
-    use clap::ValueEnum;
+    use super::{BrowserKind, RunArgs, parse_target};
+    use clap::{Parser, ValueEnum};
+
+    #[test]
+    fn the_removed_token_env_says_what_replaced_it() {
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: RunArgs,
+        }
+        let argv = ["t", "https://app.test", "--token-env", "X", "--", "x"];
+        let e = Cli::try_parse_from(argv).err().unwrap().to_string();
+        assert!(e.contains("write --env 'X={token}' instead"), "{e}");
+    }
 
     #[test]
     fn browser_id_is_the_name_browser_takes() {

@@ -280,7 +280,9 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
     if args.command[1..].iter().any(|a| a.contains(TOKEN)) {
         bail!(
             "pass {{token}} through --env, not in the command's arguments\nother users on the \
-             machine can read a command's arguments, so ssoxy puts its token only in the environment"
+             machine can read a command's arguments, so ssoxy puts its token only in the \
+             environment. If {{token}} is the command's own template syntax, as in curl's \
+             {{{{token}}}}, give its variable another name"
         );
     }
     Ok(())
@@ -552,6 +554,13 @@ mod tests {
         fails(
             &[&site[..], &["{url}", "--token={token}"]].concat(),
             "pass {token} through --env",
+        );
+        // A tool's own template syntax, such as curl's, gets a hint for it.
+        let curl = ["{url}", "--expand-user", "ssoxy:{{token}}"];
+        let e = ensure_target_reachable(&run_args(&[&site[..], &curl].concat())).unwrap_err();
+        assert!(
+            e.to_string()
+                .ends_with("curl's {{token}}, give its variable another name")
         );
         for ok in [
             &["--env", "U={url}", "--env", "T={token}", "--", "x"][..],
