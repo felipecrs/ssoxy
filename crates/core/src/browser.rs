@@ -35,10 +35,12 @@ pub fn installed(browser: BrowserKind) -> Option<PathBuf> {
 /// try them.
 fn install_locations(browser: BrowserKind) -> Vec<PathBuf> {
     if cfg!(windows) {
-        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
-            .iter()
-            .filter_map(std::env::var_os)
-            .map(|base| PathBuf::from(base).join(windows_exe(browser)))
+        let [program_files, program_files_x86] = program_files();
+        // dirs reads LocalAppData as a known folder too.
+        [program_files, program_files_x86, dirs::data_local_dir()]
+            .into_iter()
+            .flatten()
+            .map(|base| base.join(windows_exe(browser)))
             .collect()
     } else if cfg!(target_os = "macos") {
         let app = mac_app(browser);
@@ -57,6 +59,33 @@ fn install_locations(browser: BrowserKind) -> Vec<PathBuf> {
             .flat_map(|d| linux_launchers(browser).iter().map(move |n| d.join(n)))
             .collect()
     }
+}
+
+/// Program Files and Program Files (x86). Known folders rather than the variables that name them:
+/// an MCP host may pass on only part of the environment, and mcpproxy drops `ProgramFiles(x86)`,
+/// where Edge installs.
+#[cfg(windows)]
+fn program_files() -> [Option<PathBuf>; 2] {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    };
+    [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86].map(|id| {
+        // SAFETY: on success Windows hands over a NUL-terminated string, copied once and then
+        // freed the way it was allocated.
+        unsafe {
+            let path = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None).ok()?;
+            let dir = OsString::from_wide(path.as_wide());
+            CoTaskMemFree(Some(path.0.cast()));
+            Some(dir.into())
+        }
+    })
+}
+
+#[cfg(not(windows))]
+fn program_files() -> [Option<PathBuf>; 2] {
+    [None, None]
 }
 
 /// The browser's executable on Windows, under Program Files or `%LOCALAPPDATA%`.
@@ -144,36 +173,509 @@ pub fn scheme(browser: BrowserKind) -> &'static str {
 /// ssoxy looks for it or does not start (a stale `SSOXY_BROWSER_PATH`), and says so on stderr when
 /// that fails too.
 pub fn open(browser: BrowserKind, url: &Url, profile: Option<&Path>) {
-    let started = executable(browser).and_then(|exe| {
-        let mut cmd = Command::new(exe);
-        if let Some(dir) = profile {
-            let mut arg = OsString::from("--user-data-dir=");
-            arg.push(dir);
-            cmd.arg(arg);
+    let mut args = Vec::new();
+    if let Some(dir) = profile {
+        let mut arg = OsString::from("--user-data-dir=");
+        // Absolute: on Windows the browser starts in Explorer's working directory, not ssoxy's.
+        arg.push(std::path::absolute(dir).as_deref().unwrap_or(dir));
+        args.push(arg);
+    }
+    args.push(url.as_str().into());
+    if executable(browser)
+        .and_then(|exe| start(&exe, &args))
+        .is_err()
+        && let Err(e) = open_default(url)
+    {
+        eprintln!("ssoxy: could not open {url} ({e}); open it in your browser yourself");
+    }
+}
+
+/// Starts the browser at `exe` with `args` so that it outlives ssoxy: it is the one the user logs
+/// in with, and a host that stops ssoxy must not close it under them. On Windows it gets
+/// Explorer's working directory, so a path in `args` must be absolute.
+pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
+    // On Windows Explorer starts it, outside the job an MCP host may run ssoxy in: mcpproxy's job
+    // kills everything in it once ssoxy exits, and lets nothing break away. Only an .exe that is
+    // there: Explorer would open a console window for a script (a test's stand-in browser), and an
+    // error dialog for a missing file. Absolute, as Explorer may look for a relative one elsewhere.
+    #[cfg(windows)]
+    if exe
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        && exe.is_file()
+        && std::path::absolute(exe)
+            .is_ok_and(|exe| shell::execute(exe.as_os_str(), &shell::command_line(args)))
+    {
+        return Ok(());
+    }
+    let mut cmd = Command::new(exe);
+    // Silence the browser's stdio: on Linux a hand-off to an already-running Chrome prints
+    // "Opening in existing browser session.", which would otherwise land in the wrapped
+    // command's stdout, i.e. an MCP server's JSON-RPC channel. open::that nulls it too.
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // A process group of its own, so a host that stops ssoxy by signalling its group does not
+    // close the browser.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.spawn()?;
+    // Reaped on a thread of its own: the launcher exits once it hands the URL to the running
+    // browser, or runs as the browser it started until the user quits it.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// Opens `url` in the system's default browser: through Explorer on Windows, as [`start`] does.
+pub(crate) fn open_default(url: &Url) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if shell::execute(url.as_str().as_ref(), &[]) {
+        return Ok(());
+    }
+    open::that_detached(url.as_str())
+}
+
+/// Starting a program through Explorer.
+#[cfg(windows)]
+mod shell {
+    use std::ffi::{OsStr, OsString};
+    use std::mem::ManuallyDrop;
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::Duration;
+    use windows::Win32::Foundation::{E_ACCESSDENIED, HANDLE, HWND, S_OK};
+    use windows::Win32::Security::{
+        GetLengthSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenSessionId, TokenUser,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize, IDispatch, IServiceProvider,
+    };
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::System::Variant::{VARIANT, VT_BSTR, VariantClear};
+    use windows::Win32::UI::Shell::{
+        IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser,
+        SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    use windows::core::{BSTR, Interface, Owned, Result};
+
+    /// Runs `file` with the command line `args` through Explorer's own ShellExecute, so that
+    /// Explorer starts it: outside any job ssoxy is in, with none of ssoxy's stdio, unelevated and
+    /// on the user's desktop, with Explorer's working directory and environment. False
+    /// where Explorer is not this user's shell in this session (SSH, a service, `runas`): COM would
+    /// still reach the interactive user's, and the program would start there.
+    pub fn execute(file: &OsStr, args: &[u16]) -> bool {
+        // SAFETY: takes nothing.
+        if !ours(unsafe { GetShellWindow() }) {
+            return false;
         }
-        // Silence the browser's stdio: on Linux a hand-off to an already-running Chrome prints
-        // "Opening in existing browser session.", which would otherwise land in the wrapped
-        // command's stdout, i.e. an MCP server's JSON-RPC channel. open::that nulls it too.
-        cmd.arg(url.as_str())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // A process group of its own: a browser this starts is the one the user logs in with,
-        // and a host that stops ssoxy by signalling its group must not close it.
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        Ok(cmd.spawn()?)
-    });
-    match started {
-        // Reaped on a thread of its own: the launcher exits once it hands the URL to the running
-        // browser, or runs as the browser it started until the user quits it.
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(_) => {
-            if let Err(e) = open::that_detached(url.as_str()) {
-                eprintln!("ssoxy: could not open {url} ({e}); open it in your browser yourself");
+        let wide = |s: &OsStr| s.encode_wide().collect::<Vec<u16>>();
+        let (file, args) = (wide(file), args.to_vec());
+        let (done, outcome) = channel();
+        // On a thread of its own, whose COM apartment cannot clash with the caller's.
+        std::thread::spawn(move || {
+            // SAFETY: COM stays initialized on this thread until every object is released.
+            if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
+                return;
             }
+            let started = desktop_shell().and_then(|shell| {
+                let mut vargs = string(&args);
+                // Left empty, the show command is SW_SHOWNORMAL, as in Microsoft's sample.
+                let none = VARIANT::default();
+                // SAFETY: VariantClear frees the string the VARIANT took over.
+                unsafe {
+                    let file = BSTR::from_wide(&file);
+                    let started = shell.ShellExecute(&file, &vargs, &none, &none, &none);
+                    let _ = VariantClear(&mut vargs);
+                    started
+                }
+            });
+            // Only the code: an error may hold COM error info, released before COM goes.
+            let started = started.map_or_else(|e| e.code(), |()| S_OK);
+            // SAFETY: pairs the CoInitializeEx above.
+            unsafe { CoUninitialize() };
+            let _ = done.send(started);
+        });
+        // A hung Explorer must not hang ssoxy, which may be waiting to serve.
+        match outcome.recv_timeout(Duration::from_secs(5)) {
+            Ok(started) => started.is_ok(),
+            // Explorer may yet start it: starting it another way could open it twice.
+            Err(RecvTimeoutError::Timeout) => true,
+            Err(RecvTimeoutError::Disconnected) => false,
         }
+    }
+
+    /// A VARIANT holding the string `s`, to free with VariantClear.
+    fn string(s: &[u16]) -> VARIANT {
+        let mut v = VARIANT::default();
+        // SAFETY: the type tag matches the field set.
+        unsafe {
+            let a = &mut *v.Anonymous.Anonymous;
+            a.vt = VT_BSTR;
+            a.Anonymous.bstrVal = ManuallyDrop::new(BSTR::from_wide(s));
+        }
+        v
+    }
+
+    /// Whether `window` belongs to a process of this process's user, in its session.
+    pub(super) fn ours(window: HWND) -> bool {
+        let mut pid = 0;
+        // SAFETY: GetWindowThreadProcessId only writes `pid`, and Owned closes the handle.
+        unsafe {
+            if GetWindowThreadProcessId(window, Some(&mut pid)) == 0 {
+                return false;
+            }
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let process = Owned::new(process);
+            identity(*process).is_some_and(|it| identity(GetCurrentProcess()) == Some(it))
+        }
+    }
+
+    /// The user SID and the session of `process`'s token.
+    fn identity(process: HANDLE) -> Option<(Vec<u8>, u32)> {
+        let (mut token, mut len, mut session) = (HANDLE::default(), 0, 0u32);
+        // SAFETY: Owned closes the token. The TokenUser buffer is sized by the first call and
+        // aligned for TOKEN_USER, and the SID inside it is copied out before it goes.
+        unsafe {
+            OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+            let token = Owned::new(token);
+            let _ = GetTokenInformation(*token, TokenUser, None, 0, &mut len);
+            let mut user = vec![0u64; (len as usize).div_ceil(8)];
+            let buf = Some(user.as_mut_ptr().cast());
+            GetTokenInformation(*token, TokenUser, buf, len, &mut len).ok()?;
+            let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let sid = std::slice::from_raw_parts(sid.0.cast::<u8>(), GetLengthSid(sid) as usize);
+            let buf = Some((&raw mut session).cast());
+            GetTokenInformation(*token, TokenSessionId, buf, 4, &mut len).ok()?;
+            Some((sid.to_vec(), session))
+        }
+    }
+
+    /// The ShellExecute of the desktop window that Explorer runs, found as
+    /// <https://devblogs.microsoft.com/oldnewthing/20131118-00/?p=2643> shows. Needs COM.
+    fn desktop_shell() -> Result<IShellDispatch2> {
+        let any = VARIANT::default(); // SWC_DESKTOP finds the desktop whatever the location
+        let mut hwnd = 0;
+        // SAFETY: COM calls on the interfaces Windows hands back; `any` and `hwnd` outlive the
+        // call that reads them.
+        unsafe {
+            let windows: IShellWindows =
+                CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+            let desktop =
+                windows.FindWindowSW(&any, &any, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+            // The Explorer that owns the shell window [`execute`] checked, not another's.
+            if hwnd as isize != GetShellWindow().0 as isize {
+                return Err(E_ACCESSDENIED.into());
+            }
+            let browser: IShellBrowser = desktop
+                .cast::<IServiceProvider>()?
+                .QueryService(&SID_STopLevelBrowser)?;
+            let view = browser.QueryActiveShellView()?;
+            view.GetItemObject::<IDispatch>(SVGIO_BACKGROUND)?
+                .cast::<IShellFolderViewDual>()?
+                .Application()?
+                .cast()
+        }
+    }
+
+    /// `args` as one command line that CommandLineToArgvW, which browsers parse theirs with,
+    /// splits back into the same arguments: Explorer takes them as one string.
+    pub fn command_line(args: &[OsString]) -> Vec<u16> {
+        let [space, tab, quote, backslash] = b" \t\"\\".map(u16::from);
+        let mut line = Vec::new();
+        for arg in args {
+            if !line.is_empty() {
+                line.push(space);
+            }
+            let arg: Vec<u16> = arg.encode_wide().collect();
+            if !arg.is_empty() && !arg.iter().any(|c| [space, tab, quote].contains(c)) {
+                line.extend(arg);
+                continue;
+            }
+            // Backslashes are literal except before a quote, so double those, and escape quotes.
+            line.push(quote);
+            let mut backslashes = 0;
+            for c in arg {
+                if c == quote {
+                    line.extend(std::iter::repeat_n(backslash, backslashes + 1));
+                }
+                backslashes = if c == backslash { backslashes + 1 } else { 0 };
+                line.push(c);
+            }
+            line.extend(std::iter::repeat_n(backslash, backslashes));
+            line.push(quote);
+        }
+        line
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::TcpListener;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::process::Output;
+    use std::time::Duration;
+    use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use windows::Win32::UI::Shell::CommandLineToArgvW;
+    use windows::core::PCWSTR;
+
+    /// This test binary, set to run only this module's test `name`, ignored or not: for checks that
+    /// need an environment or a job of their own.
+    fn this_test(name: &str) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        let name = format!("browser::tests::{name}");
+        cmd.args(["--exact", &name, "--include-ignored", "--nocapture"]);
+        cmd
+    }
+
+    /// `out` is a passing run of one test: a renamed test must not pass unrun.
+    fn assert_ran(out: &Output) {
+        let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains(" 1 passed"), "{text}");
+    }
+
+    #[test]
+    fn the_command_line_splits_back_into_the_arguments() {
+        let args = [
+            r"--user-data-dir=C:\Users\Jane Doe\profile",
+            r"C:\with space\",
+            r#"a"b\"c\\"#,
+            "",
+            "https://app.test/login?next=%2F&x=1",
+        ]
+        .map(OsString::from);
+        let mut line: Vec<u16> = "ssoxy ".encode_utf16().collect();
+        line.extend(shell::command_line(&args));
+        line.push(0);
+        let mut n = 0;
+        // SAFETY: `line` is NUL-terminated, and the array Windows returns is read within its
+        // length, then freed with LocalFree as documented.
+        let got: Vec<OsString> = unsafe {
+            let argv = CommandLineToArgvW(PCWSTR(line.as_ptr()), &mut n);
+            let got = (1..n as usize)
+                .map(|i| OsString::from_wide((*argv.add(i)).as_wide()))
+                .collect();
+            LocalFree(Some(HLOCAL(argv.cast())));
+            got
+        };
+        assert_eq!(got, args);
+    }
+
+    /// mcpproxy passes `ProgramFiles` and `LOCALAPPDATA` on to a server, but not
+    /// `ProgramFiles(x86)`, where Edge installs. Without any of them ssoxy looks in the same
+    /// places.
+    #[test]
+    fn install_locations_do_not_need_the_environment() {
+        const EXPECTED: &str = "SSOXY_TEST_EXPECTED_LOCATIONS";
+        let edge = BrowserKind::Edge;
+        if let Some(expected) = std::env::var_os(EXPECTED) {
+            let found = std::env::join_paths(install_locations(edge)).unwrap();
+            assert_eq!(found, expected);
+            return;
+        }
+        let vars = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"];
+        let from_env =
+            vars.map(|v| PathBuf::from(std::env::var_os(v).unwrap()).join(windows_exe(edge)));
+        let mut cmd = this_test("install_locations_do_not_need_the_environment");
+        cmd.env(EXPECTED, std::env::join_paths(from_env).unwrap());
+        for var in vars {
+            cmd.env_remove(var);
+        }
+        assert_ran(&cmd.output().unwrap());
+    }
+
+    /// Over SSH or in a service there is no shell window, so ssoxy starts the browser itself
+    /// rather than have COM find the interactive user's Explorer.
+    #[test]
+    fn no_shell_window_is_not_ours() {
+        assert!(!shell::ours(windows::Win32::Foundation::HWND::default()));
+    }
+
+    /// A job like the one mcpproxy runs each server in: closing it kills everything in it, and
+    /// nothing may break away.
+    fn mcpproxy_job() -> OwnedHandle {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `limits` outlives the call that reads it, with its size passed alongside, and
+        // the new handle is handed straight to an OwnedHandle.
+        unsafe {
+            let job = CreateJobObjectW(None, PCWSTR::null()).unwrap();
+            let job = OwnedHandle::from_raw_handle(job.0);
+            SetInformationJobObject(
+                HANDLE(job.as_raw_handle()),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            )
+            .unwrap();
+            job
+        }
+    }
+
+    /// A headless browser on a throwaway `profile` that opens `url`, then quits once the page
+    /// loads, or after 15 s if it never does.
+    fn headless(profile: &Path, url: &str) -> Vec<OsString> {
+        let mut dir = OsString::from("--user-data-dir=");
+        dir.push(profile);
+        let args = ["--headless", "--dump-dom", "--timeout=15000"].map(OsString::from);
+        [&args[..], &[dir, url.into()]].concat()
+    }
+
+    /// Runs this module's test `name` inside a job like mcpproxy's, where it opens the page `page`
+    /// serves in a browser and exits. Then closes the job and says whether that browser is still
+    /// alive: the connection its request came on is still open. The page answers last, so the
+    /// browser quits.
+    fn browser_outlives_the_job(name: &str, page: TcpListener, env: &[(&str, &OsStr)]) -> bool {
+        let mut ssoxy = this_test(name)
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let job = mcpproxy_job();
+        // SAFETY: both handles are live: `job` owns one, `ssoxy` the other.
+        unsafe {
+            AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(ssoxy.as_raw_handle()))
+        }
+        .unwrap();
+        ssoxy.stdin.take().unwrap().write_all(b"\n").unwrap();
+        assert_ran(&ssoxy.wait_with_output().unwrap());
+
+        // The browser may also open a spare connection that never carries a request, and close
+        // it whenever it likes, so watch the one the request comes on.
+        page.set_nonblocking(true).unwrap();
+        let started = std::time::Instant::now();
+        let mut conns = Vec::new();
+        let mut request = loop {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "no request came"
+            );
+            if let Ok((conn, _)) = page.accept() {
+                conn.set_nonblocking(true).unwrap();
+                conns.push(conn);
+            }
+            if let Some(i) = conns
+                .iter()
+                .position(|c| c.peek(&mut [0]).is_ok_and(|n| n > 0))
+            {
+                break conns.swap_remove(i);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        drop(job); // kills whatever is still in it
+        std::thread::sleep(Duration::from_secs(2));
+        let alive = loop {
+            match request.read(&mut [0; 1024]) {
+                Ok(0) => break false,
+                Ok(_) => continue, // the request
+                Err(e) => break e.kind() == ErrorKind::WouldBlock,
+            }
+        };
+        request.set_nonblocking(false).unwrap();
+        let _ =
+            request.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        alive
+    }
+
+    /// In the job, once the parent has put this process there.
+    fn wait_for_the_job() {
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+    }
+
+    /// A browser ssoxy starts must outlive the job its host runs it in: the user logs in there.
+    #[test]
+    #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+    fn a_browser_it_starts_outlives_the_job_ssoxy_runs_in() {
+        const URL: &str = "SSOXY_TEST_LOGIN_URL";
+        const PROFILE: &str = "SSOXY_TEST_PROFILE";
+        if let (Some(url), Some(profile)) = (std::env::var_os(URL), std::env::var_os(PROFILE)) {
+            // Start the browser and exit, as a logged-out `ssoxy-cookies mcp` does.
+            wait_for_the_job();
+            let args = headless(Path::new(&profile), url.to_str().unwrap());
+            start(&executable(BrowserKind::Chrome).unwrap(), &args).unwrap();
+            return;
+        }
+        let profile = tempfile::tempdir().unwrap();
+        let page = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = OsString::from(format!("http://{}/", page.local_addr().unwrap()));
+        let env = [
+            (URL, url.as_os_str()),
+            (PROFILE, profile.path().as_os_str()),
+        ];
+        let name = "a_browser_it_starts_outlives_the_job_ssoxy_runs_in";
+        assert!(
+            browser_outlives_the_job(name, page, &env),
+            "the browser died with the job"
+        );
+    }
+
+    /// Core's default [`CookieSource::open_login`] opens the login page with whatever Windows opens
+    /// its URL with, and that must outlive the job too. A `file:` URL of a shortcut to a headless
+    /// browser stands in for the page: Windows opens it the same way, and no window shows.
+    #[test]
+    #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+    fn what_the_default_login_opens_outlives_the_job_ssoxy_runs_in() {
+        use crate::cookie::{CookieSource, Found};
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            IPersistFile,
+        };
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows::core::{HSTRING, Interface};
+        const URL: &str = "SSOXY_TEST_LOGIN_URL";
+        if let Some(url) = std::env::var_os(URL) {
+            struct NoSession;
+            impl CookieSource for NoSession {
+                fn load(&self, _: &Url) -> Result<Found> {
+                    unreachable!()
+                }
+            }
+            wait_for_the_job();
+            NoSession.open_login(&Url::parse(url.to_str().unwrap()).unwrap());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let page = TcpListener::bind("127.0.0.1:0").unwrap();
+        let page_url = format!("http://{}/", page.local_addr().unwrap());
+        let mut args = shell::command_line(&headless(&dir.path().join("profile"), &page_url));
+        args.push(0);
+        let lnk = dir.path().join("browser.lnk");
+        // SAFETY: COM calls on this test's own thread, with `args` NUL-terminated.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&HSTRING::from(
+                executable(BrowserKind::Chrome).unwrap().as_path(),
+            ))
+            .unwrap();
+            link.SetArguments(PCWSTR(args.as_ptr())).unwrap();
+            let file = link.cast::<IPersistFile>().unwrap();
+            file.Save(&HSTRING::from(lnk.as_path()), true).unwrap();
+        }
+
+        let name = "what_the_default_login_opens_outlives_the_job_ssoxy_runs_in";
+        let url = OsString::from(Url::from_file_path(&lnk).unwrap().as_str());
+        assert!(
+            browser_outlives_the_job(name, page, &[(URL, &url)]),
+            "the browser died with the job"
+        );
     }
 }
