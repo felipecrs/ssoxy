@@ -413,7 +413,11 @@ async fn handle<U: Upstream>(
         let msg = format!(
             "session for {} expired: log in in your browser{}, then retry",
             state.target_origin,
-            if opened { " (opened for you)" } else { "" }
+            if opened {
+                " (ssoxy is opening the login page)"
+            } else {
+                ""
+            }
         );
         // Only the wrapper that won the login dedupe notifies, so one expiry is one
         // notification however many requests and wrappers hit it.

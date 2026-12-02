@@ -492,18 +492,6 @@ fn windows_of(pid: i32) -> Vec<CFRetained<AXUIElement>> {
         .unwrap_or_default()
 }
 
-/// Open `login_url` in the browser the capture reads, handed to the running one or started on the
-/// `--user-data-dir` profile, rather than the system default browser.
-pub(crate) fn open_login(opts: &CaptureOptions, login_url: &url::Url) {
-    if let Ok(mut c) = launch(
-        opts.browser,
-        opts.user_data_dir.as_deref(),
-        login_url.as_str(),
-    ) {
-        let _ = c.try_wait();
-    }
-}
-
 /// The browser app the keys go to, and whether ssoxy may bring it back to the front.
 #[derive(Clone, Copy)]
 struct Front {
