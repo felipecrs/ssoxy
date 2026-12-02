@@ -384,27 +384,33 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
         if !q.yes_by_default {
             c.arg("--default-cancel");
         }
-        c
+        (c, false)
     };
+    // kdialog has no option for the default button and always makes its yes button the default
+    // (Enter answered yes in kdialog 23.08), so when no should be the default, the no label goes
+    // on that button and the answers swap.
+    let swap = !q.yes_by_default;
     let kdialog = || {
+        let (first, second) = if swap { (q.no, q.yes) } else { (q.yes, q.no) };
         let mut c = Command::new("kdialog");
-        c.args(["--title", &title, "--yes-label", q.yes, "--no-label", q.no])
+        c.args(["--title", &title])
+            .args(["--yes-label", first, "--no-label", second])
             .arg(if q.warning {
                 "--warningyesno"
             } else {
                 "--yesno"
             })
             .arg(markup.replace('\n', "<br>"));
-        c
+        (c, swap)
     };
     // Each desktop's own first, as the user knows it.
     let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
-    let order: [&dyn Fn() -> Command; 2] = match kde {
+    let order: [&dyn Fn() -> (Command, bool); 2] = match kde {
         true => [&kdialog, &zenity],
         false => [&zenity, &kdialog],
     };
     for make in order {
-        let mut command = make();
+        let (mut command, swapped) = make();
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -427,12 +433,13 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
         let deadline = Instant::now() + q.wait;
         let answer = loop {
             match child.try_wait() {
-                // 0 is the yes button, 1 (2 for kdialog) no or a closed window. Anything else is
-                // a tool that could not show the question, such as one too old for an option or
-                // with no display to open: the next tool asks, or ssoxy notifies.
-                Ok(Some(status)) => match status.code() {
-                    Some(0) => break Some(Answer::Yes),
-                    Some(1 | 2) => break Some(Answer::No),
+                // 0 is the first button, 1 the second or (zenity) a closed window, 2 a closed
+                // kdialog. Anything else is a tool that could not show the question, such as one
+                // too old for an option or with no display to open: the next tool asks, or ssoxy
+                // notifies.
+                Ok(Some(status)) => match (status.code(), swapped) {
+                    (Some(0), false) | (Some(1), true) => break Some(Answer::Yes),
+                    (Some(0..=2), _) => break Some(Answer::No),
                     _ => break None,
                 },
                 Ok(None) if Instant::now() < deadline => {
