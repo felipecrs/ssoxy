@@ -41,7 +41,7 @@ When it starts, ssoxy:
 
 ssoxy changes nothing else in the command, so the site's own URL there would bypass the proxy.
 `{url}` is the proxy's origin, with no path and no trailing slash: a site at
-`https://example.org/grafana` is `'{url}/grafana'`.
+`https://example.org/grafana` is `'{url}/grafana'`. The placeholders need ssoxy 0.5.0 or later.
 
 The command has to send that token on every request, the way it would send an API token:
 as `Authorization: Bearer <token>`, as `Authorization: <scheme> <token>` with another
@@ -71,7 +71,10 @@ Quote the placeholders in PowerShell, which reads `{...}` as a script block, and
 expands it. Windows PowerShell 5.1 also drops double quotes inside an argument, which breaks JSON
 such as `VAULT_HEADERS`; PowerShell 7.3 and later pass it whole. MCP host configurations in JSON
 need no quotes. A variable that must hold the text `{url}` or `{token}` itself can be set before
-ssoxy starts: the command inherits it unchanged.
+ssoxy starts: the command inherits it unchanged. An argument can't hold them: ssoxy replaces
+`{url}` anywhere in the arguments (curl's `-w '%{url}'` becomes `%http://127.0.0.1:<port>`) and
+refuses `{token}` there. Write a tool's own `{url}` or `{token}` another way, such as under a
+different variable name.
 
 ssoxy stops before it starts the command, with an error that says what to do, when:
 

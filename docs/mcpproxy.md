@@ -5,7 +5,8 @@ agents one endpoint for all of them. ssoxy runs there as a stdio server, but mcp
 things that get in its way unless you set the server up for them: it may run servers in Docker, it
 passes them only part of your environment, and it looks commands up its own way.
 
-Tested with mcpproxy 0.76.0 and ssoxy 0.4.1.
+Tested with mcpproxy 0.76.0 and ssoxy 0.4.1. The `{token}` and `{url}` placeholders in these
+recipes need ssoxy 0.5.0 or later.
 
 ## Set it up
 

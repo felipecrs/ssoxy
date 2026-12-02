@@ -236,7 +236,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
             "T={token}",
             "--",
             "true",
-            target,
+            "{url}",
         ]);
         assert_eq!(out.status.code(), Some(70), "{}", stderr(&out));
         stderr(&out)
