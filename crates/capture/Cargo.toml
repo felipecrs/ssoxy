@@ -18,11 +18,10 @@ path = "src/main.rs"
 
 [dependencies]
 ssoxy-core = { path = "../core" }
-# Shares the clipboard sentinel, and on Windows the launch, focus and address-bar helpers.
+# Shares the clipboard sentinel and the screen method's helpers that find, launch and drive the browser.
 ssoxy-ui = { path = "../ui" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
 url = "2"
 
 # On Windows, the same input and read stack as ssoxy-ui: `enigo` types, `arboard` reads what
@@ -49,6 +48,6 @@ objc2-application-services = { version = "0.3.2", default-features = false, feat
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFArray", "CFURL", "CFCGTypes"] }
 
 # Linux, on Wayland: ssoxy-ui's portal keyboard and AT-SPI reader drive the browser and DevTools, so
-# this crate adds nothing of its own beyond the runtime's timer.
+# this crate adds nothing of its own beyond a handle to the runtime and its timer.
 [target.'cfg(target_os = "linux")'.dependencies]
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["rt", "time"] }

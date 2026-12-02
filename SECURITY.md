@@ -115,7 +115,8 @@ before anything reaches the site.
   site in the OS cache directory, used to open the login page once. On Windows it also writes
   the registry key that names its notifications, `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
 - Desktop notifications name the site and, for `ssoxy-capture`, the cookie names, never values.
-  Windows and macOS keep past notifications in their notification center.
+  Windows and macOS keep past notifications in their notification center, and so do Linux desktops
+  such as GNOME and KDE, since ssoxy does not mark them transient.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
 
