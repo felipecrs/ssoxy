@@ -174,7 +174,7 @@ What you see depends on how ssoxy runs the server. Times are from the lab, on Li
 | | `run` (ssoxy in front of a local server) | `mcp` (ssoxy in front of a remote server) |
 | --- | --- | --- |
 | Start, logged in | Ready about 1 second after mcpproxy starts. | Ready in under a second, with its tools listed by 3 seconds. |
-| Start, logged out | Ready, with all its tools. ssoxy opens the login page and notifies you. Calls answer that you must log in. | Fails to start, showing ssoxy's "log in" message as the error. mcpproxy retries, and ssoxy opens the login page and notifies you, at most once a minute. |
+| Start, logged out | Ready, with all its tools. ssoxy opens the login page and notifies you. Calls answer that you must log in. | mcpproxy marks it failed, with ssoxy's "log in" message as the error, and retries 30 seconds later, then at growing waits up to about 5 minutes apart. ssoxy opens the login page and notifies you, at most once a minute. |
 | Session expires while running | Stays ready. Calls answer, within 0.05 seconds, that the session expired and where to log in. | Stays ready. Calls fail with the same message. |
 | After you log in | The next call works, with no restart. | Once started, the next call works. If it started logged out, it connects at mcpproxy's next retry. |
 

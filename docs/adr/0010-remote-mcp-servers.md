@@ -40,7 +40,8 @@ once per session.
 ### What the bridge does
 
 The bridge leaves messages as they are, but for `ping`, which it answers itself; the host and the
-server negotiate the protocol between themselves. It does what the transport asks of a client, both in its versions with sessions
+server negotiate the protocol between themselves. It does what the transport asks of a client,
+both in its versions with sessions
 (2025-03-26 to [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports))
 and in the stateless
 [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http):

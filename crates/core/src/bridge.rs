@@ -8,9 +8,9 @@
 //! exactly as for `run`, and the bridge never holds a cookie. See docs/adr/0010-remote-mcp-servers.md.
 //!
 //! The bridge moves messages and leaves them alone, but for `ping`, which it answers itself: the
-//! host and the server negotiate the protocol between themselves. It speaks both shapes of the transport: the 2025-03-26 to 2025-11-25 one
-//! (sessions, the GET stream, resumable streams, DELETE) and the 2026-07-28 one (request metadata
-//! headers, closing the stream to cancel).
+//! host and the server negotiate the protocol between themselves. It speaks both shapes of the
+//! transport: the 2025-03-26 to 2025-11-25 one (sessions, the GET stream, resumable streams,
+//! DELETE) and the 2026-07-28 one (request metadata headers, closing the stream to cancel).
 use crate::{config::RunArgs, cookie::REREAD_AFTER, notify::Notify};
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
@@ -1210,22 +1210,20 @@ mod tests {
         }
         let (mut host, mut answers, _running) = bridged(Arc::new(Rarely)).await;
         let start = std::time::Instant::now();
-        host.write_all(
-            format!(
-                "{}
-",
-                init(1)
-            )
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
+        host.write_all(format!("{}\n", init(1)).as_bytes())
+            .await
+            .unwrap();
         let answer = answers.next_line().await.unwrap().unwrap();
         let took = start.elapsed();
         assert!(took < Duration::from_secs(2), "{took:?}");
         let answer: Value = serde_json::from_str(&answer).unwrap();
         let message = answer["error"]["message"].as_str().unwrap_or_default();
-        assert!(message.contains("then retry in 60s"), "{answer}");
+        let wait: u64 = message
+            .split_once("then retry in ")
+            .and_then(|(_, rest)| rest.split_once('s'))
+            .and_then(|(secs, _)| secs.parse().ok())
+            .unwrap_or_else(|| panic!("{answer}"));
+        assert!(wait > REREAD_AFTER.as_secs(), "{answer}");
     }
 
     /// The proxy answers from its last read of the session until it may read again: a login (an

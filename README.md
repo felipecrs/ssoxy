@@ -219,9 +219,9 @@ request went out, and otherwise answers 401 and opens the login page. When that 
 than the request, the 401 says when ssoxy reads again, in its message and in `Retry-After`.
 
 How soon ssoxy sees a new login depends on where the method finds it. ssoxy-extension reads the
-browser's live cookies and ssoxy-browser sends each request through the browser, so the next read
-or request after the login has it. ssoxy-cookies reads the cookie store on disk, where a
-Chromium-based browser writes a change
+browser's live cookies, and ssoxy-browser and ssoxy-ui send each request through the browser, so
+the next read or request after the login has it. ssoxy-cookies reads the cookie store on disk,
+where a Chromium-based browser writes a change
 [30 seconds later](https://github.com/chromium/chromium/blob/c34b04e4fd834e5abbfe57bd879315ea3d5e01e5/net/extras/sqlite/sqlite_persistent_cookie_store.cc#L1239-L1242)
 (at once only when 512 changes are waiting): in [the SSO lab](docs/e2e-tests.md#the-sso-lab), the
 first call that worked came 24 to 30 seconds after the login. ssoxy-devtools and ssoxy-capture see

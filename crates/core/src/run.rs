@@ -108,10 +108,14 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
             }
             Err(e) if e.is::<NoCookies>() => {
                 let login_url = args.login_url.clone().unwrap_or_else(|| target.clone());
-                // The source names the URL it read the session for. `mcp` reads it for the
-                // endpoint, which is no page to log in on.
-                let e: anyhow::Error =
-                    NoCookies(format!("{e:#}").replace(target.as_str(), login_url.as_str())).into();
+                // The source says "Log in to" the URL it read the session for. `mcp` reads it
+                // for the endpoint, which is no page to log in on. Only that phrase changes: the
+                // message can name the URL for another reason, such as where capture looked.
+                let e: anyhow::Error = NoCookies(format!("{e:#}").replace(
+                    &format!("Log in to {target}"),
+                    &format!("Log in to {login_url}"),
+                ))
+                .into();
                 let first =
                     login::open_once(&target, args.state_dir.as_deref(), args.no_open, || {
                         source.open_login(&login_url)
@@ -565,6 +569,54 @@ mod tests {
                 ("NO_PROXY", "NO_PROXY,127.0.0.1,localhost".into()),
                 ("no_proxy", "no_proxy,127.0.0.1,localhost".into())
             ]
+        );
+    }
+
+    /// `--login-url` changes where the message says to log in, and no other URL in it: here
+    /// ssoxy-capture's, which names where it looked.
+    #[tokio::test]
+    async fn a_logged_out_start_keeps_other_urls_in_the_message() {
+        use crate::cookie::{CookieSource, Found, NoCookies};
+        use clap::Parser;
+        struct Capture;
+        impl CookieSource for Capture {
+            fn load(&self, target: &url::Url) -> anyhow::Result<Found> {
+                Err(NoCookies(format!(
+                    "Chrome sent no cookies to {target}api/me: log in there, then try again"
+                ))
+                .into())
+            }
+            fn start_logged_out(&self) -> bool {
+                false
+            }
+        }
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: crate::config::RunArgs,
+        }
+        let state = tempfile::tempdir().unwrap();
+        let cli = Cli::try_parse_from([
+            "t",
+            "https://app.example.org/",
+            "--token-env",
+            "T",
+            "--login-url",
+            "https://sso.example.org/login",
+            "--no-open",
+            "--state-dir",
+            state.path().to_str().unwrap(),
+            "--",
+            "x",
+            "https://app.example.org/",
+        ])
+        .unwrap();
+        let e = super::run_with_cookie_source(cli.run, std::sync::Arc::new(Capture))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Chrome sent no cookies to https://app.example.org/api/me: log in there, then try again"
         );
     }
 
