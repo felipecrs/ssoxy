@@ -3,13 +3,16 @@
 //! neither carries its own copy of the executable paths, the policy check, or the endpoint file.
 use crate::{Browser, ConnectError, Stop};
 use anyhow::{Context, Result, anyhow};
-use serde_json::json;
+use serde_json::{Value, json};
 use ssoxy_core::config::BrowserKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// How long the user has to answer the browser's "Allow remote debugging?" dialog.
 pub const APPROVAL: Duration = Duration::from_secs(120);
+
+/// How long a started browser has to come up and answer (cold starts can be slow).
+pub const ANSWER: Duration = Duration::from_secs(60);
 
 /// Hidden overrides for tests and unusual installs.
 pub const USER_DATA_DIR_ENV: &str = "SSOXY_USER_DATA_DIR";
@@ -61,12 +64,17 @@ pub fn check_policies(browser: BrowserKind) -> Result<()> {
     let dir =
         tempfile::TempDir::new().context("creating a temporary profile for the policy check")?;
     let checked = Browser::launch(&exe, dir.path(), &["--headless"]).and_then(|mut b| {
-        let t = Duration::from_secs(20);
-        let page = b
-            .session
-            .call("Target.createTarget", json!({ "url": "about:blank" }), t)?;
+        // The first call also waits out the browser's start.
+        let page = b.session.call(
+            "Target.createTarget",
+            json!({ "url": "about:blank" }),
+            ANSWER,
+        )?;
         let attach = json!({ "targetId": page["targetId"], "flatten": true });
-        let allowed = b.session.call("Target.attachToTarget", attach, t).is_ok();
+        // The browser is up by now, and answers an attach at once. After a timeout, dropping
+        // `b` kills the browser without waiting for a graceful close.
+        let attached = b.session.call("Target.attachToTarget", attach, ATTACH);
+        let allowed = attach_allowed(attached)?;
         b.close();
         Ok(allowed)
     });
@@ -80,6 +88,19 @@ pub fn check_policies(browser: BrowserKind) -> Result<()> {
             "checking {} policies in a throwaway profile",
             browser.name()
         ))),
+    }
+}
+
+/// How long the policy check waits for the attach, once the browser has answered.
+const ATTACH: Duration = Duration::from_secs(20);
+
+/// Whether the DevTools policy allowed the attach. The browser's error reply is its refusal; a
+/// timeout or a closed pipe ([`Stop`]) says nothing about the policy and stays an error.
+fn attach_allowed(attached: Result<Value>) -> Result<bool> {
+    match attached {
+        Ok(_) => Ok(true),
+        Err(e) if e.is::<Stop>() => Err(e),
+        Err(_) => Ok(false),
     }
 }
 
@@ -163,6 +184,16 @@ fn parse_active_port(s: &str) -> Option<(u16, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_browser_s_refusal_is_the_devtools_policy() {
+        assert!(attach_allowed(Ok(json!({ "sessionId": "1" }))).unwrap());
+        let refusal = anyhow!("Target.attachToTarget failed: Not allowed");
+        assert!(!attach_allowed(Err(refusal)).unwrap());
+        for stop in [Stop::TimedOut, Stop::Closed] {
+            assert!(attach_allowed(Err(stop.into())).is_err());
+        }
+    }
 
     #[test]
     fn parses_devtools_active_port() {
