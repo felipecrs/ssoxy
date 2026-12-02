@@ -111,7 +111,7 @@ there, and ssoxy starts commands directly, which only finds `.exe` files by name
 lists the ones known not to work.
 
 Verified configurations for specific servers, with what to expect from each:
-[Grafana](docs/mcp-servers/grafana.md).
+[Argo CD](docs/mcp-servers/argocd.md) and [Grafana](docs/mcp-servers/grafana.md).
 
 Some apps refuse cookie-only calls to their API, for example by answering anything under
 their API path without an `Authorization` header with an empty result. ssoxy cannot help with
