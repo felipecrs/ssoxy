@@ -281,10 +281,10 @@ Chromium-based browsers only. ssoxy reads cookies with
 | Chromium | yes   | yes¹  | only closed² |
 | Vivaldi  | yes   | yes¹  | only closed² |
 
-¹ macOS asks whether `security` may use the browser's key in the login Keychain. Allow covers
-one read, so macOS asks again on the next. Always Allow lasts across ssoxy updates, but it also
-lets any program you run read that key without asking (see
-[SECURITY.md](SECURITY.md#macos-keychain-prompts)).
+¹ macOS asks whether `security` may use the browser's key in the login Keychain, the key that
+also protects its saved passwords and card numbers. Allow covers one read, so macOS asks again on
+the next. Always Allow lasts across ssoxy updates, but it also lets any process running as you
+read that key without asking (see [SECURITY.md](SECURITY.md#macos-keychain-prompts)).
 
 ² On Windows, a running Chromium browser keeps its cookie database locked, so ssoxy can only
 read it while that browser is closed. ssoxy stops with an error saying so. Closing the
