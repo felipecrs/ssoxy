@@ -95,7 +95,7 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
             .context("cookie read task panicked")?;
         match loaded {
             Ok(found) => {
-                if !seeded {
+                if !seeded && !args.quiet {
                     let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
                     eprintln!(
                         "ssoxy: sending {} cookie(s) from {} to {origin}: {}",
@@ -199,7 +199,7 @@ async fn stop(child: &mut tokio::process::Child, signal: Signal) -> Result<ExitS
 /// shortcut: the child joins the job just after it starts, so a grandchild it spawns in that first
 /// moment stays outside; spawn suspended if that ever matters.
 #[cfg(windows)]
-fn kill_on_exit(child: &tokio::process::Child) {
+pub(crate) fn kill_on_exit(child: &tokio::process::Child) {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -311,10 +311,8 @@ fn build_child(
     for arg in &args.command[1..] {
         cmd.arg(replace_origin(arg, origin, local_url).0);
     }
-    let token_ref = format!("${{{}}}", args.token_env);
     for (k, v) in &args.env {
-        let v = replace_origin(v, origin, local_url).0;
-        cmd.env(k, v.replace(&token_ref, secret));
+        cmd.env(k, replace_origin(v, origin, local_url).0);
     }
     for (k, v) in loopback_no_proxy(|name| child_var(args, name)) {
         cmd.env(k, v);
@@ -517,31 +515,6 @@ mod tests {
             .find(|(k, _)| k.eq_ignore_ascii_case("NO_PROXY"))
             .and_then(|(_, v)| v?.to_str());
         assert_eq!(no_proxy, Some("corp.example,127.0.0.1,localhost"));
-    }
-
-    #[test]
-    fn an_env_value_can_name_the_token_variable() {
-        use clap::Parser;
-        #[derive(Parser)]
-        struct Cli {
-            #[command(flatten)]
-            run: crate::config::RunArgs,
-        }
-        let cli = Cli::try_parse_from([
-            "t",
-            "http://app.test",
-            "--token-env",
-            "T",
-            "--env",
-            r#"H={"Authorization":"Bearer ${T}","U":"${U}"}"#,
-            "--",
-            "x",
-        ])
-        .unwrap();
-        let cmd = build_child(&cli.run, "http://app.test", "http://127.0.0.1:1", "s3cret");
-        let h = cmd.as_std().get_envs().find(|(k, _)| *k == "H");
-        let h = h.and_then(|(_, v)| v?.to_str());
-        assert_eq!(h, Some(r#"{"Authorization":"Bearer s3cret","U":"${U}"}"#));
     }
 
     #[test]

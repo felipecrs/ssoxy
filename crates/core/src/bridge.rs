@@ -109,6 +109,7 @@ impl McpArgs {
             bridge: true,
             port: 0,
             notify: self.notify,
+            quiet: false,
             seed_cookie: self.seed_cookie,
             no_open: self.no_open,
             state_dir: self.state_dir,

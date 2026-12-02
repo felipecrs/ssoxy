@@ -49,8 +49,7 @@ pub struct RunArgs {
     #[arg(value_parser = parse_target)]
     pub target: Url,
     /// Set an env var for the child. The target URL inside VALUE is replaced with the local proxy URL,
-    /// like in the command's arguments, and `${VAR}`, where VAR is the `--token-env` name, with the
-    /// secret, for a command that reads extra headers from a variable. Repeatable.
+    /// like in the command's arguments. Repeatable.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
     /// Env var that receives a random per-run secret. The command must send it on every request
@@ -80,6 +79,10 @@ pub struct RunArgs {
     /// stderr gets every message either way.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     pub notify: Notify,
+    /// Print only errors and what needs you, not which cookies ssoxy sends. Shims run quiet unless
+    /// `SSOXY_QUIET` is set; `SSOXY_QUIET=0` shows those lines again.
+    #[arg(long, env = "SSOXY_QUIET", value_parser = clap::builder::FalseyValueParser::new())]
+    pub quiet: bool,
     /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable. Hidden.
     #[arg(long = "seed-cookie", value_name = "NAME=VALUE", hide = true)]
     pub seed_cookie: Vec<String>,

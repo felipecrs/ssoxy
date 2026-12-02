@@ -4,8 +4,8 @@ Status: proposed (2026-12-02)
 
 ## Context
 
-`run` wraps one command: `ssoxy-cookies run <site> --browser brave --token-env TEAMCITY_TOKEN --env
-TEAMCITY_URL=<site> -- teamcity run list`. That suits an MCP host, which stores the line once. It
+`run` wraps one command: `ssoxy-cookies run <site> --browser brave --env 'TEAMCITY_TOKEN={token}'
+--env 'TEAMCITY_URL={url}' -- teamcity run list`. That suits an MCP host, which stores the line once. It
 does not suit a command-line tool that a person types many times a day, such as JetBrains'
 [TeamCity CLI](https://github.com/JetBrains/teamcity-cli): each call needs the site, the method's
 flags, and the tool's own variables for its URL and token, which the user has to look up.
@@ -25,8 +25,10 @@ The user wants to keep typing `teamcity run list` and have it go through ssoxy.
 
 What this shows:
 
-- A shim is either a copy or link of one dispatcher that reads `argv[0]` (mise, rustup, Volta, aqua),
-  or a script that calls the dispatcher with the name (asdf, Volta's `.cmd`).
+- A shim is a link or copy of a program that reads `argv[0]`, or a script that calls one with the name
+  (asdf, Volta's `.cmd`). That program is the tool's main binary only for rustup, and for mise on
+  Unix. aqua links its separate `aqua-proxy`, Volta its `volta-shim`, and mise's Windows default
+  copies its small `mise-shim.exe`.
 - On Windows a shim should be an `.exe`. A `.cmd` runs through `cmd.exe`, whose quoting is unsafe for
   arbitrary arguments ([BatBadBut](https://flatt.tech/research/posts/batbadbut-you-cant-securely-execute-commands-on-windows/),
   CVE-2024-24576 in Rust's `Command`), and Node.js refuses to spawn one without a shell since its
@@ -39,23 +41,24 @@ What this shows:
 
 ### How command-line tools take a server and a token
 
-ssoxy hands the child a random per-run secret in `--token-env`, and the child must send it in
-`Authorization`. Whether a tool works through `run` depends on whether it can do that:
+ssoxy hands the child a random per-run secret where an argument or `--env` value says `{token}`, and
+its own address where one says `{url}` ([#57](https://github.com/felipecrs/ssoxy/issues/57)). The
+child must send the secret in `Authorization`. Whether a tool works through `run` depends on whether it can do that:
 
 | Tool | Server | Credentials | Through `run` |
 |------|--------|-------------|---------------|
 | [TeamCity CLI](https://github.com/JetBrains/teamcity-cli/blob/HEAD/docs/topics/teamcity-cli-configuration.md) `teamcity` | `TEAMCITY_URL` | `TEAMCITY_TOKEN`, sent as `Authorization: Bearer` (`api/client.go`); `TEAMCITY_HEADER_<NAME>` adds any header | yes |
 | [grafanactl](https://github.com/grafana/grafanactl/blob/HEAD/docs/reference/environment-variables/index.md) | `GRAFANA_SERVER` | `GRAFANA_TOKEN`, sent as `Authorization: Bearer` (`internal/server/grafana/requests.go`) | yes |
-| [Vault](https://developer.hashicorp.com/vault/docs/commands) `vault` | `VAULT_ADDR`, whose path it keeps (`path.Join(addr.Path, …)` in `api/client.go`) | its own token in `X-Vault-Token`; `VAULT_HEADERS`, a JSON object, adds headers except `X-Vault-*` | yes, once ssoxy can put the secret inside an `--env` value |
+| [Vault](https://developer.hashicorp.com/vault/docs/commands) `vault` | `VAULT_ADDR`, whose path it keeps (`path.Join(addr.Path, …)` in `api/client.go`) | its own token in `X-Vault-Token`; `VAULT_HEADERS`, a JSON object, adds headers except `X-Vault-*` | yes, with `{token}` inside `VAULT_HEADERS` |
 | [Argo CD](https://github.com/argoproj/argo-cd/blob/HEAD/docs/user-guide/environment-variables.md) `argocd` | `ARGOCD_SERVER`, host and port without a scheme | `ARGOCD_AUTH_TOKEN`; `-H` adds headers; gRPC, or gRPC-Web with `--grpc-web` | no: ssoxy replaces a URL, and `argocd` takes `host:port` |
 | [Jenkins CLI](https://www.jenkins.io/doc/book/managing/cli/) | `JENKINS_URL` | `JENKINS_USER_ID` and `JENKINS_API_TOKEN`, sent as Basic | with `-http` only: its default transport is WebSocket, which ssoxy refuses |
 | [GitHub CLI](https://cli.github.com/manual/gh_help_environment) `gh` | `GH_HOST`, a host name it reaches over HTTPS | `GH_ENTERPRISE_TOKEN` | no: it cannot reach the plain-HTTP proxy |
 | `kubectl` | the kubeconfig's `server` | the kubeconfig's token or client certificate; no extra headers | no: a cluster accepts no browser session, so the token must reach it |
 | `curl` 8.3+ | the URL | `--variable %VAR --expand-header "Authorization: Bearer {{VAR}}"` | yes, with `run` (see the README); a shim for every `curl` call would be wrong |
 
-The TeamCity CLI and grafanactl need nothing new. Vault sends its own token in `X-Vault-Token`, so
-its `Authorization` is free, but it can only set that header from `VAULT_HEADERS`, a JSON object that
-has to contain the secret. `NOMAD_HTTP_AUTH` and `CONSUL_HTTP_AUTH` (`user:password`, sent as Basic)
+The TeamCity CLI and grafanactl take the secret and the address as whole variables. Vault sends its
+own token in `X-Vault-Token`, so its `Authorization` is free, but it can only set that header from
+`VAULT_HEADERS`, a JSON object with the secret inside. `NOMAD_HTTP_AUTH` and `CONSUL_HTTP_AUTH` (`user:password`, sent as Basic)
 have the same shape.
 
 ## Decision
@@ -67,56 +70,66 @@ that name in ssoxy's shim directory. Running the shim runs `run` with those argu
 program, followed by the arguments the shim got:
 
 ```sh
-ssoxy-cookies shim add teamcity https://teamcity.example.org --browser brave
+ssoxy-extension shim add teamcity https://teamcity.example.org \
+  --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1
 teamcity run list
-# runs: ssoxy-cookies run https://teamcity.example.org --browser brave --token-env TEAMCITY_TOKEN \
-#         --env TEAMCITY_URL=https://teamcity.example.org --env TC_INSECURE_SKIP_WARN=1 \
-#         --env SSOXY_SHIM=teamcity --env PATH=<PATH without the shim directory> \
-#         -- <the real teamcity> run list
+# runs: ssoxy-extension run https://teamcity.example.org \
+#         --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1 \
+#         --quiet --env SSOXY_SHIM=teamcity \
+#         --env PATH=<PATH without the shim directory> -- <the real teamcity> run list
 ```
 
-Every method binary has the same three commands:
+Every method binary has the same four commands:
 
 - `shim add <name> <site> [run options] [-- <command>...]`. The run options are `run`'s (`--browser`,
-  `--token-env`, `--env`, …), checked by the method's own parser when the shim is added. The command
+  `--env`, `--login-url`, …), checked by the method's own parser when the shim is added. The command
   defaults to `<name>`. Running `shim add` again replaces the shim.
 - `shim list`: each shim with its method, site and command, and what stops it from working: the shim
-  directory is not on `PATH`, another `<name>` comes first on `PATH`, or a Windows copy is older than
-  the binary that made it.
+  directory is not on `PATH`, another `<name>` comes first on `PATH`, the binary it runs is gone, or
+  a Windows copy is older than that binary.
+- `shim sync`: make every shim again from `shims.json`, pointing this method's shims at this binary.
 - `shim remove <name>`.
 
 Since a shim is a `run`, anything `run` wraps can be one, including an MCP server, whose host config
 then names the shim alone. Logging out, expiry, exit codes and signals behave as for `run`.
 
-### Shipped profiles
+### What the shim changes in the `run`
 
-For tools whose flags are known, `shim add <name> <site>` fills in `--token-env` and `--env`, unless
-the user gives their own `--token-env`. `{site}` stands for the site the user gave:
+- The arguments typed after the shim's name reach the tool as typed: `run` changes only `{token}`
+  and `{url}`. A person typing `vault kv put secret/x url=https://vault.example.org/ui`
+  means the site, and Vault stores the site.
+- `--quiet`, unless `SSOXY_QUIET` is set: no "sending N cookie(s)" line and no notice of a CSRF retry
+  or a Grafana token rotation on every call. Errors and whatever needs the user (log in, a
+  notification) stay. `SSOXY_QUIET=0` shows the lines again; `--quiet` works for `run` too.
+- `SSOXY_SHIM_BYPASS=1` runs the real program without ssoxy: for a second server, the user's own
+  token, a CI machine with the shim directory on `PATH`, or `teamcity auth login`, which through the
+  shim would save ssoxy's address as its default server.
 
-| Name | Filled in |
-|------|-----------|
-| `teamcity` | `--token-env TEAMCITY_TOKEN --env TEAMCITY_URL={site} --env TC_INSECURE_SKIP_WARN=1` (the hop to ssoxy is HTTP on loopback, which the CLI would warn about on every command) |
-| `grafanactl` | `--token-env GRAFANA_TOKEN --env GRAFANA_SERVER={site} --env GRAFANA_ORG_ID=1` (with no context in its config file, grafanactl 0.1.10 stops with "failed to find path ( $.contexts.default.grafana )" unless it gets an org or stack id; 1 is a self-hosted Grafana's first org) |
-| `vault` | `--token-env SSOXY_TOKEN --env VAULT_ADDR={site} --env VAULT_HEADERS={"Authorization":"Bearer ${SSOXY_TOKEN}"}` |
+### Recipes in the docs
 
-A tool joins the table once it has been tried against a real server. An `--env` the user gives for
-a name in the table replaces that entry (`--env GRAFANA_ORG_ID=2`). Other tools take the flags on
-the command line, and the saved profile shows exactly what runs.
+ssoxy keeps no table of tools. Each tested tool gets a page under `docs/cli/` with one `shim add`
+line that was tried against a real server ([TeamCity](../cli/teamcity.md),
+[grafanactl](../cli/grafanactl.md), [Vault](../cli/vault.md)), and the saved profile shows exactly
+what runs. A built-in table would need `{site}` templating and rules for when the user's own
+`--env` wins, and would turn every tool's quirk (grafanactl's `GRAFANA_ORG_ID`, TeamCity's
+`TC_INSECURE_SKIP_WARN`) into ssoxy code.
 
-`run` gains one thing for Vault: in an `--env` value, `${VAR}`, where `VAR` is the `--token-env`
-name, becomes the secret. It is replaced only for that name, so no other `$` in a value changes.
+The placeholders keep the recipes free of shells: Vault's line puts `{token}` inside
+`VAULT_HEADERS`, and works the same on Windows.
 
 ### Files
 
 | | Linux | macOS | Windows |
 |-|-------|-------|---------|
 | Profiles, `shims.json` | `~/.config/ssoxy` | `~/Library/Application Support/ssoxy` | `%LOCALAPPDATA%\ssoxy` |
-| Shims | `~/.local/share/ssoxy/shims` | `~/Library/Application Support/ssoxy/shims` | `%LOCALAPPDATA%\ssoxy\shims` |
+| Shims | `~/.local/share/ssoxy/shims` | `~/.local/share/ssoxy/shims` | `%LOCALAPPDATA%\ssoxy\shims` |
 
 These are the `dirs` crate's `config_local_dir` and `data_local_dir`, the same split as mise
 (configuration in the configuration directory, shims under the data directory), and on Windows both
-stay on the machine rather than in the roaming profile, since the shims they describe do.
-`SSOXY_HOME` moves both, to `<SSOXY_HOME>/shims.json` and `<SSOXY_HOME>/shims`.
+stay on the machine rather than in the roaming profile, since the shims they describe do. On macOS
+the shims go to `~/.local/share`, as mise's do, because a `PATH` entry under `Application Support`
+has a space to quote in every shell profile. `SSOXY_HOME` moves both, to `<SSOXY_HOME>/shims.json`
+and `<SSOXY_HOME>/shims`.
 
 The profiles are JSON: `serde_json` is already in every binary, and `shim add` writes the file. A TOML
 parser would be a new dependency in each binary for a file people rarely edit.
@@ -124,9 +137,10 @@ parser would be a new dependency in each binary for a file people rarely edit.
 ```json
 {
   "teamcity": {
-    "method": "ssoxy-cookies",
-    "run": ["https://teamcity.example.org", "--browser", "brave", "--token-env", "TEAMCITY_TOKEN",
-            "--env", "TEAMCITY_URL=https://teamcity.example.org", "--env", "TC_INSECURE_SKIP_WARN=1"],
+    "method": "ssoxy-extension",
+    "source": "C:\\Users\\me\\AppData\\Local\\mise\\installs\\ssoxy-extension\\global\\ssoxy-extension.exe",
+    "run": ["https://teamcity.example.org", "--env", "TEAMCITY_TOKEN={token}",
+            "--env", "TEAMCITY_URL={url}", "--env", "TC_INSECURE_SKIP_WARN=1"],
     "command": ["teamcity"]
   }
 }
@@ -135,29 +149,58 @@ parser would be a new dependency in each binary for a file people rarely edit.
 The user adds the shim directory to `PATH` ahead of the real tools, as for mise's shims; `shim add`
 prints the line for the user's shell, and `shim list` warns when the order is wrong. On Windows the
 system `PATH` comes before the user's, so a tool installed for all users (`winget --scope machine`)
-wins over a shim in the user's `PATH` and has to be reinstalled per user or moved.
+wins over a shim in the user's `PATH`: put the shim directory on the system `PATH` ahead of it, or
+install the tool per user.
 
 ### How a shim is made and what it runs
 
-- The shim is the method binary itself under another name, as with mise, rustup and aqua. At start,
-  a binary whose `argv[0]` is not its own name looks the name up in `shims.json`. With no profile of
-  that name it carries on as itself, so a renamed binary still works.
-- Unix: a symlink. When mise installed the binary, the link goes through mise's `global` or `latest`
-  link, as the extension's host registration already does, so it survives mise removing the old
-  version after an upgrade.
-- Windows: `<name>.exe` as a symlink where Developer Mode or administrator rights allow it, otherwise
-  a hard link, otherwise a copy. A hard link or copy keeps the version it was made from; `shim list`
-  says so and `shim add <name>` with no site makes it again from the saved profile.
-- The real program is the first `<name>` on `PATH` outside the shim directory and not the shim file
-  itself, trying `PATHEXT`'s `.com`, `.exe`, `.bat` and `.cmd` on Windows. Rust's `Command` runs a
-  `.cmd` safely or refuses the arguments, so a tool installed as an npm script works too, which plain
-  `run` cannot find by name.
+- The shim is the method binary itself under another name, as with rustup, and mise on Unix. At
+  start, a binary whose `argv[0]` is not its own name looks the name up in `shims.json`. With no
+  profile of that name it carries on as itself, so a renamed binary still works.
+- `shims.json` records the binary that made the shim (`source`). When mise installed it, that path
+  goes through mise's `global` or `latest` link, as the extension's host registration already does,
+  so it survives mise removing the old version after an upgrade.
+- Unix: the shim is a symlink to `source`.
+- Windows: `<name>.exe` as a symlink to `source` where Developer Mode or administrator rights allow
+  it, otherwise a hard link, otherwise a copy. A hard link or copy keeps the build it was made from,
+  and mise, not ssoxy, does the upgrades, so the shim checks: when its size or modification time
+  differs from `source`'s, it hands the `run` to `source` and waits for it. A hard link shares both
+  with its source and `std::fs::copy` keeps them (a unit test checks both), so a current shim pays
+  two `stat` calls. `shim list` reports the older copy, and `shim sync` makes it again.
+- The real program is the first `<name>` on `PATH` outside the shim directory, skipping empty and
+  relative entries as Go's `exec.LookPath` does, since they name whatever directory the user is in.
+  On Windows it tries the extensions in `PATHEXT` that a process can start: `.com`, `.exe`, and
+  `.bat` and `.cmd`, which Rust's `Command` runs through `cmd.exe` with safe quoting or refuses.
+  Others in `PATHEXT`, such as `.js` or `.ps1`, need their interpreter, so a tool installed as an npm
+  script works through its `.cmd`, which plain `run` cannot find by name.
 - The child gets `PATH` without the shim directory, as mise does for its own shims. Otherwise a tool
   that runs its own name again finds the shim: mise's shim for a tool with no version set runs "the
   next executable with the same name on `PATH`", and `mise x <tool> -- <tool>` resolves `<tool>` on
-  the `PATH` it was given. Both came up with `teamcity` on Linux.
-- A shim passes `SSOXY_SHIM=<name>` to the child, and a shim that starts with its own name there stops
-  with an error, so a copy of a shim elsewhere on `PATH` cannot start itself forever.
+  the `PATH` it was given. Both came up with `teamcity` on Linux. The shim directory is recognised
+  under any spelling (a symlinked home, letter case) by resolving the `PATH` entries that end in the
+  same two names as the shim directory.
+- A shim passes `SSOXY_SHIM=<name>` to the child. A shim started again with its own name there, by a
+  tool that put the shim directory back on `PATH`, runs the real program directly, as Volta does
+  with `_VOLTA_TOOL_RECURSION`: the run's environment is already in place. It marks that program
+  with `SSOXY_SHIM=!<name>`, and a shim that sees the mark stops with an error, so a copy of the shim
+  elsewhere on `PATH` cannot start itself forever.
+
+### Which methods can back a shim
+
+A shim runs once per command, so its method must read the session without asking the user each
+time:
+
+| Method | Per call | Shims |
+|--------|----------|-------|
+| `ssoxy-extension` | a message to the extension in the running browser | yes; the one to use on Windows, and on macOS |
+| `ssoxy-cookies` | reads the browser's store | yes where it can: on Windows only while the browser is closed (Chrome also needs elevation for its App-Bound key), on macOS only with Always Allow |
+| `ssoxy-devtools --devtools dedicated` | starts the dedicated profile without a window: 0.9 s warm, 1.8 s cold on Windows (ADR 0003) | yes, at that cost per command |
+| `ssoxy-devtools --devtools running` | the user clicks Allow on every read (ADR 0003) | refused |
+| `ssoxy-browser` | the user clicks Allow once per run (ADR 0004), which is every command | refused |
+| `ssoxy-ui`, `ssoxy-capture` | take the keyboard on every read (ADRs 0006, 0007) | refused |
+
+Every method binary has the `shim` commands; on the refused ones `shim add` stops with one line
+saying why.
 
 ## Per-invocation cost
 
@@ -175,7 +218,11 @@ vary by about 30%:
 | `cmd /c exit 0` alone | 21–109 ms | 17–37 ms |
 
 Started through mise's own shim instead, `--version` took 414 ms: a shim must point at the real
-binary, which the mise-aware link above does on Unix and the Windows `.exe` is by construction.
+binary, which the mise-aware link above does.
+
+A reviewer's rerun on the same kind of machine while idle (0.4.1, n=21, no browser read): `cmd /c
+exit 0` alone 12.7 ms, `--version` 16.2 ms, `run` with a seeded jar 42.4 ms, and `--version`
+through mise's shim 294 ms. Without a browser read, ssoxy adds about 30 ms to a call.
 
 Through a shim, on the same machine with its CPU 70–100% busy with other builds, the shim a
 symbolic link, both cases started by name from PowerShell in turn, n=21 (`measure-shim.ps1` below):
@@ -204,20 +251,20 @@ directory. Resolving every `PATH` entry to recognise that directory cost 228 ms 
 to the Windows file server. Resolving only entries named `shims` still caught mise's Windows shim
 directory, at 32 ms. Resolving only entries that end in the same two names as the shim directory
 (`ssoxy/shims`) costs nothing measurable, and still finds it under another spelling, such as a
-symlinked home or a Windows 8.3 short name.
+symlinked home or other letter case.
 
-On macOS, `ssoxy-cookies` reads the cookie key from the Keychain through `/usr/bin/security` on
-every read, and Allow covers one read: without Always Allow, every call of a shimmed tool asks for
-the login password. Always Allow stops the prompts, but lets any process running as the user read
-the key (see SECURITY.md, "macOS Keychain prompts").
+macOS: not measured. There `ssoxy-cookies` reads the cookie key from the Keychain through
+`/usr/bin/security` on every read, and Allow covers one read: without Always Allow, every call of a
+shimmed tool asks for the login password. Always Allow stops the prompts, but lets any process
+running as the user read the key (see SECURITY.md, "macOS Keychain prompts").
 
 ### ADR 0001 still holds
 
 A tenth of a second per call is below what a person notices next to the tool's own round trip to
 the server, so the wrapper-per-command model stays. The cost that matters is elsewhere: on Windows
 `ssoxy-cookies` can read only a closed browser, which a person running CLI tools all day rarely has,
-and on macOS it prompts as above. There, a shim should use `ssoxy-extension` or `ssoxy-devtools`,
-which read the running browser.
+and on macOS it prompts as above. There, shims use `ssoxy-extension`, which reads the running
+browser.
 
 A long-lived helper, where the first call leaves a proxy running for a few minutes and later calls
 reuse it, would save the read but cost:
@@ -230,26 +277,21 @@ reuse it, would save the read but cost:
 
 It is worth revisiting if someone calls a tool through a shim in a tight loop.
 
-## A tool that sends its own `Authorization`
+## Decided, built after the consent dialogs land
 
-Behind Google IAP, oauth2-proxy or Cloudflare Access, some apps want their own token as well:
-`kubectl`, `gh`, or TeamCity with its own access token. Then `Authorization` belongs to the app,
-and ssoxy has to recognise its child another way:
+These change the startup of `run_with_cookie_source`, which the consent-dialogs work is rewriting
+(start logged out, a dialog while the browser is not ready), so they wait for it to reach master:
 
-| Option | Security | Portability | Cost |
-|--------|----------|-------------|------|
-| A secret path prefix, `http://127.0.0.1:<port>/<secret>/` | The secret ends up wherever the tool prints its server URL (errors, `--verbose`, a `--web` link opened in the browser); in arguments, other local users can read it | Tools that keep a base path (Vault, TeamCity, Jenkins, `kubectl`), not `gh` or `argocd`; clients that resolve `/api` against the base drop it | Strip the prefix and add it to `Location` |
-| The secret in `Proxy-Authorization`, `Authorization` passed on | Same as today: the secret stays in the environment, and the header is hop-by-hop, so ssoxy already drops it before the site | Tools that add headers: TeamCity (`TEAMCITY_HEADER_PROXY_AUTHORIZATION`), Vault (`VAULT_HEADERS`), `argocd -H`, `curl -H`; not `kubectl` or `gh` | A few lines in the token check |
-| Check that the TCP peer is a process of the same user (`/proc/net/tcp`, `GetExtendedTcpTable` and the process token, `libproc` on macOS) | Lets in every process of the user, including sandboxed ones that cannot read the browser's store; a descendant-of-ssoxy check is stricter, but parent ids are reused | Every tool | Three unsafe OS-specific implementations, one of which (macOS) cannot be tested here; a table scan per connection |
-
-Recommended: `Proxy-Authorization`. Google IAP takes its own token there when the app already uses
-`Authorization` ([Authenticating from Proxy-Authorization header](https://cloud.google.com/iap/docs/authentication-howto#authenticate-proxy-header)),
-and the TeamCity CLI's documentation sends it there for IAP. It keeps today's secret and threat model, and only `kubectl` and `gh` stay out. Not built in this
-change; see "Left out".
+- Read the session on the first proxied request, not at start, so a `--help` or a shell completion
+  through a shim reads no cookies and opens no login page.
+- In a terminal, when the session expires, wait for the user to log in and carry on, instead of
+  failing the command. An MCP host keeps today's behaviour.
 
 ## Left out
 
-- `Proxy-Authorization` for tools that send their own `Authorization`, above.
+- `Proxy-Authorization` for tools that send their own `Authorization` behind an identity-aware proxy
+  (`kubectl`, `gh`, TeamCity with its own access token); Google IAP takes its token there. A
+  follow-up now that the CSRF work in `proxy/mod.rs` has merged.
 - A placeholder for the proxy's `host:port`, which `argocd` needs.
 - Per-site defaults shared by `run`, `mcp` and shims (say, `--browser` per site). `mcp` already takes
   one line in an MCP host's config, so a shim gains it little.
@@ -261,11 +303,11 @@ change; see "Left out".
 ## Consequences
 
 - `teamcity`, `grafanactl` and `vault` work under their own names once the shim directory is on
-  `PATH`, and other tools with one `shim add` line.
+  `PATH`, each with the one `shim add` line its page gives, and other tools the same way.
 - Every call costs a session read and a proxy start, about a tenth of a second on Windows.
 - A binary started under a name other than its own reads `shims.json` once at start.
-- On Windows, a shim made as a hard link or copy keeps running the version it was made from until
-  `shim add <name>` makes it again.
+- On Windows, a shim made as a hard link or copy starts the binary it was made from when an upgrade
+  changed it, which costs a second process start until `shim sync`.
 
 ## Measurement scripts
 
@@ -314,7 +356,7 @@ New-Item -ItemType Directory -Force $bin | Out-Null
 Copy-Item $Exe (Join-Path $bin 'ssoxy-cookies.exe')
 $env:Path = $bin + ';' + $env:Path
 $site = 'https://ssoxy-measure.invalid'
-$opts = @($site, '--browser', 'brave', '--token-env', 'T', '--seed-cookie', 'a=b', '--no-open', '--env', "U=$site")
+$opts = @($site, '--browser', 'brave', '--env', 'T={token}', '--seed-cookie', 'a=b', '--no-open', '--env', 'U={url}')
 $cmd = (Get-Command cmd.exe).Source
 ssoxy-cookies shim add mycmd @opts -- $cmd /d /c exit 0 2>&1 | Out-Null
 $env:Path = (Join-Path $env:SSOXY_HOME 'shims') + ';' + $env:Path
@@ -351,7 +393,7 @@ export SSOXY_NOTIFY=never
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 export SSOXY_HOME=$tmp/ssoxy SSOXY_STATE_DIR=$tmp/state
 site=https://ssoxy-measure.invalid
-opts=("$site" --browser chromium --token-env T --seed-cookie a=b --no-open --env "U=$site")
+opts=("$site" --browser chromium --env 'T={token}' --seed-cookie a=b --no-open --env 'U={url}')
 "$BIN" shim add mytrue "${opts[@]}" -- true 2>/dev/null || { echo "shim add failed"; exit 1; }
 export PATH=$SSOXY_HOME/shims:$PATH
 

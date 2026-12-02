@@ -196,31 +196,30 @@ For a command-line tool you type yourself, a shim saves you the `run` line: it i
 tool's own name that runs the tool through ssoxy, so you keep typing `teamcity run list`.
 
 ```sh
-ssoxy-cookies shim add teamcity https://teamcity.example.org --browser brave
+ssoxy-extension shim add teamcity https://teamcity.example.org \
+  --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1
 ```
 
-`shim add` saves the arguments of a `run` under the name, and puts a `teamcity` that starts
-`ssoxy-cookies` in ssoxy's shim directory. Add that directory to `PATH` ahead of the real tool,
-once: `shim add` prints the line for your shell. From then on, `teamcity run list` runs
-`ssoxy-cookies run https://teamcity.example.org --browser brave ... -- teamcity run list`, with the
-real `teamcity` found further down `PATH`.
+`shim add` takes the arguments of a `run`, without the command, and saves them under the name. It
+puts a `teamcity` that starts `ssoxy-extension` in ssoxy's shim directory. Add that directory to
+`PATH` ahead of the real tool, once: `shim add` prints the line for your shell. From then on,
+`teamcity run list` runs that `run` with the real `teamcity`, found further down `PATH`, and passes
+what you type after `teamcity` as you typed it. After `--`, give the command when it is not the
+name, such as `-- mise x github:JetBrains/teamcity-cli -- teamcity` to have mise fetch it.
 
-ssoxy knows which variables take the site and the token for TeamCity's `teamcity`, Grafana's
-`grafanactl` and `vault`. For another tool, give them as for `run`, and after `--` the command, when
-it is not the name. To have mise fetch the tool instead of finding it on `PATH`:
+Every call of a shimmed tool reads your session again, so the method must read it without asking
+you: `ssoxy-extension`, or `ssoxy-cookies` where it can read the browser's store (on Windows only
+while the browser is closed, and on macOS only with Always Allow, see
+[Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`. The others ask
+you or take the keyboard on every run, so they can't make shims.
 
-```sh
-ssoxy-cookies shim add mytool https://app.example.org --browser brave --token-env MYTOOL_TOKEN \
-  --env MYTOOL_URL=https://app.example.org -- mise x github:example/mytool -- mytool
-```
+- `shim list` shows what each shim runs and what stops it from working; `shim remove <name>`
+  removes one, and `shim sync` makes them all again, for instance after moving ssoxy.
+- `SSOXY_SHIM_BYPASS=1 teamcity ...` runs the real tool without ssoxy, for another server or your own
+  token.
+- A shim prints only errors and what needs you; `SSOXY_QUIET=0` shows which cookies it sends.
 
-`shim list` shows what each shim runs and what stops it from working, and `shim remove <name>`
-removes one. Every call of a shimmed tool reads your cookies again. On Windows, `ssoxy-cookies`
-reads them only while the browser is closed, and on macOS each read asks for your login password
-unless you chose Always Allow (see [Supported browsers](#supported-browsers)). There, make shims
-with `ssoxy-extension` or `ssoxy-devtools`, which read the running browser.
-
-Tested setups: [TeamCity](docs/cli/teamcity.md), [Grafana](docs/cli/grafanactl.md) and
+Tested lines: [TeamCity](docs/cli/teamcity.md), [Grafana](docs/cli/grafanactl.md) and
 [Vault](docs/cli/vault.md). See [ADR 0012](docs/adr/0012-cli-shims.md).
 
 ## How it works

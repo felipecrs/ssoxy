@@ -125,11 +125,35 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
         stdout.lines().any(|l| l == "STATUS 200"),
         "the proxy took the token and sent the session: {stdout}"
     );
+    assert!(stdout.contains("s=1"), "through ssoxy: {stdout}");
+
+    // Bypassed, or started again by its own run's child: the real program alone.
+    for (var, value) in [("SSOXY_SHIM_BYPASS", "1"), ("SSOXY_SHIM", "tool")] {
+        let out = user
+            .cmd("tool")
+            .env(var, value)
+            .args(["probe", "--url", &up.origin(), "--bearer-env", "T"])
+            .output()
+            .unwrap();
+        let stdout = text(&out.stdout);
+        assert!(out.status.success(), "{var}: {stdout}{}", text(&out.stderr));
+        assert!(
+            stdout.contains(r#""authorization":"""#),
+            "{var}: no token: {stdout}"
+        );
+    }
 
     let list = user.ssoxy(&["shim", "list"]);
     let listed = text(&list.stdout);
     assert!(listed.starts_with("tool: ssoxy-cookies run "), "{listed}");
     assert!(!listed.contains('!'), "nothing stops it: {listed}");
+    let synced = user.ssoxy(&["shim", "sync"]);
+    assert!(synced.status.success(), "{}", text(&synced.stderr));
+    assert!(
+        text(&synced.stderr).contains("is now a"),
+        "{}",
+        text(&synced.stderr)
+    );
 
     let removed = user.ssoxy(&["shim", "remove", "tool"]);
     assert!(removed.status.success(), "{}", text(&removed.stderr));
