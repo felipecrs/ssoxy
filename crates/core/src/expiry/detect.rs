@@ -90,7 +90,7 @@ pub fn grafana_rotate_path(path_and_query: &str) -> String {
 }
 
 /// The media type of a `Content-Type`, lowercased, without parameters.
-fn media_type(content_type: &str) -> String {
+pub fn media_type(content_type: &str) -> String {
     let media = content_type.split(';').next().unwrap_or_default();
     media.trim().to_ascii_lowercase()
 }

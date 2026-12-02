@@ -38,8 +38,10 @@ pub struct UpstreamRequest {
     pub body: Bytes,
 }
 
-/// One upstream response. `body` streams, and core never buffers it: a retry drops it and sends the
-/// request again. `headers` may still carry `Set-Cookie`; core strips it from the child's view.
+/// One upstream response. `body` streams: core buffers none of it except about 64 KiB of a JSON
+/// 401, which never reaches the child, to see whether Grafana asks to rotate its token. A retry
+/// drops the body and sends the request again. `headers` may still carry `Set-Cookie`; core strips
+/// it from the child's view.
 pub struct UpstreamResponse {
     pub status: StatusCode,
     pub headers: HeaderMap,

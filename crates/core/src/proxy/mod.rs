@@ -345,8 +345,12 @@ async fn handle<U: Upstream>(
 
         // Grafana's session is valid but its token is due for rotation: rotate it, as Grafana's web
         // page does, and retry once. A 401 never reaches the command, so its body can be read; it
-        // is a short JSON error, and a longer one is not Grafana's.
-        if resp.status == StatusCode::UNAUTHORIZED && !rotated {
+        // is a short JSON error, and a longer one or another type is not Grafana's.
+        if resp.status == StatusCode::UNAUTHORIZED
+            && !rotated
+            && get(header::CONTENT_TYPE).map(detect::media_type).as_deref()
+                == Some("application/json")
+        {
             let mut body = Vec::new();
             while body.len() <= 64 * 1024
                 && let Some(Ok(frame)) = resp.body.frame().await
