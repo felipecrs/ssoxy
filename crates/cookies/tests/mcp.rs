@@ -268,19 +268,33 @@ fn sends_modern_requests_with_their_headers() {
     );
     assert_eq!(bad["error"]["code"], -32020, "{bad}");
 
-    // Cancelling closes the request's stream, which is how 2026-07-28 cancels.
+    // A stream that ends before its answer fails the request: 2026-07-28 has no resuming.
+    let cut = json!({"name": "cut", "arguments": {}, "_meta": meta});
+    let (cut, _) = host.call(41, "tools/call", cut);
+    let message = cut["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("closed the stream without answering"),
+        "{cut}"
+    );
+
+    // Cancelling closes the request's stream, which is how 2026-07-28 cancels. A cancel need not
+    // carry `_meta`, as in the spec's example, and one for a request that already finished goes
+    // nowhere either.
     host.send(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
         "params": {"name": "wait", "arguments": {}, "_meta": meta}}));
     logged(&mcp, "started wait");
-    host.send(
-        json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-        "params": {"requestId": 5, "_meta": meta}}),
-    );
+    for id in [5, 3] {
+        host.send(
+            json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": id}}),
+        );
+    }
     logged(&mcp, "closed wait");
 
     assert!(host.close().success());
     let log = mcp.log();
     assert!(!log.iter().any(|l| l.starts_with("notified")), "{log:?}");
+    assert!(!log.iter().any(|l| l.starts_with("stray")), "{log:?}");
     assert!(!log.iter().any(|l| l.starts_with("initialize")), "{log:?}");
 }
 
@@ -290,6 +304,9 @@ fn sends_modern_requests_with_their_headers() {
 fn retries_after_the_session_is_renewed() {
     let mcp = common::start_mcp();
     let mut host = Host::start(&format!("{}/flaky/mcp", mcp.origin()), &cookie());
+    // Past the 3 s after the startup read, within which core reuses that read instead of reading
+    // again, and does not retry a request it failed.
+    std::thread::sleep(Duration::from_millis(3500));
     host.initialize();
     let (echo, _) = host.tool(2, "echo", json!({"text": "hi"}));
     assert_eq!(text(&echo), "hi");
@@ -345,6 +362,10 @@ fn starts_one_new_session_when_the_server_forgets() {
     let (failed, _) = host.tool(3, "echo", json!({"text": "a"}));
     let message = failed["error"]["message"].as_str().unwrap_or_default();
     assert!(message.contains("HTTP 503"), "{failed}");
+    assert!(
+        !message.contains("try later"),
+        "the server's body: {failed}"
+    );
     logged(&mcp, "refused initialize");
     let (echo, _) = host.tool(4, "echo", json!({"text": "b"}));
     assert_eq!(text(&echo), "b", "{echo}");
@@ -429,8 +450,8 @@ fn exits_soon_after_stdin_closes() {
     logged(&mcp, "DELETE s1");
 }
 
-/// The GET stream: never opened with `SSOXY_MCP_NO_STREAM`, never asked again after a 405, and not
-/// polled when it answers with a web page.
+/// The GET stream: never opened with `SSOXY_MCP_NO_STREAM`, and never asked again after a 405 or a
+/// web page.
 #[test]
 fn opens_the_get_stream_only_where_it_works() {
     // The GETs while the host makes three calls, and then after a while with none.
@@ -450,11 +471,7 @@ fn opens_the_get_stream_only_where_it_works() {
     };
     assert_eq!(gets("/mcp", &[("SSOXY_MCP_NO_STREAM", "1")]), (0, 0));
     assert_eq!(gets("/no-get/mcp", &[]), (1, 1));
-    // After `initialized` and after requests that worked (twice each, as the proxy takes the page
-    // for an expired session and retries once), but never while idle.
-    let (busy, idle) = gets("/html-get/mcp", &[]);
-    assert!(
-        (1..=8).contains(&busy) && idle == busy,
-        "{busy} GETs, then {idle}"
-    );
+    // Once: the GET takes an event stream alone, so the proxy passes the page on instead of
+    // reading it as an expired session and asking again.
+    assert_eq!(gets("/html-get/mcp", &[]), (1, 1));
 }

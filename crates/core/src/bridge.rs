@@ -58,6 +58,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// How many attempts in a row to resume a response stream that broke off may fail before the
 /// request does.
 const RESUMES: u32 = 3;
+/// Most pages of tools the bridge lists for itself, should a server never stop paging.
+const PAGES: usize = 100;
 
 /// The `mcp` subcommand: what to bridge, and the parts of `run` that apply to it.
 #[derive(Args, Debug, Clone)]
@@ -166,6 +168,9 @@ where
     let bridge = Arc::new(Bridge {
         http: reqwest::Client::builder()
             .no_proxy() // the proxy is on loopback; HTTP_PROXY must not catch it
+            // As the proxy's own client: a redirect is the server's answer, and following one
+            // could leave the proxy.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building the bridge's HTTP client")?,
         url,
@@ -201,6 +206,7 @@ where
                 let key = id.to_string();
                 let pending = Pending {
                     abort: None,
+                    modern: msg.pointer(META_VERSION).is_some(),
                     long: method == "subscriptions/listen",
                 };
                 bridge.state().pending.insert(key.clone(), pending);
@@ -216,12 +222,20 @@ where
             _ => {
                 if method == "notifications/cancelled" {
                     let id = msg.pointer("/params/requestId").map(Value::to_string);
-                    let p = id.and_then(|id| bridge.state().pending.remove(&id));
+                    // In 2026-07-28, closing the response stream is the cancellation. A cancel need
+                    // not name its version, so the request it cancels does; one that already
+                    // finished is 2026-07-28 when the host never sent `initialize`.
+                    let (p, modern) = {
+                        let mut s = bridge.state();
+                        let p = id.and_then(|id| s.pending.remove(&id));
+                        let era = s.initialize.is_none() || msg.pointer(META_VERSION).is_some();
+                        let modern = p.as_ref().map_or(era, |p| p.modern);
+                        (p, modern)
+                    };
                     if let Some(a) = p.and_then(|p| p.abort) {
                         a.abort();
                     }
-                    // In 2026-07-28, closing the response stream is the cancellation.
-                    if msg.pointer(META_VERSION).is_some() {
+                    if modern {
                         continue;
                     }
                 }
@@ -242,11 +256,11 @@ where
         }
     }
 
-    // The host is done. Streams that never end by themselves close now; the requests still running
-    // get DRAIN to answer.
+    // The host is done. Streams that never end by themselves close now, and no GET stream opens
+    // again; the requests still running get DRAIN to answer.
     {
         let mut s = bridge.state();
-        s.wants_stream = false;
+        s.closing = true;
         let long = s
             .pending
             .values()
@@ -295,10 +309,14 @@ struct State {
     wants_stream: bool,
     /// The task reading the GET stream, while one is open.
     listener: Option<AbortHandle>,
+    /// stdin ended, so no GET stream opens any more: one would keep the bridge from exiting.
+    closing: bool,
 }
 
 struct Pending {
     abort: Option<AbortHandle>,
+    /// A 2026-07-28 request, which is cancelled by closing its stream.
+    modern: bool,
     /// A stream that stays open until closed (`subscriptions/listen`).
     long: bool,
 }
@@ -379,6 +397,7 @@ impl Bridge {
                 continue;
             }
             if !status.is_success() {
+                let kind = content_type(&resp);
                 let body = resp.text().await.unwrap_or_default();
                 // A `HeaderMismatch`: the tool's `x-mcp-header`s may have changed since its schema
                 // was listed, and the 2026-07-28 transport asks the client to list the tools again
@@ -394,7 +413,7 @@ impl Bridge {
                         }
                     }
                 }
-                return self.failed(status, &body, own).await;
+                return self.failed(status, &kind, &body, own).await;
             }
             if method == "initialize" {
                 session = header(&resp, "mcp-session-id");
@@ -409,7 +428,10 @@ impl Bridge {
             // The answers ssoxy reads before the host does: what `initialize` negotiated, and the
             // tools' `x-mcp-header` arguments.
             let keep = matches!(method, "initialize" | "tools/list");
-            if let Some(answer) = self.read(resp, own, keep, session.as_deref()).await? {
+            let answer = self
+                .read(resp, own, keep, session.as_deref(), modern)
+                .await?;
+            if let Some(answer) = answer {
                 let (answer, _) = self.learn(answer, modern);
                 self.write(answer).await;
             }
@@ -468,20 +490,24 @@ impl Bridge {
     async fn relist(&self, msg: &Value) -> Result<(), String> {
         let id = json!("ssoxy-relist");
         let mut params = json!({"_meta": msg["params"]["_meta"]});
-        loop {
+        for _ in 0..PAGES {
             let list =
                 json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params});
             let resp = self.post(&list.to_string(), &list, None).await?;
             if !resp.status().is_success() {
-                return Err(format!("HTTP {}", resp.status()));
+                return Err(refusal(resp).await);
             }
-            let answer = self.read(resp, Some(&id), true, None).await?;
+            let answer = self.read(resp, Some(&id), true, None, true).await?;
             let (_, v) = self.learn(answer.unwrap_or_default(), true);
             match v.pointer("/result/nextCursor") {
-                Some(cursor) if !cursor.is_null() => params["cursor"] = cursor.clone(),
-                _ => return Ok(()),
+                // Not the same cursor again, which would page forever.
+                Some(cursor) if !cursor.is_null() && params.get("cursor") != Some(cursor) => {
+                    params["cursor"] = cursor.clone();
+                }
+                _ => break,
             }
         }
+        Ok(())
     }
 
     /// The server ended the session that `stale` named: send the host's `initialize` again (without
@@ -507,13 +533,12 @@ impl Bridge {
         init["id"] = id.clone();
         let resp = self.post(&init.to_string(), &init, None).await?;
         if !resp.status().is_success() {
-            return Err(format!(
-                "starting a new MCP session failed: HTTP {}",
-                resp.status()
-            ));
+            let why = refusal(resp).await;
+            return Err(format!("starting a new MCP session failed: {why}"));
         }
         let session = header(&resp, "mcp-session-id");
-        let answer = self.read(resp, Some(&id), true, session.as_deref()).await?;
+        let answer = self.read(resp, Some(&id), true, session.as_deref(), false);
+        let answer = answer.await?;
         let (answer, v) = self.learn(answer.unwrap_or_default(), false);
         if v.get("result").is_none() {
             return Err(format!("starting a new MCP session failed:\n{answer}"));
@@ -523,9 +548,9 @@ impl Bridge {
             .post(&initialized.to_string(), &initialized, session.as_deref())
             .await?;
         if !resp.status().is_success() {
+            let why = refusal(resp).await;
             return Err(format!(
-                "starting a new MCP session failed: HTTP {} to notifications/initialized",
-                resp.status()
+                "starting a new MCP session failed at notifications/initialized: {why}"
             ));
         }
         // Only now do other requests get the new session, so none reaches the server before its
@@ -546,6 +571,7 @@ impl Bridge {
     async fn failed(
         &self,
         status: StatusCode,
+        kind: &str,
         body: &str,
         own: Option<&Value>,
     ) -> Result<(), String> {
@@ -557,18 +583,20 @@ impl Bridge {
             self.write(one_line(body)).await;
             return Ok(());
         }
-        Err(why(status, body))
+        Err(why(status, kind, body))
     }
 
     /// Read the messages in one response (one JSON object, or an event stream) and forward them. The
     /// answer to `own` is returned instead when `keep` is set. A stream that breaks off before that
-    /// answer is resumed with `Last-Event-ID` in `session`, when the server gave its events ids.
+    /// answer is resumed with `Last-Event-ID` in `session`, when the server gave its events ids,
+    /// unless it answers a 2026-07-28 request (`modern`): that revision has no resumable streams.
     async fn read(
         &self,
         mut resp: Response,
         own: Option<&Value>,
         keep: bool,
         session: Option<&str>,
+        modern: bool,
     ) -> Result<Option<String>, String> {
         let kind = content_type(&resp);
         if kind.starts_with("application/json") {
@@ -599,7 +627,7 @@ impl Bridge {
             }
             // Notifications need nothing more; a request needs its answer, from where the stream
             // left off when its events had ids.
-            let (Some(_), Some(last)) = (own, sse.id.clone()) else {
+            let (Some(_), Some(last), false) = (own, sse.id.clone(), modern) else {
                 return match own {
                     Some(_) => Err("the MCP server closed the stream without answering".into()),
                     None => Ok(None),
@@ -628,7 +656,10 @@ impl Bridge {
         let mut wait = Duration::from_millis(retry.unwrap_or(1000));
         for _ in 0..RESUMES {
             tokio::time::sleep(wait).await;
-            match self.get(session, Some(last)).await {
+            // JSON too, so ssoxy's proxy takes a login page in place of the stream for an expired
+            // session, and the request fails with its word to log in.
+            let accept = "text/event-stream, application/json";
+            match self.get(session, Some(last), accept).await {
                 Ok(resp)
                     if resp.status().is_success()
                         && content_type(&resp).starts_with("text/event-stream") =>
@@ -643,11 +674,7 @@ impl Bridge {
                     ));
                 }
                 // No resuming here (405), the session is gone (404), the login expired (401), ...
-                Ok(resp) if resp.status().is_client_error() => {
-                    let status = resp.status();
-                    let body = resp.text().await.unwrap_or_default();
-                    return Err(why(status, &body));
-                }
+                Ok(resp) if resp.status().is_client_error() => return Err(refusal(resp).await),
                 _ => wait = (wait * 2).min(MAX_BACKOFF),
             }
         }
@@ -678,21 +705,23 @@ impl Bridge {
     }
 
     /// Open (or reopen) the GET stream, on which a 2025-era server sends what does not answer a
-    /// request. A 405 says the server has none, so it is never asked again. It also closes when the
-    /// session ends, on an auth failure, which would make the proxy re-read the browser on every
-    /// retry, and on an answer that is no event stream, such as a login page: the next request
-    /// that works opens it again.
+    /// request. It takes an event stream alone, so ssoxy's proxy never reads a web page there as an
+    /// expired session. A 401 (the login expired) or 404 (the session ended) closes it until a
+    /// request works again. A 405, another 4xx, a redirect or an answer that is no event stream
+    /// says the server has no stream for this client, and it is never asked again, as the
+    /// TypeScript SDK does (`_startOrAuthSse`). Other failures retry with backoff.
     fn listen(self: &Arc<Self>) {
+        let mut s = self.state();
+        if s.closing {
+            return;
+        }
         let b = self.clone();
         let task = tokio::spawn(async move {
             let (mut last, mut wait) = (None::<String>, Duration::from_secs(1));
             loop {
                 let session = b.state().session.clone();
-                match b.get(session.as_deref(), last.as_deref()).await {
-                    Ok(resp) if resp.status() == StatusCode::METHOD_NOT_ALLOWED => {
-                        b.state().wants_stream = false;
-                        break;
-                    }
+                let sse = "text/event-stream";
+                match b.get(session.as_deref(), last.as_deref(), sse).await {
                     Ok(resp)
                         if resp.status().is_success()
                             && content_type(&resp).starts_with("text/event-stream") =>
@@ -708,7 +737,16 @@ impl Bridge {
                         last = sse.id.or(last);
                         wait = sse.retry.map_or(wait, Duration::from_millis);
                     }
-                    Ok(resp) if resp.status().is_success() || resp.status().is_client_error() => {
+                    Ok(resp)
+                        if matches!(
+                            resp.status(),
+                            StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND
+                        ) =>
+                    {
+                        break;
+                    }
+                    Ok(resp) if !resp.status().is_server_error() => {
+                        b.state().wants_stream = false;
                         break;
                     }
                     _ => wait = (wait * 2).min(MAX_BACKOFF),
@@ -723,7 +761,7 @@ impl Bridge {
                 s.listener = None;
             }
         });
-        if let Some(old) = self.state().listener.replace(task.abort_handle()) {
+        if let Some(old) = s.listener.replace(task.abort_handle()) {
             old.abort();
         }
     }
@@ -762,14 +800,13 @@ impl Bridge {
         &self,
         session: Option<&str>,
         last_event: Option<&str>,
+        accept: &'static str,
     ) -> Result<Response, String> {
         let mut req = self
             .http
             .request(Method::GET, self.url.clone())
             .headers(self.headers(None, session))
-            // JSON too, so the proxy takes a login page in place of the stream for an expired
-            // session and answers with its own error, as it does for the POSTs.
-            .header(ACCEPT, "text/event-stream, application/json");
+            .header(ACCEPT, accept);
         if let Some(id) = last_event {
             req = req.header("last-event-id", id);
         }
@@ -925,26 +962,32 @@ fn content_type(resp: &Response) -> String {
 }
 
 /// What an HTTP error tells the host. ssoxy's proxy speaks for itself (the session expired, the
-/// browser could not be read, ...); otherwise the status, then the start of the body on lines of
-/// its own, which the log leaves out (see [`summary`]).
-fn why(status: StatusCode, body: &str) -> String {
+/// browser could not be read, ...), in text or, to a client that takes JSON as the bridge's POSTs
+/// do, in its JSON's `message`. Of anything else only the status and the media type: an error page
+/// may echo what the request carried, the session's cookies included.
+fn why(status: StatusCode, kind: &str, body: &str) -> String {
     let body = body.trim();
-    // To a client that takes JSON, as the bridge's POSTs do, the proxy says it in `message`.
     let json = serde_json::from_str::<Value>(body).ok();
     let said = json.as_ref().and_then(|v| v["message"].as_str());
     if let Some(own) = said.unwrap_or(body).strip_prefix("ssoxy: ") {
         return own.to_owned();
     }
     let mut msg = format!("the MCP server answered HTTP {}", status.as_u16());
-    if !body.is_empty() {
-        msg.push_str(":\n");
-        msg.extend(body.chars().take(500));
+    let media = kind.split(';').next().unwrap_or_default().trim();
+    if !media.is_empty() {
+        msg.push_str(&format!(" ({media})"));
     }
     msg
 }
 
-/// An error's first line, for stderr. The lines after it quote what the server answered, which
-/// may echo anything the request carried, the session's cookies included, into the host's logs.
+/// [`why`] for a response whose body is not read yet.
+async fn refusal(resp: Response) -> String {
+    let (status, kind) = (resp.status(), content_type(&resp));
+    let body = resp.text().await.unwrap_or_default();
+    why(status, &kind, &body)
+}
+
+/// An error's first line, for stderr. The lines after it, if any, quote a message the server sent.
 fn summary(e: &str) -> &str {
     e.lines().next().unwrap_or_default()
 }
@@ -1065,22 +1108,24 @@ mod tests {
     }
 
     #[test]
-    fn logs_the_status_but_not_the_body() {
-        let e = why(StatusCode::BAD_GATEWAY, "<p>Cookie: sid=secret</p>\n");
+    fn tells_the_host_the_status_but_not_the_body() {
+        let page = "<p>Cookie: sid=secret</p>\n";
+        let e = why(StatusCode::BAD_GATEWAY, "text/html; charset=utf-8", page);
+        assert_eq!(e, "the MCP server answered HTTP 502 (text/html)");
         assert_eq!(
-            e,
-            "the MCP server answered HTTP 502:\n<p>Cookie: sid=secret</p>"
+            why(StatusCode::BAD_GATEWAY, "", ""),
+            "the MCP server answered HTTP 502"
         );
-        assert_eq!(summary(&e), "the MCP server answered HTTP 502:");
-        let own = why(StatusCode::UNAUTHORIZED, "ssoxy: upstream session expired");
-        assert_eq!(summary(&own), "upstream session expired");
-        // What the proxy answers a client that takes JSON, like the bridge.
+        // The proxy's own words, in text or, to a client that takes JSON like the bridge, in JSON.
+        let own = why(StatusCode::UNAUTHORIZED, "text/plain", "ssoxy: expired");
+        assert_eq!(own, "expired");
         let json = r#"{"error":"session_expired","message":"ssoxy: the session expired; log in"}"#;
-        let own = why(StatusCode::UNAUTHORIZED, json);
+        let own = why(StatusCode::UNAUTHORIZED, "application/json", json);
         assert_eq!(own, "the session expired; log in");
-        // A server's own JSON error stays the server's.
-        let theirs = why(StatusCode::FORBIDDEN, r#"{"message":"no"}"#);
-        assert_eq!(summary(&theirs), "the MCP server answered HTTP 403:");
+        // A server's own JSON error stays out too.
+        let theirs = r#"{"message":"no, sid=secret"}"#;
+        let e = why(StatusCode::FORBIDDEN, "application/json", theirs);
+        assert_eq!(e, "the MCP server answered HTTP 403 (application/json)");
     }
 
     #[test]

@@ -270,13 +270,15 @@ async fn serve(
 /// (answers nothing until the client closes the stream) and `forget` (ends the session, so the
 /// next request gets a 404; `refuse` new sessions are then refused, and `slow` makes the next one
 /// take 500 ms). Its 2026-07-28 ones: `where` (answers with its `Mcp-Param-Region`; it is listed
-/// next to `bad`, whose `x-mcp-header` the spec forbids) and `wait`.
+/// next to `bad`, whose `x-mcp-header` the spec forbids), `wait`, and `cut`, whose stream ends
+/// before the answer.
 /// `/flaky/mcp` answers the first request 401, like a session the browser renewed meanwhile;
 /// `/no-get/mcp` has no GET stream (405), and `/html-get/mcp` answers it with a web page.
 ///
 /// [`FakeMcp::log`] records what it saw: `initialize s1`, `refused initialize`, `GET s1`,
 /// `resumed s1`, `DELETE s2`, `404 s1`, `early s1`, `notified <method>`, `answered <id>`,
-/// `listed tools`, `started wait`, `closed wait`.
+/// `listed tools`, `started wait`, `closed wait`, and `stray <method>` for a 2025-11-25 POST
+/// without the session or version.
 pub struct FakeMcp {
     pub port: u16,
     state: McpShared,
@@ -543,6 +545,7 @@ async fn mcp(
                 reply(200, "application/json", tool_result(&id, &text).to_string())
             }
             ("tools/call", "wait") => wait(&state),
+            ("tools/call", "cut") => reply(200, SSE, CUT),
             _ => reply(404, "application/json", "{}"),
         });
     }
@@ -579,6 +582,7 @@ async fn mcp(
     }
     // 2025-11-25: every request after `initialize` names the session and the negotiated version.
     if session.is_empty() || version.as_deref() != Some("2025-11-25") {
+        log(format!("stray {method}"));
         return Ok(reply(400, "text/plain", "missing session or version"));
     }
     if !known {
