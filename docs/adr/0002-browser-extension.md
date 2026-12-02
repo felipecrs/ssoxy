@@ -1,7 +1,7 @@
 # ADR 0002: Get cookies from the running browser through a companion extension
 
-Status: proposed (2026-11-28). Experimental, kept on its own branch until the extension can be
-reviewed.
+Status: proposed (2026-11-28), then merged. It ships as the experimental `ssoxy-extension` method
+since v0.1.0.
 
 ## Context
 

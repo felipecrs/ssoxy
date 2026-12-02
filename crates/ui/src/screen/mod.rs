@@ -12,8 +12,9 @@
 //!
 //! The envelope is narrow and honest: GET only (the address bar cannot POST, set headers or send
 //! a body), body only (no status line, no response headers), one request at a time, slow, and it
-//! steals keyboard focus while it runs. The prototype runs on Windows and macOS and validates JSON
-//! bodies, so a bad or partial read is caught by `serde_json` rather than trusted blind.
+//! steals keyboard focus while it runs. The prototype runs on Windows, macOS and Linux (Wayland) and
+//! validates JSON bodies, so a bad or partial read is caught by `serde_json` rather than trusted
+//! blind.
 use anyhow::Result;
 use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;

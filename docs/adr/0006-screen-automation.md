@@ -8,7 +8,9 @@ back) is prototyped here; and after UI Automation turned out not to expose Chrom
 read was redone to copy the body with the browser's own select-all and read it off the clipboard.
 That read is verified end to end by the Windows-VM run, locally and on an Ubuntu KVM CI runner. A
 macOS backend reads the same way, with the Accessibility API in place of UI Automation, and passes
-the same end-to-end cases on a hosted macOS runner. Details and limits below.
+the same end-to-end cases on a hosted macOS runner. A Linux backend for Wayland, recorded in
+[ADR 0009](0009-wayland-screen-methods.md), types through the RemoteDesktop portal and reads the
+page over AT-SPI instead of the clipboard. Details and limits below.
 
 ## Context
 

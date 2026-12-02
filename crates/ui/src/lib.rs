@@ -1,10 +1,12 @@
 //! ssoxy, screen method (experimental): drive the browser's address bar and read the response body
 //! off the clipboard, never touching the cookie store. See docs/adr/0006-screen-automation.md.
 //!
-//! The method is a prototype for Windows and macOS. It types `view-source:<url>`, copies the body
-//! with the browser's own select-all and copy, and reads it off the clipboard (Chrome does not
-//! expose the page body to UI Automation; see `screen::windows`). It steals keyboard focus while it
-//! runs and is GET-only, so it is marked experimental.
+//! The method is a prototype for Windows, macOS and Linux (Wayland). It types `view-source:<url>`
+//! and reads the body back: on Windows and macOS it copies the body with the browser's own
+//! select-all and copy and reads it off the clipboard (Chrome does not expose the page body to UI
+//! Automation; see `screen::windows`), and on Linux it reads the page over AT-SPI (see
+//! `screen::linux`). It steals keyboard focus while it runs and is GET-only, so it is marked
+//! experimental.
 //!
 //! [`ScreenUpstream`] plugs [`screen::fetch`] into core's [`Upstream`] seam: each proxied GET is
 //! fetched through the browser and its validated body returned. Only GET is possible, since the

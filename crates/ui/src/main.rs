@@ -1,6 +1,7 @@
 //! `ssoxy-ui`: the screen method binary (experimental). Parse its CLI, build the screen Upstream,
-//! and hand off to core. The screen method drives the browser's address bar and reads the body off
-//! the clipboard; it is a Windows and macOS prototype that steals keyboard focus while it runs.
+//! and hand off to core. The screen method drives the browser's address bar and reads the body back
+//! off the screen; it is a prototype for Windows, macOS and Linux (Wayland) that steals keyboard
+//! focus while it runs.
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
@@ -17,7 +18,7 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Run a command with a loopback proxy that fetches each GET for TARGET through your browser's
-    /// address bar. Experimental, Windows and macOS only, GET only; see
+    /// address bar. Experimental, Windows, macOS and Linux (Wayland), GET only; see
     /// docs/adr/0006-screen-automation.md.
     Run(RunCmd),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
