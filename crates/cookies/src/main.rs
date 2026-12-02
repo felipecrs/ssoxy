@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ssoxy_cookies::{RookieSource, SourceArgs};
+use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
 use std::sync::Arc;
 
@@ -17,6 +18,9 @@ struct Cli {
 enum Command {
     /// Run a command with a loopback proxy that attaches your browser session for TARGET.
     Run(RunCmd),
+    /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
+    /// its site attached to every request.
+    Mcp(McpCmd),
     /// Print the names (never values) of the cookies the browser would send to TARGET.
     Cookies(SourceArgs),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
@@ -24,11 +28,9 @@ enum Command {
     Probe(ProbeArgs),
 }
 
-/// `run` plus the cookie-database method's own flags.
+/// The cookie-database method's own flags, for `run` and `mcp`.
 #[derive(Args, Debug)]
-struct RunCmd {
-    #[command(flatten)]
-    run: RunArgs,
+struct Store {
     /// Browser to read cookies from. ssoxy reads only this browser.
     #[arg(long, value_enum)]
     browser: BrowserKind,
@@ -38,7 +40,26 @@ struct RunCmd {
     profile: Option<String>,
 }
 
+/// `run` plus the cookie-database method's own flags.
+#[derive(Args, Debug)]
+struct RunCmd {
+    #[command(flatten)]
+    run: RunArgs,
+    #[command(flatten)]
+    store: Store,
+}
+
+/// `mcp` plus the cookie-database method's own flags.
+#[derive(Args, Debug)]
+struct McpCmd {
+    #[command(flatten)]
+    mcp: McpArgs,
+    #[command(flatten)]
+    store: Store,
+}
+
 fn main() -> std::process::ExitCode {
+    ssoxy_core::bridge::serve_if_child();
     ssoxy_core::run::exit(dispatch(Cli::parse()))
 }
 
@@ -56,12 +77,18 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Run(cmd) => {
             let src = SourceArgs {
                 target: cmd.run.target.clone(),
-                browser: cmd.browser,
-                profile: cmd.profile,
+                browser: cmd.store.browser,
+                profile: cmd.store.profile,
             };
             let source = Arc::new(RookieSource::new(src));
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(cmd.run, source))
         }
+        Command::Mcp(cmd) => dispatch(Cli {
+            command: Command::Run(RunCmd {
+                run: cmd.mcp.into_run()?,
+                store: cmd.store,
+            }),
+        }),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }

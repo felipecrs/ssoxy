@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ssoxy_capture::{CaptureOptions, CaptureSource, capture::check_capture_url};
+use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +23,9 @@ enum Command {
     /// once on screen through the browser's DevTools. Experimental, Windows, macOS and Linux
     /// (Wayland); see docs/adr/0007-visible-cookie-capture.md.
     Run(RunCmd),
+    /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
+    /// its site attached to every request.
+    Mcp(McpCmd),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
     Probe(ProbeArgs),
@@ -52,9 +56,9 @@ struct CaptureCli {
     /// with --attach, the one the running browser was started with, if it was not the default.
     #[arg(long)]
     user_data_dir: Option<PathBuf>,
-    /// The page whose request is copied (default: the target). Its cookies are the ones replayed,
-    /// so pick a page under the path your session cookie is scoped to. Must be on the target's
-    /// origin.
+    /// The page whose request is copied (default: the target; for `mcp`, the server's origin). Its
+    /// cookies are the ones replayed, so pick a page under the path your session cookie is scoped
+    /// to. Must be on the target's origin.
     #[arg(long)]
     capture_url: Option<Url>,
     /// Seconds to wait for each step of the capture.
@@ -71,7 +75,17 @@ struct RunCmd {
     capture: CaptureCli,
 }
 
+/// `mcp` plus the capture's own flags.
+#[derive(Args, Debug)]
+struct McpCmd {
+    #[command(flatten)]
+    mcp: McpArgs,
+    #[command(flatten)]
+    capture: CaptureCli,
+}
+
 fn main() -> std::process::ExitCode {
+    ssoxy_core::bridge::serve_if_child();
     ssoxy_core::run::exit(dispatch(Cli::parse()))
 }
 
@@ -92,6 +106,18 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 user_data_dir: c.user_data_dir,
             }));
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
+        }
+        Command::Mcp(cmd) => {
+            let mut capture = cmd.capture;
+            // The endpoint is no page to open, like for the login page: its site's home page is.
+            let origin = Url::parse(&cmd.mcp.url.origin().ascii_serialization())?;
+            capture.capture_url.get_or_insert(origin);
+            dispatch(Cli {
+                command: Command::Run(RunCmd {
+                    run: cmd.mcp.into_run()?,
+                    capture,
+                }),
+            })
         }
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }

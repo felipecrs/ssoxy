@@ -3,6 +3,7 @@
 //! the extension cookie source.
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{ProbeArgs, RunArgs};
 use ssoxy_extension::{ExtensionSource, HostArgs, install, uninstall};
 use std::sync::Arc;
@@ -20,6 +21,9 @@ enum Command {
     /// Run a command with a loopback proxy that attaches your browser session for TARGET, read
     /// through the ssoxy browser extension.
     Run(RunArgs),
+    /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
+    /// its site attached to every request.
+    Mcp(McpArgs),
     /// Print the names (never values) of the cookies the extension would send to TARGET.
     Cookies(CookiesCmd),
     /// Write the ssoxy extension for a browser to load, and register the native messaging host that
@@ -49,6 +53,7 @@ fn main() -> std::process::ExitCode {
     {
         ssoxy_extension::host::main();
     }
+    ssoxy_core::bridge::serve_if_child();
     ssoxy_core::run::exit(dispatch(Cli::parse()))
 }
 
@@ -67,6 +72,9 @@ fn dispatch(cli: Cli) -> Result<u8> {
             run,
             Arc::new(ExtensionSource),
         )),
+        Command::Mcp(mcp) => dispatch(Cli {
+            command: Command::Run(mcp.into_run()?),
+        }),
         Command::Install(args) => install(args),
         Command::Uninstall(args) => uninstall(args),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
