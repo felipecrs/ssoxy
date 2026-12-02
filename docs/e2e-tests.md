@@ -291,12 +291,12 @@ Chromium reads. Every service has a memory and CPU cap; together they stay under
 | Service | What it is |
 | --- | --- |
 | `caddy` | TLS for every site, and the routing of the IAP stand-in |
-| `dex` | The IdP, with one static password user, `lab@lab.test` / `password` |
+| `dex` | The IdP, with static password users: `lab@lab.test`, and `long@lab.test` for Argo CD's split token, both with `password` |
 | `oauth2-proxy`, `valkey` | The identity-aware proxy standing in for Google IAP, with its sessions in Valkey so signing out revokes them |
 | `grafana-iap` | Grafana behind the IAP stand-in, signing users in from the IAP's JWT header (`auth.jwt`) |
 | `grafana` | Grafana with its own SSO login: generic OAuth against Dex, so the session is `grafana_session` |
 | `prometheus` | A datasource with real data for both Grafanas, which also have a TestData datasource and an "SSO lab" dashboard |
-| `client` | Chromium, `ssoxy-cookies`, `mcp-grafana` 2.4.0, and `client/lab.mjs`, which drives Chromium over CDP and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
+| `client` | Chromium, `ssoxy-cookies`, `mcp-grafana` 2.4.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), and `client/lab.mjs`, which drives Chromium over CDP and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
 
 ### The IAP stand-in
 

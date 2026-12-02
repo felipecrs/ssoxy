@@ -1,4 +1,4 @@
-# The lab's IdP: Dex with one static password user, lab@lab.test / password.
+# The lab's IdP: Dex with the two static password users below, both with the password "password".
 # https://dexidp.io/docs/configuration/
 issuer: https://dex.lab.test/dex
 storage:
