@@ -43,9 +43,11 @@ projects and the build queue, and `teamcity_rest_post` to queue a build.
 An administrator can turn TeamCity's MCP server off with the `teamcity.ai.mcp.enabled=false`
 internal property (see the Configuration table in the README of
 [JetBrains' TeamCity MCP plugin](https://github.com/JetBrains/teamcity-mcp#configuration)).
-`/app/mcp` then answers `503`, so `ssoxy-cookies mcp` fails when the host connects. Daghis'
-[teamcity-mcp](https://github.com/Daghis/teamcity-mcp), a separate project, runs on your machine
-instead and calls TeamCity's REST API, which works through `ssoxy-cookies run` with your login:
+`/app/mcp` then answers `503`, so `ssoxy-cookies mcp` fails when the host connects. The property
+turns off only `/app/mcp`: TeamCity's REST API stays open to your account, so check that your
+organization allows agents to use it.
+Daghis' [teamcity-mcp](https://github.com/Daghis/teamcity-mcp), a separate project, runs on your
+machine and calls that REST API, which works through `ssoxy-cookies run` with your login:
 
 ```json
 {
@@ -54,7 +56,7 @@ instead and calls TeamCity's REST API, which works through `ssoxy-cookies run` w
       "command": "ssoxy-cookies",
       "args": [
         "run", "https://teamcity.example.org", "--browser", "chrome", "--token-env", "TEAMCITY_TOKEN",
-        "--env", "TEAMCITY_URL=https://teamcity.example.org", "--",
+        "--env", "TEAMCITY_URL=https://teamcity.example.org", "--env", "MCP_MODE=dev", "--",
         "mise", "x", "npm:@daghis/teamcity-mcp", "--", "teamcity-mcp"
       ]
     }
@@ -64,16 +66,16 @@ instead and calls TeamCity's REST API, which works through `ssoxy-cookies run` w
 
 - teamcity-mcp sends `TEAMCITY_TOKEN` as `Authorization: Bearer`. That is ssoxy's token, which
   ssoxy removes, so TeamCity sees your session and every tool acts as you.
-- `trigger_build` queues a regular build, where the built-in server queues a personal one, so the
-  build shows in the history and can start the builds that depend on it. ssoxy adds TeamCity's
-  CSRF token to it, as to every write.
-- Its default mode has 35 tools for builds, logs and tests. One of them, `set_mcp_mode`, lets the
-  agent switch to the full mode's 97 tools, which can delete projects and change build settings,
-  agents and VCS roots with your rights. To keep the agent in the default mode, deny
-  `set_mcp_mode` in your MCP host.
-- After you log out in the browser, calls say to log in. About 30 seconds after you log in again
-  they work, without a restart (see
-  [The first 30 seconds after you log in](grafana.md#the-first-30-seconds-after-you-log-in)).
+- `trigger_build` queues a regular build, which shows in the history and can start the builds that
+  depend on it.
+- The default mode has 35 tools for builds, logs and tests. It still writes: it can cancel and pin
+  builds, and `download_build_artifact` and `fetch_build_log` write to any local path the agent
+  names, creating its folders and overwriting the file there.
+- The full mode's 97 tools can also delete projects and change build settings, agents and VCS
+  roots with your rights. teamcity-mcp turns it on for `MCP_MODE=full`, including from a `.env`
+  file in the host's working folder, and its `set_mcp_mode` tool lets the agent switch to it. The
+  recipe pins the default mode with `MCP_MODE=dev`, which a `.env` can't override, and denying
+  `set_mcp_mode` in your MCP host keeps it there.
 - The project is no longer maintained (November 2026), and its README points to JetBrains' CLI and
   the built-in server.
 
