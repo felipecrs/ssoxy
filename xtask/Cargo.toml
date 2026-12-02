@@ -8,5 +8,5 @@ publish = false
 description = "ssoxy project tasks: drives the end-to-end tests in a Windows VM or a Wayland desktop container (see docs/e2e-tests.md)"
 
 [dependencies]
-xshell = "0.2"
-serde_json = "1"
+xshell = "0.2.7"
+serde_json = "1.0.154"

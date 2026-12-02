@@ -61,7 +61,7 @@ pub trait CookieSource: Send + Sync + 'static {
     /// this only performs the open. The default opens the system's default browser; a method that
     /// owns a dedicated browser profile opens that instead.
     fn open_login(&self, login_url: &Url) {
-        let _ = open::that(login_url.as_str());
+        let _ = crate::browser::open_default(login_url);
     }
 
     /// Whether core starts the command when the first read finds no session, answering 401 until a
