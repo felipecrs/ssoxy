@@ -25,7 +25,7 @@ url = "2"
 # Cross-platform Chromium cookie extraction + decryption (maintained fork of rookie).
 # Default features off: its `appbound` feature decrypts Windows Chrome 127+ (v20) cookies by
 # impersonating SYSTEM through lsass.exe, which must never run unless the user opted in at build time.
-rookie-cookies = { version = "0.5", default-features = false }
+rookie-cookies = { version = "0.6.0", default-features = false }
 
 [features]
 # Windows Chrome 127+ App-Bound (v20) cookies. Needs an elevated terminal at run time. This is the
