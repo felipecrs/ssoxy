@@ -27,6 +27,14 @@ use url::Url;
 pub type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 pub type RespBody = BoxBody<Bytes, BoxErr>;
 
+/// A reqwest client builder with rustls' ring provider installed, which reqwest needs before it
+/// builds any client (see the note on `rustls` in Cargo.toml).
+pub fn http_client() -> reqwest::ClientBuilder {
+    // Fails only if a provider is installed already, which can only be this one.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+}
+
 /// One request to fulfill upstream. Headers are already sanitized by core (hop-by-hop, `Host`, the
 /// client's `Origin`/`Cookie`/`Authorization` removed; the target `Origin`/`Referer` and the XHR
 /// header set). `path_and_query` is appended to the target origin.
@@ -99,7 +107,7 @@ impl CookieReplayUpstream {
     /// `seed` is the cookies read at startup; `source` re-reads them after an auth failure.
     pub fn new(target: Url, seed: Vec<Cookie>, source: Arc<dyn CookieSource>) -> Result<Self> {
         let target_origin = target.origin().ascii_serialization();
-        let client = reqwest::Client::builder()
+        let client = http_client()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building upstream HTTP client")?;
