@@ -1,0 +1,20 @@
+# MCP server recipes
+
+MCP host configs for servers tested through `ssoxy-cookies` against a running app:
+
+- [Alertmanager](alertmanager.md): alertmanager-mcp-server lists alerts and manages silences.
+- [Jenkins](jenkins.md): mcp-jenkins lists jobs and starts builds.
+- [Prometheus](prometheus.md): prometheus-mcp-server runs PromQL queries.
+
+## Known not to work
+
+- SonarSource's [sonarqube-mcp-server](https://github.com/SonarSource/sonarqube-mcp-server)
+  1.22 stops at startup: it checks SonarQube's version without the token, and ssoxy rejects
+  that call.
+- [sapientpants' sonarqube-mcp-server](https://github.com/sapientpants/sonarqube-mcp-server)
+  1.10.21 reads, but its writes fail because SonarQube wants its `XSRF-TOKEN` cookie copied
+  into an `X-XSRF-TOKEN` header. The project is also archived.
+- The endpoint of Jenkins' [MCP Server plugin](https://github.com/jenkinsci/mcp-server-plugin)
+  0.231 (`/mcp-server/mcp`): the plugin lets a POST skip the crumb check only when it carries
+  an `Authorization` header, which ssoxy removes. Use [mcp-jenkins](jenkins.md) instead.
+- Atlantis has no MCP server.

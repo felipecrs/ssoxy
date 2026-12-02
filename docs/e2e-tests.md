@@ -341,8 +341,10 @@ database, which Chromium writes about 30 seconds after a change. Then it starts 
   Grafana dashboard while ssoxy calls every 20 seconds. The second passes. The first fails today:
   only Grafana's web page rotates the token, so once the interval passes, ssoxy's calls get a 401
   `session.token.rotate` although the session is still valid.
+  <!-- TODO: say it passes once https://github.com/felipecrs/ssoxy/issues/27 is fixed. -->
 
-A scenario still running after 5 minutes (15 for the slow ones) fails, so a hang still ends the run.
+A scenario still running after 5 minutes (15 for the slow ones) fails and ends the run, so a hang
+still leaves the lab's logs.
 
 ### Argo CD
 
@@ -392,7 +394,8 @@ ordinary results, so a sync call that merely returns proves nothing.
 
 An app whose lab is too big to share one with the Grafanas gets an overlay of its own, as Argo CD
 does: a `compose.<app>.yaml` that adds its services and overrides the client's `depends_on`, and a
-flag in the xtask that adds the overlay. Each of these files has a comment where a new app plugs in.
+flag in the xtask that adds the overlay. `caddy/Caddyfile` and `dex/config.yaml` have a comment
+where a new app plugs in.
 
 - Behind the IAP stand-in: a site block in `caddy/Caddyfile` with `import iap <upstream>`, its name in
   Caddy's network aliases in `compose.yaml`, and its `/oauth2/callback` in the `oauth2-proxy`

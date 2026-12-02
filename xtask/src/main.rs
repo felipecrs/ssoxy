@@ -193,7 +193,7 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
         .into());
     }
     let _down = TakeDown(&lab);
-    // Removes what an interrupted run left behind.
+    // Clears stopped containers an interrupted run left (the guard above refuses a running lab).
     lab.down();
     // Starts the services the client depends on, which are the chosen lab's, then the client.
     let run = lab

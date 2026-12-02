@@ -50,6 +50,11 @@ a restart.
 
 ## Keep a Grafana tab open
 
+<!-- TODO: drop this section once https://github.com/felipecrs/ssoxy/issues/27 is fixed. -->
+
+This applies when you log in to Grafana itself. Behind an identity-aware proxy that signs you in to
+Grafana with a JWT header, Grafana keeps no session cookie of its own and there is nothing to rotate.
+
 Grafana rotates the session token every 10 minutes by default (`token_rotation_interval_minutes`),
 and only its web page does the rotating. With a Grafana tab open, the page rotates the token and
 ssoxy picks up the new cookie: in the lab, 15 calls over 5 minutes of 2-minute rotations all worked.
@@ -58,6 +63,8 @@ although the session is still valid. Opening Grafana in the browser rotates it w
 and ssoxy works again once Chrome writes the new cookie.
 
 ## An expired session reads as a JSON error
+
+<!-- TODO: rewrite once https://github.com/felipecrs/ssoxy/pull/20 is merged: ssoxy then answers JSON. -->
 
 When your session ends, ssoxy answers 401 with a plain-text message, and mcp-grafana tries to parse it
 as JSON, so the agent sees an error such as `invalid character 's' looking for beginning of value`.
