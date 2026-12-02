@@ -23,7 +23,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no
 # rustls' crypto provider: ring, not reqwest's default aws-lc-rs. Under cargo-zigbuild, aws-lc-sys
 # compiles with the host's gcc and fails to link against glibc 2.28; it also adds ~390 KB per binary.
 # TODO: reconsider aws-lc-rs, which adds post-quantum key exchange, once https://github.com/aws/aws-lc-rs/issues/1338 is fixed and released.
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23.47", default-features = false, features = ["ring", "std"] }
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
 open = "5.4.5"
@@ -50,8 +50,8 @@ flate2 = "1.1.11"
 # Win32 features also give the child a kill-on-close job object (src/run.rs), and find Program Files
 # and start the browser through Explorer (src/browser.rs).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-windows-registry = "0.6"
+windows = { version = "0.101.0", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-registry = "0.101.0"
 
 # Passing SIGTERM on to the child (src/run.rs).
 [target.'cfg(unix)'.dependencies]
