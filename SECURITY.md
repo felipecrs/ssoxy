@@ -160,9 +160,10 @@ What can still see the copy during the moment it sits on the clipboard:
 
 ### Transport
 
-ssoxy checks the site's TLS certificate against the operating system's trust store (rustls
-with native roots), so a corporate TLS-inspection proxy that installs its own CA keeps
-working. It honours `HTTPS_PROXY` and `NO_PROXY`.
+ssoxy has the operating system check the site's TLS certificate (rustls with
+[rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier): the Windows and
+macOS certificate APIs, or the system CA bundle on Linux), so a corporate TLS-inspection proxy
+that installs its own CA keeps working. It honours `HTTPS_PROXY` and `NO_PROXY`.
 
 ## Windows App-Bound Encryption
 
