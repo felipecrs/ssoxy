@@ -1099,35 +1099,15 @@ impl Sse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cookie::{Cookie, CookieSource, Found, NoCookies};
+    use crate::cookie::{CookieSource, Found, NoCookies};
+    use crate::testkit::Login;
     use crate::upstream::CookieReplayUpstream;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::Ordering::SeqCst;
 
-    /// Logged out until `.0` is set, then the fake MCP server's session. `.1` counts the reads.
-    #[derive(Default)]
-    struct Login(AtomicBool, AtomicUsize);
-
-    impl CookieSource for Login {
-        fn load(&self, _: &Url) -> Result<Found> {
-            self.1.fetch_add(1, SeqCst);
-            if !self.0.load(SeqCst) {
-                return Err(NoCookies("log in first".into()).into());
-            }
-            let sid = Cookie {
-                name: "sid".into(),
-                value: crate::testkit::SESSION_VALUE.into(),
-                domain: "127.0.0.1".into(),
-                path: "/".into(),
-                secure: false,
-                http_only: true,
-                expires: None,
-                partition_key: None,
-            };
-            Ok(Found {
-                profile: "test".into(),
-                cookies: vec![sid],
-            })
-        }
+    fn init(id: u64) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"}}})
     }
 
     /// `mcp <url>`'s `run`, which writes its login dedupe file to `state`.
@@ -1153,9 +1133,9 @@ mod tests {
     );
 
     /// The bridge, in front of ssoxy's proxy, in front of the fake MCP server, with the session
-    /// `login` reads: the host's ends of stdin and stdout.
+    /// `source` reads: the host's ends of stdin and stdout.
     async fn bridged(
-        login: Arc<Login>,
+        source: Arc<dyn CookieSource>,
     ) -> (
         tokio::io::DuplexStream,
         tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
@@ -1164,7 +1144,7 @@ mod tests {
         let mcp = crate::testkit::start_mcp();
         let state = tempfile::tempdir().unwrap();
         let args = mcp_run(&format!("{}/mcp", mcp.origin()), &state);
-        let upstream = CookieReplayUpstream::new(args.target.clone(), vec![], login);
+        let upstream = CookieReplayUpstream::new(args.target.clone(), vec![], source);
         let proxy = crate::proxy::start(&args, upstream.unwrap(), "s3cret".into());
         let proxy = proxy.await.unwrap();
         let url = Url::parse(&format!("http://127.0.0.1:{}/mcp", proxy.port)).unwrap();
@@ -1213,6 +1193,39 @@ mod tests {
         );
     }
 
+    /// A method that reads the session once a minute (ssoxy-devtools, ssoxy-capture) gets the
+    /// proxy's word on when it reads again at once: the bridge waits for 3 seconds at most.
+    #[tokio::test]
+    async fn passes_a_long_wait_on_at_once() {
+        struct Rarely;
+        impl CookieSource for Rarely {
+            fn load(&self, _: &Url) -> Result<Found> {
+                Err(NoCookies("log in first".into()).into())
+            }
+            fn reread_after(&self) -> Duration {
+                Duration::from_secs(60)
+            }
+        }
+        let (mut host, mut answers, _running) = bridged(Arc::new(Rarely)).await;
+        let start = std::time::Instant::now();
+        host.write_all(
+            format!(
+                "{}
+",
+                init(1)
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let answer = answers.next_line().await.unwrap().unwrap();
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("then retry in 60s"), "{answer}");
+    }
+
     /// The proxy answers from its last read of the session until it may read again: a login (an
     /// SSO with a live session at the identity provider) that finishes right after a logged-out
     /// answer works on the next request, which waits for that read.
@@ -1221,11 +1234,6 @@ mod tests {
         let login = Arc::new(Login::default());
         let (mut host, mut answers, _running) = bridged(login.clone()).await;
 
-        let init = |id| {
-            json!({"jsonrpc": "2.0", "id": id, "method": "initialize",
-                "params": {"protocolVersion": "2025-11-25", "capabilities": {},
-                    "clientInfo": {"name": "test", "version": "1"}}})
-        };
         let changed = json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"});
 
         // Logged out since the startup read: both requests wait for the next read, which finds the

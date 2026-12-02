@@ -150,15 +150,16 @@ local server on stdio that sends every message on to the remote one, with your s
 ```
 
 It takes the method's own flags, as `run` does, with no command and no token. When your session
-expires, the call fails with an error that says to log in and ssoxy opens the login page; once you
-have logged in, the next call works. It speaks MCP's Streamable HTTP transport, in the versions
-with sessions (2025-03-26 to 2025-11-25) and in stateless 2026-07-28, and starts a new MCP session
-when the server drops one. It does not speak the deprecated HTTP+SSE transport. Every method has
-`mcp` except `ssoxy-ui`, which can only make GET requests. With `ssoxy-browser`, streamed answers
-such as progress notifications reach the host only when the call ends, and the server cannot send
-anything between calls. A server on a 2025 version that asks the host something during a call
-(sampling, elicitation, its roots) never gets the answer there, so the call fails after the
-browser's 5 minute limit. See [ADR 0010](docs/adr/0010-remote-mcp-servers.md).
+expires, the call fails with an error that says to log in and ssoxy opens the login page; once ssoxy
+sees your new login ([how soon](#how-it-works) depends on the method), the next call works. It
+speaks MCP's Streamable HTTP transport, in the versions with sessions (2025-03-26 to 2025-11-25) and
+in stateless 2026-07-28, and starts a new MCP session when the server drops one. It does not speak
+the deprecated HTTP+SSE transport. Every method has `mcp` except `ssoxy-ui`, which can only make GET
+requests. With `ssoxy-browser`, streamed answers such as progress notifications reach the host only
+when the call ends, and the server cannot send anything between calls. A server on a 2025 version
+that asks the host something during a call (sampling, elicitation, its roots) never gets the answer
+there, so the call fails after the browser's 5 minute limit. See
+[ADR 0010](docs/adr/0010-remote-mcp-servers.md).
 
 ### Notifications
 
@@ -207,8 +208,17 @@ minute for ssoxy-devtools and ssoxy-capture, whose reads pop a dialog or take ov
 failure within that time skips the read: ssoxy retries only if the last read came after the
 request went out, and otherwise answers 401 and opens the login page. When that read is older
 than the request, the 401 says when ssoxy reads again, in its message and in `Retry-After`.
-Chromium writes cookies to disk lazily, so a session you just refreshed can take a moment to
-appear there.
+
+How soon ssoxy sees a new login depends on where the method finds it. ssoxy-extension reads the
+browser's live cookies and ssoxy-browser sends each request through the browser, so the next read
+or request after the login has it. ssoxy-cookies reads the cookie store on disk, where a
+Chromium-based browser writes a change
+[30 seconds later](https://github.com/chromium/chromium/blob/c34b04e4fd834e5abbfe57bd879315ea3d5e01e5/net/extras/sqlite/sqlite_persistent_cookie_store.cc#L1239-L1242)
+(at once only when 512 changes are waiting): in [the SSO lab](docs/e2e-tests.md#the-sso-lab), the
+first call that worked came 24 to 30 seconds after the login. ssoxy-devtools and ssoxy-capture see
+it at their next read, up to a minute after the last one. The [`mcp`](#remote-mcp-servers) bridge
+waits for the next read and sends the call again when that read is 3 seconds away or less, so with
+ssoxy-extension a login that finishes in those seconds works on the same call.
 
 An expired session is a `401`, a redirect to another host, or an HTML page served with `2xx` to a
 client that asked for JSON. A `403` that is not JSON may be a refused permission or a sign-in page
@@ -239,8 +249,8 @@ When the session has expired, ssoxy prints one line to stderr, which most MCP ho
 the server's status, and opens the login page and shows a [notification](#notifications), once
 even if several ssoxy processes hit the same site. A method that takes `--browser` opens it in that
 browser, since logging in to another one would not help. It then answers `401` and keeps running,
-so the next call works once you have logged in again (with ssoxy-devtools and ssoxy-capture, up to
-a minute after their last read), with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
+so a call works again once ssoxy sees your new login ([how soon](#how-it-works) depends on the
+method), with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
 ssoxy is a wrapper you run per command and not a background service.
 
 That `401` and ssoxy's other answers of its own are JSON, such as

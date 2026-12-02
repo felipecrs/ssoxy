@@ -3092,6 +3092,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "ssoxy-core",
  "tempfile",
  "tokio",
  "url",
