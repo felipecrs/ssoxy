@@ -81,7 +81,7 @@ pub fn load_for(target: &Url, browser: BrowserKind, mode: DevtoolsMode) -> Resul
             let again = format!(
                 "Log in to {target} in the window that opens (or with `ssoxy-devtools login \
                  {target} --browser {}`), close the window, then try again.",
-                flag(browser)
+                browser.id()
             );
             if !dir.exists() {
                 return Err(NoCookies(format!("ssoxy has no {name} profile yet. {again}")).into());
@@ -126,7 +126,7 @@ pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
     }
     eprintln!(
         "ssoxy: done. Pass `--browser {} --devtools dedicated` to `ssoxy-devtools run` to use this session.",
-        flag(browser)
+        browser.id()
     );
     Ok(0)
 }
@@ -267,18 +267,7 @@ pub fn dedicated_dir(browser: BrowserKind) -> Result<PathBuf> {
         return Ok(d.into());
     }
     let base = dirs::data_local_dir().context("no local data directory for this user")?;
-    Ok(base.join("ssoxy").join("profiles").join(flag(browser)))
-}
-
-/// The value of `--browser` for `browser`.
-fn flag(browser: BrowserKind) -> &'static str {
-    match browser {
-        BrowserKind::Chrome => "chrome",
-        BrowserKind::Edge => "edge",
-        BrowserKind::Brave => "brave",
-        BrowserKind::Chromium => "chromium",
-        BrowserKind::Vivaldi => "vivaldi",
-    }
+    Ok(base.join("ssoxy").join("profiles").join(browser.id()))
 }
 
 #[cfg(test)]

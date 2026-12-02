@@ -4,6 +4,7 @@
 use crate::{EXTENSION_ID, HOST_NAME};
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
+use ssoxy_core::{browser, config::BrowserKind};
 use std::path::{Path, PathBuf};
 
 /// The extension, built into the binary so a release needs nothing else.
@@ -30,44 +31,28 @@ pub enum HostBrowser {
 }
 
 impl HostBrowser {
-    pub(crate) fn name(self) -> &'static str {
+    fn kind(self) -> BrowserKind {
         match self {
-            Self::Chrome => "chrome",
-            Self::Edge => "edge",
-            Self::Brave => "brave",
-            Self::Chromium => "chromium",
+            Self::Chrome => BrowserKind::Chrome,
+            Self::Edge => BrowserKind::Edge,
+            Self::Brave => BrowserKind::Brave,
+            Self::Chromium => BrowserKind::Chromium,
         }
     }
 
-    fn extensions_page(self) -> &'static str {
-        match self {
-            Self::Edge => "edge://extensions",
-            Self::Brave => "brave://extensions",
-            Self::Chrome | Self::Chromium => "chrome://extensions",
-        }
+    pub(crate) fn name(self) -> &'static str {
+        self.kind().id()
+    }
+
+    fn extensions_page(self) -> String {
+        format!("{}://extensions", browser::scheme(self.kind()))
     }
 
     /// The manifest file: in the browser's `NativeMessagingHosts` directory on macOS and Linux;
     /// on Windows anywhere, so under ssoxy's own directory, with the registry pointing at it.
     fn manifest_path(self) -> Result<PathBuf> {
-        #[cfg(target_os = "macos")]
-        let dir = dirs::data_dir().map(|d| {
-            d.join(match self {
-                Self::Chrome => "Google/Chrome",
-                Self::Edge => "Microsoft Edge",
-                Self::Brave => "BraveSoftware/Brave-Browser",
-                Self::Chromium => "Chromium",
-            })
-        });
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let dir = dirs::config_dir().map(|d| {
-            d.join(match self {
-                Self::Chrome => "google-chrome",
-                Self::Edge => "microsoft-edge",
-                Self::Brave => "BraveSoftware/Brave-Browser",
-                Self::Chromium => "chromium",
-            })
-        });
+        #[cfg(unix)]
+        let dir = browser::default_user_data_dir(self.kind());
         #[cfg(windows)]
         let dir = dirs::data_local_dir().map(|d| d.join("ssoxy").join(self.name()));
         let dir = dir.context("could not find this user's home directory")?;

@@ -546,31 +546,18 @@ pub fn launch(kind: BrowserKind, user_data_dir: Option<&Path>) -> Result<Child> 
         .with_context(|| format!("launching {}", exe.display()))
 }
 
-/// The browser's launcher on `PATH`. Each is a script that `exec`s the browser, so the child's PID
-/// is the browser's.
+/// The browser's launcher on `PATH` (see [`ssoxy_core::browser::linux_launchers`]).
 pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    launchers(kind)
-        .iter()
-        .flat_map(|name| std::env::split_paths(&path).map(move |dir| dir.join(name)))
+    ssoxy_core::browser::install_locations(kind)
+        .into_iter()
         .find(|p| p.is_file())
         .ok_or_else(|| {
             anyhow!(
                 "could not find {} on PATH (tried {}); the screen method's launch mode needs it",
                 kind.name(),
-                launchers(kind).join(", ")
+                ssoxy_core::browser::linux_launchers(kind).join(", ")
             )
         })
-}
-
-fn launchers(kind: BrowserKind) -> &'static [&'static str] {
-    match kind {
-        BrowserKind::Chrome => &["google-chrome-stable", "google-chrome"],
-        BrowserKind::Edge => &["microsoft-edge-stable", "microsoft-edge"],
-        BrowserKind::Brave => &["brave-browser-stable", "brave-browser"],
-        BrowserKind::Chromium => &["chromium", "chromium-browser"],
-        BrowserKind::Vivaldi => &["vivaldi-stable", "vivaldi"],
-    }
 }
 
 /// The browser process's executable file name, behind the launcher script.

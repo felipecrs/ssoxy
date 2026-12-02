@@ -802,26 +802,10 @@ fn wait_for<T>(deadline: Instant, mut f: impl FnMut() -> Option<T>) -> Option<T>
     }
 }
 
-/// The app bundle name of `kind`, as installed in `/Applications`.
-fn app_name(kind: BrowserKind) -> &'static str {
-    match kind {
-        BrowserKind::Chrome => "Google Chrome",
-        BrowserKind::Edge => "Microsoft Edge",
-        BrowserKind::Brave => "Brave Browser",
-        BrowserKind::Chromium => "Chromium",
-        BrowserKind::Vivaldi => "Vivaldi",
-    }
-}
-
 /// First existing executable for `kind` in `/Applications` or `~/Applications`.
 fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
-    let app = app_name(kind);
-    let rel = format!("{app}.app/Contents/MacOS/{app}");
-    let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
-    [Some(PathBuf::from("/Applications")), home]
+    ssoxy_core::browser::install_locations(kind)
         .into_iter()
-        .flatten()
-        .map(|base| base.join(&rel))
         .find(|p| p.is_file())
         .with_context(|| {
             format!(

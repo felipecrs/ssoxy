@@ -27,6 +27,17 @@ impl BrowserKind {
             Self::Vivaldi => "Vivaldi",
         }
     }
+
+    /// The browser's id, as `--browser` takes it: chrome, edge, ...
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Chrome => "chrome",
+            Self::Edge => "edge",
+            Self::Brave => "brave",
+            Self::Chromium => "chromium",
+            Self::Vivaldi => "vivaldi",
+        }
+    }
 }
 
 /// The method-independent `run` arguments: the target, how the child is wired to the proxy, and the
