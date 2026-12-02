@@ -157,7 +157,7 @@ fn answer(json: bool, status: StatusCode, code: &str, msg: &str) -> Response<Res
         .header(header::CONTENT_TYPE, content_type)
         .body(
             Full::new(Bytes::from(body))
-                .map_err(|e| -> BoxErr { Box::new(e) })
+                .map_err(|e| -> BoxErr { match e {} })
                 .boxed(),
         )
         .unwrap()

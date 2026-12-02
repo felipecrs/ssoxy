@@ -1,6 +1,6 @@
 # The user's machine in the SSO lab: Chromium, the MCP servers, and lab.mjs, which drives them.
 # ssoxy-cookies itself is mounted in at run time (see ../compose.yaml).
-FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS lab
+FROM node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS lab
 # Chromium floats with Debian's security updates: trixie-security drops old versions, so a pin breaks.
 RUN apt-get update \
  && apt-get install --yes --no-install-recommends ca-certificates chromium libnss3-tools \

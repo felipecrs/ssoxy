@@ -223,7 +223,7 @@ The same key protects cookies, saved passwords
 and saved card numbers
 ([source](https://chromium.googlesource.com/chromium/src/+/28a71edc225a650a481dee1bf5c48ce055c72360/components/autofill/core/browser/webdata/payments/payments_autofill_table.cc#254)).
 `rookie-cookies` reads it by running `/usr/bin/security`
-([source](https://github.com/teng-lin/rookie-cookies/blob/v0.5.9/rookie-rs/src/macos/mod.rs#L48-L57)),
+([source](https://github.com/teng-lin/rookie-cookies/blob/v0.6.0/rookie-rs/src/macos/mod.rs#L38-L47)),
 so the prompt asks whether `security` may use the item, not ssoxy. On current macOS it also asks
 for your login password
 ([report](https://github.com/nicobailon/pi-web-access/issues/9)).
