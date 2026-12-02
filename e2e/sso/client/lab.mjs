@@ -321,7 +321,7 @@ async function appMcp(site) {
     async probe() {
       const [name, args, expect] = site.app.probe;
       const r = await call(name, args);
-      return { ...r, ok: r.ok && r.text.includes(expect) };
+      return { ...r, isError: !r.ok, ok: r.ok && r.text.includes(expect) };
     },
     close: () => client.close(),
   };
@@ -494,7 +494,9 @@ async function toolsAndExpiry(site) {
     check(!left, `the browser still has ${site.session} after logging out`);
     const expired = await mcp.probe();
     log(`  after logging out, the tool answered: ${expired.text.slice(0, 200).replaceAll('\n', ' ')}`);
-    check(!expired.ok, 'the call still worked after logging out');
+    // argocd-mcp ignores the status code, so ssoxy's JSON error (felipecrs/ssoxy#20) reaches it as a result.
+    const told = expired.text.includes('session_expired') && expired.text.includes('log in');
+    check(expired.isError || told, "the call after logging out neither failed nor carried ssoxy's log-in message");
     check(/session for \S+ expired: log in/.test(mcp.stderr()), 'ssoxy did not say to log in');
     check(alive(mcp.pid), 'ssoxy stopped');
     const relogin = Date.now();
