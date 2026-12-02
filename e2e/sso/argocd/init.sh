@@ -7,11 +7,12 @@ set -eu
 version=v3.6.3 # quay.io/argoproj/argocd in compose.argocd.yaml
 root=/caddy/caddy/pki/authorities/local/root.crt
 
+# Retries $1 once a second, up to $2 times (120 by default).
 wait_for() {
   i=0
   until eval "$1"; do
     i=$((i + 1))
-    [ "$i" -le 120 ] || { echo "argocd-init: timed out waiting for: $1" >&2; exit 1; }
+    [ "$i" -le "${2:-120}" ] || { echo "argocd-init: timed out waiting for: $1" >&2; exit 1; }
     sleep 1
   done
 }
@@ -22,10 +23,11 @@ sed 's#https://127.0.0.1:6443#https://argocd-k3s:6443#' /kube/k3s.yaml >/kube/co
 export KUBECONFIG=/kube/config
 wait_for 'kubectl get --raw /readyz >/dev/null 2>&1'
 
-# Fetched from GitHub, so retried like the waits above.
+# Fetched from GitHub, so retried. kubectl's --request-timeout doesn't cover fetching the file, so
+# `timeout` keeps a stalled connection from hanging the job: 3 CRDs, at most 5 tries of 30 s each.
 base=https://raw.githubusercontent.com/argoproj/argo-cd/$version/manifests/crds
 for crd in application appproject applicationset; do
-  wait_for "kubectl apply --server-side -f $base/$crd-crd.yaml >/dev/null"
+  wait_for "timeout 30 kubectl apply --server-side -f $base/$crd-crd.yaml >/dev/null" 5
 done
 kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
@@ -43,7 +45,8 @@ metadata:
   labels: {app.kubernetes.io/name: argocd-cm, app.kubernetes.io/part-of: argocd}
 data:
   url: https://argocd.lab.test
-  # The same Argo CD behind the IAP stand-in; SSO redirects back to whichever URL the user came from.
+  # The same Argo CD behind the IAP stand-in. The lab logs in there only with the local admin, so SSO
+  # through this URL is untested.
   additionalUrls: |
     - https://argocd-iap.lab.test
   admin.enabled: "true"
