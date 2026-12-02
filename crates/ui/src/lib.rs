@@ -24,7 +24,7 @@ use hyper::{
     header::{self, HeaderMap, HeaderValue},
 };
 use screen::hands;
-use ssoxy_core::expiry::login::SignIn;
+use ssoxy_core::expiry::login::{self, SignIn};
 use ssoxy_core::notify;
 use ssoxy_core::takeover::{self, Declined, Interrupted};
 use ssoxy_core::upstream::{BoxErr, RespBody, Upstream, UpstreamRequest, UpstreamResponse};
@@ -114,9 +114,9 @@ struct Takeover {
     last_error: Option<String>,
     /// Bumped by every read, so the done report a read schedules stands down when another follows.
     seq: u64,
-    /// The user typed or clicked during a read and did not choose Try again, so the next read asks
-    /// for the screen again.
-    stopped: bool,
+    /// The next read asks for the screen again: the user typed or clicked during a read and did not
+    /// choose Try again, or a read landed on the login page, where the user may now be signing in.
+    ask_again: bool,
 }
 
 impl Takeover {
@@ -125,7 +125,10 @@ impl Takeover {
         self.reads += 1;
         match fetched {
             Ok(screen::Fetched::Body(_)) => self.pages += 1,
-            Ok(screen::Fetched::LoggedOut) => self.logged_out += 1,
+            Ok(screen::Fetched::LoggedOut) => {
+                self.logged_out += 1;
+                self.ask_again = true;
+            }
             Err(e) => {
                 self.failed += 1;
                 self.last_error = Some(notify::first_line(e));
@@ -183,6 +186,11 @@ impl Upstream for ScreenUpstream {
         // request is cancelled meanwhile (hyper drops the handler when the client hangs up): the
         // gate stays shut until the browser is free, and a heads-up always gets its report.
         let mut takeover = Arc::clone(&self.gate).lock_owned().await;
+        // The user is signing in through ssoxy's dialog, in the browser the reads type into: there
+        // is nothing to read until they click Continue.
+        if login::guiding() {
+            return Ok(logged_out());
+        }
         let (opts, site, path) = (self.opts.clone(), self.site(), req.path_and_query);
         let (what, question, again) = (
             format!("read {}", self.target_origin),
@@ -198,7 +206,7 @@ impl Upstream for ScreenUpstream {
             // One ssoxy process on the screen at a time, and a run of reads only once the user
             // agreed: a declined one reads nothing and leaves the tally at zero, so it asks again.
             let _screen = takeover::lock()?;
-            if takeover.reads == 0 || takeover.stopped {
+            if takeover.reads == 0 || takeover.ask_again {
                 let heads_up = format!(
                     "about to type into the browser to read {site}; leave the keyboard and mouse \
                      alone until ssoxy says it is done"
@@ -207,7 +215,7 @@ impl Upstream for ScreenUpstream {
                 if takeover::consent(&what, &question, &heads_up)? && !opts.launch {
                     std::thread::sleep(notify::COUNTDOWN);
                 }
-                takeover.stopped = false;
+                takeover.ask_again = false;
             }
             // Until the user lets the read finish: Try again counts as their consent.
             let fetched = loop {
@@ -221,7 +229,7 @@ impl Upstream for ScreenUpstream {
                     _ => break fetched,
                 }
                 if let Err(declined) = takeover::try_again(&what, &again) {
-                    takeover.stopped = true;
+                    takeover.ask_again = true;
                     return Err(declined.into());
                 }
                 if !opts.launch {
@@ -356,5 +364,15 @@ mod tests {
             "the keyboard and mouse are yours again; read 1 page of S"
         );
         assert!(t.settle(fourth));
+    }
+
+    #[test]
+    fn a_read_of_the_login_page_asks_before_the_next() {
+        let mut t = Takeover::default();
+        t.record(&Ok(screen::Fetched::Body("{}".into())));
+        assert!(!t.ask_again);
+        // The proxy now opens the login page, and the user may sign in in the tab ssoxy types into.
+        t.record(&Ok(screen::Fetched::LoggedOut));
+        assert!(t.ask_again);
     }
 }
