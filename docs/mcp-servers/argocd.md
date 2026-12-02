@@ -29,10 +29,12 @@ tools that change things (sync, create, update, delete, resource actions).
 
 ## What was tested
 
-The [SSO lab](../e2e-tests.md#argo-cd) runs Argo CD v3.6.3, `argocd-mcp` 0.9.0 and Chromium on
-Linux. Each scenario logs in through the Argo CD web UI and starts `argocd-mcp` through
-`ssoxy-cookies`. The first four list and read an application, and sync it until Argo CD reports the
-sync as succeeded:
+The scenarios below last passed with Argo CD v3.6.4 and `argocd-mcp` 0.9.0, in the
+[SSO lab](../e2e-tests.md#argo-cd) with Chromium on Linux. The lab's
+[`compose.argocd.yaml`](../../e2e/sso/compose.argocd.yaml) and its client's
+[`package.json`](../../e2e/sso/client/package.json) pin the versions it runs now. Each scenario
+logs in through the Argo CD web UI and starts `argocd-mcp` through `ssoxy-cookies`. The first four
+list and read an application, and sync it until Argo CD reports the sync as succeeded:
 
 | Scenario | Login | Result |
 |---|---|---|
@@ -93,12 +95,15 @@ call at least every 5 minutes, even with the browser closed. A refreshed SSO tok
 same way, in a `Set-Cookie`, so ssoxy should keep it too; that's untested, because the lab's Dex
 gives Argo CD no refresh tokens.
 
-<!-- TODO: rewrite once https://github.com/felipecrs/ssoxy/pull/20 is merged: ssoxy then answers JSON, which argocd-mcp returns as the tool's result. -->
-
 When the session ends, ssoxy prints that it expired, opens the Argo CD login page in your browser,
-and answers 401. `argocd-mcp` parses every answer as JSON, so the model sees an error like
-`Unexpected token 's', "ssoxy: ups"... is not valid JSON` rather than ssoxy's message. Log in again
-and retry; the MCP server doesn't need a restart.
+and answers 401 with a JSON error. `argocd-mcp` returns any JSON answer as the tool's result,
+whatever its status, so the model reads ssoxy's message:
+
+```json
+{"error":"session_expired","message":"ssoxy: the session for https://argocd.example.com expired; log in at https://argocd.example.com/ in your browser, then retry"}
+```
+
+Log in again and retry; the MCP server doesn't need a restart.
 
 ### Logging out
 
@@ -125,12 +130,5 @@ that Argo CD refreshed is untested.
 - `argocd-mcp`'s advice to set `NODE_TLS_REJECT_UNAUTHORIZED` for private certificates doesn't
   apply: it talks plain HTTP to ssoxy on `127.0.0.1`, and ssoxy checks Argo CD's certificate against
   your system's trust store.
-<!-- TODO: drop this item once https://github.com/felipecrs/ssoxy/pull/20, which stops taking every 403 as an expired session, is merged and released. -->
-- Argo CD answers `403 permission denied` for an application that doesn't exist, even for `admin`,
-  so as not to reveal which applications exist
-  ([API docs](https://argo-cd.readthedocs.io/en/stable/developer-guide/api-docs/#how-to-avoid-403-errors-for-missing-applications)).
-  ssoxy currently takes any 403 as an expired session: when the model asks for a misspelled
-  application, ssoxy opens the login page and the call fails with the JSON error above. The session
-  is fine, and the next call works.
 - `get_application_workload_logs` wasn't tested: the lab's Kubernetes has no nodes, so its pods
   never start.
