@@ -184,9 +184,9 @@ jobs:
 
             **Integrity.** Each method ships a signed packslip (`packslip.ssoxy-<method>.sigstore.json`),
             which mise's packslip backend checks against this repository before it installs the
-            binary. Every asset also carries a build-provenance attestation (Sigstore keyless); verify a
+            binary. Every archive also carries a build-provenance attestation (Sigstore keyless); verify a
             download with `gh attestation verify <asset> -R ${{ github.repository }}`. `SHA256SUMS`
-            lists each asset's digest. The binaries are not code-signed: a mise install is not
+            lists each archive's digest. The binaries are not code-signed: a mise install is not
             quarantined, so it raises no Gatekeeper or SmartScreen prompt, though a binary downloaded
             from this page in a browser may be. See SECURITY.md.
           files: |

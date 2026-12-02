@@ -155,8 +155,8 @@ platforms, signed keylessly by this repository's release workflow and logged in 
 mise's packslip backend, the install path the README gives, verifies it against this repository and
 checks the download's digest before it unpacks anything, so a replaced archive fails the install
 whatever `SHA256SUMS` says. It also remembers the repository it first installed from, by its ID
-(1475058242, shown by `mise packslip pins`), and refuses a later release signed elsewhere; commit
-`mise.lock` to carry that to other machines.
+(1475058242, in `mise packslip pins --json`), and refuses a later release signed elsewhere; run
+`mise lock` and commit `mise.lock` to carry that to other machines.
 
 With the packslip CLI you can check a download by hand. `--pin` makes it refuse a manifest signed by
 any other repository, including one that takes this repository's name later, as long as you keep
@@ -180,7 +180,7 @@ the workflow run and the commit that built it. Verify a download before you trus
 gh attestation verify ssoxy-cookies-x86_64-unknown-linux-gnu.tar.gz -R felipecrs/ssoxy
 ```
 
-Every release also publishes `SHA256SUMS` with each asset's digest.
+Every release also publishes `SHA256SUMS` with each archive's digest.
 
 Platform code-signing is a documented later option: it needs paid certificates ssoxy does not have,
 and the packslips, attestations and checksums above already cover integrity.
