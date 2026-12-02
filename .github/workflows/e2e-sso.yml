@@ -42,28 +42,3 @@ jobs:
         with:
           name: e2e-sso-logs-${{ matrix.lab }}
           path: target/e2e-sso-logs
-  # Temporary, reverted in the next commit: one dispatch of the slow Argo CD scenarios.
-  argocd-slow:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - scenarios: argocd-sso argocd-session-cookies
-            duration: 24h
-          - scenarios: argocd-renewal argocd-logout-after-renewal
-            duration: 6m
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_BUILD_WARNINGS: deny
-      ARGOCD_SESSION_DURATION: ${{ matrix.duration }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-      - run: mise run e2e:sso -- --argocd ${{ matrix.scenarios }}
-      - if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: e2e-sso-logs-argocd-slow-${{ matrix.duration }}
-          path: target/e2e-sso-logs
