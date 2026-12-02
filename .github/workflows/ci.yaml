@@ -7,8 +7,17 @@ on:
     branches: [master]
   # Builds the release archives without publishing them, to check every target before a tag.
   workflow_dispatch:
+# Jobs that need more ask for it.
+permissions:
+  contents: read
+# A new push to a pull request cancels its running checks. Every other run gets a group of its own,
+# so runs on master and tags are never cancelled or queued behind each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   ci:
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +33,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      # mr-boxington's cache of the target directory and registry: restored on every run, saved
+      # only by pushes to master.
+      - uses: jdx/mr-boxington-action@v1
       # Chrome is preinstalled on all three runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
       - if: runner.os == 'macOS'
@@ -56,6 +68,7 @@ jobs:
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: ci
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -86,8 +99,22 @@ jobs:
           ! grep -q "0\.0\.0-development" Cargo.toml Cargo.lock
       - shell: bash
         run: mise exec -- rustup target add ${{ matrix.target }}
-      - shell: bash
+      - if: runner.os != 'Linux'
+        shell: bash
         run: mise exec -- cargo build --release --locked --target ${{ matrix.target }}
+      # Link the Linux binaries against glibc 2.28 (Debian 10, RHEL 8, Ubuntu 20.04 and later) instead of
+      # the runner's 2.39 (see the build:linux task). The binaries still land in target/<triple>/release.
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mise run build:linux --target ${{ matrix.target }}.2.28
+          # Fail if any binary needs a symbol newer than glibc 2.28 or does not start.
+          for bin in $METHODS; do
+            newest=$(objdump -T "target/${{ matrix.target }}/release/$bin" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)
+            echo "$bin needs $newest"
+            printf '%s\n' "$newest" GLIBC_2.28 | sort -VC
+            "target/${{ matrix.target }}/release/$bin" --version
+          done
       # Ad-hoc sign the macOS method binaries so each has a designated requirement. Without a Developer
       # ID certificate this is the most ssoxy can do, and the requirement is the one build's hash, so
       # the macOS Keychain prompt recurs after each update, as SECURITY.md documents. The signature is
@@ -121,6 +148,7 @@ jobs:
     # After packslip, so the release goes up with its signed bundles or not at all.
     needs: [build, packslip]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # No `id-token`: the job that can change the release must not be able to sign as this workflow.
     permissions:
       contents: write # create the release and upload its assets
@@ -190,6 +218,7 @@ jobs:
         # Keep in step with `METHODS` in the build job; the release job checks it.
         method: [ssoxy-cookies, ssoxy-devtools, ssoxy-browser, ssoxy-extension, ssoxy-ui, ssoxy-capture]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read # read the release; cannot change it
       id-token: write # sign keylessly with this workflow's identity

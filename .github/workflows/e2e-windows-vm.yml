@@ -19,6 +19,12 @@ on:
       - xtask/**
       - .github/workflows/e2e-windows-vm.yml
   workflow_dispatch:
+permissions:
+  contents: read
+# A new push to a pull request cancels its running run; each dispatch gets a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   # Build the Windows binaries the VM runs. They are built here on a Windows runner with the real MSVC
   # toolchain, not cross-built on the Linux VM host: the screen method's Windows automation crates
@@ -26,6 +32,7 @@ jobs:
   # cross-compile risk.
   build:
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
@@ -50,6 +57,8 @@ jobs:
   vm:
     needs: build
     runs-on: ubuntu-latest
+    # A run takes about 15 minutes; a VM that never boots would otherwise hold the runner for 6 hours.
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
     steps:

@@ -309,6 +309,9 @@ If you installed an earlier release through mise's github backend, remove that e
 tools don't provide the same command, for example
 `mise unuse -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'`.
 
+The Linux builds (x86_64 and aarch64) need glibc 2.28 or later: Debian 10, RHEL 8, Ubuntu 20.04 and
+newer.
+
 With Cargo, from source, name the method's crate:
 
 ```sh
