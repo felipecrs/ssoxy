@@ -1,0 +1,147 @@
+# Throwaway probe: does a self-signed code-signing identity keep a Keychain "Always Allow" across
+# rebuilds? Uses a certificate generated here, no secrets.
+name: keychain-probe
+on:
+  push:
+    branches: [development/macos-signing-eef7f5]
+    paths: [.github/workflows/keychain-probe.yaml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Probe
+        shell: bash
+        run: |
+          set -u
+          step() { echo; echo "::group::$*"; }
+          try() { echo "+ $*"; if perl -e 'alarm 60; exec @ARGV' "$@"; then echo "=> ok"; else echo "=> exit $?"; fi; }
+          sw_vers; uname -m; openssl version
+          work="$RUNNER_TEMP/probe"; mkdir -p "$work"; cd "$work"
+          id_kc="$work/identity.keychain-db"; items_kc="$work/items.keychain-db"; kcpw=probe-keychain-pw
+          ident=io.github.felipecrs.ssoxy.keychain-probe
+
+          step "Throwaway self-signed certificate, made like the owner's"
+          cat > cert.cnf <<'EOF'
+          [req]
+          distinguished_name = dn
+          prompt = no
+          x509_extensions = ext
+          [dn]
+          CN = ssoxy code signing
+          [ext]
+          basicConstraints = critical,CA:false
+          keyUsage = critical,digitalSignature
+          extendedKeyUsage = critical,codeSigning
+          EOF
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 7300 -config cert.cnf
+          openssl pkcs12 -export -inkey key.pem -in cert.pem -out id.p12 -passout pass:p12pw \
+            -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1
+          openssl x509 -in cert.pem -noout -subject -ext keyUsage,extendedKeyUsage
+          sha1=$(openssl x509 -in cert.pem -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
+          echo "certificate SHA-1: $sha1"
+          echo "::endgroup::"
+
+          step "Temporary signing keychain, no trust settings"
+          security create-keychain -p "$kcpw" "$id_kc"
+          security set-keychain-settings -lut 900 "$id_kc"
+          security unlock-keychain -p "$kcpw" "$id_kc"
+          try security import id.p12 -k "$id_kc" -P p12pw -T /usr/bin/codesign
+          try security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$id_kc"
+          security list-keychains -d user -s "$id_kc" $(security list-keychains -d user | tr -d '"')
+          echo "-- find-identity -p codesigning (all):"; security find-identity -p codesigning "$id_kc"
+          echo "-- find-identity -v -p codesigning (valid only):"; security find-identity -v -p codesigning "$id_kc"
+          echo "::endgroup::"
+
+          step "Reader: SecItemCopyMatching with UI disabled, two builds one byte apart"
+          cat > reader.c <<'EOF'
+          #include <CoreFoundation/CoreFoundation.h>
+          #include <Security/Security.h>
+          #include <stdio.h>
+          int main(int argc, char **argv) {
+            if (argc != 3) return 2;
+            SecKeychainSetUserInteractionAllowed(false); // a needed prompt fails instead of showing
+            SecKeychainRef kc = NULL;
+            if (SecKeychainOpen(argv[1], &kc)) return 2;
+            CFStringRef service = CFStringCreateWithCString(NULL, argv[2], kCFStringEncodingUTF8);
+            CFArrayRef list = CFArrayCreate(NULL, (const void **)&kc, 1, &kCFTypeArrayCallBacks);
+            const void *k[] = {kSecClass, kSecAttrService, kSecMatchSearchList, kSecReturnData, kSecUseAuthenticationUI};
+            const void *v[] = {kSecClassGenericPassword, service, list, kCFBooleanTrue, kSecUseAuthenticationUIFail};
+            CFDictionaryRef q = CFDictionaryCreate(NULL, k, v, 5, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            CFTypeRef out = NULL;
+            OSStatus s = SecItemCopyMatching(q, &out);
+            char msg[256] = "";
+            CFStringRef m = SecCopyErrorMessageString(s, NULL);
+            if (m) CFStringGetCString(m, msg, sizeof msg, kCFStringEncodingUTF8);
+            printf("build %s read %s: OSStatus %d (%s)\n", BUILD, argv[2], (int)s, msg);
+            return s == errSecSuccess ? 0 : 1;
+          }
+          EOF
+          clang -Wno-deprecated-declarations -DBUILD='"1"' -o r1 reader.c -framework Security -framework CoreFoundation
+          clang -Wno-deprecated-declarations -DBUILD='"2"' -o r2 reader.c -framework Security -framework CoreFoundation
+          cmp -l r1 r2 | head -5; echo "bytes that differ: $(cmp -l r1 r2 | wc -l)"
+          cp r2 r2-adhoc; cp r1 r1-runtime; cp r1 r1-timestamp
+          echo "::endgroup::"
+
+          step "Sign: self-signed identity (untrusted), ad-hoc, runtime, timestamp"
+          try codesign --force --sign "$sha1" --keychain "$id_kc" --identifier "$ident" r1
+          try codesign --force --sign "$sha1" --keychain "$id_kc" --identifier "$ident" r2
+          try codesign --force --sign - --identifier "$ident" r2-adhoc
+          try codesign --force --sign "$sha1" --keychain "$id_kc" --identifier "$ident" --options runtime r1-runtime
+          try codesign --force --sign "$sha1" --keychain "$id_kc" --identifier "$ident" --timestamp r1-timestamp
+          echo "::endgroup::"
+
+          step "Designated requirements, details, strict verify, Gatekeeper"
+          for b in r1 r2 r2-adhoc r1-runtime r1-timestamp; do
+            echo "== $b"
+            codesign -d -r- "$b" 2>&1 | grep designated
+            codesign -dvvv "$b" 2>&1 | grep -E '^(Identifier|CodeDirectory|CDHash|Authority|Timestamp|Signed Time|TeamIdentifier|Runtime Version)='
+            try codesign --verify --strict --verbose=2 "$b"
+            try spctl --assess --type execute -vv "$b"
+          done
+          echo "::endgroup::"
+
+          cdh() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
+          step "Items keychain: an item whose ACL trusts build 1 (as after Always Allow)"
+          security create-keychain -p "$kcpw" "$items_kc"
+          security set-keychain-settings -lut 900 "$items_kc"
+          security unlock-keychain -p "$kcpw" "$items_kc"
+          # A: trusts r1 by designated requirement; partition list holds every build's partition ID,
+          #    so only the requirement decides.
+          security add-generic-password -s probe-dr -a probe -w s3cret -T "$work/r1" "$items_kc"
+          try security set-generic-password-partition-list -s probe-dr -k "$kcpw" \
+            -S "cdhash:$(cdh r1),cdhash:$(cdh r2),cdhash:$(cdh r2-adhoc),cdhash:$(cdh r1-runtime)" "$items_kc"
+          # B: what Always Allow leaves on Chrome Safe Storage for build 1: Chrome's own partition
+          #    (Google's team ID) plus build 1's requirement and partition ID (securityd's
+          #    KeychainPromptAclSubject::validates -> addToStandardACL + addClientPartitionID).
+          security add-generic-password -s probe-always-allow -a probe -w s3cret -T "$work/r1" "$items_kc"
+          try security set-generic-password-partition-list -s probe-always-allow -k "$kcpw" \
+            -S "teamid:EQHXZ8M8AV,cdhash:$(cdh r1)" "$items_kc"
+          security dump-keychain -a "$items_kc" | grep -v -E '^\s*$' | head -120
+          echo "::endgroup::"
+
+          step "Reads (UI disabled: a prompt would be needed whenever the read fails)"
+          for item in probe-dr probe-always-allow; do
+            for b in r1 r2 r2-adhoc r1-runtime; do
+              try "./$b" "$items_kc" "$item"
+            done
+          done
+          echo "::endgroup::"
+
+          step "securityd's partition checks"
+          log show --last 5m --info --debug --style compact \
+            --predicate 'subsystem == "com.apple.securityd" AND (category == "integrity" OR category == "kcacl")' \
+            | grep -i -E 'partition|xara|probe|always' | tail -60 || true
+          echo "::endgroup::"
+
+          step "codesign(1) on --timestamp and runtime"
+          man codesign | col -b | grep -A12 -E '^ +--timestamp' || true
+          man codesign | col -b | grep -B2 -A8 -E '^ +runtime' || true
+          echo "::endgroup::"
+
+          step "Cleanup"
+          security delete-keychain "$id_kc"; security delete-keychain "$items_kc"
+          security list-keychains -d user
+          echo "::endgroup::"
