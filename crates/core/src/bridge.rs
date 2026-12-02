@@ -36,7 +36,7 @@ use url::Url;
 
 /// The argument that starts the bridge half (see [`serve_if_child`]).
 const CHILD: &str = "mcp-bridge";
-/// The proxy's URL for the MCP endpoint, which `run` rewrites from the remote one.
+/// The proxy's URL for the MCP endpoint: `{url}` with the remote endpoint's path and query.
 const URL_ENV: &str = "SSOXY_MCP_URL";
 /// The proxy's per-run token, which `run` puts here.
 const TOKEN_ENV: &str = "SSOXY_MCP_TOKEN";
@@ -100,8 +100,14 @@ impl McpArgs {
         Ok(RunArgs {
             // The whole URL, not just the origin, so cookies scoped to the endpoint's path are read.
             target: self.url.clone(),
-            env: vec![(URL_ENV.to_owned(), self.url.to_string())],
-            token_env: TOKEN_ENV.to_owned(),
+            env: vec![
+                (
+                    URL_ENV.to_owned(),
+                    format!("{{url}}{}", &self.url[url::Position::BeforePath..]),
+                ),
+                (TOKEN_ENV.to_owned(), "{token}".to_owned()),
+            ],
+            removed_token_env: None,
             allow_anonymous: false, // the bridge sends the token on every request
             // The endpoint itself is no page to log in on.
             login_url: Some(self.login_url.unwrap_or(origin)),

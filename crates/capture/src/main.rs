@@ -145,7 +145,7 @@ mod tests {
             "chrome",
         ];
         args.extend_from_slice(extra);
-        args.extend_from_slice(&["--token-env", "T", "--", "tool"]);
+        args.extend_from_slice(&["--env", "T={token}", "--", "tool"]);
         Cli::try_parse_from(args)
     }
 

@@ -31,7 +31,7 @@ url = "2.5.9"
 enigo = { version = "0.6.1", default-features = false }
 uiautomation = "0.25.3"
 arboard = { version = "3.7.0", default-features = false }
-windows = { version = "0.62", features = [
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Threading",

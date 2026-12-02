@@ -62,12 +62,12 @@ fn read_through_browser(path: &str) -> Output {
 /// listens on 127.0.0.1), in launch mode or else attach mode. The caller holds `SCREEN_LOCK`.
 ///
 /// `ssoxy-ui run <origin>` serves a loopback proxy; the screen method fetches `<origin>` plus each
-/// proxied request's path. The probe is the client: `--env SSOXY_PROBE_URL=<origin>` names the proxy
-/// (ssoxy rewrites that origin to the proxy's address when it spawns the probe, and refuses to run if
-/// the origin appears nowhere in the command), and `--path` picks which page to GET.
+/// proxied request's path. The probe is the client: `--env SSOXY_PROBE_URL={url}` names the proxy
+/// (ssoxy replaces `{url}` with the proxy's address when it spawns the probe, and refuses to run if
+/// `{url}` appears nowhere in the command), and `--path` picks which page to GET.
 fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
     let origin = format!("http://{host}:{port}");
-    let probe_url = format!("SSOXY_PROBE_URL={origin}");
+    let probe_url = "SSOXY_PROBE_URL={url}".to_owned();
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
     let bin = ui_bin();
     let bin_str = bin.to_str().expect("ssoxy-ui path is not UTF-8");
@@ -83,8 +83,8 @@ fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
     let since = history_check_start();
     let out = cmd
         .args([
-            "--token-env",
-            "SSOXY_TOKEN",
+            "--env",
+            "SSOXY_TOKEN={token}",
             "--no-open",
             "--env",
             &probe_url,
@@ -325,9 +325,7 @@ fn history_records_a_copy() {
 #[cfg(windows)]
 fn history_since(since: std::time::SystemTime) -> Vec<String> {
     sta();
-    // History stamps entries in 100 ns ticks since 1601.
-    let since = since.duration_since(std::time::UNIX_EPOCH).unwrap();
-    let since = 116_444_736_000_000_000 + (since.as_nanos() / 100) as i64;
+    let since = windows::Foundation::DateTime::try_from(since).expect("a time WinRT can hold");
     let deadline = std::time::Instant::now() + HISTORY_LATE;
     loop {
         let added: Vec<String> = history_entries()
@@ -346,7 +344,7 @@ fn history_since(since: std::time::SystemTime) -> Vec<String> {
 /// and its text.
 #[cfg(windows)]
 fn history_entries() -> Vec<(
-    i64,
+    windows::Foundation::DateTime,
     String,
     windows::ApplicationModel::DataTransfer::ClipboardHistoryItem,
 )> {
@@ -363,9 +361,11 @@ fn history_entries() -> Vec<(
         .expect("read the history entries")
         .into_iter()
         .map(|item| {
-            let at = item.Timestamp().map_or(i64::MAX, |t| t.UniversalTime);
+            let at = item
+                .Timestamp()
+                .unwrap_or(windows::Foundation::DateTime::MAX);
             let text = item.Content().and_then(|c| c.GetTextAsync()?.join());
-            let text = text.map_or_else(|e| format!("(no text: {e})"), |t| t.to_string());
+            let text = text.map_or_else(|e| format!("(no text: {e})"), |t| t.to_string_lossy());
             (at, text, item)
         })
         .collect()

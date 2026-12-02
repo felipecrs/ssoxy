@@ -49,6 +49,14 @@ pub async fn run(args: ProbeArgs) -> Result<u8> {
     {
         rb = rb.basic_auth("ssoxy", Some(secret));
     }
+    if let Some(var) = &args.headers_env {
+        let json = std::env::var(var).with_context(|| format!("{var} is not set"))?;
+        let headers: std::collections::HashMap<String, String> =
+            serde_json::from_str(&json).with_context(|| format!("{var} is no JSON object"))?;
+        for (name, value) in headers {
+            rb = rb.header(name, value);
+        }
+    }
     if let Some(n) = args.concurrent {
         // Request `i` asks for `?i=<i>`; an answer routed to the wrong caller prints MISMATCH.
         let mut set = tokio::task::JoinSet::new();

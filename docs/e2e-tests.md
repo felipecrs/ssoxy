@@ -429,8 +429,8 @@ listens on localhost there. It keeps its default strict CORS, which works becaus
 sends no `Origin`. CI runs the default scenarios as a third job of the e2e-sso workflow.
 
 Vault's clients send Vault's token in `X-Vault-Token` and nothing in `Authorization`, where ssoxy
-wants its per-run token, so the lab starts them through `sh -c` with `VAULT_HEADERS` set to
-`{"Authorization":"Bearer <ssoxy's token>"}`, which Vault's Go client adds to every request.
+wants its per-run token, so the lab sets `VAULT_HEADERS` to `{"Authorization":"Bearer {token}"}`
+with `--env`, and Vault's Go client adds those headers to every request.
 
 The default scenarios:
 
@@ -442,13 +442,13 @@ The default scenarios:
   Vault's client prints from the `errors` list of ssoxy's JSON error.
 - `vault-mcp` does the same through `ssoxy-cookies mcp https://vault-mcp.lab.test/mcp`.
 - `vault-cli` runs `vault kv get`, `put` and `list` and the denied read through `ssoxy-cookies run`,
-  and the same read without the `VAULT_HEADERS` shell, where the CLI must print ssoxy's refusal.
+  and the same read without `VAULT_HEADERS`, where the CLI must print ssoxy's refusal.
   Then `vault login -method=oidc` through ssoxy: Chromium follows the Dex URL the CLI prints, Dex
   sends it back to the CLI on `localhost:8250`, and the token the CLI gets must read the lab's
   secrets. Last, after a sign-out, a read must print ssoxy's message to log in.
 
 `vault-no-authorization` runs only when named. It records, and checks nothing, what the CLI and the
-MCP server do through ssoxy without the `VAULT_HEADERS` shell: with ssoxy's token in `VAULT_TOKEN`,
+MCP server do through ssoxy without `VAULT_HEADERS`: with ssoxy's token in `VAULT_TOKEN`,
 with Vault's token there and ssoxy's unused, with `--allow-anonymous`, and with ssoxy's token in
 `VAULT_ADDR`'s user info, which Go's HTTP client sends as Basic auth.
 
