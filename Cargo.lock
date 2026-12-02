@@ -3049,6 +3049,7 @@ dependencies = [
  "notify-rust",
  "open",
  "reqwest",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

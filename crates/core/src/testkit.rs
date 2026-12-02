@@ -221,3 +221,348 @@ async fn serve(
         _ => body(StatusCode::NOT_FOUND, "not found"),
     })
 }
+
+/// A fake remote MCP server behind a login, for the `mcp` bridge's end-to-end tests. Its endpoint is
+/// `/mcp`, and it wants the `sid` cookie that `/login` sets. It speaks both shapes of Streamable
+/// HTTP. For a request whose `_meta` names protocol version 2026-07-28 it checks the request
+/// metadata headers, wants the `x-mcp-header` argument of its `where` tool mirrored, and keeps no
+/// session. For 2025-11-25 it hands out a session at `initialize` (`s1`, `s2`, ...), wants it and the
+/// negotiated version on every request after, and keeps a GET stream that sends one notification.
+///
+/// Its 2025-11-25 tools: `echo` (a log notification, then the text, on an event stream), `ask` (asks
+/// the host for its roots and answers with them), `big` (a 3 MB answer streamed in pieces), `cut`
+/// (the stream breaks off before the answer, which a GET with `Last-Event-ID` resumes) and `forget`
+/// (ends the session, so the next request gets a 404). Its 2026-07-28 ones: `where` (answers with
+/// its `Mcp-Param-Region`) and `wait` (answers nothing until the client closes the stream).
+/// `/flaky/mcp` answers the first request 401, like a session the browser renewed meanwhile.
+///
+/// [`FakeMcp::log`] records what it saw: `initialize s1`, `GET s1`, `resumed s1`, `DELETE s2`,
+/// `404 s1`, `notified <method>`, `answered <id>`, `closed wait`.
+pub struct FakeMcp {
+    pub port: u16,
+    state: McpShared,
+}
+
+type McpShared = Arc<std::sync::Mutex<McpState>>;
+type McpBody = http_body_util::combinators::BoxBody<Bytes, std::convert::Infallible>;
+
+#[derive(Default)]
+struct McpState {
+    log: Vec<String>,
+    sessions: Vec<String>,
+    started: usize,
+    flaky: bool,
+    /// What the host answered to the server's own requests, by id.
+    answers: std::collections::HashMap<String, serde_json::Value>,
+    /// The answer `cut` left for the resumed stream.
+    cut: Option<String>,
+}
+
+impl FakeMcp {
+    pub fn origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn log(&self) -> Vec<String> {
+        self.state.lock().unwrap().log.clone()
+    }
+}
+
+pub fn start_mcp() -> FakeMcp {
+    let state = McpShared::default();
+    let shared = state.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send(listener.local_addr().unwrap().port()).unwrap();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let state = shared.clone();
+                tokio::spawn(async move {
+                    let svc = service_fn(move |req| mcp(req, state.clone()));
+                    hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await
+                        .ok();
+                });
+            }
+        });
+    });
+    FakeMcp {
+        port: rx.recv().unwrap(),
+        state,
+    }
+}
+
+const SSE: &str = "text/event-stream";
+
+fn reply(status: u16, kind: &str, body: impl Into<Bytes>) -> Response<McpBody> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, kind)
+        .body(Full::new(body.into()).boxed())
+        .unwrap()
+}
+
+/// An event stream that sends what arrives on `events`, and ends when its sender is dropped.
+/// `on_close` runs when the stream goes away, whether it ended or the client closed it.
+fn stream(
+    events: tokio::sync::mpsc::Receiver<String>,
+    on_close: impl FnOnce() + Send + Sync + 'static,
+) -> Response<McpBody> {
+    struct Closed<F: FnOnce()>(Option<F>);
+    impl<F: FnOnce()> Drop for Closed<F> {
+        fn drop(&mut self) {
+            if let Some(f) = self.0.take() {
+                f();
+            }
+        }
+    }
+    let body = futures_util::stream::unfold(
+        (events, Closed(Some(on_close))),
+        |(mut events, closed)| async move {
+            let event = events.recv().await?;
+            Some((
+                Ok(hyper::body::Frame::data(Bytes::from(event))),
+                (events, closed),
+            ))
+        },
+    );
+    Response::builder()
+        .header(header::CONTENT_TYPE, SSE)
+        .body(http_body_util::StreamBody::new(body).boxed())
+        .unwrap()
+}
+
+fn event(msg: &serde_json::Value) -> String {
+    format!("data: {msg}\n\n")
+}
+
+fn tool_result(id: &serde_json::Value, text: &str) -> serde_json::Value {
+    serde_json::json!({"jsonrpc": "2.0", "id": id,
+        "result": {"content": [{"type": "text", "text": text}]}})
+}
+
+async fn mcp(
+    req: Request<Incoming>,
+    state: McpShared,
+) -> Result<Response<McpBody>, std::convert::Infallible> {
+    use serde_json::{Value, json};
+    let log = |line: String| state.lock().unwrap().log.push(line);
+    let path = req.uri().path().to_owned();
+    if !matches!(path.as_str(), "/mcp" | "/flaky/mcp") {
+        return Ok(reply(404, "text/plain", "not found"));
+    }
+    if path == "/flaky/mcp" && !std::mem::replace(&mut state.lock().unwrap().flaky, true) {
+        return Ok(reply(401, "text/plain", "log in"));
+    }
+    if !h(&req, header::COOKIE).contains(&format!("sid={SESSION_VALUE}")) {
+        return Ok(reply(401, "text/plain", "log in"));
+    }
+    let headers = req.headers().clone();
+    let get = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let (session, version) = (get("mcp-session-id"), get("mcp-protocol-version"));
+    let known = session
+        .as_ref()
+        .is_some_and(|s| state.lock().unwrap().sessions.contains(s));
+    let session = session.unwrap_or_default();
+
+    match *req.method() {
+        Method::GET if known && version.as_deref() == Some("2025-11-25") => {
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            if get("last-event-id").as_deref() == Some("cut-1") {
+                log(format!("resumed {session}"));
+                let answer = state.lock().unwrap().cut.take().unwrap_or_default();
+                tx.send(answer).await.ok(); // and the stream ends with the sender
+            } else {
+                log(format!("GET {session}"));
+                let note = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+                tx.send(event(&note)).await.ok();
+                tokio::spawn(async move { tx.closed().await }); // open until the client leaves
+            }
+            return Ok(stream(rx, || {}));
+        }
+        Method::GET => return Ok(reply(400, "text/plain", "bad GET")),
+        Method::DELETE => {
+            log(format!("DELETE {session}"));
+            state.lock().unwrap().sessions.retain(|s| *s != session);
+            return Ok(reply(200, "text/plain", ""));
+        }
+        Method::POST => {}
+        _ => return Ok(reply(405, "text/plain", "")),
+    }
+
+    let body = req.into_body().collect().await.unwrap().to_bytes();
+    let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
+        return Ok(reply(400, "text/plain", "not JSON"));
+    };
+    let method = msg["method"].as_str().unwrap_or_default();
+    let id = msg["id"].clone();
+    let name = msg["params"]["name"].as_str().unwrap_or_default();
+
+    let modern = "/params/_meta/io.modelcontextprotocol~1protocolVersion";
+    if let Some(modern) = msg.pointer(modern).and_then(Value::as_str) {
+        // 2026-07-28: no session, and the metadata headers must match the body.
+        let mismatch = |why: &str| {
+            let e = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32020, "message": why}});
+            Ok(reply(400, "application/json", e.to_string()))
+        };
+        if version.as_deref() != Some(modern) || get("mcp-method").as_deref() != Some(method) {
+            return mismatch("MCP-Protocol-Version or Mcp-Method does not match the body");
+        }
+        if method == "tools/call" && get("mcp-name").as_deref() != Some(name) {
+            return mismatch("Mcp-Name does not match the body");
+        }
+        if id.is_null() {
+            log(format!("notified {method}"));
+            return Ok(reply(202, "text/plain", ""));
+        }
+        return Ok(match (method, name) {
+            ("tools/list", _) => {
+                let schema = json!({"type": "object",
+                    "properties": {"region": {"type": "string", "x-mcp-header": "Region"}}});
+                let r = json!({"jsonrpc": "2.0", "id": id, "result": {"resultType": "complete",
+                    "tools": [{"name": "where", "inputSchema": schema}]}});
+                reply(200, "application/json", r.to_string())
+            }
+            ("tools/call", "where") => {
+                let region = msg["params"]["arguments"]["region"].as_str();
+                if get("mcp-param-region").as_deref() != region {
+                    return mismatch("Mcp-Param-Region does not match the body");
+                }
+                let text = format!("region={}", region.unwrap_or_default());
+                reply(200, "application/json", tool_result(&id, &text).to_string())
+            }
+            ("tools/call", "wait") => {
+                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                tokio::spawn(async move { tx.closed().await });
+                let state = state.clone();
+                stream(rx, move || {
+                    state.lock().unwrap().log.push("closed wait".into())
+                })
+            }
+            _ => reply(404, "application/json", "{}"),
+        });
+    }
+
+    if method == "initialize" {
+        let s = {
+            let mut st = state.lock().unwrap();
+            st.started += 1;
+            let s = format!("s{}", st.started);
+            st.sessions.push(s.clone());
+            st.log.push(format!("initialize {s}"));
+            s
+        };
+        let r = json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-11-25",
+            "capabilities": {"tools": {"listChanged": true}},
+            "serverInfo": {"name": "fake", "version": "1"}}});
+        let mut resp = reply(200, "application/json", r.to_string());
+        resp.headers_mut()
+            .insert("mcp-session-id", s.parse().unwrap());
+        return Ok(resp);
+    }
+    // 2025-11-25: every request after `initialize` names the session and the negotiated version.
+    if session.is_empty() || version.as_deref() != Some("2025-11-25") {
+        return Ok(reply(400, "text/plain", "missing session or version"));
+    }
+    if !known {
+        log(format!("404 {session}"));
+        return Ok(reply(404, "text/plain", "no such session"));
+    }
+    if id.is_null() || method.is_empty() {
+        // A notification, or the host answering one of the server's own requests.
+        if method.is_empty() {
+            log(format!("answered {id}"));
+            state.lock().unwrap().answers.insert(id.to_string(), msg);
+        } else {
+            log(format!("notified {method}"));
+        }
+        return Ok(reply(202, "text/plain", ""));
+    }
+    Ok(match (method, name) {
+        ("tools/list", _) => {
+            // Pretty-printed across lines, which the bridge must put on one.
+            let tools: Vec<_> = ["echo", "ask", "big", "cut", "forget"]
+                .iter()
+                .map(|n| json!({"name": n, "inputSchema": {"type": "object"}}))
+                .collect();
+            let r = json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}});
+            reply(
+                200,
+                "application/json",
+                serde_json::to_string_pretty(&r).unwrap(),
+            )
+        }
+        ("tools/call", "echo") => {
+            let text = msg["params"]["arguments"]["text"]
+                .as_str()
+                .unwrap_or_default();
+            let note = json!({"jsonrpc": "2.0", "method": "notifications/message",
+                "params": {"level": "info", "data": "echoing"}});
+            let body = format!(
+                "id: e1\ndata:\n\n{}{}",
+                event(&note),
+                event(&tool_result(&id, text))
+            );
+            reply(200, SSE, body)
+        }
+        ("tools/call", "ask") => {
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            let state = state.clone();
+            tokio::spawn(async move {
+                let ask = json!({"jsonrpc": "2.0", "id": "srv-1", "method": "roots/list"});
+                tx.send(event(&ask)).await.ok();
+                for _ in 0..200 {
+                    let answer = state.lock().unwrap().answers.remove("\"srv-1\"");
+                    if let Some(a) = answer {
+                        let text = a["result"].to_string();
+                        tx.send(event(&tool_result(&id, &text))).await.ok();
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            });
+            stream(rx, || {})
+        }
+        ("tools/call", "big") => {
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            tokio::spawn(async move {
+                let whole = event(&tool_result(&id, &"x".repeat(3 << 20)));
+                for piece in whole.as_bytes().chunks(64 << 10) {
+                    tx.send(String::from_utf8(piece.to_vec()).unwrap())
+                        .await
+                        .ok();
+                }
+            });
+            stream(rx, || {})
+        }
+        ("tools/call", "cut") => {
+            state.lock().unwrap().cut = Some(event(&tool_result(&id, "resumed")));
+            reply(200, SSE, "id: cut-1\nretry: 100\ndata:\n\n")
+        }
+        ("tools/call", "forget") => {
+            state.lock().unwrap().sessions.retain(|s| *s != session);
+            reply(
+                200,
+                "application/json",
+                tool_result(&id, "forgot").to_string(),
+            )
+        }
+        _ => {
+            let e = json!({"jsonrpc": "2.0", "id": id,
+                "error": {"code": -32601, "message": "no such method"}});
+            reply(200, "application/json", e.to_string())
+        }
+    })
+}

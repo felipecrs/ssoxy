@@ -111,6 +111,33 @@ Some apps refuse cookie-only calls to their API, for example by answering anythi
 their API path without an `Authorization` header with an empty result. ssoxy cannot help with
 those, because it sends only your cookies.
 
+### Remote MCP servers
+
+Some MCP servers run on a web server, behind the same browser login as the rest of the site:
+Google IAP, oauth2-proxy, Cloudflare Access, or the app's own login, as for TeamCity's `/app/mcp`.
+MCP hosts can connect to remote servers, but not with a browser session. `mcp` gives the host a
+local server on stdio that sends every message on to the remote one, with your session attached:
+
+```json
+{
+  "mcpServers": {
+    "app": {
+      "command": "ssoxy-cookies",
+      "args": ["mcp", "https://app.example.org/mcp", "--browser", "chrome"]
+    }
+  }
+}
+```
+
+It takes the method's own flags, as `run` does, with no command and no token. When your session
+expires, the call fails with an error that says to log in and ssoxy opens the login page; once you
+have logged in, the next call works. It speaks MCP's Streamable HTTP transport, in the versions with sessions (2025-03-26 to
+2025-11-25) and in stateless 2026-07-28, and starts a new MCP session when the server drops one. It does
+not speak the deprecated HTTP+SSE transport. Every method has `mcp` except `ssoxy-ui`, which can only
+make GET requests. With `ssoxy-browser`, streamed answers such as progress notifications reach the
+host only when the call ends, and the server cannot send anything between calls. See
+[ADR 0010](docs/adr/0010-remote-mcp-servers.md).
+
 ### Notifications
 
 An MCP host usually hides ssoxy's stderr, so ssoxy also shows a desktop notification when you need
@@ -167,8 +194,8 @@ even if several ssoxy processes hit the same site. It then answers `401` and kee
 next call works once you have logged in again, with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
 ssoxy is a wrapper you run per command and not a background service.
 
-The proxy is plain HTTP on a local URL, so a remote HTTP MCP server behind a browser login
-can work the same way: point any MCP HTTP client at the local URL.
+For a remote MCP server behind a browser login, `mcp` runs ssoxy's own MCP client against
+the proxy; see [Remote MCP servers](#remote-mcp-servers).
 
 ## Security
 

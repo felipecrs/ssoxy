@@ -11,7 +11,7 @@ keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "io-util", "time", "sync", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "io-util", "io-std", "time", "sync", "fs"] }
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 http-body-util = "0.1"
@@ -29,8 +29,10 @@ base64 = "0.22"
 dirs = "6"
 # RFC 6265 cookie jar: request-value selection and Set-Cookie parsing.
 cookie_store = "0.22"
-# Used only by the `testkit` fake upstream (the end-to-end test harness), never by the proxy.
-serde_json = { version = "1", optional = true }
+# The `mcp` bridge reads JSON-RPC messages (src/bridge.rs). Both are already in every binary's tree,
+# through cookie_store.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 # Desktop notifications (src/notify.rs). WinRT toasts on Windows, with the app identity registered in
 # HKCU; org.freedesktop.Notifications over D-Bus on Linux and the BSDs, through zbus with its tokio
@@ -46,7 +48,7 @@ notify-rust = { version = "4.19", default-features = false, features = ["z-with-
 [features]
 # The shared end-to-end test harness: a fake SSO-protected upstream each method crate drives from
 # its own e2e tests. Off in release builds; method crates enable it as a dev-dependency feature.
-testkit = ["dep:serde_json"]
+testkit = []
 
 [dev-dependencies]
 tempfile = "3"

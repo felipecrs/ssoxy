@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ssoxy_browser::{BrowserUpstream, connect};
+use ssoxy_core::bridge::{self, McpArgs};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
 use std::sync::Arc;
 
@@ -17,6 +18,9 @@ struct Cli {
 enum Command {
     /// Run a command with a loopback proxy where your browser makes every request for TARGET.
     Run(RunCmd),
+    /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
+    /// its site attached to every request.
+    Mcp(McpCmd),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
     Probe(ProbeArgs),
@@ -32,7 +36,18 @@ struct RunCmd {
     browser: BrowserKind,
 }
 
+/// `mcp` plus the browser-backend's own flags.
+#[derive(Args, Debug)]
+struct McpCmd {
+    #[command(flatten)]
+    mcp: McpArgs,
+    /// Browser to drive. ssoxy connects only to this browser, through its approval dialog.
+    #[arg(long, value_enum)]
+    browser: BrowserKind,
+}
+
 fn main() -> std::process::ExitCode {
+    ssoxy_core::bridge::serve_if_child();
     ssoxy_core::run::exit(dispatch(Cli::parse()))
 }
 
@@ -51,6 +66,19 @@ fn dispatch(cli: Cli) -> Result<u8> {
             relay.close().await;
             code
         }),
+        Command::Mcp(cmd) => {
+            let mut run = cmd.mcp.into_run()?;
+            // The browser hands back a response only once it is complete, so the bridge's GET
+            // stream would deliver nothing.
+            run.env
+                .push((bridge::NO_STREAM_ENV.to_owned(), "1".to_owned()));
+            dispatch(Cli {
+                command: Command::Run(RunCmd {
+                    run,
+                    browser: cmd.browser,
+                }),
+            })
+        }
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }

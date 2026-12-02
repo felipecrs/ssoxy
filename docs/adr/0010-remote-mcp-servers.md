@@ -1,0 +1,113 @@
+# ADR 0010: Bridge remote MCP servers to stdio
+
+Status: proposed (2026-12-02).
+
+## Context
+
+Some MCP servers run on a web server instead of the user's machine, behind the same browser login
+as the rest of their site: Google IAP, oauth2-proxy, Cloudflare Access, or the
+app's own login, as for TeamCity's `/app/mcp`. MCP hosts reach a remote server over the Streamable
+HTTP transport, authenticated with OAuth (MCP's authorization spec) or with static headers from
+their configuration. None of them can send a browser session.
+
+`run` already puts the session on a local proxy, but it needs a command to start, and a host's own
+HTTP client cannot be that command. The proxy's port and token change on every run, so no static
+host configuration can point at it.
+
+## Decision
+
+Every method binary that can send any HTTP method gets `mcp <url>`. It is a stdio MCP server that
+sends each message to the remote endpoint through the proxy and writes back what the server answers.
+The logic lives in `ssoxy-core` (`src/bridge.rs`), and each method's `main.rs` only adds the
+subcommand.
+
+### `mcp` is a `run` of ssoxy's own bridge
+
+`mcp` builds the `RunArgs` that `run` would get and runs it, with the binary itself as the command
+(`<exe> mcp-bridge`, intercepted first thing in `main`). The proxy URL and token reach the child in
+`SSOXY_MCP_URL` and `SSOXY_MCP_TOKEN`, through `run`'s usual `--env` rewrite and `--token-env`.
+
+So everything `run` does applies unchanged and keeps applying as `run` changes: the first read of
+the session and its errors, the 401 when the session expires, the re-read, the login page opened once
+per site and minute, notifications, signal handling and exit codes. The cookies stay in the proxy
+process, and the bridge only ever holds the per-run token. ssoxy already starts itself as a child
+this way for the hidden `probe` client and for the extension's native host.
+
+The cost is a second process. On the Linux debug build, which overstates both, the bridge used
+17 MB RSS next to `run`'s 26 MB, and it takes 19 ms to start and exit against 3 ms for `--version`,
+once per session.
+
+### What the bridge does
+
+The bridge leaves messages as they are; the host and the server negotiate the protocol between
+themselves. It does what the transport asks of a client, both in its versions with sessions
+(2025-03-26 to [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports))
+and in the stateless
+[2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http):
+
+| Concern | What the bridge does | Source |
+|---------|----------------------|--------|
+| Order | Requests go out at once and concurrently. Notifications and responses go out one at a time, in the order the host wrote them, each waiting up to 10 seconds for the server to accept it. | A server that gets `notifications/initialized` after the next request may refuse it: [mcp-remote#310](https://github.com/geelen/mcp-remote/issues/310). |
+| Answers | `application/json` and `text/event-stream` (parsed as the [HTML standard](https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation) says). Each message becomes one stdout line: a raw CR or LF in JSON can only be whitespace, so the bridge drops them. | 2025-11-25 "Sending Messages to the Server" |
+| Session | Records `Mcp-Session-Id` from the `initialize` answer and sends it on every request. On a 404 to a request that carried it, replays the host's own `initialize` and `notifications/initialized` once, coalesced across concurrent requests, then retries the request. The host sees no error. | 2025-11-25 "Session Management"; mcp-remote does the same in [`utils.ts`](https://github.com/punkpeye/mcp-remote/blob/edf15ef30b86492b598a437ed9967abb3ca58e80/src/lib/utils.ts) (`isSessionExpired`, `reinitializeSession`). |
+| Version header | `MCP-Protocol-Version` with the version the `initialize` answer negotiated, or a 2026-07-28 request's own version from its `_meta`. | 2025-11-25 "Protocol Version Header" |
+| Server messages between calls | Opens the GET stream after `notifications/initialized` is accepted. A 4xx answer (405 for a server without one, 401 for an expired login) closes it until the next request succeeds, so the proxy does not re-read the browser in a loop; other failures retry with backoff up to 30 seconds. | 2025-11-25 "Listening for Messages from the Server"; the TypeScript SDK's [`streamableHttp.ts`](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/packages/client/src/client/streamableHttp.ts) also opens it after `initialized` and treats 405 as normal. |
+| Broken streams | Resumes a response stream that ends before its answer with a GET carrying `Last-Event-ID`, after the server's `retry`, up to 3 times. | 2025-11-25 "Resumability and Redelivery" |
+| Shutdown | On stdin EOF, waits for requests in flight, closes long-lived streams, sends `DELETE` with the session (5 second limit), and exits 0 through `run`. | 2025-11-25 "Session Management" |
+| HTTP errors | A JSON-RPC error body that answers the request, such as the 2026-07-28 `HeaderMismatch`, goes to the host as it is. Anything else becomes a JSON-RPC error `-32000` for that request: the proxy's expiry message, which says to log in, or the status and the start of the body. | |
+| 2026-07-28 | Sends `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` for tool arguments whose schema in the last `tools/list` carries `x-mcp-header`, base64-encoded with the `=?base64?…?=` sentinel where the spec requires it. Cancels a request by closing its stream instead of forwarding `notifications/cancelled`. Keeps `subscriptions/listen` open until EOF. | The 2026-07-28 transport |
+
+## Alternatives considered
+
+- `run` could start [mcp-remote](https://github.com/punkpeye/mcp-remote), the common stdio-to-HTTP
+  bridge, and pass it the token with `--header`. But mcp-remote answers a 401 by starting its own OAuth sign-in against the server (`isUnauthorized` in
+  `utils.ts`: "The SDK has already opened a browser by the time this surfaces"), which collides with
+  ssoxy's 401 for an expired session. It also needs Node.js and a third-party package on every
+  machine.
+- The bridge could run inside `run`'s process, saving the second one. It would need `run.rs`'s
+  session-reading and signal code, which is private to it, so that code would be copied or
+  refactored. Starting ssoxy again reuses `run` as it is, for the cost measured above.
+- A host's own HTTP client cannot be pointed at the proxy: no static configuration can hold a port
+  and token that change on every run.
+- The bridge does not also speak the HTTP+SSE transport of 2024-11-05. Streamable HTTP replaced it
+  in 2025-03-26, and the 2026-07-28 changelog lists it as deprecated. A server that offers only
+  HTTP+SSE fails with its own HTTP error, which reaches the host as a JSON-RPC error.
+
+## Consequences
+
+- `ssoxy-ui` has no `mcp`: it can only make GET requests, and a Streamable HTTP client must POST.
+- `ssoxy-browser`'s relay hands back a response only once it is complete, with a 5 minute limit. A
+  call's SSE answer still works, but its progress notifications arrive with the result, closing the
+  stream does not stop the browser's request, and the GET stream would never deliver anything. That
+  method sets `SSOXY_MCP_NO_STREAM`, so the bridge never opens it.
+- The bridge does not check that an `x-mcp-header` annotation is valid before mirroring the
+  argument; a server that rejects the header answers `HeaderMismatch`, which reaches the host.
+- A 2026-07-28 stream that breaks before its answer fails the request; that version has no
+  resumption, and re-sending with a new id is left to the host.
+- JSON-RPC batches (removed in 2025-06-18) are sent on as they are, in order, with no special
+  handling.
+
+## Verification
+
+`crates/cookies/tests/mcp.rs` runs the real `ssoxy-cookies mcp` against a fake server in core's
+test harness that speaks both versions.
+
+A lab in Docker on WSL put `@modelcontextprotocol/server-everything` 2.4.0 behind oauth2-proxy
+7.15.6 and Dex 2.46.1. A real Chromium (Debian trixie, driven by `playwright-core` 1.65.2) logged in
+through Dex, and the Linux debug build of `ssoxy-cookies mcp ... --browser chromium` read its
+profile:
+
+| Scenario | Result |
+|----------|--------|
+| No login yet | `run` stops, exit 70, with "Log in to … in chromium" |
+| 2025-11-25 session | `initialize`, `tools/list` (29 KB on one line), `echo`; the server's `roots/list` and `sampling/createMessage` reached the host mid-call and the host's answers went back; four progress notifications streamed before the result; a 1.9 KB image |
+| Server restarted (session lost) | GET 404 closed the stream; the next call got 404, re-initialized and returned its result with no error to the host |
+| Host closes stdin | `DELETE` 200, exit 0 |
+| 2026-07-28 | `server/discover`, `tools/list` (40 KB); `get-header-params` reported `Mcp-Param-Region: eu-west` arriving through both proxies; cancelling a 20-step operation stopped it at step 3 with no POST for the cancel; `subscriptions/listen` delivered `tools/list_changed`, and EOF exited at once |
+| SSO session expired (oauth2-proxy cookie lifetime 1 minute) | At start and mid-session, the call got `-32000` "upstream session expired; log in in your browser and retry", the bridge kept running, and after a new login in Chromium the next call worked in the same MCP session |
+| MCP Inspector CLI 2.17.0 | `tools/list`, `echo`, `get-header-params` |
+| `claude -p --mcp-config` | Called `echo` and returned "Echo: hello from claude through ssoxy" |
+
+Not tested against a real server: the `ssoxy-devtools`, `ssoxy-extension`, `ssoxy-capture` and
+`ssoxy-browser` binaries (they share the bridge and only differ in how `run` reads the session),
+Windows and macOS, and resumption of a broken 2025-era stream (the fake server covers it).

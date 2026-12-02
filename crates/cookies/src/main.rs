@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ssoxy_cookies::{RookieSource, SourceArgs};
+use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
 use std::sync::Arc;
 
@@ -17,6 +18,9 @@ struct Cli {
 enum Command {
     /// Run a command with a loopback proxy that attaches your browser session for TARGET.
     Run(RunCmd),
+    /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
+    /// its site attached to every request.
+    Mcp(McpCmd),
     /// Print the names (never values) of the cookies the browser would send to TARGET.
     Cookies(SourceArgs),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
@@ -38,7 +42,22 @@ struct RunCmd {
     profile: Option<String>,
 }
 
+/// `mcp` plus the cookie-database method's own flags, as `run` takes them.
+#[derive(Args, Debug)]
+struct McpCmd {
+    #[command(flatten)]
+    mcp: McpArgs,
+    /// Browser to read cookies from. ssoxy reads only this browser.
+    #[arg(long, value_enum)]
+    browser: BrowserKind,
+    /// Profile to read, by directory name ("Default", "Profile 2") or full path. Needed when
+    /// more than one profile of the browser has cookies for the server.
+    #[arg(long)]
+    profile: Option<String>,
+}
+
 fn main() -> std::process::ExitCode {
+    ssoxy_core::bridge::serve_if_child();
     ssoxy_core::run::exit(dispatch(Cli::parse()))
 }
 
@@ -62,6 +81,13 @@ fn dispatch(cli: Cli) -> Result<u8> {
             let source = Arc::new(RookieSource::new(src));
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(cmd.run, source))
         }
+        Command::Mcp(cmd) => dispatch(Cli {
+            command: Command::Run(RunCmd {
+                run: cmd.mcp.into_run()?,
+                browser: cmd.browser,
+                profile: cmd.profile,
+            }),
+        }),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }

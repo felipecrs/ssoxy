@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use ssoxy_capture::{CaptureOptions, CaptureSource, capture::check_capture_url};
+use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +23,9 @@ enum Command {
     /// once on screen through the browser's DevTools. Experimental, Windows and macOS; see
     /// docs/adr/0007-visible-cookie-capture.md.
     Run(RunCmd),
+    /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
+    /// its site attached to every request.
+    Mcp(McpCmd),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
     Probe(ProbeArgs),
@@ -71,7 +75,17 @@ struct RunCmd {
     capture: CaptureCli,
 }
 
+/// `mcp` plus the capture's own flags.
+#[derive(Args, Debug)]
+struct McpCmd {
+    #[command(flatten)]
+    mcp: McpArgs,
+    #[command(flatten)]
+    capture: CaptureCli,
+}
+
 fn main() -> std::process::ExitCode {
+    ssoxy_core::bridge::serve_if_child();
     ssoxy_core::run::exit(dispatch(Cli::parse()))
 }
 
@@ -93,6 +107,12 @@ fn dispatch(cli: Cli) -> Result<u8> {
             }));
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
+        Command::Mcp(cmd) => dispatch(Cli {
+            command: Command::Run(RunCmd {
+                run: cmd.mcp.into_run()?,
+                capture: cmd.capture,
+            }),
+        }),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }
