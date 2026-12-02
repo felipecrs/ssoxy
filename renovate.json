@@ -18,9 +18,14 @@
   "packageRules": [
     {
       "description": "Non-breaking updates in one PR. Breaking ones, which for Cargo include 0.x minor bumps, stay one per PR",
-      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "matchUpdateTypes": ["minor", "patch"],
       "matchIsBreaking": false,
-      "groupName": "non-breaking updates"
+      "groupName": "non-breaking dependencies"
+    },
+    {
+      "description": "Digest updates keep their tag, so they join the same PR. Renovate gives them no breaking flag, so the rule above can't match them",
+      "matchUpdateTypes": ["digest"],
+      "groupName": "non-breaking dependencies"
     },
     {
       "description": "Argo CD's image and its CRDs in one update",
