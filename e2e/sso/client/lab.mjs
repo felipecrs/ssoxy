@@ -1,7 +1,8 @@
 // The SSO lab's runner: logs in to the lab's sites in a real Chromium over CDP, the way a user would,
-// then runs the official MCP servers through ssoxy-cookies and checks what comes back. Arguments
-// name the scenarios to run (default: all but the slow ones); see SCENARIOS below and
-// docs/e2e-tests.md#the-sso-lab.
+// then runs the official MCP servers through ssoxy-cookies and checks what comes back. SSOXY_LAB
+// names the lab that is up (`argocd` from compose.argocd.yaml; the Grafanas' without it). Arguments
+// name the scenarios to run; with none, it runs that lab's scenarios not marked slow. See SCENARIOS
+// below and docs/e2e-tests.md#the-sso-lab.
 import { execFile, spawn } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -9,18 +10,62 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 const PROFILE = `${process.env.HOME}/.config/chromium`;
-const USER = { login: 'lab@lab.test', password: 'password' };
+const USER = { login: 'lab@lab.test', password: 'password' }; // dex/config.yaml
+// Its ID token is over 4 KB, so Argo CD splits it into argocd.token and argocd.token-1.
+const LONG_USER = { login: 'long@lab.test', password: 'password' };
+const ROTATION_SECS = 120; // GF_AUTH_TOKEN_ROTATION_INTERVAL_MINUTES in compose.yaml
+const ARGOCD_APP = 'guestbook'; // argocd/init.sh
+
+// What each app's MCP server needs, and how the lab checks it.
+const GRAFANA = {
+  /** Whether the page is logged in, as its own JavaScript would see it, under the site's sub path. */
+  loggedIn: async (page, site) => (await page.status(`${site.url}/api/user`)) === 200,
+  mcp: (url) => ['--token-env', 'GRAFANA_SERVICE_ACCOUNT_TOKEN', '--env', `GRAFANA_URL=${url}`, '--', 'mcp-grafana'],
+  /** A cheap read, and what its answer contains when it works. */
+  probe: ['search_dashboards', { query: 'SSO lab' }, 'sso-lab'],
+  useTools: useGrafanaTools,
+  ready: waitForGrafanas,
+};
+const ARGOCD = {
+  loggedIn: (page) =>
+    page
+      .eval(`fetch('/api/v1/session/userinfo').then(r => r.ok ? r.json() : {}).then(j => !!j.loggedIn)`)
+      .catch(() => false),
+  mcp: (url) => ['--token-env', 'ARGOCD_API_TOKEN', '--env', `ARGOCD_BASE_URL=${url}`, '--', 'argocd-mcp', 'stdio'],
+  probe: ['get_application', { applicationName: ARGOCD_APP }, 'argocd-example-apps'],
+  useTools: useArgocdTools,
+  ready: waitForArgocd,
+};
+
 const SITES = {
   // Grafana behind the IAP stand-in: the session is the proxy's cookie.
   iap: {
+    app: GRAFANA,
     url: 'https://grafana-iap.lab.test',
     session: '__Host-GCP_IAP_AUTH_TOKEN_LAB',
     logout: '/oauth2/sign_out',
   },
   // Grafana's own SSO login, under a sub path: the session is grafana_session.
-  sso: { url: 'https://grafana.lab.test/grafana', session: 'grafana_session', logout: '/logout' },
+  sso: { app: GRAFANA, url: 'https://grafana.lab.test/grafana', session: 'grafana_session', logout: '/logout' },
+  // Argo CD's own login form, as the local admin: the session is argocd.token, with no expiry.
+  argocd: {
+    app: ARGOCD,
+    url: 'https://argocd.lab.test',
+    session: 'argocd.token',
+    logout: '/auth/logout',
+    signIn: argocdForm,
+  },
+  // The same Argo CD, with its "Log in via Lab SSO" button.
+  'argocd-sso': { app: ARGOCD, url: 'https://argocd.lab.test', session: 'argocd.token', signIn: argocdSso },
+  // The same Argo CD behind the IAP stand-in: the IAP cookie, then Argo CD's own.
+  'argocd-iap': {
+    app: ARGOCD,
+    url: 'https://argocd-iap.lab.test',
+    session: 'argocd.token',
+    iap: '__Host-GCP_IAP_AUTH_TOKEN_LAB',
+    signIn: argocdForm,
+  },
 };
-const ROTATION_SECS = 120; // GF_AUTH_TOKEN_ROTATION_INTERVAL_MINUTES in compose.yaml
 
 const started = Date.now();
 const stamp = () => {
@@ -158,18 +203,28 @@ class Page {
     return this.eval('location.href').catch(() => '');
   }
 
-  /** The site's own view of the session: its /api/user as the page's JavaScript would ask. */
-  status(site) {
+  /** Types into a field the way a user does, so a React form sees it. */
+  async type(selector, text) {
+    await this.eval(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+    await this.browser.send('Input.insertText', { text }, this.sessionId);
+  }
+
+  /** The app's own view of the session: the status of `url` as the page's JavaScript would ask. */
+  status(url) {
     return this.eval(
-      `fetch(${JSON.stringify(`${site.url}/api/user`)}, {headers: {'X-Requested-With': 'XMLHttpRequest'}}).then(r => r.status)`,
+      `fetch(${JSON.stringify(url)}, {headers: {'X-Requested-With': 'XMLHttpRequest'}}).then(r => r.status)`,
     ).catch(() => 0);
   }
 }
 
-/** Goes to the site and, if it sends us to Dex, fills in Dex's login form. Returns whether Dex asked. */
-async function login(page, site) {
+/**
+ * Goes to the site and logs in the way a user does: fills in Dex's form if the site sends us there,
+ * and signs in on the site's own login page if it has one. Returns whether it had to do either.
+ */
+async function login(page, site, user = USER) {
   await page.goto(`${site.url}/`);
-  let asked = false;
+  let dex = false;
+  let signedIn = false;
   for (const deadline = Date.now() + 60_000; Date.now() < deadline; await sleep(250)) {
     const href = await page.href();
     if (href.startsWith('https://dex.lab.test/dex/auth')) {
@@ -179,19 +234,34 @@ async function login(page, site) {
             const login = document.querySelector('#login');
             if (!login || login.dataset.lab) return false;
             login.dataset.lab = 'submitted';
-            login.value = ${JSON.stringify(USER.login)};
-            document.querySelector('#password').value = ${JSON.stringify(USER.password)};
+            login.value = ${JSON.stringify(user.login)};
+            document.querySelector('#password').value = ${JSON.stringify(user.password)};
             login.form.submit();
             return true;
           })()`,
         )
         .catch(() => false);
-      asked ||= submitted;
-    } else if (href.startsWith(site.url) && (await page.status(site)) === 200) {
-      return asked;
+      dex ||= submitted;
+    } else if (href.startsWith(site.url)) {
+      if (await site.app.loggedIn(page, site)) return dex || signedIn;
+      if (site.signIn && !signedIn && href.includes('/login')) signedIn = await site.signIn(page).catch(() => false);
     }
   }
   throw new Failed(`could not log in to ${site.url}; the page is at ${await page.href()}`);
+}
+
+/** Argo CD's own login form, as the local admin (argocd/init.sh). Returns whether it signed in. */
+async function argocdForm(page) {
+  if (!(await page.eval(`!!document.querySelector('input[name=password]')`))) return false;
+  await page.type('input[name=username]', 'admin');
+  await page.type('input[name=password]', 'password');
+  await page.eval(`document.querySelector('button[type=submit]').click()`);
+  return true;
+}
+
+/** Argo CD's "Log in via Lab SSO" button, which leads to Dex. */
+function argocdSso(page) {
+  return page.eval(`(() => { const a = document.querySelector('a[href^="auth/login"]'); a?.click(); return !!a; })()`);
 }
 
 // --- ssoxy and the MCP servers -------------------------------------------------------------------
@@ -222,22 +292,11 @@ async function waitOnDisk(site, timeout = 90_000) {
   throw new Failed(`${site.session} never reached the cookie store: ${last.error ?? last.names}`);
 }
 
-/** Starts `ssoxy-cookies run <site> -- mcp-grafana` as an MCP host would, over stdio. */
-async function grafanaMcp(site) {
+/** Starts the site's MCP server through `ssoxy-cookies run <site>`, as an MCP host would, over stdio. */
+async function appMcp(site) {
   const transport = new StdioClientTransport({
     command: 'ssoxy-cookies',
-    args: [
-      'run',
-      site.url,
-      '--browser',
-      'chromium',
-      '--token-env',
-      'GRAFANA_SERVICE_ACCOUNT_TOKEN',
-      '--env',
-      `GRAFANA_URL=${site.url}`,
-      '--',
-      'mcp-grafana',
-    ],
+    args: ['run', site.url, '--browser', 'chromium', ...site.app.mcp(site.url)],
     env: { ...process.env },
     stderr: 'pipe',
   });
@@ -249,14 +308,21 @@ async function grafanaMcp(site) {
   });
   const client = new Client({ name: 'ssoxy-sso-lab', version: '1.0.0' });
   await client.connect(transport);
+  const call = async (name, args = {}) => {
+    const r = await client.callTool({ name, arguments: args });
+    const text = (r.content ?? []).map((c) => c.text ?? '').join('\n');
+    return { ok: !r.isError, text };
+  };
   return {
     client,
     pid: transport.pid,
     stderr: () => stderr,
-    async call(name, args = {}) {
-      const r = await client.callTool({ name, arguments: args });
-      const text = (r.content ?? []).map((c) => c.text ?? '').join('\n');
-      return { ok: !r.isError, text };
+    call,
+    /** The app's cheap read; `ok` only when it returned the lab's data. */
+    async probe() {
+      const [name, args, expect] = site.app.probe;
+      const r = await call(name, args);
+      return { ...r, isError: !r.ok, ok: r.ok && r.text.includes(expect) };
     },
     close: () => client.close(),
   };
@@ -306,16 +372,57 @@ async function useGrafanaTools(mcp) {
   log('  search_dashboards, list_datasources, get_dashboard_summary, query_prometheus, create_annotation and get_annotations returned the lab data');
 }
 
-/** Calls a read tool until it succeeds. Returns the seconds it took, or throws after `timeout`. */
+const json = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Read tools, and a sync, through ssoxy. argocd-mcp hands back whatever Argo CD answers, errors
+ * included, so the sync counts only once Argo CD reports the operation it started as succeeded.
+ */
+async function useArgocdTools(mcp) {
+  const { tools } = await mcp.client.listTools();
+  log(`  ${tools.length} tools listed`);
+  check(tools.some((t) => t.name === 'sync_application'), `no sync_application among ${tools.map((t) => t.name)}`);
+
+  const app = { applicationName: ARGOCD_APP };
+  const apps = await mcp.call('list_applications');
+  check(apps.ok && apps.text.includes(`"name":"${ARGOCD_APP}"`), `list_applications: ${apps.text.slice(0, 300)}`);
+  const got = await mcp.call('get_application', app);
+  check(got.ok && got.text.includes('argocd-example-apps'), `get_application: ${got.text.slice(0, 300)}`);
+
+  const since = Math.floor(Date.now() / 1000) * 1000; // operationState.startedAt has whole seconds
+  const sync = await mcp.call('sync_application', app);
+  const operation = json(sync.text)?.operation;
+  check(sync.ok && operation?.sync, `sync_application started no sync: ${sync.text.slice(0, 300)}`);
+  const user = operation.initiatedBy?.username;
+  check(user, `the sync names no user: ${JSON.stringify(operation)}`);
+  let state;
+  for (const deadline = Date.now() + 120_000; Date.now() < deadline; await sleep(2000)) {
+    state = json((await mcp.call('get_application', app)).text)?.status?.operationState;
+    if (Date.parse(state?.startedAt) >= since && state.phase !== 'Running') break;
+  }
+  check(
+    Date.parse(state?.startedAt) >= since && state.phase === 'Succeeded',
+    `the sync ended ${state?.phase ?? 'never'} (started ${state?.startedAt}): ${state?.message}`,
+  );
+  log(`  list_applications and get_application returned the lab data; the sync ${user} started succeeded`);
+}
+
+/** Calls the app's cheap read until it works. Returns the seconds it took, or throws after `timeout`. */
 async function untilWorks(mcp, timeout) {
   const start = Date.now();
   let last;
   while (Date.now() - start < timeout) {
-    last = await mcp.call('search_dashboards', { query: 'SSO lab' });
-    if (last.ok && last.text.includes('sso-lab')) return (Date.now() - start) / 1000;
+    last = await mcp.probe();
+    if (last.ok) return (Date.now() - start) / 1000;
     await sleep(2000);
   }
-  throw new Failed(`still failing after ${timeout / 1000}s: ${last.text}`);
+  throw new Failed(`still failing after ${timeout / 1000}s: ${last.text.slice(0, 200)}`);
 }
 
 // --- Scenarios -----------------------------------------------------------------------------------
@@ -323,7 +430,8 @@ async function untilWorks(mcp, timeout) {
 let browser;
 async function freshBrowser({ restoreSession }) {
   await browser?.close();
-  await rm(PROFILE, { recursive: true, force: true });
+  // Chromium's helper processes can outlive it for a moment and still write into the profile.
+  await rm(PROFILE, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   if (restoreSession) await setRestoreSession();
   browser = await Browser.start();
   return browser;
@@ -344,32 +452,66 @@ function describeCookie(c) {
   return `${expiry}, ${[c.secure && 'Secure', c.httpOnly && 'HttpOnly', c.sameSite && `SameSite=${c.sameSite}`].filter(Boolean).join(', ')}`;
 }
 
+/** The session cookie as the browser holds it, and whether the app split it into several. */
+async function describeSession(site) {
+  const parts = (await browser.cookies(site.url)).filter(
+    (c) => c.name === site.session || c.name.startsWith(`${site.session}-`),
+  );
+  return `${describeCookie(parts[0])}${parts.length > 1 ? `, split into ${parts.length} cookies` : ''}`;
+}
+
 /**
- * Logs in through the site and calls the tools through ssoxy. Then logs out in the browser, so the
- * session ssoxy holds is dead too: ssoxy must answer the tool with its log-in message and keep
- * running, and once the user logs in again, the next call must work.
+ * Logs in through the site, waits for Chromium to write the session to disk, and runs the app's
+ * tools through ssoxy. Returns the page and the MCP server, still running.
+ */
+async function loginAndTools(site, user) {
+  const page = await browser.page();
+  await login(page, site, user);
+  const cookie = await describeSession(site);
+  log(`  logged in; ${site.session}: ${cookie}`);
+  log(`  on disk after ${await waitOnDisk(site)}s`);
+  if (site.iap) await waitOnDisk({ ...site, session: site.iap });
+  const mcp = await appMcp(site);
+  try {
+    await site.app.useTools(mcp);
+  } catch (e) {
+    await mcp.close();
+    throw e;
+  }
+  return { page, mcp, cookie };
+}
+
+async function tools(site, user) {
+  const { mcp, cookie } = await loginAndTools(site, user);
+  await mcp.close();
+  return { cookie };
+}
+
+/**
+ * Runs the tools, then logs out in the browser, so the session ssoxy holds is dead too: ssoxy must
+ * answer the tool with its log-in message and keep running, and once the user logs in again, the
+ * next call must work.
  */
 async function toolsAndExpiry(site) {
-  const page = await browser.page();
-  await login(page, site);
-  const attrs = (await browser.cookies(site.url)).find((c) => c.name === site.session);
-  log(`  logged in; ${site.session}: ${describeCookie(attrs)}`);
-  log(`  on disk after ${await waitOnDisk(site)}s`);
-  const mcp = await grafanaMcp(site);
+  const { page, mcp } = await loginAndTools(site);
   try {
-    await useGrafanaTools(mcp);
     await page.goto(`${site.url}${site.logout}`);
     await sleep(1000);
-    const left = (await browser.cookies(site.url)).some((c) => c.name === site.session);
+    // Argo CD empties its cookie rather than deleting it.
+    const left = (await browser.cookies(site.url)).some((c) => c.name === site.session && c.value);
     check(!left, `the browser still has ${site.session} after logging out`);
-    const expired = await mcp.call('search_dashboards', { query: 'SSO lab' });
+    const expired = await mcp.probe();
     log(`  after logging out, the tool answered: ${expired.text.slice(0, 200).replaceAll('\n', ' ')}`);
-    check(!expired.ok, 'the call still worked after logging out');
+    // Today ssoxy answers plain text, which the MCP servers fail to parse. With its JSON error, argocd-mcp
+    // (which ignores the status code) returns it as a result, and mcp-grafana as an error.
+    // TODO: check `told` alone once https://github.com/felipecrs/ssoxy/pull/20 is merged.
+    const told = expired.text.includes('session_expired') && expired.text.includes('log in');
+    check(expired.isError || told, "the call after logging out neither failed nor carried ssoxy's log-in message");
     check(/session for \S+ expired: log in/.test(mcp.stderr()), 'ssoxy did not say to log in');
     check(alive(mcp.pid), 'ssoxy stopped');
     const relogin = Date.now();
-    const asked = await login(page, site);
-    log(`  logged in again (Dex ${asked ? 'asked for the password' : 'remembered the user'})`);
+    const signedIn = await login(page, site);
+    log(`  logged in again${signedIn ? '' : ', without being asked'}`);
     const secs = await untilWorks(mcp, 120_000);
     log(`  the tool works again ${((Date.now() - relogin) / 1000).toFixed(1)}s after logging in, with the same ssoxy (pid ${mcp.pid})`);
     return { recoveredAfterLoginSecs: Number(((Date.now() - relogin) / 1000).toFixed(1)), retrySecs: secs };
@@ -391,7 +533,7 @@ async function sessionCookies(site) {
     const key = restoreSession ? 'continueWhereYouLeftOff' : 'defaultStartup';
     await freshBrowser({ restoreSession });
     await login(await browser.page(), site);
-    const attrs = (await browser.cookies(site.url)).find((c) => c.name === site.session);
+    const cookie = await describeSession(site);
     const running = await waitOnDisk(site);
     await browser.close();
     const closed = await onDisk(site);
@@ -401,7 +543,7 @@ async function sessionCookies(site) {
     const page = await browser.page();
     const asked = await login(page, site);
     out[key] = {
-      cookie: describeCookie(attrs),
+      cookie,
       whileRunning: `on disk after ${running}s`,
       afterQuit: where(closed),
       afterRestart: where(restarted),
@@ -431,14 +573,14 @@ async function rotationBrowserClosed(site) {
   await waitOnDisk(site);
   await browser.close();
   browser = undefined;
-  const mcp = await grafanaMcp(site);
+  const mcp = await appMcp(site);
   const out = {};
   try {
-    check((await mcp.call('search_dashboards', { query: 'SSO lab' })).ok, 'the first call failed');
+    check((await mcp.probe()).ok, 'the first call failed');
     for (const round of [1, 2]) {
       log(`  waiting ${ROTATION_SECS + 15}s for the session to need rotation (round ${round})`);
       await sleep((ROTATION_SECS + 15) * 1000);
-      const r = await mcp.call('search_dashboards', { query: 'SSO lab' });
+      const r = await mcp.probe();
       out[`afterInterval${round}`] = r.ok ? 'works' : `fails: ${r.text.slice(0, 160)}`;
       log(`  after ${round} interval(s): ${out[`afterInterval${round}`]}`);
     }
@@ -468,12 +610,12 @@ async function rotationBrowserOpen(site, minutes = 5) {
   await login(page, site);
   await page.goto(`${site.url}/d/sso-lab`);
   await waitOnDisk(site);
-  const mcp = await grafanaMcp(site);
+  const mcp = await appMcp(site);
   const out = { calls: 0, failures: [] };
   const tokens = new Set(); // the browser's grafana_session values, never logged
   try {
     for (const end = Date.now() + minutes * 60_000; Date.now() < end; await sleep(20_000)) {
-      const r = await mcp.call('search_dashboards', { query: 'SSO lab' });
+      const r = await mcp.probe();
       out.calls++;
       tokens.add((await browser.cookies(site.url)).find((c) => c.name === site.session)?.value);
       if (!r.ok) out.failures.push(`${stamp()} ${r.text.slice(0, 120)}`);
@@ -493,28 +635,118 @@ async function rotationBrowserOpen(site, minutes = 5) {
   return out;
 }
 
-const SCENARIOS = {
-  iap: () => toolsAndExpiry(SITES.iap),
-  sso: () => toolsAndExpiry(SITES.sso),
-  'session-cookies': () => sessionCookies(SITES.iap),
-  // Slow: each waits out Grafana's 2-minute rotation interval at least twice.
-  'sso-rotation-browser-closed': () => rotationBrowserClosed(SITES.sso),
-  'sso-rotation-browser-open': () => rotationBrowserOpen(SITES.sso),
-};
-const SLOW = ['sso-rotation-browser-closed', 'sso-rotation-browser-open'];
-
-async function waitForLab() {
-  const ready = async (url, ok, headers = {}) => {
-    for (let i = 0; i < 180; i++) {
-      const status = await fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest', ...headers } }).then(
-        (r) => r.status,
-        () => 0,
-      );
-      if (ok(status)) return;
-      await sleep(1000);
+/**
+ * Argo CD renews a local user's token on any API call in its last 5 minutes, with a Set-Cookie. With
+ * 6-minute sessions and the browser closed, only ssoxy can keep the session alive, well past the
+ * expiry of the token the browser wrote.
+ */
+async function renewal(site, minutes = 8) {
+  const page = await browser.page();
+  await login(page, site);
+  // With the default 24h session nothing would expire during the run, and the scenario would prove nothing.
+  const token = (await browser.cookies(site.url)).find((c) => c.name === site.session).value;
+  const { iat, exp } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
+  log(`  the browser's token lasts ${exp - iat}s`);
+  check(exp - iat < minutes * 60 - 60, 'the session outlasts the run: start the lab with ARGOCD_SESSION_DURATION=6m');
+  await waitOnDisk(site);
+  await browser.close();
+  browser = undefined;
+  const mcp = await appMcp(site);
+  const out = { calls: 0, failures: [] };
+  try {
+    for (const end = Date.now() + minutes * 60_000; Date.now() < end; await sleep(30_000)) {
+      const r = await mcp.probe();
+      out.calls++;
+      if (!r.ok) out.failures.push(`${stamp()} ${r.text.slice(0, 120)}`);
     }
-    throw new Error(`${url} never came up`);
-  };
+  } finally {
+    await mcp.close();
+  }
+  log(`  ${out.calls} calls over ${minutes} minutes, ${out.failures.length} failures${out.failures.length ? `: ${out.failures.join(' | ')}` : ''}`);
+  check(!out.failures.length, 'ssoxy lost the session');
+  return out;
+}
+
+/**
+ * Logs out in the browser once ssoxy holds a renewed token. Argo CD's logout revokes only the token
+ * the browser sends, so ssoxy's must keep working: logging out in the browser doesn't cut it off.
+ */
+async function logoutAfterRenewal(site) {
+  const page = await browser.page();
+  await login(page, site);
+  const token = (await browser.cookies(site.url)).find((c) => c.name === site.session).value;
+  const { iat, exp } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
+  check(exp - iat <= 360, 'the session must be short enough to renew soon: start the lab with ARGOCD_SESSION_DURATION=6m');
+  await waitOnDisk(site);
+  // Otherwise the web UI's own calls renew the browser's token, and the logout sends that one.
+  await page.goto('about:blank');
+  const mcp = await appMcp(site);
+  try {
+    // Argo CD renews a token on a call in its last 5 minutes.
+    await sleep(Math.max(0, (exp - 295) * 1000 - Date.now()));
+    check((await mcp.probe()).ok, 'the call that renews the token failed');
+    await page.goto(`${site.url}${site.logout}`);
+    await sleep(1000);
+    const headers = { Authorization: `Bearer ${token}` };
+    const browserToken = await (await fetch(`${site.url}/api/v1/session/userinfo`, { headers })).json();
+    check(!browserToken.loggedIn, "the browser's token still works after logging out");
+    check((await mcp.probe()).ok, 'ssoxy lost the session when the browser logged out');
+    // And after Chromium writes the emptied cookie to disk.
+    await sleep(40_000);
+    check((await mcp.probe()).ok, 'ssoxy lost the session once the logout reached the disk');
+    log("  after the browser logged out, Argo CD rejects the browser's token, and ssoxy's renewed one still works");
+    return { worksAfterLogout: true };
+  } finally {
+    await mcp.close();
+  }
+}
+
+// Each scenario belongs to one lab: the Grafanas' (compose.yaml) or Argo CD's (compose.argocd.yaml).
+const SCENARIOS = {
+  iap: { app: GRAFANA, run: () => toolsAndExpiry(SITES.iap) },
+  sso: { app: GRAFANA, run: () => toolsAndExpiry(SITES.sso) },
+  'session-cookies': { app: GRAFANA, run: () => sessionCookies(SITES.iap) },
+  // Slow: each waits out Grafana's 2-minute rotation interval at least twice.
+  'sso-rotation-browser-closed': { app: GRAFANA, slow: true, run: () => rotationBrowserClosed(SITES.sso) },
+  'sso-rotation-browser-open': { app: GRAFANA, slow: true, run: () => rotationBrowserOpen(SITES.sso) },
+  argocd: { app: ARGOCD, run: () => toolsAndExpiry(SITES.argocd) },
+  // argocd-sso and argocd-session-cookies run only when named: argocd-split-token covers the Dex login,
+  // and session-cookies a session-only cookie like argocd.token.
+  'argocd-sso': { app: ARGOCD, slow: true, run: () => tools(SITES['argocd-sso']) },
+  'argocd-iap': { app: ARGOCD, run: () => tools(SITES['argocd-iap']) },
+  'argocd-split-token': {
+    app: ARGOCD,
+    run: async () => {
+      const out = await tools(SITES['argocd-sso'], LONG_USER);
+      check(out.cookie.includes('split into'), `argocd.token is not split: ${out.cookie}`);
+      return out;
+    },
+  },
+  'argocd-session-cookies': { app: ARGOCD, slow: true, run: () => sessionCookies(SITES.argocd) },
+  // Slow, and need ARGOCD_SESSION_DURATION=6m.
+  'argocd-renewal': { app: ARGOCD, slow: true, run: () => renewal(SITES.argocd) },
+  'argocd-logout-after-renewal': { app: ARGOCD, slow: true, run: () => logoutAfterRenewal(SITES.argocd) },
+};
+
+/** Waits until `url` answers with a status `ok` accepts, for up to 3 minutes. */
+async function ready(url, ok, headers = {}) {
+  for (let i = 0; i < 180; i++) {
+    const status = await fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest', ...headers } }).then(
+      (r) => r.status,
+      () => 0,
+    );
+    if (ok(status)) return;
+    await sleep(1000);
+  }
+  throw new Error(`${url} never came up`);
+}
+
+async function waitForArgocd() {
+  await ready('https://dex.lab.test/dex/.well-known/openid-configuration', (s) => s === 200);
+  await ready('https://argocd.lab.test/api/version', (s) => s === 200);
+}
+
+async function waitForGrafanas() {
   await ready('https://dex.lab.test/dex/.well-known/openid-configuration', (s) => s === 200);
   await ready('https://grafana.lab.test/grafana/api/health', (s) => s === 200);
   await ready('https://grafana-iap.lab.test/api/health', (s) => s === 401);
@@ -535,21 +767,21 @@ async function waitForLab() {
 }
 
 async function main() {
+  const lab = { grafana: GRAFANA, argocd: ARGOCD }[process.env.SSOXY_LAB ?? 'grafana'];
+  check(lab, `no lab named ${process.env.SSOXY_LAB}`);
+  const own = Object.keys(SCENARIOS).filter((n) => SCENARIOS[n].app === lab);
   const wanted = process.argv.slice(2);
-  const names = wanted.length ? wanted : Object.keys(SCENARIOS).filter((n) => !SLOW.includes(n));
-  for (const name of names) check(SCENARIOS[name], `no scenario named ${name}; have: ${Object.keys(SCENARIOS).join(', ')}`);
+  const names = wanted.length ? wanted : own.filter((n) => !SCENARIOS[n].slow);
+  for (const name of names) check(own.includes(name), `this lab has no scenario named ${name}; it has: ${own.join(', ')}`);
   log('waiting for the lab');
-  await waitForLab();
+  await lab.ready();
   log(`the lab is up; running ${names.join(', ')}`);
   let timedOut = false;
   for (const name of names) {
-    // Each scenario starts from a logged-out browser with "Continue where you left off", unless it
-    // sets the browser up itself.
-    await freshBrowser({ restoreSession: true });
     log(`${name}: start`);
     const t = Date.now();
     // A hang fails the scenario, so the run still ends and the xtask saves the lab's logs.
-    const minutes = SLOW.includes(name) ? 15 : 5;
+    const minutes = SCENARIOS[name].slow ? 15 : 5;
     const done = new AbortController();
     const timeout = sleep(minutes * 60_000, undefined, { signal: done.signal }).then(
       () => {
@@ -559,7 +791,10 @@ async function main() {
       () => {}, // the scenario ended first
     );
     try {
-      const detail = await Promise.race([SCENARIOS[name](), timeout]);
+      // Each scenario starts from a logged-out browser with "Continue where you left off", unless it
+      // sets the browser up itself. Inside the try, so a browser the last scenario broke fails only this one.
+      await freshBrowser({ restoreSession: true });
+      const detail = await Promise.race([SCENARIOS[name].run(), timeout]);
       results.push({ name, ok: true, secs: (Date.now() - t) / 1000, detail });
       log(`${name}: PASS (${((Date.now() - t) / 1000).toFixed(1)}s)`);
     } catch (e) {

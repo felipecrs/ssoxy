@@ -3,6 +3,10 @@
 MCP host configs for servers tested through `ssoxy-cookies` against a running app:
 
 - [Alertmanager](alertmanager.md): alertmanager-mcp-server lists alerts and manages silences.
+- [Argo CD](argocd.md): argocd-mcp reads and syncs applications, verified in the
+  [SSO lab](../e2e-tests.md#argo-cd).
+- [Grafana](grafana.md): mcp-grafana searches dashboards, queries datasources and writes
+  annotations, verified in the [SSO lab](../e2e-tests.md#the-sso-lab).
 - [Jenkins](jenkins.md): mcp-jenkins lists jobs and starts builds.
 - [Prometheus](prometheus.md): prometheus-mcp-server runs PromQL queries.
 
