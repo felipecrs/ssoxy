@@ -3,7 +3,7 @@
 # docs/e2e-tests.md. Pulled from GHCR directly: lscr.io only redirects there through Scarf's gateway
 # (https://docs.linuxserver.io/FAQ/#what-is-lscrio), which answered CI's pulls with 429 Too Many
 # Requests.
-FROM ghcr.io/linuxserver/webtop:ubuntu-kde@sha256:85f86b0848860a7807c419ca893dd977d930601c9d9a29a46f5b10653fe7825c
+FROM ghcr.io/linuxserver/webtop:ubuntu-kde@sha256:1dd3d2fc15058638b869abfcf7afab2e8f96be171abdca2131e847995fc7dfe3
 # The tests drive the image's own Chromium (xtradeb's build): Google Chrome 158 aborts at start on
 # this Plasma, as its Qt 6 shim cannot load Qt 6.10's Wayland platform plugin.
 # TODO: drive Google Chrome here too once its Qt 6 abort is fixed; the Chromium issue is not filed
