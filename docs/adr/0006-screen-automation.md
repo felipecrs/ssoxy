@@ -1,14 +1,16 @@
 # ADR 0006: Screen and UI automation to fetch through the browser
 
-Status: proposed (2026-11-28), revised (2026-11-30, 2026-12-01). Folded into the workspace as the experimental
-`ssoxy-ui` method binary, wired through core's Upstream seam (`ScreenUpstream`). A draft record for
-the owner to accept or reject. The verdict changed twice on review: reading the cookie off the
-screen stays rejected; a method that never reads the cookie (fetch the response, read the body
-back) is prototyped here; and after UI Automation turned out not to expose Chrome's page body, the
-read was redone to copy the body with the browser's own select-all and read it off the clipboard.
-That read is verified end to end by the Windows-VM run, locally and on an Ubuntu KVM CI runner. A
-macOS backend reads the same way, with the Accessibility API in place of UI Automation, and passes
-the same end-to-end cases on a hosted macOS runner. Details and limits below.
+Status: proposed (2026-11-28), revised (2026-11-30, 2026-12-01), then merged. It has shipped as the
+experimental `ssoxy-ui` method binary, wired through core's Upstream seam (`ScreenUpstream`), since
+v0.1.0 on Windows, v0.1.1 on macOS and v0.3.0 on Linux (ADR 0009). The verdict changed twice on
+review: reading the cookie off the screen stays rejected; a method that never reads the cookie
+(fetch the response, read the body back) is prototyped here; and after UI Automation turned out not
+to expose Chrome's page body, the read was redone to copy the body with the browser's own select-all
+and read it off the clipboard. That read is verified end to end by the Windows-VM run, locally and
+on an Ubuntu KVM CI runner. A macOS backend reads the same way, with the Accessibility API in place
+of UI Automation, and passes the same end-to-end cases on a hosted macOS runner. A Linux backend for
+Wayland, recorded in [ADR 0009](0009-wayland-screen-methods.md), types through the RemoteDesktop
+portal and reads the page over AT-SPI instead of the clipboard. Details and limits below.
 
 ## Context
 
@@ -18,11 +20,12 @@ the browser would send to a site, including the session cookie, which is almost 
 choice the user makes, with no silent fallback between them:
 
 1. Read and decrypt the browser's cookie store in process. This is what ssoxy does today
-   (`src/cookies/mod.rs`, via `rookie-cookies`).
+   (`crates/cookies`, via `rookie-cookies`).
 2. A companion browser extension that calls the browser's own cookies API and hands the
-   result to ssoxy over native messaging. On its own branch.
+   result to ssoxy over native messaging. On its own branch then; since merged as
+   `ssoxy-extension` (ADR 0002).
 3. A client that speaks the browser's DevTools Protocol and calls the cookie APIs. On its own
-   branch.
+   branch then; since merged as `ssoxy-devtools` (ADR 0003).
 4. Drive the user's own browser through screen capture and synthetic input, so the user can
    watch the extraction happen. This record evaluates method 4.
 
@@ -50,8 +53,8 @@ which on Chrome exposed only the browser frame, not the page body (measurement b
 then redone around that: select all on the `view-source` page and copy with the browser's own
 Ctrl+A/Ctrl+C, then read the body off the clipboard. That read is verified end to end by the
 Windows-VM run (local and CI), and on macOS on a hosted macOS runner. The prototype runs on Windows
-and macOS, shipped as its own `ssoxy-ui` binary (marked experimental), and it does not change the
-other methods.
+and macOS, and on Linux through ADR 0009's Wayland backend, shipped as its own `ssoxy-ui` binary
+(marked experimental), and it does not change the other methods.
 
 ## Why reading the cookie off the screen does not work
 
@@ -414,13 +417,16 @@ read by the browser's own select-all and copy, since UI Automation does not expo
 - The 4b prototype ships as its own experimental `ssoxy-ui` binary, so it is off every other
   method's path. `enigo`, `arboard` and `windows` sit behind
   `[target.'cfg(windows)'.dependencies]`, and `enigo`, `arboard`, the objc2 Accessibility bindings
-  and `libc` behind `[target.'cfg(target_os = "macos")'.dependencies]`; they link into no other
-  binary, so other platforms and the other methods are unaffected. It never reads a cookie and takes no screen-capture dependency.
+  and `libc` behind `[target.'cfg(target_os = "macos")'.dependencies]`, and `ashpd` and `zbus`
+  behind `[target.'cfg(target_os = "linux")'.dependencies]`; they link into no other binary, so
+  other platforms and the other methods are unaffected. It never reads a cookie and takes no
+  screen-capture dependency.
 - It is verified end to end on Windows, via the browser's own select-all and copy read off the
-  clipboard, by the Windows-VM run (local and CI), and on macOS by the same cases on a hosted macOS
-  runner. It stays experimental: it steals keyboard focus
-  while running, is GET and text/JSON only, and is slow on large bodies. The end-to-end tests exercise
-  it against a real Chrome with `mise run e2e` (see docs/e2e-tests.md).
+  clipboard, by the Windows-VM run (local and CI), on macOS by the same cases on a hosted macOS
+  runner, and on Linux, reading the page over AT-SPI, in GNOME and KDE Plasma containers. It stays
+  experimental: it steals keyboard focus while running, is GET and text/JSON only, and is slow on
+  large bodies. The end-to-end tests exercise it against a real Chrome with `mise run e2e` and
+  `mise run e2e:wayland` (see docs/e2e-tests.md).
 - Shape to keep if it goes further. The method is a separate axis from `--browser`: it drives one of
   the existing browsers, so which browser and which method are different questions. The prototype
   reflects this with a `--browser` plus a dedicated subcommand, rather than a `BrowserKind::Screen`
@@ -428,8 +434,8 @@ read by the browser's own select-all and copy, since UI Automation does not expo
 - The hard limits still bind any future work: go through the macOS TCC and Wayland portal prompts and
   never suppress, auto-approve or hide them; add no fake prompt on Windows or X11 where the OS has
   none; keep the window visible and the typing watchable; never log, print or persist a cookie value.
-  This method helps there: it reads the clipboard and the window title, not pixels, so it needs the
-  input-control grant only, not Screen Recording.
+  This method helps there: it reads the clipboard (on Linux, the accessibility tree) and the window
+  title, not pixels, so it needs the input-control grant only, not Screen Recording.
 - Next steps, now that the Windows, macOS and Linux reads are verified end to end:
   widen beyond JSON bodies. Reach for an IAccessible2 reader only if the clipboard read proves inadequate (for
   example if a fork copies decorated text); the clipboard route sidesteps the UI Automation blocker,

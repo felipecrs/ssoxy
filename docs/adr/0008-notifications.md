@@ -1,6 +1,6 @@
 # ADR 0008: Tell the user through desktop notifications
 
-Status: proposed (2026-12-01).
+Status: proposed (2026-12-01), then merged. It has shipped since v0.3.0.
 
 ## Context
 
