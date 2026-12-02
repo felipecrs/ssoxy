@@ -36,6 +36,25 @@ impl Jar {
     /// `Cookie` header value for a request to `url`, or None. cookie_store applies RFC 6265
     /// send-time matching (domain/path/secure/http-only/expiry).
     pub fn header_for(&self, url: &Url) -> Option<String> {
+        let pairs: Vec<String> = self
+            .sent_to(url)
+            .iter()
+            .map(|c| format!("{}={}", c.name(), c.value()))
+            .collect();
+        (!pairs.is_empty()).then(|| pairs.join("; "))
+    }
+
+    /// The value of the cookie `name` that a request to `url` carries first, which is the one a
+    /// page's script reading `document.cookie` finds first.
+    pub fn value_for(&self, url: &Url, name: &str) -> Option<String> {
+        let sent = self.sent_to(url);
+        sent.iter()
+            .find(|c| c.name() == name)
+            .map(|c| c.value().to_owned())
+    }
+
+    /// The cookies a request to `url` carries, in the order it sends them.
+    fn sent_to(&self, url: &Url) -> Vec<&cookie_store::Cookie<'static>> {
         let mut cookies = self.store.matches(url);
         // RFC 6265 section 5.4 sends longer paths first, so a server that reads the first of two
         // same-name cookies gets the more specific one. Its tie-break, the creation time, is not
@@ -44,11 +63,7 @@ impl Jar {
             let domain = c.domain.as_cow().map_or(0, |d| d.len());
             (Reverse(c.path.len()), Reverse(domain), c.name())
         });
-        let pairs: Vec<String> = cookies
-            .iter()
-            .map(|c| format!("{}={}", c.name(), c.value()))
-            .collect();
-        (!pairs.is_empty()).then(|| pairs.join("; "))
+        cookies
     }
 
     /// Apply one upstream `Set-Cookie` header received from `url` (handles deletion via expiry/Max-Age=0).

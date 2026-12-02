@@ -17,6 +17,11 @@ if (-not (Test-Path "$share\e2e.exe")) {
 }
 
 Set-Content "$share\started" 'started'
+# Turn clipboard history (Win+V) on, so the tests check that ssoxy deletes the browser's copies from
+# it. On this build (26100) history records nothing while Suggested actions is on, not even a copy
+# in Notepad; with it off it records (measured on two fresh boots, ADR 0007, "The clipboard").
+reg add HKCU\Software\Microsoft\Clipboard /v EnableClipboardHistory /t REG_DWORD /d 1 /f | Out-Null
+reg add HKCU\Software\Microsoft\Windows\CurrentVersion\SmartActionPlatform\SmartClipboard /v Disabled /t REG_DWORD /d 1 /f | Out-Null
 # Run local copies: Windows asks before running programs from a network folder.
 New-Item -ItemType Directory C:\e2e -Force | Out-Null
 Copy-Item "$share\*.exe" C:\e2e\

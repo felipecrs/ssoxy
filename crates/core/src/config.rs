@@ -57,6 +57,11 @@ pub struct RunArgs {
     /// in `Authorization`: as `Bearer <secret>`, another `<scheme> <secret>`, or the Basic password.
     #[arg(long = "token-env", value_name = "VAR")]
     pub token_env: String,
+    /// Pass on requests that carry no `Authorization` at all, without your session: no cookies, and
+    /// the site's `Set-Cookie` is dropped. For a command that calls a public endpoint, such as a
+    /// status check, without the token. A wrong token is still refused.
+    #[arg(long)]
+    pub allow_anonymous: bool,
     /// URL opened in the browser when you need to log in: at start without a session, or when it
     /// expires (default: the target).
     #[arg(long)]
@@ -64,6 +69,9 @@ pub struct RunArgs {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
+    /// Set by `mcp`, not a flag: the command is its bridge to a remote MCP server.
+    #[arg(skip)]
+    pub bridge: bool,
     /// Local port for the proxy; 0 picks a free one.
     #[arg(long, default_value_t = 0)]
     pub port: u16,
