@@ -101,6 +101,8 @@ but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
   token with every later write. When the site answers that it has neither (a `404`, or a page
   that is no token), ssoxy asks again only after it reads your session from the browser again,
   which it does after a refusal that may mean you are logged out, such as a `401` or a `403` page.
+  An issuer that can't answer (an error status, a redirect, or a body cut short) is asked again
+  on every refused write.
 
 The tokens go only to the site that issued them, and the command never sees them. This gives the
 command nothing new: it could fetch the same crumb through the proxy itself, as mcp-jenkins does.

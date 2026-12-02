@@ -451,11 +451,12 @@ async fn handle<U: Upstream>(
             false => match state.upstream.refresh(sent).await {
                 Refresh::Renewed => {
                     // The session read again may hand out a token, and may have outdated the one
-                    // a write carries: ask again for such a write. Without one, the site was asked
-                    // for this write already.
+                    // a write carries: ask again. Only a write whose issuers all said they have
+                    // none was asked already; issuers that could not say may have refused the old
+                    // session.
                     let mut known = state.csrf.lock().unwrap();
-                    known.none = false;
-                    (retried, tokened) = (true, tokened && known.token.is_none());
+                    let settled = std::mem::take(&mut known.none);
+                    (retried, tokened) = (true, tokened && settled && known.token.is_none());
                     continue;
                 }
                 Refresh::LoggedOut => None,
@@ -742,15 +743,16 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     /// A site that answers every request with `status`, `headers` and `body` (cut short with an
-    /// error when `broken`), except Jenkins' and TeamCity's token issuers with `issuers` when set,
-    /// whose refresh returns `refresh`, and whose login page takes `login_takes` to open. `seen`
-    /// counts what the proxy did with it.
+    /// error when `broken`), except Jenkins' and TeamCity's token issuers with `issuers` when set
+    /// (cut short when `issuers_cut`), whose refresh returns `refresh`, and whose login page takes
+    /// `login_takes` to open. `seen` counts what the proxy did with it.
     struct Fake {
         status: u16,
         headers: Vec<(&'static str, &'static str)>,
         body: &'static str,
         broken: bool,
         issuers: Option<(u16, &'static str)>,
+        issuers_cut: bool,
         refresh: Refresh,
         login_takes: Duration,
         seen: Arc<Seen>,
@@ -775,6 +777,7 @@ mod tests {
                 body: "",
                 broken: false,
                 issuers: None,
+                issuers_cut: false,
                 refresh: Refresh::LoggedOut,
                 login_takes: Duration::ZERO,
                 seen: Arc::default(),
@@ -791,9 +794,9 @@ mod tests {
             let issuer = ["/crumbIssuer/api/json", "/authenticationTest.html?csrf"]
                 .iter()
                 .any(|p| req.path_and_query.ends_with(p));
-            let (status, body) = match self.issuers {
-                Some(answer) if issuer => answer,
-                _ => (self.status, self.body),
+            let (status, body, cut) = match self.issuers {
+                Some((status, body)) if issuer => (status, body, self.issuers_cut),
+                _ => (self.status, self.body, self.broken),
             };
             let mut headers = HeaderMap::new();
             for (k, v) in &self.headers {
@@ -801,7 +804,7 @@ mod tests {
             }
             let mut frames: Vec<Result<hyper::body::Frame<Bytes>, BoxErr>> =
                 vec![Ok(hyper::body::Frame::data(Bytes::from(body)))];
-            if self.broken {
+            if cut {
                 frames.push(Err("the site hung up".into()));
             }
             let body = http_body_util::StreamBody::new(futures_util::stream::iter(frames));
@@ -1261,6 +1264,10 @@ mod tests {
             site.issuers = Some(issuers);
             site
         };
+        let cut = |issuers| Fake {
+            issuers_cut: true,
+            ..denied(issuers)
+        };
         // A site whose issuers say there is none, with a 404 or a page, is asked once per session,
         // at both issuers under the origin's root and the path's first two directories. A crumb
         // padded past 4 KiB is a page too.
@@ -1270,11 +1277,20 @@ mod tests {
             let asked = got.iter().filter(|r| r.starts_with("GET ")).count();
             assert_eq!((got.len() - asked, asked), (3, 6), "{answer:.30?}: {got:?}");
         }
-        // Issuers that could not say, such as with a 500, are asked again on the next refusal.
+        // Issuers that could not say are asked again on the next refusal: an error status, a
+        // redirect, or a crumb cut short.
         let (write, crumb) = ("POST /x", "GET /crumbIssuer/api/json");
         let asked = [write, crumb, "GET /authenticationTest.html?csrf"];
-        let got = refused_writes(denied((500, "")), "/x", 2).await;
-        assert_eq!(got, [asked, asked].concat());
+        for (answer, site) in [
+            ("500", denied((500, ""))),
+            ("302", denied((302, ""))),
+            ("401", denied((401, ""))),
+            ("403", denied((403, ""))),
+            ("cut", cut((200, CRUMB))),
+        ] {
+            let got = refused_writes(site, "/x", 2).await;
+            assert_eq!(got, [asked, asked].concat(), "{answer}");
+        }
         // A write that already carried the site's crumb is not sent again with it.
         let got = refused_writes(denied((200, CRUMB)), "/x", 2).await;
         assert_eq!(got, [write, crumb, write, write, crumb]);
@@ -1283,12 +1299,19 @@ mod tests {
     #[tokio::test]
     async fn a_session_read_again_is_asked_for_its_token_again() {
         // A 403 page to a write: ssoxy asks for a token, reads the session again, and retries.
-        let (write, crumb) = ("POST /x", "GET /crumbIssuer/api/json");
-        let none = [write, crumb, "GET /authenticationTest.html?csrf", write];
+        let (write, crumb, tc) = (
+            "POST /x",
+            "GET /crumbIssuer/api/json",
+            "GET /authenticationTest.html?csrf",
+        );
+        let none = [write, crumb, tc, write];
         for (issuers, writes, sent) in [
             // A site with no issuer is asked once per write, since a session read again may have
             // one to hand out.
             ((404, ""), 2, [none, none].concat()),
+            // Issuers that could not say may have refused the old session: they are asked again
+            // with the new one.
+            ((500, ""), 1, vec![write, crumb, tc, write, crumb, tc]),
             // The crumb fixes nothing: the write is tried with it, then asked for it again after
             // the read, since a new session outdates it.
             ((200, CRUMB), 1, vec![write, crumb, write, write, crumb]),
