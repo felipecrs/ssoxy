@@ -181,14 +181,16 @@ What you see depends on how ssoxy runs the server. Times are from the lab, on Li
 With `ssoxy-cookies`, Chrome writes a new cookie to disk about 30 seconds after you log in, and
 ssoxy reads it from disk, so calls keep answering "log in" for those 30 seconds (see
 [the Grafana recipe](mcp-servers/grafana.md#the-first-30-seconds-after-you-log-in)).
-`ssoxy-extension` reads the browser's cookies as they are.
+`ssoxy-extension` reads the browser's cookies as they are, so the next call works once you've
+logged in.
 
 - mcpproxy retries a server that failed to start with growing waits, up to about 5 minutes apart.
   An `mcp` server that started logged out can take that long to connect after you log in (it took
   38 seconds in the lab). Restart it to connect right away.
-- mcpproxy pings each server every 30 seconds, and the `mcp` server passes the ping on to the
-  remote server. While you're logged out, that ping makes ssoxy reopen the login page and notify you
-  about once a minute, even if no agent is using the server.
+- mcpproxy pings each server every 30 seconds. The `mcp` server answers the ping itself, so a
+  server nobody uses doesn't read your session or open the login page. mcpproxy also retries a
+  failed tool listing every 30 seconds: if you're logged out before it has listed a server's tools,
+  ssoxy reopens the login page and notifies you about once a minute until you log in.
 - On macOS, `ssoxy-cookies` reads the browser's cookie key from the Keychain, and macOS asks you
   to allow it ([macOS Keychain prompts](../SECURITY.md#macos-keychain-prompts)). The prompt also
   comes up when mcpproxy starts the server in the background, as it does to list the tools of a
