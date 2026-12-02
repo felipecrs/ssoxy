@@ -42,13 +42,33 @@ jobs:
         run: brew install --cask google-chrome
       - run: mise run fmt
       - run: mise run lint
+      # A fresh runner's first Chrome start reads Chrome from a cold disk: 1 to 11.4 s to answer
+      # DevTools on probed runners and over 30 s in a failed run, against under a second for every
+      # start after it. Pay that once here, bounded and timed, so the browser tests never see it.
+      - name: Start Chrome once
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) chrome=google-chrome ;;
+            macOS) chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+            Windows) chrome="C:/Program Files/Google/Chrome/Application/chrome.exe" ;;
+          esac
+          time "$chrome" --headless --no-first-run --user-data-dir="$RUNNER_TEMP/chrome-once" \
+            --dump-dom about:blank > /dev/null
       # One run: the normal suite plus the #[ignore] browser e2e (a real browser on throwaway
       # profiles against the fake upstream), minus the policy tests, which need enterprise-policy
       # files this job does not set up. Linux needs a virtual display for the test that opens a
-      # window. No `--workspace`: the default members are the shipping crates, so this skips the
-      # Windows-VM harness (`e2e`/`xtask`), which `mise run e2e` drives instead.
+      # window. `-noreset` stops Xvfb resetting whenever its last client leaves: a headless Chrome's
+      # GPU process is a client too, and a windowed Chrome that connects during a reset is dropped
+      # ("Missing X server or $DISPLAY"; 6 of 120 starts in a probe, none with `-noreset`). `-s`
+      # replaces xvfb-run's server arguments, so its default screen is repeated. No `--workspace`:
+      # the default members are the shipping crates, so this skips the Windows-VM harness
+      # (`e2e`/`xtask`), which `mise run e2e` drives instead.
       - if: runner.os == 'Linux'
-        run: xvfb-run -a mise exec -- cargo test --locked -- --include-ignored --skip policy
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
+          mise exec -- cargo test --locked -- --include-ignored --skip policy
       - if: runner.os != 'Linux'
         run: mise exec -- cargo test --locked -- --include-ignored --skip policy
       # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`), which the default-members run
