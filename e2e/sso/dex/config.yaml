@@ -64,6 +64,8 @@ staticClients:
     redirectURIs:
       - https://grafana-iap.lab.test/oauth2/callback
       - https://argocd-iap.lab.test/oauth2/callback
+      - https://vault.lab.test/oauth2/callback
+      - https://vault-mcp.lab.test/oauth2/callback
   # Grafana's own SSO login.
   - id: grafana
     name: Grafana
@@ -77,3 +79,10 @@ staticClients:
     redirectURIs:
       - https://argocd.lab.test/auth/callback
       - https://argocd-iap.lab.test/auth/callback
+  # Vault's OIDC auth method (compose.vault.yaml): its web UI's callback, and the CLI's local one.
+  - id: vault
+    name: Vault
+    secret: lab-vault-secret
+    redirectURIs:
+      - https://vault.lab.test/ui/vault/auth/oidc/oidc/callback
+      - http://localhost:8250/oidc/callback

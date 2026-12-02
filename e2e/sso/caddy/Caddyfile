@@ -62,3 +62,15 @@ argocd-iap.lab.test {
 	tls internal
 	import iap argocd-server:8080
 }
+
+# Vault (compose.vault.yaml) behind the IAP stand-in, and the Vault MCP server deployed behind it too.
+vault.lab.test {
+	tls internal
+	import iap vault:8200
+}
+
+vault-mcp.lab.test {
+	tls internal
+	# vault-mcp shares Caddy's network namespace and listens on its localhost.
+	import iap localhost:8080
+}
