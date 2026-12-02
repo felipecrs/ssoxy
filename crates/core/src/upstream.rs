@@ -101,17 +101,20 @@ impl CookieReplayUpstream {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building upstream HTTP client")?;
+        // The startup read counts: it may have cost an Allow dialog or the keyboard too. No cookies
+        // means it found the user logged out (run starts the command anyway).
+        let startup = if seed.is_empty() {
+            Refresh::LoggedOut
+        } else {
+            Refresh::Renewed
+        };
         Ok(Self {
             target,
             target_origin,
             jar: Arc::new(Mutex::new(Jar::new(seed))),
             client,
             source,
-            // The startup read counts: it may have cost an Allow dialog or the keyboard too.
-            last_refresh: Arc::new(tokio::sync::Mutex::new(Some((
-                Instant::now(),
-                Refresh::Renewed,
-            )))),
+            last_refresh: Arc::new(tokio::sync::Mutex::new(Some((Instant::now(), startup)))),
         })
     }
 }
@@ -120,7 +123,22 @@ impl Upstream for CookieReplayUpstream {
     async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
         let url = Url::parse(&format!("{}{}", self.target_origin, req.path_and_query))
             .context("building the upstream URL")?;
-        let cookie_header = self.jar.lock().unwrap().header_for(&url);
+        let cookie_header = {
+            let jar = self.jar.lock().unwrap();
+            if jar.is_empty() {
+                // No session yet (ssoxy started logged out) or every cookie expired. Never go out
+                // without one: some sites answer anonymous calls with 200. The 401 sends the proxy
+                // down its expiry path: read the session again and retry, or ask for a login.
+                return Ok(UpstreamResponse {
+                    status: StatusCode::UNAUTHORIZED,
+                    headers: HeaderMap::new(),
+                    body: BodyExt::boxed(
+                        http_body_util::Empty::new().map_err(|e| -> BoxErr { match e {} }),
+                    ),
+                });
+            }
+            jar.header_for(&url)
+        };
 
         let mut rb = self
             .client
@@ -314,6 +332,24 @@ mod tests {
         CookieReplayUpstream::new(Url::parse(target).unwrap(), vec![], source).unwrap()
     }
 
+    /// Like `upstream_on`, but started logged in with `session=1`: with an empty jar the upstream
+    /// answers 401 without going out.
+    fn seeded_on(target: &str, source: &Arc<Counting>) -> CookieReplayUpstream {
+        let target = Url::parse(target).unwrap();
+        let session = Cookie {
+            name: "session".into(),
+            value: "1".into(),
+            domain: target.host_str().unwrap().into(),
+            path: "/".into(),
+            secure: false,
+            http_only: false,
+            expires: None,
+            partition_key: None,
+        };
+        let source: Arc<dyn CookieSource> = source.clone();
+        CookieReplayUpstream::new(target, vec![session], source).unwrap()
+    }
+
     /// The fake site's answer to `GET path`, through `upstream`.
     async fn get(upstream: &CookieReplayUpstream, path: &str) -> Bytes {
         let req = UpstreamRequest {
@@ -354,8 +390,11 @@ mod tests {
     #[tokio::test]
     async fn reads_are_the_source_s_gap_apart_from_the_startup_read_on() {
         let source = Counting::new(Duration::ZERO);
+        // No seed: the startup read found the user logged out, and that outcome stands for now.
+        let logged_out = upstream_on("https://app.test/", &source);
+        assert_eq!(logged_out.refresh(Instant::now()).await, Refresh::LoggedOut);
         let before = Instant::now();
-        let upstream = upstream_on("https://app.test/", &source);
+        let upstream = seeded_on("https://app.test/", &source);
         // A request sent before the last read retries with what it read...
         assert_eq!(upstream.refresh(before).await, Refresh::Renewed);
         // ...and one sent after it already failed with that, so it does not go out again.
@@ -379,7 +418,8 @@ mod tests {
     async fn a_refresh_sends_the_session_it_read() {
         let up = crate::testkit::start();
         let upstream = upstream_on(&up.origin(), &Counting::new(Duration::ZERO));
-        assert_eq!(cookie_at(&upstream, "/echo").await, "");
+        // Logged out at startup: the 401 has no body, so nothing reached the echo.
+        assert!(get(&upstream, "/echo").await.is_empty());
         forget_startup(&upstream).await;
         assert_eq!(upstream.refresh(Instant::now()).await, Refresh::Renewed);
         assert_eq!(cookie_at(&upstream, "/echo").await, "sid=1");
@@ -388,7 +428,7 @@ mod tests {
     #[tokio::test]
     async fn a_set_cookie_without_a_path_applies_under_the_url_that_set_it() {
         let up = crate::testkit::start();
-        let upstream = upstream_on(&up.origin(), &Counting::new(Duration::ZERO));
+        let upstream = seeded_on(&up.origin(), &Counting::new(Duration::ZERO));
         get(&upstream, "/scope/set").await;
         assert!(
             cookie_at(&upstream, "/scope/echo")

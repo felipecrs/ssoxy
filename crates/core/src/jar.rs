@@ -75,6 +75,11 @@ impl Jar {
         self.seed(&fresh);
     }
 
+    /// No unexpired cookie: no session to send.
+    pub fn is_empty(&self) -> bool {
+        self.store.iter_unexpired().next().is_none()
+    }
+
     /// Inserts browser cookies by formatting each as a Set-Cookie string and parsing it from a URL
     /// synthesized from its own domain/scheme — reusing cookie_store's RFC 6265 storage model
     /// (and the same code path as `store_set_cookie`), so host-only vs domain cookies are preserved.

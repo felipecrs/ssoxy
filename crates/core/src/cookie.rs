@@ -53,6 +53,12 @@ pub trait CookieSource: Send + Sync + 'static {
         let _ = open::that(login_url.as_str());
     }
 
+    /// Whether core starts the command when the first read finds no session, answering 401 until a
+    /// later read finds one. A source whose every read is a burden on the user can stop instead.
+    fn start_logged_out(&self) -> bool {
+        true
+    }
+
     /// The least time between two reads, the one at startup included: within it, core reuses the
     /// last read's outcome, except that a session read before the failed request went out counts
     /// as logged out. A source whose read costs the user something asks for more.

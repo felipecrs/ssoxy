@@ -8,7 +8,9 @@ RUN apt-get update \
 # The official Grafana MCP server, from its image (amd64 and arm64).
 COPY --from=grafana/mcp-grafana:2.4.0@sha256:63d4501d3166c2b9242d8a2b5b7df8892c59c6c477be3a2a61bcf8a252671f31 /app/mcp-grafana /usr/local/bin/mcp-grafana
 WORKDIR /lab
+# lab.mjs's MCP client, and the Argo CD MCP server (argoproj-labs/mcp-for-argocd).
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev && npm cache clean --force \
+ && ln -s /lab/node_modules/.bin/argocd-mcp /usr/local/bin/argocd-mcp
 COPY entrypoint.sh lab.mjs ./
 ENTRYPOINT ["sh", "/lab/entrypoint.sh"]

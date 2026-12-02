@@ -121,7 +121,7 @@ pub fn load_for(target: &Url) -> Result<Found> {
     if selected.is_empty() {
         return Err(NoCookies(format!(
             "the browser has no cookies for {host}. Log in to {target} in the browser that runs \
-             the ssoxy extension, then run ssoxy again. If the site keeps its session cookie on a \
+             the ssoxy extension, then try again. If the site keeps its session cookie on a \
              parent domain, allow that domain in the extension too."
         ))
         .into());

@@ -7,8 +7,8 @@
 //! Windows binaries, which is how CI passes in exes cross-built on a Windows runner.
 //!
 //! `cargo xtask e2e-wayland <gnome|kde> [test arguments]` runs the same tests in a Wayland desktop
-//! container, and `cargo xtask e2e-sso [scenarios]` runs the SSO lab: real MCP servers through
-//! `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers. See
+//! container, and `cargo xtask e2e-sso [--argocd] [scenarios]` runs the SSO lab: real MCP servers
+//! through `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers. See
 //! docs/e2e-tests.md.
 
 use std::path::{Path, PathBuf};
@@ -41,7 +41,7 @@ fn main() -> Result {
         (Some("e2e-sso"), first) => e2e_sso(&first.into_iter().chain(args).collect::<Vec<_>>())?,
         _ => {
             return Err(
-                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [scenarios]"
+                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [--argocd] [scenarios]"
                     .into(),
             );
         }
@@ -151,8 +151,11 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
 
 /// Runs the SSO lab (`e2e/sso/compose.yaml`) and returns the exit code of its runner, which runs the
 /// named scenarios (all but the slow ones when none is named). It builds a Linux `ssoxy-cookies` the
-/// way [`e2e_wayland`] builds its binaries and mounts it into the lab's client. See docs/e2e-tests.md.
-fn e2e_sso(scenarios: &[String]) -> Result<i32> {
+/// way [`e2e_wayland`] builds its binaries and mounts it into the lab's client. With `--argocd` the
+/// lab is Argo CD's (`e2e/sso/compose.argocd.yaml`) instead of the Grafanas. See docs/e2e-tests.md.
+fn e2e_sso(args: &[String]) -> Result<i32> {
+    let argocd = args.iter().any(|a| a == "--argocd");
+    let scenarios = args.iter().filter(|a| *a != "--argocd");
     let sh = Shell::new()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     sh.change_dir(root);
@@ -164,9 +167,13 @@ fn e2e_sso(scenarios: &[String]) -> Result<i32> {
         linux.cargo(&repo, "build --package ssoxy-cookies --locked"),
         "ssoxy-cookies",
     )?;
+    let mut files = vec![format!("{repo}/e2e/sso/compose.yaml")];
+    if argocd {
+        files.push(format!("{repo}/e2e/sso/compose.argocd.yaml"));
+    }
     let lab = Lab {
         linux: &linux,
-        file: format!("{repo}/e2e/sso/compose.yaml"),
+        files,
         cookies: cookies.display().to_string(),
     };
     // Runs share the project, its ports and volumes, so only one can run at a time.
@@ -188,12 +195,18 @@ fn e2e_sso(scenarios: &[String]) -> Result<i32> {
     let _down = TakeDown(&lab);
     // Clears stopped containers an interrupted run left (the guard above refuses a running lab).
     lab.down();
-    lab.compose()
-        .args(["up", "--detach", "--quiet-pull"])
-        .run()?;
+    // Starts the services the client depends on, which are the chosen lab's, then the client.
     let run = lab
         .compose()
-        .args(["--profile", "client", "run", "--rm", "--build", "client"])
+        .args([
+            "--profile",
+            "client",
+            "run",
+            "--rm",
+            "--build",
+            "--quiet-pull",
+            "client",
+        ])
         .args(scenarios);
     let code = Command::from(run).status()?.code().unwrap_or(1);
     if code != 0 {
@@ -211,8 +224,8 @@ fn e2e_sso(scenarios: &[String]) -> Result<i32> {
 /// The SSO lab's compose project.
 struct Lab<'a> {
     linux: &'a Linux<'a>,
-    /// compose.yaml, as the Linux side sees it.
-    file: String,
+    /// compose.yaml and its overlays, as the Linux side sees them.
+    files: Vec<String>,
     /// The Linux ssoxy-cookies the client mounts.
     cookies: String,
 }
@@ -222,7 +235,12 @@ impl Lab<'_> {
         self.linux
             .cmd("env")
             .arg(format!("SSOXY_COOKIES_BIN={}", self.cookies))
-            .args(["docker", "compose", "--file", &self.file])
+            // For argocd-renewal, which needs short sessions; WSL doesn't inherit Windows' environment.
+            .args(
+                env::var("ARGOCD_SESSION_DURATION").map(|d| format!("ARGOCD_SESSION_DURATION={d}")),
+            )
+            .args(["docker", "compose"])
+            .args(self.files.iter().flat_map(|f| ["--file", f]))
     }
 
     fn down(&self) {

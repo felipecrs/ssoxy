@@ -37,10 +37,15 @@ serde_json = "1"
 # Desktop notifications (src/notify.rs). WinRT toasts on Windows, with the app identity registered in
 # HKCU; org.freedesktop.Notifications over D-Bus on Linux and the BSDs, through zbus with its tokio
 # feature (tokio for I/O instead of zbus's default async-io stack; its blocking calls run on a small
-# current-thread runtime of its own). macOS runs osascript and needs no crate.
+# current-thread runtime of its own). macOS runs osascript and needs no crate. On Windows the
+# Win32 features also give the child a kill-on-close job object (src/run.rs).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 windows-registry = "0.6"
+
+# Passing SIGTERM on to the child (src/run.rs).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 notify-rust = { version = "4.19", default-features = false, features = ["z-with-tokio"] }
