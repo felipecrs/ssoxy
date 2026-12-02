@@ -302,7 +302,7 @@ Chromium reads. Every service has a memory and CPU cap; together they stay under
 | `grafana-iap` | Grafana behind the IAP stand-in, signing users in from the IAP's JWT header (`auth.jwt`) |
 | `grafana` | Grafana with its own SSO login, under the sub path `/grafana`: generic OAuth against Dex, so the session is `grafana_session` |
 | `prometheus` | A datasource with real data for both Grafanas, which also have a TestData datasource and an "SSO lab" dashboard |
-| `client` | Chromium, `ssoxy-cookies`, `mcp-grafana` 2.4.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), and `client/lab.mjs`, which drives Chromium over CDP and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
+| `client` | Chromium, `ssoxy-cookies`, `mcp-grafana` 2.4.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), the `vault` CLI 2.2.2 and `vault-mcp-server` 0.2.0 in [Vault's](#vault), and `client/lab.mjs`, which drives Chromium over CDP and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
 
 ### The IAP stand-in
 
@@ -405,11 +405,60 @@ These run only when named:
 
 [docs/mcp-servers/argocd.md](mcp-servers/argocd.md) has what they found.
 
+### Vault
+
+`compose.vault.yaml` adds HashiCorp Vault behind the IAP stand-in at `https://vault.lab.test`, the
+way a company puts Vault behind Google IAP, and HashiCorp's Vault MCP server, `vault-mcp-server`
+0.2.0, with the `vault` CLI. Run it with `--vault`:
+
+```sh
+mise run e2e:sso -- --vault                            # Vault's default scenarios
+mise run e2e:sso -- --vault vault-no-authorization     # one that runs only when named
+```
+
+Like `--argocd`, it starts Caddy, Dex and the IAP stand-in without the Grafanas. `vault` is a dev
+server (in-memory storage, unsealed at start). `vault/init.sh` sets it up with the dev root token
+the way a team would: a `lab` policy that may read, write and list under `secret/lab` and nothing
+under `secret/admin`, a token with that policy for the MCP server and the CLI (`lab-agent-token`),
+Vault's OIDC auth method against Dex for `vault login -method=oidc`, and a few secrets. The client
+image gets a `vault` stage with the CLI and the MCP server, so the other labs don't carry the
+550 MB CLI. `vault-mcp` is the same MCP server deployed over Streamable HTTP behind the IAP
+stand-in, at `https://vault-mcp.lab.test/mcp`, with the agent token in its environment. It listens
+beyond localhost only with a TLS certificate of its own, so it shares Caddy's network namespace and
+listens on localhost there. It keeps its default strict CORS, which works because ssoxy's bridge
+sends no `Origin`. CI runs the default scenarios as a third job of the e2e-sso workflow.
+
+Vault's clients send Vault's token in `X-Vault-Token` and nothing in `Authorization`, where ssoxy
+wants its per-run token, so the lab starts them through `sh -c` with `VAULT_HEADERS` set to
+`{"Authorization":"Bearer <ssoxy's token>"}`, which Vault's Go client adds to every request.
+
+The default scenarios:
+
+- `vault` runs `vault-mcp-server stdio` through `ssoxy-cookies run`: it lists the mounts and the
+  secrets under `secret/lab`, reads one, writes one and reads it back. A read of `secret/admin/root`
+  must come back as Vault's own `permission denied`, without ssoxy saying to log in. Then the
+  `toolsAndExpiry` check: sign out of the IAP stand-in in the browser, and the same ssoxy must work
+  again after a new login. The call after the logout must carry ssoxy's message to log in, which
+  Vault's client prints from the `errors` list of ssoxy's JSON error.
+- `vault-mcp` does the same through `ssoxy-cookies mcp https://vault-mcp.lab.test/mcp`.
+- `vault-cli` runs `vault kv get`, `put` and `list` and the denied read through `ssoxy-cookies run`,
+  and the same read without the `VAULT_HEADERS` shell, where the CLI must print ssoxy's refusal.
+  Then `vault login -method=oidc` through ssoxy: Chromium follows the Dex URL the CLI prints, Dex
+  sends it back to the CLI on `localhost:8250`, and the token the CLI gets must read the lab's
+  secrets. Last, after a sign-out, a read must print ssoxy's message to log in.
+
+`vault-no-authorization` runs only when named. It records, and checks nothing, what the CLI and the
+MCP server do through ssoxy without the `VAULT_HEADERS` shell: with ssoxy's token in `VAULT_TOKEN`,
+with Vault's token there and ssoxy's unused, with `--allow-anonymous`, and with ssoxy's token in
+`VAULT_ADDR`'s user info, which Go's HTTP client sends as Basic auth.
+
+[docs/mcp-servers/vault.md](mcp-servers/vault.md) has what they found.
+
 ### Adding an app
 
 An app whose lab is too big to share one with the Grafanas gets an overlay of its own, as Argo CD
-does: a `compose.<app>.yaml` that adds its services, overrides the client's `depends_on`, and sets
-the client's `SSOXY_LAB` to the app's name, plus a flag in the xtask that adds the overlay.
+and Vault do: a `compose.<app>.yaml` that adds its services, overrides the client's `depends_on`, and
+sets the client's `SSOXY_LAB` to the app's name, plus its `--<app>` flag in the xtask's list.
 `lab.mjs`'s `main()` maps `SSOXY_LAB` to the app's descriptor and runs only that app's scenarios.
 `caddy/Caddyfile` and `dex/config.yaml` have a comment where a new app plugs in.
 
@@ -419,8 +468,10 @@ the client's `SSOXY_LAB` to the app's name, plus a flag in the xtask that adds t
   request, so it needs no change.
 - With its own SSO login: a static client for it in `dex/config.yaml`, and a plain `reverse_proxy`
   site.
-- In `client/lab.mjs`: what its MCP server needs, next to `GRAFANA` and `ARGOCD` (how to tell the
-  page is logged in, the server's command, a cheap read to probe with, its tool checks and a
-  readiness check); its sites in `SITES` (URL, session cookie, sign-out path, and a `signIn` step if
-  the app has a login page of its own); and its scenarios in `SCENARIOS`. `login` fills Dex's form
-  for any site, and `toolsAndExpiry` and `sessionCookies` work for any app.
+- In `client/lab.mjs`: what its MCP server needs, next to `GRAFANA`, `ARGOCD` and `VAULT` (how to
+  tell the page is logged in, the server's command, or the whole ssoxy command for a remote server
+  as in `VAULT_MCP`, a cheap read to probe with, its tool checks, a readiness check, and the form
+  ssoxy's expiry message takes if the client shows only part of it, as Vault's does); its sites in
+  `SITES` (URL, session cookie, sign-out path, and a `signIn` step if the app has a login page of its
+  own); and its scenarios in `SCENARIOS`. `login` fills Dex's form for any site, and
+  `toolsAndExpiry` and `sessionCookies` work for any app.
