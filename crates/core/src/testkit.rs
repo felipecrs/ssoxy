@@ -77,7 +77,11 @@ async fn serve(
     flaky: Arc<AtomicUsize>,
     slow: Arc<AtomicUsize>,
     port: u16,
-) -> Result<Response<Full<Bytes>>, std::convert::Infallible> {
+) -> Result<Response<Full<Bytes>>, std::io::Error> {
+    // Hangs up without an answer, which a browser's fetch reports as a network error.
+    if req.uri().path() == "/hangup" {
+        return Err(std::io::Error::other("hung up"));
+    }
     let body = |status: StatusCode, b: &str| {
         Response::builder()
             .status(status)
@@ -164,6 +168,13 @@ async fn serve(
             .header(header::LOCATION, format!("http://localhost:{port}/login"))
             .body(Full::new(Bytes::new()))
             .unwrap(),
+        // A redirect within the origin to a URL that hangs up: a network error that is not a
+        // redirect to another origin.
+        (&Method::GET, "/inside-hangup") => Response::builder()
+            .status(302)
+            .header(header::LOCATION, "/hangup")
+            .body(Full::new(Bytes::new()))
+            .unwrap(),
         (&Method::GET, "/flaky") => {
             // First request looks expired (401); every later request succeeds.
             if flaky.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -175,18 +186,24 @@ async fn serve(
         (&Method::GET, "/always401") => body(StatusCode::UNAUTHORIZED, "nope"),
         // A login that a real browser performs in the `--devtools` tests: one session cookie
         // (gone after a restart unless the browser restores the session) and one persistent.
-        (&Method::GET, "/login") => Response::builder()
-            .status(200)
-            .header(
-                header::SET_COOKIE,
-                format!("sid={SESSION_VALUE}; Path=/; HttpOnly"),
-            )
-            .header(
-                header::SET_COOKIE,
-                format!("keep={PERSISTENT_VALUE}; Path=/; Max-Age=3600"),
-            )
-            .body(Full::new(Bytes::from("logged in")))
-            .unwrap(),
+        // `/csp-login` is the same login on a page whose CSP lets it connect only to its own
+        // origin, so the browser blocks a redirect to another one before CORS does.
+        (&Method::GET, path @ ("/login" | "/csp-login")) => {
+            let mut login = Response::builder()
+                .status(200)
+                .header(
+                    header::SET_COOKIE,
+                    format!("sid={SESSION_VALUE}; Path=/; HttpOnly"),
+                )
+                .header(
+                    header::SET_COOKIE,
+                    format!("keep={PERSISTENT_VALUE}; Path=/; Max-Age=3600"),
+                );
+            if path == "/csp-login" {
+                login = login.header(header::CONTENT_SECURITY_POLICY, "connect-src 'self'");
+            }
+            login.body(Full::new(Bytes::from("logged in"))).unwrap()
+        }
         // Logs in like `/login`, then fetches its own URL once, without credentials, like a page
         // that reloads its data from where it was served. A capture that copied that fetch, which
         // carries no cookies, would read as logged out.

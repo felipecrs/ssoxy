@@ -242,6 +242,45 @@ fn a_redirect_to_a_login_site_reads_as_an_expired_session() {
 
 #[test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn a_redirect_the_page_s_csp_blocks_reads_as_an_expired_session() {
+    let Some(exe) = browser() else { return };
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    // The tab's page only lets it connect to its own origin, so the browser blocks the redirect
+    // to the login site itself, for the second look's `no-cors` GET too.
+    let login = format!("{}/csp-login", up.origin());
+    let (_browser, mut session) = debuggable_browser(&exe, dir.path(), &login);
+    wait_for_login(&mut session);
+    let out = run_probe(&up, &exe, dir.path(), &["--path", "/sso", "--accept-json"]);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        stdout.contains("STATUS 401"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stderr.contains("expired"), "stderr: {stderr}");
+}
+
+#[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn a_redirect_within_the_origin_to_a_failing_url_stays_a_502() {
+    let Some(exe) = browser() else { return };
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let login = format!("{}/login", up.origin());
+    let (_browser, mut session) = debuggable_browser(&exe, dir.path(), &login);
+    wait_for_login(&mut session);
+    // `/inside-hangup` redirects to `/hangup`, which hangs up: a network error, not a login page.
+    let out = run_probe(&up, &exe, dir.path(), &["--path", "/inside-hangup"]);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        stdout.contains("STATUS 502"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(!stderr.contains("expired"), "stderr: {stderr}");
+}
+
+#[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 fn a_browser_that_quits_is_reported_once() {
     use std::io::{BufRead, BufReader, Read};
     let Some(exe) = browser() else { return };

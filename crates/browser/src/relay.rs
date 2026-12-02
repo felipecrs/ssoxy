@@ -28,33 +28,40 @@ const COMMAND: Duration = Duration::from_secs(30);
 /// Runs in the tab. `req` is JSON from [`Relay::fetch`]. The tab's own origin decides what the
 /// browser sends: its cookies, `Origin`, and the CORS rules.
 ///
-/// A redirect to another origin that sends no CORS headers, such as an SSO login page, fails
-/// like a network error. After a network error (a `TypeError`; a timeout is not one) the tab asks
-/// again with GETs, which are safe to repeat, unlike a POST: one that does not follow redirects,
-/// then one that does. A redirect that fails only when followed went to another origin, and the
-/// result says the site sent the request away. A redirect within the origin hides its target from
-/// the first GET, which is why the second one is needed. Neither GET's body is read, so neither
-/// holds a stream open, such as an MCP server's one SSE channel.
+/// A redirect to another origin, such as an SSO login page, fails like a network error when that
+/// origin sends no CORS headers or the page's CSP does not let it connect there. After a network
+/// error (a `TypeError`; a timeout is not one) the tab asks again with a `no-cors` GET, which is
+/// safe to repeat, unlike a POST, and whose answer turns opaque once a hop leaves the origin. That,
+/// or a CSP report of a blocked request to the page's own origin (CSP reports a redirect under its
+/// first URL, and the page's own requests reach that), means the site sent the request away; any
+/// other failure stays a network error. The GET's body is not read, so it holds no stream open,
+/// such as an MCP server's one SSE channel. One timeout covers the request and the GET.
 const FETCH_JS: &str = r#"async (req) => {
   if (location.origin !== req.origin) return { wrongOrigin: location.origin };
+  const signal = AbortSignal.timeout(req.timeoutMs);
   const init = { method: req.method, headers: req.headers, credentials: "include",
-    cache: "no-store", redirect: "follow", signal: AbortSignal.timeout(req.timeoutMs) };
+    cache: "no-store", redirect: "follow", signal };
   if (req.body !== null) init.body = Uint8Array.from(atob(req.body), (c) => c.charCodeAt(0));
+  let blocked = false;
+  const csp = (v) => {
+    if (v.effectiveDirective === "connect-src"
+        && new URL(v.blockedURI, location.href).origin === location.origin) blocked = true;
+  };
+  document.addEventListener("securitypolicyviolation", csp);
   let res;
   try {
     res = await fetch(req.url, init);
   } catch (e) {
     if (e.name !== "TypeError") throw e;
-    const get = async (redirect) => {
-      const r = await fetch(req.url, { headers: req.headers, credentials: "include",
-        cache: "no-store", redirect, signal: AbortSignal.timeout(30000) });
-      r.body?.cancel().catch(() => {});
-      return r;
-    };
-    const unfollowed = await get("manual").catch(() => null);
-    if (unfollowed?.type === "opaqueredirect" && !(await get("follow").then(() => true, () => false)))
-      return { sentAway: true };
+    const type = await fetch(req.url, { headers: req.headers, mode: "no-cors",
+      credentials: "include", cache: "no-store", signal })
+      .then((r) => { r.body?.cancel().catch(() => {}); return r.type; }, () => null);
+    // CSP reports a block a moment after the fetch fails.
+    if (type === null && !blocked) await new Promise((r) => setTimeout(r, 100));
+    if (type === "opaque" || blocked) return { sentAway: true };
     throw e;
+  } finally {
+    document.removeEventListener("securitypolicyviolation", csp);
   }
   const bytes = new Uint8Array(await res.arrayBuffer());
   let bin = "";

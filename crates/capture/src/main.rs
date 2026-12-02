@@ -20,8 +20,8 @@ struct Cli {
 #[allow(clippy::large_enum_variant, reason = "parsed once at startup")]
 enum Command {
     /// Run a command with a loopback proxy that replays your browser session for TARGET, copied
-    /// once on screen through the browser's DevTools. Experimental, Windows and macOS; see
-    /// docs/adr/0007-visible-cookie-capture.md.
+    /// once on screen through the browser's DevTools. Experimental, Windows, macOS and Linux
+    /// (Wayland); see docs/adr/0007-visible-cookie-capture.md.
     Run(RunCmd),
     /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
     /// its site attached to every request.

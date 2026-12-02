@@ -4,7 +4,7 @@
 //! with a normal HTTP client) reuse the built-in [`CookieReplayUpstream`], fed by a
 //! [`CookieSource`]. Methods that proxy through the browser itself implement [`Upstream`] directly.
 use crate::{
-    cookie::{Cookie, CookieSource, NoCookies},
+    cookie::{Cookie, CookieSource, NoCookies, REREAD_AFTER},
     jar::Jar,
     notify,
 };
@@ -20,7 +20,7 @@ use hyper::{
 use std::{
     future::Future,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use url::Url;
 
@@ -54,8 +54,10 @@ pub trait Upstream: Send + Sync + 'static {
     /// Try to recover a possibly-expired session before the proxy retries once. Cookie-replay
     /// re-reads the browser (Chromium writes cookies to disk lazily, so a session just refreshed
     /// can take a moment to appear); the default does nothing and calls the session logged out,
-    /// which suits a backend that always proxies through a live browser.
-    fn refresh(&self) -> impl Future<Output = Refresh> + Send {
+    /// which suits a backend that always proxies through a live browser. `sent` is when the
+    /// failed request went out: a session read before then is one it already used.
+    fn refresh(&self, sent: Instant) -> impl Future<Output = Refresh> + Send {
+        let _ = sent;
         async { Refresh::LoggedOut }
     }
 
@@ -77,12 +79,6 @@ pub enum Refresh {
     /// quit), which the login page would not fix. Holds the error's first line, which names the fix.
     Failed(String),
 }
-
-/// How long the outcome of a [`CookieReplayUpstream::refresh`] is reused before another read is
-/// allowed, so a burst of auth failures shares one browser read instead of each starting its own.
-/// A source whose read costs the user something (an Allow dialog, the keyboard) spaces its reads
-/// out further itself.
-const REFRESH_COOLDOWN: Duration = Duration::from_secs(3);
 
 /// Core's built-in [`Upstream`]: replay cookies from a [`CookieSource`] through a normal HTTP
 /// client. Shared by every cookie-extracting method; the method differs only in the source.
@@ -111,7 +107,11 @@ impl CookieReplayUpstream {
             jar: Arc::new(Mutex::new(Jar::new(seed))),
             client,
             source,
-            last_refresh: Arc::default(),
+            // The startup read counts: it may have cost an Allow dialog or the keyboard too.
+            last_refresh: Arc::new(tokio::sync::Mutex::new(Some((
+                Instant::now(),
+                Refresh::Renewed,
+            )))),
         })
     }
 }
@@ -156,16 +156,34 @@ impl Upstream for CookieReplayUpstream {
         })
     }
 
-    async fn refresh(&self) -> Refresh {
+    async fn refresh(&self, sent: Instant) -> Refresh {
         // Single-flight + a cooldown. The proxy calls this on every auth failure; with a
         // browser-driven source each call launches a browser and may pop an Allow dialog, so a
         // burst of concurrent or rapid failures must not each start one. The mutex serializes the
-        // reads, and within the cooldown later callers reuse the last outcome instead of re-reading.
+        // reads, and within the source's gap later callers reuse the last outcome instead.
         let mut last = Arc::clone(&self.last_refresh).lock_owned().await;
+        let gap = self.source.reread_after();
         if let Some((when, outcome)) = &*last
-            && when.elapsed() < REFRESH_COOLDOWN
+            && when.elapsed() < gap
         {
-            return outcome.clone();
+            // Cookies read before the request went out are the ones it failed with: resending it
+            // would only fail again.
+            let outcome = match outcome {
+                Refresh::Renewed if *when <= sent => Refresh::LoggedOut,
+                other => other.clone(),
+            };
+            // A user who just logged in would otherwise retry in vain until the gap is over.
+            if outcome != Refresh::Renewed && gap > REREAD_AFTER {
+                let ago = when.elapsed().as_secs();
+                eprintln!(
+                    "ssoxy: the session for {} was read {ago}s ago, and this method reads it at \
+                     most once every {}s; log in, then retry in {}s",
+                    self.target_origin,
+                    gap.as_secs(),
+                    gap.as_secs() - ago
+                );
+            }
+            return outcome;
         }
         // The read runs in a task of its own that records its outcome, holding the gate until it
         // has. If the request that triggered it is cancelled mid-read (hyper drops the handler
@@ -217,6 +235,7 @@ async fn read_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     struct Failing(fn() -> anyhow::Error);
 
@@ -231,15 +250,23 @@ mod tests {
         let target = Url::parse("https://app.test/").unwrap();
         let upstream = |e| CookieReplayUpstream::new(target.clone(), vec![], Arc::new(Failing(e)));
         let locked = upstream(|| anyhow::anyhow!("unlock the keychain\nthe details")).unwrap();
+        forget_startup(&locked).await;
         assert_eq!(
-            locked.refresh().await,
+            locked.refresh(Instant::now()).await,
             Refresh::Failed("unlock the keychain".into())
         );
         let logged_out = upstream(|| NoCookies("log in".into()).into()).unwrap();
-        assert_eq!(logged_out.refresh().await, Refresh::LoggedOut);
+        forget_startup(&logged_out).await;
+        assert_eq!(logged_out.refresh(Instant::now()).await, Refresh::LoggedOut);
     }
 
-    /// A source that counts its reads, takes `delay` for each, and finds a session.
+    /// As if ssoxy had started longer ago than any source's gap, so the next refresh reads.
+    async fn forget_startup(upstream: &CookieReplayUpstream) {
+        *upstream.last_refresh.lock().await = None;
+    }
+
+    /// A source that counts its reads, takes `delay` for each, finds the session `sid=<reads>`, and
+    /// wants its reads a minute apart, like ssoxy-devtools and ssoxy-capture.
     struct Counting {
         reads: std::sync::atomic::AtomicUsize,
         delay: Duration,
@@ -259,13 +286,26 @@ mod tests {
     }
 
     impl CookieSource for Counting {
-        fn load(&self, _: &Url) -> Result<crate::cookie::Found> {
-            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        fn load(&self, target: &Url) -> Result<crate::cookie::Found> {
+            let n = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             std::thread::sleep(self.delay);
             Ok(crate::cookie::Found {
                 profile: "test".into(),
-                cookies: vec![],
+                cookies: vec![Cookie {
+                    name: "sid".into(),
+                    value: n.to_string(),
+                    domain: target.host_str().unwrap().into(),
+                    path: "/".into(),
+                    secure: false,
+                    http_only: true,
+                    expires: None,
+                    partition_key: None,
+                }],
             })
+        }
+
+        fn reread_after(&self) -> Duration {
+            Duration::from_secs(60)
         }
     }
 
@@ -274,15 +314,36 @@ mod tests {
         CookieReplayUpstream::new(Url::parse(target).unwrap(), vec![], source).unwrap()
     }
 
+    /// The fake site's answer to `GET path`, through `upstream`.
+    async fn get(upstream: &CookieReplayUpstream, path: &str) -> Bytes {
+        let req = UpstreamRequest {
+            method: Method::GET,
+            path_and_query: path.into(),
+            headers: HeaderMap::new(),
+            body: Bytes::new(),
+        };
+        let resp = upstream.send(req).await.unwrap();
+        resp.body.collect().await.unwrap().to_bytes()
+    }
+
+    /// The `Cookie` header the fake site got for `GET path`.
+    async fn cookie_at(upstream: &CookieReplayUpstream, path: &str) -> String {
+        let v: serde_json::Value = serde_json::from_slice(&get(upstream, path).await).unwrap();
+        v["cookie"].as_str().unwrap().to_owned()
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_refresh_whose_caller_hangs_up_still_counts() {
         let source = Counting::new(Duration::from_millis(400));
         let upstream = upstream_on("https://app.test/", &source);
+        forget_startup(&upstream).await;
+        let sent = Instant::now();
         // The request that started the read is cancelled, as when its client hangs up.
-        let cancelled = tokio::time::timeout(Duration::from_millis(50), upstream.refresh()).await;
+        let cancelled =
+            tokio::time::timeout(Duration::from_millis(50), upstream.refresh(sent)).await;
         assert!(cancelled.is_err(), "the read should still be running");
         // The next caller waits for that read and gets its outcome, not a made-up logout.
-        assert_eq!(upstream.refresh().await, Refresh::Renewed);
+        assert_eq!(upstream.refresh(sent).await, Refresh::Renewed);
         assert_eq!(
             source.reads(),
             1,
@@ -291,28 +352,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reads_are_the_source_s_gap_apart_from_the_startup_read_on() {
+        let source = Counting::new(Duration::ZERO);
+        let before = Instant::now();
+        let upstream = upstream_on("https://app.test/", &source);
+        // A request sent before the last read retries with what it read...
+        assert_eq!(upstream.refresh(before).await, Refresh::Renewed);
+        // ...and one sent after it already failed with that, so it does not go out again.
+        assert_eq!(upstream.refresh(Instant::now()).await, Refresh::LoggedOut);
+        assert_eq!(source.reads(), 0, "read again right after the startup read");
+        // Past core's default 3 s but within the source's minute: the last outcome stands.
+        let ago = |secs| {
+            Instant::now()
+                .checked_sub(Duration::from_secs(secs))
+                .unwrap()
+        };
+        *upstream.last_refresh.lock().await = Some((ago(10), Refresh::LoggedOut));
+        assert_eq!(upstream.refresh(Instant::now()).await, Refresh::LoggedOut);
+        assert_eq!(source.reads(), 0, "read again within the source's minute");
+        *upstream.last_refresh.lock().await = Some((ago(61), Refresh::LoggedOut));
+        assert_eq!(upstream.refresh(Instant::now()).await, Refresh::Renewed);
+        assert_eq!(source.reads(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_sends_the_session_it_read() {
+        let up = crate::testkit::start();
+        let upstream = upstream_on(&up.origin(), &Counting::new(Duration::ZERO));
+        assert_eq!(cookie_at(&upstream, "/echo").await, "");
+        forget_startup(&upstream).await;
+        assert_eq!(upstream.refresh(Instant::now()).await, Refresh::Renewed);
+        assert_eq!(cookie_at(&upstream, "/echo").await, "sid=1");
+    }
+
+    #[tokio::test]
     async fn a_set_cookie_without_a_path_applies_under_the_url_that_set_it() {
         let up = crate::testkit::start();
         let upstream = upstream_on(&up.origin(), &Counting::new(Duration::ZERO));
-        let get = |path: &str| UpstreamRequest {
-            method: Method::GET,
-            path_and_query: path.into(),
-            headers: HeaderMap::new(),
-            body: Bytes::new(),
-        };
-        let cookie_at = |path| {
-            let req = get(path);
-            let upstream = &upstream;
-            async move {
-                let resp = upstream.send(req).await.unwrap();
-                let body = resp.body.collect().await.unwrap().to_bytes();
-                let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                v["cookie"].as_str().unwrap().to_owned()
-            }
-        };
-        upstream.send(get("/scope/set")).await.unwrap();
-        assert!(cookie_at("/scope/echo").await.contains("scoped=1"));
-        let root = cookie_at("/echo").await;
+        get(&upstream, "/scope/set").await;
+        assert!(
+            cookie_at(&upstream, "/scope/echo")
+                .await
+                .contains("scoped=1")
+        );
+        let root = cookie_at(&upstream, "/echo").await;
         assert!(
             !root.contains("scoped"),
             "sent outside its default path: {root}"

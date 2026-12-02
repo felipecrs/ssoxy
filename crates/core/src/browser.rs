@@ -74,31 +74,35 @@ pub fn executable(browser: BrowserKind) -> Result<PathBuf> {
 /// Opens `url` in `browser` rather than the system's default browser: the session ssoxy reads lives
 /// in that browser, so logging in anywhere else would not fix it. `args` go before the URL. A
 /// browser that is already running opens a tab in its window. Falls back to the default browser
-/// when `browser` is not where ssoxy looks for it.
+/// when `browser` is not where ssoxy looks for it or does not start (a stale `SSOXY_BROWSER_PATH`),
+/// and says so on stderr when that fails too.
 pub fn open(browser: BrowserKind, url: &Url, args: &[String]) {
-    match executable(browser) {
+    let started = executable(browser).and_then(|exe| {
+        let mut cmd = Command::new(exe);
         // Silence the browser's stdio: on Linux a hand-off to an already-running Chrome prints
         // "Opening in existing browser session.", which would otherwise land in the wrapped
         // command's stdout, i.e. an MCP server's JSON-RPC channel. open::that nulls it too.
-        Ok(exe) => {
-            let mut cmd = Command::new(exe);
-            cmd.args(args)
-                .arg(url.as_str())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            // A process group of its own: a browser this starts is the one the user logs in with,
-            // and a host that stops ssoxy by signalling its group must not close it.
-            #[cfg(unix)]
-            std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            // Reaped on a thread of its own: the launcher exits once it hands the URL to the
-            // running browser, or runs as the browser it started until the user quits it.
-            if let Ok(mut child) = cmd.spawn() {
-                std::thread::spawn(move || child.wait());
-            }
+        cmd.args(args)
+            .arg(url.as_str())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // A process group of its own: a browser this starts is the one the user logs in with,
+        // and a host that stops ssoxy by signalling its group must not close it.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        Ok(cmd.spawn()?)
+    });
+    match started {
+        // Reaped on a thread of its own: the launcher exits once it hands the URL to the running
+        // browser, or runs as the browser it started until the user quits it.
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
         }
         Err(_) => {
-            let _ = open::that_detached(url.as_str());
+            if let Err(e) = open::that_detached(url.as_str()) {
+                eprintln!("ssoxy: could not open {url} ({e}); open it in your browser yourself");
+            }
         }
     }
 }
