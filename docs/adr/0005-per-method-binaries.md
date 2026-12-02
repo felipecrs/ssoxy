@@ -8,8 +8,8 @@ ssoxy is a gallery of methods for borrowing the session you are already logged i
 browser. One reads the browser's cookie store directly. A browser extension with a native helper
 asks the running browser for the cookies. The browser's developer-tools interface reads them over a
 debugging port. A fourth lets the browser itself make each request. The last drives the browser's
-windows and reads the page back off the clipboard; it is an experimental prototype for Windows and
-macOS (see ADR 0006).
+windows and reads the page back, off the clipboard on Windows and macOS and over the accessibility
+bus on Linux; it is an experimental prototype (see ADR 0006 and ADR 0009).
 
 ssoxy started as one crate with one binary. That does not fit a gallery. The methods differ a lot in
 what they do on the machine and in what they pull in. The cookie-store method's Windows path
@@ -80,9 +80,11 @@ Adding another cookie method is a `CookieSource` plus a thin `main`, not a secon
 
 ## Consequences
 
-- Packaging is per method. Each binary ships as `ssoxy-<method>-<target>.<ext>`. mise's github
-  backend picks the right asset by a `matching` substring (the method) and the target triple (the
-  OS and architecture). Adding a method is one crate and one entry in the CI packaging list.
+- Packaging is per method. Each binary ships as `ssoxy-<method>-<target>.<ext>`, and each method is
+  its own [packslip](https://packslip.dev) project, `github.com/felipecrs/ssoxy/<method>`, whose
+  signed manifest lists that method's archives. mise's packslip backend picks the archive for the
+  user's OS and architecture from it. Adding a method is one crate, one entry in the CI `METHODS`
+  list and one in its packslip matrix.
 - The shared test harness (a fake session-protected upstream and the hidden `probe` client) lives in
   core behind a `testkit` feature. Every method's end-to-end tests drive that same fake server. The
   browser-backed methods launch a real browser on a throwaway profile to reach it, so those tests

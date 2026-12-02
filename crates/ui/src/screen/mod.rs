@@ -1,19 +1,24 @@
 //! The screen method: fetch one authenticated GET through the user's own browser by driving its
-//! address bar, and read the response body off the clipboard. See
-//! [ADR 0006](../../../docs/adr/0006-screen-automation.md).
+//! address bar, and read the response body back. See
+//! [ADR 0006](../../../../docs/adr/0006-screen-automation.md), and for Linux
+//! [ADR 0009](../../../../docs/adr/0009-wayland-screen-methods.md).
 //!
 //! This never reads the cookie. It types `view-source:<url>` into the address bar; the browser
 //! sends the `HttpOnly` session cookie itself, as it would for any navigation; and the raw body is
-//! copied with the browser's own Ctrl+A/Ctrl+C and read off the clipboard, not from pixels.
+//! read back, not from pixels: on Windows and macOS it is copied with the browser's own select-all
+//! and copy (Ctrl+A/Ctrl+C, Cmd on macOS) and read off the clipboard, and on Linux the page's text
+//! is read over AT-SPI.
 //! `HttpOnly` blocks `document.cookie`, not the cookie being sent, which is why this works without
 //! ever touching the cookie store. Chrome does not expose the page body to UI Automation, but the
 //! browser window's title carries the page's URL, so the title is read (the window's caption on
-//! Windows, the Accessibility API on macOS) to confirm the page and settle the load.
+//! Windows, the Accessibility API on macOS, AT-SPI on Linux) to confirm the page and settle the
+//! load.
 //!
 //! The envelope is narrow and honest: GET only (the address bar cannot POST, set headers or send
 //! a body), body only (no status line, no response headers), one request at a time, slow, and it
-//! steals keyboard focus while it runs. The prototype runs on Windows and macOS and validates JSON
-//! bodies, so a bad or partial read is caught by `serde_json` rather than trusted blind.
+//! steals keyboard focus while it runs. The prototype runs on Windows, macOS and Linux (Wayland)
+//! and validates JSON bodies, so a bad or partial read is caught by `serde_json` rather than
+//! trusted blind.
 use anyhow::Result;
 use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
@@ -42,9 +47,10 @@ pub struct ScreenOptions {
     /// the start is still in the foreground, but cannot tell whether that window is the browser. On
     /// macOS it checks that this browser is the frontmost app and, except for Vivaldi, that `Cmd+L`
     /// focused its address bar, so it refuses a terminal or a DevTools window where `Cmd+L` reaches
-    /// no address bar.
+    /// no address bar. On Linux it checks over AT-SPI, before each burst, that this browser's
+    /// window is the active one.
     pub browser: BrowserKind,
-    /// Seconds to wait for the page to load and its body to be copied.
+    /// Seconds to wait for the page to load and its body to be read back.
     pub timeout: u64,
     /// Open a browser window and drive that, instead of typing into whatever window the user focused
     /// (attach mode). For demos and tests. With `user_data_dir` the window is a throwaway profile
@@ -132,7 +138,8 @@ pub fn looks_like_login(body: &str) -> bool {
     head.starts_with("<!doctype html") || head.starts_with("<html") || head.contains("<html")
 }
 
-/// One clipboard read reduced to a decision, with no browser involved so it can be tested directly.
+/// One read of the body reduced to a decision, with no browser involved so it can be tested
+/// directly.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Read {
     /// Valid JSON: the body arrived intact.
@@ -143,9 +150,10 @@ pub enum Read {
     Incomplete,
 }
 
-/// Interpret the text copied from a `view-source:` page. JSON is the integrity check (a session
-/// read carries no checksum); an HTML page is how a logged-out session shows up (the site answered
-/// the GET with its login page); anything else is an incomplete read.
+/// Interpret the text read from a `view-source:` page (copied, or over AT-SPI on Linux). JSON is
+/// the integrity check (a session read carries no checksum); an HTML page is how a logged-out
+/// session shows up (the site answered the GET with its login page); anything else is an incomplete
+/// read.
 pub fn interpret(copied: &str) -> Read {
     match classify(copied) {
         Reading::Json(body) => Read::Body(body),
@@ -182,7 +190,8 @@ fn omnibox_shows(target: &Url, omnibox: &str) -> bool {
 /// the title is not a view-source page (the navigation has not landed yet), `Some(false)` when it
 /// shows another one (a redirect, a login page), `Some(true)` when it shows this one.
 ///
-/// Chrome's window title, as the Windows caption and the macOS Accessibility API report it, is the
+/// Chrome's window title, as the Windows caption, the macOS Accessibility API and AT-SPI report it,
+/// is the
 /// tab title, then ` - Google Chrome`, then ` - <profile>` for a named profile. A view-source tab's
 /// title is its URL, which can itself hold ` - ` because Chrome shows `%20` as a space. So rather than guess how many suffixes follow, try each cut at a ` - ` from the right.
 /// The cost: a page whose URL is the target's plus ` - <more>` also matches, which takes a redirect

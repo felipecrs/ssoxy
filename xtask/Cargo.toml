@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "ssoxy project tasks: drives the end-to-end tests in a Windows VM (see docs/e2e-tests.md)"
+description = "ssoxy project tasks: drives the end-to-end tests in a Windows VM or a Wayland desktop container (see docs/e2e-tests.md)"
 
 [dependencies]
 xshell = "0.2"
