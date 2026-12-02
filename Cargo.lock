@@ -2973,7 +2973,6 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "hyper",
- "open",
  "serde_json",
  "ssoxy-cdp",
  "ssoxy-core",
@@ -3012,6 +3011,7 @@ dependencies = [
  "ssoxy-core",
  "tempfile",
  "tungstenite",
+ "url",
  "windows-sys 0.61.2",
 ]
 
@@ -3045,7 +3045,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "log",
  "notify-rust",
  "open",
  "reqwest",
@@ -3065,7 +3064,6 @@ dependencies = [
  "anyhow",
  "clap",
  "dirs",
- "open",
  "serde_json",
  "ssoxy-cdp",
  "ssoxy-core",

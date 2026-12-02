@@ -2,17 +2,28 @@
 //! Seeded from the browser, updated from upstream Set-Cookie, re-seedable after a browser re-read.
 use crate::cookie::Cookie;
 use cookie_store::CookieStore;
+use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
+
+/// A stored cookie's identity: domain, path and name (RFC 6265 section 5.3, step 11).
+type Key = (String, String, String);
+
+fn key(c: &cookie_store::Cookie) -> Key {
+    (
+        String::from(&c.domain),
+        String::from(&c.path),
+        c.name().to_owned(),
+    )
+}
 
 #[derive(Default)]
 pub struct Jar {
     store: CookieStore,
-    /// Every upstream `Set-Cookie` (header value + the URL it came from), replayed on `reseed` so
-    /// session changes survive a fresh browser read.
-    /// shortcut: this log grows for the life of the run (one entry per upstream Set-Cookie); fine
-    /// for a session, revisit if a run sees unbounded Set-Cookie churn.
-    upstream: Vec<(String, Url)>,
+    /// The cookies upstream `Set-Cookie` headers stored, kept across `reseed` so session changes
+    /// survive a fresh browser read. One entry per cookie, however often the site sets it.
+    learned: HashSet<Key>,
 }
 
 impl Jar {
@@ -25,28 +36,42 @@ impl Jar {
     /// `Cookie` header value for a request to `url`, or None. cookie_store applies RFC 6265
     /// send-time matching (domain/path/secure/http-only/expiry).
     pub fn header_for(&self, url: &Url) -> Option<String> {
-        let pairs: Vec<String> = self
-            .store
-            .get_request_values(url)
-            .map(|(n, v)| format!("{n}={v}"))
+        let mut cookies = self.store.matches(url);
+        // RFC 6265 section 5.4 sends longer paths first, so a server that reads the first of two
+        // same-name cookies gets the more specific one. Its tie-break, the creation time, is not
+        // known for browser cookies, so the more specific domain goes first instead.
+        cookies.sort_by_key(|&c| {
+            let domain = c.domain.as_cow().map_or(0, |d| d.len());
+            (Reverse(c.path.len()), Reverse(domain), c.name())
+        });
+        let pairs: Vec<String> = cookies
+            .iter()
+            .map(|c| format!("{}={}", c.name(), c.value()))
             .collect();
         (!pairs.is_empty()).then(|| pairs.join("; "))
     }
 
     /// Apply one upstream `Set-Cookie` header received from `url` (handles deletion via expiry/Max-Age=0).
     pub fn store_set_cookie(&mut self, url: &Url, set_cookie: &str) {
-        let _ = self.store.parse(set_cookie, url);
-        self.upstream.push((set_cookie.to_owned(), url.clone()));
+        if let Ok(c) = cookie_store::Cookie::parse(set_cookie, url) {
+            let k = key(&c);
+            if self.store.insert(c.into_owned(), url).is_ok() {
+                self.learned.insert(k);
+            }
+        }
     }
 
-    /// Replace browser-originated cookies after a re-read. Rebuild by replaying the upstream
-    /// Set-Cookie log, then seed `fresh` on top: upstream-learned cookies survive, and the fresh
-    /// browser value wins for any cookie the browser also provides.
+    /// Replace browser-originated cookies after a re-read. Keep the unexpired cookies upstream
+    /// set, with the expiry they were given, then seed `fresh` on top: upstream-learned cookies
+    /// survive, and the fresh browser value wins for any cookie the browser also provides.
     pub fn reseed(&mut self, fresh: Vec<Cookie>) {
-        self.store = CookieStore::default();
-        for (sc, url) in &self.upstream {
-            let _ = self.store.parse(sc, url);
-        }
+        let kept = self
+            .store
+            .iter_unexpired()
+            .filter(|c| self.learned.contains(&key(c)))
+            .map(|c| Ok::<_, std::convert::Infallible>(c.clone()));
+        let Ok(store) = CookieStore::from_cookies(kept.collect::<Vec<_>>(), false);
+        self.store = store;
         self.seed(&fresh);
     }
 
@@ -88,5 +113,61 @@ impl Jar {
             }
             let _ = self.store.parse(&sc, &url);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cookie(name: &str, value: &str, path: &str) -> Cookie {
+        Cookie {
+            name: name.into(),
+            value: value.into(),
+            domain: "app.test".into(),
+            path: path.into(),
+            secure: false,
+            http_only: false,
+            expires: None,
+            partition_key: None,
+        }
+    }
+
+    #[test]
+    fn same_name_cookies_go_longest_path_first() {
+        let paths = ["/", "/a", "/a/b", "/a/b/c", "/a/b/c/d"];
+        let jar = Jar::new(paths.iter().map(|p| cookie("s", p, p)).collect());
+        let url = Url::parse("http://app.test/a/b/c/d/e").unwrap();
+        assert_eq!(
+            jar.header_for(&url).unwrap(),
+            "s=/a/b/c/d; s=/a/b/c; s=/a/b; s=/a; s=/"
+        );
+    }
+
+    #[test]
+    fn a_reseed_keeps_what_upstream_set_without_reviving_it() {
+        let url = Url::parse("http://app.test/").unwrap();
+        let mut jar = Jar::new(vec![cookie("sid", "old", "/")]);
+        for _ in 0..100 {
+            jar.store_set_cookie(&url, "pref=1; Path=/");
+        }
+        jar.store_set_cookie(&url, "short=1; Path=/; Max-Age=1");
+        assert_eq!(
+            jar.learned.len(),
+            2,
+            "one entry per cookie, not per Set-Cookie"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+
+        jar.reseed(vec![cookie("sid", "new", "/")]);
+        let sent = jar.header_for(&url).unwrap();
+        assert!(
+            sent.contains("pref=1") && sent.contains("sid=new"),
+            "{sent}"
+        );
+        assert!(
+            !sent.contains("short"),
+            "an expired upstream cookie came back: {sent}"
+        );
     }
 }

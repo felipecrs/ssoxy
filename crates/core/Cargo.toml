@@ -21,7 +21,6 @@ bytes = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream", "http2"] }
 futures-util = { version = "0.3", default-features = false }
 url = "2"
-log = "0.4"
 open = "5"
 getrandom = "0.3"
 # Decodes `Authorization: Basic` to check the per-run secret; already in the tree via reqwest.
@@ -52,3 +51,7 @@ testkit = []
 
 [dev-dependencies]
 tempfile = "3"
+# The testkit's fake upstream, which core's own unit tests use too.
+serde_json = "1"
+# Paused time, for the tests of the refresh cooldown.
+tokio = { version = "1", features = ["test-util"] }
