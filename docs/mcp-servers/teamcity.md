@@ -37,3 +37,45 @@ so you need no access token:
 Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium) and
 TeamCity 2026.2.3 with its own login and a user without admin rights: `teamcity_rest_get` for
 projects and the build queue, and `teamcity_rest_post` to queue a build.
+
+## When an admin turned the built-in server off
+
+An administrator can turn TeamCity's MCP server off with the `teamcity.ai.mcp.enabled=false`
+internal property. `/app/mcp` then answers `503`, so `ssoxy-cookies mcp` fails when the host
+connects. [teamcity-mcp](https://github.com/Daghis/teamcity-mcp) runs on your machine instead and
+calls TeamCity's REST API, which works through `ssoxy-cookies run` with your login:
+
+```json
+{
+  "mcpServers": {
+    "teamcity": {
+      "command": "ssoxy-cookies",
+      "args": [
+        "run", "https://teamcity.example.org", "--browser", "chrome", "--token-env", "TEAMCITY_TOKEN",
+        "--env", "TEAMCITY_URL=https://teamcity.example.org", "--",
+        "mise", "x", "npm:@daghis/teamcity-mcp", "--", "teamcity-mcp"
+      ]
+    }
+  }
+}
+```
+
+| | Built-in server turned off, through `mcp` | teamcity-mcp through `run` |
+|---|---|---|
+| Connect | fails: `/app/mcp` answers `503` | 35 tools |
+| Read projects and the queue | | works |
+| Start a build (`trigger_build`) | | works; ssoxy adds TeamCity's CSRF token |
+| Log out in the browser, then back in | | the next call says to log in; the one after you do works, with no restart |
+
+- teamcity-mcp sends `TEAMCITY_TOKEN` as `Authorization: Bearer`. That is ssoxy's token, which
+  ssoxy removes, so TeamCity sees your session and every tool acts as you.
+- Its default mode has 35 tools for builds, logs and tests. `--env MCP_MODE=full` adds the ones
+  that manage projects, agents and VCS roots, with your rights.
+- The project is no longer maintained (November 2026), and its README points to JetBrains'
+  official tools.
+
+Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium), TeamCity
+2026.2.3 with the built-in server turned off and a user without admin rights, and teamcity-mcp
+2.16.1: `list_projects`, `trigger_build` and `list_queued_builds`, then a logout and a login in the
+browser while the server kept running. With ssoxy 0.4.1, `trigger_build` failed with TeamCity's
+`403`.
