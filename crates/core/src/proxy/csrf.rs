@@ -1,0 +1,179 @@
+//! Session-bound CSRF tokens. Some sites refuse a write that comes with the session cookie but
+//! without a token tied to that session, and their own pages fetch the token from an endpoint of the
+//! site, then send it in a header:
+//!
+//! - Jenkins: `GET /crumbIssuer/api/json` gives the crumb and the header to send it in,
+//!   `Jenkins-Crumb`. The crumb holds the web session ID
+//!   (<https://www.jenkins.io/doc/book/security/csrf-protection/>).
+//! - TeamCity: `GET /authenticationTest.html?csrf` gives the token for `X-TC-CSRF-Token`, which must
+//!   match the one in the user's session
+//!   (<https://www.jetbrains.com/help/teamcity/csrf-protection.html>).
+//!
+//! The proxy asks for one on a 403 to a write and retries once with it.
+use crate::upstream::{Upstream, UpstreamRequest};
+use bytes::Bytes;
+use http_body_util::BodyExt;
+use hyper::{
+    Method, StatusCode,
+    header::{self, HeaderName, HeaderValue},
+};
+
+/// A token and the header it goes in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Token {
+    pub name: HeaderName,
+    pub value: HeaderValue,
+}
+
+/// Where a site hands out its token, under the site's root, and how to read the answer.
+const ISSUERS: [(&str, fn(&[u8]) -> Option<Token>); 2] = [
+    ("/crumbIssuer/api/json", jenkins),
+    ("/authenticationTest.html?csrf", teamcity),
+];
+
+/// How many roots to try: the origin's, then the first directories of the request's path.
+/// shortcut: a site served three or more directories deep is not found; take the root from the
+/// target URL if one turns up.
+const DEPTH: usize = 3;
+
+/// Asks the site for its token through `upstream`, with `request`'s session and headers, and
+/// returns the first one found.
+pub(super) async fn fetch<U: Upstream>(upstream: &U, request: &UpstreamRequest) -> Option<Token> {
+    let mut headers = request.headers.clone();
+    // A GET has no body, and the client's Accept-Encoding would get the token compressed.
+    for h in [
+        header::CONTENT_TYPE,
+        header::CONTENT_ENCODING,
+        header::ACCEPT,
+        header::ACCEPT_ENCODING,
+    ] {
+        headers.remove(h);
+    }
+    for root in roots(&request.path_and_query) {
+        for (path, parse) in ISSUERS {
+            let get = UpstreamRequest {
+                method: Method::GET,
+                path_and_query: format!("{root}{path}"),
+                headers: headers.clone(),
+                body: Bytes::new(),
+            };
+            let Ok(mut resp) = upstream.send(get).await else {
+                continue;
+            };
+            if resp.status != StatusCode::OK {
+                continue;
+            }
+            // A token is short: a longer answer is a page, and one cut short is no token.
+            let mut body = Vec::new();
+            let whole = loop {
+                match resp.body.frame().await {
+                    None => break true,
+                    Some(Ok(frame)) => body.extend(frame.into_data().unwrap_or_default()),
+                    Some(Err(_)) => break false,
+                }
+                if body.len() > MAX_TOKEN {
+                    break false;
+                }
+            };
+            if whole && let Some(token) = parse(&body) {
+                return Some(token);
+            }
+        }
+    }
+    None
+}
+
+/// The longest answer read as a token.
+const MAX_TOKEN: usize = 4096;
+
+/// The roots a site may be served under, for a request to `path_and_query`: the origin's root
+/// first, then the path's first directories, as for a Jenkins under `/jenkins`.
+fn roots(path_and_query: &str) -> impl Iterator<Item = &str> {
+    let path = path_and_query.split('?').next().unwrap_or_default();
+    let dirs = path.match_indices('/').skip(1).map(|(i, _)| &path[..i]);
+    std::iter::once("").chain(dirs).take(DEPTH)
+}
+
+/// Jenkins' `{"crumbRequestField": "Jenkins-Crumb", "crumb": "..."}`.
+fn jenkins(body: &[u8]) -> Option<Token> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let name = v["crumbRequestField"].as_str()?;
+    let crumb = v["crumb"].as_str().filter(|c| !c.is_empty())?;
+    // Only a crumb's field, never a header that steers the request, such as Host or Cookie.
+    if !name.to_ascii_lowercase().contains("crumb") {
+        return None;
+    }
+    Some(Token {
+        name: HeaderName::from_bytes(name.as_bytes()).ok()?,
+        value: HeaderValue::from_str(crumb).ok()?,
+    })
+}
+
+/// TeamCity's bare token. Anything else, such as a login page, is not one.
+fn teamcity(body: &[u8]) -> Option<Token> {
+    let token = std::str::from_utf8(body).ok()?.trim();
+    let bare = token
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if token.is_empty() || !bare {
+        return None;
+    }
+    Some(Token {
+        name: HeaderName::from_static("x-tc-csrf-token"),
+        value: HeaderValue::from_str(token).ok()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roots_are_the_origin_s_then_the_path_s_first_directories() {
+        let roots = |p| roots(p).collect::<Vec<_>>();
+        assert_eq!(roots("/mcp-server/mcp"), ["", "/mcp-server"]);
+        assert_eq!(
+            roots("/jenkins/job/a/build?delay=0"),
+            ["", "/jenkins", "/jenkins/job"]
+        );
+        assert_eq!(roots("/"), [""]);
+        assert_eq!(
+            roots("/x?a=/b/c"),
+            [""],
+            "a slash in the query is no directory"
+        );
+    }
+
+    #[test]
+    fn only_a_token_is_taken_for_one() {
+        let crumb = br#"{"_class":"hudson.security.csrf.DefaultCrumbIssuer","crumb":"c1","crumbRequestField":"Jenkins-Crumb"}"#;
+        assert_eq!(
+            jenkins(crumb),
+            Some(Token {
+                name: HeaderName::from_static("jenkins-crumb"),
+                value: HeaderValue::from_static("c1"),
+            })
+        );
+        for steer in ["Host", "Cookie", "Authorization"] {
+            let body = format!(r#"{{"crumb":"x","crumbRequestField":"{steer}"}}"#);
+            assert_eq!(jenkins(body.as_bytes()), None, "{steer}");
+        }
+        assert_eq!(
+            jenkins(br#"{"crumb":"","crumbRequestField":"Jenkins-Crumb"}"#),
+            None
+        );
+        assert_eq!(jenkins(b"<html>log in</html>"), None);
+
+        let token = teamcity(b"3f6a1c2e-9b7d-4e5f-8a90-b1c2d3e4f5a6\n").unwrap();
+        assert_eq!(token.name, "x-tc-csrf-token");
+        assert_eq!(token.value, "3f6a1c2e-9b7d-4e5f-8a90-b1c2d3e4f5a6");
+        for page in [
+            &b"<!DOCTYPE html><title>Log in</title>"[..],
+            b"",
+            b"{\"a\":1}",
+            b"two words",
+        ] {
+            assert_eq!(teamcity(page), None, "{}", String::from_utf8_lossy(page));
+        }
+    }
+}

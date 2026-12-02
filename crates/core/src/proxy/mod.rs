@@ -32,6 +32,8 @@ use std::{
 use tokio::net::TcpListener;
 use url::Url;
 
+mod csrf;
+
 /// Cap on a buffered request body; larger ones are rejected rather than held in memory.
 /// shortcut: 16 MiB request-body cap to keep retry-once simple; raise if a target needs big uploads.
 const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
@@ -45,8 +47,12 @@ struct State<U> {
     local_url: String,
     secret: String,
     upstream: U,
+    /// With `--allow-anonymous`, the client for requests without a token, which carries no session.
+    direct: Option<reqwest::Client>,
     /// Single-flight gate for [`rotate`]: when the last rotation finished and whether it worked.
     rotation: tokio::sync::Mutex<Option<(Instant, bool)>>,
+    /// The site's session-bound CSRF token, once it asked for one: every write carries it.
+    csrf: std::sync::Mutex<Option<csrf::Token>>,
 }
 
 pub struct Proxy {
@@ -65,6 +71,15 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         .with_context(|| format!("binding 127.0.0.1:{}", args.port))?;
     let port = listener.local_addr()?.port();
     let local_url = format!("http://127.0.0.1:{port}");
+    let direct = args
+        .allow_anonymous
+        .then(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .context("building the HTTP client for requests without the token")
+        })
+        .transpose()?;
 
     let state = Arc::new(State {
         args: args.clone(),
@@ -73,7 +88,9 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         local_url,
         secret: secret.clone(),
         upstream,
+        direct,
         rotation: Default::default(),
+        csrf: Default::default(),
     });
 
     let task = tokio::spawn(async move {
@@ -205,7 +222,11 @@ fn security_reject<U>(
             "ssoxy: browser-originated requests are not allowed",
         );
     }
-    // The per-run secret from --token-env, on every request.
+    // With --allow-anonymous, no Authorization at all is a request that goes without the session.
+    if state.direct.is_some() && !req.headers().contains_key(header::AUTHORIZATION) {
+        return None;
+    }
+    // The per-run secret from --token-env, on every other request.
     let auth = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -309,14 +330,51 @@ async fn handle<U: Upstream>(
 
     // One request template, built once and cloned per attempt. Headers are sanitized here; the
     // upstream backend adds whatever it needs (the cookie-replay backend adds the Cookie header).
-    let request = UpstreamRequest {
+    let mut request = UpstreamRequest {
         method: method.clone(),
         path_and_query: path_q,
         headers: build_upstream_headers(&state, &parts.headers),
         body: collected,
     };
 
-    let (mut retried, mut rotated) = (false, false);
+    // Past the checks, a request without Authorization is one --allow-anonymous lets through. It
+    // goes to the site without the session, and its answer comes back as sent: an expired session
+    // is not its business.
+    if let Some(direct) = &state.direct
+        && !parts.headers.contains_key(header::AUTHORIZATION)
+    {
+        let url = format!("{}{}", state.target_origin, request.path_and_query);
+        let sent = direct
+            .request(request.method, url)
+            .headers(request.headers)
+            .body(request.body)
+            .send()
+            .await;
+        return Ok(match sent {
+            Ok(resp) => build_response(&state, &method, crate::upstream::streamed(resp)),
+            Err(e) => answer(
+                json,
+                StatusCode::BAD_GATEWAY,
+                "upstream_failed",
+                &format!(
+                    "ssoxy: upstream request failed: {:#}",
+                    anyhow::Error::from(e)
+                ),
+            ),
+        });
+    }
+
+    // A write carries the site's CSRF token once the site asked for one, unless the client sent
+    // its own.
+    let writes = !method.is_safe();
+    if writes
+        && let Some(t) = state.csrf.lock().unwrap().clone()
+        && !request.headers.contains_key(&t.name)
+    {
+        request.headers.insert(t.name, t.value);
+    }
+
+    let (mut retried, mut rotated, mut tokened) = (false, false, false);
     loop {
         let sent = Instant::now();
         let mut resp = match state.upstream.send(request.clone()).await {
@@ -341,6 +399,25 @@ async fn handle<U: Upstream>(
         });
         if verdict == Verdict::Fine {
             return Ok(build_response(&state, &method, resp));
+        }
+
+        // A 403 page answering a write may be the site's CSRF check: Jenkins refuses a missing
+        // crumb so, and TeamCity a missing X-TC-CSRF-Token. Get the token as the site's own pages
+        // do, and retry once with it.
+        if verdict == Verdict::Suspect && writes && !tokened {
+            tokened = true;
+            let token = csrf::fetch(&state.upstream, &request).await;
+            let before = std::mem::replace(&mut *state.csrf.lock().unwrap(), token.clone());
+            if let Some(t) = token {
+                if before.is_none() {
+                    eprintln!(
+                        "ssoxy: {} wants a CSRF token on writes; sending its {}, retrying",
+                        state.target_origin, t.name
+                    );
+                }
+                request.headers.insert(t.name, t.value);
+                continue;
+            }
         }
 
         // Grafana's session is valid but its token is due for rotation: rotate it, as Grafana's web
@@ -372,7 +449,8 @@ async fn handle<U: Upstream>(
             true => None,
             false => match state.upstream.refresh(sent).await {
                 Refresh::Renewed => {
-                    retried = true;
+                    // A new session wants a new token.
+                    (retried, tokened) = (true, false);
                     continue;
                 }
                 Refresh::LoggedOut => None,
@@ -698,6 +776,15 @@ mod tests {
 
     /// A real proxy for `target` in front of `upstream`, with the secret `s3cret`.
     async fn serve_at(target: &str, upstream: impl Upstream) -> (Proxy, tempfile::TempDir) {
+        serve_with(target, upstream, &[]).await
+    }
+
+    /// [`serve_at`], with more `flags`.
+    async fn serve_with(
+        target: &str,
+        upstream: impl Upstream,
+        flags: &[&str],
+    ) -> (Proxy, tempfile::TempDir) {
         use clap::Parser;
         #[derive(Parser)]
         struct Cli {
@@ -706,17 +793,10 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().to_str().unwrap();
-        let cli = Cli::try_parse_from([
-            "t",
-            target,
-            "--token-env",
-            "T",
-            "--state-dir",
-            state,
-            "--",
-            "x",
-        ])
-        .unwrap();
+        let mut argv = vec!["t", target, "--token-env", "T", "--state-dir", state];
+        argv.extend_from_slice(flags);
+        argv.extend(["--", "x"]);
+        let cli = Cli::try_parse_from(argv).unwrap();
         let proxy = start(&cli.run, upstream, "s3cret".into()).await.unwrap();
         (proxy, dir)
     }
@@ -920,19 +1000,22 @@ mod tests {
         assert_eq!(seen.refreshes.load(SeqCst), 1);
     }
 
-    /// A browser whose session for the fake Grafana is `grafana_session=<value>`, scoped to its sub
-    /// path as Grafana scopes it.
-    struct Browser(&'static str);
+    /// A browser whose session for the fake site is the cookie `name=value`, scoped to `path`.
+    struct Browser {
+        name: &'static str,
+        value: &'static str,
+        path: &'static str,
+    }
 
     impl crate::cookie::CookieSource for Browser {
         fn load(&self, target: &Url) -> Result<crate::cookie::Found> {
             Ok(crate::cookie::Found {
                 profile: "test".into(),
                 cookies: vec![crate::cookie::Cookie {
-                    name: "grafana_session".into(),
-                    value: self.0.into(),
+                    name: self.name.into(),
+                    value: self.value.into(),
                     domain: target.host_str().unwrap().into(),
-                    path: "/grafana".into(),
+                    path: self.path.into(),
                     secure: false,
                     http_only: true,
                     expires: None,
@@ -944,19 +1027,32 @@ mod tests {
         fn open_login(&self, _: &Url) {}
     }
 
-    /// A proxy that replays the browser's `grafana_session=<session>` to the fake site's Grafana.
-    async fn grafana(
-        session: &'static str,
+    /// A proxy with `flags` that replays `browser`'s session to the fake site.
+    async fn behind(
+        browser: Browser,
+        flags: &[&str],
     ) -> (Proxy, tempfile::TempDir, crate::testkit::FakeUpstream) {
         use crate::cookie::CookieSource;
         let site = crate::testkit::start();
         let target = Url::parse(&site.origin()).unwrap();
-        let seed = Browser(session).load(&target).unwrap().cookies;
+        let seed = browser.load(&target).unwrap().cookies;
         let upstream =
-            crate::upstream::CookieReplayUpstream::new(target, seed, Arc::new(Browser(session)))
-                .unwrap();
-        let (proxy, dir) = serve_at(&site.origin(), upstream).await;
+            crate::upstream::CookieReplayUpstream::new(target, seed, Arc::new(browser)).unwrap();
+        let (proxy, dir) = serve_with(&site.origin(), upstream, flags).await;
         (proxy, dir, site)
+    }
+
+    /// A proxy that replays the browser's `grafana_session=<session>` to the fake site's Grafana,
+    /// scoped to its sub path as Grafana scopes it.
+    async fn grafana(
+        session: &'static str,
+    ) -> (Proxy, tempfile::TempDir, crate::testkit::FakeUpstream) {
+        let browser = Browser {
+            name: "grafana_session",
+            value: session,
+            path: "/grafana",
+        };
+        behind(browser, &[]).await
     }
 
     /// The status and body the command gets for `GET path` through `proxy`, asking for gzip as
@@ -970,6 +1066,172 @@ mod tests {
             .await
             .unwrap();
         (resp.status().as_u16(), resp.text().await.unwrap())
+    }
+
+    /// A logged-in session for the whole fake site, `JSESSIONID=s1`, as Jenkins and TeamCity keep.
+    fn session() -> Browser {
+        Browser {
+            name: "JSESSIONID",
+            value: "s1",
+            path: "/",
+        }
+    }
+
+    /// The status and body the command gets for `method path` through `proxy`, with the token.
+    async fn call(proxy: &Proxy, method: Method, path: &str) -> (u16, String) {
+        let resp = client()
+            .request(method, format!("http://127.0.0.1:{}{path}", proxy.port))
+            .bearer_auth("s3cret")
+            .send()
+            .await
+            .unwrap();
+        (resp.status().as_u16(), resp.text().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_write_gets_the_csrf_token_the_site_asks_for_once_per_session() {
+        // Jenkins and TeamCity, each under a sub path, so the token is found under a directory of
+        // the request's path and not at the root.
+        for (path, sent) in [
+            (
+                "/jenkins/job/x/build",
+                r#"{"csrf":{"jenkins-crumb":"c-s1"}}"#,
+            ),
+            ("/tc/app/mcp", r#"{"csrf":{"x-tc-csrf-token":"t-s1"}}"#),
+        ] {
+            let (proxy, _dir, site) = behind(session(), &[]).await;
+            assert_eq!(call(&proxy, Method::POST, path).await, (200, sent.into()));
+            assert_eq!(site.tokens.load(SeqCst), 1, "{path}");
+            // Later writes carry it from the start, so the site never refuses them, and reads never
+            // carry it.
+            assert_eq!(call(&proxy, Method::POST, path).await, (200, sent.into()));
+            assert_eq!(site.tokens.load(SeqCst), 1, "{path}: asked again");
+            let (_, echo) = call(&proxy, Method::GET, "/echo").await;
+            assert!(echo.contains(r#""csrf":{}"#), "a read carried it: {echo}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_session_gets_a_new_csrf_token() {
+        let (proxy, _dir, site) = behind(session(), &[]).await;
+        assert_eq!(
+            call(&proxy, Method::POST, "/jenkins/job/x/build").await.0,
+            200
+        );
+        // Jenkins forgets the session the crumb was made for, so the crumb sent along is refused.
+        assert_eq!(call(&proxy, Method::GET, "/jenkins/relogin").await.0, 200);
+        let (status, body) = call(&proxy, Method::POST, "/jenkins/job/x/build").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body, r#"{"csrf":{"jenkins-crumb":"c-renewed"}}"#);
+        assert_eq!(site.tokens.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_403_no_token_fixes_reaches_the_command_after_one_try() {
+        let (proxy, _dir, site) = behind(session(), &[]).await;
+        // A read is never a CSRF check.
+        let (status, _) = call(&proxy, Method::GET, "/jenkins/job/denied/build").await;
+        assert_eq!(status, 403);
+        assert_eq!(site.tokens.load(SeqCst), 0);
+        let call = call(&proxy, Method::POST, "/jenkins/job/denied/build");
+        let (status, body) = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("the write kept retrying");
+        assert_eq!(
+            (status, body.as_str()),
+            (403, "<h1>No valid crumb was included</h1>")
+        );
+        assert_eq!(site.tokens.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn calls_without_the_token_are_refused_unless_allowed() {
+        let (proxy, _dir, _site) = behind(session(), &[]).await;
+        let resp = client()
+            .get(format!("http://127.0.0.1:{}/echo", proxy.port))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403);
+        assert!(resp.text().await.unwrap().contains("bad_token"));
+    }
+
+    #[tokio::test]
+    async fn allowed_calls_without_the_token_go_without_the_session() {
+        let (proxy, dir, site) = behind(session(), &["--allow-anonymous"]).await;
+        let url = |path: &str| format!("http://127.0.0.1:{}{path}", proxy.port);
+        let anonymous = |method, path: &str| client().request(method, url(path));
+
+        // No cookie reaches the site, and none it sets reaches the jar.
+        let resp = anonymous(Method::GET, "/echo").send().await.unwrap();
+        let echo: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+        assert_eq!(echo["cookie"], "");
+        assert_eq!(echo["authorization"], "");
+        let resp = anonymous(Method::GET, "/setcookie").send().await.unwrap();
+        assert!(!resp.headers().contains_key(header::SET_COOKIE));
+        let (_, mine) = call(&proxy, Method::GET, "/echo").await;
+        assert!(
+            mine.contains("JSESSIONID=s1") && !mine.contains("up=1"),
+            "{mine}"
+        );
+
+        // Nor a CSRF token, even one ssoxy holds for the session.
+        assert_eq!(
+            call(&proxy, Method::POST, "/jenkins/job/x/build").await.0,
+            200
+        );
+        let resp = anonymous(Method::POST, "/jenkins/job/x/build")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403);
+        assert_eq!(site.tokens.load(SeqCst), 1);
+
+        // The site's 401 comes back as sent: no re-read, no login page.
+        let resp = anonymous(Method::GET, "/always401").send().await.unwrap();
+        assert_eq!(resp.status(), 401);
+        assert_eq!(resp.text().await.unwrap(), "nope");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let noticed = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(noticed, 0, "took the site's 401 for an expired session");
+
+        // A wrong token is still refused, and the checks against web pages come first.
+        let rebinding = format!("evil.test:{}", proxy.port);
+        for (why, name, value, error) in [
+            (
+                "a wrong token",
+                header::AUTHORIZATION,
+                "Bearer nope",
+                "bad_token",
+            ),
+            (
+                "a page's Origin",
+                header::ORIGIN,
+                "https://evil.test",
+                "browser_request",
+            ),
+            (
+                "Fetch Metadata",
+                HeaderName::from_static("sec-fetch-site"),
+                "cross-site",
+                "browser_request",
+            ),
+            (
+                "DNS rebinding",
+                header::HOST,
+                rebinding.as_str(),
+                "bad_host",
+            ),
+        ] {
+            let resp = anonymous(Method::GET, "/echo")
+                .header(name, value)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{why}");
+            let body = resp.text().await.unwrap();
+            assert!(body.contains(error), "{why}: {body}");
+        }
     }
 
     #[tokio::test]

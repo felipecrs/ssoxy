@@ -102,6 +102,7 @@ impl McpArgs {
             target: self.url.clone(),
             env: vec![(URL_ENV.to_owned(), self.url.to_string())],
             token_env: TOKEN_ENV.to_owned(),
+            allow_anonymous: false, // the bridge sends the token on every request
             // The endpoint itself is no page to log in on.
             login_url: Some(self.login_url.unwrap_or(origin)),
             no_xhr_header: false,
