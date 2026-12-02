@@ -4,6 +4,7 @@
 use crate::{Browser, ConnectError, Stop};
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
+use ssoxy_core::browser::scheme;
 use ssoxy_core::config::BrowserKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -123,36 +124,7 @@ pub fn user_data_dir(browser: BrowserKind) -> Result<PathBuf> {
     if let Some(d) = std::env::var_os(USER_DATA_DIR_ENV) {
         return Ok(d.into());
     }
-    use BrowserKind::*;
-    let (base, rel) = if cfg!(windows) {
-        let rel = match browser {
-            Chrome => r"Google\Chrome\User Data",
-            Edge => r"Microsoft\Edge\User Data",
-            Brave => r"BraveSoftware\Brave-Browser\User Data",
-            Chromium => r"Chromium\User Data",
-            Vivaldi => r"Vivaldi\User Data",
-        };
-        (dirs::data_local_dir(), rel)
-    } else if cfg!(target_os = "macos") {
-        let rel = match browser {
-            Chrome => "Google/Chrome",
-            Edge => "Microsoft Edge",
-            Brave => "BraveSoftware/Brave-Browser",
-            Chromium => "Chromium",
-            Vivaldi => "Vivaldi",
-        };
-        (dirs::data_dir(), rel)
-    } else {
-        let rel = match browser {
-            Chrome => "google-chrome",
-            Edge => "microsoft-edge",
-            Brave => "BraveSoftware/Brave-Browser",
-            Chromium => "chromium",
-            Vivaldi => "vivaldi",
-        };
-        (dirs::config_dir(), rel)
-    };
-    Ok(base.context("no data directory for this user")?.join(rel))
+    ssoxy_core::browser::default_user_data_dir(browser).context("no data directory for this user")
 }
 
 /// Opens `login_url` in `browser` (see [`ssoxy_core::browser::open`]), on the profile ssoxy talks
@@ -161,16 +133,6 @@ pub fn user_data_dir(browser: BrowserKind) -> Result<PathBuf> {
 pub fn open_login(browser: BrowserKind, login_url: &url::Url) {
     let profile = std::env::var_os(USER_DATA_DIR_ENV);
     ssoxy_core::browser::open(browser, login_url, profile.as_deref().map(Path::new));
-}
-
-/// The scheme of the browser's internal pages, as in `edge://inspect`.
-pub fn scheme(browser: BrowserKind) -> &'static str {
-    match browser {
-        BrowserKind::Edge => "edge",
-        BrowserKind::Brave => "brave",
-        BrowserKind::Vivaldi => "vivaldi",
-        BrowserKind::Chrome | BrowserKind::Chromium => "chrome",
-    }
 }
 
 /// Line 1 is the port, line 2 the browser endpoint path (`/devtools/browser/<id>`).

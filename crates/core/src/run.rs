@@ -45,6 +45,14 @@ pub fn exit(result: Result<u8>) -> ExitCode {
     }
 }
 
+/// The tokio runtime a method binary runs its async work on.
+pub fn runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting tokio runtime")
+}
+
 /// Run a command against a loopback proxy fulfilled by `upstream`. For methods that proxy through
 /// the browser directly; cookie-extracting methods use [`run_with_cookie_source`] instead. Returns
 /// the process exit code.
