@@ -157,6 +157,23 @@ pub enum ConnectError {
     Refused(String),
 }
 
+/// Forwards each NUL-terminated message from the browser's pipe, then `Closed` once it ends. A
+/// message the browser cut off by exiting has no NUL, and counts as the pipe closing.
+fn read_messages(mut r: impl BufRead, tx: &mpsc::Sender<Event>) {
+    let mut msg = Vec::new();
+    while r.read_until(0, &mut msg).is_ok_and(|n| n > 0) {
+        if msg.pop() != Some(0) {
+            break;
+        }
+        let text = String::from_utf8_lossy(&msg).into_owned();
+        if tx.send(Event::Message(text)).is_err() {
+            return;
+        }
+        msg.clear();
+    }
+    let _ = tx.send(Event::Closed);
+}
+
 /// A browser process that ssoxy started with `--remote-debugging-pipe`. Killed on drop unless
 /// [`Browser::close`] ended it first.
 pub struct Browser {
@@ -211,21 +228,7 @@ impl Browser {
                 line.clear();
             }
         });
-        std::thread::spawn(move || {
-            let mut r = BufReader::new(our_in);
-            let mut msg = Vec::new();
-            while r.read_until(0, &mut msg).is_ok_and(|n| n > 0) {
-                if msg.last() == Some(&0) {
-                    msg.pop();
-                }
-                let text = String::from_utf8_lossy(&msg).into_owned();
-                if tx.send(Event::Message(text)).is_err() {
-                    return;
-                }
-                msg.clear();
-            }
-            let _ = tx.send(Event::Closed);
-        });
+        std::thread::spawn(move || read_messages(BufReader::new(our_in), &tx));
         Ok(Browser {
             child,
             session: Session {
@@ -316,4 +319,24 @@ fn pass_pipes(
         r as usize, w as usize
     ));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_cut_off_by_the_browser_exiting_closes_the_pipe() {
+        let (tx, rx) = mpsc::channel();
+        read_messages(&b"{\"id\":1}\0{\"id\":2"[..], &tx);
+        let got: Vec<String> = rx
+            .try_iter()
+            .map(|e| match e {
+                Event::Message(m) => m,
+                Event::Closed => "closed".into(),
+                Event::PolicyBlocked => "policy".into(),
+            })
+            .collect();
+        assert_eq!(got, ["{\"id\":1}", "closed"]);
+    }
 }

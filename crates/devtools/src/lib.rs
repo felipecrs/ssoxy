@@ -26,9 +26,6 @@ use url::Url;
 // Re-exported so the end-to-end tests can point ssoxy at a test browser and read its own path.
 pub use ssoxy_cdp::{BROWSER_PATH_ENV, executable};
 
-/// How long a started browser has to come up and answer (cold starts can be slow).
-const ANSWER: Duration = Duration::from_secs(60);
-
 /// Which DevTools endpoint to read cookies from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum DevtoolsMode {
@@ -214,7 +211,7 @@ fn dedicated(browser: BrowserKind, dir: &Path) -> Result<Vec<Cookie>> {
         ),
         Some(cdp::Stop::TimedOut) => bail!(
             "{name} did not answer within {} seconds.\n{}",
-            ANSWER.as_secs(),
+            cdp::ANSWER.as_secs(),
             b.stderr_tail()
         ),
         None => {}
@@ -227,7 +224,7 @@ fn dedicated(browser: BrowserKind, dir: &Path) -> Result<Vec<Cookie>> {
 /// the target's (`select_cookies`) and drops the rest.
 fn read_cookies(session: &mut cdp::Session) -> Result<Vec<Cookie>> {
     // `Network.getCookies` would narrow this to one URL, but the browser target lacks it.
-    let result = session.call("Storage.getCookies", json!({}), ANSWER)?;
+    let result = session.call("Storage.getCookies", json!({}), cdp::ANSWER)?;
     let list = result["cookies"]
         .as_array()
         .context("Storage.getCookies returned no cookie list")?;
