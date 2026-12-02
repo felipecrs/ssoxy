@@ -17,8 +17,8 @@ const SITES = {
     session: '__Host-GCP_IAP_AUTH_TOKEN_LAB',
     logout: '/oauth2/sign_out',
   },
-  // Grafana's own SSO login: the session is grafana_session.
-  sso: { url: 'https://grafana.lab.test', session: 'grafana_session', logout: '/logout' },
+  // Grafana's own SSO login, under a sub path: the session is grafana_session.
+  sso: { url: 'https://grafana.lab.test/grafana', session: 'grafana_session', logout: '/logout' },
 };
 const ROTATION_SECS = 120; // GF_AUTH_TOKEN_ROTATION_INTERVAL_MINUTES in compose.yaml
 
@@ -158,10 +158,10 @@ class Page {
     return this.eval('location.href').catch(() => '');
   }
 
-  /** The app's own view of the session: /api/user as the page's JavaScript would ask. */
-  status(path = '/api/user') {
+  /** The site's own view of the session: its /api/user as the page's JavaScript would ask. */
+  status(site) {
     return this.eval(
-      `fetch(${JSON.stringify(path)}, {headers: {'X-Requested-With': 'XMLHttpRequest'}}).then(r => r.status)`,
+      `fetch(${JSON.stringify(`${site.url}/api/user`)}, {headers: {'X-Requested-With': 'XMLHttpRequest'}}).then(r => r.status)`,
     ).catch(() => 0);
   }
 }
@@ -187,7 +187,7 @@ async function login(page, site) {
         )
         .catch(() => false);
       asked ||= submitted;
-    } else if (href.startsWith(site.url) && (await page.status()) === 200) {
+    } else if (href.startsWith(site.url) && (await page.status(site)) === 200) {
       return asked;
     }
   }
@@ -261,6 +261,9 @@ async function grafanaMcp(site) {
     close: () => client.close(),
   };
 }
+
+/** How many times ssoxy rotated Grafana's session token, from its stderr. */
+const rotations = (mcp) => mcp.stderr().match(/rotated Grafana's session token/g)?.length ?? 0;
 
 const alive = (pid) => {
   try {
@@ -418,8 +421,9 @@ async function sessionCookies(site) {
 /**
  * Grafana rotates grafana_session from the client: once the token is older than the rotation
  * interval, API calls get 401 `session.token.rotate` until something calls
- * POST /api/user/auth-tokens/rotate. With the browser closed nothing does, so ssoxy must.
- * TODO: expect a pass once https://github.com/felipecrs/ssoxy/issues/27 is fixed.
+ * POST <sub path>/api/user/auth-tokens/rotate. With the browser closed nothing does, so ssoxy must.
+ * Whether the browser, which kept the token from before ssoxy's two rotations, is still logged in
+ * is recorded, not checked: Grafana keeps only the token before the current one.
  */
 async function rotationBrowserClosed(site) {
   const page = await browser.page();
@@ -438,6 +442,8 @@ async function rotationBrowserClosed(site) {
       out[`afterInterval${round}`] = r.ok ? 'works' : `fails: ${r.text.slice(0, 160)}`;
       log(`  after ${round} interval(s): ${out[`afterInterval${round}`]}`);
     }
+    out.ssoxyRotations = rotations(mcp);
+    log(`  ssoxy rotated the token ${out.ssoxyRotations} time(s)`);
   } finally {
     await mcp.close();
   }
@@ -447,12 +453,15 @@ async function rotationBrowserClosed(site) {
   out.browserLoggedOut = await login(again, site);
   log(`  the browser ${out.browserLoggedOut ? 'had to log in again' : 'was still logged in'}`);
   check(out.afterInterval1 === 'works' && out.afterInterval2 === 'works', `ssoxy lost the session: ${JSON.stringify(out)}`);
+  check(out.ssoxyRotations >= 2, `ssoxy rotated ${out.ssoxyRotations} time(s), not on each interval`);
   return out;
 }
 
 /**
- * The browser stays open on a Grafana page, which rotates its own token, while ssoxy keeps calling.
- * Both must keep working.
+ * The browser stays open on a Grafana page, which rotates its own token, while ssoxy keeps calling
+ * and rotates its own copy, so each one's token keeps becoming the other's previous one. Both must
+ * keep working. Counts how often each rotated: the browser's distinct grafana_session values, and
+ * ssoxy's rotations.
  */
 async function rotationBrowserOpen(site, minutes = 5) {
   const page = await browser.page();
@@ -461,20 +470,25 @@ async function rotationBrowserOpen(site, minutes = 5) {
   await waitOnDisk(site);
   const mcp = await grafanaMcp(site);
   const out = { calls: 0, failures: [] };
+  const tokens = new Set(); // the browser's grafana_session values, never logged
   try {
     for (const end = Date.now() + minutes * 60_000; Date.now() < end; await sleep(20_000)) {
       const r = await mcp.call('search_dashboards', { query: 'SSO lab' });
       out.calls++;
+      tokens.add((await browser.cookies(site.url)).find((c) => c.name === site.session)?.value);
       if (!r.ok) out.failures.push(`${stamp()} ${r.text.slice(0, 120)}`);
       // Grafana's frontend rotates its own token on schedule; a logged-out tab ends on the login.
       const href = await page.href();
       if (!href.startsWith(site.url) || href.includes('/login')) out.failures.push(`${stamp()} the browser is at ${href}`);
     }
+    out.browserRotations = tokens.size - 1;
+    out.ssoxyRotations = rotations(mcp);
   } finally {
     await mcp.close();
   }
   out.browserLoggedOut = await login(page, site);
   log(`  ${out.calls} calls, ${out.failures.length} failures${out.failures.length ? `: ${out.failures.join(' | ')}` : ''}`);
+  log(`  the browser rotated its token ${out.browserRotations} time(s), ssoxy ${out.ssoxyRotations}`);
   check(!out.failures.length && !out.browserLoggedOut, `rotation broke a session: ${JSON.stringify(out)}`);
   return out;
 }
@@ -502,14 +516,14 @@ async function waitForLab() {
     throw new Error(`${url} never came up`);
   };
   await ready('https://dex.lab.test/dex/.well-known/openid-configuration', (s) => s === 200);
-  await ready('https://grafana.lab.test/api/health', (s) => s === 200);
+  await ready('https://grafana.lab.test/grafana/api/health', (s) => s === 200);
   await ready('https://grafana-iap.lab.test/api/health', (s) => s === 401);
   // Grafana answers before its datasource plugins are registered, so ask each datasource's health
   // directly, as the built-in admin over the internal port.
   const admin = { Authorization: `Basic ${btoa('admin:admin')}` };
-  for (const grafana of ['grafana', 'grafana-iap'])
+  for (const grafana of ['http://grafana:3000/grafana', 'http://grafana-iap:3000'])
     for (const uid of ['prometheus', 'testdata'])
-      await ready(`http://${grafana}:3000/api/datasources/uid/${uid}/health`, (s) => s === 200, admin);
+      await ready(`${grafana}/api/datasources/uid/${uid}/health`, (s) => s === 200, admin);
   // query_prometheus needs a first scrape.
   await ready('http://prometheus:9090/api/v1/query?query=up', (s) => s === 200);
   for (let i = 0; i < 60; i++) {

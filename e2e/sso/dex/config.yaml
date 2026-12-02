@@ -26,4 +26,4 @@ staticClients:
     name: Grafana
     secret: lab-grafana-secret
     redirectURIs:
-      - https://grafana.lab.test/login/generic_oauth
+      - https://grafana.lab.test/grafana/login/generic_oauth
