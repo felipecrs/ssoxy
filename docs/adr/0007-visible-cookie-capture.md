@@ -275,8 +275,9 @@ So ssoxy works around the browser's copy:
   as dockur sets it up and with UAC turned on, so the deletion was measured on a desktop instead
   ([below](#clipboard-history-on-a-desktop)). It records once Suggested actions is off (`Disabled`
   = 1 under `HKCU\Software\Microsoft\Windows\CurrentVersion\SmartActionPlatform\SmartClipboard`;
-  measured on two fresh boots of build 26100.1742, with history on and nothing else changed). The
-  e2e image does not set it yet.
+  measured on two fresh boots of build 26100.1742, with history on and nothing else changed).
+  `e2e/logon.ps1` now sets both, and each Windows e2e case fails if history gained an entry during
+  the run or ssoxy warned about it ([Verification](#verification)).
 - Its own sentinel writes carry the marker, so they never show up in history, the cloud clipboard or
   a clipboard manager.
 
@@ -345,7 +346,8 @@ looks for two seconds, as before: under load a recorded copy took up to 1.7 s to
 browser busy loading a page or recording a reload is not measured, and an entry history lists
 after the wait stays in Win+V without a warning. The longer wait costs about 0.9 s, and only on
 calls where history never recorded the copy (2.2 s against 1.3 s with a one-second wait, 3 runs
-each). The browser's own copy is not measured: that needs keystrokes on the desktop.
+each). Chrome's own copy is checked in the VM's e2e cases ([Verification](#verification)), but
+its timing is not measured.
 
 ## What it captures, and what it does not
 
@@ -593,9 +595,13 @@ differences:
   or the row never turned up within the timeout. The case now fetches twice a second, a page
   polling its API.
 - Not exercised: a hidden Type column (the error that says how to show it again) and a cell that
-  goes stale between finding it and opening its menu (the retry). The clipboard-history deletion
-  was not watched with the browser's own copy: the VM's history records nothing, and the desktop
-  measurements ([above](#clipboard-history-on-a-desktop)) used a clipboard-only probe.
+  goes stale between finding it and opening its menu (the retry).
+- In the VM, with history on, each `ssoxy-ui` and `ssoxy-capture` case lists history afterwards
+  and fails on any entry added during the run or a warning about it. To check that this can fail,
+  a local run used a build whose `forget_in_history` returned at once: 1 of the 3 DevTools
+  commands copied stayed in Win+V and failed its case (`a_browser_with_no_session_...`); the
+  other copies, 3 URLs, 3 bodies and 2 commands, were cleared before history read them. The
+  normal build passed all 9 cases, the check included.
 
 ## Sources
 

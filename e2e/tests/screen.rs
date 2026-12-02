@@ -79,6 +79,8 @@ fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
     } else {
         cmd.arg("--attach");
     }
+    #[cfg(windows)]
+    let since = std::time::SystemTime::now();
     let out = cmd
         .args([
             "--token-env",
@@ -106,6 +108,8 @@ fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
         "--- probe stdout ({host} {path}) ---\n{}",
         String::from_utf8_lossy(&out.stdout)
     );
+    #[cfg(windows)]
+    assert_history_clean(since, &out.stderr);
     out
 }
 
@@ -239,6 +243,63 @@ fn foreground(pid: u32) {
         std::thread::sleep(Duration::from_millis(500));
     }
     panic!("could not bring Chrome to the foreground for the attach-mode read");
+}
+
+/// Fail if ssoxy warned about clipboard history (Win+V), or if history kept an entry added since
+/// `since`, taken before the run. ssoxy deletes the browser's copies it read (the URL it typed, the
+/// body, the DevTools command) from history; e2e/logon.ps1 turns history on, and nothing else in
+/// the VM copies, so an entry added since is one ssoxy left there.
+#[cfg(windows)]
+fn assert_history_clean(since: std::time::SystemTime, stderr: &[u8]) {
+    let stderr = String::from_utf8_lossy(stderr);
+    assert!(
+        !stderr.contains("clipboard history (Win+V)"),
+        "ssoxy warned about clipboard history:\n{stderr}"
+    );
+    // WinRT's Clipboard refuses a multithreaded apartment, so this lists it on a thread of its own.
+    let left = std::thread::spawn(move || history_since(since))
+        .join()
+        .expect("list clipboard history");
+    assert!(
+        left.is_empty(),
+        "clipboard history (Win+V) kept {} entries from the run:\n{left:#?}",
+        left.len()
+    );
+}
+
+/// The texts of the clipboard history entries added at or after `since`. Call it on a new thread.
+#[cfg(windows)]
+fn history_since(since: std::time::SystemTime) -> Vec<String> {
+    use windows::ApplicationModel::DataTransfer::{Clipboard, ClipboardHistoryItemsResultStatus};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: makes this new thread a single-threaded apartment; no COM object exists on it yet.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+        .ok()
+        .expect("enter a single-threaded apartment");
+    assert!(
+        Clipboard::IsHistoryEnabled().expect("ask whether clipboard history is on"),
+        "clipboard history is off, so nothing checks what ssoxy leaves there; e2e/logon.ps1 turns it on"
+    );
+    // History stamps entries in 100 ns ticks since 1601.
+    let since = since.duration_since(std::time::UNIX_EPOCH).unwrap();
+    let since = 116_444_736_000_000_000 + (since.as_nanos() / 100) as i64;
+    let history = Clipboard::GetHistoryItemsAsync()
+        .and_then(|listing| listing.join())
+        .expect("list clipboard history");
+    assert_eq!(
+        history.Status().expect("read the listing's status"),
+        ClipboardHistoryItemsResultStatus::Success
+    );
+    history
+        .Items()
+        .expect("read the history entries")
+        .into_iter()
+        .filter(|item| item.Timestamp().is_ok_and(|t| t.UniversalTime >= since))
+        .map(|item| {
+            let text = item.Content().and_then(|c| c.GetTextAsync()?.join());
+            text.map_or_else(|e| format!("(no text: {e})"), |t| t.to_string())
+        })
+        .collect()
 }
 
 /// Where [`start_chrome`] keeps Chrome's stderr, inside the profile.
