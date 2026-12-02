@@ -53,7 +53,8 @@ impl Found {
 /// A method that supplies the cookies to send to a target. Implemented per method (method 1 reads
 /// the browser store; method 3 will read DevTools); core replays whatever it returns. Blocking
 /// (DB read + decryption): core calls it from a blocking thread. Return a [`NoCookies`] error when
-/// there is simply no session yet, so core can open the login page instead of failing hard.
+/// there is simply no session yet, so core can open the login page instead of failing hard, and a
+/// [`NotReady`] one when the browser it reads through is not running.
 pub trait CookieSource: Send + Sync + 'static {
     fn load(&self, target: &Url) -> Result<Found>;
 
@@ -98,6 +99,20 @@ impl std::fmt::Display for NoCookies {
 }
 
 impl std::error::Error for NoCookies {}
+
+/// The source cannot read yet, though nothing is set up wrong: the browser it reads through is not
+/// running, as when ssoxy starts with the desktop session before the browser. Core starts the
+/// command anyway and reads again on a request, as for [`NoCookies`], but opens no login page.
+#[derive(Debug)]
+pub struct NotReady(pub String);
+
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotReady {}
 
 /// RFC 6265 request-selection over an arbitrary cookie set: the cookies the browser would attach to
 /// a top-level request to `target`. Pure and deterministic — the unit-tested core of every cookie

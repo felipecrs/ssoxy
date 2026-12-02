@@ -4,7 +4,7 @@
 use crate::{
     ask,
     config::RunArgs,
-    cookie::{Cookie, CookieSource, Found, NoCookies},
+    cookie::{Cookie, CookieSource, Found, NoCookies, NotReady},
     expiry::login,
     notify, proxy,
     takeover::Declined,
@@ -98,7 +98,8 @@ fn signed_out_notice(why: &anyhow::Error, args: &RunArgs) -> String {
 
 /// Run a command against a loopback proxy that replays the cookies `source` supplies. The startup
 /// read prints which profile was used and the cookie names (never values); with no session it
-/// opens the login page and starts the command anyway, unless the source says not to. Returns the
+/// opens the login page and starts the command anyway, unless the source says not to, and with the
+/// source's browser not running ([`NotReady`]) it starts the command and opens nothing. Returns the
 /// process exit code.
 pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>) -> Result<u8> {
     notify::init(args.notify);
@@ -123,9 +124,10 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     // failure (a locked store, a keychain prompt, an unknown profile) needs a fix the login page
     // does not bring, so it stops ssoxy here.
     // With dialogs on, the proxy guides a signed-out user once it runs; this is the notice for a
-    // dialog that could not show. A declined read starts the jar empty as well.
+    // dialog that could not show. A declined read starts the jar empty as well, and so does a
+    // source whose browser is not running yet.
     let mut sign_in = None;
-    let mut declined = None;
+    let mut startup = None;
     let seed = {
         let s = source.clone();
         let t = target.clone();
@@ -171,7 +173,15 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
             // ask again on a request.
             Err(e) if e.is::<Declined>() => {
                 eprintln!("ssoxy: {e:#}. The command runs meanwhile.");
-                declined = Some(e.to_string());
+                startup = Some(Refresh::Declined(e.to_string()));
+                Vec::new()
+            }
+            // The browser is not running yet, as when ssoxy starts with the desktop session before
+            // it. Logging in is not the fix, so open nothing: a request reads again, and until the
+            // browser is up its 401 says to start it.
+            Err(e) if e.is::<NotReady>() => {
+                eprintln!("ssoxy: {e:#}. {MEANWHILE}");
+                startup = Some(Refresh::Failed(notify::first_line(&e)));
                 Vec::new()
             }
             Err(e) => return Err(e),
@@ -179,8 +189,8 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     };
 
     let mut upstream = CookieReplayUpstream::new(target, seed, source)?;
-    if let Some(why) = declined {
-        upstream = upstream.started(Refresh::Declined(why)).await;
+    if let Some(outcome) = startup {
+        upstream = upstream.started(outcome).await;
     }
     serve(args, upstream, sign_in).await
 }

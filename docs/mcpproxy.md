@@ -28,11 +28,9 @@ Tested with mcpproxy 0.76.0 and ssoxy 0.4.1.
    mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-extension
    ```
 
-   The extension method needs the browser running when mcpproxy starts the server. The tray
-   starts mcpproxy when you sign in to Windows, usually before your browser, so the server fails
-   with `could not reach the ssoxy browser extension`, and mcpproxy retries it at intervals of up
-   to about 5 minutes. Once the browser is up, restart the server from the tray, or with
-   `mcpproxy upstream restart <name>`, instead of waiting.
+   The tray starts mcpproxy when you sign in to Windows, usually before your browser. The server
+   starts anyway, and its tool calls fail with `could not reach the ssoxy browser extension` until
+   you start the browser. The next call after that works, with no restart.
 
 2. Check that mcpproxy can find the command, as described in
    [Finding the command](#finding-the-command).
@@ -217,7 +215,7 @@ that explains it, such as `command not found`, so read the log too.
 | `exec ssoxy-cookies failed: No such file or directory`, or the same for `ssoxy-extension` | Add `"isolation": { "mode": "none" }`. |
 | `mise ERROR No version is set for shim`, or `is not provided by the active` | Install with `mise use -g`, and pass your `MISE_*` variables in `env`. |
 | `Failed to resolve secret reference` (in mcpproxy's own log, `main.log`) | A variable named in the server's `env` isn't set where mcpproxy runs. Remove it from `env`. |
-| `could not reach the ssoxy browser extension` | Start the browser that has the extension, then restart the server. |
+| `could not reach the ssoxy browser extension` | Start the browser that has the extension, then retry. |
 | `ssoxy: the session for … expired; log in at …` | Log in at that address in the browser ssoxy reads, then wait about 30 seconds with `ssoxy-cookies`. |
 
 Restart a server from the tray or the Web UI, or with `mcpproxy upstream restart grafana`. mcpproxy

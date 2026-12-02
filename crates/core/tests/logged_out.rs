@@ -3,7 +3,7 @@
 use anyhow::Result;
 use clap::Parser;
 use ssoxy_core::config::RunArgs;
-use ssoxy_core::cookie::{Cookie, CookieSource, Found, NoCookies};
+use ssoxy_core::cookie::{Cookie, CookieSource, Found, NoCookies, NotReady};
 use ssoxy_core::upstream::CookieReplayUpstream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -156,4 +156,50 @@ async fn starts_the_command_when_logged_out_and_stops_on_other_errors() {
     assert!(err.to_string().contains("locked"), "{err:#}");
     let err = run(Arc::new(Stops)).await.unwrap_err();
     assert!(err.is::<NoCookies>(), "{err:#}");
+}
+
+#[tokio::test]
+async fn starts_the_command_before_the_browser() {
+    /// A source whose browser is not running.
+    struct Closed;
+    impl CookieSource for Closed {
+        fn load(&self, _: &Url) -> Result<Found> {
+            Err(NotReady("could not reach the browser: start it".into()).into())
+        }
+    }
+    let state = tempfile::tempdir().unwrap();
+    let me = std::env::current_exe().unwrap();
+    let command = [
+        me.to_str().unwrap(),
+        "--exact",
+        "request_through_ssoxy",
+        "--ignored",
+    ];
+    let code = ssoxy_core::run::run_with_cookie_source(
+        args("https://app.test", state.path(), &command),
+        Arc::new(Closed),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0, "the command's request got another answer");
+}
+
+/// The command `starts_the_command_before_the_browser` runs: a request through ssoxy, whose 401
+/// says to start the browser, not to log in.
+#[tokio::test]
+#[ignore = "runs as the command of starts_the_command_before_the_browser"]
+async fn request_through_ssoxy() {
+    let (Ok(site), Ok(token)) = (std::env::var("SITE"), std::env::var("SSOXY_TOKEN")) else {
+        return;
+    };
+    let resp = reqwest::Client::new()
+        .get(format!("{site}/api"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("start it"), "{body}");
+    assert!(!body.contains("log in"), "{body}");
 }

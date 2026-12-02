@@ -140,7 +140,8 @@ impl CookieReplayUpstream {
         })
     }
 
-    /// The startup read's outcome, when it was not what the seed says: the user declined it.
+    /// The startup read's outcome, when it was not what the seed says: the user declined it, or
+    /// the source's browser was not running.
     pub(crate) async fn started(self, outcome: Refresh) -> Self {
         *self.last_refresh.lock().await = Some((Instant::now(), outcome));
         self

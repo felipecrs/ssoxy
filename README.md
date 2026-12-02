@@ -537,6 +537,11 @@ The popup says whether ssoxy is connected. Only one browser profile can serve ss
 the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
 within a minute of the fix.
 
+If the browser isn't running yet, `ssoxy-extension run` starts the command anyway and opens
+nothing. Until the browser is up, the command's requests get `401` with a message to start it, and
+the first request after that reads your session, with no restart. An MCP host that starts its
+servers when you sign in, before your browser, keeps the server.
+
 To update the extension after an upgrade, run `ssoxy-extension install --browser <browser>` again
 and click the extension's reload button on the extensions page. The host itself keeps working
 across mise upgrades, because the registration points at mise's `global` or `latest` link and not
