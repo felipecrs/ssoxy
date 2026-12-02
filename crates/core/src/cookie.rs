@@ -54,7 +54,8 @@ pub trait CookieSource: Send + Sync + 'static {
     }
 
     /// The least time between two reads, the one at startup included: within it, core reuses the
-    /// last read's outcome. A source whose read costs the user something asks for more.
+    /// last read's outcome, except that a session read before the failed request went out counts
+    /// as logged out. A source whose read costs the user something asks for more.
     fn reread_after(&self) -> Duration {
         REREAD_AFTER
     }

@@ -164,7 +164,7 @@ impl Upstream for CookieReplayUpstream {
         let mut last = Arc::clone(&self.last_refresh).lock_owned().await;
         let gap = self.source.reread_after();
         if let Some((when, outcome)) = &*last
-            && when.elapsed() < gap
+            && let Some(left) = gap.checked_sub(when.elapsed()).filter(|l| !l.is_zero())
         {
             // Cookies read before the request went out are the ones it failed with: resending it
             // would only fail again.
@@ -172,15 +172,15 @@ impl Upstream for CookieReplayUpstream {
                 Refresh::Renewed if *when <= sent => Refresh::LoggedOut,
                 other => other.clone(),
             };
-            // A user who just logged in would otherwise retry in vain until the gap is over.
-            if outcome != Refresh::Renewed && gap > REREAD_AFTER {
-                let ago = when.elapsed().as_secs();
+            // A user who just logged in would otherwise retry in vain until the gap is over. A
+            // failed read has another fix, printed beside it.
+            if outcome == Refresh::LoggedOut && gap > REREAD_AFTER {
                 eprintln!(
-                    "ssoxy: the session for {} was read {ago}s ago, and this method reads it at \
-                     most once every {}s; log in, then retry in {}s",
+                    "ssoxy: this method reads the session for {} at most once every {}s; log in, \
+                     then retry in {}s",
                     self.target_origin,
                     gap.as_secs(),
-                    gap.as_secs() - ago
+                    left.as_millis().div_ceil(1000)
                 );
             }
             return outcome;
