@@ -144,7 +144,7 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
     }
     Err(NoCookies(format!(
         "no {browser} profile has cookies for {host}. Log in to {target} in {browser}, then \
-         run ssoxy again.\n{checked}"
+         try again.\n{checked}"
     ))
     .into())
 }

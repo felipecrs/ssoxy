@@ -72,13 +72,13 @@ pub fn load_for(target: &Url, browser: BrowserKind, mode: DevtoolsMode) -> Resul
         DevtoolsMode::Running => (
             format!("the running {name} (the profile it started with)"),
             running(browser)?,
-            format!("Log in to {target} in {name}, then run ssoxy again."),
+            format!("Log in to {target} in {name}, then try again."),
         ),
         DevtoolsMode::Dedicated => {
             let dir = dedicated_dir(browser)?;
             let again = format!(
                 "Log in to {target} in the window that opens (or with `ssoxy-devtools login \
-                 {target} --browser {}`), close the window, then run ssoxy again.",
+                 {target} --browser {}`), close the window, then try again.",
                 flag(browser)
             );
             if !dir.exists() {

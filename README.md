@@ -57,9 +57,15 @@ ssoxy stops before it starts the command, with an error that says what to do, wh
   command would never reach the proxy. The match is exact: `https://app.example.org` is
   replaced in `https://app.example.org/api`, and left alone in
   `https://app.example.org.evil.net` and `https://app.example.org:8443`;
-- the browser has no cookies for the site, its cookie store cannot be read, or more than one
-  of its profiles has cookies for the site (choose one with `--profile`). The error lists
-  every profile it checked.
+- the browser's cookie store cannot be read, or more than one of its profiles has cookies for
+  the site (choose one with `--profile`). The error lists every profile it checked.
+
+When the browser has no session for the site yet, ssoxy opens the login page, tells you so, and
+starts the command anyway. Until you log in, ssoxy answers the command's requests with `401`
+instead of sending them without your cookies, and the first request after you log in goes
+through, with no restart. An MCP host then lists the server as connected instead of failed: hosts
+give a server little time to start (Claude Code 30 seconds), often less than a login through SSO
+takes. `ssoxy-capture` still stops instead, because each read of the session takes the keyboard.
 
 To see which cookies would be sent, names only:
 
@@ -116,8 +122,9 @@ those, because it sends only your cookies.
 An MCP host usually hides ssoxy's stderr, so ssoxy also shows a desktop notification when you need
 to know something:
 
-- when you must act: it stopped (with the fix, such as logging in or quitting the browser), your
-  session expired and it opened the login page, re-reading your session failed for another reason
+- when you must act: it stopped (with the fix, such as logging in or quitting the browser), it found no session
+  at start or your session expired and it opened the login page, re-reading your session failed for
+  another reason
   (with the fix, once a minute across all ssoxy processes), the browser asks you to allow remote
   debugging, or `ssoxy-browser` lost the browser;
 - before `ssoxy-ui` or `ssoxy-capture` takes the keyboard, 5 seconds ahead so you can let go, and
@@ -160,6 +167,11 @@ It sets `Host`, `Origin` and `Referer` to the site, because many apps check them
 cookie-authenticated writes, and it turns `Location` headers that point at the site back
 into local URLs. Response bodies stream through, so SSE, long polling and streamable HTTP
 MCP work.
+
+Behind a corporate proxy, ssoxy's own requests to the site follow `HTTPS_PROXY` and `NO_PROXY`.
+For the command, ssoxy adds `127.0.0.1` and `localhost` to `NO_PROXY` and `no_proxy`, after any
+hosts already there, so an HTTP client that uses a proxy (from those variables, the Windows
+Internet settings or npm's configuration) reaches the local proxy directly.
 
 When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
 the server's status, and opens the login page and shows a [notification](#notifications), once
@@ -264,9 +276,14 @@ without starting anything.
 
 | Code | Meaning |
 |------|---------|
-| the command's own code | the command exited on its own |
+| the command's own code | the command exited on its own (on Windows, all 32 bits of it) |
 | `128` + signal number | the command was killed by a signal (Linux and macOS) |
 | `70` | ssoxy failed before or while running the command (details on stderr) |
+| `2` | the arguments to ssoxy are wrong (usage on stderr) |
+
+To stop, ssoxy passes `SIGTERM` on to the command, as MCP hosts send it, and kills the command if it
+is still running 5 seconds later. On Ctrl-C the terminal has already signalled the command too. On
+Windows the command, and anything it started, ends when ssoxy ends, even when ssoxy is killed.
 
 ## Install
 

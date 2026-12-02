@@ -88,6 +88,12 @@ impl CookieSource for CaptureSource {
     fn open_login(&self, login_url: &Url) {
         capture::open_login(&self.opts, login_url);
     }
+
+    /// Every read takes the keyboard, so with no session at start ssoxy stops (ADR 0007) rather
+    /// than run a command whose requests would capture again.
+    fn start_logged_out(&self) -> bool {
+        false
+    }
 }
 
 /// The done report: the takeaway first, since a notification cuts long text, then the cookie names,

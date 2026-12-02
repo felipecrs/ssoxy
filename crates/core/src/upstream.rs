@@ -125,6 +125,18 @@ impl Upstream for CookieReplayUpstream {
         let upstream_url = format!("{}{}", self.target_origin, req.path_and_query);
         let cookie_header = {
             let jar = self.jar.lock().unwrap();
+            if jar.names().is_empty() {
+                // No session yet (ssoxy started logged out) or every cookie expired. Never go out
+                // without one: some sites answer anonymous calls with 200. The 401 sends the proxy
+                // down its expiry path: read the session again and retry, or ask for a login.
+                return Ok(UpstreamResponse {
+                    status: StatusCode::UNAUTHORIZED,
+                    headers: HeaderMap::new(),
+                    body: BodyExt::boxed(
+                        http_body_util::Empty::new().map_err(|e| -> BoxErr { match e {} }),
+                    ),
+                });
+            }
             jar.header_for(&self.target_url_for(&req.path_and_query))
         };
 

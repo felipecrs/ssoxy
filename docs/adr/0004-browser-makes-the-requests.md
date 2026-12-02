@@ -41,7 +41,7 @@ through its `DevToolsActivePort` file. At startup ssoxy:
 3. attaches (`Target.attachToTarget` with `flatten: true`) to a tab already open on the
    target's origin, or opens one there in the background (`Target.createTarget` with
    `background: true`) and waits for it to load. If that tab ends up on another origin,
-   usually a login page, ssoxy stops as it does when there are no cookies.
+   usually a login page, ssoxy stops with a not-logged-in error.
 
 Then, for each request the command sends to the proxy, ssoxy calls `Runtime.evaluate` in
 that tab with `awaitPromise` and `returnByValue`. The expression runs `fetch(url, {method,

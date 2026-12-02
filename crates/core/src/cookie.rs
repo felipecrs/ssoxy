@@ -52,6 +52,12 @@ pub trait CookieSource: Send + Sync + 'static {
     fn open_login(&self, login_url: &Url) {
         let _ = open::that(login_url.as_str());
     }
+
+    /// Whether core starts the command when the first read finds no session, answering 401 until a
+    /// later read finds one. A source whose every read is a burden on the user can stop instead.
+    fn start_logged_out(&self) -> bool {
+        true
+    }
 }
 
 /// No profile had cookies for the target and nothing failed to read: the user is not logged in.

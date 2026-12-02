@@ -334,11 +334,70 @@ fn forwards_shutdown_signal_to_child() {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    // ssoxy caught SIGTERM, SIGKILLed the sleeping child, and exited 128+SIGKILL.
+    // ssoxy caught SIGTERM and passed it on, the child died of it, and ssoxy exited 128+SIGTERM.
     assert_eq!(
         status.code(),
-        Some(128 + libc::SIGKILL),
+        Some(128 + libc::SIGTERM),
         "exit code: {:?}",
         status.code()
+    );
+}
+
+/// `ssoxy run <up> --env SSOXY_PROBE_URL=<up> <REQUIRED> -- <command>`
+#[cfg(windows)]
+fn run_command(up: &common::FakeUpstream, command: &[&str]) -> Command {
+    let target = up.origin();
+    let mut cmd = Command::new(BIN);
+    cmd.args([
+        "run",
+        &target,
+        "--env",
+        &format!("SSOXY_PROBE_URL={target}"),
+    ])
+    .args(REQUIRED)
+    .arg("--")
+    .args(command)
+    .env("SSOXY_NOTIFY", "never")
+    .stdin(Stdio::null());
+    cmd
+}
+
+#[cfg(windows)]
+#[test]
+fn passes_on_exit_codes_wider_than_a_byte() {
+    let up = common::start();
+    // 256 would truncate to 0, a success; 0xC0000409 is what a crashed process exits with.
+    for code in [256, 0xC0000409_u32 as i32] {
+        let status = run_command(&up, &["cmd", "/d", "/c", &format!("exit {code}")])
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(code));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn killing_ssoxy_kills_the_command() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::time::Duration;
+    let up = common::start();
+    let mut ssoxy = run_command(&up, &[BIN, "probe", "--sleep-secs", "60"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(ssoxy.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "SLEEPING");
+    // TerminateProcess, as an MCP host stops a server. The child shares ssoxy's stdout, so the pipe
+    // reaches its end only once the child is gone too.
+    ssoxy.kill().unwrap();
+    ssoxy.wait().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(stdout.read_to_end(&mut Vec::new()).is_ok()));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)),
+        Ok(true),
+        "the command outlived ssoxy"
     );
 }
