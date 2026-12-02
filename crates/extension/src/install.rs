@@ -4,7 +4,9 @@
 use crate::{EXTENSION_ID, HOST_NAME};
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
-use ssoxy_core::{browser, config::BrowserKind};
+#[cfg(unix)]
+use ssoxy_core::browser::default_user_data_dir;
+use ssoxy_core::{browser::scheme, config::BrowserKind};
 use std::path::{Path, PathBuf};
 
 /// The extension, built into the binary so a release needs nothing else.
@@ -45,14 +47,14 @@ impl HostBrowser {
     }
 
     fn extensions_page(self) -> String {
-        format!("{}://extensions", browser::scheme(self.kind()))
+        format!("{}://extensions", scheme(self.kind()))
     }
 
     /// The manifest file: in the browser's `NativeMessagingHosts` directory on macOS and Linux;
     /// on Windows anywhere, so under ssoxy's own directory, with the registry pointing at it.
     fn manifest_path(self) -> Result<PathBuf> {
         #[cfg(unix)]
-        let dir = browser::default_user_data_dir(self.kind());
+        let dir = default_user_data_dir(self.kind());
         #[cfg(windows)]
         let dir = dirs::data_local_dir().map(|d| d.join("ssoxy").join(self.name()));
         let dir = dir.context("could not find this user's home directory")?;

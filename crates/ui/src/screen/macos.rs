@@ -554,6 +554,7 @@ fn wait_for_stable_title(target: &Url, pid: i32, deadline: Instant) -> Option<St
 }
 
 /// First existing executable for `kind` in `/Applications` or `~/Applications`.
+// Ignores SSOXY_BROWSER_PATH: browser_pids finds the browser by its standard app name only.
 fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
     ssoxy_core::browser::install_locations(kind)
         .into_iter()

@@ -547,6 +547,7 @@ pub fn launch(kind: BrowserKind, user_data_dir: Option<&Path>) -> Result<Child> 
 }
 
 /// The browser's launcher on `PATH` (see [`ssoxy_core::browser::linux_launchers`]).
+// Ignores SSOXY_BROWSER_PATH: the browser is found by its app_name and exe_names only.
 pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
     ssoxy_core::browser::install_locations(kind)
         .into_iter()

@@ -4,6 +4,7 @@
 use crate::{Browser, ConnectError, Stop};
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
+use ssoxy_core::browser::scheme;
 use ssoxy_core::config::BrowserKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,7 +17,6 @@ pub const ANSWER: Duration = Duration::from_secs(60);
 
 /// Hidden overrides for tests and unusual installs.
 pub const USER_DATA_DIR_ENV: &str = "SSOXY_USER_DATA_DIR";
-use ssoxy_core::browser::scheme;
 pub use ssoxy_core::browser::{BROWSER_PATH_ENV, executable};
 
 pub const REMOTE_DEBUGGING: &str = "RemoteDebuggingAllowed";

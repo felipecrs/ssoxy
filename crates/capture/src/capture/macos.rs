@@ -803,6 +803,7 @@ fn wait_for<T>(deadline: Instant, mut f: impl FnMut() -> Option<T>) -> Option<T>
 }
 
 /// First existing executable for `kind` in `/Applications` or `~/Applications`.
+// Ignores SSOXY_BROWSER_PATH: ui::browser_pids finds the browser by its standard app name only.
 fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
     ssoxy_core::browser::install_locations(kind)
         .into_iter()
