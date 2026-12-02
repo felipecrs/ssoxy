@@ -367,6 +367,7 @@ mise run check   # fmt, clippy and tests
 mise run build   # release binary
 mise run e2e     # screen-method end-to-end tests, in a Windows VM (macOS runs on CI)
 mise run e2e:wayland gnome   # the same tests in a GNOME (or kde) Wayland desktop container
+mise run e2e:sso   # Grafana's MCP server through ssoxy-cookies, behind SSO, in Docker containers
 ```
 
 The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods
