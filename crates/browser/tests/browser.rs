@@ -49,7 +49,7 @@ fn run_probe(up: &common::FakeUpstream, exe: &Path, dir: &Path, probe: &[&str]) 
     let env = format!("SSOXY_PROBE_URL={target}");
     #[rustfmt::skip]
     let mut args = vec![
-        "run", &target, "--browser", "chrome", "--token-env", "SSOXY_TOKEN",
+        "run", &target, "--browser", "chrome", "--env", "SSOXY_TOKEN={token}",
         "--no-open", "--env", &env, "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN",
     ];
     args.extend_from_slice(probe);
@@ -338,7 +338,7 @@ fn a_browser_that_quits_is_reported_once() {
     let env = format!("SSOXY_PROBE_URL={target}");
     #[rustfmt::skip]
     let args = [
-        "run", &target, "--browser", "chrome", "--token-env", "SSOXY_TOKEN", "--no-open",
+        "run", &target, "--browser", "chrome", "--env", "SSOXY_TOKEN={token}", "--no-open",
         "--env", &env, "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN", "--delay-secs", "3",
         "--concurrent", "3",
     ];

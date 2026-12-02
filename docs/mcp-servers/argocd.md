@@ -15,7 +15,7 @@ accounts only, and API tokens belong to accounts an admin sets up
       "command": "ssoxy-cookies",
       "args": [
         "run", "https://argocd.example.com", "--browser", "chrome",
-        "--token-env", "ARGOCD_API_TOKEN", "--env", "ARGOCD_BASE_URL=https://argocd.example.com", "--",
+        "--env", "ARGOCD_API_TOKEN={token}", "--env", "ARGOCD_BASE_URL=https://argocd.example.com", "--",
         "mise", "x", "npm:argocd-mcp", "--", "argocd-mcp", "stdio"
       ]
     }

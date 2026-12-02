@@ -100,8 +100,11 @@ impl McpArgs {
         Ok(RunArgs {
             // The whole URL, not just the origin, so cookies scoped to the endpoint's path are read.
             target: self.url.clone(),
-            env: vec![(URL_ENV.to_owned(), self.url.to_string())],
-            token_env: TOKEN_ENV.to_owned(),
+            env: vec![
+                (URL_ENV.to_owned(), self.url.to_string()),
+                (TOKEN_ENV.to_owned(), "{token}".to_owned()),
+            ],
+            removed_token_env: None,
             allow_anonymous: false, // the bridge sends the token on every request
             // The endpoint itself is no page to log in on.
             login_url: Some(self.login_url.unwrap_or(origin)),

@@ -55,7 +55,7 @@ Tested with mcpproxy 0.76.0 and ssoxy 0.4.1.
          "command": "ssoxy-cookies",
          "args": [
            "run", "https://grafana.example.org", "--browser", "chrome",
-           "--token-env", "GRAFANA_SERVICE_ACCOUNT_TOKEN",
+           "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
            "--env", "GRAFANA_URL=https://grafana.example.org", "--",
            "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
          ],
@@ -83,7 +83,7 @@ Tested with mcpproxy 0.76.0 and ssoxy 0.4.1.
          "command": "ssoxy-extension",
          "args": [
            "run", "https://grafana.example.org",
-           "--token-env", "GRAFANA_SERVICE_ACCOUNT_TOKEN",
+           "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
            "--env", "GRAFANA_URL=https://grafana.example.org", "--",
            "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
          ],

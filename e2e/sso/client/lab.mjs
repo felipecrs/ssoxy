@@ -20,7 +20,7 @@ const ARGOCD_APP = 'guestbook'; // argocd/init.sh
 const GRAFANA = {
   /** Whether the page is logged in, as its own JavaScript would see it, under the site's sub path. */
   loggedIn: async (page, site) => (await page.status(`${site.url}/api/user`)) === 200,
-  mcp: (url) => ['--token-env', 'GRAFANA_SERVICE_ACCOUNT_TOKEN', '--env', `GRAFANA_URL=${url}`, '--', 'mcp-grafana'],
+  mcp: (url) => ['--env', 'GRAFANA_SERVICE_ACCOUNT_TOKEN={token}', '--env', `GRAFANA_URL=${url}`, '--', 'mcp-grafana'],
   /** A cheap read, and what its answer contains when it works. */
   probe: ['search_dashboards', { query: 'SSO lab' }, 'sso-lab'],
   useTools: useGrafanaTools,
@@ -31,31 +31,30 @@ const ARGOCD = {
     page
       .eval(`fetch('/api/v1/session/userinfo').then(r => r.ok ? r.json() : {}).then(j => !!j.loggedIn)`)
       .catch(() => false),
-  mcp: (url) => ['--token-env', 'ARGOCD_API_TOKEN', '--env', `ARGOCD_BASE_URL=${url}`, '--', 'argocd-mcp', 'stdio'],
+  mcp: (url) => ['--env', 'ARGOCD_API_TOKEN={token}', '--env', `ARGOCD_BASE_URL=${url}`, '--', 'argocd-mcp', 'stdio'],
   probe: ['get_application', { applicationName: ARGOCD_APP }, 'argocd-example-apps'],
   useTools: useArgocdTools,
   ready: waitForArgocd,
 };
 
 const VAULT_TOKEN = 'lab-agent-token'; // vault/init.sh
-/** Vault's own token in VAULT_TOKEN, and ssoxy's per-run token in SSOXY_TOKEN. */
-const vaultEnv = (url, token = VAULT_TOKEN) => [
-  '--token-env', 'SSOXY_TOKEN', '--env', `VAULT_ADDR=${url}`, '--env', `VAULT_TOKEN=${token}`,
-];
 /**
  * Vault's clients send Vault's token in X-Vault-Token and never send Authorization, where ssoxy wants
  * its per-run token. Vault's Go client adds the headers of VAULT_HEADERS, a JSON object, to every
- * request, so this runs `command` with VAULT_HEADERS={"Authorization":"Bearer <ssoxy's token>"}.
- * TODO: drop the shell once https://github.com/felipecrs/ssoxy/issues/57 is fixed and released.
+ * request, so ssoxy's token goes there.
  */
-const withSsoxyToken = (command) => [
-  'sh', '-c', `VAULT_HEADERS=$(printf '{"Authorization":"Bearer %s"}' "$SSOXY_TOKEN") exec "$@"`, 'sh', ...command,
-];
+const VAULT_HEADERS = 'VAULT_HEADERS={"Authorization":"Bearer {token}"}';
+/** Vault's address and its own token, with no way to send ssoxy's token: Vault's clients as they are. */
+const vaultOnly = (url, token = VAULT_TOKEN) => ['--env', `VAULT_ADDR=${url}`, '--env', `VAULT_TOKEN=${token}`];
+/** The same with ssoxy's token in VAULT_HEADERS, as docs/mcp-servers/vault.md says. */
+const vaultEnv = (url, token = VAULT_TOKEN) => [...vaultOnly(url, token), '--env', VAULT_HEADERS];
+/** ssoxy's token in a variable Vault's clients never read, since ssoxy wants it somewhere. */
+const UNREAD_TOKEN = ['--env', 'SSOXY_TOKEN={token}'];
 const VAULT = {
   // Behind the IAP stand-in, Vault's own login is a token in the page's local storage: the
   // proxy's cookie is the session.
   loggedIn: async (page, site) => (await page.status(`${site.url}/v1/sys/health`)) === 200,
-  mcp: (url) => [...vaultEnv(url), '--', ...withSsoxyToken(['vault-mcp-server', 'stdio'])],
+  mcp: (url) => [...vaultEnv(url), '--', 'vault-mcp-server', 'stdio'],
   probe: ['read_secret', { mount: 'secret', path: 'lab/database' }, 'lab-db-password'],
   // Vault's client prints only the "errors" list of an error body, where ssoxy puts its message,
   // and `ssoxy-cookies mcp` answers with the message alone: the session_expired code shows in neither.
@@ -805,7 +804,7 @@ async function vaultCli(site) {
   const page = await browser.page();
   await login(page, site);
   await waitOnDisk(site);
-  const kv = (...args) => ssoxyRun(site, vaultEnv(site.url), withSsoxyToken(['vault', 'kv', ...args]));
+  const kv = (...args) => ssoxyRun(site, vaultEnv(site.url), ['vault', 'kv', ...args]);
 
   const got = await kv('get', '-format=json', 'secret/lab/database');
   check(got.code === 0 && got.stdout.includes('lab-db-password'), `vault kv get: ${outcome(got)}`);
@@ -819,8 +818,8 @@ async function vaultCli(site) {
   check(denied.code !== 0 && denied.stderr.includes('permission denied'), `vault kv get secret/admin/root: ${outcome(denied)}`);
   check(!/expired: log in/.test(denied.stderr), "ssoxy took Vault's permission denied for an expired session");
   log('  vault kv get, put and list worked');
-  // Without the VAULT_HEADERS shell, ssoxy refuses the call, and Vault's client prints why.
-  const refused = await ssoxyRun(site, vaultEnv(site.url), ['vault', 'kv', 'get', 'secret/lab/database']);
+  // Without VAULT_HEADERS, ssoxy refuses the call, and Vault's client prints why.
+  const refused = await ssoxyRun(site, [...vaultOnly(site.url), ...UNREAD_TOKEN], ['vault', 'kv', 'get', 'secret/lab/database']);
   log(`  without ssoxy's token: ${outcome(refused)}`);
   check(refused.stderr.includes('ssoxy: missing or wrong token'), `vault kv get without ssoxy's token: ${outcome(refused)}`);
 
@@ -829,7 +828,7 @@ async function vaultCli(site) {
   const loginArgs = ['vault', 'login', '-method=oidc', '-token-only', 'skip_browser=true'];
   const cli = spawn(
     'ssoxy-cookies',
-    ['run', site.url, '--browser', 'chromium', '--token-env', 'SSOXY_TOKEN', '--env', `VAULT_ADDR=${site.url}`, '--', ...withSsoxyToken(loginArgs)],
+    ['run', site.url, '--browser', 'chromium', '--env', `VAULT_ADDR=${site.url}`, '--env', VAULT_HEADERS, '--', ...loginArgs],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   );
   let stdout = '';
@@ -851,7 +850,7 @@ async function vaultCli(site) {
     cli.kill();
   }
   const token = stdout.trim();
-  const oidc = await ssoxyRun(site, vaultEnv(site.url, token), withSsoxyToken(['vault', 'kv', 'get', '-format=json', 'secret/lab/database']));
+  const oidc = await ssoxyRun(site, vaultEnv(site.url, token), ['vault', 'kv', 'get', '-format=json', 'secret/lab/database']);
   check(oidc.code === 0 && oidc.stdout.includes('lab-db-password'), `vault kv get with the OIDC token: ${outcome(oidc)}`);
   log('  vault login -method=oidc through ssoxy gave a token that reads the lab secrets');
 
@@ -874,12 +873,12 @@ async function vaultNoAuthorization(site) {
   const get = ['vault', 'kv', 'get', 'secret/lab/database'];
   const out = {};
   // ssoxy's token in VAULT_TOKEN, which Vault's clients send as X-Vault-Token.
-  out.cliTokenInVaultToken = outcome(await ssoxyRun(site, ['--token-env', 'VAULT_TOKEN', '--env', `VAULT_ADDR=${site.url}`], get));
+  out.cliTokenInVaultToken = outcome(await ssoxyRun(site, ['--env', 'VAULT_TOKEN={token}', '--env', `VAULT_ADDR=${site.url}`], get));
   // Vault's token in VAULT_TOKEN, and ssoxy's in a variable the CLI never reads.
-  out.cliVaultTokenAndSsoxyToken = outcome(await ssoxyRun(site, vaultEnv(site.url), get));
+  out.cliVaultTokenAndSsoxyToken = outcome(await ssoxyRun(site, [...vaultOnly(site.url), ...UNREAD_TOKEN], get));
   // The same, letting requests without Authorization through without the session.
-  out.cliAllowAnonymous = outcome(await ssoxyRun(site, ['--allow-anonymous', ...vaultEnv(site.url)], get));
-  const mcp = await appMcp({ ...site, app: { ...VAULT, mcp: (url) => [...vaultEnv(url), '--', 'vault-mcp-server', 'stdio'] } });
+  out.cliAllowAnonymous = outcome(await ssoxyRun(site, ['--allow-anonymous', ...vaultOnly(site.url), ...UNREAD_TOKEN], get));
+  const mcp = await appMcp({ ...site, app: { ...VAULT, mcp: (url) => [...vaultOnly(url), ...UNREAD_TOKEN, '--', 'vault-mcp-server', 'stdio'] } });
   try {
     const r = await mcp.call('read_secret', { mount: 'secret', path: 'lab/database' });
     out.mcpVaultTokenAndSsoxyToken = `${r.ok ? 'ok' : 'error'}: ${r.text.slice(0, 400)}`;
@@ -889,8 +888,8 @@ async function vaultNoAuthorization(site) {
   // The other way in: ssoxy's token as VAULT_ADDR's user info, which Go's HTTP client sends as Basic
   // auth. It works, but Vault's client writes the URL, user info and all, into each error.
   const inAddr = ['sh', '-c', 'VAULT_ADDR="http://ssoxy:$SSOXY_TOKEN@${VAULT_ADDR#http://}" exec "$@"', 'sh'];
-  out.cliTokenInAddr = outcome(await ssoxyRun(site, vaultEnv(site.url), [...inAddr, ...get]));
-  out.cliTokenInAddrDenied = outcome(await ssoxyRun(site, vaultEnv(site.url), [...inAddr, 'vault', 'kv', 'get', 'secret/admin/root']));
+  out.cliTokenInAddr = outcome(await ssoxyRun(site, [...vaultOnly(site.url), ...UNREAD_TOKEN], [...inAddr, ...get]));
+  out.cliTokenInAddrDenied = outcome(await ssoxyRun(site, [...vaultOnly(site.url), ...UNREAD_TOKEN], [...inAddr, 'vault', 'kv', 'get', 'secret/admin/root']));
   for (const [k, v] of Object.entries(out)) log(`  ${k}: ${v.replaceAll('\n', ' ')}`);
   return out;
 }

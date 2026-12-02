@@ -81,8 +81,8 @@ fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
     ];
     args.extend_from_slice(mode);
     args.extend_from_slice(&[
-        "--token-env",
-        "SSOXY_TOKEN",
+        "--env",
+        "SSOXY_TOKEN={token}",
         "--no-open",
         "--env",
         &probe_url,

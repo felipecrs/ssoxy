@@ -24,8 +24,8 @@ fn run(args: &[&str]) -> (Output, tempfile::TempDir) {
 const REQUIRED: [&str; 7] = [
     "--browser",
     "chrome",
-    "--token-env",
-    "SSOXY_TOKEN",
+    "--env",
+    "SSOXY_TOKEN={token}",
     "--no-open",
     "--seed-cookie",
     "s=1",
@@ -119,8 +119,8 @@ fn rewrites_target_url_in_child_args() {
         &target,
         "--browser",
         "chrome",
-        "--token-env",
-        "SSOXY_TOKEN",
+        "--env",
+        "SSOXY_TOKEN={token}",
         "--no-open",
         "--seed-cookie",
         "session=xyz",
@@ -210,6 +210,37 @@ fn requires_the_token_as_bearer_or_basic_and_strips_it() {
         "stdout: {}",
         stdout(&out)
     );
+}
+
+#[test]
+fn passes_the_token_inside_an_env_value() {
+    // Vault's clients send the headers in VAULT_HEADERS, which needs no shell to build.
+    let up = common::start();
+    let target = up.origin();
+    let url = format!("SSOXY_PROBE_URL={target}");
+    let (out, _s) = run(&[
+        "run",
+        &target,
+        "--browser",
+        "chrome",
+        "--no-open",
+        "--seed-cookie",
+        "s=1",
+        "--env",
+        &url,
+        "--env",
+        r#"VAULT_HEADERS={"Authorization":"Bearer {token}"}"#,
+        "--",
+        BIN,
+        "probe",
+        "--headers-env",
+        "VAULT_HEADERS",
+    ]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let (head, body) = parse(&out);
+    assert!(has(&head, "STATUS 200"), "head: {head:?} body: {body}");
+    let v: serde_json::Value = serde_json::from_str(body.trim()).unwrap();
+    assert_eq!(v["authorization"], "", "the token reached upstream");
 }
 
 #[test]

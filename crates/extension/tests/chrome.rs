@@ -146,7 +146,7 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let env = format!("SSOXY_PROBE_URL={target}");
     #[rustfmt::skip]
     let run = [
-        "run", &target, "--no-open", "--token-env", "SSOXY_TOKEN", "--env", &env,
+        "run", &target, "--no-open", "--env", "SSOXY_TOKEN={token}", "--env", &env,
         "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN", "--path", "/echo",
     ];
     let out = ssoxy(home.path(), &run);

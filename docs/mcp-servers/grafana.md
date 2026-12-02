@@ -14,7 +14,7 @@ such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2
       "command": "ssoxy-cookies",
       "args": [
         "run", "https://grafana.example.org", "--browser", "chrome",
-        "--token-env", "GRAFANA_SERVICE_ACCOUNT_TOKEN",
+        "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
         "--env", "GRAFANA_URL=https://grafana.example.org", "--",
         "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
       ]

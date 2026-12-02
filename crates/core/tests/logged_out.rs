@@ -23,8 +23,8 @@ fn args(target: &str, state: &std::path::Path, command: &[&str]) -> RunArgs {
     let mut argv = vec![
         "ssoxy",
         target,
-        "--token-env",
-        "SSOXY_TOKEN",
+        "--env",
+        "SSOXY_TOKEN={token}",
         "--env",
         &env,
         "--no-open",

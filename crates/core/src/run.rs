@@ -255,10 +255,11 @@ fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
     anyhow::anyhow!("could not find {program}{hint}")
 }
 
-/// Fail before starting the command if the target origin appears in neither the command's arguments
-/// nor any --env value, so the command would never reach the proxy. Public so a method that must
-/// touch the browser before [`run`] (the browser backend opens a consented connection first) can
-/// bail on a misconfigured command before prompting the user.
+/// Fail before starting the command if it could never use the proxy: the target origin appears in
+/// neither the command's arguments nor any --env value, or no --env value has [`TOKEN`] to give the
+/// command the per-run secret, or an argument has it. Public so a method that must touch the browser
+/// before [`run`] (the browser backend opens a consented connection first) can bail on a
+/// misconfigured command before prompting the user.
 pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
     let origin = args.target.origin().ascii_serialization();
     let hits: usize = args.command[1..]
@@ -274,8 +275,25 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
              or in any --env value, so the command would never use the proxy"
         );
     }
+    if !args.env.iter().any(|(_, v)| v.contains(TOKEN)) {
+        bail!(
+            "put {{token}} in an --env value, such as `--env 'API_TOKEN={{token}}'`, quoted for \
+             PowerShell and fish\nthe command must send ssoxy's per-run token on every request, and \
+             no --env value has {{token}}, which ssoxy replaces with it"
+        );
+    }
+    if args.command[1..].iter().any(|a| a.contains(TOKEN)) {
+        bail!(
+            "pass {{token}} through --env, not in the command's arguments\nother users on the \
+             machine can read a command's arguments, so ssoxy puts its token only in the environment"
+        );
+    }
     Ok(())
 }
+
+/// The placeholder for the per-run secret in --env values. Only there: the command's arguments are
+/// visible to every user on the machine, its environment only to the user who runs it.
+const TOKEN: &str = "{token}";
 
 /// The --seed-cookie test hook as a [`CookieSource`]: host-scope each `name=value` to the target.
 struct SeedSource(Vec<String>);
@@ -320,12 +338,12 @@ fn build_child(
         cmd.arg(replace_origin(arg, origin, local_url).0);
     }
     for (k, v) in &args.env {
-        cmd.env(k, replace_origin(v, origin, local_url).0);
+        let v = replace_origin(v, origin, local_url).0;
+        cmd.env(k, v.replace(TOKEN, secret));
     }
     for (k, v) in loopback_no_proxy(|name| child_var(args, name)) {
         cmd.env(k, v);
     }
-    cmd.env(&args.token_env, secret);
     #[cfg(target_os = "linux")]
     {
         // The kernel kills the child when the thread that spawned it exits. That is the main
@@ -490,7 +508,74 @@ fn random_secret() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_child, loopback_no_proxy, replace_origin, with_loopback};
+    use super::{
+        build_child, ensure_target_reachable, loopback_no_proxy, replace_origin, with_loopback,
+    };
+
+    /// `t <argv>` parsed as `run`'s arguments.
+    fn run_args(argv: &[&str]) -> crate::config::RunArgs {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: crate::config::RunArgs,
+        }
+        Cli::try_parse_from(std::iter::once("t").chain(argv.iter().copied()))
+            .unwrap()
+            .run
+    }
+
+    #[test]
+    fn puts_the_token_in_env_values_and_nowhere_else() {
+        let headers = r#"VAULT_HEADERS={"Authorization":"Bearer {token}","X":"{token}"}"#;
+        let args = run_args(&[
+            "http://app.test",
+            "--env",
+            headers,
+            "--env",
+            "U=http://app.test/x?t={token}",
+            "--",
+            "x",
+            "{token}",
+        ]);
+        let cmd = build_child(&args, "http://app.test", "http://127.0.0.1:1", "s3cret");
+        let env = |cmd: &tokio::process::Command, name: &str| {
+            let v = cmd.as_std().get_envs().find(|(k, _)| *k == name);
+            v.and_then(|(_, v)| Some(v?.to_str()?.to_owned()))
+        };
+        assert_eq!(
+            env(&cmd, "VAULT_HEADERS").as_deref(),
+            Some(r#"{"Authorization":"Bearer s3cret","X":"s3cret"}"#)
+        );
+        assert_eq!(
+            env(&cmd, "U").as_deref(),
+            Some("http://127.0.0.1:1/x?t=s3cret")
+        );
+        let argv: Vec<_> = cmd.as_std().get_args().collect();
+        assert_eq!(argv, ["{token}"], "arguments are visible to every user");
+    }
+
+    #[test]
+    fn needs_the_token_in_an_env_value_and_never_in_an_argument() {
+        let url = "U=http://app.test";
+        let none = run_args(&["http://app.test", "--env", url, "--", "x"]);
+        let e = ensure_target_reachable(&none).unwrap_err().to_string();
+        assert!(e.starts_with("put {token} in an --env value"), "{e}");
+        let env = ["http://app.test", "--env", url, "--env", "T={token}"];
+        let arg = run_args(&[&env[..], &["--", "x", "--token={token}"]].concat());
+        let e = ensure_target_reachable(&arg).unwrap_err().to_string();
+        assert!(e.starts_with("pass {token} through --env"), "{e}");
+        let with = run_args(&[
+            "http://app.test",
+            "--env",
+            url,
+            "--env",
+            "T={token}",
+            "--",
+            "x",
+        ]);
+        assert!(ensure_target_reachable(&with).is_ok());
+    }
 
     #[test]
     fn the_child_s_no_proxy_takes_the_last_env_and_gets_loopback() {
@@ -503,8 +588,8 @@ mod tests {
         let cli = Cli::try_parse_from([
             "t",
             "http://app.test",
-            "--token-env",
-            "T",
+            "--env",
+            "T={token}",
             "--env",
             "https_proxy=http://corp:3128",
             "--env",
@@ -599,8 +684,8 @@ mod tests {
         let cli = Cli::try_parse_from([
             "t",
             "https://app.example.org/",
-            "--token-env",
-            "T",
+            "--env",
+            "T={token}",
             "--login-url",
             "https://sso.example.org/login",
             "--no-open",

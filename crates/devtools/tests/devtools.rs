@@ -51,7 +51,7 @@ fn run_probe(up: &common::FakeUpstream, exe: &Path, dir: &Path, mode: &str) -> O
     let env = format!("SSOXY_PROBE_URL={target}");
     #[rustfmt::skip]
     let args = [
-        "run", &target, "--browser", "chrome", "--devtools", mode, "--token-env", "SSOXY_TOKEN",
+        "run", &target, "--browser", "chrome", "--devtools", mode, "--env", "SSOXY_TOKEN={token}",
         "--no-open", "--env", &env, "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN",
     ];
     ssoxy(exe, dir, &args)

@@ -83,8 +83,8 @@ fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
     let since = history_check_start();
     let out = cmd
         .args([
-            "--token-env",
-            "SSOXY_TOKEN",
+            "--env",
+            "SSOXY_TOKEN={token}",
             "--no-open",
             "--env",
             &probe_url,
