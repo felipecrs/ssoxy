@@ -56,6 +56,9 @@ struct State<U> {
     rotation: tokio::sync::Mutex<Option<(Instant, bool)>>,
     /// What the proxy knows of the site's session-bound CSRF token.
     csrf: std::sync::Mutex<csrf::Known>,
+    /// Whether a request has gone through. Until one has, an MCP host that fails the bridge's
+    /// `initialize` stops ssoxy, and a dialog with it.
+    served: std::sync::atomic::AtomicBool,
 }
 
 pub struct Proxy {
@@ -102,6 +105,7 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         direct,
         rotation: Default::default(),
         csrf: Default::default(),
+        served: Default::default(),
     });
 
     let guided = Arc::clone(&state);
@@ -138,10 +142,13 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
 
 /// When dialogs are on, opens the login page and guides the user through signing in, on a thread
 /// of its own ([`login::guide`]), and returns true, as it does while another wrapper's dialog is
-/// open. When they are off, or a dialog closed within the cooldown, it returns false, and the
-/// caller tells the user as before. `fallback` is that notice, for a dialog that could not show.
+/// open. When they are off, for an `mcp` bridge no request has gone through yet, or when a dialog
+/// closed within the cooldown, it returns false, and the caller tells the user as before.
+/// `fallback` is that notice, for a dialog that could not show.
 fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
-    if !ask::available() {
+    let unserved_bridge =
+        state.args.bridge && !state.served.load(std::sync::atomic::Ordering::Relaxed);
+    if !ask::available() || unserved_bridge {
         return false;
     }
     let held = match login::start(&state.target, state.args.state_dir.as_deref()) {
@@ -491,6 +498,9 @@ async fn handle<U: Upstream>(
             }
         }
         if verdict == Verdict::Fine {
+            state
+                .served
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             if retried {
                 // The session read again works: whoever was signing in is done, Continue or not.
                 login::renewed();
@@ -1023,6 +1033,42 @@ mod tests {
         assert_eq!(status, 401);
         assert!(body.contains("log in"), "{body}");
         logins_reach(&seen, 1).await;
+    }
+
+    #[tokio::test]
+    async fn an_mcp_bridge_is_guided_only_once_a_request_went_through() {
+        crate::ask::tests::answering(&[]);
+        let mut site = Fake::new(401);
+        // Jenkins' token issuer answers 200: a request that goes through.
+        site.issuers = Some((200, "{}"));
+        let mut args = {
+            use clap::Parser;
+            #[derive(Parser)]
+            struct Cli {
+                #[command(flatten)]
+                run: RunArgs,
+            }
+            Cli::parse_from(["t", "http://app.test", "--token-env", "T", "--", "x"]).run
+        };
+        let dir = tempfile::tempdir().unwrap();
+        args.state_dir = Some(dir.path().to_owned());
+        args.bridge = true;
+        let proxy = start(&args, site, "s3cret".into()).await.unwrap();
+        let get = |path: &str| {
+            client()
+                .get(format!("http://127.0.0.1:{}{path}", proxy.port))
+                .bearer_auth("s3cret")
+                .header(header::ACCEPT, "application/json")
+                .send()
+        };
+        let body = get("/data").await.unwrap().text().await.unwrap();
+        assert!(body.contains("in your browser"), "{body}");
+        assert_eq!(get("/crumbIssuer/api/json").await.unwrap().status(), 200);
+        // Past the cooldown the first answer's login page started.
+        std::fs::remove_dir_all(dir.path()).unwrap();
+        std::fs::create_dir(dir.path()).unwrap();
+        let body = get("/data").await.unwrap().text().await.unwrap();
+        assert!(body.contains("as ssoxy's dialog asks"), "{body}");
     }
 
     #[tokio::test]

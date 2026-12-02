@@ -41,13 +41,14 @@ Before a screen method takes the screen it waits for a lock that one ssoxy proce
 `ssoxy-ui` asks once per run of reads, where ADR 0008 showed its heads-up; in `--attach` mode the
 dialog also gives the user five seconds after they answer to click into the browser.
 `ssoxy-capture` asks before each capture, and says it takes about 10 seconds (ADR 0007 measured 4
-to 7).
+to 7). With dialogs on it doesn't capture at startup: the first request that needs the session
+asks, since the lock and the question can take longer than the 30 seconds an MCP host gives a
+server to start.
 
 - Not now is the default button, so a dialog that appears while the user types cannot be answered
   by a stray Enter. A question nobody answers within a minute counts as Not now.
 - After a Not now nothing touches the screen, and the request fails with a message that says so:
-  `ssoxy-ui` answers 503 with it, `ssoxy-capture` answers 503 `screen_declined` through core, and
-  at startup `ssoxy-capture` runs without a session instead of stopping.
+  `ssoxy-ui` answers 503 with it, and `ssoxy-capture` answers 503 `screen_declined` through core.
 - For a minute after that, requests that need the screen fail the same way without asking. Then
   the next one asks again. A minute is the rhythm of ssoxy's other prompts (the login page and the
   failure notices are deduped per minute): an agent that retries in a loop cannot pop a dialog per
@@ -80,8 +81,13 @@ window", `--devtools running` adds that Chrome then asks to allow remote debuggi
 - One dialog per site across all wrappers, held by a lock file while it is open, and the login
   cooldown starts again when it closes, so a closed dialog does not come back at once. In that
   minute the 401 says to log in in the browser, as before.
-- While it is open, requests do not read the session (Continue does), so `ssoxy-capture` cannot
-  take the screen while the user types their password.
+- While it is open, a request leaves the read to Continue when the read takes the screen or an
+  Allow click (`ssoxy-ui`, `ssoxy-capture`, `ssoxy-devtools`), so `ssoxy-capture` cannot take the
+  screen while the user types their password. Other methods read as usual, and a request that
+  finds the session working closes the dialog.
+- An `mcp` server that starts logged out notifies instead, as before. mcpproxy stops a server whose
+  `initialize` fails, and in the lab ssoxy was gone 0.15 seconds after it started, its dialog with
+  it. Once a request has gone through, an expiry shows the dialog as it does for `run`.
 - `ssoxy-capture` starts without a session (it used to stop) and `ssoxy-browser` starts with the
   tab logged out (it used to stop), since Continue can now tell them when to read.
 - For `ssoxy-capture`, Continue captures at once, so it counts as consent to that capture and the
@@ -214,12 +220,11 @@ with `WM_CLOSE`, as Esc does, without clicking or typing:
 | `ssoxy-cookies`, session expired | "Sign in to …", Continue the default button |
 | `ssoxy-ui`, first read | "Can ssoxy-ui use your screen?", Not now the default and focused button. Closed: 503 "ssoxy-ui did not read …: you chose Not now …", and no browser started |
 | `ssoxy-ui`, the next request | the same 503 at once, with no second dialog |
-| `ssoxy-capture`, Not now at startup | kept running; the request got 503 `screen_declined` |
 | The question after the user typed or clicked (`takeover::try_again`, from a throwaway example) | Try again and Cancel, Cancel the default and focused button. Closed: "… did not read …: it stopped when you used the keyboard or mouse … and you chose Cancel" |
 | A dialog left open when ssoxy's command exits | ssoxy exited with its command, about 4 seconds after the dialog appeared, and the dialog closed |
 | All of them | no console window, and no window of ssoxy's but the dialog |
 
-On Linux, `ssoxy-ui` and `ssoxy-cookies` ran in Ubuntu containers on WSL 2, against a local site
+On Linux, `ssoxy-ui`, `ssoxy-cookies` and `ssoxy-capture` ran in Ubuntu containers on WSL 2, against a local site
 that answers every request with 401. On WSLg a script captured the dialog and closed it; on Xvfb,
 a display nobody sees, `xdotool` pressed keys in it:
 
@@ -229,6 +234,9 @@ a display nobody sees, `xdotool` pressed keys in it:
 | Enter, Space or Esc in the consent dialog, zenity and kdialog | Not now. Before the swap above, Enter in kdialog answered Use the screen |
 | Tab, then Enter | Use the screen: `ssoxy-ui` went on to take the screen |
 | No answer | after 60 seconds, 503 "nobody answered within a minute" |
+| `ssoxy-capture run`, dialogs on | the command started at once with no question; its first request, 2 seconds later, brought "Can ssoxy-capture use your screen?", and Esc there answered 503 `screen_declined` |
+| zenity 4.0.1 with `DISPLAY` or `WAYLAND_DISPLAY` naming no display | exit 1 with "Failed to open display", which counts as no dialog, so the notification shows instead. kdialog aborts on a signal, with no exit code, which already did |
+| A logged-out `ssoxy-cookies mcp` under a private mcpproxy 0.76.0 on Xvfb, `DISPLAY` passed through | before the `mcp` rule above: the dialog opened, mcpproxy failed `initialize` and ssoxy was gone 0.15 seconds after it started; the dialog's cooldown then kept the next start 30 seconds later silent. After: no dialog, the login page opened once a minute, and every start failed with "log in at … in your browser" |
 | Enter on the sign-in dialog (Continue), seeded session, zenity and kdialog | "the browser still holds the session … that expired", and the dialog came back as "Still not signed in" (the seeded test source has no 35-second window). ssoxy exited with its command 8 to 9 seconds after it started, with no dialog left |
 
 `stops_when_the_user_moves_the_mouse` passed on the Windows VM and the macOS runner, and the

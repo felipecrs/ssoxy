@@ -151,7 +151,14 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
                 }
                 found.cookies
             }
-            Err(e) if e.is::<NoCookies>() && source.start_logged_out() && ask::available() => {
+            // Not for `mcp`: a host fails the bridge's `initialize` at once and stops ssoxy, so
+            // the dialog would close as it opens.
+            Err(e)
+                if e.is::<NoCookies>()
+                    && source.start_logged_out()
+                    && ask::available()
+                    && !args.bridge =>
+            {
                 eprintln!("ssoxy: {e:#}. {MEANWHILE}");
                 sign_in = Some(signed_out_notice(&e, &args));
                 Vec::new()

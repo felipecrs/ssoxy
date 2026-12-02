@@ -185,15 +185,18 @@ sign in:
   Not now. Then nothing touches the screen, and the request fails with a message that says so
   (`503`). For a minute after that, requests that need the screen fail the same way without asking
   again; then the next one asks. Only one ssoxy process drives the screen at a time: the others
-  wait for it.
+  wait for it. `ssoxy-capture` asks at the first request that needs your session, not when it
+  starts.
 - If you type, click, scroll or move the mouse while it drives the browser, it stops before its
-  next key and asks whether to try again. Try again counts as your OK; Cancel, the default, works as
+  next burst of keys and asks whether to try again. Try again counts as your OK; Cancel, the default, works as
   Not now. This works on Windows and macOS; on Linux the read stops only if the browser loses the
   focus.
 - When you must sign in, at start or when your session expired, it opens the login page and asks
   you to sign in there, with your method's extra step, then click Continue. Continue reads your
   session at once; for `ssoxy-capture` it also lets the capture take the screen, which the dialog
-  says. One dialog per site, however many ssoxy processes need it.
+  says. One dialog per site, however many ssoxy processes need it. An [`mcp`](#remote-mcp-servers)
+  server that starts signed out notifies you instead: an MCP host stops a server whose start fails,
+  which would close the dialog as it opens.
 
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
 to run a screen method unattended. They are off when `CI` is set, unless you pass `--ask always`, and
