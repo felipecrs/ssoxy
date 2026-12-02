@@ -20,7 +20,10 @@ jobs:
           try() { echo "+ $*"; if perl -e 'alarm 60; exec @ARGV' "$@"; then echo "=> ok"; else echo "=> exit $?"; fi; }
           sw_vers; uname -m; openssl version
           work="$RUNNER_TEMP/probe"; mkdir -p "$work"; cd "$work"
-          id_kc="$work/identity.keychain-db"; items_kc="$work/items.keychain-db"; kcpw=probe-keychain-pw
+          # securityd enforces partition lists only in keychains under ~/Library/Keychains, where the login
+          # keychain lives; anywhere else it makes an old-style keychain (ssblob.cpp,
+          # CommonBlob::getCurrentVersionForDb).
+          id_kc="$work/identity.keychain-db"; items_kc="$HOME/Library/Keychains/ssoxy-probe.keychain-db"; kcpw=probe-keychain-pw
           ident=io.github.felipecrs.ssoxy.keychain-probe
 
           step "Throwaway self-signed certificate, made like the owner's"
@@ -112,28 +115,38 @@ jobs:
           #    so only the requirement decides.
           security add-generic-password -s probe-dr -a probe -w s3cret -T "$work/r1" "$items_kc"
           try security set-generic-password-partition-list -s probe-dr -k "$kcpw" \
-            -S "cdhash:$(cdh r1),cdhash:$(cdh r2),cdhash:$(cdh r2-adhoc),cdhash:$(cdh r1-runtime)" "$items_kc"
+            -S "cdhash:$(cdh r1),cdhash:$(cdh r2),cdhash:$(cdh r2-adhoc),cdhash:$(cdh r1-runtime)" "$items_kc" > /dev/null
           # B: what Always Allow leaves on Chrome Safe Storage for build 1: Chrome's own partition
           #    (Google's team ID) plus build 1's requirement and partition ID (securityd's
           #    KeychainPromptAclSubject::validates -> addToStandardACL + addClientPartitionID).
           security add-generic-password -s probe-always-allow -a probe -w s3cret -T "$work/r1" "$items_kc"
           try security set-generic-password-partition-list -s probe-always-allow -k "$kcpw" \
-            -S "teamid:EQHXZ8M8AV,cdhash:$(cdh r1)" "$items_kc"
-          security dump-keychain -a "$items_kc" | grep -v -E '^\s*$' | head -120
+            -S "teamid:EQHXZ8M8AV,cdhash:$(cdh r1)" "$items_kc" > /dev/null
+          # C: Chrome's partition only, as before any grant: the ACL trusts build 1 but its partition
+          #    ID is missing, so this shows the partition check is enforced here.
+          security add-generic-password -s probe-no-partition -a probe -w s3cret -T "$work/r1" "$items_kc"
+          try security set-generic-password-partition-list -s probe-no-partition -k "$kcpw" \
+            -S "teamid:EQHXZ8M8AV" "$items_kc" > /dev/null
+          # D: what Always Allow leaves when the reader is /usr/bin/security, as rookie-cookies runs it.
+          security add-generic-password -s probe-security-cli -a probe -w s3cret -T /usr/bin/security "$items_kc"
+          try security set-generic-password-partition-list -s probe-security-cli -k "$kcpw" \
+            -S "teamid:EQHXZ8M8AV,apple-tool:" "$items_kc" > /dev/null
+          security dump-keychain -a "$items_kc" | grep -E 'svce|entry|authorizations|applications|requirement|description|[0-9]: /' | head -150
           echo "::endgroup::"
 
           step "Reads (UI disabled: a prompt would be needed whenever the read fails)"
-          for item in probe-dr probe-always-allow; do
+          for item in probe-dr probe-always-allow probe-no-partition probe-security-cli; do
             for b in r1 r2 r2-adhoc r1-runtime; do
               try "./$b" "$items_kc" "$item"
             done
           done
+          echo "-- any process can run security(1) once it is trusted:"
+          try bash -c "/usr/bin/security find-generic-password -s probe-security-cli -w '$items_kc'"
           echo "::endgroup::"
 
           step "securityd's partition checks"
-          log show --last 5m --info --debug --style compact \
-            --predicate 'subsystem == "com.apple.securityd" AND (category == "integrity" OR category == "kcacl")' \
-            | grep -i -E 'partition|xara|probe|always' | tail -60 || true
+          sudo log show --last 5m --info --debug --style compact --predicate 'process == "securityd"' \
+            | grep -i -E 'partition|xara|always allow' | tail -60 || true
           echo "::endgroup::"
 
           step "codesign(1) on --timestamp and runtime"
