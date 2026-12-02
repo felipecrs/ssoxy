@@ -1,7 +1,7 @@
 # ADR 0007: Copy the session on screen through the browser's own DevTools
 
-Status: proposed (2026-12-01). Ships as the experimental `ssoxy-capture` binary, for Windows, macOS
-and Linux on Wayland (ADR 0009).
+Status: proposed (2026-12-01), then merged. It has shipped as the experimental `ssoxy-capture`
+binary since v0.2.0 for Windows and macOS, and since v0.3.0 for Linux on Wayland (ADR 0009).
 
 ## Context
 
