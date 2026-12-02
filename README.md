@@ -160,6 +160,8 @@ An expired session is a `401`, a redirect to another host, or an HTML page serve
 client that asked for JSON. A `403` that is not JSON may be a sign-in page or a refused permission,
 so ssoxy reads the session again and retries once, then passes the site's answer on unchanged
 and opens no login page. A JSON `403`, a `404` or a `5xx` page always passes straight through.
+After a read that found you logged out or failed, the methods that read cookies wait a minute
+before reading again, because a read can cost you an Allow dialog or the keyboard.
 
 It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
 cookie-authenticated writes, and it turns `Location` headers that point at the site back

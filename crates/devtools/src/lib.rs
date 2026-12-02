@@ -153,9 +153,30 @@ fn login_command(browser: BrowserKind, dir: &Path, url: &Url) -> Result<Command>
     Ok(cmd)
 }
 
+/// Runs `check` (the policy check) for `browser` until it first passes, then never again in this
+/// run. It starts a headless browser, which a re-read after every expired session would otherwise
+/// pay again, and a policy that turns DevTools off mid-run fails the read itself anyway.
+fn check_policies_once(browser: BrowserKind, check: impl FnOnce() -> Result<()>) -> Result<()> {
+    static PASSED: std::sync::Mutex<Vec<BrowserKind>> = std::sync::Mutex::new(Vec::new());
+    let passed = |b| {
+        PASSED
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&b)
+    };
+    if !passed(browser) {
+        check()?;
+        PASSED
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(browser);
+    }
+    Ok(())
+}
+
 /// Mode `running`: connect to the running browser, wait for the user's approval, read, leave.
 fn running(browser: BrowserKind) -> Result<Vec<Cookie>> {
-    cdp::check_policies(browser)?;
+    check_policies_once(browser, || cdp::check_policies(browser))?;
     let (port, path) = cdp::endpoint(browser)?;
     ssoxy_core::notify::tell(
         "needs you to click Allow",
@@ -172,7 +193,7 @@ fn running(browser: BrowserKind) -> Result<Vec<Cookie>> {
 /// Mode `dedicated`: start the profile with no window, read, quit.
 fn dedicated(browser: BrowserKind, dir: &Path) -> Result<Vec<Cookie>> {
     let name = browser.name();
-    cdp::check_policies(browser)?;
+    check_policies_once(browser, || cdp::check_policies(browser))?;
     // Session cookies are on disk, but Chromium drops them at startup unless it restores the
     // last session (ProfileImpl::ShouldRestoreOldSessionCookies). With no startup window it
     // restores them without reopening any tab.
@@ -271,6 +292,27 @@ fn flag(browser: BrowserKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_policy_check_runs_until_it_passes_once() {
+        let runs = std::cell::Cell::new(0);
+        let failing = || {
+            runs.set(runs.get() + 1);
+            Err(anyhow::anyhow!("blocked"))
+        };
+        assert!(check_policies_once(BrowserKind::Vivaldi, failing).is_err());
+        let passing = || {
+            runs.set(runs.get() + 1);
+            Ok(())
+        };
+        check_policies_once(BrowserKind::Vivaldi, passing).unwrap();
+        check_policies_once(BrowserKind::Vivaldi, passing).unwrap();
+        assert_eq!(
+            runs.get(),
+            2,
+            "a passed check must not launch a browser again"
+        );
+    }
 
     #[test]
     fn maps_cdp_cookies() {

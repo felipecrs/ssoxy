@@ -100,7 +100,8 @@ async fn serve(
             .unwrap());
     }
     Ok(match (req.method(), req.uri().path()) {
-        (&Method::GET, "/echo") => {
+        // Under any directory too, for the tests of where a cookie applies.
+        (&Method::GET, p) if p.ends_with("/echo") => {
             let json = serde_json::json!({
                 "host": h(&req, header::HOST),
                 "origin": h(&req, header::ORIGIN),
@@ -148,6 +149,12 @@ async fn serve(
         (&Method::GET, "/setcookie") => Response::builder()
             .status(200)
             .header(header::SET_COOKIE, "up=1; Path=/")
+            .body(Full::new(Bytes::from("ok")))
+            .unwrap(),
+        // A cookie with no `Path`, which applies under `/scope` only (RFC 6265 default path).
+        (&Method::GET, "/scope/set") => Response::builder()
+            .status(200)
+            .header(header::SET_COOKIE, "scoped=1")
             .body(Full::new(Bytes::from("ok")))
             .unwrap(),
         (&Method::GET, "/flaky") => {
