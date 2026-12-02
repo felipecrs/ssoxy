@@ -23,15 +23,14 @@ The [Argo CD MCP server](https://github.com/argoproj-labs/mcp-for-argocd) (`argo
 
 ## What was tested
 
-The [SSO lab](../e2e-tests.md#argo-cd) runs Argo CD v3.6.3, `argocd-mcp` 0.9.0 and Chromium on Linux. Each scenario logs in through the Argo CD web UI, starts `argocd-mcp` through `ssoxy-cookies`, and lists, reads and syncs an application and reads its resource tree:
+The [SSO lab](../e2e-tests.md#argo-cd) runs Argo CD v3.6.3, `argocd-mcp` 0.9.0 and Chromium on Linux. Each scenario logs in through the Argo CD web UI, starts `argocd-mcp` through `ssoxy-cookies`, lists and reads an application, and syncs it until Argo CD reports the sync as succeeded:
 
 | Scenario | Login | Result |
 |---|---|---|
-| `argocd-admin-tools` | local `admin` account, Argo CD's login form | works |
-| `argocd-sso-tools` | SSO, OIDC against Dex | works |
-| `argocd-iap-tools` | Argo CD behind an identity-aware proxy (oauth2-proxy standing in for Google IAP), then Argo CD's own login | works: ssoxy sends both sessions' cookies |
+| `argocd` | local `admin` account, Argo CD's login form; then log out in the browser while `argocd-mcp` runs | works; after the logout, ssoxy reports the expired session and keeps running, and tools work again about 30 s after the next login |
+| `argocd-sso` | SSO, OIDC against Dex | works |
+| `argocd-iap` | Argo CD behind an identity-aware proxy (oauth2-proxy standing in for Google IAP), then Argo CD's own login | works: ssoxy sends both sessions' cookies |
 | `argocd-split-token` | SSO user whose token is over 4 KB | works: Argo CD splits it into `argocd.token` and `argocd.token-1`, and ssoxy sends both |
-| `argocd-expiry` | log out in the browser while `argocd-mcp` runs | ssoxy reports the expired session and keeps running; tools work again 24 s after the next login |
 | `argocd-session-cookies` | restart the browser, with and without session restore | see [The session cookie](#the-session-cookie) |
 | `argocd-renewal` | local `admin` with 6-minute sessions, browser closed after login | works for the 8 minutes tested: Argo CD renews the token and ssoxy keeps the new one |
 
@@ -55,9 +54,9 @@ For ssoxy, that means:
 
 ## When the session ends
 
-A local account's session lasts `users.session.duration` (24 hours by default, in `argocd-cm`; see [argocd-cm.yaml](https://argo-cd.readthedocs.io/en/stable/operator-manual/argocd-cm-yaml/)). An SSO session lasts as long as the identity provider's ID token. Logging out in the web UI revokes the token on the server, so `argocd-mcp` loses it too.
+A local account's session lasts `users.session.duration` (24 hours by default, in `argocd-cm`; see [argocd-cm.yaml](https://argo-cd.readthedocs.io/en/stable/operator-manual/argocd-cm-yaml/)). An SSO session lasts as long as the identity provider's ID token, unless Argo CD can refresh it: when the provider issues refresh tokens, Argo CD refreshes the ID token once it expires, or before that with `refreshTokenThreshold` in `oidc.config` ([`getClaims`](https://github.com/argoproj/argo-cd/blob/v3.6.3/server/server.go#L1629)). Logging out in the web UI revokes the token on the server, so `argocd-mcp` loses it too.
 
-In the last 5 minutes of a local account's session, Argo CD answers any API call with a new token in a `Set-Cookie` header ([`autoRegenerateTokenDuration`](https://github.com/argoproj/argo-cd/blob/v3.6.3/util/session/sessionmanager.go#L335)). ssoxy keeps that cookie in memory, so a local session doesn't run out while `argocd-mcp` makes a call at least every 5 minutes, even with the browser closed. Argo CD doesn't renew SSO tokens this way.
+In the last 5 minutes of a local account's session, Argo CD answers any API call with a new token in a `Set-Cookie` header ([`autoRegenerateTokenDuration`](https://github.com/argoproj/argo-cd/blob/v3.6.3/util/session/sessionmanager.go#L335)). ssoxy keeps that cookie in memory, so a local session doesn't run out while `argocd-mcp` makes a call at least every 5 minutes, even with the browser closed. A refreshed SSO token comes back the same way, in a `Set-Cookie`, so ssoxy should keep it too; that's untested, because the lab's Dex gives Argo CD no refresh tokens.
 
 When the session ends, ssoxy prints that it expired, opens the Argo CD login page in your browser, and answers 401. `argocd-mcp` parses every answer as JSON, so the model sees an error like `Unexpected token 's', "ssoxy: ups"... is not valid JSON` rather than ssoxy's message. Log in again and retry; the MCP server doesn't need a restart.
 
@@ -65,6 +64,6 @@ When the session ends, ssoxy prints that it expired, opens the Argo CD login pag
 
 - Every tool takes an optional `argocdBaseUrl` argument. If the model passes your real Argo CD URL there, the call fails with `Missing required ArgoCD API token for base URL`, because `argocd-mcp` only sends its token to `ARGOCD_BASE_URL`, ssoxy's local URL. The token stays safe, but tell the model to leave the argument out.
 - `argocd-mcp`'s advice to set `NODE_TLS_REJECT_UNAUTHORIZED` for private certificates doesn't apply: it talks plain HTTP to ssoxy on `127.0.0.1`, and ssoxy checks Argo CD's certificate against your system's trust store.
-<!-- TODO: drop this item once the proxy-fixes branch, which stops taking every 403 as an expired session, is merged and released. -->
+<!-- TODO: drop this item once https://github.com/felipecrs/ssoxy/pull/20, which stops taking every 403 as an expired session, is merged and released. -->
 - Argo CD answers `403 permission denied` for an application that doesn't exist, even for `admin`, so as not to reveal which applications exist ([API docs](https://argo-cd.readthedocs.io/en/stable/developer-guide/api-docs/#how-to-avoid-403-errors-for-missing-applications)). ssoxy currently takes any 403 as an expired session: when the model asks for a misspelled application, ssoxy opens the login page and the call fails with the JSON error above. The session is fine, and the next call works.
 - `get_application_workload_logs` wasn't tested: the lab's Kubernetes has no nodes, so its pods never start.
