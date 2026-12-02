@@ -56,9 +56,13 @@ pub trait CookieSource: Send + Sync + 'static {
     /// The least time between two reads, the one at startup included: within it, core reuses the
     /// last read's outcome. A source whose read costs the user something asks for more.
     fn reread_after(&self) -> Duration {
-        Duration::from_secs(3)
+        REREAD_AFTER
     }
 }
+
+/// The least time between two session reads for a source that asks for no more: enough for a
+/// burst of failures to share one read.
+pub(crate) const REREAD_AFTER: Duration = Duration::from_secs(3);
 
 /// No profile had cookies for the target and nothing failed to read: the user is not logged in.
 /// Core treats this specially (open the login page) rather than as a plain error.
