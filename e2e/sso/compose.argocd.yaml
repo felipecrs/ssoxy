@@ -3,7 +3,8 @@
 # Argo CD needs a Kubernetes API for its own state (Applications, settings), not a cluster that runs
 # pods. So the lab runs k3s's control plane only (no kubelet, no pod networking) and Argo CD's server,
 # controller and repo server as ordinary containers pointed at it, the way Argo CD's own Procfile runs
-# them for local development (ARGOCD_FAKE_IN_CLUSTER and KUBECONFIG). Together they stay under 1 GB.
+# them for local development (ARGOCD_FAKE_IN_CLUSTER and KUBECONFIG). Together they peak at about
+# 650 MB, under caps that add up to 1.4 GB.
 #
 # Two sites front the same Argo CD, both through Caddy, which terminates TLS as an ingress would (so
 # argocd-server runs --insecure, as Argo CD's ingress docs say for TLS-terminating proxies):
@@ -49,7 +50,8 @@ services:
       GOMEMLIMIT: 384MiB
     volumes:
       - argocd-kube:/kube
-    mem_limit: 512m
+    # It peaked at 466 MiB in a run of the default scenarios.
+    mem_limit: 640m
     cpus: 1
 
   argocd-init:
