@@ -101,7 +101,7 @@ services:
   # Runs Argo CD's scenarios, and starts only what they use: without the Grafanas.
   client:
     environment:
-      SSOXY_LAB_ARGOCD: "1"
+      SSOXY_LAB: argocd
     depends_on: !override
       [caddy, dex, oauth2-proxy, valkey, argocd-server, argocd-application-controller, argocd-repo-server]
 

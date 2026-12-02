@@ -393,9 +393,10 @@ ordinary results, so a sync call that merely returns proves nothing.
 ### Adding an app
 
 An app whose lab is too big to share one with the Grafanas gets an overlay of its own, as Argo CD
-does: a `compose.<app>.yaml` that adds its services and overrides the client's `depends_on`, and a
-flag in the xtask that adds the overlay. `caddy/Caddyfile` and `dex/config.yaml` have a comment
-where a new app plugs in.
+does: a `compose.<app>.yaml` that adds its services, overrides the client's `depends_on`, and sets
+the client's `SSOXY_LAB` to the app's name, plus a flag in the xtask that adds the overlay.
+`lab.mjs`'s `main()` maps `SSOXY_LAB` to the app's descriptor and runs only that app's scenarios.
+`caddy/Caddyfile` and `dex/config.yaml` have a comment where a new app plugs in.
 
 - Behind the IAP stand-in: a site block in `caddy/Caddyfile` with `import iap <upstream>`, its name in
   Caddy's network aliases in `compose.yaml`, and its `/oauth2/callback` in the `oauth2-proxy`

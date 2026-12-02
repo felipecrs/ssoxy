@@ -1,7 +1,8 @@
 // The SSO lab's runner: logs in to the lab's sites in a real Chromium over CDP, the way a user would,
-// then runs the official MCP servers through ssoxy-cookies and checks what comes back. Arguments
-// name the scenarios to run (default: the running lab's, but the slow ones); see SCENARIOS below and
-// docs/e2e-tests.md#the-sso-lab.
+// then runs the official MCP servers through ssoxy-cookies and checks what comes back. SSOXY_LAB
+// names the lab that is up (`argocd` from compose.argocd.yaml; the Grafanas' without it). Arguments
+// name the scenarios to run; with none, it runs that lab's scenarios not marked slow. See SCENARIOS
+// below and docs/e2e-tests.md#the-sso-lab.
 import { execFile, spawn } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -713,7 +714,8 @@ async function waitForGrafanas() {
 }
 
 async function main() {
-  const lab = process.env.SSOXY_LAB_ARGOCD ? ARGOCD : GRAFANA;
+  const lab = { grafana: GRAFANA, argocd: ARGOCD }[process.env.SSOXY_LAB ?? 'grafana'];
+  check(lab, `no lab named ${process.env.SSOXY_LAB}`);
   const own = Object.keys(SCENARIOS).filter((n) => SCENARIOS[n].app === lab);
   const wanted = process.argv.slice(2);
   const names = wanted.length ? wanted : own.filter((n) => !SCENARIOS[n].slow);
