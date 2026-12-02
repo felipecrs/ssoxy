@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 ssoxy-core = { path = "../core" }
-anyhow = "1"
+anyhow = "1.0.105"
 serde_json = "1"
 url = "2"
 # The DevTools protocol is JSON; for a running browser it travels over a WebSocket (loopback, no TLS).

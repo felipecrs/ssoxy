@@ -9,7 +9,7 @@ categories = ["command-line-utilities", "web-programming::http-server"]
 keywords = ["mcp", "sso", "cookies", "proxy", "browser"]
 
 [dependencies]
-anyhow = "1"
+anyhow = "1.0.105"
 clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "io-util", "io-std", "time", "sync", "fs"] }
 hyper = { version = "1", features = ["http1", "http2", "server"] }

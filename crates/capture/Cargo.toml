@@ -20,7 +20,7 @@ path = "src/main.rs"
 ssoxy-core = { path = "../core" }
 # Shares the clipboard sentinel, and on Windows the launch, focus and address-bar helpers.
 ssoxy-ui = { path = "../ui" }
-anyhow = "1"
+anyhow = "1.0.105"
 clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 url = "2"
