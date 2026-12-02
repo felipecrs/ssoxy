@@ -23,7 +23,7 @@ permissions:
   contents: read
 # A new push to a pull request cancels its running run; each dispatch gets a group of its own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   # Build the Windows binaries the VM runs. They are built here on a Windows runner with the real MSVC
