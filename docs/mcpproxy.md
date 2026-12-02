@@ -30,7 +30,9 @@ Tested with mcpproxy 0.76.0 and ssoxy 0.4.1.
 
    The tray starts mcpproxy when you sign in to Windows, usually before your browser. The server
    starts anyway, and its tool calls fail with `could not reach the ssoxy browser extension` until
-   you start the browser. The next call after that works, with no restart.
+   you start the browser. The next call after that works, with no restart. An `mcp` server fails
+   to start instead, as when it starts logged out, and connects at mcpproxy's next retry once the
+   browser is up (see [Logging in and expiry](#logging-in-and-expiry)).
 
 2. Check that mcpproxy can find the command, as described in
    [Finding the command](#finding-the-command).

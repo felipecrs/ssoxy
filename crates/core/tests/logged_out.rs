@@ -164,7 +164,8 @@ async fn starts_the_command_before_the_browser() {
 }
 
 /// The command `starts_the_command_before_the_browser` runs: a request through ssoxy, whose 401
-/// says to start the browser, not to log in.
+/// says to start the browser, not to log in. With no `Retry-After`, so the mcp bridge does not wait
+/// to ask again: the browser takes longer to start than the bridge would wait.
 #[tokio::test]
 #[ignore = "runs as the command of starts_the_command_before_the_browser"]
 async fn request_through_ssoxy() {
@@ -180,6 +181,7 @@ async fn request_through_ssoxy() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 401);
+    assert!(resp.headers().get("retry-after").is_none());
     let body = resp.text().await.unwrap();
     assert!(body.contains("start it"), "{body}");
     assert!(!body.contains("log in"), "{body}");
