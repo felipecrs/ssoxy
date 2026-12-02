@@ -27,7 +27,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
 open = "5.4.5"
-getrandom = "0.3"
+getrandom = "0.4.3"
 # Decodes `Authorization: Basic` to check the per-run secret; already in the tree via reqwest.
 base64 = "0.23.1"
 dirs = "7.0.0"
