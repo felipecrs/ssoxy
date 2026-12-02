@@ -51,5 +51,3 @@ testkit = ["dep:serde_json"]
 tempfile = "3"
 # The testkit's fake upstream, which core's own unit tests use too.
 serde_json = "1"
-# Paused time, for the tests of the refresh cooldown.
-tokio = { version = "1", features = ["test-util"] }

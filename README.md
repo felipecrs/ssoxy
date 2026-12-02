@@ -160,8 +160,8 @@ An expired session is a `401`, a redirect to another host, or an HTML page serve
 client that asked for JSON. A `403` that is not JSON may be a sign-in page or a refused permission,
 so ssoxy reads the session again and retries once, then passes the site's answer on unchanged
 and opens no login page. A JSON `403`, a `404` or a `5xx` page always passes straight through.
-After a read that found you logged out or failed, the methods that read cookies wait a minute
-before reading again, because a read can cost you an Allow dialog or the keyboard.
+ssoxy-devtools and ssoxy-capture read the session at most once a minute, because each read costs
+you an Allow dialog, a browser start or the keyboard.
 
 It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
 cookie-authenticated writes, and it turns `Location` headers that point at the site back
@@ -172,8 +172,8 @@ When the session has expired, ssoxy prints one line to stderr, which most MCP ho
 the server's status, and opens the login page and shows a [notification](#notifications), once
 even if several ssoxy processes hit the same site. A method that takes `--browser` opens it in that
 browser, since logging in to another one would not help. It then answers `401` and keeps running,
-so the next call works once you have logged in again (for the methods that read cookies, a minute
-after the read that found you logged out), with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
+so the next call works once you have logged in again (with ssoxy-devtools and ssoxy-capture, up to
+a minute after their last read), with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
 ssoxy is a wrapper you run per command and not a background service.
 
 The proxy is plain HTTP on a local URL, so a remote HTTP MCP server behind a browser login

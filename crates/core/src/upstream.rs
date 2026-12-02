@@ -20,9 +20,8 @@ use hyper::{
 use std::{
     future::Future,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
-use tokio::time::Instant;
 use url::Url;
 
 pub type BoxErr = Box<dyn std::error::Error + Send + Sync>;
@@ -39,9 +38,8 @@ pub struct UpstreamRequest {
     pub body: Bytes,
 }
 
-/// One upstream response. `body` streams; core buffers it only when the response looks like an
-/// expired session (to inspect and maybe retry). `headers` may still carry `Set-Cookie`; core
-/// strips it from the child's view.
+/// One upstream response. `body` streams, and core never buffers it: a retry drops it and sends the
+/// request again. `headers` may still carry `Set-Cookie`; core strips it from the child's view.
 pub struct UpstreamResponse {
     pub status: StatusCode,
     pub headers: HeaderMap,
@@ -80,15 +78,11 @@ pub enum Refresh {
     Failed(String),
 }
 
-/// How long a [`CookieReplayUpstream::refresh`] that read the session again is reused before another
-/// is allowed, so a burst of auth failures shares one browser read instead of each starting its own.
+/// How long the outcome of a [`CookieReplayUpstream::refresh`] is reused before another read is
+/// allowed, so a burst of auth failures shares one browser read instead of each starting its own.
+/// A source whose read costs the user something (an Allow dialog, the keyboard) spaces its reads
+/// out further itself.
 const REFRESH_COOLDOWN: Duration = Duration::from_secs(3);
-
-/// How long one that found the user logged out, or failed, is reused. A read can cost the user an
-/// "Allow remote debugging?" dialog or the keyboard and screen for a few seconds, and nothing
-/// changes until they act (log in, unlock the keychain), so a client retrying in a loop must not
-/// set off a read each time. The login page opens at most once a minute too.
-pub const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(60);
 
 /// Core's built-in [`Upstream`]: replay cookies from a [`CookieSource`] through a normal HTTP
 /// client. Shared by every cookie-extracting method; the method differs only in the source.
@@ -168,14 +162,10 @@ impl Upstream for CookieReplayUpstream {
         // burst of concurrent or rapid failures must not each start one. The mutex serializes the
         // reads, and within the cooldown later callers reuse the last outcome instead of re-reading.
         let mut last = Arc::clone(&self.last_refresh).lock_owned().await;
-        if let Some((when, outcome)) = &*last {
-            let reuse = match outcome {
-                Refresh::Renewed => REFRESH_COOLDOWN,
-                Refresh::LoggedOut | Refresh::Failed(_) => RETRY_AFTER_FAILURE,
-            };
-            if when.elapsed() < reuse {
-                return outcome.clone();
-            }
+        if let Some((when, outcome)) = &*last
+            && when.elapsed() < REFRESH_COOLDOWN
+        {
+            return outcome.clone();
         }
         // The read runs in a task of its own that records its outcome, holding the gate until it
         // has. If the request that triggered it is cancelled mid-read (hyper drops the handler
@@ -249,20 +239,17 @@ mod tests {
         assert_eq!(logged_out.refresh().await, Refresh::LoggedOut);
     }
 
-    /// A source that counts its reads, takes `delay` for each, and finds a session only when
-    /// `logged_in`.
+    /// A source that counts its reads, takes `delay` for each, and finds a session.
     struct Counting {
         reads: std::sync::atomic::AtomicUsize,
         delay: Duration,
-        logged_in: bool,
     }
 
     impl Counting {
-        fn new(delay: Duration, logged_in: bool) -> Arc<Self> {
+        fn new(delay: Duration) -> Arc<Self> {
             Arc::new(Self {
                 reads: Default::default(),
                 delay,
-                logged_in,
             })
         }
 
@@ -275,9 +262,6 @@ mod tests {
         fn load(&self, _: &Url) -> Result<crate::cookie::Found> {
             self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             std::thread::sleep(self.delay);
-            if !self.logged_in {
-                return Err(NoCookies("log in".into()).into());
-            }
             Ok(crate::cookie::Found {
                 profile: "test".into(),
                 cookies: vec![],
@@ -292,7 +276,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_refresh_whose_caller_hangs_up_still_counts() {
-        let source = Counting::new(Duration::from_millis(400), true);
+        let source = Counting::new(Duration::from_millis(400));
         let upstream = upstream_on("https://app.test/", &source);
         // The request that started the read is cancelled, as when its client hangs up.
         let cancelled = tokio::time::timeout(Duration::from_millis(50), upstream.refresh()).await;
@@ -306,27 +290,10 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_logged_out_session_is_read_again_only_after_a_minute() {
-        let source = Counting::new(Duration::ZERO, false);
-        let upstream = upstream_on("https://app.test/", &source);
-        assert_eq!(upstream.refresh().await, Refresh::LoggedOut);
-        tokio::time::advance(Duration::from_secs(30)).await;
-        assert_eq!(upstream.refresh().await, Refresh::LoggedOut);
-        assert_eq!(
-            source.reads(),
-            1,
-            "a retry loop must not read the browser each time"
-        );
-        tokio::time::advance(RETRY_AFTER_FAILURE).await;
-        assert_eq!(upstream.refresh().await, Refresh::LoggedOut);
-        assert_eq!(source.reads(), 2);
-    }
-
     #[tokio::test]
     async fn a_set_cookie_without_a_path_applies_under_the_url_that_set_it() {
         let up = crate::testkit::start();
-        let upstream = upstream_on(&up.origin(), &Counting::new(Duration::ZERO, true));
+        let upstream = upstream_on(&up.origin(), &Counting::new(Duration::ZERO));
         let get = |path: &str| UpstreamRequest {
             method: Method::GET,
             path_and_query: path.into(),
