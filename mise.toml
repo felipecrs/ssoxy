@@ -1,6 +1,7 @@
 [tools]
 rust = { version = "1.99.1", components = ["rustfmt", "clippy"], profile = "minimal", mr_boxington = true }
-mr-boxington = "v1.32.0"
+# An exact version without the "v": mise installs it at once, but holds back "v1.32.0" for 24 hours.
+mr-boxington = "1.32.0"
 
 [tasks.fmt]
 description = "Check code formatting"
