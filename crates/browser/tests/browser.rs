@@ -129,13 +129,15 @@ fn debuggable_browser(exe: &Path, dir: &Path, url: &str) -> (KillOnDrop, cdp::Se
     (browser, session)
 }
 
-/// Polls the browser until `/login` has set both cookies.
+/// Polls the browser until `/login` has set both cookies. A new profile answers its first
+/// `Storage.getCookies` only once its cookie store has loaded, which takes 3 to 5 s on an idle
+/// Windows runner and over 10 s beside the suite's other browsers, so each call may use what is
+/// left of the minute ssoxy itself gives that call (ssoxy-devtools' `ANSWER`).
 fn wait_for_login(session: &mut cdp::Session) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let r = session
-            .call("Storage.getCookies", json!({}), Duration::from_secs(10))
-            .unwrap();
+        let left = deadline.saturating_duration_since(Instant::now());
+        let r = session.call("Storage.getCookies", json!({}), left).unwrap();
         let names: Vec<&str> = r["cookies"]
             .as_array()
             .unwrap()
