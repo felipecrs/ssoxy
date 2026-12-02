@@ -18,13 +18,19 @@ grafanactl resources get dashboards
 ```
 
 The variables the shim sets take the place of the server and token of grafanactl's current context
-for that command, so you need no context and no service account.
+for that command, so you need no context and no service account. Without a context, grafanactl also
+needs an org id, so the shim sets `GRAFANA_ORG_ID=1`, the first org of a self-hosted Grafana. For
+another org, add `--env GRAFANA_ORG_ID=<id>` to `shim add`.
 
-VERIFIED
+Tested on 2026-12-02 with grafanactl 0.1.10 on Linux (Chromium) against Grafana 13.3.2, behind a
+stand-in for Google IAP and with Grafana's own SSO login under `/grafana`, as an Editor:
+`resources get`, `pull --include-managed`, and `push` of a new dashboard, which Grafana logged as
+created by that user. Not tried with Grafana Cloud, which takes a stack id instead of an org id.
 
 For a second Grafana, give the shim another name and the flags yourself:
 
 ```sh
 ssoxy-cookies shim add grafanactl-ops https://ops.example.org/grafana --browser chrome \
-  --token-env GRAFANA_TOKEN --env GRAFANA_SERVER=https://ops.example.org/grafana -- grafanactl
+  --token-env GRAFANA_TOKEN --env GRAFANA_SERVER=https://ops.example.org/grafana \
+  --env GRAFANA_ORG_ID=1 -- grafanactl
 ```

@@ -9,8 +9,8 @@ ssoxy-cookies shim add teamcity https://teamcity.example.org --browser brave -- 
 ```
 
 The part from `--` on has mise fetch the CLI on first use; leave it out when `teamcity` is already
-installed (winget, Homebrew, Scoop, `mise use -g github:JetBrains/teamcity-cli`). Then `teamcity`
-works as usual:
+installed (winget, Homebrew, Scoop, `mise use -g github:JetBrains/teamcity-cli`), which also saves
+mise's start on every command (about 0.1 s on Linux). Then `teamcity` works as usual:
 
 ```sh
 teamcity run list --limit 3
@@ -20,7 +20,14 @@ The shim sets `TEAMCITY_URL` to ssoxy's local address, puts ssoxy's token in `TE
 sets `TC_INSECURE_SKIP_WARN=1`, since the hop to ssoxy is plain HTTP on your own machine. For that
 command they take the place of the server and token `teamcity auth login` saved.
 
-VERIFIED
+Writes such as `run start` work too: TeamCity wants its CSRF token on a write made with a session,
+and ssoxy fetches it after the first refusal and says so once on stderr.
+
+Tested on 2026-12-02 with teamcity 1.9.1 against TeamCity 2026.2.3 with its own login, as a user
+without admin rights: `auth status`, `project list`, `run list`, `api /app/rest/server` and
+`run start`. On Linux with Chromium, through `mise x` and through an installed binary; on Windows 11
+from PowerShell and `cmd.exe`, through `mise x`, with the session cookie handed to ssoxy directly
+since the browsers were open.
 
 ## What doesn't work
 

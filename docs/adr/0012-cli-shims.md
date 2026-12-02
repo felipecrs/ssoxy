@@ -71,7 +71,8 @@ ssoxy-cookies shim add teamcity https://teamcity.example.org --browser brave
 teamcity run list
 # runs: ssoxy-cookies run https://teamcity.example.org --browser brave --token-env TEAMCITY_TOKEN \
 #         --env TEAMCITY_URL=https://teamcity.example.org --env TC_INSECURE_SKIP_WARN=1 \
-#         --env SSOXY_SHIM=teamcity -- <the real teamcity> run list
+#         --env SSOXY_SHIM=teamcity --env PATH=<PATH without the shim directory> \
+#         -- <the real teamcity> run list
 ```
 
 Every method binary has the same three commands:
@@ -95,10 +96,11 @@ the user gives their own `--token-env`. `{site}` stands for the site the user ga
 | Name | Filled in |
 |------|-----------|
 | `teamcity` | `--token-env TEAMCITY_TOKEN --env TEAMCITY_URL={site} --env TC_INSECURE_SKIP_WARN=1` (the hop to ssoxy is HTTP on loopback, which the CLI would warn about on every command) |
-| `grafanactl` | `--token-env GRAFANA_TOKEN --env GRAFANA_SERVER={site}` |
+| `grafanactl` | `--token-env GRAFANA_TOKEN --env GRAFANA_SERVER={site} --env GRAFANA_ORG_ID=1` (with no context in its config file, grafanactl 0.1.10 stops with "failed to find path ( $.contexts.default.grafana )" unless it gets an org or stack id; 1 is a self-hosted Grafana's first org) |
 | `vault` | `--token-env SSOXY_TOKEN --env VAULT_ADDR={site} --env VAULT_HEADERS={"Authorization":"Bearer ${SSOXY_TOKEN}"}` |
 
-A tool joins the table once it has been tried against a real server. Other tools take the flags on
+A tool joins the table once it has been tried against a real server. An `--env` the user gives for
+a name in the table replaces that entry (`--env GRAFANA_ORG_ID=2`). Other tools take the flags on
 the command line, and the saved profile shows exactly what runs.
 
 `run` gains one thing for Vault: in an `--env` value, `${VAR}`, where `VAR` is the `--token-env`
@@ -150,6 +152,10 @@ wins over a shim in the user's `PATH` and has to be reinstalled per user or move
   itself, trying `PATHEXT`'s `.com`, `.exe`, `.bat` and `.cmd` on Windows. Rust's `Command` runs a
   `.cmd` safely or refuses the arguments, so a tool installed as an npm script works too, which plain
   `run` cannot find by name.
+- The child gets `PATH` without the shim directory, as mise does for its own shims. Otherwise a tool
+  that runs its own name again finds the shim: mise's shim for a tool with no version set runs "the
+  next executable with the same name on `PATH`", and `mise x <tool> -- <tool>` resolves `<tool>` on
+  the `PATH` it was given. Both came up with `teamcity` on Linux.
 - A shim passes `SSOXY_SHIM=<name>` to the child, and a shim that starts with its own name there stops
   with an error, so a copy of a shim elsewhere on `PATH` cannot start itself forever.
 
@@ -171,18 +177,47 @@ vary by about 30%:
 Started through mise's own shim instead, `--version` took 414 ms: a shim must point at the real
 binary, which the mise-aware link above does on Unix and the Windows `.exe` is by construction.
 
-Linux: TODO.
+Through a shim, on the same machine with its CPU 70–100% busy with other builds, the shim a
+symbolic link, both cases started by name from PowerShell in turn, n=21 (`measure-shim.ps1` below):
 
-macOS reads the cookie key from the Keychain on every read. With a stable signing identity, one
-Always Allow covers every later read, so the cost is the read itself; without one, macOS asks again
-after each update, not after each call (see SECURITY.md, "macOS Keychain prompts").
+| Case | Median | Min |
+|------|-------:|----:|
+| `cmd /c exit 0` alone | 17.4 ms | 15.5 ms |
+| `run` with a seeded jar | 66.1 ms | 59.1 ms |
+| the same `run` through a shim | 66.6 ms | 61.1 ms |
+
+A second round gave 80.1 and 72.8 ms (medians): the shim stays within the noise of typing the
+`run` line.
+
+Linux: WSL2 (kernel 6.18) on the same machine, release build, seeded jar, child `true`, n=31, the
+quietest of three rounds (`measure-linux.sh` below). `true` alone takes about 6 ms and
+`ssoxy-cookies --version` about 8 ms.
+
+| Case | Median | Min |
+|------|-------:|----:|
+| `run` with a seeded jar | 28.7 ms | 25.4 ms |
+| the same `run` through a shim | 27.3 ms | 25.1 ms |
+
+The shim's own work is reading `shims.json` and finding the real program on `PATH` without its own
+directory. Resolving every `PATH` entry to recognise that directory cost 228 ms (min) here: WSL's
+`PATH` had 67 entries, 50 of them Windows directories under `/mnt/c`, each component a round trip
+to the Windows file server. Resolving only entries named `shims` still caught mise's Windows shim
+directory, at 32 ms. Resolving only entries that end in the same two names as the shim directory
+(`ssoxy/shims`) costs nothing measurable, and still finds it under another spelling, such as a
+symlinked home or a Windows 8.3 short name.
+
+On macOS, `ssoxy-cookies` reads the cookie key from the Keychain through `/usr/bin/security` on
+every read, and Allow covers one read: without Always Allow, every call of a shimmed tool asks for
+the login password. Always Allow stops the prompts, but lets any process running as the user read
+the key (see SECURITY.md, "macOS Keychain prompts").
 
 ### ADR 0001 still holds
 
 A tenth of a second per call is below what a person notices next to the tool's own round trip to
 the server, so the wrapper-per-command model stays. The cost that matters is elsewhere: on Windows
-`ssoxy-cookies` can read only a closed browser, which a person running CLI tools all day rarely has.
-There, a shim should use `ssoxy-extension` or `ssoxy-devtools`, which read the running browser.
+`ssoxy-cookies` can read only a closed browser, which a person running CLI tools all day rarely has,
+and on macOS it prompts as above. There, a shim should use `ssoxy-extension` or `ssoxy-devtools`,
+which read the running browser.
 
 A long-lived helper, where the first call leaves a proxy running for a few minutes and later calls
 reuse it, would save the read but cost:
@@ -232,7 +267,7 @@ change; see "Left out".
 - On Windows, a shim made as a hard link or copy keeps running the version it was made from until
   `shim add <name>` makes it again.
 
-## Measurement script
+## Measurement scripts
 
 <details>
 <summary>measure.ps1</summary>
@@ -256,6 +291,88 @@ foreach ($name in $cases.Keys) {
   $ms = 1..$N | ForEach-Object { (Measure-Command { & $block | Out-Null }).TotalMilliseconds } | Sort-Object
   '{0,-40} median {1,7:N1} ms  min {2,7:N1} ms  (n={3})' -f $name, $ms[[int]($N/2)], $ms[0], $N
 }
+```
+
+</details>
+
+<details>
+<summary>measure-shim.ps1</summary>
+
+```powershell
+param([Parameter(Mandatory)][string]$Exe, [int]$N = 31)
+# What a shim costs over typing the `run` it stands for, on Windows: the same `run`, typed and through
+# a shim, taken in turn so load hits both alike, each started by name as a user types it. Seeded jar,
+# so no browser read. Median and min of N.
+$env:SSOXY_NOTIFY = 'never'
+$oldPath = $env:Path
+$tmp = Join-Path $env:TEMP "ssoxy-measure-shim-$PID"
+$env:SSOXY_HOME = Join-Path $tmp 'ssoxy'
+$env:SSOXY_STATE_DIR = Join-Path $tmp 'state'
+New-Item -ItemType Directory -Force $env:SSOXY_STATE_DIR | Out-Null
+$bin = Join-Path $tmp 'bin'
+New-Item -ItemType Directory -Force $bin | Out-Null
+Copy-Item $Exe (Join-Path $bin 'ssoxy-cookies.exe')
+$env:Path = $bin + ';' + $env:Path
+$site = 'https://ssoxy-measure.invalid'
+$opts = @($site, '--browser', 'brave', '--token-env', 'T', '--seed-cookie', 'a=b', '--no-open', '--env', "U=$site")
+$cmd = (Get-Command cmd.exe).Source
+ssoxy-cookies shim add mycmd @opts -- $cmd /d /c exit 0 2>&1 | Out-Null
+$env:Path = (Join-Path $env:SSOXY_HOME 'shims') + ';' + $env:Path
+$cases = [ordered]@{
+  'cmd /c exit 0 alone'         = { & $cmd /d /c exit 0 }
+  'run, seeded jar'             = { ssoxy-cookies run @opts -- $cmd /d /c exit 0 2>$null }
+  'the same run through a shim' = { mycmd 2>$null }
+}
+$ms = @{}
+foreach ($k in $cases.Keys) { $ms[$k] = [Collections.Generic.List[double]]::new(); & $cases[$k] | Out-Null }
+for ($i = 0; $i -lt $N; $i++) {
+  foreach ($k in $cases.Keys) { $ms[$k].Add((Measure-Command { & $cases[$k] | Out-Null }).TotalMilliseconds) }
+}
+foreach ($k in $cases.Keys) {
+  $s = $ms[$k] | Sort-Object
+  '{0,-30} median {1,7:N1} ms  min {2,7:N1} ms  (n={3})' -f $k, $s[[int]($N / 2)], $s[0], $N
+}
+"PATH entries: $(($env:Path -split ';').Count); the shim is a $((Get-Item (Join-Path $env:SSOXY_HOME 'shims\mycmd.exe')).LinkType)"
+$env:Path = $oldPath
+Remove-Item -Recurse -Force $tmp
+```
+
+</details>
+
+<details>
+<summary>measure-linux.sh</summary>
+
+```sh
+#!/bin/bash
+# Per-invocation cost of wrapping one command with ssoxy-cookies on Linux, and of doing it through a
+# shim. Prints the median and min of N runs. Usage: measure-linux.sh <ssoxy-cookies> [N]
+BIN=$1; N=${2:-15}
+export SSOXY_NOTIFY=never
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export SSOXY_HOME=$tmp/ssoxy SSOXY_STATE_DIR=$tmp/state
+site=https://ssoxy-measure.invalid
+opts=("$site" --browser chromium --token-env T --seed-cookie a=b --no-open --env "U=$site")
+"$BIN" shim add mytrue "${opts[@]}" -- true 2>/dev/null || { echo "shim add failed"; exit 1; }
+export PATH=$SSOXY_HOME/shims:$PATH
+
+measure() {
+  local name=$1; shift
+  "$@" >/dev/null 2>&1 # warm up
+  local ms=()
+  for _ in $(seq "$N"); do
+    local t0=$(date +%s%N); "$@" >/dev/null 2>&1; local t1=$(date +%s%N)
+    ms+=($(( (t1 - t0) / 10000 )))
+  done
+  local sorted=($(printf '%s\n' "${ms[@]}" | sort -n))
+  local med=${sorted[$((N / 2))]} min=${sorted[0]}
+  printf '%-36s median %4d.%02d ms  min %4d.%02d ms  (n=%d)\n' "$name" $((med / 100)) $((med % 100)) $((min / 100)) $((min % 100)) "$N"
+}
+
+measure 'child alone (true)' true
+measure 'ssoxy --version' "$BIN" --version
+measure 'run, seeded jar' "$BIN" run "${opts[@]}" -- true
+measure 'the same run through a shim' mytrue
+uname -r; nproc; grep -m1 'model name' /proc/cpuinfo
 ```
 
 </details>

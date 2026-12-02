@@ -210,12 +210,16 @@ ssoxy knows which variables take the site and the token for TeamCity's `teamcity
 it is not the name. To have mise fetch the tool instead of finding it on `PATH`:
 
 ```sh
-ssoxy-cookies shim add mytool https://app.example.org --browser brave --token-env MYTOOL_TOKEN   --env MYTOOL_URL=https://app.example.org -- mise x github:example/mytool -- mytool
+ssoxy-cookies shim add mytool https://app.example.org --browser brave --token-env MYTOOL_TOKEN \
+  --env MYTOOL_URL=https://app.example.org -- mise x github:example/mytool -- mytool
 ```
 
 `shim list` shows what each shim runs and what stops it from working, and `shim remove <name>`
-removes one. On Windows, `ssoxy-cookies` reads cookies only while the browser is closed, which
-suits a tool you run by hand poorly: make shims with `ssoxy-extension` or `ssoxy-devtools` there.
+removes one. Every call of a shimmed tool reads your cookies again. On Windows, `ssoxy-cookies`
+reads them only while the browser is closed, and on macOS each read asks for your login password
+unless you chose Always Allow (see [Supported browsers](#supported-browsers)). There, make shims
+with `ssoxy-extension` or `ssoxy-devtools`, which read the running browser.
+
 Tested setups: [TeamCity](docs/cli/teamcity.md), [Grafana](docs/cli/grafanactl.md) and
 [Vault](docs/cli/vault.md). See [ADR 0012](docs/adr/0012-cli-shims.md).
 

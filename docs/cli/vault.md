@@ -20,4 +20,7 @@ token. It adds the headers of `VAULT_HEADERS`, a JSON object, to every request, 
 `VAULT_HEADERS={"Authorization":"Bearer ${SSOXY_TOKEN}"}`, with ssoxy's token in `SSOXY_TOKEN`. ssoxy
 removes that header before the request leaves, and Vault gets your token as it would without ssoxy.
 
-VERIFIED
+Tested on 2026-12-02 with the vault 2.2.2 CLI on Linux (Chromium) against Vault 2.2.2 behind a
+stand-in for Google IAP (oauth2-proxy), with a Vault token: `kv get`, `kv put` and the value read
+back, and a read the token's policy denies, which came back as Vault's "permission denied" and not
+as an expired session. The same `vault kv get` without the shim got the proxy's 401.
