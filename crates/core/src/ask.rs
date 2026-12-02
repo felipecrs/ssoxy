@@ -28,6 +28,7 @@ pub enum Ask {
 
 static ON: AtomicBool = AtomicBool::new(false);
 static WARNED: AtomicBool = AtomicBool::new(false);
+static CLOSING: AtomicBool = AtomicBool::new(false);
 
 /// Turn dialogs on or off for this process. Core's run entry points call it, next to
 /// [`crate::notify::init`].
@@ -36,6 +37,23 @@ pub fn init(mode: Ask) {
         enabled(mode, std::env::var_os("CI").is_some()),
         Ordering::Relaxed,
     );
+}
+
+/// Closes the dialogs still open, within a fifth of a second, and shows no more, once dropped. ssoxy
+/// is done when its command exits, and its async runtime would otherwise wait for an open dialog's
+/// answer before letting it exit: up to ten minutes for the sign-in.
+#[must_use]
+pub struct CloseOnDrop;
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        CLOSING.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether ssoxy is stopping, so dialogs close and waits for the user end ([`CloseOnDrop`]).
+pub(crate) fn closing() -> bool {
+    !cfg!(test) && CLOSING.load(Ordering::Relaxed)
 }
 
 fn enabled(mode: Ask, ci: bool) -> bool {
@@ -89,6 +107,9 @@ pub enum Answer {
 pub fn question(q: &Question) -> Option<Answer> {
     if !available() {
         return None;
+    }
+    if closing() {
+        return Some(Answer::Unanswered);
     }
     let answer = show(q);
     if answer.is_none() && !WARNED.swap(true, Ordering::Relaxed) {
@@ -188,7 +209,7 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
                     SWP_NOMOVE | SWP_NOSIZE,
                 )
             };
-        } else if msg == TDN_TIMER && wparam.0 >= waiting.ms && !waiting.gave_up {
+        } else if msg == TDN_TIMER && (wparam.0 >= waiting.ms || closing()) && !waiting.gave_up {
             // TDN_TIMER comes about every 200 ms with the time since the dialog opened.
             waiting.gave_up = true;
             // SAFETY: as above.
@@ -325,19 +346,33 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
          after (item 6 of argv as integer)\nend run"
     );
     let secs = q.wait.as_secs().max(1).to_string();
-    let out = Command::new("osascript")
+    let mut child = Command::new("osascript")
         .args([
             "-e", &script, q.heading, q.text, q.yes, q.no, default, &secs,
         ])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    if !out.status.success() {
+    // Polled rather than waited on, so the alert goes when ssoxy stops; it gives up by itself.
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if !closing() => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Some(Answer::Unanswered);
+            }
+        }
+    };
+    if !status.success() {
         return None;
     }
-    // `button returned:<label>, gave up:<bool>`
-    let out = String::from_utf8_lossy(&out.stdout);
+    // `button returned:<label>, gave up:<bool>`, a line that fits the pipe's buffer.
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
     Some(if out.trim_end().ends_with("gave up:true") {
         Answer::Unanswered
     } else if out.starts_with(&format!("button returned:{},", q.yes)) {
@@ -442,7 +477,7 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
                     (Some(0..=2), _) => break Some(Answer::No),
                     _ => break None,
                 },
-                Ok(None) if Instant::now() < deadline => {
+                Ok(None) if Instant::now() < deadline && !closing() => {
                     std::thread::sleep(Duration::from_millis(100))
                 }
                 _ => {

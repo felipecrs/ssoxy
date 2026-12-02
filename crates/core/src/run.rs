@@ -189,6 +189,7 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
 /// With `sign_in`, the user is signed out: the proxy guides them, with that notice for a dialog that
 /// could not show.
 async fn serve<U: Upstream>(args: RunArgs, upstream: U, sign_in: Option<String>) -> Result<u8> {
+    let _dialogs = ask::CloseOnDrop;
     let target = args.target.clone();
     let origin = target.origin().ascii_serialization();
 

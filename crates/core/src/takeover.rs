@@ -51,6 +51,9 @@ fn lock_in(dir: &Path, wait: Duration) -> anyhow::Result<Screen> {
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(Screen(Some(file))),
+            Err(TryLockError::WouldBlock) if crate::ask::closing() => {
+                anyhow::bail!("ssoxy is stopping")
+            }
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 if !std::mem::replace(&mut told, true) {
                     eprintln!("ssoxy: waiting for another ssoxy process to finish with the screen");
