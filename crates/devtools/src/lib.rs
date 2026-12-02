@@ -19,9 +19,8 @@ use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::{Cookie, CookieSource, Found, NoCookies, select_cookies};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use url::Url;
 
 // Re-exported so the end-to-end tests can point ssoxy at a test browser and read its own path.
@@ -29,12 +28,6 @@ pub use ssoxy_cdp::{BROWSER_PATH_ENV, executable};
 
 /// How long a started browser has to come up and answer (cold starts can be slow).
 const ANSWER: Duration = Duration::from_secs(60);
-
-/// The least time between two reads. A read in `running` mode asks the user to click Allow, and
-/// one in `dedicated` mode starts the browser, while core asks for a new read on every auth
-/// failure past its own 3 s cooldown. Without this, a client retrying in a loop would pop the
-/// dialog every few seconds, while the user logs in.
-const REREAD_AFTER: Duration = Duration::from_secs(60);
 
 /// Which DevTools endpoint to read cookies from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -47,49 +40,23 @@ pub enum DevtoolsMode {
 pub struct DevtoolsSource {
     browser: BrowserKind,
     mode: DevtoolsMode,
-    /// When the last read ended. The lock also keeps two reads from ever running at once: core
-    /// lets a refresh run on detached when its request is cancelled.
-    last: Mutex<Option<Instant>>,
 }
 
 impl DevtoolsSource {
     pub fn new(browser: BrowserKind, mode: DevtoolsMode) -> Self {
-        Self {
-            browser,
-            mode,
-            last: Mutex::new(None),
-        }
-    }
-
-    /// Runs `read` unless the last one, whatever it found, ended less than [`REREAD_AFTER`] ago.
-    fn spaced(&self, read: impl FnOnce() -> Result<Found>) -> Result<Found> {
-        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = *last
-            && at.elapsed() < REREAD_AFTER
-        {
-            // A session read this recently that still fails is logged out, as far as the user can
-            // fix it: core's expiry notice says to log in.
-            let cost = match self.mode {
-                DevtoolsMode::Running => "asking you to allow remote debugging",
-                DevtoolsMode::Dedicated => "starting the browser",
-            };
-            return Err(NoCookies(format!(
-                "the session was read {}s ago and still fails; ssoxy waits {}s between reads so it \
-                 does not keep {cost}",
-                at.elapsed().as_secs(),
-                REREAD_AFTER.as_secs()
-            ))
-            .into());
-        }
-        let found = read();
-        *last = Some(Instant::now());
-        found
+        Self { browser, mode }
     }
 }
 
 impl CookieSource for DevtoolsSource {
     fn load(&self, target: &Url) -> Result<Found> {
-        self.spaced(|| load_for(target, self.browser, self.mode))
+        load_for(target, self.browser, self.mode)
+    }
+
+    /// A read in `running` mode asks the user to click Allow, and one in `dedicated` mode starts
+    /// the browser: a client retrying in a loop must not do either every few seconds.
+    fn reread_after(&self) -> Duration {
+        Duration::from_secs(60)
     }
 
     fn open_login(&self, login_url: &Url) {
@@ -341,32 +308,6 @@ mod tests {
             2,
             "a passed check must not launch a browser again"
         );
-    }
-
-    #[test]
-    fn reads_are_a_minute_apart_whatever_they_found() {
-        let source = DevtoolsSource::new(BrowserKind::Chrome, DevtoolsMode::Running);
-        let reads = std::cell::Cell::new(0);
-        let read = |ok: bool| {
-            reads.set(reads.get() + 1);
-            match ok {
-                true => Ok(Found {
-                    profile: "Default".into(),
-                    cookies: vec![],
-                }),
-                false => Err(anyhow::anyhow!("the user did not click Allow")),
-            }
-        };
-        assert!(source.spaced(|| read(false)).is_err());
-        let Err(soon) = source.spaced(|| read(true)) else {
-            panic!("a read within a minute of the last one ran")
-        };
-        assert!(soon.is::<NoCookies>(), "{soon}");
-        assert_eq!(reads.get(), 1, "a failed read must not be retried at once");
-
-        *source.last.lock().unwrap() = Instant::now().checked_sub(REREAD_AFTER);
-        assert!(source.spaced(|| read(true)).is_ok());
-        assert_eq!(reads.get(), 2);
     }
 
     #[test]
