@@ -90,7 +90,7 @@ but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
   ([Django](https://docs.djangoproject.com/en/stable/howto/csrf/#using-csrf-protection-with-ajax)).
   ssoxy copies it only when the request carries that cookie anyway and the command did not set the
   header itself.
-- A token tied to the session: when a write gets a `403` page, ssoxy asks the site for Jenkins'
+- A token tied to the session: when a write gets a `403`, ssoxy asks the site for Jenkins'
   crumb (`/crumbIssuer/api/json`,
   [Jenkins](https://www.jenkins.io/doc/book/security/csrf-protection/#working-with-scripted-clients))
   or TeamCity's token (`/authenticationTest.html?csrf`,

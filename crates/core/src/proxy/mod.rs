@@ -397,14 +397,10 @@ async fn handle<U: Upstream>(
             client_accepts_json: accept == Accept::Json,
             target: &state.target,
         });
-        if verdict == Verdict::Fine {
-            return Ok(build_response(&state, &method, resp));
-        }
-
-        // A 403 page answering a write may be the site's CSRF check: Jenkins refuses a missing
-        // crumb so, and TeamCity a missing X-TC-CSRF-Token. Get the token as the site's own pages
-        // do, and retry once with it.
-        if verdict == Verdict::Suspect && writes && !tokened {
+        // A 403 answering a write may be the site's CSRF check: Jenkins refuses a missing crumb so
+        // (with JSON when the client asks for JSON, as MCP clients do), and TeamCity a missing
+        // X-TC-CSRF-Token. Get the token as the site's own pages do, and retry once with it.
+        if resp.status == StatusCode::FORBIDDEN && writes && !tokened {
             tokened = true;
             let token = csrf::fetch(&state.upstream, &request).await;
             let before = std::mem::replace(&mut *state.csrf.lock().unwrap(), token.clone());
@@ -418,6 +414,9 @@ async fn handle<U: Upstream>(
                 request.headers.insert(t.name, t.value);
                 continue;
             }
+        }
+        if verdict == Verdict::Fine {
+            return Ok(build_response(&state, &method, resp));
         }
 
         // Grafana's session is valid but its token is due for rotation: rotate it, as Grafana's web
@@ -1079,33 +1078,51 @@ mod tests {
 
     /// The status and body the command gets for `method path` through `proxy`, with the token.
     async fn call(proxy: &Proxy, method: Method, path: &str) -> (u16, String) {
+        call_accepting(proxy, method, path, "*/*").await
+    }
+
+    /// [`call`], with the command accepting `accept`.
+    async fn call_accepting(
+        proxy: &Proxy,
+        method: Method,
+        path: &str,
+        accept: &str,
+    ) -> (u16, String) {
         let resp = client()
             .request(method, format!("http://127.0.0.1:{}{path}", proxy.port))
             .bearer_auth("s3cret")
+            .header(header::ACCEPT, accept)
             .send()
             .await
             .unwrap();
         (resp.status().as_u16(), resp.text().await.unwrap())
     }
 
+    /// What an MCP client accepts, which gets Jenkins' refusals as JSON.
+    const MCP_ACCEPTS: &str = "application/json, text/event-stream";
+
     #[tokio::test]
     async fn a_write_gets_the_csrf_token_the_site_asks_for_once_per_session() {
         // Jenkins and TeamCity, each under a sub path, so the token is found under a directory of
         // the request's path and not at the root.
-        for (path, sent) in [
+        let jenkins = r#"{"csrf":{"jenkins-crumb":"c-s1"}}"#;
+        for (path, accept, sent) in [
+            ("/jenkins/job/x/build", "*/*", jenkins),
+            ("/jenkins/job/x/build", MCP_ACCEPTS, jenkins),
             (
-                "/jenkins/job/x/build",
-                r#"{"csrf":{"jenkins-crumb":"c-s1"}}"#,
+                "/tc/app/mcp",
+                MCP_ACCEPTS,
+                r#"{"csrf":{"x-tc-csrf-token":"t-s1"}}"#,
             ),
-            ("/tc/app/mcp", r#"{"csrf":{"x-tc-csrf-token":"t-s1"}}"#),
         ] {
             let (proxy, _dir, site) = behind(session(), &[]).await;
-            assert_eq!(call(&proxy, Method::POST, path).await, (200, sent.into()));
-            assert_eq!(site.tokens.load(SeqCst), 1, "{path}");
+            let write = || call_accepting(&proxy, Method::POST, path, accept);
+            assert_eq!(write().await, (200, sent.into()), "{path} {accept}");
+            assert_eq!(site.tokens.load(SeqCst), 1, "{path} {accept}");
             // Later writes carry it from the start, so the site never refuses them, and reads never
             // carry it.
-            assert_eq!(call(&proxy, Method::POST, path).await, (200, sent.into()));
-            assert_eq!(site.tokens.load(SeqCst), 1, "{path}: asked again");
+            assert_eq!(write().await, (200, sent.into()));
+            assert_eq!(site.tokens.load(SeqCst), 1, "{path} {accept}: asked again");
             let (_, echo) = call(&proxy, Method::GET, "/echo").await;
             assert!(echo.contains(r#""csrf":{}"#), "a read carried it: {echo}");
         }
@@ -1133,15 +1150,21 @@ mod tests {
         let (status, _) = call(&proxy, Method::GET, "/jenkins/job/denied/build").await;
         assert_eq!(status, 403);
         assert_eq!(site.tokens.load(SeqCst), 0);
-        let call = call(&proxy, Method::POST, "/jenkins/job/denied/build");
-        let (status, body) = tokio::time::timeout(Duration::from_secs(10), call)
-            .await
-            .expect("the write kept retrying");
-        assert_eq!(
-            (status, body.as_str()),
-            (403, "<h1>No valid crumb was included</h1>")
-        );
-        assert_eq!(site.tokens.load(SeqCst), 1);
+        for (accept, refusal, tokens) in [
+            ("*/*", "<h1>No valid crumb was included</h1>", 1),
+            (
+                MCP_ACCEPTS,
+                r#"{"message":"No valid crumb was included"}"#,
+                2,
+            ),
+        ] {
+            let call = call_accepting(&proxy, Method::POST, "/jenkins/job/denied/build", accept);
+            let (status, body) = tokio::time::timeout(Duration::from_secs(10), call)
+                .await
+                .expect("the write kept retrying");
+            assert_eq!((status, body.as_str()), (403, refusal));
+            assert_eq!(site.tokens.load(SeqCst), tokens, "{accept}");
+        }
     }
 
     #[tokio::test]

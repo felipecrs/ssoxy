@@ -225,7 +225,7 @@ once (see [the Grafana recipe](docs/mcp-servers/grafana.md#session-token-rotatio
 It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
 cookie-authenticated writes, and it turns `Location` headers that point at the site back
 into local URLs. Writes also get the CSRF token the site's own pages send: its `XSRF-TOKEN` or
-Django `csrftoken` cookie copied into `X-XSRF-TOKEN` or `X-CSRFToken`, and, after a `403` page,
+Django `csrftoken` cookie copied into `X-XSRF-TOKEN` or `X-CSRFToken`, and, after a `403`,
 Jenkins' crumb or TeamCity's `X-TC-CSRF-Token`, which ssoxy fetches with your session and then
 sends with every write (see [SECURITY.md](SECURITY.md#csrf-tokens)). Response bodies stream through, so SSE, long polling and streamable HTTP
 MCP work. WebSocket connections are not supported: ssoxy answers them `501`.

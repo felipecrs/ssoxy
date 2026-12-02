@@ -246,12 +246,18 @@ async fn serve(
             };
             let want = format!("{prefix}{}", cookie(&req, "JSESSIONID"));
             if p.contains("denied") || h(&req, header::HeaderName::from_static(name)) != want {
+                // Jenkins' Stapler answers in JSON to a client that accepts JSON.
+                let (kind, msg) = match h(&req, header::ACCEPT).contains("application/json") {
+                    true => (
+                        "application/json",
+                        r#"{"message":"No valid crumb was included"}"#,
+                    ),
+                    false => ("text/html", "<h1>No valid crumb was included</h1>"),
+                };
                 return Ok(Response::builder()
                     .status(StatusCode::FORBIDDEN)
-                    .header(header::CONTENT_TYPE, "text/html")
-                    .body(Full::new(Bytes::from(
-                        "<h1>No valid crumb was included</h1>",
-                    )))
+                    .header(header::CONTENT_TYPE, kind)
+                    .body(Full::new(Bytes::from(msg)))
                     .unwrap());
             }
             body(
