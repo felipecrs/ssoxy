@@ -182,49 +182,179 @@ fn read_answer(conn: std::fs::File) -> Result<Vec<u8>> {
 
 /// Why nothing is listening, as precisely as ssoxy can tell from outside the browser.
 fn not_connected(e: io::Error) -> anyhow::Error {
-    if !install::any_installed() {
+    use clap::ValueEnum;
+    let registered = install::registered();
+    if registered.is_empty() {
+        let browsers: Vec<_> = install::HostBrowser::value_variants()
+            .iter()
+            .map(|b| b.name())
+            .collect();
         return anyhow::anyhow!(
-            "the ssoxy native messaging host is not installed. Run \
-             `ssoxy-extension install-native-host --browser <chrome|edge|brave>` once, then start \
-             the browser with the ssoxy extension loaded ({e})"
+            "the ssoxy native messaging host is not installed. Run `ssoxy-extension install \
+             --browser <{}>` once, load the extension it writes into the browser as it says, then \
+             try again ({e})",
+            browsers.join("|")
         );
     }
+    let gone: Vec<_> = registered
+        .iter()
+        .filter_map(|(browser, host)| {
+            let host = host.as_ref().filter(|h| !h.exists())?;
+            Some(format!(
+                "the ssoxy native messaging host registered for {} starts {}, which no longer \
+                 exists (it moved, or an upgrade removed that version). Run `ssoxy-extension \
+                 install --browser {0}` to register this one; the extension reconnects within a \
+                 minute",
+                browser.name(),
+                host.display()
+            ))
+        })
+        .collect();
+    // With every registration broken, that is the cause. Otherwise the browser may just be closed.
+    if gone.len() == registered.len() {
+        return anyhow::anyhow!("{}", gone.join(". "));
+    }
+    let at = endpoint().map_or_else(|_| String::new(), |p| format!(" at {}", p.display()));
+    let gone = gone.iter().map(|g| format!(". Also, {g}"));
     anyhow::anyhow!(
-        "could not reach the ssoxy browser extension ({e}). Start the browser that has the ssoxy \
-         extension. If it is already running, click the extension's icon: it reconnects and shows \
-         what went wrong"
+        "could not reach the ssoxy browser extension{at} ({e}). Start the browser that has the \
+         ssoxy extension. If it is already running, click the extension's icon: it reconnects and \
+         shows what went wrong{}",
+        gone.collect::<String>()
     )
 }
 
-/// Where the host listens. `SSOXY_ENDPOINT` replaces it, so tests can run their own host.
+/// Where the host listens: the first of [`endpoints`].
 fn endpoint() -> io::Result<std::path::PathBuf> {
+    Ok(endpoints()?.swap_remove(0))
+}
+
+/// Where the host may listen, best first: the host takes the first, and `run` tries each in turn.
+/// `SSOXY_ENDPOINT` replaces them, so tests can run their own host.
+fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
     if let Some(p) = std::env::var_os("SSOXY_ENDPOINT") {
-        return Ok(p.into());
+        return Ok(vec![p.into()]);
     }
     #[cfg(unix)]
     {
-        // XDG_RUNTIME_DIR on Linux; the per-user cache directory on macOS or without it.
-        let base = dirs::runtime_dir()
-            .or_else(dirs::cache_dir)
-            .ok_or_else(|| io::Error::other("no runtime or cache directory for this user"))?;
-        Ok(base.join("ssoxy-extension").join("host.sock"))
+        // Not XDG_RUNTIME_DIR or XDG_CACHE_HOME: the browser that starts the host and the program
+        // that runs ssoxy can have different environments (a cron job, an IDE's server, `env -i`),
+        // and both must pick the same path. logind makes /run/user/<uid> for each logged-in user,
+        // which is where XDG_RUNTIME_DIR points. macOS and systems without logind use the cache
+        // directory under HOME, which login, cron and systemd all set from the user database (and
+        // which `dirs` reads from there when it is unset). A host started before /run/user/<uid>
+        // existed listens there too, so `run` tries it second.
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        #[cfg(target_os = "macos")]
+        let cache = dirs::home_dir().map(|h| h.join("Library/Caches"));
+        #[cfg(not(target_os = "macos"))]
+        let cache = dirs::home_dir().map(|h| h.join(".cache"));
+        let bases = socket_dirs(format!("/run/user/{uid}").into(), uid, cache);
+        if bases.is_empty() {
+            return Err(io::Error::other(
+                "no runtime or home directory for this user",
+            ));
+        }
+        Ok(bases
+            .into_iter()
+            .map(|d| d.join("ssoxy-extension").join("host.sock"))
+            .collect())
     }
     #[cfg(windows)]
     {
         // Pipe names are global to the machine; the SID keeps each user's apart.
-        Ok(format!(
-            r"\\.\pipe\ssoxy-extension-{}",
-            win::UserSid::current()?.string()?
-        )
-        .into())
+        Ok(vec![
+            format!(
+                r"\\.\pipe\ssoxy-extension-{}",
+                win::UserSid::current()?.string()?
+            )
+            .into(),
+        ])
     }
+}
+
+/// The directories the host's socket may go in, best first: `run` when `uid` owns it, as the XDG
+/// spec requires of a runtime directory (older WSL versions mounted one owned by UID 1000 at
+/// /run/user/<uid> for every user, https://github.com/microsoft/WSL/issues/9025), then `cache`.
+#[cfg(unix)]
+fn socket_dirs(
+    run: std::path::PathBuf,
+    uid: u32,
+    cache: Option<std::path::PathBuf>,
+) -> Vec<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let ours = std::fs::metadata(&run).is_ok_and(|m| m.is_dir() && m.uid() == uid);
+    ours.then_some(run).into_iter().chain(cache).collect()
 }
 
 #[cfg(unix)]
 fn connect() -> io::Result<std::os::unix::net::UnixStream> {
-    let conn = std::os::unix::net::UnixStream::connect(endpoint()?)?;
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let conn = connect_any(endpoints()?, unsafe { libc::getuid() })?;
     conn.set_read_timeout(Some(ANSWER_TIMEOUT))?;
     Ok(conn)
+}
+
+/// Connects to the first of `paths` where a host of user `uid` listens. When none does, the error
+/// is the first one's: that is where a host started now would listen.
+#[cfg(unix)]
+fn connect_any(
+    paths: Vec<std::path::PathBuf>,
+    uid: u32,
+) -> io::Result<std::os::unix::net::UnixStream> {
+    let mut tries = paths.into_iter().map(|path| {
+        let conn = std::os::unix::net::UnixStream::connect(path)?;
+        // Another user who can write to the directory could have put their own host there.
+        if peer_uid(&conn)? != uid {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the ssoxy socket belongs to another user",
+            ));
+        }
+        Ok(conn)
+    });
+    let first = tries.next().expect("endpoints returns at least one");
+    first.or_else(|e| tries.find_map(Result::ok).ok_or(e))
+}
+
+/// The user that the process at the other end of `conn` runs as.
+// TODO: use UnixStream::peer_cred once https://github.com/rust-lang/rust/issues/42839 is stable.
+#[cfg(unix)]
+fn peer_uid(conn: &std::os::unix::net::UnixStream) -> io::Result<u32> {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "linux")]
+    {
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: SO_PEERCRED fills a ucred, and `len` is its size.
+        let r = unsafe {
+            libc::getsockopt(
+                conn.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &mut len,
+            )
+        };
+        if r != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(cred.uid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (mut uid, mut gid) = (0, 0);
+        // SAFETY: getpeereid only writes the two IDs.
+        if unsafe { libc::getpeereid(conn.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(uid)
+    }
 }
 
 #[cfg(windows)]
@@ -343,6 +473,48 @@ mod tests {
         assert!(map("ci.example.com", pk("https://other.test", false)).is_none());
         assert!(map("ci.example.com", pk("https://example.com", true)).is_none());
         assert!(map("ci.example.com", pk("https://ample.com", false)).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn puts_the_socket_in_the_runtime_directory_only_when_this_user_owns_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().to_owned();
+        let cache = std::path::PathBuf::from("/home/u/.cache");
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let both = socket_dirs(run.clone(), uid, Some(cache.clone()));
+        assert_eq!(both, [run.clone(), cache.clone()]);
+        let theirs = socket_dirs(run.clone(), uid + 1, Some(cache.clone()));
+        let only_cache = std::slice::from_ref(&cache);
+        assert_eq!(theirs, only_cache, "as on older WSL, owned by UID 1000");
+        let missing = socket_dirs(run.join("none"), uid, Some(cache.clone()));
+        assert_eq!(missing, only_cache);
+        assert_eq!(
+            socket_dirs(run.clone(), uid, None),
+            [run],
+            "no home directory"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_tries_the_second_endpoint_when_the_first_has_no_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = vec![dir.path().join("run.sock"), dir.path().join("cache.sock")];
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let e = connect_any(paths.clone(), uid).unwrap_err();
+        assert_eq!(
+            e.kind(),
+            io::ErrorKind::NotFound,
+            "the first endpoint's error"
+        );
+        let _host = std::os::unix::net::UnixListener::bind(&paths[1]).unwrap();
+        assert!(connect_any(paths.clone(), uid).is_ok());
+        // The same host, as another user would see it.
+        let e = connect_any(paths[1..].to_vec(), uid + 1).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

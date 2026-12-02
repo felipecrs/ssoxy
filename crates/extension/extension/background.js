@@ -1,6 +1,7 @@
 // Answers ssoxy's cookie requests over native messaging, for the sites the user allowed.
 // The host (`ssoxy` started by the browser) sends {id, url}; we answer {id, cookies} or {id, error}.
 const HOST = "io.github.felipecrs.ssoxy";
+const RECONNECT = "reconnect";
 
 let port = null;
 // "connecting", "ready", or why the host is not serving.
@@ -58,6 +59,11 @@ async function answer(url) {
 // The listeners make the browser start this service worker when the profile opens.
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
+chrome.alarms.onAlarm.addListener((alarm) => alarm.name === RECONNECT && connect());
+// Try to connect each minute; connect() does nothing while connected. The host may be installed or
+// repaired later, another profile that holds the endpoint may close, or the browser may stop this
+// worker. Unlike a timer, an alarm also wakes a stopped worker.
+chrome.alarms.create(RECONNECT, { periodInMinutes: 1 });
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg !== "status") return;
   connect();
