@@ -155,13 +155,13 @@ platforms, signed keylessly by this repository's release workflow and logged in 
 mise's packslip backend, the install path the README gives, verifies it against this repository and
 checks the download's digest before it unpacks anything, so a replaced archive fails the install
 whatever `SHA256SUMS` says. It also remembers the signer and refuses a later release signed
-elsewhere. With the packslip CLI you can check a download by hand; the flags make it refuse a
-manifest signed by any other repository:
+elsewhere. With the packslip CLI you can check a download by hand. `--pin` makes it refuse a
+manifest signed by any other repository, including one that later takes this repository's name;
+`ps1_5cehwyp2ie72heizvy5yvxdo2i` is this repository's signer fingerprint, the same for every method:
 
 ```sh
 packslip verify packslip.ssoxy-cookies.sigstore.json \
-  --source-repository https://github.com/felipecrs/ssoxy \
-  --issuer https://token.actions.githubusercontent.com \
+  --pin ps1_5cehwyp2ie72heizvy5yvxdo2i \
   --artifact ssoxy-cookies-x86_64-unknown-linux-gnu.tar.gz
 ```
 
