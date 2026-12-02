@@ -105,10 +105,11 @@ The browser makes each request as the page would, so the browser's rules apply:
   bounce to a login page elsewhere, is a cross-origin request. `fetch` follows it, and if that
   origin returns CORS headers allowing the tab, ssoxy sees the cross-origin final URL and
   treats it as an expired session, the same as the other methods treat a cross-host 3xx.
-  Without those CORS headers `fetch` cannot read the response and fails with a network error.
-  The tab then sends the URL as a GET that does not follow redirects, and if that gets a
-  redirect, as a `no-cors` GET that does, which comes back opaque only when it ended on another
-  origin: ssoxy treats that as an expired session too. Any other network failure is a 502.
+  Without those CORS headers, or when the page's Content Security Policy does not let it
+  connect to that origin, `fetch` fails with a network error. The tab then sends the URL again
+  as a `no-cors` GET, whose answer turns opaque once a hop leaves the origin, and listens for
+  CSP reports: CSP reports a blocked redirect under the request's first URL, on the page's own
+  origin. Either one means an expired session too. Any other network failure is a 502.
   As in the other methods, a 401 or an HTML page where the command asked for JSON also counts
   as an expired session, and a 403 that is not JSON passes on with a notice that says where
   to log in.
