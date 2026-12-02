@@ -9,6 +9,8 @@ MCP host configs for servers tested through `ssoxy-cookies` against a running ap
   annotations, verified in the [SSO lab](../e2e-tests.md#the-sso-lab).
 - [Jenkins](jenkins.md): mcp-jenkins lists jobs and starts builds.
 - [Prometheus](prometheus.md): prometheus-mcp-server runs PromQL queries.
+- [Vault](vault.md): HashiCorp's vault-mcp-server and the `vault` CLI read, write and list secrets
+  in a Vault behind IAP, verified in the [SSO lab](../e2e-tests.md#vault).
 
 ## Known not to work
 
