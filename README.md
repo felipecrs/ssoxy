@@ -305,6 +305,9 @@ For several, list each one in a `mise.toml`:
 `latest` skips a release for its first 24 hours (mise's `minimum_release_age`). To install a newer
 one sooner, name its version: `mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies@X.Y.Z`.
 
+The Linux builds (x86_64 and aarch64) need glibc 2.28 or later: Debian 10, RHEL 8, Ubuntu 20.04 and
+newer.
+
 With Cargo, from source, name the method's crate:
 
 ```sh

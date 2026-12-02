@@ -10,12 +10,14 @@ on:
 # Jobs that need more ask for it.
 permissions:
   contents: read
-# A new push to a pull request supersedes its running checks; master and tags always finish.
+# A new push to a pull request cancels its running checks. Every other run gets a group of its own,
+# so runs on master and tags are never cancelled or queued behind each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
   ci:
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +33,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - uses: Swatinem/rust-cache@v2
+      # mr-boxington's cache of the target directory and registry: restored on every run, saved
+      # only by pushes to master.
+      - uses: jdx/mr-boxington-action@v1
       # Chrome is preinstalled on all three runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
       - if: runner.os == 'macOS'
@@ -64,6 +68,7 @@ jobs:
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: ci
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -98,16 +103,16 @@ jobs:
         shell: bash
         run: mise exec -- cargo build --release --locked --target ${{ matrix.target }}
       # Link the Linux binaries against glibc 2.28 (Debian 10, RHEL 8, Ubuntu 20.04 and later) instead of
-      # the runner's 2.39, with zig as the linker. The binaries still land in target/<triple>/release.
+      # the runner's 2.39 (see the build:linux task). The binaries still land in target/<triple>/release.
       - if: runner.os == 'Linux'
+        shell: bash
         run: |
-          mise exec zig@0.17.1 aqua:rust-cross/cargo-zigbuild@0.24.1 -- \
-            cargo zigbuild --release --locked --target ${{ matrix.target }}.2.28
+          mise run build:linux --target ${{ matrix.target }}.2.28
           # Fail if any binary needs a symbol newer than glibc 2.28.
           for bin in $METHODS; do
-            syms=$(objdump -T "target/${{ matrix.target }}/release/$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV)
-            echo "$bin needs $(echo "$syms" | tail -1)"
-            if echo "$syms" | grep -qE '^GLIBC_2\.(29|[3-9][0-9])'; then exit 1; fi
+            newest=$(objdump -T "target/${{ matrix.target }}/release/$bin" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)
+            echo "$bin needs $newest"
+            printf '%s\n' "$newest" GLIBC_2.28 | sort -VC
           done
       # Ad-hoc sign the macOS method binaries so each has a designated requirement. Without a Developer
       # ID certificate this is the most ssoxy can do, and the requirement is the one build's hash, so
