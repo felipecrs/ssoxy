@@ -377,13 +377,10 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
     let title = crate::notify::program();
     let zenity = || {
         let mut c = Command::new("zenity");
+        // No icon option: zenity 4 renamed zenity 3's `--icon-name`, and either one refuses the
+        // other's.
         c.args(["--question", "--title", &title, "--text", &markup])
-            .args(["--ok-label", q.yes, "--cancel-label", q.no])
-            .arg(if q.warning {
-                "--icon=dialog-warning"
-            } else {
-                "--icon=dialog-information"
-            });
+            .args(["--ok-label", q.yes, "--cancel-label", q.no]);
         if !q.yes_by_default {
             c.arg("--default-cancel");
         }
@@ -428,22 +425,29 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
             continue;
         };
         let deadline = Instant::now() + q.wait;
-        return Some(loop {
+        let answer = loop {
             match child.try_wait() {
-                // 0 is the yes button; 1 is no or a closed window; others are failures, which
-                // count as no rather than as no dialog, since one may have been on screen.
-                Ok(Some(status)) if status.success() => break Answer::Yes,
-                Ok(Some(_)) => break Answer::No,
+                // 0 is the yes button, 1 (2 for kdialog) no or a closed window. Anything else is
+                // a tool that could not show the question, such as one too old for an option or
+                // with no display to open: the next tool asks, or ssoxy notifies.
+                Ok(Some(status)) => match status.code() {
+                    Some(0) => break Some(Answer::Yes),
+                    Some(1 | 2) => break Some(Answer::No),
+                    _ => break None,
+                },
                 Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(100))
                 }
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    break Answer::Unanswered;
+                    break Some(Answer::Unanswered);
                 }
             }
-        });
+        };
+        if answer.is_some() {
+            return answer;
+        }
     }
     None
 }
