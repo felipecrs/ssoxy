@@ -215,8 +215,9 @@ impl Browser {
             let mut r = BufReader::new(our_in);
             let mut msg = Vec::new();
             while r.read_until(0, &mut msg).is_ok_and(|n| n > 0) {
-                if msg.last() == Some(&0) {
-                    msg.pop();
+                // A message the browser cut off by exiting has no NUL: the pipe closed.
+                if msg.pop() != Some(0) {
+                    break;
                 }
                 let text = String::from_utf8_lossy(&msg).into_owned();
                 if tx.send(Event::Message(text)).is_err() {

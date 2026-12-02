@@ -3,7 +3,7 @@
 //! neither carries its own copy of the executable paths, the policy check, or the endpoint file.
 use crate::{Browser, ConnectError, Stop};
 use anyhow::{Context, Result, anyhow};
-use serde_json::json;
+use serde_json::{Value, json};
 use ssoxy_core::config::BrowserKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -71,14 +71,12 @@ pub fn check_policies(browser: BrowserKind) -> Result<()> {
             ANSWER,
         )?;
         let attach = json!({ "targetId": page["targetId"], "flatten": true });
-        let attached = b.session.call("Target.attachToTarget", attach, ANSWER);
+        // The browser is up by now, and answers an attach at once. After a timeout, dropping
+        // `b` kills the browser without waiting for a graceful close.
+        let attached = b.session.call("Target.attachToTarget", attach, ATTACH);
+        let refused = attach_refused(attached)?;
         b.close();
-        match attached {
-            Ok(_) => Ok(true),
-            // Only the browser's own refusal answers the question; a timeout or a closed pipe doesn't.
-            Err(e) if e.downcast_ref::<Stop>().is_some() => Err(e),
-            Err(_) => Ok(false),
-        }
+        Ok(!refused)
     });
     match checked {
         Ok(true) => Ok(()),
@@ -90,6 +88,19 @@ pub fn check_policies(browser: BrowserKind) -> Result<()> {
             "checking {} policies in a throwaway profile",
             browser.name()
         ))),
+    }
+}
+
+/// How long the policy check waits for the attach, once the browser has answered.
+const ATTACH: Duration = Duration::from_secs(20);
+
+/// Whether the DevTools policy refused the attach. Only the browser's own error reply counts;
+/// a timeout or a closed pipe ([`Stop`]) says nothing about the policy and stays an error.
+fn attach_refused(attached: Result<Value>) -> Result<bool> {
+    match attached {
+        Ok(_) => Ok(false),
+        Err(e) if e.downcast_ref::<Stop>().is_some() => Err(e),
+        Err(_) => Ok(true),
     }
 }
 
@@ -173,6 +184,16 @@ fn parse_active_port(s: &str) -> Option<(u16, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_browser_s_refusal_is_the_devtools_policy() {
+        assert!(!attach_refused(Ok(json!({ "sessionId": "1" }))).unwrap());
+        let refusal = anyhow!("Target.attachToTarget failed: Not allowed");
+        assert!(attach_refused(Err(refusal)).unwrap());
+        for stop in [Stop::TimedOut, Stop::Closed] {
+            assert!(attach_refused(Err(stop.into())).is_err());
+        }
+    }
 
     #[test]
     fn parses_devtools_active_port() {

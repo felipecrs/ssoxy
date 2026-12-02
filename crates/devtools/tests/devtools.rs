@@ -84,12 +84,12 @@ fn assert_session_reached_upstream(out: &Output) {
 /// Polls the browser until `/login` has set both cookies. A new profile answers its first
 /// `Storage.getCookies` only once its cookie store has loaded, which takes 3 to 5 s on an idle
 /// Windows runner and over 10 s beside the suite's other browsers, so each call gets the minute
-/// ssoxy itself gives that call (`ANSWER`).
+/// ssoxy itself gives that call (`cdp::ANSWER`).
 fn wait_for_login(session: &mut cdp::Session) {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + cdp::ANSWER;
     loop {
         let r = session
-            .call("Storage.getCookies", json!({}), Duration::from_secs(60))
+            .call("Storage.getCookies", json!({}), cdp::ANSWER)
             .unwrap();
         let names: Vec<&str> = r["cookies"]
             .as_array()
