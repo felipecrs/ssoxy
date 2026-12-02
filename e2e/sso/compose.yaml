@@ -22,7 +22,7 @@ services:
     mem_limit: 64m
     cpus: 0.1
 
-  # The IdP, with one static password user (dex/config.yaml).
+  # The IdP, with static password users (dex/config.yaml).
   dex:
     image: ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
     command: [dex, serve, /etc/dex/config.yaml]

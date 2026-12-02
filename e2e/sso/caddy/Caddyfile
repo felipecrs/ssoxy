@@ -51,3 +51,14 @@ grafana-iap.lab.test {
 	tls internal
 	import iap grafana-iap:3000
 }
+
+# Argo CD (compose.argocd.yaml): its own login, and the same Argo CD behind the IAP stand-in.
+argocd.lab.test {
+	tls internal
+	reverse_proxy argocd-server:8080
+}
+
+argocd-iap.lab.test {
+	tls internal
+	import iap argocd-server:8080
+}

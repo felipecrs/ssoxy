@@ -5,5 +5,21 @@
   "lockFileMaintenance": {
     "enabled": true,
     "automerge": true
-  }
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The SSO lab's Argo CD CRDs, at the version of its image",
+      "managerFilePatterns": ["/^e2e/sso/argocd/init\\.sh$/"],
+      "matchStrings": ["version=(?<currentValue>v\\S+) # (?<depName>quay\\.io/argoproj/argocd)"],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Argo CD's image and its CRDs in one update",
+      "matchPackageNames": ["quay.io/argoproj/argocd"],
+      "groupName": "Argo CD"
+    }
+  ]
 }
