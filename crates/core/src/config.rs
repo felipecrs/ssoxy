@@ -52,10 +52,11 @@ pub struct RunArgs {
     /// per-run secret, which the command must send on every request in `Authorization`: as
     /// `Bearer <secret>`, another `<scheme> <secret>`, or the Basic password. At least one VALUE
     /// needs it: `API_TOKEN={token}`, or `VAULT_HEADERS={"Authorization":"Bearer {token}"}` for a
-    /// command that reads extra headers from a variable. The target URL inside VALUE is replaced with
-    /// the local proxy URL, like in the command's arguments. ssoxy refuses `{token}` in the
-    /// command's arguments, which other users can read. Quote VALUE in PowerShell and fish,
-    /// which expand `{...}`.
+    /// command that reads extra headers from a variable. ssoxy refuses `{token}` in the command's
+    /// arguments, which other users can read. `{url}` becomes the local proxy's origin,
+    /// `http://127.0.0.1:<port>`, as in the command's arguments: a site at
+    /// https://example.org/grafana is `{url}/grafana`. Quote VALUE in PowerShell and fish, which
+    /// expand `{...}`.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
     /// The removed `--token-env VAR`, kept to say what replaced it. Hidden.
@@ -95,7 +96,9 @@ pub struct RunArgs {
     /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
     #[arg(long, hide = true, env = "SSOXY_STATE_DIR")]
     pub state_dir: Option<std::path::PathBuf>,
-    /// The command to run, after `--`.
+    /// The command to run, after `--`. ssoxy replaces `{url}` in its arguments with the local
+    /// proxy's URL, `http://127.0.0.1:<port>`: put it where the command takes the site's URL, such
+    /// as `--url '{url}/api'`. ssoxy changes nothing else.
     #[arg(last = true, required = true, num_args = 1..)]
     pub command: Vec<String>,
 }

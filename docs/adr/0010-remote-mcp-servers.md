@@ -25,7 +25,7 @@ subcommand.
 
 `mcp` builds the `RunArgs` that `run` would get and runs it, with the binary itself as the command
 (`<exe> mcp-bridge`, intercepted first thing in `main`). The proxy URL and token reach the child in
-`SSOXY_MCP_URL` and `SSOXY_MCP_TOKEN`, through `run`'s usual `--env`: the URL rewritten, and `{token}`
+`SSOXY_MCP_URL` and `SSOXY_MCP_TOKEN`, through `run`'s usual `--env`, with `{url}` and `{token}`
 replaced.
 
 So everything `run` does applies unchanged and keeps applying as `run` changes: the first read of

@@ -152,9 +152,6 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
 
 /// Start the proxy, spawn the child pointed at it, and wait for it to exit or for a shutdown signal.
 async fn serve<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
-    let target = args.target.clone();
-    let origin = target.origin().ascii_serialization();
-
     let secret = random_secret();
     let proxy = proxy::start(&args, upstream, secret.clone()).await?;
     let local_url = format!("http://127.0.0.1:{}", proxy.port);
@@ -162,7 +159,7 @@ async fn serve<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
     // Listen before the child exists: a signal that lands right after the spawn would otherwise
     // kill ssoxy with its default action and leave the child running.
     let shutdown = shutdown_signal()?;
-    let mut child = build_child(&args, &origin, &local_url, &secret)
+    let mut child = build_child(&args, &local_url, &secret)
         .spawn()
         .map_err(|e| spawn_error(&args.command[0], e))?;
     #[cfg(windows)]
@@ -255,24 +252,22 @@ fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
     anyhow::anyhow!("could not find {program}{hint}")
 }
 
-/// Fail before starting the command if it could never use the proxy: the target origin appears in
-/// neither the command's arguments nor any --env value, or no --env value has [`TOKEN`] to give the
-/// command the per-run secret, or an argument has it. Public so a method that must touch the browser
-/// before [`run`] (the browser backend opens a consented connection first) can bail on a
-/// misconfigured command before prompting the user.
+/// Fail before starting the command if it could never use the proxy: [`URL`] appears in neither the
+/// command's arguments nor any --env value, or no --env value has [`TOKEN`] to give the command the
+/// per-run secret, or an argument has it. Public so a method that must touch the browser before
+/// [`run`] (the browser backend opens a consented connection first) can bail on a misconfigured
+/// command before prompting the user.
 pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
-    let origin = args.target.origin().ascii_serialization();
-    let hits: usize = args.command[1..]
+    let mut values = args.command[1..]
         .iter()
-        .chain(args.env.iter().map(|(_, v)| v))
-        .map(|s| replace_origin(s, &origin, "").1)
-        .sum();
-    if hits == 0 {
+        .chain(args.env.iter().map(|(_, v)| v));
+    if !values.any(|s| s.contains(URL)) {
         // The fix first: a notification shows only the first line.
         bail!(
-            "pass {origin} where the command takes its URL, for example `--env SOME_URL={origin}` \
-             or `-- some-tool --url {origin}`\n{origin} does not appear in the command's arguments \
-             or in any --env value, so the command would never use the proxy"
+            "put {{url}} where the command takes the site's URL, such as `--env 'APP_URL={{url}}'` \
+             or `-- some-tool --url '{{url}}/api'`, quoted for PowerShell and fish\nno argument or \
+             --env value has {{url}}, which ssoxy replaces with its proxy's URL; the site's own URL \
+             would bypass the proxy"
         );
     }
     if !args.env.iter().any(|(_, v)| v.contains(TOKEN)) {
@@ -294,6 +289,10 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
 /// The placeholder for the per-run secret in --env values. Only there: the command's arguments are
 /// visible to every user on the machine, its environment only to the user who runs it.
 const TOKEN: &str = "{token}";
+
+/// The placeholder for the proxy's URL, `http://127.0.0.1:<port>` with no trailing slash, in the
+/// command's arguments and --env values.
+const URL: &str = "{url}";
 
 /// The --seed-cookie test hook as a [`CookieSource`]: host-scope each `name=value` to the target.
 struct SeedSource(Vec<String>);
@@ -327,19 +326,13 @@ fn parse_seed_cookies(specs: &[String], target: &Url) -> Vec<Cookie> {
         .collect()
 }
 
-fn build_child(
-    args: &RunArgs,
-    origin: &str,
-    local_url: &str,
-    secret: &str,
-) -> tokio::process::Command {
+fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(&args.command[0]);
     for arg in &args.command[1..] {
-        cmd.arg(replace_origin(arg, origin, local_url).0);
+        cmd.arg(arg.replace(URL, local_url));
     }
     for (k, v) in &args.env {
-        let v = replace_origin(v, origin, local_url).0;
-        cmd.env(k, v.replace(TOKEN, secret));
+        cmd.env(k, v.replace(URL, local_url).replace(TOKEN, secret));
     }
     for (k, v) in loopback_no_proxy(|name| child_var(args, name)) {
         cmd.env(k, v);
@@ -428,30 +421,6 @@ fn with_loopback(list: &str) -> String {
     out
 }
 
-/// Replaces each `origin` in `s` that is not followed by more host or port characters, so
-/// `https://a.test` matches `https://a.test/x` but not `https://a.test.evil` or `https://a.test:8443`.
-/// Returns the new string and how many occurrences were replaced.
-fn replace_origin(s: &str, origin: &str, with: &str) -> (String, usize) {
-    let (mut out, mut count, mut rest) = (String::with_capacity(s.len()), 0, s);
-    while let Some(i) = rest.find(origin) {
-        let after = &rest[i + origin.len()..];
-        let continues_host = after
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_'));
-        out.push_str(&rest[..i]);
-        if continues_host {
-            out.push_str(origin);
-        } else {
-            out.push_str(with);
-            count += 1;
-        }
-        rest = after;
-    }
-    out.push_str(rest);
-    (out, count)
-}
-
 fn exit_code(status: std::process::ExitStatus) -> u8 {
     if let Some(code) = status.code() {
         // Only Windows codes can be wider; truncating them would make 256 a success.
@@ -508,9 +477,7 @@ fn random_secret() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        build_child, ensure_target_reachable, loopback_no_proxy, replace_origin, with_loopback,
-    };
+    use super::{build_child, ensure_target_reachable, loopback_no_proxy, with_loopback};
 
     /// `t <argv>` parsed as `run`'s arguments.
     fn run_args(argv: &[&str]) -> crate::config::RunArgs {
@@ -525,56 +492,74 @@ mod tests {
             .run
     }
 
+    /// Replaces only the placeholders: the site's own URL is left alone, and the token goes into
+    /// --env values only, since the command's arguments are visible to every user.
     #[test]
-    fn puts_the_token_in_env_values_and_nowhere_else() {
+    fn replaces_the_placeholders() {
         let headers = r#"VAULT_HEADERS={"Authorization":"Bearer {token}","X":"{token}"}"#;
         let args = run_args(&[
             "http://app.test",
             "--env",
             headers,
             "--env",
-            "U=http://app.test/x?t={token}",
+            "U={url}/x?t={token}&site=http://app.test",
             "--",
             "x",
+            "{url}",
+            "--api={url}/api/",
+            "http://app.test",
             "{token}",
         ]);
-        let cmd = build_child(&args, "http://app.test", "http://127.0.0.1:1", "s3cret");
-        let env = |cmd: &tokio::process::Command, name: &str| {
+        let cmd = build_child(&args, "http://127.0.0.1:1", "s3cret");
+        let env = |name: &str| {
             let v = cmd.as_std().get_envs().find(|(k, _)| *k == name);
             v.and_then(|(_, v)| Some(v?.to_str()?.to_owned()))
         };
         assert_eq!(
-            env(&cmd, "VAULT_HEADERS").as_deref(),
+            env("VAULT_HEADERS").as_deref(),
             Some(r#"{"Authorization":"Bearer s3cret","X":"s3cret"}"#)
         );
         assert_eq!(
-            env(&cmd, "U").as_deref(),
-            Some("http://127.0.0.1:1/x?t=s3cret")
+            env("U").as_deref(),
+            Some("http://127.0.0.1:1/x?t=s3cret&site=http://app.test")
         );
         let argv: Vec<_> = cmd.as_std().get_args().collect();
-        assert_eq!(argv, ["{token}"], "arguments are visible to every user");
+        assert_eq!(
+            argv,
+            [
+                "http://127.0.0.1:1",
+                "--api=http://127.0.0.1:1/api/",
+                "http://app.test",
+                "{token}"
+            ]
+        );
     }
 
     #[test]
-    fn needs_the_token_in_an_env_value_and_never_in_an_argument() {
-        let url = "U=http://app.test";
-        let none = run_args(&["http://app.test", "--env", url, "--", "x"]);
-        let e = ensure_target_reachable(&none).unwrap_err().to_string();
-        assert!(e.starts_with("put {token} in an --env value"), "{e}");
-        let env = ["http://app.test", "--env", url, "--env", "T={token}"];
-        let arg = run_args(&[&env[..], &["--", "x", "--token={token}"]].concat());
-        let e = ensure_target_reachable(&arg).unwrap_err().to_string();
-        assert!(e.starts_with("pass {token} through --env"), "{e}");
-        let with = run_args(&[
-            "http://app.test",
-            "--env",
-            url,
-            "--env",
-            "T={token}",
-            "--",
-            "x",
-        ]);
-        assert!(ensure_target_reachable(&with).is_ok());
+    fn needs_the_url_somewhere_and_the_token_in_an_env_value_only() {
+        let fails = |argv: &[&str], start: &str| {
+            let e = ensure_target_reachable(&run_args(argv)).unwrap_err();
+            assert!(e.to_string().starts_with(start), "{argv:?}: {e}");
+        };
+        // The site's own URL no longer counts.
+        let site = ["http://app.test", "--env", "T={token}", "--", "x"];
+        fails(
+            &[&site[..], &["http://app.test"]].concat(),
+            "put {url} where",
+        );
+        fails(&["http://app.test", "--", "x", "{url}"], "put {token} in");
+        // Other users on the machine can read the command's arguments.
+        fails(
+            &[&site[..], &["{url}", "--token={token}"]].concat(),
+            "pass {token} through --env",
+        );
+        for ok in [
+            &["--env", "U={url}", "--env", "T={token}", "--", "x"][..],
+            &["--env", "T={token}", "--", "x", "--url={url}/api"],
+        ] {
+            let argv = [&["http://app.test"][..], ok].concat();
+            assert!(ensure_target_reachable(&run_args(&argv)).is_ok(), "{ok:?}");
+        }
     }
 
     #[test]
@@ -600,7 +585,7 @@ mod tests {
             "x",
         ])
         .unwrap();
-        let cmd = build_child(&cli.run, "http://app.test", "http://127.0.0.1:1", "s");
+        let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s");
         // Windows keeps one variable whatever the case, so look it up the way it does.
         let no_proxy = cmd
             .as_std()
@@ -693,7 +678,7 @@ mod tests {
             state.path().to_str().unwrap(),
             "--",
             "x",
-            "https://app.example.org/",
+            "{url}/",
         ])
         .unwrap();
         let e = super::run_with_cookie_source(cli.run, std::sync::Arc::new(Capture))
@@ -711,54 +696,5 @@ mod tests {
         assert!(loopback_no_proxy(|_| None).is_empty());
         assert!(loopback_no_proxy(|n| (n == "HTTP_PROXY").then(String::new)).is_empty());
         assert!(loopback_no_proxy(|n| (n == "no_proxy").then(|| "corp".into())).is_empty());
-    }
-
-    const O: &str = "https://app.example.org";
-    const L: &str = "http://127.0.0.1:5555";
-
-    #[test]
-    fn replaces_origin_on_a_boundary_only() {
-        let cases = [
-            ("https://app.example.org", "http://127.0.0.1:5555", 1),
-            ("https://app.example.org/", "http://127.0.0.1:5555/", 1),
-            (
-                "https://app.example.org/job/x?a=1",
-                "http://127.0.0.1:5555/job/x?a=1",
-                1,
-            ),
-            (
-                "--url=https://app.example.org",
-                "--url=http://127.0.0.1:5555",
-                1,
-            ),
-            (
-                "https://app.example.org.evil.com",
-                "https://app.example.org.evil.com",
-                0,
-            ),
-            (
-                "https://app.example.org:8443/x",
-                "https://app.example.org:8443/x",
-                0,
-            ),
-            (
-                "https://app.example.organization",
-                "https://app.example.organization",
-                0,
-            ),
-            (
-                "a https://app.example.org b https://app.example.org/",
-                "a http://127.0.0.1:5555 b http://127.0.0.1:5555/",
-                2,
-            ),
-            ("no target here", "no target here", 0),
-        ];
-        for (input, want, n) in cases {
-            assert_eq!(
-                replace_origin(input, O, L),
-                (want.to_owned(), n),
-                "input: {input}"
-            );
-        }
     }
 }

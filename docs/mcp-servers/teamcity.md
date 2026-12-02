@@ -56,7 +56,7 @@ machine and calls that REST API, which works through `ssoxy-cookies run` with yo
       "command": "ssoxy-cookies",
       "args": [
         "run", "https://teamcity.example.org", "--browser", "chrome", "--env", "TEAMCITY_TOKEN={token}",
-        "--env", "TEAMCITY_URL=https://teamcity.example.org", "--env", "MCP_MODE=dev", "--",
+        "--env", "TEAMCITY_URL={url}", "--env", "MCP_MODE=dev", "--",
         "mise", "x", "npm:@daghis/teamcity-mcp", "--", "teamcity-mcp"
       ]
     }

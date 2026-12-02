@@ -66,7 +66,7 @@ fn wait_for_login_window() {
 /// Run `ssoxy-capture run <origin>` with `mode` flags, capturing on `capture_path`, and POST
 /// through the proxy with the probe so the reply shows the cookies and the method that arrived.
 fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
-    let probe_url = format!("SSOXY_PROBE_URL={origin}");
+    let probe_url = "SSOXY_PROBE_URL={url}".to_owned();
     let capture_url = format!("{origin}{capture_path}");
     let browser = super::browser();
     let bin = bin();

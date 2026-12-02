@@ -73,7 +73,7 @@ fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir) -> Child {
         .args(["run", target, "--no-open"])
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .args(["--env", "SSOXY_TOKEN={token}"])
-        .args(["--env", &format!("SSOXY_PROBE_URL={target}")])
+        .args(["--env", "SSOXY_PROBE_URL={url}"])
         .args([
             "--",
             BIN,

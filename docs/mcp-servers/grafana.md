@@ -15,7 +15,7 @@ such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2
       "args": [
         "run", "https://grafana.example.org", "--browser", "chrome",
         "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
-        "--env", "GRAFANA_URL=https://grafana.example.org", "--",
+        "--env", "GRAFANA_URL={url}", "--",
         "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
       ]
     }
@@ -29,9 +29,9 @@ proxy's URL in `GRAFANA_URL`, so mcp-grafana talks to Grafana as you, with your 
 You need no service account. mise's github backend installs mcp-grafana from its GitHub releases on
 first use; add `@<version>` to pin one.
 
-Use the URL you open Grafana at, including its sub path if it has one
-(`https://example.org/grafana`). mcp-grafana's tools are limited by your Grafana role, as in the
-browser.
+When Grafana lives under a sub path, give the URL you open it at as the site
+(`https://example.org/grafana`) and add the path after `{url}` (`GRAFANA_URL={url}/grafana`).
+mcp-grafana's tools are limited by your Grafana role, as in the browser.
 
 ## Which method
 

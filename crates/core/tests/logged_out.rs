@@ -19,7 +19,7 @@ struct Cli {
 
 fn args(target: &str, state: &std::path::Path, command: &[&str]) -> RunArgs {
     let state = state.to_str().unwrap();
-    let env = format!("SITE={target}");
+    let env = "SITE={url}".to_owned();
     let mut argv = vec![
         "ssoxy",
         target,

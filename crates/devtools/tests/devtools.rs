@@ -48,7 +48,7 @@ fn ssoxy(exe: &Path, dir: &Path, args: &[&str]) -> Output {
 /// `ssoxy-devtools run <up> --devtools <mode>` around the probe, which echoes what reached upstream.
 fn run_probe(up: &common::FakeUpstream, exe: &Path, dir: &Path, mode: &str) -> Output {
     let target = up.origin();
-    let env = format!("SSOXY_PROBE_URL={target}");
+    let env = "SSOXY_PROBE_URL={url}".to_owned();
     #[rustfmt::skip]
     let args = [
         "run", &target, "--browser", "chrome", "--devtools", mode, "--env", "SSOXY_TOKEN={token}",

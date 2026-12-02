@@ -46,7 +46,7 @@ fn ssoxy(exe: &Path, dir: &Path, args: &[&str]) -> Output {
 /// `ssoxy-browser run <up> --browser chrome` around the probe, which echoes what reached upstream.
 fn run_probe(up: &common::FakeUpstream, exe: &Path, dir: &Path, probe: &[&str]) -> Output {
     let target = up.origin();
-    let env = format!("SSOXY_PROBE_URL={target}");
+    let env = "SSOXY_PROBE_URL={url}".to_owned();
     #[rustfmt::skip]
     let mut args = vec![
         "run", &target, "--browser", "chrome", "--env", "SSOXY_TOKEN={token}",
@@ -335,7 +335,7 @@ fn a_browser_that_quits_is_reported_once() {
     let (browser, mut session) = debuggable_browser(&exe, dir.path(), &login);
     wait_for_login(&mut session);
     let target = up.origin();
-    let env = format!("SSOXY_PROBE_URL={target}");
+    let env = "SSOXY_PROBE_URL={url}".to_owned();
     #[rustfmt::skip]
     let args = [
         "run", &target, "--browser", "chrome", "--env", "SSOXY_TOKEN={token}", "--no-open",

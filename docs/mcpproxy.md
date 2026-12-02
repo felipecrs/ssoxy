@@ -56,7 +56,7 @@ Tested with mcpproxy 0.76.0 and ssoxy 0.4.1.
          "args": [
            "run", "https://grafana.example.org", "--browser", "chrome",
            "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
-           "--env", "GRAFANA_URL=https://grafana.example.org", "--",
+           "--env", "GRAFANA_URL={url}", "--",
            "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
          ],
          "env": {
@@ -84,7 +84,7 @@ Tested with mcpproxy 0.76.0 and ssoxy 0.4.1.
          "args": [
            "run", "https://grafana.example.org",
            "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
-           "--env", "GRAFANA_URL=https://grafana.example.org", "--",
+           "--env", "GRAFANA_URL={url}", "--",
            "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
          ],
          "isolation": { "mode": "none" },

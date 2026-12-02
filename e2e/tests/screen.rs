@@ -62,12 +62,12 @@ fn read_through_browser(path: &str) -> Output {
 /// listens on 127.0.0.1), in launch mode or else attach mode. The caller holds `SCREEN_LOCK`.
 ///
 /// `ssoxy-ui run <origin>` serves a loopback proxy; the screen method fetches `<origin>` plus each
-/// proxied request's path. The probe is the client: `--env SSOXY_PROBE_URL=<origin>` names the proxy
-/// (ssoxy rewrites that origin to the proxy's address when it spawns the probe, and refuses to run if
-/// the origin appears nowhere in the command), and `--path` picks which page to GET.
+/// proxied request's path. The probe is the client: `--env SSOXY_PROBE_URL={url}` names the proxy
+/// (ssoxy replaces `{url}` with the proxy's address when it spawns the probe, and refuses to run if
+/// `{url}` appears nowhere in the command), and `--path` picks which page to GET.
 fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
     let origin = format!("http://{host}:{port}");
-    let probe_url = format!("SSOXY_PROBE_URL={origin}");
+    let probe_url = "SSOXY_PROBE_URL={url}".to_owned();
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
     let bin = ui_bin();
     let bin_str = bin.to_str().expect("ssoxy-ui path is not UTF-8");

@@ -143,7 +143,7 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
         .call("Storage.setCookies", json!({ "cookies": [cookie] }), wait)
         .unwrap();
 
-    let env = format!("SSOXY_PROBE_URL={target}");
+    let env = "SSOXY_PROBE_URL={url}".to_owned();
     #[rustfmt::skip]
     let run = [
         "run", &target, "--no-open", "--env", "SSOXY_TOKEN={token}", "--env", &env,

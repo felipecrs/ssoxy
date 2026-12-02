@@ -16,11 +16,14 @@ const LONG_USER = { login: 'long@lab.test', password: 'password' };
 const ROTATION_SECS = 120; // GF_AUTH_TOKEN_ROTATION_INTERVAL_MINUTES in compose.yaml
 const ARGOCD_APP = 'guestbook'; // argocd/init.sh
 
+/** What a command gets for `url` through ssoxy: `{url}`, the proxy, with the site's path. */
+const proxied = (url) => `{url}${new URL(url).pathname.replace(/\/$/, '')}`;
+
 // What each app's MCP server needs, and how the lab checks it.
 const GRAFANA = {
   /** Whether the page is logged in, as its own JavaScript would see it, under the site's sub path. */
   loggedIn: async (page, site) => (await page.status(`${site.url}/api/user`)) === 200,
-  mcp: (url) => ['--env', 'GRAFANA_SERVICE_ACCOUNT_TOKEN={token}', '--env', `GRAFANA_URL=${url}`, '--', 'mcp-grafana'],
+  mcp: (url) => ['--env', 'GRAFANA_SERVICE_ACCOUNT_TOKEN={token}', '--env', `GRAFANA_URL=${proxied(url)}`, '--', 'mcp-grafana'],
   /** A cheap read, and what its answer contains when it works. */
   probe: ['search_dashboards', { query: 'SSO lab' }, 'sso-lab'],
   useTools: useGrafanaTools,
@@ -31,7 +34,7 @@ const ARGOCD = {
     page
       .eval(`fetch('/api/v1/session/userinfo').then(r => r.ok ? r.json() : {}).then(j => !!j.loggedIn)`)
       .catch(() => false),
-  mcp: (url) => ['--env', 'ARGOCD_API_TOKEN={token}', '--env', `ARGOCD_BASE_URL=${url}`, '--', 'argocd-mcp', 'stdio'],
+  mcp: (url) => ['--env', 'ARGOCD_API_TOKEN={token}', '--env', `ARGOCD_BASE_URL=${proxied(url)}`, '--', 'argocd-mcp', 'stdio'],
   probe: ['get_application', { applicationName: ARGOCD_APP }, 'argocd-example-apps'],
   useTools: useArgocdTools,
   ready: waitForArgocd,
@@ -45,7 +48,7 @@ const VAULT_TOKEN = 'lab-agent-token'; // vault/init.sh
  */
 const VAULT_HEADERS = 'VAULT_HEADERS={"Authorization":"Bearer {token}"}';
 /** Vault's address and its own token, with no way to send ssoxy's token: Vault's clients as they are. */
-const vaultOnly = (url, token = VAULT_TOKEN) => ['--env', `VAULT_ADDR=${url}`, '--env', `VAULT_TOKEN=${token}`];
+const vaultOnly = (url, token = VAULT_TOKEN) => ['--env', `VAULT_ADDR=${proxied(url)}`, '--env', `VAULT_TOKEN=${token}`];
 /** The same with ssoxy's token in VAULT_HEADERS, as docs/mcp-servers/vault.md says. */
 const vaultEnv = (url, token = VAULT_TOKEN) => [...vaultOnly(url, token), '--env', VAULT_HEADERS];
 /** ssoxy's token in a variable Vault's clients never read, since ssoxy wants it somewhere. */
@@ -828,7 +831,7 @@ async function vaultCli(site) {
   const loginArgs = ['vault', 'login', '-method=oidc', '-token-only', 'skip_browser=true'];
   const cli = spawn(
     'ssoxy-cookies',
-    ['run', site.url, '--browser', 'chromium', '--env', `VAULT_ADDR=${site.url}`, '--env', VAULT_HEADERS, '--', ...loginArgs],
+    ['run', site.url, '--browser', 'chromium', '--env', `VAULT_ADDR=${proxied(site.url)}`, '--env', VAULT_HEADERS, '--', ...loginArgs],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   );
   let stdout = '';
@@ -873,7 +876,7 @@ async function vaultNoAuthorization(site) {
   const get = ['vault', 'kv', 'get', 'secret/lab/database'];
   const out = {};
   // ssoxy's token in VAULT_TOKEN, which Vault's clients send as X-Vault-Token.
-  out.cliTokenInVaultToken = outcome(await ssoxyRun(site, ['--env', 'VAULT_TOKEN={token}', '--env', `VAULT_ADDR=${site.url}`], get));
+  out.cliTokenInVaultToken = outcome(await ssoxyRun(site, ['--env', 'VAULT_TOKEN={token}', '--env', `VAULT_ADDR=${proxied(site.url)}`], get));
   // Vault's token in VAULT_TOKEN, and ssoxy's in a variable the CLI never reads.
   out.cliVaultTokenAndSsoxyToken = outcome(await ssoxyRun(site, [...vaultOnly(site.url), ...UNREAD_TOKEN], get));
   // The same, letting requests without Authorization through without the session.
