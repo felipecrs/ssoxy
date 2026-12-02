@@ -242,14 +242,16 @@ fn assert_policy_refuses(policy: &str) {
     }
 }
 
-/// CI runs this on Linux with the RemoteDebuggingAllowed policy set to false.
+/// CI's Linux job runs this in a step of its own, with RemoteDebuggingAllowed set to false in
+/// Chrome's managed policies (`.github/workflows/ci.yaml`).
 #[test]
 #[ignore = "needs RemoteDebuggingAllowed set to false"]
 fn policy_disallowing_remote_debugging_stops_both_modes() {
     assert_policy_refuses("RemoteDebuggingAllowed");
 }
 
-/// CI runs this on Linux with the DeveloperToolsAvailability policy set to 2 (disallowed).
+/// CI's Linux job runs this in a step of its own, with DeveloperToolsAvailability set to 2
+/// (disallowed) in Chrome's managed policies (`.github/workflows/ci.yaml`).
 #[test]
 #[ignore = "needs DeveloperToolsAvailability set to 2"]
 fn policy_disallowing_devtools_stops_both_modes() {
