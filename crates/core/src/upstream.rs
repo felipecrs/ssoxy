@@ -99,17 +99,20 @@ impl CookieReplayUpstream {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building upstream HTTP client")?;
+        // The startup read counts: it may have cost an Allow dialog or the keyboard too. No cookies
+        // means it found the user logged out (run starts the command anyway).
+        let startup = if seed.is_empty() {
+            Refresh::LoggedOut
+        } else {
+            Refresh::Renewed
+        };
         Ok(Self {
             target,
             target_origin,
             jar: Arc::new(Mutex::new(Jar::new(seed))),
             client,
             source,
-            // The startup read counts: it may have cost an Allow dialog or the keyboard too.
-            last_refresh: Arc::new(tokio::sync::Mutex::new(Some((
-                Instant::now(),
-                Refresh::Renewed,
-            )))),
+            last_refresh: Arc::new(tokio::sync::Mutex::new(Some((Instant::now(), startup)))),
         })
     }
 }
@@ -320,8 +323,9 @@ mod tests {
     #[tokio::test]
     async fn reads_are_the_source_s_gap_apart_from_the_startup_read_on() {
         let source = Counting::new(Duration::ZERO);
+        // No seed: the startup read found the user logged out, and that outcome stands for now.
         let upstream = upstream_on("https://app.test/", &source);
-        assert_eq!(upstream.refresh().await, Refresh::Renewed);
+        assert_eq!(upstream.refresh().await, Refresh::LoggedOut);
         assert_eq!(source.reads(), 0, "read again right after the startup read");
         // Past core's default 3 s but within the source's minute: the last outcome stands.
         let ago = |secs| {
