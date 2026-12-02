@@ -149,7 +149,19 @@ the browser over the accessibility bus (AT-SPI). See
 
 ## Release integrity
 
-Each release asset on GitHub carries a build-provenance attestation: a Sigstore keyless record,
+Each release publishes a signed [packslip](https://packslip.dev) per method,
+`packslip.ssoxy-<method>.sigstore.json`: a manifest of that method's archives with their digests and
+platforms, signed keylessly by this repository's release workflow and logged in Sigstore's Rekor.
+mise's packslip backend, the install path the README gives, verifies it against this repository and
+checks the download's digest before it unpacks anything, so a replaced asset or checksum file on the
+release fails the install. It also remembers the signer and refuses a later release signed elsewhere.
+With the packslip CLI you can do the same check by hand:
+
+```sh
+packslip verify packslip.ssoxy-cookies.sigstore.json --artifact ssoxy-cookies-x86_64-unknown-linux-gnu.tar.gz
+```
+
+Each release asset on GitHub also carries a build-provenance attestation: a Sigstore keyless record,
 signed through GitHub's OIDC identity with no private key to guard, that ties the exact archive to
 the workflow run and the commit that built it. Verify a download before you trust it:
 
