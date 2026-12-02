@@ -88,15 +88,18 @@ but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
   ([Angular](https://angular.dev/best-practices/security), SonarQube,
   Laravel) and Django's `csrftoken` into `X-CSRFToken`
   ([Django](https://docs.djangoproject.com/en/stable/howto/csrf/#using-csrf-protection-with-ajax)).
-  ssoxy copies it only when the request carries that cookie anyway and the command did not set the
-  header itself.
+  The cookie methods copy it from the cookies the request carries anyway. `ssoxy-browser` reads
+  it from `document.cookie` in the site's tab, which holds the cookies scoped to that tab's URL,
+  never `HttpOnly` ones. Neither replaces a header the command set itself.
 - A token tied to the session: when a write gets a `403`, ssoxy asks the site for Jenkins'
   crumb (`/crumbIssuer/api/json`,
   [Jenkins](https://www.jenkins.io/doc/book/security/csrf-protection/#working-with-scripted-clients))
   or TeamCity's token (`/authenticationTest.html?csrf`,
-  [TeamCity](https://www.jetbrains.com/help/teamcity/csrf-protection.html)) with your session,
-  retries once with it, and sends it with every later write. It looks for them at the site's root
-  and under the first two directories of the request's path.
+  [TeamCity](https://www.jetbrains.com/help/teamcity/csrf-protection.html)) with your session.
+  It looks for them at the site's root and under the first two directories of the request's path.
+  If the write carried another token, ssoxy retries it once with this one, and it sends the token
+  with every later write. A site that hands out neither is not asked again until ssoxy reads a new
+  session from the browser.
 
 The tokens go only to the site that issued them, and the command never sees them. This gives the
 command nothing new: it could fetch the same crumb through the proxy itself, as mcp-jenkins does.

@@ -97,6 +97,12 @@ fn csrf_headers(req: &Request<Incoming>) -> serde_json::Value {
         .into()
 }
 
+/// The fake TeamCity's token for `session`: a UUID, as TeamCity's is, ending in the session's bytes.
+pub fn tc_token(session: &str) -> String {
+    let hex: String = session.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("00000000-0000-4000-8000-{hex:0>12.12}")
+}
+
 /// The value of the cookie `name` the request carries, or "".
 fn cookie<'a>(req: &'a Request<Incoming>, name: &str) -> &'a str {
     h(req, header::COOKIE)
@@ -233,18 +239,18 @@ async fn serve(
         }
         (&Method::GET, "/tc/authenticationTest.html") if req.uri().query() == Some("csrf") => {
             tokens.fetch_add(1, Ordering::SeqCst);
-            body(StatusCode::OK, &format!("t-{}", cookie(&req, "JSESSIONID")))
+            body(StatusCode::OK, &tc_token(cookie(&req, "JSESSIONID")))
         }
         (&Method::GET, "/jenkins/relogin") => Response::builder()
             .header(header::SET_COOKIE, "JSESSIONID=renewed; Path=/")
             .body(Full::new(Bytes::from("ok")))
             .unwrap(),
         (_, p @ ("/jenkins/job/x/build" | "/jenkins/job/denied/build" | "/tc/app/mcp")) => {
-            let (name, prefix) = match p.starts_with("/tc") {
-                true => ("x-tc-csrf-token", "t-"),
-                false => ("jenkins-crumb", "c-"),
+            let session = cookie(&req, "JSESSIONID");
+            let (name, want) = match p.starts_with("/tc") {
+                true => ("x-tc-csrf-token", tc_token(session)),
+                false => ("jenkins-crumb", format!("c-{session}")),
             };
-            let want = format!("{prefix}{}", cookie(&req, "JSESSIONID"));
             if p.contains("denied") || h(&req, header::HeaderName::from_static(name)) != want {
                 // Jenkins' Stapler answers in JSON to a client that accepts JSON.
                 let (kind, msg) = match h(&req, header::ACCEPT).contains("application/json") {

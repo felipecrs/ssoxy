@@ -139,8 +139,9 @@ those, because it sends only your cookies.
 Some MCP servers run on a web server, behind the same browser login as the rest of the site:
 Google IAP, oauth2-proxy, Cloudflare Access, or the app's own login, as for
 [TeamCity's](docs/mcp-servers/teamcity.md) and
-[Jenkins'](docs/mcp-servers/jenkins.md#the-mcp-server-plugin) MCP servers. MCP hosts can connect to remote servers, but not with a browser session. `mcp` gives the host a
-local server on stdio that sends every message on to the remote one, with your session attached:
+[Jenkins'](docs/mcp-servers/jenkins.md#the-mcp-server-plugin) MCP servers. MCP hosts can
+connect to remote servers, but not with a browser session. `mcp` gives the host a local server
+on stdio that sends every message on to the remote one, with your session attached:
 
 ```json
 {
@@ -228,8 +229,9 @@ cookie-authenticated writes, and it turns `Location` headers that point at the s
 into local URLs. Writes also get the CSRF token the site's own pages send: its `XSRF-TOKEN` or
 Django `csrftoken` cookie copied into `X-XSRF-TOKEN` or `X-CSRFToken`, and, after a `403`,
 Jenkins' crumb or TeamCity's `X-TC-CSRF-Token`, which ssoxy fetches with your session and then
-sends with every write (see [SECURITY.md](SECURITY.md#csrf-tokens)). Response bodies stream through, so SSE, long polling and streamable HTTP
-MCP work. WebSocket connections are not supported: ssoxy answers them `501`.
+sends with every write (see [SECURITY.md](SECURITY.md#csrf-tokens)). Response bodies stream
+through, so SSE, long polling and streamable HTTP MCP work. WebSocket connections are not
+supported: ssoxy answers them `501`.
 
 Behind a corporate proxy, ssoxy's own requests to the site follow `HTTPS_PROXY` and `NO_PROXY`.
 When the command gets `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` (in either case), ssoxy adds

@@ -9,7 +9,8 @@
 //!   match the one in the user's session
 //!   (<https://www.jetbrains.com/help/teamcity/csrf-protection.html>).
 //!
-//! The proxy asks for one on a 403 to a write and retries once with it.
+//! The proxy asks for one on a 403 to a write, and retries once with it when the write carried
+//! another. A site that hands out none is not asked again until the session changes.
 use crate::upstream::{Upstream, UpstreamRequest};
 use bytes::Bytes;
 use http_body_util::BodyExt;
@@ -39,16 +40,32 @@ const ISSUERS: [(&str, Parse); 2] = [
 /// target URL if one turns up.
 const DEPTH: usize = 3;
 
+/// What the proxy knows of the site's token in the current session.
+#[derive(Debug, Default)]
+pub(super) struct Known {
+    /// The token the site handed out, which every write carries.
+    pub token: Option<Token>,
+    /// The site was asked and handed out none, so it has no issuer: a refused write does not ask
+    /// again until the session changes.
+    pub none: bool,
+}
+
 /// Asks the site for its token through `upstream`, with `request`'s session and headers, and
 /// returns the first one found.
 pub(super) async fn fetch<U: Upstream>(upstream: &U, request: &UpstreamRequest) -> Option<Token> {
     let mut headers = request.headers.clone();
-    // A GET has no body, and the client's Accept-Encoding would get the token compressed.
+    // A GET has no body, the client's Accept-Encoding would get the token compressed, and the
+    // write's conditions are not the token's.
     for h in [
         header::CONTENT_TYPE,
         header::CONTENT_ENCODING,
         header::ACCEPT,
         header::ACCEPT_ENCODING,
+        header::IF_MATCH,
+        header::IF_NONE_MATCH,
+        header::IF_MODIFIED_SINCE,
+        header::IF_UNMODIFIED_SINCE,
+        header::IF_RANGE,
     ] {
         headers.remove(h);
     }
@@ -67,6 +84,9 @@ pub(super) async fn fetch<U: Upstream>(upstream: &U, request: &UpstreamRequest) 
                 continue;
             }
             // A token is short: a longer answer is a page, and one cut short is no token.
+            // TODO: use `Limited::new(resp.body, MAX_TOKEN).collect()` once
+            // https://github.com/rust-lang/rust/issues/110338 is fixed: on this boxed body it fails
+            // to compile with "implementation of `From` is not general enough" in the proxy's task.
             let mut body = Vec::new();
             let whole = loop {
                 match resp.body.frame().await {
@@ -112,18 +132,21 @@ fn jenkins(body: &[u8]) -> Option<Token> {
     })
 }
 
-/// TeamCity's bare token. Anything else, such as a login page, is not one.
+/// TeamCity's token, a bare UUID. Its docs give no format; TeamCity 2026.2 hands out a random
+/// (version 4) one. Anything else, such as the login page a logged-out session gets, is not one.
 fn teamcity(body: &[u8]) -> Option<Token> {
-    let token = std::str::from_utf8(body).ok()?.trim();
-    let bare = token
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if token.is_empty() || !bare {
+    let token = body.trim_ascii();
+    let uuid = token.len() == 36
+        && token.iter().enumerate().all(|(i, &b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    if !uuid {
         return None;
     }
     Some(Token {
         name: HeaderName::from_static("x-tc-csrf-token"),
-        value: HeaderValue::from_str(token).ok()?,
+        value: HeaderValue::from_bytes(token).ok()?,
     })
 }
 
@@ -174,7 +197,11 @@ mod tests {
             &b"<!DOCTYPE html><title>Log in</title>"[..],
             b"",
             b"{\"a\":1}",
-            b"two words",
+            b"OK",
+            b"null",
+            b"healthy",
+            b"3f6a1c2e9b7d4e5f8a90b1c2d3e4f5a6",
+            b"3f6a1c2e-9b7d-4e5f-8a90-b1c2d3e4f5a6 and more",
         ] {
             assert_eq!(teamcity(page), None, "{}", String::from_utf8_lossy(page));
         }
