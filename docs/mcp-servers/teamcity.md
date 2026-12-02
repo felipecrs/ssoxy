@@ -41,9 +41,11 @@ projects and the build queue, and `teamcity_rest_post` to queue a build.
 ## When an admin turned the built-in server off
 
 An administrator can turn TeamCity's MCP server off with the `teamcity.ai.mcp.enabled=false`
-internal property. `/app/mcp` then answers `503`, so `ssoxy-cookies mcp` fails when the host
-connects. [teamcity-mcp](https://github.com/Daghis/teamcity-mcp) runs on your machine instead and
-calls TeamCity's REST API, which works through `ssoxy-cookies run` with your login:
+internal property (see the Configuration table in the README of
+[JetBrains' TeamCity MCP plugin](https://github.com/JetBrains/teamcity-mcp#configuration)).
+`/app/mcp` then answers `503`, so `ssoxy-cookies mcp` fails when the host connects. Daghis'
+[teamcity-mcp](https://github.com/Daghis/teamcity-mcp), a separate project, runs on your machine
+instead and calls TeamCity's REST API, which works through `ssoxy-cookies run` with your login:
 
 ```json
 {
@@ -60,19 +62,20 @@ calls TeamCity's REST API, which works through `ssoxy-cookies run` with your log
 }
 ```
 
-| | Built-in server turned off, through `mcp` | teamcity-mcp through `run` |
-|---|---|---|
-| Connect | fails: `/app/mcp` answers `503` | 35 tools |
-| Read projects and the queue | | works |
-| Start a build (`trigger_build`) | | works; ssoxy adds TeamCity's CSRF token |
-| Log out in the browser, then back in | | the next call says to log in; the one after you do works, with no restart |
-
 - teamcity-mcp sends `TEAMCITY_TOKEN` as `Authorization: Bearer`. That is ssoxy's token, which
   ssoxy removes, so TeamCity sees your session and every tool acts as you.
-- Its default mode has 35 tools for builds, logs and tests. `--env MCP_MODE=full` adds the ones
-  that manage projects, agents and VCS roots, with your rights.
-- The project is no longer maintained (November 2026), and its README points to JetBrains'
-  official tools.
+- `trigger_build` queues a regular build, where the built-in server queues a personal one, so the
+  build shows in the history and can start the builds that depend on it. ssoxy adds TeamCity's
+  CSRF token to it, as to every write.
+- Its default mode has 35 tools for builds, logs and tests. One of them, `set_mcp_mode`, lets the
+  agent switch to the full mode's 97 tools, which can delete projects and change build settings,
+  agents and VCS roots with your rights. To keep the agent in the default mode, deny
+  `set_mcp_mode` in your MCP host.
+- After you log out in the browser, calls say to log in. About 30 seconds after you log in again
+  they work, without a restart (see
+  [The first 30 seconds after you log in](grafana.md#the-first-30-seconds-after-you-log-in)).
+- The project is no longer maintained (November 2026), and its README points to JetBrains' CLI and
+  the built-in server.
 
 Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium), TeamCity
 2026.2.3 with the built-in server turned off and a user without admin rights, and teamcity-mcp
