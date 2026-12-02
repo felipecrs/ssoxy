@@ -2878,6 +2878,7 @@ dependencies = [
  "libc",
  "notify-rust",
  "open",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",

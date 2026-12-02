@@ -23,10 +23,14 @@ tempfile = "3"
 ssoxy-ui = { path = "../crates/ui" }
 tokio = { version = "1", features = ["rt", "time"] }
 
-# The Windows attach-mode case brings the Chrome it starts to the foreground, as a user would.
+# The Windows attach-mode case brings the Chrome it starts to the foreground, as a user would, and
+# every Windows case lists clipboard history (Win+V) afterwards.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Threading",
+    "ApplicationModel_DataTransfer",
+    "Foundation_Collections",
+    "Win32_System_Com",
 ] }
