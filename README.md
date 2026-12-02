@@ -172,6 +172,9 @@ session again and retries once. If the `403` stays, ssoxy passes it on unchanged
 login page, but says where to log in in case you are logged out. A JSON `403`, a `404` or a `5xx`
 page always passes straight through. ssoxy-devtools and ssoxy-capture read the session at most
 once a minute, because each read costs you an Allow dialog, a browser start or the keyboard.
+Grafana's `401` with `session.token.rotate` is not an expiry either: the session is valid and
+Grafana wants its token rotated, so ssoxy rotates it the way Grafana's web page does and retries
+once (see [the Grafana recipe](docs/mcp-servers/grafana.md#session-token-rotation)).
 
 It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
 cookie-authenticated writes, and it turns `Location` headers that point at the site back

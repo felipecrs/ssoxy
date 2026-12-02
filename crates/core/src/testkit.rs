@@ -26,6 +26,8 @@ pub const PLANT_BODY: &str = "{\"ssoxy_screen_probe\":\"ok\"}";
 
 pub struct FakeUpstream {
     pub port: u16,
+    /// How many times `/grafana`'s session token was asked to rotate.
+    pub rotations: Arc<AtomicUsize>,
 }
 
 impl FakeUpstream {
@@ -36,6 +38,8 @@ impl FakeUpstream {
 
 pub fn start() -> FakeUpstream {
     let (tx, rx) = std::sync::mpsc::channel();
+    let rotations = Arc::new(AtomicUsize::new(0));
+    let counted = rotations.clone();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -49,9 +53,11 @@ pub fn start() -> FakeUpstream {
             let slow = Arc::new(AtomicUsize::new(0));
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                let (flaky, slow) = (flaky.clone(), slow.clone());
+                let (flaky, slow, rotations) = (flaky.clone(), slow.clone(), counted.clone());
                 tokio::spawn(async move {
-                    let svc = service_fn(move |req| serve(req, flaky.clone(), slow.clone(), port));
+                    let svc = service_fn(move |req| {
+                        serve(req, flaky.clone(), slow.clone(), rotations.clone(), port)
+                    });
                     hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
                         .serve_connection(TokioIo::new(stream), svc)
                         .await
@@ -62,6 +68,7 @@ pub fn start() -> FakeUpstream {
     });
     FakeUpstream {
         port: rx.recv().unwrap(),
+        rotations,
     }
 }
 
@@ -76,6 +83,7 @@ async fn serve(
     req: Request<Incoming>,
     flaky: Arc<AtomicUsize>,
     slow: Arc<AtomicUsize>,
+    rotations: Arc<AtomicUsize>,
     port: u16,
 ) -> Result<Response<Full<Bytes>>, std::io::Error> {
     // Hangs up without an answer, which a browser's fetch reports as a network error.
@@ -184,6 +192,38 @@ async fn serve(
             }
         }
         (&Method::GET, "/always401") => body(StatusCode::UNAUTHORIZED, "nope"),
+        // Grafana under the sub path `/grafana`, with a session token due for rotation: its API
+        // answers 401 `session.token.rotate` until the rotate endpoint swaps `grafana_session` for
+        // `fresh`. The swap takes a moment, so concurrent 401s overlap it, and a session `gone`
+        // cannot be rotated.
+        (&Method::POST, "/grafana/api/user/auth-tokens/rotate") => {
+            rotations.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if h(&req, header::COOKIE).contains("grafana_session=gone") {
+                body(StatusCode::UNAUTHORIZED, r#"{"message":"Unauthorized"}"#)
+            } else {
+                Response::builder()
+                    .header(
+                        header::SET_COOKIE,
+                        "grafana_session=fresh; Path=/grafana; HttpOnly",
+                    )
+                    .body(Full::new(Bytes::from("{}")))
+                    .unwrap()
+            }
+        }
+        (&Method::GET, p) if p.starts_with("/grafana/api") => {
+            let cookie = h(&req, header::COOKIE);
+            match cookie.contains("grafana_session=fresh") {
+                true => body(StatusCode::OK, &serde_json::json!({ "cookie": cookie }).to_string()),
+                false => Response::builder()
+                    .status(StatusCode::UNAUTHORIZED)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Full::new(Bytes::from(
+                        r#"{"message":"Unauthorized","messageId":"session.token.rotate","statusCode":401}"#,
+                    )))
+                    .unwrap(),
+            }
+        }
         // A login that a real browser performs in the `--devtools` tests: one session cookie
         // (gone after a restart unless the browser restores the session) and one persistent.
         // The others are the same login on a page with a CSP: `/csp-login` may connect only to its

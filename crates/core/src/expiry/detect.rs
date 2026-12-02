@@ -56,6 +56,26 @@ pub fn judge(o: &Observed) -> Verdict {
     }
 }
 
+/// Whether a 401's JSON body is Grafana's `session.token.rotate`: the session is valid, but its
+/// token is due for rotation, which only Grafana's web page does
+/// (`public/app/core/services/backend_srv.ts`, `rotateToken()`).
+pub fn grafana_wants_rotation(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|v| v["messageId"] == "session.token.rotate")
+}
+
+/// Where Grafana rotates the session token for a request to `path_and_query`: under the same sub
+/// path (`root_url`), which is everything before the request's first `api` or `apis` segment, since
+/// Grafana answers `session.token.rotate` only to those and redirects page loads instead.
+pub fn grafana_rotate_path(path_and_query: &str) -> String {
+    let path = path_and_query.split('?').next().unwrap_or_default();
+    let api = path.match_indices('/').map(|(i, _)| i).find(|&i| {
+        let segment = path[i + 1..].split('/').next().unwrap_or_default();
+        segment == "api" || segment == "apis"
+    });
+    format!("{}/api/user/auth-tokens/rotate", &path[..api.unwrap_or(0)])
+}
+
 /// The media type of a `Content-Type`, lowercased, without parameters.
 fn media_type(content_type: &str) -> String {
     let media = content_type.split(';').next().unwrap_or_default();
