@@ -201,7 +201,6 @@ where
                 let key = id.to_string();
                 let pending = Pending {
                     abort: None,
-                    modern: msg.pointer(META_VERSION).is_some(),
                     long: method == "subscriptions/listen",
                 };
                 bridge.state().pending.insert(key.clone(), pending);
@@ -214,37 +213,30 @@ where
             // A notification or a response: in order, so `notifications/initialized` reaches the
             // server before the requests that follow it (as mcp-remote learned in
             // https://github.com/geelen/mcp-remote/issues/310). A 2025-03-26 batch goes this way too.
-            // shortcut: a batch is waited for like a notification, so one whose answer takes longer
-            // than IN_ORDER is dropped; batching left the protocol in 2025-06-18.
             _ => {
-                if method == "notifications/cancelled"
-                    && let Some(id) = msg.pointer("/params/requestId")
-                    && let Some(p) = bridge.state().pending.remove(&id.to_string())
-                {
-                    if let Some(a) = p.abort {
+                if method == "notifications/cancelled" {
+                    let id = msg.pointer("/params/requestId").map(Value::to_string);
+                    let p = id.and_then(|id| bridge.state().pending.remove(&id));
+                    if let Some(a) = p.and_then(|p| p.abort) {
                         a.abort();
                     }
                     // In 2026-07-28, closing the response stream is the cancellation.
-                    if p.modern {
+                    if msg.pointer(META_VERSION).is_some() {
                         continue;
                     }
                 }
-                let sent = tokio::time::timeout(IN_ORDER, bridge.exchange(&line, &msg, None)).await;
-                match sent {
-                    Ok(Ok(())) if method == "notifications/initialized" => {
-                        if std::env::var_os(NO_STREAM_ENV).is_none() {
-                            bridge.state().wants_stream = true;
-                            bridge.listen();
-                        }
-                    }
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        eprintln!("ssoxy: could not send {}: {}", what(&msg), summary(&e))
-                    }
-                    Err(_) => eprintln!(
-                        "ssoxy: the MCP server took too long to accept {}",
-                        what(&msg)
-                    ),
+                // One that takes longer than IN_ORDER keeps going, but no longer holds up the rest.
+                let what = what(&msg);
+                let (done, sent) = tokio::sync::oneshot::channel();
+                let b = bridge.clone();
+                tasks.spawn(async move {
+                    b.forward(line, msg).await;
+                    let _ = done.send(());
+                });
+                if tokio::time::timeout(IN_ORDER, sent).await.is_err() {
+                    eprintln!(
+                        "ssoxy: the MCP server is slow to accept {what}; going on without it"
+                    );
                 }
             }
         }
@@ -307,8 +299,6 @@ struct State {
 
 struct Pending {
     abort: Option<AbortHandle>,
-    /// It carries its protocol version (2026-07-28 and later), so cancelling closes its stream.
-    modern: bool,
     /// A stream that stays open until closed (`subscriptions/listen`).
     long: bool,
 }
@@ -328,6 +318,21 @@ impl Bridge {
     async fn write(&self, line: String) {
         // The writer only stops when stdout is gone, and then nobody is listening.
         let _ = self.out.send(line).await;
+    }
+
+    /// One notification or response from the host: send it, and log what went wrong, since nothing
+    /// answers it.
+    async fn forward(self: Arc<Self>, raw: String, msg: Value) {
+        match self.exchange(&raw, &msg, None).await {
+            Ok(()) if msg["method"] == "notifications/initialized" => {
+                if std::env::var_os(NO_STREAM_ENV).is_none() {
+                    self.state().wants_stream = true;
+                    self.listen();
+                }
+            }
+            Ok(()) => {}
+            Err(e) => eprintln!("ssoxy: could not send {}: {}", what(&msg), summary(&e)),
+        }
     }
 
     /// One request from the host: send it, forward the answer, or answer with the error.
@@ -624,7 +629,19 @@ impl Bridge {
         for _ in 0..RESUMES {
             tokio::time::sleep(wait).await;
             match self.get(session, Some(last)).await {
-                Ok(resp) if resp.status().is_success() => return Ok(resp),
+                Ok(resp)
+                    if resp.status().is_success()
+                        && content_type(&resp).starts_with("text/event-stream") =>
+                {
+                    return Ok(resp);
+                }
+                Ok(resp) if resp.status().is_success() => {
+                    let kind = content_type(&resp);
+                    return Err(format!(
+                        "resuming the stream failed: the MCP server answered with {kind:?}, not an \
+                         event stream"
+                    ));
+                }
                 // No resuming here (405), the session is gone (404), the login expired (401), ...
                 Ok(resp) if resp.status().is_client_error() => {
                     let status = resp.status();
@@ -750,7 +767,9 @@ impl Bridge {
             .http
             .request(Method::GET, self.url.clone())
             .headers(self.headers(None, session))
-            .header(ACCEPT, "text/event-stream");
+            // JSON too, so the proxy takes a login page in place of the stream for an expired
+            // session and answers with its own error, as it does for the POSTs.
+            .header(ACCEPT, "text/event-stream, application/json");
         if let Some(id) = last_event {
             req = req.header("last-event-id", id);
         }
@@ -910,7 +929,10 @@ fn content_type(resp: &Response) -> String {
 /// its own, which the log leaves out (see [`summary`]).
 fn why(status: StatusCode, body: &str) -> String {
     let body = body.trim();
-    if let Some(own) = body.strip_prefix("ssoxy: ") {
+    // To a client that takes JSON, as the bridge's POSTs do, the proxy says it in `message`.
+    let json = serde_json::from_str::<Value>(body).ok();
+    let said = json.as_ref().and_then(|v| v["message"].as_str());
+    if let Some(own) = said.unwrap_or(body).strip_prefix("ssoxy: ") {
         return own.to_owned();
     }
     let mut msg = format!("the MCP server answered HTTP {}", status.as_u16());
@@ -1052,6 +1074,13 @@ mod tests {
         assert_eq!(summary(&e), "the MCP server answered HTTP 502:");
         let own = why(StatusCode::UNAUTHORIZED, "ssoxy: upstream session expired");
         assert_eq!(summary(&own), "upstream session expired");
+        // What the proxy answers a client that takes JSON, like the bridge.
+        let json = r#"{"error":"session_expired","message":"ssoxy: the session expired; log in"}"#;
+        let own = why(StatusCode::UNAUTHORIZED, json);
+        assert_eq!(own, "the session expired; log in");
+        // A server's own JSON error stays the server's.
+        let theirs = why(StatusCode::FORBIDDEN, r#"{"message":"no"}"#);
+        assert_eq!(summary(&theirs), "the MCP server answered HTTP 403:");
     }
 
     #[test]

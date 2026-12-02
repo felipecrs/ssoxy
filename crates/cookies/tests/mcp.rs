@@ -306,9 +306,29 @@ fn says_to_log_in_when_logged_out() {
         let params = json!({"protocolVersion": LEGACY, "capabilities": {},
             "clientInfo": {"name": "test", "version": "1"}});
         let (init, _) = host.call(id, "initialize", params);
+        // ssoxy's own words, whether the proxy answered in text or JSON, not the server's.
         let message = init["error"]["message"].as_str().unwrap_or_default();
-        assert!(message.contains("log in"), "{init}");
+        let want = format!("ssoxy: the session for {} expired; log in at", mcp.origin());
+        assert!(message.starts_with(&want), "{init}");
+        assert!(!message.contains('{'), "{init}");
     }
+    assert!(host.close().success());
+}
+
+/// A stream resumed onto a login page instead of the rest of the stream: the request fails with
+/// ssoxy's word to log in, instead of polling the page.
+#[test]
+fn says_to_log_in_when_resuming_finds_a_login_page() {
+    let mcp = common::start_mcp();
+    let mut host = Host::start_with(
+        &format!("{}/html-get/mcp", mcp.origin()),
+        &cookie(),
+        &[("SSOXY_MCP_NO_STREAM", "1")],
+    );
+    host.initialize();
+    let (cut, _) = host.tool(2, "cut", json!({}));
+    let message = cut["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("expired; log in at"), "{cut}");
     assert!(host.close().success());
 }
 
@@ -430,10 +450,11 @@ fn opens_the_get_stream_only_where_it_works() {
     };
     assert_eq!(gets("/mcp", &[("SSOXY_MCP_NO_STREAM", "1")]), (0, 0));
     assert_eq!(gets("/no-get/mcp", &[]), (1, 1));
-    // At most once after `initialized` and once after each request that worked.
+    // After `initialized` and after requests that worked (twice each, as the proxy takes the page
+    // for an expired session and retries once), but never while idle.
     let (busy, idle) = gets("/html-get/mcp", &[]);
     assert!(
-        (1..=4).contains(&busy) && idle == busy,
+        (1..=8).contains(&busy) && idle == busy,
         "{busy} GETs, then {idle}"
     );
 }
