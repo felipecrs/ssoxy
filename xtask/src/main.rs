@@ -195,29 +195,18 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
     let _down = TakeDown(&lab);
     // Removes what an interrupted run left behind.
     lab.down();
-    // Argo CD's lab starts only what its scenarios use, without the Grafanas, to stay under 3 GB.
-    let services: &[&str] = if argocd {
-        &[
-            "caddy",
-            "dex",
-            "oauth2-proxy",
-            "valkey",
-            "argocd-server",
-            "argocd-application-controller",
-            "argocd-repo-server",
-        ]
-    } else {
-        &[]
-    };
-    lab.compose()
-        .args(["up", "--detach", "--quiet-pull"])
-        .args(services)
-        .run()?;
+    // Starts the services the client depends on, which are the chosen lab's, then the client.
     let run = lab
         .compose()
-        .args(["--profile", "client", "run", "--rm", "--build"])
-        .args(argocd.then_some("--no-deps"))
-        .arg("client")
+        .args([
+            "--profile",
+            "client",
+            "run",
+            "--rm",
+            "--build",
+            "--quiet-pull",
+            "client",
+        ])
         .args(scenarios);
     let code = Command::from(run).status()?.code().unwrap_or(1);
     if code != 0 {
