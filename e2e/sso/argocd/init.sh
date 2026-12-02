@@ -4,7 +4,7 @@
 set -eu
 
 # Renovate bumps this with the image (renovate.json), so the CRDs match the Argo CD that uses them.
-version=v3.6.3 # quay.io/argoproj/argocd in compose.argocd.yaml
+version=v3.6.4 # quay.io/argoproj/argocd in compose.argocd.yaml
 root=/caddy/caddy/pki/authorities/local/root.crt
 
 # Retries $1 once a second, up to $2 times (120 by default).
