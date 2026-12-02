@@ -27,6 +27,17 @@ impl BrowserKind {
             Self::Vivaldi => "Vivaldi",
         }
     }
+
+    /// The browser's id, as `--browser` takes it: chrome, edge, ...
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Chrome => "chrome",
+            Self::Edge => "edge",
+            Self::Brave => "brave",
+            Self::Chromium => "chromium",
+            Self::Vivaldi => "vivaldi",
+        }
+    }
 }
 
 /// The method-independent `run` arguments: the target, how the child is wired to the proxy, and the
@@ -145,7 +156,15 @@ fn parse_env(s: &str) -> Result<(String, String), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_target;
+    use super::{BrowserKind, parse_target};
+    use clap::ValueEnum;
+
+    #[test]
+    fn browser_id_is_the_name_browser_takes() {
+        for b in BrowserKind::value_variants() {
+            assert_eq!(b.id(), b.to_possible_value().unwrap().get_name());
+        }
+    }
 
     #[test]
     fn target_must_be_an_http_url_and_a_bare_host_gets_a_hint() {

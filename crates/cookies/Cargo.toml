@@ -21,7 +21,6 @@ path = "src/main.rs"
 ssoxy-core = { path = "../core" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
 url = "2"
 # Cross-platform Chromium cookie extraction + decryption (maintained fork of rookie).
 # Default features off: its `appbound` feature decrypts Windows Chrome 127+ (v20) cookies by

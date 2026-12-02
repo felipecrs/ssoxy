@@ -27,8 +27,8 @@ use url::Url;
 /// The Linux driver, for Wayland desktops: the RemoteDesktop portal types, AT-SPI reads.
 #[cfg(target_os = "linux")]
 pub mod linux;
-/// The macOS driver. [`macos::browser_pids`] is public because `ssoxy-capture` finds the browser
-/// the same way.
+/// The macOS driver. [`macos::browser_pids`] and [`macos::launch`] are public because
+/// `ssoxy-capture` finds and launches the browser the same way.
 #[cfg(target_os = "macos")]
 pub mod macos;
 /// The Windows driver. Its launch, focus and address-bar helpers are public because

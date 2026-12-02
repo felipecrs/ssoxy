@@ -1,10 +1,11 @@
 //! `ssoxy-browser`: the browser-backend method binary. Parse its CLI, open one DevTools connection
 //! to the browser, and hand core a [`BrowserUpstream`] that proxies every request through it.
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use ssoxy_browser::{BrowserUpstream, connect};
 use ssoxy_core::bridge::{self, McpArgs};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
+use ssoxy_core::run::runtime;
 use std::sync::Arc;
 
 #[derive(Parser, Debug)]
@@ -86,11 +87,4 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
-}
-
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("starting tokio runtime")
 }

@@ -113,8 +113,9 @@ before anything reaches the site.
   sign-in dialog and `screen.lock` for the screen methods. On Windows it also writes the registry
   key that names its notifications, `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
 - Desktop notifications name the site and, for `ssoxy-capture`, the cookie names, never values.
-  Windows and macOS keep past notifications in their notification center. Dialogs name the site,
-  the login page and the browser.
+  Windows and macOS keep past notifications in their notification center, and so do Linux desktops
+  such as GNOME and KDE, since ssoxy does not mark them transient. Dialogs name the site, the login
+  page and the browser.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
 
