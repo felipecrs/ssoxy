@@ -17,6 +17,12 @@
   ],
   "packageRules": [
     {
+      "description": "Non-breaking updates in one PR. Breaking ones, which for Cargo include 0.x minor bumps, stay one per PR",
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "matchIsBreaking": false,
+      "groupName": "non-breaking updates"
+    },
+    {
       "description": "Argo CD's image and its CRDs in one update",
       "matchPackageNames": ["quay.io/argoproj/argocd"],
       "groupName": "Argo CD"
