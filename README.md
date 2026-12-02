@@ -153,25 +153,43 @@ sequenceDiagram
     Proxy->>Site: GET /api/json with your cookies, Origin and Referer set for the site, no token
     Site-->>Proxy: 200, maybe with Set-Cookie
     Proxy-->>Tool: 200 (Set-Cookie stays in ssoxy's memory)
-    Note over Proxy,Site: The site answers 401, 403 or redirects to a login page
-    Proxy->>Store: Read the cookies again, retry once
+    Note over Proxy,Site: The site answers 401, redirects to a login site, or serves a login page
+    Proxy->>Store: Read the cookies again, unless read moments ago, and retry once
     Proxy-->>Tool: Still failing: 401, and the login page opens in your browser
 ```
 
 ssoxy keeps the cookies in memory and reads the browser's store again only after an
-authentication failure. Chromium writes cookies to disk lazily, so a session you just
-refreshed can take a moment to appear there.
+authentication failure, at most once every 3 seconds, counting the read at startup (once a
+minute for ssoxy-devtools and ssoxy-capture, whose reads pop a dialog or take over a window). A
+failure within that time skips the read: ssoxy retries only if the last read came after the
+request went out, and otherwise answers 401 and opens the login page. Chromium writes cookies
+to disk lazily, so a session you just refreshed can take a moment to appear there.
+
+An expired session is a `401`, a redirect to another host, or an HTML page served with `2xx` to a
+client that asked for JSON. A `403` that is not JSON may be a refused permission or a sign-in page
+(Jenkins and oauth2-proxy answer a logged-out browser with a `403` page), so ssoxy reads the
+session again and retries once. If the `403` stays, ssoxy passes it on unchanged and opens no
+login page, but says where to log in in case you are logged out. A JSON `403`, a `404` or a `5xx`
+page always passes straight through. ssoxy-devtools and ssoxy-capture read the session at most
+once a minute, because each read costs you an Allow dialog, a browser start or the keyboard.
 
 It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
 cookie-authenticated writes, and it turns `Location` headers that point at the site back
 into local URLs. Response bodies stream through, so SSE, long polling and streamable HTTP
-MCP work.
+MCP work. WebSocket connections are not supported: ssoxy answers them `501`.
 
 When the session has expired, ssoxy prints one line to stderr, which most MCP hosts show in
 the server's status, and opens the login page and shows a [notification](#notifications), once
-even if several ssoxy processes hit the same site. It then answers `401` and keeps running, so the
-next call works once you have logged in again, with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
+even if several ssoxy processes hit the same site. A method that takes `--browser` opens it in that
+browser, since logging in to another one would not help. It then answers `401` and keeps running,
+so the next call works once you have logged in again (with ssoxy-devtools and ssoxy-capture, up to
+a minute after their last read), with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
 ssoxy is a wrapper you run per command and not a background service.
+
+That `401` and ssoxy's other answers of its own are JSON, such as
+`{"error": "session_expired", "message": "ssoxy: the session for … expired; log in at …"}`, for a
+client that accepts JSON or sends no `Accept`, and plain text otherwise. API clients read error
+bodies as JSON, so the message reaches the model instead of a parse error.
 
 The proxy is plain HTTP on a local URL, so a remote HTTP MCP server behind a browser login
 can work the same way: point any MCP HTTP client at the local URL.

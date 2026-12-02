@@ -21,7 +21,6 @@ bytes = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream", "http2"] }
 futures-util = { version = "0.3", default-features = false }
 url = "2"
-log = "0.4"
 open = "5"
 getrandom = "0.3"
 # Decodes `Authorization: Basic` to check the per-run secret; already in the tree via reqwest.
@@ -29,8 +28,8 @@ base64 = "0.22"
 dirs = "6"
 # RFC 6265 cookie jar: request-value selection and Set-Cookie parsing.
 cookie_store = "0.22"
-# Used only by the `testkit` fake upstream (the end-to-end test harness), never by the proxy.
-serde_json = { version = "1", optional = true }
+# The proxy's own error answers to API clients, and the `testkit` fake upstream.
+serde_json = "1"
 
 # Desktop notifications (src/notify.rs). WinRT toasts on Windows, with the app identity registered in
 # HKCU; org.freedesktop.Notifications over D-Bus on Linux and the BSDs, through zbus with its tokio
@@ -46,7 +45,7 @@ notify-rust = { version = "4.19", default-features = false, features = ["z-with-
 [features]
 # The shared end-to-end test harness: a fake SSO-protected upstream each method crate drives from
 # its own e2e tests. Off in release builds; method crates enable it as a dev-dependency feature.
-testkit = ["dep:serde_json"]
+testkit = []
 
 [dev-dependencies]
 tempfile = "3"

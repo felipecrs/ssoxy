@@ -62,14 +62,12 @@ With no Grafana tab open, ssoxy's calls fail with its "log in" message once the 
 although the session is still valid. Opening Grafana in the browser rotates it without a new login,
 and ssoxy works again once Chrome writes the new cookie.
 
-## An expired session reads as a JSON error
+## When the session expires
 
-<!-- TODO: rewrite once https://github.com/felipecrs/ssoxy/pull/20 is merged: ssoxy then answers JSON. -->
-
-When your session ends, ssoxy answers 401 with a plain-text message, and mcp-grafana tries to parse it
-as JSON, so the agent sees an error such as `invalid character 's' looking for beginning of value`.
-ssoxy's own message ("session for ... expired: log in in your browser") is on its stderr and in its
-desktop notification, and ssoxy opens the login page for you. Log in, and the next call works.
+ssoxy answers 401 with JSON, and mcp-grafana hands it to the agent as a tool error such as
+`[GET /search][401] searchUnauthorized {"error":"session_expired","message":"ssoxy: the session
+for ... expired; log in at ..."}`. ssoxy also prints the message on its stderr, shows a desktop
+notification and opens the login page. Log in, and the next call works.
 
 ## Google IAP's cookie lasts as long as the browser
 

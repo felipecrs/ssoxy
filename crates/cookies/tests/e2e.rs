@@ -254,12 +254,18 @@ fn strips_set_cookie_from_child() {
 
 #[test]
 fn rereads_and_retries_on_expiry() {
-    // /flaky answers 401 once, then 200. The proxy re-reads cookies and retries once.
+    // /flaky answers 401 once, then 200. The proxy re-reads cookies and retries once. The request
+    // waits out the 3 s after the startup read, within which core reuses that read instead.
     let up = common::start();
-    let (out, _s) = run_probe(&up, &[], &["--path", "/flaky"]);
+    let (out, _s) = run_probe(&up, &[], &["--path", "/flaky", "--delay-secs", "4"]);
     let (head, body) = parse(&out);
     assert!(has(&head, "STATUS 200"), "head: {head:?}");
     assert_eq!(body.trim(), "recovered");
+    assert!(
+        stderr(&out).contains("re-read the session"),
+        "stderr: {}",
+        stderr(&out)
+    );
 }
 
 #[test]

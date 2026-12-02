@@ -4,7 +4,7 @@
 //! the [`CookieSource`] seam; core replays them with [`crate::upstream::CookieReplayUpstream`].
 //! Cookie values must never reach logs, `Debug` output, errors or disk.
 use anyhow::Result;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
 /// A cookie as stored by a browser. `Debug` redacts `value`.
@@ -52,7 +52,18 @@ pub trait CookieSource: Send + Sync + 'static {
     fn open_login(&self, login_url: &Url) {
         let _ = open::that(login_url.as_str());
     }
+
+    /// The least time between two reads, the one at startup included: within it, core reuses the
+    /// last read's outcome, except that a session read before the failed request went out counts
+    /// as logged out. A source whose read costs the user something asks for more.
+    fn reread_after(&self) -> Duration {
+        REREAD_AFTER
+    }
 }
+
+/// The least time between two session reads for a source that asks for no more: enough for a
+/// burst of failures to share one read.
+pub(crate) const REREAD_AFTER: Duration = Duration::from_secs(3);
 
 /// No profile had cookies for the target and nothing failed to read: the user is not logged in.
 /// Core treats this specially (open the login page) rather than as a plain error.

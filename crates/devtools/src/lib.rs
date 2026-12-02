@@ -19,6 +19,7 @@ use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::{Cookie, CookieSource, Found, NoCookies, select_cookies};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use url::Url;
 
@@ -52,14 +53,18 @@ impl CookieSource for DevtoolsSource {
         load_for(target, self.browser, self.mode)
     }
 
+    /// A read in `running` mode asks the user to click Allow, and one in `dedicated` mode starts
+    /// the browser: a client retrying in a loop must not do either every few seconds.
+    fn reread_after(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+
     fn open_login(&self, login_url: &Url) {
         match self.mode {
             // Reopen ssoxy's own profile, the one `dedicated` reads from.
             DevtoolsMode::Dedicated => open_dedicated(self.browser, login_url),
-            // The running browser already holds the session; the system default opens it.
-            DevtoolsMode::Running => {
-                let _ = open::that(login_url.as_str());
-            }
+            // The running browser holds the session, whichever one is the system default.
+            DevtoolsMode::Running => cdp::open_login(self.browser, login_url),
         }
     }
 }
@@ -153,9 +158,21 @@ fn login_command(browser: BrowserKind, dir: &Path, url: &Url) -> Result<Command>
     Ok(cmd)
 }
 
+/// Runs `check` (the policy check) until it first passes, then never again in this process, which
+/// reads one browser. It starts a headless browser, which every re-read would otherwise pay again,
+/// and a policy that turns DevTools off mid-run fails the read itself anyway.
+fn check_policies_once(check: impl FnOnce() -> Result<()>) -> Result<()> {
+    static PASSED: AtomicBool = AtomicBool::new(false);
+    if !PASSED.load(Ordering::Relaxed) {
+        check()?;
+        PASSED.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
 /// Mode `running`: connect to the running browser, wait for the user's approval, read, leave.
 fn running(browser: BrowserKind) -> Result<Vec<Cookie>> {
-    cdp::check_policies(browser)?;
+    check_policies_once(|| cdp::check_policies(browser))?;
     let (port, path) = cdp::endpoint(browser)?;
     ssoxy_core::notify::tell(
         "needs you to click Allow",
@@ -172,7 +189,7 @@ fn running(browser: BrowserKind) -> Result<Vec<Cookie>> {
 /// Mode `dedicated`: start the profile with no window, read, quit.
 fn dedicated(browser: BrowserKind, dir: &Path) -> Result<Vec<Cookie>> {
     let name = browser.name();
-    cdp::check_policies(browser)?;
+    check_policies_once(|| cdp::check_policies(browser))?;
     // Session cookies are on disk, but Chromium drops them at startup unless it restores the
     // last session (ProfileImpl::ShouldRestoreOldSessionCookies). With no startup window it
     // restores them without reopening any tab.
@@ -271,6 +288,27 @@ fn flag(browser: BrowserKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_policy_check_runs_until_it_passes_once() {
+        let runs = std::cell::Cell::new(0);
+        let failing = || {
+            runs.set(runs.get() + 1);
+            Err(anyhow::anyhow!("blocked"))
+        };
+        assert!(check_policies_once(failing).is_err());
+        let passing = || {
+            runs.set(runs.get() + 1);
+            Ok(())
+        };
+        check_policies_once(passing).unwrap();
+        check_policies_once(passing).unwrap();
+        assert_eq!(
+            runs.get(),
+            2,
+            "a passed check must not launch a browser again"
+        );
+    }
 
     #[test]
     fn maps_cdp_cookies() {

@@ -9,37 +9,65 @@ pub struct Observed<'a> {
     pub content_type: Option<&'a str>,
     /// Did the client send `Accept: application/json`?
     pub client_accepts_json: bool,
-    /// Host (with port if non-default) of the target, to spot cross-host SSO redirects.
-    pub target_host: &'a str,
+    /// The target, to resolve `location` against and spot cross-host SSO redirects.
+    pub target: &'a Url,
 }
 
-/// 401/403, redirect to a different host, or HTML when the client asked for JSON.
-pub fn is_expired(o: &Observed) -> bool {
-    if o.status == 401 || o.status == 403 {
-        return true;
-    }
-    if (300..400).contains(&o.status) {
-        // Cross-host redirect = SSO login bounce. Relative/unparsable Location = same host.
-        return match o.location.and_then(redirect_host) {
-            Some(host) => host != o.target_host,
-            None => false,
-        };
-    }
-    // Client asked for JSON but got an HTML login/error page.
-    o.client_accepts_json
-        && o.content_type.is_some_and(|ct| {
-            ct.trim_start()
-                .to_ascii_lowercase()
-                .starts_with("text/html")
-        })
+/// What one upstream response says about the session.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// An ordinary answer, errors included: pass it through.
+    Fine,
+    /// The session is gone: re-read it and retry once, then ask the user to log in.
+    Expired,
+    /// A non-JSON 403, which is a sign-in page (oauth2-proxy's, Jenkins') as often as a denied
+    /// permission: re-read the session and retry once, then pass the answer through. Never opens
+    /// the login page.
+    Suspect,
 }
 
-/// Absolute `Location` host, with port if non-default; `None` for relative or unparsable.
-fn redirect_host(location: &str) -> Option<String> {
-    let u = Url::parse(location).ok()?;
-    let host = u.host_str()?;
-    Some(match u.port() {
-        Some(p) => format!("{host}:{p}"),
-        None => host.to_string(),
-    })
+/// Judges one upstream response.
+///
+/// - 401, a redirect to another host, or an HTML page answering a JSON client's request with 2xx
+///   is an expired session. SSO gateways answer an expired session that way: Google IAP sends 401
+///   to XHR, oauth2-proxy sends it to clients that accept `application/json` (and on its API
+///   routes), others redirect to their login host, and an app that redirects to its own `/login`
+///   serves that page as 200.
+/// - A 403 that is not JSON is [`Verdict::Suspect`]. A 403 with a JSON body is the API's own
+///   answer (a missing permission), and every other status (404, 5xx gateway pages) is too.
+pub fn judge(o: &Observed) -> Verdict {
+    let media = o.content_type.map(media_type);
+    let html = media.as_deref() == Some("text/html");
+    // `application/json`, or a `+json` type such as `application/problem+json`.
+    let json = media
+        .as_deref()
+        .is_some_and(|m| m == "application/json" || m.ends_with("+json"));
+    match o.status {
+        401 => Verdict::Expired,
+        // Resolved against the target, so a relative `Location` is the same host and a
+        // scheme-relative one (`//sso.example.com/login`) is not. Unparsable = same host.
+        300..=399 => match o.location.and_then(|l| o.target.join(l).ok()) {
+            Some(to) if to.has_host() && host_of(&to) != host_of(o.target) => Verdict::Expired,
+            _ => Verdict::Fine,
+        },
+        403 if !json => Verdict::Suspect,
+        200..=299 if o.client_accepts_json && html => Verdict::Expired,
+        _ => Verdict::Fine,
+    }
+}
+
+/// The media type of a `Content-Type`, lowercased, without parameters.
+fn media_type(content_type: &str) -> String {
+    let media = content_type.split(';').next().unwrap_or_default();
+    media.trim().to_ascii_lowercase()
+}
+
+/// `host[:port]` of `u`, with the port only when it is not the scheme's default, so a same-host
+/// redirect that names no port matches a default-port target.
+pub fn host_of(u: &Url) -> String {
+    match (u.host_str(), u.port()) {
+        (Some(h), Some(p)) => format!("{h}:{p}"),
+        (Some(h), None) => h.to_string(),
+        _ => String::new(),
+    }
 }

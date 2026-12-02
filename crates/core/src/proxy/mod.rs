@@ -8,23 +8,27 @@
 use crate::{
     config::RunArgs,
     expiry::{
-        detect::{self, Observed},
+        detect::{self, Observed, Verdict},
         login,
     },
     notify,
-    upstream::{BoxErr, Refresh, RespBody, Upstream, UpstreamRequest},
+    upstream::{BoxErr, Refresh, RespBody, Upstream, UpstreamRequest, UpstreamResponse},
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::{
-    Request, Response, StatusCode,
+    Method, Request, Response, StatusCode,
     body::Incoming,
-    header::{self, HeaderValue},
+    header::{self, HeaderMap, HeaderName, HeaderValue},
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::net::TcpListener;
 use url::Url;
 
@@ -38,8 +42,6 @@ struct State<U> {
     target: Url,
     /// Origin of the target, e.g. "https://app.example.org".
     target_origin: String,
-    /// Host[:port] of the target, for cross-host redirect detection.
-    target_host: String,
     local_url: String,
     secret: String,
     upstream: U,
@@ -55,7 +57,6 @@ pub struct Proxy {
 pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> Result<Proxy> {
     let target = args.target.clone();
     let target_origin = origin_of(&target);
-    let target_host = host_of(&target);
 
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], args.port)))
         .await
@@ -67,7 +68,6 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         args: args.clone(),
         target,
         target_origin,
-        target_host,
         local_url,
         secret: secret.clone(),
         upstream,
@@ -78,19 +78,20 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
             let (stream, _peer) = match listener.accept().await {
                 Ok(v) => v,
                 Err(e) => {
-                    log::warn!("accept failed: {e}");
+                    if let Some(pause) = accept_backoff(&e) {
+                        eprintln!("ssoxy: accepting a connection failed: {e}");
+                        tokio::time::sleep(pause).await;
+                    }
                     continue;
                 }
             };
             let state = state.clone();
             tokio::spawn(async move {
                 let svc = service_fn(move |req| handle(state.clone(), req));
-                if let Err(e) = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+                // An error here is the client hanging up mid-request, which needs no report.
+                let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
                     .serve_connection(TokioIo::new(stream), svc)
-                    .await
-                {
-                    log::debug!("connection error: {e}");
-                }
+                    .await;
             });
         }
     });
@@ -102,56 +103,104 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
     })
 }
 
+/// How long to wait after a failed accept. A connection reset or aborted before it was accepted is
+/// that client's problem: carry on at once. Anything else, such as running out of file descriptors
+/// (EMFILE), fails again right away, so wait a second instead of spinning, as axum's `serve` does.
+fn accept_backoff(e: &std::io::Error) -> Option<Duration> {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        ConnectionRefused | ConnectionAborted | ConnectionReset => None,
+        _ => Some(Duration::from_secs(1)),
+    }
+}
+
 fn origin_of(u: &Url) -> String {
     // url::Origin::ascii_serialization gives scheme://host[:port] with no trailing slash.
     u.origin().ascii_serialization()
 }
 
-/// Host[:port] of the target for cross-host redirect detection. Keeps an explicit non-default port
-/// and drops a default one, the same shape `expiry::detect::redirect_host` derives from a Location,
-/// so a same-host redirect to the default port (e.g. an `http://` upstream on :80) is not mistaken
-/// for a cross-host SSO bounce.
-fn host_of(u: &Url) -> String {
-    match (u.host_str(), u.port()) {
-        (Some(h), Some(p)) => format!("{h}:{p}"),
-        (Some(h), None) => h.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn full(status: StatusCode, body: &str) -> Response<RespBody> {
+/// One of ssoxy's own answers, never the site's. JSON when the client takes it, since API clients
+/// parse an error body as JSON and report a parse error for text: mcp-grafana's go-openapi client
+/// reads it into Grafana's `{"message": ...}` error, and argocd-mcp calls `response.json()` on
+/// every answer. `code` names the error for programs; `msg` is for people.
+fn answer(json: bool, status: StatusCode, code: &str, msg: &str) -> Response<RespBody> {
+    let (content_type, body) = match json {
+        true => (
+            "application/json",
+            serde_json::json!({ "error": code, "message": msg }).to_string(),
+        ),
+        false => ("text/plain; charset=utf-8", format!("{msg}\n")),
+    };
     Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CONTENT_TYPE, content_type)
         .body(
-            Full::new(Bytes::from(body.to_owned()))
+            Full::new(Bytes::from(body))
                 .map_err(|e| -> BoxErr { Box::new(e) })
                 .boxed(),
         )
         .unwrap()
 }
 
+/// What a request's `Accept` says about JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Accept {
+    /// Names a JSON type: `application/json` or a `+json` one.
+    Json,
+    /// Takes JSON among anything else: `*/*` (what Node's `fetch`, Python's requests and curl
+    /// send) or `application/*`, or has no `Accept` at all, as from Go's HTTP client.
+    Any,
+    /// Names only other types, such as `text/html`.
+    Other,
+}
+
+impl Accept {
+    fn of(header: Option<&HeaderValue>) -> Self {
+        let Some(header) = header else {
+            return Self::Any;
+        };
+        let mut any = false;
+        for range in header.to_str().unwrap_or_default().split(',') {
+            let media = range.split(';').next().unwrap_or_default().trim();
+            let is = |t: &str| media.eq_ignore_ascii_case(t);
+            let suffix = media.len().checked_sub(5).and_then(|i| media.get(i..));
+            if is("application/json") || suffix.is_some_and(|s| s.eq_ignore_ascii_case("+json")) {
+                return Self::Json;
+            }
+            any |= is("*/*") || is("application/*");
+        }
+        if any { Self::Any } else { Self::Other }
+    }
+}
+
 /// Reject requests that are not clearly from the local non-browser client.
-fn security_reject<U>(state: &State<U>, req: &Request<Incoming>) -> Option<Response<RespBody>> {
-    // Host must be the loopback address we advertised.
+fn security_reject<U>(
+    state: &State<U>,
+    req: &Request<Incoming>,
+    json: bool,
+) -> Option<Response<RespBody>> {
+    // Host must be the loopback address we advertised. HTTP/2 carries it in `:authority`
+    // instead, which hyper puts in the URI.
     let host_ok = req
         .headers()
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
+        .or_else(|| req.uri().authority().map(|a| a.as_str()))
         .map(|h| {
             let port = state.local_url.rsplit(':').next().unwrap_or("");
             h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}")
         })
         .unwrap_or(false);
+    let forbidden = |code, msg| Some(answer(json, StatusCode::FORBIDDEN, code, msg));
     if !host_ok {
-        return Some(full(StatusCode::FORBIDDEN, "ssoxy: bad Host header\n"));
+        return forbidden("bad_host", "ssoxy: bad Host header");
     }
     // Browsers always attach Origin / Sec-Fetch-Site; the legitimate client does not.
     if req.headers().contains_key(header::ORIGIN) || req.headers().contains_key("sec-fetch-site") {
-        return Some(full(
-            StatusCode::FORBIDDEN,
-            "ssoxy: browser-originated requests are not allowed\n",
-        ));
+        return forbidden(
+            "browser_request",
+            "ssoxy: browser-originated requests are not allowed",
+        );
     }
     // The per-run secret from --token-env, on every request.
     let auth = req
@@ -159,11 +208,11 @@ fn security_reject<U>(state: &State<U>, req: &Request<Incoming>) -> Option<Respo
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok());
     if !token_ok(auth, &state.secret) {
-        return Some(full(
-            StatusCode::FORBIDDEN,
+        return forbidden(
+            "bad_token",
             "ssoxy: missing or wrong token: send the value of the --token-env variable in \
-             Authorization, as `Bearer <token>`, `<scheme> <token>` or the Basic auth password\n",
-        ));
+             Authorization, as `Bearer <token>`, `<scheme> <token>` or the Basic auth password",
+        );
     }
     None
 }
@@ -201,8 +250,28 @@ async fn handle<U: Upstream>(
     state: Arc<State<U>>,
     req: Request<Incoming>,
 ) -> Result<Response<RespBody>, BoxErr> {
-    if let Some(rej) = security_reject(&state, &req) {
+    let accept = Accept::of(req.headers().get(header::ACCEPT));
+    // ssoxy's own answers are JSON for every client that takes it.
+    let json = accept != Accept::Other;
+    if let Some(rej) = security_reject(&state, &req, json) {
         return Ok(rej);
+    }
+    // A WebSocket needs a tunnel through both hops, which ssoxy does not build. Say so, instead of
+    // passing on the site's `101 Switching Protocols` to a client that then waits forever. Other
+    // upgrades (such as curl's `h2c`) are dropped with the hop-by-hop headers, as a server may.
+    let websocket = req
+        .headers()
+        .get_all(header::UPGRADE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.to_ascii_lowercase().contains("websocket"));
+    if websocket {
+        return Ok(answer(
+            json,
+            StatusCode::NOT_IMPLEMENTED,
+            "websocket_unsupported",
+            "ssoxy: WebSocket connections are not supported",
+        ));
     }
 
     let (parts, body) = req.into_parts();
@@ -213,168 +282,196 @@ async fn handle<U: Upstream>(
         .unwrap_or("/")
         .to_string();
     let method = parts.method.clone();
-    let client_accepts_json = parts
-        .headers
-        .get(header::ACCEPT)
-        .and_then(|h| h.to_str().ok())
-        .map(|a| a.contains("application/json"))
-        .unwrap_or(false);
 
-    // Buffer the request body (small for MCP) so we can retry once.
-    let collected = match body.collect().await {
+    // Buffer the request body (small for MCP) so we can retry once. The cap applies while reading.
+    let collected = match Limited::new(body, MAX_REQUEST_BODY).collect().await {
         Ok(c) => c.to_bytes(),
+        Err(e) if e.is::<LengthLimitError>() => {
+            return Ok(answer(
+                json,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "body_too_large",
+                "ssoxy: request body too large",
+            ));
+        }
         Err(e) => {
-            return Ok(full(
-                StatusCode::BAD_GATEWAY,
-                &format!("ssoxy: bad request body: {e}\n"),
+            return Ok(answer(
+                json,
+                StatusCode::BAD_REQUEST,
+                "bad_body",
+                &format!("ssoxy: could not read the request body: {e}"),
             ));
         }
     };
-    if collected.len() > MAX_REQUEST_BODY {
-        return Ok(full(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "ssoxy: request body too large\n",
-        ));
-    }
 
     // One request template, built once and cloned per attempt. Headers are sanitized here; the
     // upstream backend adds whatever it needs (the cookie-replay backend adds the Cookie header).
     let request = UpstreamRequest {
-        method,
+        method: method.clone(),
         path_and_query: path_q,
         headers: build_upstream_headers(&state, &parts.headers),
         body: collected,
     };
 
-    let mut attempt = 0u8;
+    let mut retried = false;
+    let sent = Instant::now();
     loop {
         let resp = match state.upstream.send(request.clone()).await {
             Ok(r) => r,
             Err(e) => {
-                return Ok(full(
+                return Ok(answer(
+                    json,
                     StatusCode::BAD_GATEWAY,
-                    &format!("ssoxy: upstream request failed: {e:#}\n"),
+                    "upstream_failed",
+                    &format!("ssoxy: upstream request failed: {e:#}"),
                 ));
             }
         };
 
-        let status = resp.status;
-        let location = resp
-            .headers
-            .get(header::LOCATION)
-            .and_then(|h| h.to_str().ok())
-            .map(|s| s.to_string());
-        let content_type = resp
-            .headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|h| h.to_str().ok())
-            .map(|s| s.to_string());
-
-        let suspicious = status == StatusCode::UNAUTHORIZED
-            || status == StatusCode::FORBIDDEN
-            || status.is_redirection()
-            || (client_accepts_json
-                && content_type
-                    .as_deref()
-                    .is_some_and(|c| c.contains("text/html")));
-
-        if !suspicious {
-            // Fast path: a normal response streams straight through.
-            return Ok(build_response(&state, status, &resp.headers, resp.body));
+        let get = |name| resp.headers.get(name).and_then(|h| h.to_str().ok());
+        let verdict = detect::judge(&Observed {
+            status: resp.status.as_u16(),
+            location: get(header::LOCATION),
+            content_type: get(header::CONTENT_TYPE),
+            client_accepts_json: accept == Accept::Json,
+            target: &state.target,
+        });
+        if verdict == Verdict::Fine {
+            return Ok(build_response(&state, &method, resp));
         }
 
-        // Buffer this (error or redirect) response so we can inspect it and maybe retry.
-        let resp_headers = resp.headers.clone();
-        let body = resp
-            .body
-            .collect()
-            .await
-            .map(|c| c.to_bytes())
-            .unwrap_or_default();
-
-        let observed = Observed {
-            status: status.as_u16(),
-            location: location.as_deref(),
-            content_type: content_type.as_deref(),
-            client_accepts_json,
-            target_host: &state.target_host,
-        };
-
-        if detect::is_expired(&observed) {
-            // The upstream backend re-reads its session once before we give up.
-            let refreshed = if attempt == 0 {
-                state.upstream.refresh().await
-            } else {
-                Refresh::LoggedOut
-            };
-            match refreshed {
+        // The upstream backend re-reads its session once before we give up. The response waits,
+        // unread, and streams through if it is passed on after all.
+        let failed = match retried {
+            true => None,
+            false => match state.upstream.refresh(sent).await {
                 Refresh::Renewed => {
-                    attempt += 1;
+                    retried = true;
                     continue;
                 }
-                // Something other than the login stands in the way (the source printed it in
-                // full): say so, and leave the login page shut. Once a minute across wrappers,
-                // like the expiry notice below.
-                Refresh::Failed(why) => {
-                    let msg = format!(
-                        "could not re-read the session for {}: {why}",
-                        state.target_origin
-                    );
-                    if login::claim(&state.target, state.args.state_dir.as_deref(), "failed") {
-                        notify::desktop("failed", &msg);
-                    }
-                    return Ok(full(
-                        StatusCode::UNAUTHORIZED,
-                        &format!("ssoxy: the upstream session expired, and ssoxy {msg}\n"),
-                    ));
-                }
-                Refresh::LoggedOut => {}
-            }
-            // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.
-            let login_url = state
-                .args
-                .login_url
-                .clone()
-                .unwrap_or_else(|| state.target.clone());
-            let opened = login::open_once(
-                &state.target,
-                state.args.state_dir.as_deref(),
-                state.args.no_open,
-                || state.upstream.open_login(&login_url),
-            );
+                Refresh::LoggedOut => None,
+                Refresh::Failed(why) => Some(why),
+            },
+        };
+        let dir = state.args.state_dir.as_deref();
+        let login_url = state
+            .args
+            .login_url
+            .clone()
+            .unwrap_or_else(|| state.target.clone());
+        // Something other than the login stands in the way (the source printed it in full): say
+        // so, and leave the login page shut. Once a minute across wrappers, like the notices below.
+        let failed = failed.map(|why| {
             let msg = format!(
-                "session for {} expired: log in in your browser{}, then retry",
-                state.target_origin,
-                if opened { " (opened for you)" } else { "" }
+                "could not re-read the session for {}: {why}",
+                state.target_origin
             );
-            // Only the wrapper that won the login dedupe notifies, so one expiry is one
-            // notification however many requests and wrappers hit it.
-            if opened {
-                notify::tell("needs you to log in", &msg);
-            } else {
-                eprintln!("ssoxy: {msg}");
+            if login::claim(&state.target, dir, "failed") {
+                notify::desktop("failed", &msg);
             }
-            return Ok(full(
+            msg
+        });
+        if verdict == Verdict::Suspect {
+            // A 403 that survives the refresh is the site refusing a permission, or a browser
+            // that is logged out too: Jenkins and oauth2-proxy answer both with a 403 page. Pass
+            // it on as sent and open nothing, but say where to log in. Not even a refresh that
+            // calls the session logged out opens the login page: the methods that proxy through
+            // the browser say that without reading anything.
+            if failed.is_none() {
+                let msg = format!(
+                    "{} answered 403; if that is because you are logged out, log in at \
+                     {login_url}, then retry",
+                    state.target_origin
+                );
+                if login::claim(&state.target, dir, "forbidden") {
+                    notify::tell("got a 403", &msg);
+                } else {
+                    eprintln!("ssoxy: {msg}");
+                }
+            }
+            return Ok(build_response(&state, &method, resp));
+        }
+        if let Some(msg) = failed {
+            return Ok(answer(
+                json,
                 StatusCode::UNAUTHORIZED,
-                "ssoxy: upstream session expired; log in in your browser and retry\n",
+                "session_unreadable",
+                &format!("ssoxy: the upstream session expired, and ssoxy {msg}"),
             ));
         }
-
-        // Not expired: an ordinary 401/403/redirect/html. Return it, with rewrites applied.
-        return Ok(build_buffered_response(&state, status, &resp_headers, body));
+        // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.
+        let expired = format!(
+            "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry",
+            state.target_origin
+        );
+        let opened = login::open_once(&state.target, dir, state.args.no_open, || {
+            // Opening a browser can block (xdg-open waits on some desktops), so it runs off
+            // the async workers, and the client gets its answer meanwhile.
+            let state = Arc::clone(&state);
+            tokio::task::spawn_blocking(move || state.upstream.open_login(&login_url));
+        });
+        let msg = format!(
+            "session for {} expired: log in in your browser{}, then retry",
+            state.target_origin,
+            if opened {
+                " (ssoxy is opening the login page)"
+            } else {
+                ""
+            }
+        );
+        // Only the wrapper that won the login dedupe notifies, so one expiry is one
+        // notification however many requests and wrappers hit it.
+        if opened {
+            notify::tell("needs you to log in", &msg);
+        } else {
+            eprintln!("ssoxy: {msg}");
+        }
+        return Ok(answer(
+            json,
+            StatusCode::UNAUTHORIZED,
+            "session_expired",
+            &expired,
+        ));
     }
 }
 
+/// Removes the hop-by-hop fields, which describe one connection and must not be forwarded (RFC 9110
+/// section 7.6.1): `Connection` and every field it names, plus the ones that always are.
+fn strip_hop_by_hop(h: &mut HeaderMap) {
+    let named: Vec<HeaderName> = h
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|n| HeaderName::from_bytes(n.trim().as_bytes()).ok())
+        .collect();
+    for name in named {
+        h.remove(name);
+    }
+    for name in [
+        header::CONNECTION,
+        header::TE,
+        header::TRANSFER_ENCODING,
+        header::UPGRADE,
+        header::PROXY_AUTHORIZATION,
+        header::PROXY_AUTHENTICATE,
+    ] {
+        h.remove(name);
+    }
+    h.remove("keep-alive");
+    h.remove("proxy-connection");
+}
+
 /// Headers forwarded upstream: inbound minus hop-by-hop/host/auth, plus Origin/Referer/XHR rewrites.
-fn build_upstream_headers<U>(state: &State<U>, inbound: &header::HeaderMap) -> header::HeaderMap {
+fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap) -> HeaderMap {
     let mut h = inbound.clone();
+    strip_hop_by_hop(&mut h);
     for k in [
         header::HOST,
         header::ORIGIN,
         header::REFERER,
         header::COOKIE,
         header::CONTENT_LENGTH,
-        header::TRANSFER_ENCODING,
     ] {
         h.remove(k);
     }
@@ -398,107 +495,127 @@ fn build_upstream_headers<U>(state: &State<U>, inbound: &header::HeaderMap) -> h
     h
 }
 
-/// Copy response headers to the child, dropping `Set-Cookie` (the child never sees the site's
-/// cookies; the upstream backend already captured them) and rewriting any `Location` that points at
-/// the target back to the local proxy URL.
-fn response_headers<U>(state: &State<U>, src: &header::HeaderMap, dst: &mut header::HeaderMap) {
-    for (name, value) in src.iter() {
-        if name == header::SET_COOKIE {
-            continue; // stripped from the child's view
-        }
-        if name == header::LOCATION
-            && let Ok(loc) = value.to_str()
-        {
-            let rewritten = loc.replace(&state.target_origin, &state.local_url);
-            if let Ok(v) = HeaderValue::from_str(&rewritten) {
-                dst.insert(header::LOCATION, v);
-            }
-            continue;
-        }
-        if name == header::CONTENT_LENGTH || name == header::TRANSFER_ENCODING {
-            continue; // let the outgoing body framing set these
-        }
-        dst.append(name.clone(), value.clone());
-    }
+/// `loc` rewritten to the proxy when it points at `target`, else `None`. Compares the parsed
+/// origin, so `http://app.test:8080` is not taken for a target at `http://app.test:808`.
+fn rewrite_location(loc: &str, target: &Url, local_url: &str) -> Option<String> {
+    let parsed = if loc.starts_with("//") {
+        target.join(loc) // scheme-relative
+    } else {
+        Url::parse(loc)
+    };
+    let u = parsed.ok().filter(|u| u.origin() == target.origin())?;
+    Some(format!("{local_url}{}", &u[url::Position::BeforePath..]))
 }
 
-/// Stream an upstream body straight through to the child (the fast path).
+/// The upstream response for the child. Its body streams through, so a body the site cuts short
+/// reaches the child cut short (an error), never as a complete one. Its headers lose `Set-Cookie`
+/// (the child never sees the site's cookies; the upstream backend already captured them) and the
+/// hop-by-hop fields, and a `Location` that points at the target is rewritten to the proxy.
 fn build_response<U>(
     state: &State<U>,
-    status: StatusCode,
-    headers: &header::HeaderMap,
-    body: RespBody,
+    method: &Method,
+    resp: UpstreamResponse,
 ) -> Response<RespBody> {
-    let mut builder = Response::builder().status(status);
-    if let Some(h) = builder.headers_mut() {
-        response_headers(state, headers, h);
+    let mut headers = resp.headers;
+    strip_hop_by_hop(&mut headers);
+    headers.remove(header::SET_COOKIE);
+    // The outgoing body framing sets the length, except where there is no body to frame: a HEAD
+    // answer and a 304 report the length of the body they stand for.
+    if method != Method::HEAD && resp.status != StatusCode::NOT_MODIFIED {
+        headers.remove(header::CONTENT_LENGTH);
     }
-    builder.body(body).unwrap()
-}
-
-/// Return a body that was buffered for inspection (error / redirect responses).
-fn build_buffered_response<U>(
-    state: &State<U>,
-    status: StatusCode,
-    headers: &header::HeaderMap,
-    body: Bytes,
-) -> Response<RespBody> {
-    let mut builder = Response::builder().status(status);
-    if let Some(h) = builder.headers_mut() {
-        response_headers(state, headers, h);
+    if let Some(loc) = headers.get(header::LOCATION).and_then(|v| v.to_str().ok())
+        && let Some(local) = rewrite_location(loc, &state.target, &state.local_url)
+        && let Ok(v) = HeaderValue::from_str(&local)
+    {
+        headers.insert(header::LOCATION, v);
     }
-    builder
-        .body(
-            Full::new(body)
-                .map_err(|e| -> BoxErr { Box::new(e) })
-                .boxed(),
-        )
-        .unwrap()
+    let mut out = Response::new(resp.body);
+    *out.status_mut() = resp.status;
+    *out.headers_mut() = headers;
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{host_of, token_ok};
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-    /// Answers every request 401 (expired), so the proxy asks it to refresh.
-    struct Expired {
-        refresh: crate::upstream::Refresh,
-        logins: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// A site that answers every request with `status`, `headers` and `body` (cut short with an
+    /// error when `broken`), whose refresh returns `refresh`, and whose login page takes
+    /// `login_takes` to open. `seen` counts what the proxy did with it.
+    struct Fake {
+        status: u16,
+        headers: Vec<(&'static str, &'static str)>,
+        body: &'static str,
+        broken: bool,
+        refresh: Refresh,
+        login_takes: Duration,
+        seen: Arc<Seen>,
     }
 
-    impl crate::upstream::Upstream for Expired {
-        async fn send(
-            &self,
-            _: crate::upstream::UpstreamRequest,
-        ) -> anyhow::Result<crate::upstream::UpstreamResponse> {
-            use http_body_util::BodyExt;
-            Ok(crate::upstream::UpstreamResponse {
-                status: hyper::StatusCode::UNAUTHORIZED,
-                headers: hyper::HeaderMap::new(),
-                body: http_body_util::Full::new(bytes::Bytes::new())
-                    .map_err(|e| -> crate::upstream::BoxErr { Box::new(e) })
-                    .boxed(),
+    #[derive(Default)]
+    struct Seen {
+        sent: AtomicUsize,
+        refreshes: AtomicUsize,
+        logins: AtomicUsize,
+        /// The headers of the last request the site got.
+        headers: std::sync::Mutex<HeaderMap>,
+    }
+
+    impl Fake {
+        fn new(status: u16) -> Self {
+            Self {
+                status,
+                headers: vec![],
+                body: "",
+                broken: false,
+                refresh: Refresh::LoggedOut,
+                login_takes: Duration::ZERO,
+                seen: Arc::default(),
+            }
+        }
+    }
+
+    impl Upstream for Fake {
+        async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
+            self.seen.sent.fetch_add(1, SeqCst);
+            *self.seen.headers.lock().unwrap() = req.headers;
+            let mut headers = HeaderMap::new();
+            for (k, v) in &self.headers {
+                headers.append(*k, HeaderValue::from_static(v));
+            }
+            let mut frames: Vec<Result<hyper::body::Frame<Bytes>, BoxErr>> =
+                vec![Ok(hyper::body::Frame::data(Bytes::from(self.body)))];
+            if self.broken {
+                frames.push(Err("the site hung up".into()));
+            }
+            let body = http_body_util::StreamBody::new(futures_util::stream::iter(frames));
+            Ok(UpstreamResponse {
+                status: StatusCode::from_u16(self.status).unwrap(),
+                headers,
+                body: BodyExt::boxed(body),
             })
         }
 
-        async fn refresh(&self) -> crate::upstream::Refresh {
+        async fn refresh(&self, _: Instant) -> Refresh {
+            self.seen.refreshes.fetch_add(1, SeqCst);
             self.refresh.clone()
         }
 
-        fn open_login(&self, _: &url::Url) {
-            self.logins
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        fn open_login(&self, _: &Url) {
+            std::thread::sleep(self.login_takes);
+            self.seen.logins.fetch_add(1, SeqCst);
         }
     }
 
-    /// One request through a real proxy whose upstream is expired and refreshes to `refresh`:
-    /// the status and body the command gets, and how many login pages were opened.
-    async fn expired_request(refresh: crate::upstream::Refresh) -> (u16, String, usize) {
+    /// A real proxy for `http://app.test` in front of `upstream`, with the secret `s3cret`.
+    async fn serve(upstream: Fake) -> (Proxy, tempfile::TempDir) {
         use clap::Parser;
         #[derive(Parser)]
         struct Cli {
             #[command(flatten)]
-            run: crate::config::RunArgs,
+            run: RunArgs,
         }
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().to_str().unwrap();
@@ -513,60 +630,395 @@ mod tests {
             "x",
         ])
         .unwrap();
-        let logins = std::sync::Arc::default();
-        let upstream = Expired {
-            refresh,
-            logins: std::sync::Arc::clone(&logins),
-        };
-        let proxy = super::start(&cli.run, upstream, "s3cret".into())
+        let proxy = start(&cli.run, upstream, "s3cret".into()).await.unwrap();
+        (proxy, dir)
+    }
+
+    fn client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+    }
+
+    /// `GET /data` with `Accept: application/json` through a proxy in front of `upstream`: the
+    /// status and body the command gets, and what the proxy did with the site.
+    async fn get_json(upstream: Fake) -> (u16, String, Arc<Seen>) {
+        let seen = upstream.seen.clone();
+        let (proxy, _dir) = serve(upstream).await;
+        let resp = client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .send()
             .await
             .unwrap();
-        let resp = reqwest::Client::new()
+        let status = resp.status().as_u16();
+        (status, resp.text().await.unwrap(), seen)
+    }
+
+    /// Waits for the login page to have been opened `n` times: it opens off the request's task.
+    async fn logins_reach(seen: &Seen, n: usize) {
+        for _ in 0..100 {
+            if seen.logins.load(SeqCst) >= n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(seen.logins.load(SeqCst), n);
+    }
+
+    #[tokio::test]
+    async fn only_a_logged_out_session_opens_the_login_page() {
+        let mut locked = Fake::new(401);
+        locked.refresh = Refresh::Failed("unlock the keychain".into());
+        let (status, body, seen) = get_json(locked).await;
+        assert_eq!(status, 401);
+        assert!(body.contains("unlock the keychain"), "{body}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            seen.logins.load(SeqCst),
+            0,
+            "logging in would not fix a locked keychain"
+        );
+        let (status, body, seen) = get_json(Fake::new(401)).await;
+        assert_eq!(status, 401);
+        assert!(body.contains("log in"), "{body}");
+        logins_reach(&seen, 1).await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_permission_reaches_the_command_as_sent() {
+        // A JSON 403 is the API's answer: no refresh, no login page.
+        let mut denied = Fake::new(403);
+        denied.headers = vec![("content-type", "application/json")];
+        denied.body = r#"{"message":"Permission denied"}"#;
+        let (status, body, seen) = get_json(denied).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (403, r#"{"message":"Permission denied"}"#)
+        );
+        assert_eq!(seen.refreshes.load(SeqCst), 0);
+
+        // A 403 page may be a sign-in page: re-read the session and retry once, then pass on the
+        // answer, and never open the login page for it.
+        let mut page = Fake::new(403);
+        page.headers = vec![("content-type", "text/html")];
+        page.body = "<h1>Forbidden</h1>";
+        page.refresh = Refresh::Renewed;
+        let (status, body, seen) = get_json(page).await;
+        assert_eq!((status, body.as_str()), (403, "<h1>Forbidden</h1>"));
+        assert_eq!(seen.refreshes.load(SeqCst), 1);
+        assert_eq!(seen.sent.load(SeqCst), 2, "retried once");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(seen.logins.load(SeqCst), 0);
+
+        // An error page is not a login page, even to a client that asked for JSON.
+        for status in [404, 502] {
+            let mut error = Fake::new(status);
+            error.headers = vec![("content-type", "text/html")];
+            error.body = "<h1>Oops</h1>";
+            let (got, body, seen) = get_json(error).await;
+            assert_eq!((got, body.as_str()), (status, "<h1>Oops</h1>"));
+            assert_eq!(seen.refreshes.load(SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_403_a_fresh_session_does_not_fix_says_where_to_log_in() {
+        // Jenkins and oauth2-proxy answer a logged-out browser with a 403 page too, so the user
+        // hears about it, though the answer passes on as sent and no login page opens.
+        for refresh in [Refresh::Renewed, Refresh::LoggedOut] {
+            let mut page = Fake::new(403);
+            page.headers = vec![("content-type", "text/html")];
+            page.refresh = refresh.clone();
+            let seen = page.seen.clone();
+            let (proxy, dir) = serve(page).await;
+            let resp = client()
+                .get(format!("http://127.0.0.1:{}/job", proxy.port))
+                .bearer_auth("s3cret")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{refresh:?}");
+            let told = std::fs::read_dir(dir.path())
+                .unwrap()
+                .any(|e| e.unwrap().path().extension() == Some("forbidden".as_ref()));
+            assert!(told, "no notice after {refresh:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(seen.logins.load(SeqCst), 0, "{refresh:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn api_clients_get_ssoxy_s_own_answers_as_json() {
+        // mcp-grafana's go-openapi client reads a 401 body as JSON, and argocd-mcp calls
+        // `response.json()` on every answer: a text body reached the model as a parse error.
+        for accept in ["application/json", "*/*", "text/html"] {
+            let (proxy, _dir) = serve(Fake::new(401)).await;
+            let resp = client()
+                .get(format!("http://127.0.0.1:{}/api/search", proxy.port))
+                .bearer_auth("s3cret")
+                .header(header::ACCEPT, accept)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 401);
+            let content_type = resp.headers()[header::CONTENT_TYPE].to_str().unwrap();
+            let json = content_type == "application/json";
+            assert_eq!(json, accept != "text/html", "{accept}: {content_type}");
+            let body = resp.text().await.unwrap();
+            let msg = match json {
+                true => {
+                    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(v["error"], "session_expired");
+                    v["message"].as_str().unwrap().to_owned()
+                }
+                false => body,
+            };
+            assert!(msg.contains("log in at http://app.test/"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn accept_says_who_asks_for_json_and_who_takes_it() {
+        // Go's HTTP client sends no Accept; Node's fetch, Python's requests and curl send `*/*`.
+        for (header, want) in [
+            (None, Accept::Any),
+            (Some("*/*"), Accept::Any),
+            (Some("Application/*;q=0.5"), Accept::Any),
+            (Some("text/html, */*"), Accept::Any),
+            (Some("application/json, text/event-stream"), Accept::Json),
+            (Some("text/html, application/problem+JSON"), Accept::Json),
+            (Some("text/html"), Accept::Other),
+            (Some("text/event-stream"), Accept::Other),
+            (Some("text/plain, text/*"), Accept::Other),
+            (Some("json"), Accept::Other),
+        ] {
+            let got = Accept::of(header.map(HeaderValue::from_static).as_ref());
+            assert_eq!(got, want, "{header:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_the_site_cuts_short_is_not_passed_on_whole() {
+        // A same-host redirect goes through the expiry check, which used to buffer it and turn a
+        // body that broke off into an empty one.
+        let mut cut = Fake::new(302);
+        cut.headers = vec![("location", "/elsewhere")];
+        cut.body = "partial";
+        cut.broken = true;
+        let (proxy, _dir) = serve(cut).await;
+        let request = client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret");
+        // The child sees the break, while reading the head or the body.
+        let got = async { request.send().await?.bytes().await }.await;
+        assert!(got.is_err(), "a cut-short body read as complete: {got:?}");
+    }
+
+    #[tokio::test]
+    async fn the_login_page_opens_without_holding_up_the_answer() {
+        // A single-threaded runtime, like a busy one: a blocking open would stall the answer.
+        let mut slow = Fake::new(401);
+        slow.login_takes = Duration::from_secs(3);
+        let started = std::time::Instant::now();
+        let (status, _, seen) = get_json(slow).await;
+        assert_eq!(status, 401);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the answer waited for the browser: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(seen.refreshes.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn websocket_upgrades_are_refused_clearly() {
+        let mut switching = Fake::new(101);
+        switching.headers = vec![("upgrade", "websocket"), ("connection", "upgrade")];
+        let (proxy, _dir) = serve(switching).await;
+        let resp = client()
+            .get(format!("http://127.0.0.1:{}/socket", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 501);
+        assert!(resp.text().await.unwrap().contains("WebSocket"));
+    }
+
+    #[tokio::test]
+    async fn http2_requests_pass_the_host_check() {
+        let (proxy, _dir) = serve(Fake::new(200)).await;
+        let resp = reqwest::Client::builder()
+            .http2_prior_knowledge()
+            .build()
+            .unwrap()
             .get(format!("http://127.0.0.1:{}/data", proxy.port))
             .bearer_auth("s3cret")
             .send()
             .await
             .unwrap();
-        let status = resp.status().as_u16();
-        let body = resp.text().await.unwrap();
-        (
-            status,
-            body,
-            logins.load(std::sync::atomic::Ordering::Relaxed),
-        )
+        assert_eq!(resp.version(), reqwest::Version::HTTP_2);
+        assert_eq!(resp.status(), 200);
     }
 
     #[tokio::test]
-    async fn only_a_logged_out_session_opens_the_login_page() {
-        use crate::upstream::Refresh;
-        let (status, body, logins) =
-            expired_request(Refresh::Failed("unlock the keychain".into())).await;
-        assert_eq!(status, 401);
-        assert!(body.contains("unlock the keychain"), "{body}");
-        assert_eq!(logins, 0, "logging in would not fix a locked keychain");
-        let (status, body, logins) = expired_request(Refresh::LoggedOut).await;
-        assert_eq!(status, 401);
-        assert!(body.contains("log in"), "{body}");
-        assert_eq!(logins, 1);
+    async fn head_and_304_answers_keep_their_length() {
+        let mut sized = Fake::new(200);
+        sized.headers = vec![("content-length", "1234")];
+        let (proxy, _dir) = serve(sized).await;
+        let resp = client()
+            .head(format!("http://127.0.0.1:{}/file", proxy.port))
+            .bearer_auth("s3cret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.headers()[header::CONTENT_LENGTH], "1234");
+
+        let mut unchanged = Fake::new(304);
+        unchanged.headers = vec![("content-length", "1234")];
+        let (proxy, _dir) = serve(unchanged).await;
+        let resp = client()
+            .get(format!("http://127.0.0.1:{}/file", proxy.port))
+            .bearer_auth("s3cret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 304);
+        assert_eq!(resp.headers()[header::CONTENT_LENGTH], "1234");
+    }
+
+    #[tokio::test]
+    async fn a_request_body_that_breaks_off_is_a_bad_request() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (proxy, _dir) = serve(Fake::new(200)).await;
+        let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port))
+            .await
+            .unwrap();
+        let head = format!(
+            "POST /data HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer s3cret\r\n\
+             Content-Length: 100\r\n\r\nonly ten b",
+            proxy.port
+        );
+        conn.write_all(head.as_bytes()).await.unwrap();
+        conn.shutdown().await.unwrap(); // the client stops sending 90 bytes short
+        let mut answer = String::new();
+        let read = conn.read_to_string(&mut answer);
+        tokio::time::timeout(Duration::from_secs(10), read)
+            .await
+            .expect("no answer")
+            .unwrap();
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn the_proxy_forwards_no_hop_by_hop_header_either_way() {
+        let mut site = Fake::new(200);
+        site.headers = vec![
+            ("connection", "x-hop"),
+            ("x-hop", "1"),
+            ("proxy-authenticate", "Basic"),
+            ("x-end-to-end", "1"),
+        ];
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve(site).await;
+        let resp = client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::CONNECTION, "x-hop")
+            .header("x-hop", "1")
+            .header(header::PROXY_AUTHORIZATION, "Basic eDp5")
+            .header("x-end-to-end", "1")
+            .send()
+            .await
+            .unwrap();
+        let sent = seen.headers.lock().unwrap().clone();
+        for (to, h) in [("the site", &sent), ("the command", resp.headers())] {
+            assert!(h.contains_key("x-end-to-end"), "{to} got {h:?}");
+            for hop in ["x-hop", "proxy-authorization", "proxy-authenticate"] {
+                assert!(!h.contains_key(hop), "{to} got {hop}: {h:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hop_by_hop_headers_stay_on_their_hop() {
+        let mut h = HeaderMap::new();
+        for (k, v) in [
+            ("connection", "keep-alive, x-hop"),
+            ("x-hop", "1"),
+            ("keep-alive", "timeout=5"),
+            ("te", "trailers"),
+            ("upgrade", "h2c"),
+            ("proxy-authorization", "Basic eDp5"),
+            ("proxy-connection", "keep-alive"),
+            ("accept", "application/json"),
+        ] {
+            h.insert(k, HeaderValue::from_static(v));
+        }
+        strip_hop_by_hop(&mut h);
+        let left: Vec<_> = h.keys().map(|k| k.as_str()).collect();
+        assert_eq!(left, ["accept"]);
+    }
+
+    #[test]
+    fn location_is_rewritten_only_for_the_target_origin() {
+        let target = Url::parse("http://app.test:808/").unwrap();
+        let local = "http://127.0.0.1:5000";
+        let rewrite = |loc| rewrite_location(loc, &target, local);
+        assert_eq!(
+            rewrite("http://app.test:808/x?y=1#z").as_deref(),
+            Some("http://127.0.0.1:5000/x?y=1#z")
+        );
+        assert_eq!(
+            rewrite("//app.test:808/x").as_deref(),
+            Some("http://127.0.0.1:5000/x")
+        );
+        assert_eq!(rewrite("http://app.test:8080/x"), None, "another port");
+        assert_eq!(rewrite("https://app.test:808/x"), None, "another scheme");
+        assert_eq!(rewrite("http://sso.test/login"), None);
+        assert_eq!(rewrite("/relative"), None);
+        let default = Url::parse("https://app.test/").unwrap();
+        assert_eq!(
+            rewrite_location("https://app.test:443/x", &default, local).as_deref(),
+            Some("http://127.0.0.1:5000/x"),
+            "the default port, spelled out"
+        );
+    }
+
+    #[test]
+    fn only_a_failed_accept_that_repeats_backs_off() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(accept_backoff(&ErrorKind::ConnectionReset.into()), None);
+        assert_eq!(accept_backoff(&ErrorKind::ConnectionAborted.into()), None);
+        assert_eq!(
+            accept_backoff(&Error::other("Too many open files (os error 24)")),
+            Some(Duration::from_secs(1))
+        );
     }
 
     #[test]
     fn host_of_drops_the_default_port() {
-        use url::Url;
         // A default-port target compares equal to a same-host redirect (which carries no port), so
         // the bounce is not mistaken for a cross-host SSO redirect and the session is not falsely
         // expired.
         assert_eq!(
-            host_of(&Url::parse("https://app.example.com/").unwrap()),
+            detect::host_of(&Url::parse("https://app.example.com/").unwrap()),
             "app.example.com"
         );
         assert_eq!(
-            host_of(&Url::parse("http://app.example.com/").unwrap()),
+            detect::host_of(&Url::parse("http://app.example.com/").unwrap()),
             "app.example.com"
         );
         // A non-default port is kept, so a redirect to a different port still counts as cross-host.
         assert_eq!(
-            host_of(&Url::parse("https://app.example.com:8443/").unwrap()),
+            detect::host_of(&Url::parse("https://app.example.com:8443/").unwrap()),
             "app.example.com:8443"
         );
     }
