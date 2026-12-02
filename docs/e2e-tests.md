@@ -371,8 +371,9 @@ Argo CD needs a Kubernetes API for its own state, but not a cluster that runs po
 is k3s's control plane alone, with no kubelet, and Argo CD's server, application controller and repo
 server run as plain containers pointed at it, the way Argo CD's Procfile runs them for local
 development ([running locally](https://argo-cd.readthedocs.io/en/stable/developer-guide/running-locally/)).
-`argocd/init.sh` installs Argo CD's CRDs, its settings, and one application, `guestbook` from
-`argocd-example-apps` at a fixed commit, whose pods stay Pending; Argo CD still syncs it.
+`argocd/init.sh` installs Argo CD's CRDs, its settings, its `default` project, and one application,
+`guestbook` from `argocd-example-apps` at a fixed commit, whose pods stay Pending; Argo CD still
+syncs it.
 The same Argo CD has two sites: `https://argocd.lab.test`, with its own login (the local `admin` /
 `password`, or SSO against Dex), and `https://argocd-iap.lab.test`, behind the IAP stand-in too.
 
