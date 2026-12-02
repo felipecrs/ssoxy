@@ -7,18 +7,19 @@ MCP host configs for servers tested through `ssoxy-cookies` against a running ap
   [SSO lab](../e2e-tests.md#argo-cd).
 - [Grafana](grafana.md): mcp-grafana searches dashboards, queries datasources and writes
   annotations, verified in the [SSO lab](../e2e-tests.md#the-sso-lab).
-- [Jenkins](jenkins.md): mcp-jenkins lists jobs and starts builds.
+- [Jenkins](jenkins.md): mcp-jenkins and Jenkins' MCP Server plugin list jobs and start builds.
 - [Prometheus](prometheus.md): prometheus-mcp-server runs PromQL queries.
+- [SonarQube](sonarqube.md): SonarSource's server searches projects and issues and changes an
+  issue's status.
+- [TeamCity](teamcity.md): TeamCity's own MCP server reads through the REST API and queues
+  builds.
+
+To run one of them under MCPProxy, see [Run ssoxy under MCPProxy](../mcpproxy.md) for the settings
+it needs there.
 
 ## Known not to work
 
-- SonarSource's [sonarqube-mcp-server](https://github.com/SonarSource/sonarqube-mcp-server)
-  1.22 stops at startup: it checks SonarQube's version without the token, and ssoxy rejects
-  that call.
 - [sapientpants' sonarqube-mcp-server](https://github.com/sapientpants/sonarqube-mcp-server)
-  1.10.21 reads, but its writes fail because SonarQube wants its `XSRF-TOKEN` cookie copied
-  into an `X-XSRF-TOKEN` header. The project is also archived.
-- The endpoint of Jenkins' [MCP Server plugin](https://github.com/jenkinsci/mcp-server-plugin)
-  0.231 (`/mcp-server/mcp`): the plugin lets a POST skip the crumb check only when it carries
-  an `Authorization` header, which ssoxy removes. Use [mcp-jenkins](jenkins.md) instead.
+  1.10.21 reads, but its writes fail on SonarQube 26.11 with "The 'issue' parameter is missing",
+  without ssoxy too. The project is archived; use [SonarSource's server](sonarqube.md).
 - Atlantis has no MCP server.

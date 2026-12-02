@@ -3029,7 +3029,6 @@ name = "ssoxy-cdp"
 version = "0.0.0-development"
 dependencies = [
  "anyhow",
- "dirs",
  "libc",
  "serde_json",
  "ssoxy-core",
@@ -3050,7 +3049,6 @@ dependencies = [
  "serde_json",
  "ssoxy-core",
  "tempfile",
- "tokio",
  "url",
 ]
 
@@ -3073,6 +3071,7 @@ dependencies = [
  "libc",
  "notify-rust",
  "open",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
@@ -3094,7 +3093,6 @@ dependencies = [
  "ssoxy-cdp",
  "ssoxy-core",
  "tempfile",
- "tokio",
  "url",
 ]
 

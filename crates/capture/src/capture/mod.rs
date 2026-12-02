@@ -168,12 +168,8 @@ pub fn check_capture_url(target: &Url, capture_url: &Url) -> Result<()> {
 /// The executable file name of `kind`, used to tell its windows from any other app's before a
 /// single key is sent.
 pub fn browser_exe_name(kind: BrowserKind) -> &'static str {
-    match kind {
-        BrowserKind::Chrome | BrowserKind::Chromium => "chrome.exe",
-        BrowserKind::Edge => "msedge.exe",
-        BrowserKind::Brave => "brave.exe",
-        BrowserKind::Vivaldi => "vivaldi.exe",
-    }
+    let exe = ssoxy_core::browser::windows_exe(kind);
+    exe.rsplit('\\').next().unwrap_or(exe)
 }
 
 /// Whether the process image at `path` is `kind`'s browser.

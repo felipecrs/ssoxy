@@ -1,10 +1,11 @@
 //! `ssoxy-capture`: the visible-capture method binary (experimental). Parse its CLI, build the
 //! on-screen cookie source, and hand off to core's cookie-replay proxy.
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use ssoxy_capture::{CaptureOptions, CaptureSource, capture::check_capture_url};
 use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
+use ssoxy_core::run::runtime;
 use std::path::PathBuf;
 use std::sync::Arc;
 use url::Url;
@@ -121,13 +122,6 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
-}
-
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("starting tokio runtime")
 }
 
 #[cfg(test)]

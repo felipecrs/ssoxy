@@ -21,6 +21,7 @@ use arboard::Clipboard;
 use enigo::{Direction, Enigo, Key, Keyboard, NewConError, Settings};
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType};
+use ssoxy_core::browser::mac_app;
 use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
@@ -300,7 +301,7 @@ fn select_all_copy() -> Result<()> {
 /// profile clear of the real session; without one it opens the user's normal profile. The binary
 /// inside the app bundle is run directly, not through `open`, so the child's PID is the browser
 /// process that owns the window.
-fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<Child> {
+pub fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<Child> {
     let exe = browser_exe(kind)?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("about:blank")
@@ -474,7 +475,7 @@ fn frontmost_instance(kind: BrowserKind) -> Result<i32> {
 /// them fresh on every call, so a browser restarted while ssoxy runs is still found; AppKit's
 /// running-application lists update only on a main run loop, which this process never runs.
 pub fn browser_pids(kind: BrowserKind) -> Vec<i32> {
-    let exe = format!("/{0}.app/Contents/MacOS/{0}", app_name(kind));
+    let exe = format!("/{0}.app/Contents/MacOS/{0}", mac_app(kind));
     // Grow the buffer until the list fits, rather than trusting a sizing call first: sized that way,
     // the running browser was missing from the list in some runs on the hosted runner.
     let mut pids = vec![0i32; 4096];
@@ -503,7 +504,7 @@ pub fn browser_pids(kind: BrowserKind) -> Vec<i32> {
         let mut name = [0u8; 64];
         // SAFETY: the buffer is `name.len()` long, and the call writes at most that many.
         let len = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
-        usize::try_from(len).is_ok_and(|len| name[..len] == *app_name(kind).as_bytes())
+        usize::try_from(len).is_ok_and(|len| name[..len] == *mac_app(kind).as_bytes())
     });
     pids
 }
@@ -552,34 +553,16 @@ fn wait_for_stable_title(target: &Url, pid: i32, deadline: Instant) -> Option<St
     }
 }
 
-/// The app bundle name of `kind`, as installed in `/Applications`.
-fn app_name(kind: BrowserKind) -> &'static str {
-    match kind {
-        BrowserKind::Chrome => "Google Chrome",
-        BrowserKind::Edge => "Microsoft Edge",
-        BrowserKind::Brave => "Brave Browser",
-        BrowserKind::Chromium => "Chromium",
-        BrowserKind::Vivaldi => "Vivaldi",
-    }
-}
-
 /// First existing executable for `kind` in `/Applications` or `~/Applications`.
+// Ignores SSOXY_BROWSER_PATH: browser_pids finds the browser by its standard app name only.
 fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
-    let app = app_name(kind);
-    let rel = format!("{app}.app/Contents/MacOS/{app}");
-    let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
-    [Some(PathBuf::from("/Applications")), home]
-        .into_iter()
-        .flatten()
-        .map(|base| base.join(&rel))
-        .find(|p| p.is_file())
-        .with_context(|| {
-            format!(
-                "could not find {} in /Applications or ~/Applications; the screen method's launch \
+    ssoxy_core::browser::installed(kind).with_context(|| {
+        format!(
+            "could not find {} in /Applications or ~/Applications; the screen method's launch \
                  mode needs it on disk",
-                kind.name()
-            )
-        })
+            kind.name()
+        )
+    })
 }
 
 #[cfg(test)]
