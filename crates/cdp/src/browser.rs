@@ -74,9 +74,9 @@ pub fn check_policies(browser: BrowserKind) -> Result<()> {
         // The browser is up by now, and answers an attach at once. After a timeout, dropping
         // `b` kills the browser without waiting for a graceful close.
         let attached = b.session.call("Target.attachToTarget", attach, ATTACH);
-        let refused = attach_refused(attached)?;
+        let allowed = attach_allowed(attached)?;
         b.close();
-        Ok(!refused)
+        Ok(allowed)
     });
     match checked {
         Ok(true) => Ok(()),
@@ -94,13 +94,13 @@ pub fn check_policies(browser: BrowserKind) -> Result<()> {
 /// How long the policy check waits for the attach, once the browser has answered.
 const ATTACH: Duration = Duration::from_secs(20);
 
-/// Whether the DevTools policy refused the attach. Only the browser's own error reply counts;
-/// a timeout or a closed pipe ([`Stop`]) says nothing about the policy and stays an error.
-fn attach_refused(attached: Result<Value>) -> Result<bool> {
+/// Whether the DevTools policy allowed the attach. The browser's error reply is its refusal; a
+/// timeout or a closed pipe ([`Stop`]) says nothing about the policy and stays an error.
+fn attach_allowed(attached: Result<Value>) -> Result<bool> {
     match attached {
-        Ok(_) => Ok(false),
-        Err(e) if e.downcast_ref::<Stop>().is_some() => Err(e),
-        Err(_) => Ok(true),
+        Ok(_) => Ok(true),
+        Err(e) if e.is::<Stop>() => Err(e),
+        Err(_) => Ok(false),
     }
 }
 
@@ -187,11 +187,11 @@ mod tests {
 
     #[test]
     fn only_the_browser_s_refusal_is_the_devtools_policy() {
-        assert!(!attach_refused(Ok(json!({ "sessionId": "1" }))).unwrap());
+        assert!(attach_allowed(Ok(json!({ "sessionId": "1" }))).unwrap());
         let refusal = anyhow!("Target.attachToTarget failed: Not allowed");
-        assert!(attach_refused(Err(refusal)).unwrap());
+        assert!(!attach_allowed(Err(refusal)).unwrap());
         for stop in [Stop::TimedOut, Stop::Closed] {
-            assert!(attach_refused(Err(stop.into())).is_err());
+            assert!(attach_allowed(Err(stop.into())).is_err());
         }
     }
 
