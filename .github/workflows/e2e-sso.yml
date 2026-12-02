@@ -28,17 +28,14 @@ jobs:
       fail-fast: false
       matrix:
         # Argo CD's lab (e2e/sso/compose.argocd.yaml) runs in its own job, beside the Grafanas'.
-        include:
-          - lab: grafana
-          - lab: argocd
-            args: --argocd
+        lab: [grafana, argocd]
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - run: mise run e2e:sso -- ${{ matrix.args }}
+      - run: mise run e2e:sso -- ${{ matrix.lab == 'argocd' && '--argocd' || '' }}
       # The lab's logs, which the xtask saves before it takes the lab down when a scenario fails.
       - if: failure()
         uses: actions/upload-artifact@v7
