@@ -27,12 +27,26 @@ const COMMAND: Duration = Duration::from_secs(30);
 
 /// Runs in the tab. `req` is JSON from [`Relay::fetch`]. The tab's own origin decides what the
 /// browser sends: its cookies, `Origin`, and the CORS rules.
+///
+/// A redirect to another origin that sends no CORS headers, such as an SSO login page, fails
+/// like a network error. On any failure the tab asks again with a GET that does not follow
+/// redirects (safe to send, unlike repeating a POST): if that answer is a redirect, the site sent
+/// the request away, and the result says so.
 const FETCH_JS: &str = r#"async (req) => {
   if (location.origin !== req.origin) return { wrongOrigin: location.origin };
   const init = { method: req.method, headers: req.headers, credentials: "include",
     cache: "no-store", redirect: "follow", signal: AbortSignal.timeout(req.timeoutMs) };
   if (req.body !== null) init.body = Uint8Array.from(atob(req.body), (c) => c.charCodeAt(0));
-  const res = await fetch(req.url, init);
+  let res;
+  try {
+    res = await fetch(req.url, init);
+  } catch (e) {
+    const probe = await fetch(req.url, { headers: req.headers, credentials: "include",
+      cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(req.timeoutMs) })
+      .catch(() => null);
+    if (probe?.type === "opaqueredirect") return { sentAway: true };
+    throw e;
+  }
   const bytes = new Uint8Array(await res.arrayBuffer());
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000)
@@ -142,6 +156,14 @@ impl Relay {
                 bail!("{}", what.or(ex["text"].as_str()).unwrap_or("fetch failed"));
             }
             let r = &v["result"]["value"];
+            if r["sentAway"].as_bool() == Some(true) {
+                let name = self.browser.name();
+                return Err(NoCookies(format!(
+                    "{} sent the request to another site, usually its login page. Log in to {}                      in {name}, then try again.",
+                    self.origin, self.root
+                ))
+                .into());
+            }
             if let Some(other) = r["wrongOrigin"].as_str() {
                 self.release_tab().await;
                 if retry {

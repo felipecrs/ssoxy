@@ -222,6 +222,27 @@ fn browser_makes_the_requests() {
 
 #[test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn a_redirect_to_a_login_site_reads_as_an_expired_session() {
+    let Some(exe) = browser() else { return };
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    let login = format!("{}/login", up.origin());
+    let (_browser, mut session) = debuggable_browser(&exe, dir.path(), &login);
+    wait_for_login(&mut session);
+    // `/sso` redirects to another origin with no CORS headers, which fetch reports as a network
+    // error: without a second look that is a 502, and no login page opens.
+    let out = run_probe(&up, &exe, dir.path(), &["--path", "/sso", "--accept-json"]);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        stdout.contains("STATUS 401"),
+        "stdout: {stdout}
+stderr: {stderr}"
+    );
+    assert!(stderr.contains("expired"), "stderr: {stderr}");
+}
+
+#[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 fn a_browser_that_quits_is_reported_once() {
     use std::io::{BufRead, BufReader, Read};
     let Some(exe) = browser() else { return };

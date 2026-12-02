@@ -157,6 +157,13 @@ async fn serve(
             .header(header::SET_COOKIE, "scoped=1")
             .body(Full::new(Bytes::from("ok")))
             .unwrap(),
+        // An SSO bounce: a redirect to a login page on another origin (`localhost` against
+        // `127.0.0.1`), which sends no CORS headers.
+        (&Method::GET, "/sso") => Response::builder()
+            .status(302)
+            .header(header::LOCATION, format!("http://localhost:{port}/login"))
+            .body(Full::new(Bytes::new()))
+            .unwrap(),
         (&Method::GET, "/flaky") => {
             // First request looks expired (401); every later request succeeds.
             if flaky.fetch_add(1, Ordering::SeqCst) == 0 {
