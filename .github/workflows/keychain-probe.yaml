@@ -15,7 +15,7 @@ jobs:
       - name: Probe
         shell: bash
         run: |
-          set -u
+          set +e -u
           step() { echo; echo "::group::$*"; }
           try() { echo "+ $*"; if perl -e 'alarm 60; exec @ARGV' "$@"; then echo "=> ok"; else echo "=> exit $?"; fi; }
           sw_vers; uname -m; openssl version
@@ -49,7 +49,7 @@ jobs:
           security set-keychain-settings -lut 900 "$id_kc"
           security unlock-keychain -p "$kcpw" "$id_kc"
           try security import id.p12 -k "$id_kc" -P p12pw -T /usr/bin/codesign
-          try security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$id_kc"
+          try security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$id_kc" > /dev/null
           security list-keychains -d user -s "$id_kc" $(security list-keychains -d user | tr -d '"')
           echo "-- find-identity -p codesigning (all):"; security find-identity -p codesigning "$id_kc"
           echo "-- find-identity -v -p codesigning (valid only):"; security find-identity -v -p codesigning "$id_kc"
