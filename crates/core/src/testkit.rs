@@ -28,6 +28,8 @@ pub struct FakeUpstream {
     pub port: u16,
     /// How many times `/grafana`'s session token was asked to rotate.
     pub rotations: Arc<AtomicUsize>,
+    /// How many times the fake Jenkins and TeamCity handed out a CSRF token.
+    pub tokens: Arc<AtomicUsize>,
 }
 
 impl FakeUpstream {
@@ -39,7 +41,8 @@ impl FakeUpstream {
 pub fn start() -> FakeUpstream {
     let (tx, rx) = std::sync::mpsc::channel();
     let rotations = Arc::new(AtomicUsize::new(0));
-    let counted = rotations.clone();
+    let tokens = Arc::new(AtomicUsize::new(0));
+    let (counted, handed) = (rotations.clone(), tokens.clone());
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -53,10 +56,12 @@ pub fn start() -> FakeUpstream {
             let slow = Arc::new(AtomicUsize::new(0));
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                let (flaky, slow, rotations) = (flaky.clone(), slow.clone(), counted.clone());
+                let (flaky, slow) = (flaky.clone(), slow.clone());
+                let (rotations, tokens) = (counted.clone(), handed.clone());
                 tokio::spawn(async move {
                     let svc = service_fn(move |req| {
-                        serve(req, flaky.clone(), slow.clone(), rotations.clone(), port)
+                        let counts = (rotations.clone(), tokens.clone());
+                        serve(req, flaky.clone(), slow.clone(), counts, port)
                     });
                     hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
                         .serve_connection(TokioIo::new(stream), svc)
@@ -69,6 +74,7 @@ pub fn start() -> FakeUpstream {
     FakeUpstream {
         port: rx.recv().unwrap(),
         rotations,
+        tokens,
     }
 }
 
@@ -79,11 +85,44 @@ fn h(req: &Request<Incoming>, name: header::HeaderName) -> &str {
         .unwrap_or("")
 }
 
+/// The CSRF headers a request carries, by name: double-submit and session-bound ones.
+fn csrf_headers(req: &Request<Incoming>) -> serde_json::Value {
+    let csrf = req.headers().iter().filter(|(k, _)| {
+        ["csrf", "xsrf", "crumb"]
+            .iter()
+            .any(|n| k.as_str().contains(n))
+    });
+    csrf.map(|(k, v)| (k.to_string(), v.to_str().unwrap_or_default().into()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The fake TeamCity's token for `session`: a UUID, as TeamCity's is, ending in the session's bytes.
+pub fn tc_token(session: &str) -> String {
+    let hex: String = session.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("00000000-0000-4000-8000-{hex:0>12.12}")
+}
+
+/// `text` gzipped, as a site answers a client that takes gzip.
+fn gzip(text: &str) -> std::io::Result<Bytes> {
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gzip, text.as_bytes())?;
+    Ok(Bytes::from(gzip.finish()?))
+}
+
+/// The value of the cookie `name` the request carries, or "".
+fn cookie<'a>(req: &'a Request<Incoming>, name: &str) -> &'a str {
+    h(req, header::COOKIE)
+        .split("; ")
+        .find_map(|c| c.strip_prefix(name)?.strip_prefix('='))
+        .unwrap_or_default()
+}
+
 async fn serve(
     req: Request<Incoming>,
     flaky: Arc<AtomicUsize>,
     slow: Arc<AtomicUsize>,
-    rotations: Arc<AtomicUsize>,
+    (rotations, tokens): (Arc<AtomicUsize>, Arc<AtomicUsize>),
     port: u16,
 ) -> Result<Response<Full<Bytes>>, std::io::Error> {
     // Hangs up without an answer, which a browser's fetch reports as a network error.
@@ -99,10 +138,12 @@ async fn serve(
     if req.method() == Method::POST && req.uri().path() == "/echo" {
         // Echoes the request body too, for the tests that check a POST makes it through.
         let cookie = h(&req, header::COOKIE).to_owned();
+        let csrf = csrf_headers(&req);
         let sent = req.into_body().collect().await.map(|b| b.to_bytes());
         let json = serde_json::json!({
             "method": "POST",
             "cookie": cookie,
+            "csrf": csrf,
             "body": String::from_utf8_lossy(&sent.unwrap_or_default()),
         });
         return Ok(Response::builder()
@@ -122,6 +163,7 @@ async fn serve(
                 "cookie": h(&req, header::COOKIE),
                 "authorization": h(&req, header::AUTHORIZATION),
                 "accept": h(&req, header::ACCEPT),
+                "csrf": csrf_headers(&req),
                 "query": req.uri().query().unwrap_or_default(),
             });
             Response::builder()
@@ -192,6 +234,57 @@ async fn serve(
             }
         }
         (&Method::GET, "/always401") => body(StatusCode::UNAUTHORIZED, "nope"),
+        // Jenkins under `/jenkins` and TeamCity under `/tc`, each refusing a write that lacks the
+        // CSRF token tied to the session (the `JSESSIONID` cookie) with a 403 page, as theirs do.
+        // A write to a `denied` job is refused whatever it carries, like a missing permission, and
+        // `/jenkins/relogin` starts a new session.
+        // The crumb is gzipped for a client that takes gzip, as Jenkins' is.
+        (&Method::GET, "/jenkins/crumbIssuer/api/json") => {
+            tokens.fetch_add(1, Ordering::SeqCst);
+            let crumb = format!("c-{}", cookie(&req, "JSESSIONID"));
+            let json = serde_json::json!({"crumb": crumb, "crumbRequestField": "Jenkins-Crumb"});
+            if !h(&req, header::ACCEPT_ENCODING).contains("gzip") {
+                return Ok(body(StatusCode::OK, &json.to_string()));
+            }
+            Response::builder()
+                .header(header::CONTENT_ENCODING, "gzip")
+                .body(Full::new(gzip(&json.to_string())?))
+                .unwrap()
+        }
+        (&Method::GET, "/tc/authenticationTest.html") if req.uri().query() == Some("csrf") => {
+            tokens.fetch_add(1, Ordering::SeqCst);
+            body(StatusCode::OK, &tc_token(cookie(&req, "JSESSIONID")))
+        }
+        (&Method::GET, "/jenkins/relogin") => Response::builder()
+            .header(header::SET_COOKIE, "JSESSIONID=renewed; Path=/")
+            .body(Full::new(Bytes::from("ok")))
+            .unwrap(),
+        (_, p @ ("/jenkins/job/x/build" | "/jenkins/job/denied/build" | "/tc/app/mcp")) => {
+            let session = cookie(&req, "JSESSIONID");
+            let (name, want) = match p.starts_with("/tc") {
+                true => ("x-tc-csrf-token", tc_token(session)),
+                false => ("jenkins-crumb", format!("c-{session}")),
+            };
+            if p.contains("denied") || h(&req, header::HeaderName::from_static(name)) != want {
+                // Jenkins' Stapler answers in JSON to a client that accepts JSON.
+                let (kind, msg) = match h(&req, header::ACCEPT).contains("application/json") {
+                    true => (
+                        "application/json",
+                        r#"{"message":"No valid crumb was included"}"#,
+                    ),
+                    false => ("text/html", "<h1>No valid crumb was included</h1>"),
+                };
+                return Ok(Response::builder()
+                    .status(StatusCode::FORBIDDEN)
+                    .header(header::CONTENT_TYPE, kind)
+                    .body(Full::new(Bytes::from(msg)))
+                    .unwrap());
+            }
+            body(
+                StatusCode::OK,
+                &serde_json::json!({ "csrf": csrf_headers(&req) }).to_string(),
+            )
+        }
         // Grafana under the sub path `/grafana`, with a session token due for rotation: its API
         // answers 401 `session.token.rotate` until the rotate endpoint swaps `grafana_session` for
         // `fresh`, and `fresh` for `fresher`. The swap takes a moment, so concurrent 401s overlap
@@ -235,11 +328,8 @@ async fn serve(
             if !h(&req, header::ACCEPT_ENCODING).contains("gzip") {
                 return Ok(resp.body(Full::new(Bytes::from(rotate))).unwrap());
             }
-            let mut gzip =
-                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-            std::io::Write::write_all(&mut gzip, rotate.as_bytes())?;
             resp = resp.header(header::CONTENT_ENCODING, "gzip");
-            resp.body(Full::new(Bytes::from(gzip.finish()?))).unwrap()
+            resp.body(Full::new(gzip(rotate)?)).unwrap()
         }
         // A login that a real browser performs in the `--devtools` tests: one session cookie
         // (gone after a restart unless the browser restores the session) and one persistent.
