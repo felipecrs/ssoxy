@@ -157,11 +157,12 @@ authentication failure. Chromium writes cookies to disk lazily, so a session you
 refreshed can take a moment to appear there.
 
 An expired session is a `401`, a redirect to another host, or an HTML page served with `2xx` to a
-client that asked for JSON. A `403` that is not JSON may be a sign-in page or a refused permission,
-so ssoxy reads the session again and retries once, then passes the site's answer on unchanged
-and opens no login page. A JSON `403`, a `404` or a `5xx` page always passes straight through.
-ssoxy-devtools and ssoxy-capture read the session at most once a minute, because each read costs
-you an Allow dialog, a browser start or the keyboard.
+client that asked for JSON. A `403` that is not JSON may be a refused permission or a sign-in page
+(Jenkins and oauth2-proxy answer a logged-out browser with a `403` page), so ssoxy reads the
+session again and retries once. If the `403` stays, ssoxy passes it on unchanged and opens no
+login page, but says where to log in in case you are logged out. A JSON `403`, a `404` or a `5xx`
+page always passes straight through. ssoxy-devtools and ssoxy-capture read the session at most
+once a minute, because each read costs you an Allow dialog, a browser start or the keyboard.
 
 It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
 cookie-authenticated writes, and it turns `Location` headers that point at the site back
@@ -175,6 +176,11 @@ browser, since logging in to another one would not help. It then answers `401` a
 so the next call works once you have logged in again (with ssoxy-devtools and ssoxy-capture, up to
 a minute after their last read), with no restart. [ADR 0001](docs/adr/0001-process-model.md) explains why
 ssoxy is a wrapper you run per command and not a background service.
+
+That `401` and ssoxy's other answers of its own are JSON, such as
+`{"error": "session_expired", "message": "ssoxy: the session for … expired; log in at …"}`, for a
+client that accepts JSON or sends no `Accept`, and plain text otherwise. API clients read error
+bodies as JSON, so the message reaches the model instead of a parse error.
 
 The proxy is plain HTTP on a local URL, so a remote HTTP MCP server behind a browser login
 can work the same way: point any MCP HTTP client at the local URL.
