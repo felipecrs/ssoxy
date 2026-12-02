@@ -15,18 +15,22 @@ path = "src/lib.rs"
 # directly, and nothing here reaches a shipping binary.
 [dev-dependencies]
 ssoxy-core = { path = "../crates/core", features = ["testkit"] }
-tempfile = "3"
+tempfile = "3.27.0"
 
 # The Linux attach-mode cases wait, over AT-SPI with the screen method's own client, for the Chrome
 # they start to be the active window.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 ssoxy-ui = { path = "../crates/ui" }
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1.54.1", features = ["rt", "time"] }
 
-# The Windows attach-mode case brings the Chrome it starts to the foreground, as a user would.
+# The Windows attach-mode case brings the Chrome it starts to the foreground, as a user would, and
+# every Windows case lists clipboard history (Win+V) afterwards.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Threading",
+    "ApplicationModel_DataTransfer",
+    "Foundation_Collections",
+    "Win32_System_Com",
 ] }

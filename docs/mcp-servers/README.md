@@ -12,7 +12,7 @@ MCP host configs for servers tested through `ssoxy-cookies` against a running ap
 - [SonarQube](sonarqube.md): SonarSource's server searches projects and issues and changes an
   issue's status.
 - [TeamCity](teamcity.md): TeamCity's own MCP server reads through the REST API and queues
-  builds.
+  builds, and teamcity-mcp does the same where an admin turned that server off.
 
 To run one of them under MCPProxy, see [Run ssoxy under MCPProxy](../mcpproxy.md) for the settings
 it needs there.

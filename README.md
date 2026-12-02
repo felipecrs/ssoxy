@@ -451,8 +451,8 @@ after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
   back from the page. GET only, reads small JSON bodies, and steals
   keyboard focus while it runs (a [notification](#notifications) warns you first). On Windows and
   macOS it passes the response through the clipboard. It clears the clipboard after every read, even
-  a failed one, and on Windows asks clipboard history (Win+V) to delete the copy, warning if it stays
-  (not yet verified on a desktop where history records). A program watching the clipboard, Windows'
+  a failed one, and on Windows asks clipboard history (Win+V) to delete the copy, warning when it
+  cannot confirm that history kept none. A program watching the clipboard, Windows'
   cloud clipboard, a macOS clipboard manager and
   Universal Clipboard (to your other Apple devices) can still see or keep it; see
   [SECURITY.md](SECURITY.md#the-clipboard-for-the-screen-methods). On Linux (Wayland: GNOME and KDE
