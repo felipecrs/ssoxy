@@ -182,17 +182,33 @@ fn read_answer(conn: std::fs::File) -> Result<Vec<u8>> {
 
 /// Why nothing is listening, as precisely as ssoxy can tell from outside the browser.
 fn not_connected(e: io::Error) -> anyhow::Error {
+    use clap::ValueEnum;
     if !install::any_installed() {
+        let browsers: Vec<_> = install::HostBrowser::value_variants()
+            .iter()
+            .map(|b| b.name())
+            .collect();
         return anyhow::anyhow!(
-            "the ssoxy native messaging host is not installed. Run \
-             `ssoxy-extension install-native-host --browser <chrome|edge|brave>` once, then start \
-             the browser with the ssoxy extension loaded ({e})"
+            "the ssoxy native messaging host is not installed. Run `ssoxy-extension install \
+             --browser <{}>` once, load the extension it writes into the browser as it says, then \
+             try again ({e})",
+            browsers.join("|")
         );
     }
+    if let Some((browser, host)) = install::missing_host() {
+        return anyhow::anyhow!(
+            "the ssoxy native messaging host registered for {} starts {}, which no longer exists \
+             (it moved, or an upgrade removed that version). Run `ssoxy-extension install \
+             --browser {0}` to register this one; the extension reconnects within a minute",
+            browser.name(),
+            host.display()
+        );
+    }
+    let at = endpoint().map_or_else(|_| String::new(), |p| format!(" at {}", p.display()));
     anyhow::anyhow!(
-        "could not reach the ssoxy browser extension ({e}). Start the browser that has the ssoxy \
-         extension. If it is already running, click the extension's icon: it reconnects and shows \
-         what went wrong"
+        "could not reach the ssoxy browser extension{at} ({e}). Start the browser that has the \
+         ssoxy extension. If it is already running, click the extension's icon: it reconnects and \
+         shows what went wrong"
     )
 }
 
@@ -203,10 +219,17 @@ fn endpoint() -> io::Result<std::path::PathBuf> {
     }
     #[cfg(unix)]
     {
-        // XDG_RUNTIME_DIR on Linux; the per-user cache directory on macOS or without it.
-        let base = dirs::runtime_dir()
-            .or_else(dirs::cache_dir)
-            .ok_or_else(|| io::Error::other("no runtime or cache directory for this user"))?;
+        // Not XDG_RUNTIME_DIR: the browser that starts the host and the program that runs ssoxy can
+        // have different environments (a cron job, an IDE's server, `env -i`), and both must pick
+        // the same path. logind makes /run/user/<uid> for each logged-in user, which is where
+        // XDG_RUNTIME_DIR points; macOS and systems without logind use the cache directory.
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let run = std::path::PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+        let base = if run.is_dir() {
+            run
+        } else {
+            dirs::cache_dir().ok_or_else(|| io::Error::other("no cache directory for this user"))?
+        };
         Ok(base.join("ssoxy-extension").join("host.sock"))
     }
     #[cfg(windows)]

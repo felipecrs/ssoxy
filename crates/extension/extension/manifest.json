@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "ssoxy",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Gives ssoxy on this computer the cookies of the sites you allow, while the browser runs.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtH3VvMpJsOmsGDkb13lHo9/XuACxeCVKirjpalKocVxcmDbBJkNRsv8leZINMu0fJ3Mfz4uoVmCE8zfswSgJ0sn49EYS71cYpBvwPp3xVGyixk6KhLxoTBZreTPGh71UfnFg3tvkZsnTd+O/BCsH7qGEdPQjIVp6qYME0Gl7aJurhDfNiNBHZi9SirUDvDCL6WK3UluWTRa7yF+LBjhQ6+QrRQOq4gHPZuK5C2AaaBUdgtzX6wfNxyjZyndhL4r08v9CfO0cEvmq0PfxizJtTEpldHGcAPmg68UaRf5akYjYlQo39sEKV9gFTYR0YBw76JSc1W1TuRDGWo5ijUitiwIDAQAB",
   "minimum_chrome_version": "119",
-  "permissions": ["cookies", "nativeMessaging", "activeTab"],
+  "permissions": ["cookies", "nativeMessaging", "activeTab", "alarms"],
   "optional_host_permissions": ["*://*/*"],
   "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html", "default_title": "ssoxy" }

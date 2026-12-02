@@ -23,8 +23,8 @@ and nothing in the browser lets an administrator allow or block it.
 ## Decision
 
 Add an optional cookie source: a Manifest V3 extension (`extension/`) and a native messaging
-host that is ssoxy itself. It is selected explicitly with `--browser extension`. The cookie
-database stays the default, and ssoxy never falls back from one source to the other.
+host that is ssoxy itself. It ships as its own binary, `ssoxy-extension` (ADR 0005), so the user
+picks it by installing it, and ssoxy never falls back from one source to another.
 
 - The extension asks for `cookies`, `nativeMessaging` and `activeTab`, and declares host
   access to any site as optional. It reads cookies only for the sites the user allowed from
@@ -32,13 +32,28 @@ database stays the default, and ssoxy never falls back from one source to the ot
 - Its service worker connects to the host `io.github.felipecrs.ssoxy` with
   `chrome.runtime.connectNative`, which keeps both alive while the browser runs. The browser
   starts the host as `ssoxy-extension chrome-extension://<id>/`, so the host needs no wrapper script.
+  When the host exits or cannot start, the extension tries again each minute with a
+  `chrome.alarms` alarm, which also wakes its stopped service worker, so fixing the host needs no
+  click in the browser.
 - The host listens on a local endpoint for the current user only: a Unix socket in a 0700
-  directory, or a named pipe whose ACL names only that user. `ssoxy-extension run` connects, sends the
+  directory, or a named pipe whose ACL names only that user. The socket goes under
+  `/run/user/<uid>`, or the cache directory where that does not exist, and never follows
+  `XDG_RUNTIME_DIR`: the browser that starts the host and the program that runs ssoxy can have
+  different environments, and both must find the same socket. `ssoxy-extension run` connects, sends the
   target URL, and gets back what `chrome.cookies.getAll` returned, which goes through the
   same RFC 6265 selection and jar as the database path.
-- `ssoxy-extension install-native-host --browser chrome|edge|brave` writes the host manifest where that
-  browser looks for it, and on Windows the `HKCU` registry key that points to it.
-  `uninstall-native-host` removes both.
+- The extension is built into the binary, so a release needs nothing else.
+  `ssoxy-extension install --browser chrome|edge|brave|chromium` writes it to a folder of the
+  user's (`ssoxy/extension` in the local data directory) for the browser's "Load unpacked", and
+  writes the host manifest where that browser looks for it, and on Windows the `HKCU` registry key
+  that points to it. `uninstall` removes the registration, and the folder once no browser is
+  registered. Vivaldi is left out: it does not document where it looks for hosts, and third-party
+  installers disagree on its Windows key.
+- The host manifest names mise's `latest` link to the binary when one resolves to it, not the
+  versioned path: `mise upgrade` removes the old version after a grace period by default
+  ([mise upgrade](https://mise.jdx.dev/cli/upgrade.html)), which would break the registration.
+  When the registered program is gone anyway, `run` says so and prints the `install` command that
+  repairs it.
 - The manifest has a fixed `key`, so the extension has the same ID wherever it is loaded and
   the host manifest can name it in `allowed_origins`.
 
@@ -89,8 +104,9 @@ the user can remove at any time, is what limits it. SECURITY.md covers this.
 ### A second thing to build, ship and keep working
 
 The extension is JavaScript with its own release and review, and the protocol between it and
-ssoxy has to stay compatible across versions. Moving the ssoxy binary breaks the registration
-until `install-native-host` runs again.
+ssoxy has to stay compatible across versions. The browser loads the extension from the folder
+`install` wrote, so a new version of the extension takes effect only after `install` runs again
+and the user reloads it.
 
 ### Review and approval
 
@@ -104,6 +120,13 @@ by policy, while reading the database needs either a closed browser or SYSTEM im
 
 ## Alternatives considered
 
+- A zip of the extension as a separate release asset. It would break ADR 0005's one asset per
+  method, and the user would have to unpack it somewhere stable by hand. Embedding lets one
+  command put it next to the registration.
+- Registering mise's shim instead of the `latest` link. The shim starts mise first and resolves
+  the version from mise's global configuration, which may not name `ssoxy-extension` at all.
+- Copying the binary to a fixed path at install. The copy would keep serving an old version
+  silently after every upgrade.
 - Chrome's remote debugging protocol. It returns every cookie, but Chrome 136 and later refuse
   `--remote-debugging-port` on the default profile, and an open debugging port gives any local
   process full control of the browser.
