@@ -491,6 +491,10 @@ async fn handle<U: Upstream>(
             }
         }
         if verdict == Verdict::Fine {
+            if retried {
+                // The session read again works: whoever was signing in is done, Continue or not.
+                login::renewed();
+            }
             return Ok(build_response(&state, &method, resp));
         }
 
@@ -521,8 +525,6 @@ async fn handle<U: Upstream>(
         // unread, and streams through if it is passed on after all.
         let (failed, next_read) = match retried {
             true => (None, None),
-            // The user is signing in through ssoxy's dialog, whose Continue reads the session.
-            false if login::guiding() => (None, None),
             false => match state.upstream.refresh(sent).await {
                 Refresh::Renewed => {
                     // The session read again may hand out a token, and may have outdated the one
@@ -593,7 +595,8 @@ async fn handle<U: Upstream>(
                 json,
                 StatusCode::UNAUTHORIZED,
                 "session_unreadable",
-                &format!("ssoxy: the upstream session expired, and ssoxy {msg}"),
+                // Not "expired": with the browser not running, ssoxy may never have read one.
+                &format!("ssoxy {msg}"),
             ));
         }
         // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.

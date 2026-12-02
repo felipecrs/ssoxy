@@ -90,6 +90,8 @@ pub struct Question<'a> {
     pub warning: bool,
     /// How long it waits for an answer before it closes itself.
     pub wait: Duration,
+    /// Closes it, as unanswered, once this returns true: the answer no longer matters.
+    pub done: fn() -> bool,
 }
 
 /// What the user answered.
@@ -167,7 +169,7 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetWindowPos,
+        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetWindowPos,
     };
     use windows::core::{BOOL, HRESULT, HSTRING, PCWSTR, s, w};
 
@@ -182,6 +184,7 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
 
     struct Waiting {
         ms: usize,
+        done: fn() -> bool,
         gave_up: bool,
     }
 
@@ -206,10 +209,13 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 )
             };
-        } else if msg == TDN_TIMER && (wparam.0 >= waiting.ms || closing()) && !waiting.gave_up {
+        } else if msg == TDN_TIMER
+            && (wparam.0 >= waiting.ms || closing() || (waiting.done)())
+            && !waiting.gave_up
+        {
             // TDN_TIMER comes about every 200 ms with the time since the dialog opened.
             waiting.gave_up = true;
             // SAFETY: as above.
@@ -233,10 +239,16 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
     if len == 0 || len >= dir.len() {
         return None;
     }
+    // The full path, so the manifest never comes from a shell32.dll found elsewhere.
+    let shell32: Vec<u16> = dir[..len]
+        .iter()
+        .copied()
+        .chain("\\shell32.dll\0".encode_utf16())
+        .collect();
     let context = ACTCTXW {
         cbSize: size_of::<ACTCTXW>() as u32,
         dwFlags: ACTCTX_FLAG_RESOURCE_NAME_VALID | ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID,
-        lpSource: w!("shell32.dll"),
+        lpSource: PCWSTR(shell32.as_ptr()),
         lpAssemblyDirectory: PCWSTR(dir.as_ptr()),
         lpResourceName: PCWSTR(124 as _),
         ..Default::default()
@@ -270,6 +282,7 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
         ];
         let mut waiting = Waiting {
             ms: q.wait.as_millis() as usize,
+            done: q.done,
             gave_up: false,
         };
         let mut config = TASKDIALOGCONFIG {
@@ -359,7 +372,7 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if !closing() => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) if !closing() && !(q.done)() => std::thread::sleep(Duration::from_millis(100)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -370,16 +383,39 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
     if !status.success() {
         return None;
     }
-    // `button returned:<label>, gave up:<bool>`, a line that fits the pipe's buffer.
+    // A line that fits the pipe's buffer.
     let mut out = String::new();
     std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
-    Some(if out.trim_end().ends_with("gave up:true") {
+    Some(alert_answer(&out, q.yes))
+}
+
+/// The answer in what `display alert` printed: `button returned:<label>, gave up:<bool>`. Anything
+/// but the `yes` label is no, so a closed or odd alert never goes ahead.
+#[cfg(any(test, target_os = "macos"))]
+fn alert_answer(out: &str, yes: &str) -> Answer {
+    if out.trim_end().ends_with("gave up:true") {
         Answer::Unanswered
-    } else if out.starts_with(&format!("button returned:{},", q.yes)) {
+    } else if out.starts_with(&format!("button returned:{yes}, gave up:")) {
         Answer::Yes
     } else {
         Answer::No
-    })
+    }
+}
+
+/// What zenity's or kdialog's exit means. 0 is the first button, 1 the second or (zenity) a closed
+/// window, 2 a closed kdialog; `swapped` is a kdialog whose labels swapped (see `show_on_desktop`).
+/// `None`, a tool that could not show the question, lets the next tool ask, or ssoxy notify: an
+/// exit code beyond those, a signal (kdialog aborts with no display), or zenity's exit 1 when GTK
+/// cannot open the display, which its `stderr` names (`Failed to open display` in GTK 4,
+/// `cannot open display` in GTK 3).
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn tool_answer(code: Option<i32>, swapped: bool, stderr: &str) -> Option<Answer> {
+    match (code, swapped) {
+        (Some(1), false) if stderr.contains("open display") => None,
+        (Some(0), false) | (Some(1), true) => Some(Answer::Yes),
+        (Some(0..=2), _) => Some(Answer::No),
+        _ => None,
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -446,10 +482,11 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
     };
     for make in order {
         let (mut command, swapped) = make();
+        // stderr says why a tool could not show the question; a few warnings fit the pipe.
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         // SAFETY: prctl(2) is async-signal-safe and allocates nothing. The dialog goes when the
         // thread that started it does, which waits for it below, or when ssoxy dies.
         #[cfg(target_os = "linux")]
@@ -468,16 +505,14 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
         let deadline = Instant::now() + q.wait;
         let answer = loop {
             match child.try_wait() {
-                // 0 is the first button, 1 the second or (zenity) a closed window, 2 a closed
-                // kdialog. Anything else is a tool that could not show the question, such as one
-                // too old for an option or with no display to open: the next tool asks, or ssoxy
-                // notifies.
-                Ok(Some(status)) => match (status.code(), swapped) {
-                    (Some(0), false) | (Some(1), true) => break Some(Answer::Yes),
-                    (Some(0..=2), _) => break Some(Answer::No),
-                    _ => break None,
-                },
-                Ok(None) if Instant::now() < deadline && !closing() => {
+                Ok(Some(status)) => {
+                    let mut stderr = String::new();
+                    if let Some(mut pipe) = child.stderr.take() {
+                        let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
+                    }
+                    break tool_answer(status.code(), swapped, &stderr);
+                }
+                Ok(None) if Instant::now() < deadline && !closing() && !(q.done)() => {
                     std::thread::sleep(Duration::from_millis(100))
                 }
                 _ => {
@@ -512,6 +547,9 @@ pub(crate) mod tests {
 
     pub(crate) fn fake_show(q: &Question) -> Option<Answer> {
         ASKED.with(|a| a.borrow_mut().push(format!("{}: {}", q.heading, q.text)));
+        if (q.done)() {
+            return Some(Answer::Unanswered);
+        }
         ANSWERS.with(|a| {
             let mut a = a.borrow_mut();
             let a = a.as_mut()?;
@@ -552,5 +590,46 @@ pub(crate) mod tests {
     #[test]
     fn markup_in_a_linux_dialog_is_escaped() {
         assert_eq!(escape_markup("a <b> & c"), "a &lt;b&gt; &amp; c");
+    }
+
+    #[test]
+    fn only_the_yes_button_goes_ahead_in_a_linux_dialog() {
+        use Answer::*;
+        // zenity: 0 the yes button, 1 the no button or a closed window.
+        assert_eq!(tool_answer(Some(0), false, ""), Some(Yes));
+        let gtk_noise = "(zenity:51): Gtk-WARNING **: Unable to acquire session bus";
+        assert_eq!(tool_answer(Some(1), false, gtk_noise), Some(No));
+        // kdialog with the labels swapped: its yes button (0) shows the no label.
+        assert_eq!(tool_answer(Some(0), true, ""), Some(No));
+        assert_eq!(tool_answer(Some(1), true, ""), Some(Yes));
+        assert_eq!(tool_answer(Some(2), true, ""), Some(No));
+        assert_eq!(tool_answer(Some(2), false, ""), Some(No));
+        // Could not ask: the next tool, or a notification.
+        for gtk in [
+            "(zenity:14): Gtk-WARNING **: 22:06:35.207: Failed to open display",
+            "(zenity:9): Gtk-WARNING **: cannot open display: :99",
+        ] {
+            assert_eq!(tool_answer(Some(1), false, gtk), None, "{gtk}");
+        }
+        assert_eq!(tool_answer(None, true, ""), None, "kdialog aborted");
+        assert_eq!(
+            tool_answer(Some(255), false, ""),
+            None,
+            "an option zenity 3 lacks"
+        );
+    }
+
+    #[test]
+    fn only_the_yes_button_goes_ahead_in_a_macos_alert() {
+        let alert = |out: &str| alert_answer(out, "Use the screen");
+        let pressed = |label: &str| format!("button returned:{label}, gave up:false\n");
+        assert_eq!(alert(&pressed("Use the screen")), Answer::Yes);
+        assert_eq!(alert(&pressed("Not now")), Answer::No);
+        assert_eq!(alert(&pressed("Use the screen too")), Answer::No);
+        assert_eq!(
+            alert("button returned:, gave up:true\n"),
+            Answer::Unanswered
+        );
+        assert_eq!(alert(""), Answer::No);
     }
 }

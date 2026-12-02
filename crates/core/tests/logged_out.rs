@@ -118,6 +118,19 @@ async fn starts_the_command_when_logged_out_and_stops_on_other_errors() {
             false
         }
     }
+    /// A source that asks before it reads, so it reads on the first request only.
+    struct Asks;
+    impl CookieSource for Asks {
+        fn load(&self, _: &Url) -> Result<Found> {
+            unreachable!("read before the first request")
+        }
+        fn start_logged_out(&self) -> bool {
+            false
+        }
+        fn read_at_start(&self) -> bool {
+            false
+        }
+    }
     let state = tempfile::tempdir().unwrap();
     // This test binary as the command, running no test: it exits 0 at once on every platform.
     let me = std::env::current_exe().unwrap();
@@ -135,6 +148,7 @@ async fn starts_the_command_when_logged_out_and_stops_on_other_errors() {
     assert!(err.to_string().contains("locked"), "{err:#}");
     let err = run(Arc::new(Stops)).await.unwrap_err();
     assert!(err.is::<NoCookies>(), "{err:#}");
+    assert_eq!(run(Arc::new(Asks)).await.unwrap(), 0);
 }
 
 #[tokio::test]

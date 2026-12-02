@@ -492,7 +492,7 @@ pub fn forget_in_history(texts: &[String], since: std::time::SystemTime, what: &
         Ok(Err(e)) => e.message().to_string(),
         Err(_) => "clipboard history did not answer".to_owned(),
     };
-    eprintln!(
+    ssoxy_core::eprintln!(
         "ssoxy: warning: Windows clipboard history (Win+V) may still hold {what} ({problem}); \
          delete it there by hand"
     );

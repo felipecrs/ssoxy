@@ -5,7 +5,7 @@
 //! [`CookieSource`]. Methods that proxy through the browser itself implement [`Upstream`] directly.
 use crate::{
     cookie::{Cookie, CookieSource, NoCookies, REREAD_AFTER},
-    expiry::login::SignIn,
+    expiry::login::{self, SignIn},
     jar::Jar,
     notify,
     takeover::Declined,
@@ -151,10 +151,10 @@ impl CookieReplayUpstream {
         })
     }
 
-    /// The startup read's outcome, when it was not what the seed says: the user declined it, or
-    /// the source's browser was not running.
-    pub(crate) async fn started(self, outcome: Refresh) -> Self {
-        *self.last_refresh.lock().await = Some((Instant::now(), outcome));
+    /// The startup read's outcome, when it was not what the seed says: the source's browser was
+    /// not running, or, with `None`, ssoxy read nothing at start, so the first request reads.
+    pub(crate) async fn started(self, outcome: Option<Refresh>) -> Self {
+        *self.last_refresh.lock().await = outcome.map(|o| (Instant::now(), o));
         self
     }
 }
@@ -228,12 +228,18 @@ impl Upstream for CookieReplayUpstream {
     }
 
     async fn refresh(&self, sent: Instant) -> Refresh {
+        let gap = self.source.reread_after();
+        // While ssoxy's sign-in dialog is open, its Continue reads the session. A source whose read
+        // costs the user something (the screen, an Allow click) waits for it; another reads as
+        // usual, so a sign-in works on the next request even before Continue.
+        if gap > REREAD_AFTER && login::guiding() {
+            return Refresh::LoggedOut;
+        }
         // Single-flight + a cooldown. The proxy calls this on every auth failure; with a
         // browser-driven source each call launches a browser and may pop an Allow dialog, so a
         // burst of concurrent or rapid failures must not each start one. The mutex serializes the
         // reads, and within the source's gap later callers reuse the last outcome instead.
         let last = Arc::clone(&self.last_refresh).lock_owned().await;
-        let gap = self.source.reread_after();
         if let Some((when, outcome)) = &*last
             && let Some(left) = gap.checked_sub(when.elapsed()).filter(|l| !l.is_zero())
         {
@@ -377,6 +383,31 @@ mod tests {
         let logged_out = upstream(|| NoCookies("log in".into()).into()).unwrap();
         forget_startup(&logged_out).await;
         assert_eq!(logged_out.refresh(Instant::now()).await, Refresh::LoggedOut);
+    }
+
+    #[tokio::test]
+    async fn while_signing_in_only_a_read_that_costs_the_user_waits_for_continue() {
+        let slow = Counting::new(Duration::ZERO);
+        let upstream = upstream_on("https://app.test/", &slow);
+        forget_startup(&upstream).await;
+        let target = Url::parse("https://app.test/").unwrap();
+        let quick = CookieReplayUpstream::new(
+            target,
+            vec![],
+            Arc::new(Failing(|| anyhow::anyhow!("read"))),
+        )
+        .unwrap();
+        forget_startup(&quick).await;
+        login::set_guiding(true);
+        assert_eq!(upstream.refresh(Instant::now()).await, Refresh::LoggedOut);
+        assert_eq!(slow.reads(), 0, "left to Continue");
+        assert_eq!(
+            quick.refresh(Instant::now()).await,
+            Refresh::Failed("read".into())
+        );
+        login::set_guiding(false);
+        assert_eq!(upstream.refresh(Instant::now()).await, Refresh::Renewed);
+        assert_eq!(slow.reads(), 1);
     }
 
     /// As if ssoxy had started longer ago than any source's gap, so the next refresh reads.

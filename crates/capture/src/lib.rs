@@ -33,7 +33,7 @@ use url::Url;
 /// The visible capture as a core [`CookieSource`]: each load drives the browser once.
 pub struct CaptureSource {
     opts: CaptureOptions,
-    /// Whether a capture has run: the first one is ssoxy starting.
+    /// Whether a capture has run: the first one is ssoxy starting, when it reads at start.
     captured: AtomicBool,
 }
 
@@ -48,12 +48,12 @@ impl CaptureSource {
 
 impl CookieSource for CaptureSource {
     fn load(&self, target: &Url) -> Result<Found> {
-        let first = !self.captured.swap(true, Ordering::Relaxed);
+        let first = !self.captured.swap(true, Ordering::Relaxed) && self.read_at_start();
         let site = self.opts.capture_url.origin().ascii_serialization();
         let name = self.opts.browser.name();
         // One ssoxy process on the screen at a time, and only once the user agreed. A Not now
-        // reaches core as `Declined`: at start ssoxy runs without a session, later the request
-        // that needed one fails, and either way the next one asks again a minute on.
+        // reaches core as `Declined`: the request that needed a session fails, and the next one
+        // asks again a minute on.
         let _screen = takeover::lock()?;
         let what = format!("copy your {site} session");
         takeover::consent(
@@ -118,11 +118,17 @@ impl CookieSource for CaptureSource {
         }
     }
 
-    /// Every read takes the keyboard, so with no session at start and no dialog to guide the user,
-    /// ssoxy stops (ADR 0007) rather than run a command whose requests would capture again. With
-    /// one, the capture waits for the user's Continue.
+    /// Every read takes the keyboard, so with no session at start ssoxy stops (ADR 0007) rather
+    /// than run a command whose requests would capture again. Only without dialogs does it read at
+    /// start.
     fn start_logged_out(&self) -> bool {
-        ask::available()
+        false
+    }
+
+    /// With dialogs on, the first request asks for the screen, not ssoxy's start: the question
+    /// waits for the lock and the answer longer than an MCP host waits for a server to start.
+    fn read_at_start(&self) -> bool {
+        !ask::available()
     }
 
     /// A capture takes the keyboard for a few seconds: a logged-out session must not take it back

@@ -7,7 +7,6 @@ use crate::{
     cookie::{Cookie, CookieSource, Found, NoCookies, NotReady},
     expiry::login,
     notify, proxy,
-    takeover::Declined,
     upstream::{CookieReplayUpstream, Refresh, Upstream},
 };
 use anyhow::{Context, Result, bail};
@@ -124,8 +123,13 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     // failure (a locked store, a keychain prompt, an unknown profile) needs a fix the login page
     // does not bring, so it stops ssoxy here.
     // With dialogs on, the proxy guides a signed-out user once it runs; this is the notice for a
-    // dialog that could not show. A declined read starts the jar empty as well, and so does a
-    // source whose browser is not running yet.
+    // dialog that could not show. A source whose browser is not running yet starts the jar empty
+    // as well, and so does one that reads on the first request instead.
+    if !seeded && !source.read_at_start() {
+        eprintln!("ssoxy: reads the session for {origin} on the first request that needs it");
+        let upstream = CookieReplayUpstream::new(target, Vec::new(), source)?;
+        return serve(args, upstream.started(None).await, None).await;
+    }
     let mut sign_in = None;
     let mut startup = None;
     let seed = {
@@ -177,13 +181,6 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
                 }
                 Vec::new()
             }
-            // The user said no to the screen: start without a session, as when logged out, and
-            // ask again on a request.
-            Err(e) if e.is::<Declined>() => {
-                eprintln!("ssoxy: {e:#}. The command runs meanwhile.");
-                startup = Some(Refresh::Declined(e.to_string()));
-                Vec::new()
-            }
             // The browser is not running yet, as when ssoxy starts with the desktop session before
             // it. Logging in is not the fix, so open nothing: a request reads again, and until the
             // browser is up its 401 says to start it.
@@ -198,7 +195,7 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
 
     let mut upstream = CookieReplayUpstream::new(target, seed, source)?;
     if let Some(outcome) = startup {
-        upstream = upstream.started(outcome).await;
+        upstream = upstream.started(Some(outcome)).await;
     }
     serve(args, upstream, sign_in).await
 }

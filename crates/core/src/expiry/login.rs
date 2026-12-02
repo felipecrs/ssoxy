@@ -22,8 +22,30 @@ const PAUSE: Duration = if cfg!(test) {
     crate::cookie::REREAD_AFTER
 };
 
-/// Whether this process is guiding the user through signing in.
+/// Whether this process is guiding the user through signing in, and whether a request found the
+/// session working meanwhile ([`renewed`]). Per thread in tests, which share the process.
+#[cfg(not(test))]
 static GUIDING: AtomicBool = AtomicBool::new(false);
+#[cfg(not(test))]
+static RENEWED: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static GUIDING: AtomicBool = const { AtomicBool::new(false) };
+    static RENEWED: AtomicBool = const { AtomicBool::new(false) };
+}
+
+#[cfg(not(test))]
+fn with<R>(flag: &'static AtomicBool, f: impl FnOnce(&AtomicBool) -> R) -> R {
+    f(flag)
+}
+
+#[cfg(test)]
+fn with<R>(
+    flag: &'static std::thread::LocalKey<AtomicBool>,
+    f: impl FnOnce(&AtomicBool) -> R,
+) -> R {
+    flag.with(f)
+}
 
 /// Runs `open` to open the login page unless another wrapper opened one for `target` within the
 /// cooldown. The method supplies `open` (which browser, which profile); `no_open` suppresses it
@@ -111,7 +133,22 @@ pub enum Guide {
 
 /// Whether this process is guiding the user to sign in, in [`guide`].
 pub fn guiding() -> bool {
-    GUIDING.load(Ordering::Relaxed)
+    with(&GUIDING, |g| g.load(Ordering::Relaxed))
+}
+
+/// A request worked with a session it read again itself: the user signed in without clicking
+/// Continue. This process's sign-in dialog closes, if one is open.
+pub fn renewed() {
+    with(&RENEWED, |r| r.store(true, Ordering::Relaxed));
+}
+
+fn was_renewed() -> bool {
+    with(&RENEWED, |r| r.load(Ordering::Relaxed))
+}
+
+#[cfg(test)]
+pub(crate) fn set_guiding(on: bool) {
+    with(&GUIDING, |g| g.store(on, Ordering::Relaxed));
 }
 
 /// Opens the login page with `open` and asks the user in a dialog to sign in, then click
@@ -132,11 +169,15 @@ pub fn guide(
     if !no_open {
         open();
     }
-    GUIDING.store(true, Ordering::Relaxed);
+    with(&RENEWED, |r| r.store(false, Ordering::Relaxed));
+    with(&GUIDING, |g| g.store(true, Ordering::Relaxed));
     let host = target.host_str().unwrap_or_default();
     let steps = instructions(how, login_url, !no_open);
     let (mut heading, mut text) = (format!("Sign in to {host}"), steps.clone());
     let guided = loop {
+        if was_renewed() {
+            break Guide::Shown;
+        }
         // Not over another ssoxy process's takeover, where it could catch the keys it types.
         #[cfg(not(test))]
         drop(takeover::lock());
@@ -148,26 +189,28 @@ pub fn guide(
             yes_by_default: !how.takes_screen,
             warning: false,
             wait: SIGN_IN_WITHIN,
+            done: was_renewed,
         });
         match answer {
             Some(Answer::Yes) => {}
             Some(_) => break Guide::Shown,
             None => break Guide::Unshown,
         }
-        if how.takes_screen {
-            takeover::grant();
-        }
+        // Continue's consent lasts for its own reads only.
+        let granted = how.takes_screen.then(takeover::grant);
         let continued = Instant::now();
         let read = loop {
             let read = reread();
             if read != Refresh::LoggedOut
                 || continued.elapsed() + PAUSE > how.settles
                 || ask::closing()
+                || was_renewed()
             {
                 break read;
             }
             std::thread::sleep(PAUSE);
         };
+        drop(granted);
         match read {
             Refresh::Renewed => break Guide::Shown,
             Refresh::LoggedOut | Refresh::Stale(_) => {
@@ -180,7 +223,7 @@ pub fn guide(
             }
         }
     };
-    GUIDING.store(false, Ordering::Relaxed);
+    with(&GUIDING, |g| g.store(false, Ordering::Relaxed));
     stamp(target, dir, "login");
     drop(held);
     guided
@@ -271,25 +314,14 @@ mod tests {
     use super::*;
     use crate::ask::tests::{answering, asked};
 
-    /// Runs [`guide`], one test at a time: [`GUIDING`] is the process's, which tests share.
-    fn run_guide(dir: &Path, how: &SignIn, rereads: &mut Vec<Refresh>) -> Guide {
-        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    /// Runs [`guide`] for `https://app.test/api`, with `reread` as Continue's read.
+    fn run_guide(dir: &Path, how: &SignIn, reread: impl FnMut() -> Refresh) -> Guide {
         let target = Url::parse("https://app.test/api").unwrap();
         let login = Url::parse("https://app.test/login").unwrap();
         let Start::Here(held) = start(&target, Some(dir)) else {
             panic!("another guide holds the site");
         };
-        let guided = guide(
-            held,
-            &target,
-            &login,
-            Some(dir),
-            false,
-            how,
-            || {},
-            || rereads.remove(0),
-        );
+        let guided = guide(held, &target, &login, Some(dir), false, how, || {}, reread);
         assert!(!guiding(), "the guide is over");
         guided
     }
@@ -308,7 +340,10 @@ mod tests {
             Refresh::Failed("quit Chrome first".into()),
             Refresh::Renewed,
         ];
-        assert_eq!(run_guide(dir.path(), &how, &mut rereads), Guide::Shown);
+        assert_eq!(
+            run_guide(dir.path(), &how, || rereads.remove(0)),
+            Guide::Shown
+        );
         assert!(rereads.is_empty());
         assert_eq!(
             asked(),
@@ -333,8 +368,32 @@ mod tests {
             ..SignIn::default()
         };
         let mut rereads = vec![Refresh::LoggedOut, Refresh::LoggedOut, Refresh::Renewed];
-        assert_eq!(run_guide(dir.path(), &how, &mut rereads), Guide::Shown);
+        assert_eq!(
+            run_guide(dir.path(), &how, || rereads.remove(0)),
+            Guide::Shown
+        );
         assert!(rereads.is_empty());
+        assert_eq!(asked().len(), 1);
+    }
+
+    #[test]
+    fn a_request_that_finds_the_session_back_closes_the_dialog() {
+        // A request read the session first, so Continue's read finds nothing newer: the dialog
+        // still closes, without saying the user is not signed in.
+        answering(&[Answer::Yes]);
+        let dir = tempfile::tempdir().unwrap();
+        let how = SignIn {
+            settles: Duration::from_secs(30),
+            ..SignIn::default()
+        };
+        let mut reads = 0;
+        let read = || {
+            reads += 1;
+            renewed();
+            Refresh::LoggedOut
+        };
+        assert_eq!(run_guide(dir.path(), &how, read), Guide::Shown);
+        assert_eq!(reads, 1);
         assert_eq!(asked().len(), 1);
     }
 
@@ -343,7 +402,7 @@ mod tests {
         answering(&[Answer::No]);
         let dir = tempfile::tempdir().unwrap();
         let how = SignIn::default();
-        assert_eq!(run_guide(dir.path(), &how, &mut vec![]), Guide::Shown);
+        assert_eq!(run_guide(dir.path(), &how, || unreachable!()), Guide::Shown);
         // Cancelled: the next expiry within the cooldown leaves the user alone.
         let target = Url::parse("https://app.test/").unwrap();
         assert!(matches!(start(&target, Some(dir.path())), Start::Skip));
@@ -365,7 +424,7 @@ mod tests {
         answering(&[]);
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            run_guide(dir.path(), &SignIn::default(), &mut vec![]),
+            run_guide(dir.path(), &SignIn::default(), || unreachable!()),
             Guide::Unshown
         );
     }

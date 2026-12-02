@@ -107,6 +107,7 @@ pub fn consent(what: &str, text: &str, heads_up: &str) -> Result<bool, Declined>
         yes_by_default: false,
         warning: true,
         wait: ANSWER_WITHIN,
+        done: || false,
     });
     match answer {
         Some(Answer::Yes) => Ok(true),
@@ -159,6 +160,7 @@ pub fn try_again(what: &str, text: &str) -> Result<(), Declined> {
         yes_by_default: false,
         warning: true,
         wait: ANSWER_WITHIN,
+        done: || false,
     });
     let stopped = format!(
         "{program} did not {what}: it stopped when you used the keyboard or mouse, so its keys \
@@ -179,10 +181,22 @@ pub fn try_again(what: &str, text: &str) -> Result<(), Declined> {
     Err(Declined(why))
 }
 
-/// The user just agreed to the next takeover in another dialog: [`consent`] lets it through
-/// without asking again.
-pub fn grant() {
+/// The user just agreed to the next takeover in another dialog (the sign-in guide's Continue):
+/// [`consent`] lets one through without asking again while the [`Grant`] lives.
+pub fn grant() -> Grant {
     GRANTED.store(true, Ordering::Relaxed);
+    Grant(())
+}
+
+/// Consent given in another dialog. It lapses when dropped, so a read that never reached the
+/// screen (the lock timed out, ssoxy is stopping) leaves none behind for a later takeover.
+#[must_use]
+pub struct Grant(());
+
+impl Drop for Grant {
+    fn drop(&mut self) {
+        GRANTED.store(false, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
@@ -224,12 +238,18 @@ mod tests {
     #[test]
     fn a_grant_lets_one_takeover_through_unasked() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        answering(&[Answer::No]);
+        answering(&[Answer::No, Answer::No]);
         *DECLINED.lock().unwrap() = None;
-        grant();
+        let granted = grant();
         assert!(consent("read S", "text", "heads-up").unwrap());
         assert!(asked().is_empty());
         assert!(consent("read S", "text", "heads-up").is_err(), "only one");
+        drop(granted);
+        // A grant whose read never reached the screen lapses with it.
+        *DECLINED.lock().unwrap() = None;
+        drop(grant());
+        assert!(consent("read S", "text", "heads-up").is_err());
+        assert_eq!(asked().len(), 2, "asked again, since the grant had lapsed");
         *DECLINED.lock().unwrap() = None;
     }
 

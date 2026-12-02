@@ -75,6 +75,13 @@ pub trait CookieSource: Send + Sync + 'static {
         true
     }
 
+    /// Whether core reads the session before it starts the command. A source whose read asks the
+    /// user first can leave it to the first request instead: an MCP host gives a server about 30
+    /// seconds to start, and the question can wait longer.
+    fn read_at_start(&self) -> bool {
+        true
+    }
+
     /// The least time between two reads, the one at startup included: within it, core reuses the
     /// last read's outcome, except that a session read before the failed request went out counts
     /// as logged out. A source whose read costs the user something asks for more.
