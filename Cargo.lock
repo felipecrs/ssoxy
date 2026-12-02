@@ -3009,7 +3009,7 @@ name = "ssoxy-browser"
 version = "0.0.0-development"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "futures-util",
@@ -3047,7 +3047,6 @@ name = "ssoxy-cdp"
 version = "0.0.0-development"
 dependencies = [
  "anyhow",
- "dirs",
  "libc",
  "serde_json",
  "ssoxy-core",
@@ -3068,7 +3067,6 @@ dependencies = [
  "serde_json",
  "ssoxy-core",
  "tempfile",
- "tokio",
  "url",
 ]
 
@@ -3077,7 +3075,7 @@ name = "ssoxy-core"
 version = "0.0.0-development"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "cookie_store",
@@ -3112,7 +3110,6 @@ dependencies = [
  "ssoxy-cdp",
  "ssoxy-core",
  "tempfile",
- "tokio",
  "url",
 ]
 
