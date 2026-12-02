@@ -97,9 +97,9 @@ but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
   or TeamCity's token (`/authenticationTest.html?csrf`,
   [TeamCity](https://www.jetbrains.com/help/teamcity/csrf-protection.html)) with your session.
   It looks for them at the site's root and under the first two directories of the request's path.
-  If the write carried another token, ssoxy retries it once with this one, and it sends the token
-  with every later write. A site that hands out neither is not asked again until ssoxy reads a new
-  session from the browser.
+  Unless the write already carried that token, ssoxy retries it once with it, and it sends the
+  token with every later write. A site that hands out neither is not asked again until ssoxy
+  reads a new session from the browser.
 
 The tokens go only to the site that issued them, and the command never sees them. This gives the
 command nothing new: it could fetch the same crumb through the proxy itself, as mcp-jenkins does.

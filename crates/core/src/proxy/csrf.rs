@@ -9,8 +9,8 @@
 //!   match the one in the user's session
 //!   (<https://www.jetbrains.com/help/teamcity/csrf-protection.html>).
 //!
-//! The proxy asks for one on a 403 to a write, and retries once with it when the write carried
-//! another. A site that hands out none is not asked again until the session changes.
+//! The proxy asks for one on a 403 to a write, and retries once with it unless the write already
+//! carried it. A site that hands out none is not asked again until the session is renewed.
 use crate::upstream::{Upstream, UpstreamRequest};
 use bytes::Bytes;
 use http_body_util::BodyExt;

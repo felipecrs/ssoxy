@@ -403,8 +403,8 @@ async fn handle<U: Upstream>(
         });
         // A 403 answering a write may be the site's CSRF check: Jenkins refuses a missing crumb so
         // (with JSON when the client asks for JSON, as MCP clients do), and TeamCity a missing
-        // X-TC-CSRF-Token. Get the token as the site's own pages do, and retry once with it if the
-        // write carried another.
+        // X-TC-CSRF-Token. Get the token as the site's own pages do, and retry once with it unless
+        // the write already carried it.
         if resp.status == StatusCode::FORBIDDEN
             && writes
             && !tokened
@@ -542,7 +542,7 @@ async fn handle<U: Upstream>(
 }
 
 /// Keeps the CSRF token a refused write fetched, and returns it when the write should be retried
-/// with it: only when it carried another one, since the site refused that one for a reason the
+/// with it: only when it did not carry it already, since the site then refused it for a reason the
 /// token does not fix, such as a missing permission.
 fn remember<U>(
     state: &State<U>,
