@@ -189,7 +189,8 @@ sequenceDiagram
     once and never within a minute of the last one. While the session stays logged out, that is still
     one capture a minute for as long as the tool keeps getting 401s.
 11. If there is no session, core opens the login page in the same browser and profile the capture
-    reads, not the system default browser, so logging in there is what the next capture sees.
+    reads, not the system default browser, so logging in there is what the next capture sees. Only
+    when that browser won't start does the page open in the default browser.
 
 The guards:
 

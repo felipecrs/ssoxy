@@ -5,7 +5,7 @@ use crate::{Browser, ConnectError, Stop};
 use anyhow::{Context, Result, anyhow};
 use serde_json::json;
 use ssoxy_core::config::BrowserKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// How long the user has to answer the browser's "Allow remote debugging?" dialog.
@@ -138,9 +138,8 @@ pub fn user_data_dir(browser: BrowserKind) -> Result<PathBuf> {
 /// to: the test override's `--user-data-dir` when it is set, so the tab lands in that browser
 /// instance and not the user's everyday one.
 pub fn open_login(browser: BrowserKind, login_url: &url::Url) {
-    let profile = std::env::var_os(USER_DATA_DIR_ENV)
-        .map(|dir| format!("--user-data-dir={}", std::path::Path::new(&dir).display()));
-    ssoxy_core::browser::open(browser, login_url, profile.as_slice());
+    let profile = std::env::var_os(USER_DATA_DIR_ENV);
+    ssoxy_core::browser::open(browser, login_url, profile.as_deref().map(Path::new));
 }
 
 /// The scheme of the browser's internal pages, as in `edge://inspect`.

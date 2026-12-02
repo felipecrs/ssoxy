@@ -262,6 +262,39 @@ fn a_redirect_the_page_s_csp_blocks_reads_as_an_expired_session() {
 
 #[test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn a_request_the_page_s_csp_blocks_outright_stays_a_502() {
+    let Some(exe) = browser() else { return };
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    // The page may connect nowhere, so CSP blocks `/sso` itself, and reports it under the same URL
+    // as a blocked redirect hop.
+    let login = format!("{}/csp-none-login", up.origin());
+    let (_browser, mut session) = debuggable_browser(&exe, dir.path(), &login);
+    wait_for_login(&mut session);
+    let out = run_probe(&up, &exe, dir.path(), &["--path", "/sso"]);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        stdout.contains("STATUS 502"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(!stderr.contains("expired"), "stderr: {stderr}");
+}
+
+#[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn a_sandboxed_tab_gives_way_to_one_ssoxy_opens() {
+    let Some(exe) = browser() else { return };
+    let up = common::start();
+    let dir = tempfile::tempdir().unwrap();
+    // The page has no origin to send the site's cookies from, though its URL is on the target.
+    let login = format!("{}/sandboxed-login", up.origin());
+    let (_browser, mut session) = debuggable_browser(&exe, dir.path(), &login);
+    wait_for_login(&mut session);
+    assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), &[]));
+}
+
+#[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 fn a_redirect_within_the_origin_to_a_failing_url_stays_a_502() {
     let Some(exe) = browser() else { return };
     let up = common::start();
