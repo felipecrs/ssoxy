@@ -23,6 +23,12 @@ The capability is the same, so the protections below are about callers that do n
 have your access. Running ssoxy should never give anyone more than your browser already
 gives you.
 
+One exception: ssoxy rotates Grafana's session token the way Grafana's web page does, and
+once its rotations have logged the browser out, the two hold separate sessions. Signing out
+in the browser then leaves ssoxy's session working while ssoxy runs. It ends when ssoxy
+exits, at Grafana's maximum session lifetime, or when you revoke it under Profile > Sessions
+(see [Session token rotation](docs/mcp-servers/grafana.md#session-token-rotation)).
+
 ## Threats and protections
 
 ### Web pages in your browser

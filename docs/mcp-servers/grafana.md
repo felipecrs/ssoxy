@@ -65,9 +65,10 @@ minutes, and both stayed logged in.
 
 With no Grafana page open, the browser has to log in to Grafana again after about two rotation
 intervals of ssoxy use (20 minutes by default), because ssoxy's second rotation drops the token the
-browser holds. In the lab, the browser was still logged in after one of ssoxy's rotations and
-logged out after two. With single sign-on, logging in again is often just a redirect through your
-identity provider.
+browser holds. It happens sooner when more than one ssoxy, such as two MCP hosts each running
+mcp-grafana, uses the same Grafana session. In the lab, the browser was still logged in after one
+of ssoxy's rotations and logged out after two. With single sign-on, logging in again is often just
+a redirect through your identity provider.
 
 Until the browser is logged out this way, it and ssoxy share one Grafana session, and signing out
 in the browser signs ssoxy out too. Once the browser logs in again, they hold separate sessions:
