@@ -11,7 +11,7 @@
 //! between themselves. It speaks both shapes of the transport: the 2025-03-26 to 2025-11-25 one
 //! (sessions, the GET stream, resumable streams, DELETE) and the 2026-07-28 one (request metadata
 //! headers, closing the stream to cancel).
-use crate::{config::RunArgs, notify::Notify};
+use crate::{config::RunArgs, cookie::REREAD_AFTER, notify::Notify};
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use clap::Args;
@@ -25,7 +25,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
@@ -311,6 +311,9 @@ struct State {
     listener: Option<AbortHandle>,
     /// stdin ended, so no GET stream opens any more: one would keep the bridge from exiting.
     closing: bool,
+    /// When the proxy last answered 401 from a read of the session it made for that answer (see
+    /// [`Bridge::unauthorized`]).
+    expired: Option<Instant>,
 }
 
 struct Pending {
@@ -377,7 +380,7 @@ impl Bridge {
         if method == "initialize" {
             self.state().initialize = Some(msg.clone());
         }
-        let (mut renewed, mut relisted) = (false, false);
+        let (mut renewed, mut relisted, mut waited) = (false, false, false);
         loop {
             let mut session = self
                 .state()
@@ -394,6 +397,16 @@ impl Bridge {
             {
                 self.reinitialize(stale).await?;
                 renewed = true;
+                continue;
+            }
+            if status == StatusCode::UNAUTHORIZED
+                && let Some(left) = self.unauthorized()
+                && !waited
+            {
+                // A login may have finished since the read behind this answer: ask again once the
+                // proxy reads the session anew.
+                waited = true;
+                tokio::time::sleep(left).await;
                 continue;
             }
             if !status.is_success() {
@@ -445,6 +458,23 @@ impl Bridge {
             }
             return Ok(());
         }
+    }
+
+    /// The proxy answered 401: by its last read of the session, it expired. The proxy reads it at
+    /// most once every [`REREAD_AFTER`] and answers from the last read meanwhile, so a 401 that
+    /// soon after one from a read of its own may predate a login since. Returns how long until the
+    /// proxy reads again then; otherwise notes this 401 as one from a read of its own. A method
+    /// that reads less often says when to retry instead.
+    fn unauthorized(&self) -> Option<Duration> {
+        let mut s = self.state();
+        let left = s
+            .expired
+            .map_or(Duration::ZERO, |t| REREAD_AFTER.saturating_sub(t.elapsed()));
+        if left.is_zero() {
+            s.expired = Some(Instant::now());
+            return None;
+        }
+        Some(left)
     }
 
     /// Note what an answer to `initialize` or `tools/list` tells the transport: the negotiated
@@ -810,9 +840,15 @@ impl Bridge {
         if let Some(id) = last_event {
             req = req.header("last-event-id", id);
         }
-        req.send()
+        let resp = req
+            .send()
             .await
-            .map_err(|e| format!("could not reach ssoxy's proxy: {e}"))
+            .map_err(|e| format!("could not reach ssoxy's proxy: {e}"))?;
+        // Noted, so the next request knows whether the proxy's answer to it may be this one's.
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            self.unauthorized();
+        }
+        Ok(resp)
     }
 
     /// The headers every request carries: the proxy's token, the session, and the protocol version.
@@ -1077,6 +1113,77 @@ impl Sse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cookie::{Cookie, CookieSource, Found, NoCookies};
+    use crate::upstream::CookieReplayUpstream;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+    /// Logged out until `.0` is set, then the fake MCP server's session. `.1` counts the reads.
+    #[derive(Default)]
+    struct Login(AtomicBool, AtomicUsize);
+
+    impl CookieSource for Login {
+        fn load(&self, _: &Url) -> Result<Found> {
+            self.1.fetch_add(1, SeqCst);
+            if !self.0.load(SeqCst) {
+                return Err(NoCookies("log in first".into()).into());
+            }
+            let sid = Cookie {
+                name: "sid".into(),
+                value: crate::testkit::SESSION_VALUE.into(),
+                domain: "127.0.0.1".into(),
+                path: "/".into(),
+                secure: false,
+                http_only: true,
+                expires: None,
+                partition_key: None,
+            };
+            Ok(Found {
+                profile: "test".into(),
+                cookies: vec![sid],
+            })
+        }
+    }
+
+    /// A login (an SSO with a live session at the identity provider) that finishes right after a
+    /// logged-out answer: the next request works, after one more read of the session.
+    #[tokio::test]
+    async fn picks_up_a_login_right_after_a_logged_out_answer() {
+        let mcp = crate::testkit::start_mcp();
+        let state = tempfile::tempdir().unwrap();
+        let args = McpArgs {
+            url: Url::parse(&format!("{}/mcp", mcp.origin())).unwrap(),
+            login_url: None,
+            notify: Notify::Never,
+            seed_cookie: vec![],
+            no_open: true,
+            state_dir: Some(state.path().to_owned()),
+        }
+        .into_run()
+        .unwrap();
+        let login = Arc::new(Login::default());
+        let upstream = CookieReplayUpstream::new(args.target.clone(), vec![], login.clone());
+        let proxy = crate::proxy::start(&args, upstream.unwrap(), "s3cret".into());
+        let proxy = proxy.await.unwrap();
+        let url = Url::parse(&format!("http://127.0.0.1:{}/mcp", proxy.port)).unwrap();
+        let (mut host, input) = tokio::io::duplex(1 << 16);
+        let (output, answers) = tokio::io::duplex(1 << 16);
+        tokio::spawn(serve(url, "s3cret".into(), input, output));
+        let mut answers = BufReader::new(answers).lines();
+
+        for (id, logged_in, reads) in [(1, false, 0), (2, true, 1)] {
+            login.0.store(logged_in, SeqCst);
+            let init = json!({"jsonrpc": "2.0", "id": id, "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1"}}});
+            host.write_all(format!("{init}\n").as_bytes())
+                .await
+                .unwrap();
+            let answer = answers.next_line().await.unwrap().unwrap();
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(answer.get("result").is_some(), logged_in, "{answer}");
+            assert_eq!(login.1.load(SeqCst), reads, "reads after request {id}");
+        }
+    }
 
     #[test]
     fn parses_events_split_anywhere() {
