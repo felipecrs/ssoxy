@@ -67,14 +67,14 @@ impl FakeExtension {
     }
 }
 
-/// Starts `ssoxy-extension run <target> --token-env ... -- ssoxy-extension probe` without waiting.
+/// Starts `ssoxy-extension run <target> --env SSOXY_TOKEN={token} ... -- ssoxy-extension probe` without waiting.
 fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir) -> Child {
     Command::new(BIN)
         .args(["run", target, "--no-open"])
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
         .env("SSOXY_ASK", "never") // nor dialogs
-        .args(["--token-env", "SSOXY_TOKEN"])
-        .args(["--env", &format!("SSOXY_PROBE_URL={target}")])
+        .args(["--env", "SSOXY_TOKEN={token}"])
+        .args(["--env", "SSOXY_PROBE_URL={url}"])
         .args([
             "--",
             BIN,
@@ -241,11 +241,11 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
             "run",
             target,
             "--no-open",
-            "--token-env",
-            "T",
+            "--env",
+            "T={token}",
             "--",
             "true",
-            target,
+            "{url}",
         ]);
         (out.status.code(), stderr(&out))
     };

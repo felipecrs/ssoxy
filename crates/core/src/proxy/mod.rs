@@ -299,7 +299,7 @@ fn security_reject<U>(
     if anonymous {
         return None;
     }
-    // The per-run secret from --token-env, on every other request.
+    // The per-run secret the command got from {token}, on every other request.
     let auth = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -307,7 +307,7 @@ fn security_reject<U>(
     if !token_ok(auth, &state.secret) {
         return forbidden(
             "bad_token",
-            "ssoxy: missing or wrong token: send the value of the --token-env variable in \
+            "ssoxy: missing or wrong token: send the token ssoxy put in place of {token} in \
              Authorization, as `Bearer <token>`, `<scheme> <token>` or the Basic auth password",
         );
     }
@@ -977,7 +977,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().to_str().unwrap();
-        let mut argv = vec!["t", target, "--token-env", "T", "--state-dir", state];
+        let mut argv = vec!["t", target, "--env", "T={token}", "--state-dir", state];
         argv.extend_from_slice(flags);
         argv.extend(["--", "x"]);
         let cli = Cli::try_parse_from(argv).unwrap();
@@ -1106,7 +1106,7 @@ mod tests {
                 #[command(flatten)]
                 run: RunArgs,
             }
-            Cli::parse_from(["t", "http://app.test", "--token-env", "T", "--", "x"]).run
+            Cli::parse_from(["t", "http://app.test", "--env", "T={token}", "--", "x"]).run
         };
         let dir = tempfile::tempdir().unwrap();
         args.state_dir = Some(dir.path().to_owned());

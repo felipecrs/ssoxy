@@ -23,20 +23,25 @@ ssoxy ships as one binary per method (see [Install](#install)). The cookie-datab
 mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies
 ```
 
-Name the site, the browser to read, and an environment variable for the token, then give
-the command after `--`, with the site's URL wherever the command expects it:
+Name the site and the browser to read, then give the command after `--`. Two placeholders wire
+the command to ssoxy: `{url}` where it takes the site's URL, and `{token}` in the variable it
+reads its API token from:
 
 ```sh
-ssoxy-cookies run https://app.example.org --browser chrome --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
+ssoxy-cookies run https://app.example.org --browser chrome --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
 ```
 
 When it starts, ssoxy:
 
 1. reads the cookies Chrome would send to `https://app.example.org`, and prints which profile
    it used and the cookie names (never values);
-2. starts a proxy on `http://127.0.0.1:<port>` and replaces the site's URL in the command's
-   arguments with it;
-3. puts a random token in `APP_TOKEN` and starts the command.
+2. starts a proxy on `http://127.0.0.1:<port>` and puts that URL in place of `{url}`, in the
+   command's arguments and `--env` values;
+3. puts a random token in `APP_TOKEN`, in place of `{token}`, and starts the command.
+
+ssoxy changes nothing else in the command, so the site's own URL there would bypass the proxy.
+`{url}` is the proxy's origin, with no path and no trailing slash: a site at
+`https://example.org/grafana` is `'{url}/grafana'`. The placeholders need ssoxy 0.5.0 or later.
 
 The command has to send that token on every request, the way it would send an API token:
 as `Authorization: Bearer <token>`, as `Authorization: <scheme> <token>` with another
@@ -48,18 +53,35 @@ as a status check, needs `--allow-anonymous`: ssoxy then passes on requests with
 [SECURITY.md](SECURITY.md#calls-without-the-token)).
 
 When a tool reads its URL, user name or token from environment variables, set them with
-`--env`. ssoxy replaces the site's URL in those values too:
+`--env`:
 
 ```sh
-ssoxy-cookies run https://app.example.org --browser chrome --token-env APP_TOKEN --env APP_URL=https://app.example.org -- some-mcp-server
+ssoxy-cookies run https://app.example.org --browser chrome --env 'APP_TOKEN={token}' --env 'APP_URL={url}' -- some-mcp-server
 ```
+
+`{token}` can also sit inside a longer value, such as a variable of extra headers. ssoxy
+replaces every `{token}` in `--env` values, and refuses one in the command's arguments, since other
+users on the machine can read those:
+
+```sh
+ssoxy-cookies run https://vault.example.org --browser chrome --env 'VAULT_ADDR={url}' --env 'VAULT_HEADERS={"Authorization":"Bearer {token}"}' -- vault kv get secret/app
+```
+
+Quote the placeholders in PowerShell, which reads `{...}` as a script block, and in fish, which
+expands it. Windows PowerShell 5.1 also drops double quotes inside an argument, which breaks JSON
+such as `VAULT_HEADERS`; PowerShell 7.3 and later pass it whole. MCP host configurations in JSON
+need no quotes. A variable that must hold the text `{url}` or `{token}` itself can be set before
+ssoxy starts: the command inherits it unchanged. An argument can't hold them: ssoxy replaces
+`{url}` anywhere in the arguments (curl's `-w '%{url}'` becomes `%http://127.0.0.1:<port>`) and
+refuses `{token}` there. Write a tool's own `{url}` or `{token}` another way: curl's
+`-w '%{url_effective}'`, or a format file read with `-w @file`, instead of `%{url}`, and another
+variable name instead of curl's `{{token}}`.
 
 ssoxy stops before it starts the command, with an error that says what to do, when:
 
-- the site's URL appears in neither the command's arguments nor an `--env` value, so the
-  command would never reach the proxy. The match is exact: `https://app.example.org` is
-  replaced in `https://app.example.org/api`, and left alone in
-  `https://app.example.org.evil.net` and `https://app.example.org:8443`;
+- no argument or `--env` value has `{url}`, so the command would never reach the proxy;
+- no `--env` value has `{token}`, so the command could not send the token, or an argument has
+  it, where other users could read the token;
 - the browser's cookie store cannot be read, or more than one of its profiles has cookies for
   the site (choose one with `--profile`). The error lists every profile it checked.
 
@@ -98,7 +120,7 @@ account, so it is a quick way to check that ssoxy works.
 2. Ask the API who you are. curl 8.3 or later can read the token from the environment:
 
    ```sh
-   ssoxy-cookies run https://en.wikipedia.org --browser brave --token-env TOKEN -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" "https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json"
+   ssoxy-cookies run https://en.wikipedia.org --browser brave --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'
    ```
 
    The answer has your user name. If it says `"anon"`, the browser had cookies for
@@ -114,9 +136,9 @@ Put ssoxy in front of the server's command in the host's configuration:
     "app": {
       "command": "ssoxy-cookies",
       "args": [
-        "run", "https://app.example.org", "--browser", "chrome", "--token-env", "APP_TOKEN", "--",
+        "run", "https://app.example.org", "--browser", "chrome", "--env", "APP_TOKEN={token}", "--",
         "mise", "x", "npm:some-mcp-server", "--",
-        "some-mcp-server", "--url", "https://app.example.org"
+        "some-mcp-server", "--url", "{url}"
       ]
     }
   }
@@ -323,8 +345,8 @@ ssoxy defends against callers that do not share your access:
   accepts only a loopback `Host` and rejects any request that carries a browser `Origin` or
   `Sec-Fetch-Site` header.
 - Other programs and users on the same machine can reach `127.0.0.1` too, so every request
-  must carry the random token ssoxy put in the `--token-env` variable. ssoxy removes it
-  before forwarding. With `--allow-anonymous`, a request with no token at all goes to the site
+  must carry the random token ssoxy put in place of `{token}`. ssoxy removes it before
+  forwarding. With `--allow-anonymous`, a request with no token at all goes to the site
   without your session.
 - ssoxy reads only the browser you name with `--browser`, and sends cookies only to the site
   you name.
@@ -548,7 +570,7 @@ per browser profile:
 5. Run your command as with any other method:
 
    ```sh
-   ssoxy-extension run https://app.example.org --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
+   ssoxy-extension run https://app.example.org --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
    ```
 
 The popup says whether ssoxy is connected. Only one browser profile can serve ssoxy at a time. When

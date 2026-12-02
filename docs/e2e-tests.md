@@ -371,8 +371,9 @@ Argo CD needs a Kubernetes API for its own state, but not a cluster that runs po
 is k3s's control plane alone, with no kubelet, and Argo CD's server, application controller and repo
 server run as plain containers pointed at it, the way Argo CD's Procfile runs them for local
 development ([running locally](https://argo-cd.readthedocs.io/en/stable/developer-guide/running-locally/)).
-`argocd/init.sh` installs Argo CD's CRDs, its settings, and one application, `guestbook` from
-`argocd-example-apps` at a fixed commit, whose pods stay Pending; Argo CD still syncs it.
+`argocd/init.sh` installs Argo CD's CRDs, its settings, its `default` project, and one application,
+`guestbook` from `argocd-example-apps` at a fixed commit, whose pods stay Pending; Argo CD still
+syncs it.
 The same Argo CD has two sites: `https://argocd.lab.test`, with its own login (the local `admin` /
 `password`, or SSO against Dex), and `https://argocd-iap.lab.test`, behind the IAP stand-in too.
 
@@ -429,8 +430,8 @@ listens on localhost there. It keeps its default strict CORS, which works becaus
 sends no `Origin`. CI runs the default scenarios as a third job of the e2e-sso workflow.
 
 Vault's clients send Vault's token in `X-Vault-Token` and nothing in `Authorization`, where ssoxy
-wants its per-run token, so the lab starts them through `sh -c` with `VAULT_HEADERS` set to
-`{"Authorization":"Bearer <ssoxy's token>"}`, which Vault's Go client adds to every request.
+wants its per-run token, so the lab sets `VAULT_HEADERS` to `{"Authorization":"Bearer {token}"}`
+with `--env`, and Vault's Go client adds those headers to every request.
 
 The default scenarios:
 
@@ -442,13 +443,13 @@ The default scenarios:
   Vault's client prints from the `errors` list of ssoxy's JSON error.
 - `vault-mcp` does the same through `ssoxy-cookies mcp https://vault-mcp.lab.test/mcp`.
 - `vault-cli` runs `vault kv get`, `put` and `list` and the denied read through `ssoxy-cookies run`,
-  and the same read without the `VAULT_HEADERS` shell, where the CLI must print ssoxy's refusal.
+  and the same read without `VAULT_HEADERS`, where the CLI must print ssoxy's refusal.
   Then `vault login -method=oidc` through ssoxy: Chromium follows the Dex URL the CLI prints, Dex
   sends it back to the CLI on `localhost:8250`, and the token the CLI gets must read the lab's
   secrets. Last, after a sign-out, a read must print ssoxy's message to log in.
 
 `vault-no-authorization` runs only when named. It records, and checks nothing, what the CLI and the
-MCP server do through ssoxy without the `VAULT_HEADERS` shell: with ssoxy's token in `VAULT_TOKEN`,
+MCP server do through ssoxy without `VAULT_HEADERS`: with ssoxy's token in `VAULT_TOKEN`,
 with Vault's token there and ssoxy's unused, with `--allow-anonymous`, and with ssoxy's token in
 `VAULT_ADDR`'s user info, which Go's HTTP client sends as Basic auth.
 

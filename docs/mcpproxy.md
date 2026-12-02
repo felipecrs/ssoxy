@@ -5,7 +5,8 @@ agents one endpoint for all of them. ssoxy runs there as a stdio server, but mcp
 things that get in its way unless you set the server up for them: it may run servers in Docker, it
 passes them only part of your environment, and it looks commands up its own way.
 
-Tested with mcpproxy 0.76.0 and ssoxy 0.4.1.
+Tested with mcpproxy 0.76.0 and ssoxy 0.4.1, with the flags that version took; the recipes as
+written need ssoxy 0.5.0 or later.
 
 ## Set it up
 
@@ -55,8 +56,8 @@ Tested with mcpproxy 0.76.0 and ssoxy 0.4.1.
          "command": "ssoxy-cookies",
          "args": [
            "run", "https://grafana.example.org", "--browser", "chrome",
-           "--token-env", "GRAFANA_SERVICE_ACCOUNT_TOKEN",
-           "--env", "GRAFANA_URL=https://grafana.example.org", "--",
+           "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
+           "--env", "GRAFANA_URL={url}", "--",
            "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
          ],
          "env": {
@@ -83,8 +84,8 @@ Tested with mcpproxy 0.76.0 and ssoxy 0.4.1.
          "command": "ssoxy-extension",
          "args": [
            "run", "https://grafana.example.org",
-           "--token-env", "GRAFANA_SERVICE_ACCOUNT_TOKEN",
-           "--env", "GRAFANA_URL=https://grafana.example.org", "--",
+           "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
+           "--env", "GRAFANA_URL={url}", "--",
            "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
          ],
          "isolation": { "mode": "none" },

@@ -10,8 +10,8 @@
     "prometheus": {
       "command": "ssoxy-cookies",
       "args": [
-        "run", "https://prometheus.example.org", "--browser", "chrome", "--token-env", "PROMETHEUS_TOKEN",
-        "--env", "PROMETHEUS_URL=https://prometheus.example.org", "--env", "PROMETHEUS_DISABLE_LINKS=true", "--",
+        "run", "https://prometheus.example.org", "--browser", "chrome", "--env", "PROMETHEUS_TOKEN={token}",
+        "--env", "PROMETHEUS_URL={url}", "--env", "PROMETHEUS_DISABLE_LINKS=true", "--",
         "mise", "x", "uv", "pypi:prometheus-mcp-server", "--", "prometheus-mcp-server"
       ]
     }
@@ -20,7 +20,7 @@
 ```
 
 `PROMETHEUS_DISABLE_LINKS=true` drops the Prometheus UI links from query results. The server
-builds them from `PROMETHEUS_URL`, which ssoxy has replaced with its local URL, so they would
+builds them from `PROMETHEUS_URL`, which holds ssoxy's local URL, so they would
 point at the proxy and not open in a browser.
 
 Tested on 2026-12-02 with ssoxy 0.3.0 on Linux (Chromium), Prometheus 3.16.0 behind

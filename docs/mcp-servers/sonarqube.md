@@ -11,7 +11,7 @@ projects and issues and change an issue's status.
       "command": "ssoxy-cookies",
       "args": [
         "run", "https://sonarqube.example.org", "--browser", "chrome", "--allow-anonymous",
-        "--token-env", "SONARQUBE_TOKEN", "--env", "SONARQUBE_URL=https://sonarqube.example.org", "--",
+        "--env", "SONARQUBE_TOKEN={token}", "--env", "SONARQUBE_URL={url}", "--",
         "docker", "run", "--init", "--pull=always", "-i", "--rm", "--network", "host",
         "-e", "SONARQUBE_TOKEN", "-e", "SONARQUBE_URL", "sonarsource/sonarqube-mcp"
       ]

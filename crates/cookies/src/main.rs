@@ -94,7 +94,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
 mod tests {
     use super::*;
 
-    /// `ssoxy-cookies run https://a.test --browser chrome --token-env T <rest>`
+    /// `ssoxy-cookies run https://a.test --browser chrome --env T={token} <rest>`
     fn run_with(rest: &[&str]) -> Result<Cli, clap::Error> {
         let head = [
             "ssoxy-cookies",
@@ -102,35 +102,25 @@ mod tests {
             "https://a.test",
             "--browser",
             "chrome",
-            "--token-env",
-            "T",
+            "--env",
+            "T={token}",
         ];
         Cli::try_parse_from(head.iter().chain(rest))
     }
 
     #[test]
-    fn requires_browser_and_token_env() {
+    fn requires_browser() {
         assert!(run_with(&["--", "x"]).is_ok());
         let no_browser = [
             "ssoxy-cookies",
             "run",
             "https://a.test",
-            "--token-env",
-            "T",
+            "--env",
+            "T={token}",
             "--",
             "x",
         ];
         assert!(Cli::try_parse_from(no_browser).is_err());
-        let no_token = [
-            "ssoxy-cookies",
-            "run",
-            "https://a.test",
-            "--browser",
-            "chrome",
-            "--",
-            "x",
-        ];
-        assert!(Cli::try_parse_from(no_token).is_err());
         assert!(Cli::try_parse_from(["ssoxy-cookies", "cookies", "https://a.test"]).is_err());
     }
 
@@ -143,8 +133,8 @@ mod tests {
             "https://app.example.org",
             "--browser",
             "brave",
-            "--token-env",
-            "TOKEN",
+            "--env",
+            "TOKEN={token}",
             "--env",
             "URL=https://app.example.org",
             "--",
@@ -162,7 +152,10 @@ mod tests {
         };
         assert_eq!(
             cmd.run.env,
-            [("URL".into(), "https://app.example.org".into())]
+            [
+                ("TOKEN".into(), "{token}".into()),
+                ("URL".into(), "https://app.example.org".into())
+            ]
         );
         assert_eq!(
             cmd.run.command,
