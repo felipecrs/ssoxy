@@ -42,7 +42,10 @@ The command has to send that token on every request, the way it would send an AP
 as `Authorization: Bearer <token>`, as `Authorization: <scheme> <token>` with another
 scheme, or as the password of `Authorization: Basic`. ssoxy rejects requests without it and
 removes the header before forwarding, so the site sees only your cookies and other programs
-on your machine cannot use the proxy.
+on your machine cannot use the proxy. A tool that calls a public endpoint without the token, such
+as a status check, needs `--allow-anonymous`: ssoxy then passes on requests with no
+`Authorization` header at all without your session, as if the tool called the site itself (see
+[SECURITY.md](SECURITY.md#calls-without-the-token)).
 
 When a tool reads its URL, user name or token from environment variables, set them with
 `--env`. ssoxy replaces the site's URL in those values too:
@@ -127,6 +130,10 @@ lists the ones known not to work.
 Verified configurations for specific servers, with what to expect from each:
 [Argo CD](docs/mcp-servers/argocd.md) and [Grafana](docs/mcp-servers/grafana.md).
 
+To keep servers running in the background under [MCPProxy](https://mcpproxy.app), see
+[docs/mcpproxy.md](docs/mcpproxy.md). ssoxy needs Docker isolation turned off there, and a few
+environment variables passed on.
+
 Some apps refuse cookie-only calls to their API, for example by answering anything under
 their API path without an `Authorization` header with an empty result. ssoxy cannot help with
 those, because it sends only your cookies.
@@ -134,9 +141,11 @@ those, because it sends only your cookies.
 ### Remote MCP servers
 
 Some MCP servers run on a web server, behind the same browser login as the rest of the site:
-Google IAP, oauth2-proxy, Cloudflare Access, or the app's own login, as for TeamCity's `/app/mcp`.
-MCP hosts can connect to remote servers, but not with a browser session. `mcp` gives the host a
-local server on stdio that sends every message on to the remote one, with your session attached:
+Google IAP, oauth2-proxy, Cloudflare Access, or the app's own login, as for
+[TeamCity's](docs/mcp-servers/teamcity.md) and
+[Jenkins'](docs/mcp-servers/jenkins.md#the-mcp-server-plugin) MCP servers. MCP hosts can
+connect to remote servers, but not with a browser session. `mcp` gives the host a local server
+on stdio that sends every message on to the remote one, with your session attached:
 
 ```json
 {
@@ -233,8 +242,14 @@ once (see [the Grafana recipe](docs/mcp-servers/grafana.md#session-token-rotatio
 
 It sets `Host`, `Origin` and `Referer` to the site, because many apps check them on
 cookie-authenticated writes, and it turns `Location` headers that point at the site back
-into local URLs. Response bodies stream through, so SSE, long polling and streamable HTTP
-MCP work. WebSocket connections are not supported: ssoxy answers them `501`.
+into local URLs. For `mcp` it sends no `Origin`, since MCP servers check it against DNS rebinding
+and refuse one they don't expect. `ssoxy-browser` can't leave it out: its requests are the tab's
+own `fetch` calls, and the browser adds the tab's origin. Writes also get the CSRF token the site's
+own pages send: its `XSRF-TOKEN` or Django `csrftoken` cookie copied into `X-XSRF-TOKEN` or
+`X-CSRFToken`, and, after a `403`, Jenkins' crumb or TeamCity's `X-TC-CSRF-Token`, which ssoxy
+fetches with your session and then sends with every write (see
+[SECURITY.md](SECURITY.md#csrf-tokens)). Response bodies stream through, so SSE, long polling and
+streamable HTTP MCP work. WebSocket connections are not supported: ssoxy answers them `501`.
 
 Behind a corporate proxy, ssoxy's own requests to the site follow `HTTPS_PROXY` and `NO_PROXY`.
 When the command gets `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` (in either case), ssoxy adds
@@ -270,7 +285,8 @@ ssoxy defends against callers that do not share your access:
   `Sec-Fetch-Site` header.
 - Other programs and users on the same machine can reach `127.0.0.1` too, so every request
   must carry the random token ssoxy put in the `--token-env` variable. ssoxy removes it
-  before forwarding.
+  before forwarding. With `--allow-anonymous`, a request with no token at all goes to the site
+  without your session.
 - ssoxy reads only the browser you name with `--browser`, and sends cookies only to the site
   you name.
 - Cookie values never go to disk, logs or error messages, and the command never sees the
@@ -293,9 +309,11 @@ Chromium-based browsers only. ssoxy reads cookies with
 | Chromium | yes   | yes¹  | only closed² |
 | Vivaldi  | yes   | yes¹  | only closed² |
 
-¹ macOS asks for access to the browser's key in the login Keychain on the first run. Choose
-Always Allow. Releases are not yet signed with a stable identity, so macOS asks again after
-each update (see [SECURITY.md](SECURITY.md#macos-keychain-prompts)).
+¹ macOS asks for your login password to let `security` use the browser's key in the login
+Keychain, the key that also protects its saved passwords and card numbers. The dialog names only
+`security`, so it looks the same when another program asks. Allow covers one read, so macOS asks
+again on the next. Always Allow lasts across ssoxy updates, but it also lets any process running
+as you read that key without asking (see [SECURITY.md](SECURITY.md#macos-keychain-prompts)).
 
 ² On Windows, a running Chromium browser keeps its cookie database locked, so ssoxy can only
 read it while that browser is closed. ssoxy stops with an error saying so. Closing the

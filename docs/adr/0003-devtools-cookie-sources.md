@@ -250,7 +250,7 @@ points ssoxy at any other Chromium build, Chrome for Testing included.
 | Profile                      | the user's               | the user's           | the user's (the one it started with) | ssoxy's own |
 | Windows Chrome/Edge, running | no (locked)              | yes                  | yes                  | yes                    |
 | Windows App-Bound cookies    | only with SYSTEM impersonation | yes            | yes                  | not used there         |
-| User action per read         | none (macOS: Keychain once) | see ADR 0002      | click Allow          | none                   |
+| User action per read         | none (macOS: Allow in a Keychain prompt, or once with Always Allow) | see ADR 0002 | click Allow | none |
 | One-time setup               | none                     | install the extension and its native host | toggle in chrome://inspect | `ssoxy-devtools login` |
 | RemoteDebuggingAllowed and DevTools policies | do not apply | see ADR 0002   | checked, ssoxy stops | checked, ssoxy stops |
 | Who else can connect         | does not apply           | see ADR 0002         | nobody: one approved socket | nobody: a pipe |

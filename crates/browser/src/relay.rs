@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use ssoxy_cdp::{self as cdp, APPROVAL};
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::NoCookies;
+use ssoxy_core::upstream::DOUBLE_SUBMIT;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -45,10 +46,20 @@ const COMMAND: Duration = Duration::from_secs(30);
 /// GETs' bodies are not read, so they hold no stream open, such as an MCP server's one SSE channel.
 /// One timeout covers every request. A sandboxed page (CSP `sandbox`) has no origin, so it counts
 /// as another origin.
+///
+/// A write gets the site's double-submit CSRF cookie in its header, as the site's own pages and
+/// core's cookie-replay upstream send it ([`DOUBLE_SUBMIT`]), unless the command set the header.
 const FETCH_JS: &str = r#"async (req) => {
   if (self.origin !== req.origin) return { wrongOrigin: self.origin };
   const signal = AbortSignal.timeout(req.timeoutMs);
-  const init = { method: req.method, headers: req.headers, credentials: "include",
+  const headers = new Headers(req.headers);
+  if (!["GET", "HEAD", "OPTIONS", "TRACE"].includes(req.method))
+    for (const [name, header] of req.doubleSubmit) {
+      const c = document.cookie.split("; ").find((c) => c.startsWith(name + "="));
+      if (c && !headers.has(header))
+        try { headers.set(header, decodeURIComponent(c.slice(name.length + 1))); } catch {}
+    }
+  const init = { method: req.method, headers, credentials: "include",
     cache: "no-store", redirect: "follow", signal };
   if (req.body !== null) init.body = Uint8Array.from(atob(req.body), (c) => c.charCodeAt(0));
   const url = new URL(req.url, location.href).href;
@@ -152,6 +163,7 @@ impl Relay {
             "origin": self.origin, "method": method, "url": url, "headers": headers,
             "body": (!body.is_empty()).then(|| b64.encode(body)),
             "timeoutMs": REQUEST.as_millis() as u64,
+            "doubleSubmit": DOUBLE_SUBMIT,
         });
         let params = json!({
             "expression": format!("({FETCH_JS})({req})"),

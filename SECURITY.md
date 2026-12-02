@@ -58,6 +58,57 @@ in which of these they can send. The secret goes through the environment, never 
 line, since other users can read a process's command line on most systems. ssoxy compares it
 in constant time and removes the header before forwarding, so the site sees only the cookies.
 
+### Calls without the token
+
+Some tools call a public endpoint without the token: SonarSource's SonarQube MCP server checks
+SonarQube's version that way when it starts. With `--allow-anonymous`, ssoxy passes on a request
+that carries no `Authorization` header at all, without your session. No cookie goes with it, it
+gets none of the CSRF tokens below, and ssoxy drops the `Set-Cookie` headers of the answer, so a
+caller cannot plant a cookie in the session ssoxy replays. The checks against web pages above run
+first, and a request with a wrong token is still refused. The site's answer comes back as it was
+sent: a `401` there is not your session expiring, so ssoxy reads nothing and opens no login page.
+
+Any local user can then make such calls through the port, and gets what calling the site from
+your machine would give them. The calls go out through the `HTTPS_PROXY` ssoxy was started with,
+so if that variable holds proxy credentials, those serve the call too.
+
+It is off by default. Without the flag, a tool that fails to send the token gets ssoxy's
+`bad_token` error. With it, the tool gets the site's anonymous answer instead, and some sites
+answer that with data: Wikipedia's API tells an anonymous caller it is `"anon"` rather than
+refusing it ([Try it with Wikipedia](README.md#try-it-with-wikipedia)). Of the MCP servers tested
+through ssoxy, only SonarSource's needs it.
+
+### CSRF tokens
+
+Sites protect writes made with a session cookie against cross-site requests with a token that
+their own pages send, and they refuse a write without it. ssoxy adds it to writes (every method
+but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
+
+- A token cookie copied into a header: the site's `XSRF-TOKEN` cookie into `X-XSRF-TOKEN`
+  ([Angular](https://angular.dev/best-practices/security), SonarQube,
+  Laravel) and Django's `csrftoken` into `X-CSRFToken`
+  ([Django](https://docs.djangoproject.com/en/stable/howto/csrf/#using-csrf-protection-with-ajax)).
+  The cookie methods copy it from the cookies the request carries anyway. `ssoxy-browser` reads
+  it from `document.cookie` in the site's tab, which holds the cookies scoped to that tab's URL,
+  never `HttpOnly` ones. Neither replaces a header the command set itself.
+- A token tied to the session: when a write gets a `403`, ssoxy asks the site for Jenkins'
+  crumb (`/crumbIssuer/api/json`,
+  [Jenkins](https://www.jenkins.io/doc/book/security/csrf-protection/#working-with-scripted-clients))
+  or TeamCity's token (`/authenticationTest.html?csrf`,
+  [TeamCity](https://www.jetbrains.com/help/teamcity/csrf-protection.html)) with your session.
+  It looks for them at the site's root and under the first two directories of the request's path.
+  Unless the write already carried that token, ssoxy retries it once with it, and it sends the
+  token with every later write. When the site answers that it has neither (a `404`, or a page
+  that is no token), ssoxy asks again only after it reads your session from the browser again,
+  which it does after a refusal that may mean you are logged out, such as a `401` or a `403` page.
+  An issuer that can't answer (an error status, a redirect, or a body cut short) is asked again
+  on every refused write.
+
+The tokens go only to the site that issued them, and the command never sees them. This gives the
+command nothing new: it could fetch the same crumb through the proxy itself, as mcp-jenkins does.
+A web page still cannot make the proxy write for it, because the checks above refuse its requests
+before anything reaches the site.
+
 ### Leaking cookie values
 
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the
@@ -156,17 +207,53 @@ other methods:
 
 ## macOS Keychain prompts
 
-On macOS, Chromium encrypts cookies with a key stored in the login Keychain ("Chrome Safe
-Storage" and similar). `rookie-cookies` reads that key in-process through Security.framework
-instead of running `/usr/bin/security`, so choosing Always Allow grants ssoxy and no other
-caller of `security`.
+On macOS, Chromium keeps the key it encrypts local data with in the login Keychain ("Chrome Safe
+Storage" and similar,
+[source](https://chromium.googlesource.com/chromium/src/+/28a71edc225a650a481dee1bf5c48ce055c72360/components/os_crypt/common/keychain_password_mac.mm#35)).
+The same key protects cookies, saved passwords
+([source](https://chromium.googlesource.com/chromium/src/+/28a71edc225a650a481dee1bf5c48ce055c72360/components/password_manager/core/browser/password_store/login_database.cc#1093))
+and saved card numbers
+([source](https://chromium.googlesource.com/chromium/src/+/28a71edc225a650a481dee1bf5c48ce055c72360/components/autofill/core/browser/webdata/payments/payments_autofill_table.cc#254)).
+`rookie-cookies` reads it by running `/usr/bin/security`
+([source](https://github.com/teng-lin/rookie-cookies/blob/v0.5.9/rookie-rs/src/macos/mod.rs#L48-L57)),
+so the prompt asks whether `security` may use the item, not ssoxy. On current macOS it also asks
+for your login password
+([report](https://github.com/nicobailon/pi-web-access/issues/9)).
 
-macOS ties that grant to the binary's designated requirement. With ad-hoc signing, the
-requirement is the hash of one build, so every update looks like a new program and macOS
-asks again. A release signed with a stable identity keeps the same requirement across
-updates, so one Always Allow lasts. A self-signed certificate is enough for that, and a
-Developer ID also clears the Gatekeeper warning. Releases are not signed with a stable
-identity yet, so expect the prompt after each update.
+- Allow grants that one run of `security`. macOS asks again the next time ssoxy reads the key: at
+  startup, and after an authentication failure (see [How it works](README.md#how-it-works)).
+- Always Allow adds `security`, an Apple tool, to the item's access list. ssoxy updates don't
+  change that program, so the grant lasts. It also covers every other program that runs
+  `security`: from then on, any process running as you can read the key without a prompt and
+  decrypt the browser's cookies, saved passwords and card numbers with it.
+- The prompt names `security`, never the program that ran it. Once you're used to typing your
+  password into it for ssoxy, you can't tell when another program is asking.
+
+Reading the key in-process through Security.framework would scope the grant to ssoxy, and a
+Developer ID signature would then make it last across updates. Neither is done yet.
+
+### Why signing alone doesn't fix it
+
+Signing ssoxy differently changes nothing today, since ssoxy isn't the program asking. For an
+in-process read, Always Allow records the program's designated requirement and a partition ID
+([securityd](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/securityd/src/acl_keychain.cpp#L98-L120)),
+and for items in the login keychain macOS checks both. The partition depends on how the code is
+signed
+([securityd](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/securityd/src/clientid.cpp#L187-L288)):
+
+- Apple's own code gets `apple:`, or `apple-tool:` for `security`.
+- Code signed with an Apple-issued certificate gets `teamid:` and the developer's team: Developer
+  ID, Mac or Apple Development, Mac distribution, Mac App Store and TestFlight signatures. The team
+  stays the same from one release to the next, so the grant survives updates.
+- Ad-hoc and self-signed code, and anything else macOS can't classify, gets `cdhash:` and the hash
+  of that one build, so macOS asks again for the next build.
+
+A test on a macOS 26 runner showed this: two builds signed with the same self-signed certificate
+had the same designated requirement, yet the second was refused an item that Always Allow had
+opened to the first ([run](https://github.com/felipecrs/ssoxy/actions/runs/46919117453)).
+Of the Apple-issued certificates, only Developer ID may sign software distributed outside the Mac
+App Store
+([ADR 0001](docs/adr/0001-process-model.md#counterpoints-checked-before-deciding) has the terms).
 
 ## The screen methods on Linux (Wayland)
 
@@ -234,14 +321,14 @@ Every release also publishes `SHA256SUMS` with each archive's digest.
 Platform code-signing is a documented later option: it needs paid certificates ssoxy does not have,
 and the packslips, attestations and checksums above already cover integrity.
 
-- macOS: the binaries are ad-hoc signed only, which gives them a designated requirement whose value
-  is the hash of one build, so the Keychain prompt recurs after each update (see above). A Developer
-  ID signature with notarization would hold that grant across updates and clear the Gatekeeper
-  warning. It needs a $99/year Apple Developer membership; the fee waiver covers nonprofit,
-  accredited-education and government entities only, with no individual or student path. It is also
-  largely moot for the mise install path: a binary fetched by a CLI package manager carries no
-  Gatekeeper quarantine flag, so Gatekeeper does not prompt. It mainly helps someone who downloads a
-  binary from the Releases page in a browser.
+- macOS: the binaries are ad-hoc signed only. Neither that nor a self-signed certificate helps with
+  the Keychain prompt ([above](#why-signing-alone-doesnt-fix-it)), and Gatekeeper rejects both
+  ([test run](https://github.com/felipecrs/ssoxy/actions/runs/46919117453)). Signing with a
+  Developer ID and notarizing would clear the Gatekeeper warning. It needs a $99/year Apple Developer
+  membership; the fee waiver covers nonprofit, accredited-education and government entities only,
+  with no individual or student path. Notarization matters little for the mise install path: a
+  binary fetched by a CLI package manager carries no Gatekeeper quarantine flag, so Gatekeeper does
+  not prompt. It mainly helps someone who downloads a binary from the Releases page in a browser.
 - Windows: the binaries are not Authenticode-signed, so SmartScreen may warn when a binary downloaded
   in a browser is first run. Azure Artifact Signing (about $10/month, CI-friendly, no hardware token)
   is the lightest option, but individual sign-up is limited to the US and Canada. SignPath Foundation

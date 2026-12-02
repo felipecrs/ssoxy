@@ -124,10 +124,17 @@ impl CookieReplayUpstream {
     }
 }
 
+/// The double-submit CSRF tokens: a cookie the site sets that its own pages copy into a header on
+/// every write. `XSRF-TOKEN` is Angular's and axios' default, which SonarQube and Laravel use, and
+/// `csrftoken` is Django's.
+pub const DOUBLE_SUBMIT: [(&str, &str); 2] =
+    [("XSRF-TOKEN", "x-xsrf-token"), ("csrftoken", "x-csrftoken")];
+
 impl Upstream for CookieReplayUpstream {
     async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
         let url = Url::parse(&format!("{}{}", self.target_origin, req.path_and_query))
             .context("building the upstream URL")?;
+        let mut headers = req.headers;
         let cookie_header = {
             let jar = self.jar.lock().unwrap();
             if jar.is_empty() {
@@ -142,13 +149,28 @@ impl Upstream for CookieReplayUpstream {
                     ),
                 });
             }
+            // Do on a write what the site's own pages do: copy its token cookie into the header,
+            // decoded as Angular and axios decode it. Only a cookie this request carries anyway,
+            // so the value goes nowhere the cookie would not.
+            if !req.method.is_safe() {
+                for (cookie, name) in DOUBLE_SUBMIT {
+                    if !headers.contains_key(name)
+                        && let Some(v) = jar.value_for(&url, cookie)
+                        && let Ok(v) = header::HeaderValue::from_bytes(
+                            &percent_encoding::percent_decode_str(&v).collect::<Vec<u8>>(),
+                        )
+                    {
+                        headers.insert(name, v);
+                    }
+                }
+            }
             jar.header_for(&url)
         };
 
         let mut rb = self
             .client
             .request(req.method, url.clone())
-            .headers(req.headers)
+            .headers(headers)
             .body(req.body);
         if let Some(c) = cookie_header {
             rb = rb.header(header::COOKIE, c);
@@ -167,16 +189,7 @@ impl Upstream for CookieReplayUpstream {
             }
         }
 
-        let status = resp.status();
-        let headers = resp.headers().clone();
-        let stream = resp
-            .bytes_stream()
-            .map(|r| r.map(Frame::data).map_err(|e| -> BoxErr { Box::new(e) }));
-        Ok(UpstreamResponse {
-            status,
-            headers,
-            body: BodyExt::boxed(StreamBody::new(stream)),
-        })
+        Ok(streamed(resp))
     }
 
     async fn refresh(&self, sent: Instant) -> Refresh {
@@ -226,6 +239,20 @@ impl Upstream for CookieReplayUpstream {
 
     fn open_login(&self, login_url: &Url) {
         self.source.open_login(login_url);
+    }
+}
+
+/// `resp` as an [`UpstreamResponse`] whose body streams through.
+pub(crate) fn streamed(resp: reqwest::Response) -> UpstreamResponse {
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let stream = resp
+        .bytes_stream()
+        .map(|r| r.map(Frame::data).map_err(|e| -> BoxErr { Box::new(e) }));
+    UpstreamResponse {
+        status,
+        headers,
+        body: BodyExt::boxed(StreamBody::new(stream)),
     }
 }
 
@@ -433,6 +460,69 @@ mod tests {
         forget_startup(&upstream).await;
         assert_eq!(upstream.refresh(Instant::now()).await, Refresh::Renewed);
         assert_eq!(cookie_at(&upstream, "/echo").await, "sid=1");
+    }
+
+    /// The CSRF headers the fake site got for `method /echo`, sent through an upstream whose
+    /// browser has the `(name, value, path)` cookies, with `headers` from the client.
+    async fn csrf_sent(
+        cookies: &[(&str, &str, &str)],
+        method: Method,
+        headers: &[(&'static str, &'static str)],
+    ) -> serde_json::Value {
+        let up = crate::testkit::start();
+        let target = Url::parse(&up.origin()).unwrap();
+        let seed = cookies
+            .iter()
+            .map(|&(name, value, path)| Cookie {
+                name: name.into(),
+                value: value.into(),
+                domain: target.host_str().unwrap().into(),
+                path: path.into(),
+                secure: false,
+                http_only: false,
+                expires: None,
+                partition_key: None,
+            })
+            .collect();
+        let source: Arc<dyn CookieSource> = Counting::new(Duration::ZERO);
+        let upstream = CookieReplayUpstream::new(target, seed, source).unwrap();
+        let req = UpstreamRequest {
+            method,
+            path_and_query: "/echo".into(),
+            headers: headers
+                .iter()
+                .map(|&(k, v)| (k.parse().unwrap(), v.parse().unwrap()))
+                .collect(),
+            body: Bytes::new(),
+        };
+        let body = upstream.send(req).await.unwrap().body;
+        let echo: serde_json::Value =
+            serde_json::from_slice(&body.collect().await.unwrap().to_bytes()).unwrap();
+        echo["csrf"].clone()
+    }
+
+    #[tokio::test]
+    async fn a_write_copies_the_site_s_csrf_cookie_into_its_header() {
+        use serde_json::json;
+        // Decoded as Angular and axios decode it, and only a cookie the request carries: Django's
+        // here is scoped to another path.
+        let both = [("XSRF-TOKEN", "a%3Db", "/"), ("csrftoken", "dj", "/admin")];
+        assert_eq!(
+            csrf_sent(&both, Method::POST, &[]).await,
+            json!({"x-xsrf-token": "a=b"})
+        );
+        let django = [("csrftoken", "dj", "/")];
+        assert_eq!(
+            csrf_sent(&django, Method::POST, &[]).await,
+            json!({"x-csrftoken": "dj"})
+        );
+        // Never on a read, and never over the client's own.
+        assert_eq!(csrf_sent(&both, Method::GET, &[]).await, json!({}));
+        let mine = [("x-xsrf-token", "mine")];
+        assert_eq!(
+            csrf_sent(&both, Method::POST, &mine).await,
+            json!({"x-xsrf-token": "mine"})
+        );
     }
 
     #[tokio::test]
