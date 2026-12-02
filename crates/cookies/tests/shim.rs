@@ -1,0 +1,174 @@
+//! Shims: the real `ssoxy-cookies`, linked into a shim directory under another name, runs the real
+//! program of that name through ssoxy. The "real program" is another copy of the binary that runs
+//! the hidden `probe` client against core's fake upstream.
+use ssoxy_core::testkit;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-cookies");
+
+/// A user with their own ssoxy home and a directory of programs on PATH behind the shims.
+struct User {
+    home: tempfile::TempDir,
+    bin: tempfile::TempDir,
+    state: tempfile::TempDir,
+}
+
+impl User {
+    fn new() -> Self {
+        Self {
+            home: tempfile::tempdir().unwrap(),
+            bin: tempfile::tempdir().unwrap(),
+            state: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn shims(&self) -> PathBuf {
+        self.home.path().join("shims")
+    }
+
+    /// Put a copy of ssoxy-cookies in the programs directory under `name`.
+    fn install(&self, name: &str) {
+        let to = self
+            .bin
+            .path()
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(BIN, to).unwrap();
+    }
+
+    /// `program` with the shims first on PATH, then the programs directory.
+    fn cmd(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let rest = std::env::var_os("PATH").unwrap_or_default();
+        let mut path: Vec<PathBuf> = vec![self.shims(), self.bin.path().to_owned()];
+        path.extend(std::env::split_paths(&rest));
+        let mut cmd = Command::new(program);
+        cmd.env("SSOXY_HOME", self.home.path())
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env("SSOXY_NOTIFY", "never")
+            .env("SSOXY_STATE_DIR", self.state.path())
+            .env_remove("SSOXY_SHIM")
+            .stdin(Stdio::null());
+        cmd
+    }
+
+    fn ssoxy(&self, args: &[&str]) -> Output {
+        self.cmd(BIN).args(args).output().unwrap()
+    }
+
+    /// `shim add <name> <site> <the flags a test run needs> <extra>`
+    fn add(&self, name: &str, up: &testkit::FakeUpstream, extra: &[&str]) -> Output {
+        let site = up.origin();
+        let probe_url = format!("SSOXY_PROBE_URL={site}");
+        let mut args = vec!["shim", "add", name, &site, "--browser", "chrome"];
+        args.extend(["--token-env", "T", "--no-open", "--seed-cookie", "s=1"]);
+        args.extend(["--env", &probe_url]);
+        args.extend_from_slice(extra);
+        self.ssoxy(&args)
+    }
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+/// Waits for `cmd`, killing it after 20 seconds: a shim that keeps starting itself never ends.
+fn output_within_20_seconds(mut cmd: Command) -> Output {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(20) {
+            child.kill().unwrap();
+            panic!("still running after 20 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn a_shim_runs_the_real_program_through_ssoxy() {
+    let up = testkit::start();
+    let user = User::new();
+    user.install("realprobe");
+
+    let bad = user.add("tool", &up, &["--no-such-flag", "--", "realprobe"]);
+    assert!(!bad.status.success(), "run's own parser refuses it");
+    assert!(
+        text(&bad.stderr).contains("--no-such-flag"),
+        "{}",
+        text(&bad.stderr)
+    );
+    let first = user.ssoxy(&["shim", "add", "tool", "--browser", "chrome", &up.origin()]);
+    assert!(
+        text(&first.stderr).contains("give the site first"),
+        "{}",
+        text(&first.stderr)
+    );
+
+    let added = user.add("tool", &up, &["--", "realprobe"]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+
+    // By its name, found on PATH, like the user types it.
+    let out = user
+        .cmd("tool")
+        .args(["probe", "--bearer-env", "T", "--path", "/echo"])
+        .output()
+        .unwrap();
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", text(&out.stderr));
+    assert!(
+        stdout.lines().any(|l| l == "STATUS 200"),
+        "the proxy took the token and sent the session: {stdout}"
+    );
+
+    let list = user.ssoxy(&["shim", "list"]);
+    let listed = text(&list.stdout);
+    assert!(listed.starts_with("tool: ssoxy-cookies run "), "{listed}");
+    assert!(!listed.contains('!'), "nothing stops it: {listed}");
+
+    let removed = user.ssoxy(&["shim", "remove", "tool"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    let shim = user
+        .shims()
+        .join(format!("tool{}", std::env::consts::EXE_SUFFIX));
+    assert!(!shim.exists());
+    assert!(text(&user.ssoxy(&["shim", "list"]).stdout).starts_with("no shims"));
+}
+
+#[test]
+fn a_shim_that_finds_another_copy_of_itself_stops() {
+    let up = testkit::start();
+    let user = User::new();
+    let added = user.add("loop", &up, &[]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    // Another copy of the shim past the shim directory, where the real program should be.
+    user.install("loop");
+
+    let mut cmd = user.cmd("loop");
+    cmd.args(["probe", "--bearer-env", "T"]);
+    let out = output_within_20_seconds(cmd);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(70), "{stderr}");
+    assert!(stderr.contains("the loop shim started itself"), "{stderr}");
+}
+
+#[test]
+fn a_shim_without_its_program_says_so() {
+    let up = testkit::start();
+    let user = User::new();
+    let added = user.add("nothere", &up, &[]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let out = user.cmd("nothere").output().unwrap();
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(70), "{stderr}");
+    assert!(
+        stderr.contains("could not find nothere on PATH"),
+        "{stderr}"
+    );
+    assert!(text(&user.ssoxy(&["shim", "list"]).stdout).contains("nothere is not on PATH"));
+}

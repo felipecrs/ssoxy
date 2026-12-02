@@ -29,6 +29,10 @@ enum Command {
     /// Open ssoxy's own profile of a browser at URL, for `--devtools dedicated`. Log in, then
     /// close the window.
     Login(LoginCmd),
+    /// Answer to another name, such as `teamcity`, and run that command through ssoxy when started
+    /// under it. See `shim add --help`.
+    #[command(subcommand)]
+    Shim(ssoxy_core::shim::Cmd),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
     Probe(ProbeArgs),
@@ -83,7 +87,8 @@ struct LoginCmd {
 
 fn main() -> std::process::ExitCode {
     ssoxy_core::bridge::serve_if_child();
-    ssoxy_core::run::exit(dispatch(Cli::parse()))
+    let args = ssoxy_core::shim::argv(env!("CARGO_BIN_NAME"));
+    ssoxy_core::run::exit(dispatch(Cli::parse_from(args)))
 }
 
 /// Returns the process exit code.
@@ -108,6 +113,9 @@ fn dispatch(cli: Cli) -> Result<u8> {
             }),
         }),
         Command::Login(cmd) => ssoxy_devtools::login(cmd.browser, &cmd.url),
+        Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), |args| {
+            Cli::try_parse_from(args).map(drop)
+        }),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }

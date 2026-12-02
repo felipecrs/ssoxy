@@ -181,6 +181,35 @@ and Linux through your desktop's notification service. On macOS, dismiss a notif
 than click it while `ssoxy-ui` or `ssoxy-capture` runs: clicking opens Script Editor, and ssoxy
 stops rather than type into it. See [ADR 0008](docs/adr/0008-notifications.md).
 
+## Use it with a CLI
+
+For a command-line tool you type yourself, a shim saves you the `run` line: it is a command of the
+tool's own name that runs the tool through ssoxy, so you keep typing `teamcity run list`.
+
+```sh
+ssoxy-cookies shim add teamcity https://teamcity.example.org --browser brave
+```
+
+`shim add` saves the arguments of a `run` under the name, and puts a `teamcity` that starts
+`ssoxy-cookies` in ssoxy's shim directory. Add that directory to `PATH` ahead of the real tool,
+once: `shim add` prints the line for your shell. From then on, `teamcity run list` runs
+`ssoxy-cookies run https://teamcity.example.org --browser brave ... -- teamcity run list`, with the
+real `teamcity` found further down `PATH`.
+
+ssoxy knows which variables take the site and the token for TeamCity's `teamcity`, Grafana's
+`grafanactl` and `vault`. For another tool, give them as for `run`, and after `--` the command, when
+it is not the name. To have mise fetch the tool instead of finding it on `PATH`:
+
+```sh
+ssoxy-cookies shim add mytool https://app.example.org --browser brave --token-env MYTOOL_TOKEN   --env MYTOOL_URL=https://app.example.org -- mise x github:example/mytool -- mytool
+```
+
+`shim list` shows what each shim runs and what stops it from working, and `shim remove <name>`
+removes one. On Windows, `ssoxy-cookies` reads cookies only while the browser is closed, which
+suits a tool you run by hand poorly: make shims with `ssoxy-extension` or `ssoxy-devtools` there.
+Tested setups: [TeamCity](docs/cli/teamcity.md), [Grafana](docs/cli/grafanactl.md) and
+[Vault](docs/cli/vault.md). See [ADR 0012](docs/adr/0012-cli-shims.md).
+
 ## How it works
 
 ```mermaid

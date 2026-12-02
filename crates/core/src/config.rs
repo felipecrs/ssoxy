@@ -49,7 +49,8 @@ pub struct RunArgs {
     #[arg(value_parser = parse_target)]
     pub target: Url,
     /// Set an env var for the child. The target URL inside VALUE is replaced with the local proxy URL,
-    /// like in the command's arguments. Repeatable.
+    /// like in the command's arguments, and `${VAR}`, where VAR is the `--token-env` name, with the
+    /// secret, for a command that reads extra headers from a variable. Repeatable.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
     /// Env var that receives a random per-run secret. The command must send it on every request

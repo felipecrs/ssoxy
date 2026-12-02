@@ -70,7 +70,8 @@ program, followed by the arguments the shim got:
 ssoxy-cookies shim add teamcity https://teamcity.example.org --browser brave
 teamcity run list
 # runs: ssoxy-cookies run https://teamcity.example.org --browser brave --token-env TEAMCITY_TOKEN \
-#         --env TEAMCITY_URL=https://teamcity.example.org -- <the real teamcity> run list
+#         --env TEAMCITY_URL=https://teamcity.example.org --env TC_INSECURE_SKIP_WARN=1 \
+#         --env SSOXY_SHIM=teamcity -- <the real teamcity> run list
 ```
 
 Every method binary has the same three commands:
@@ -93,7 +94,7 @@ the user gives their own `--token-env`. `{site}` stands for the site the user ga
 
 | Name | Filled in |
 |------|-----------|
-| `teamcity` | `--token-env TEAMCITY_TOKEN --env TEAMCITY_URL={site}` |
+| `teamcity` | `--token-env TEAMCITY_TOKEN --env TEAMCITY_URL={site} --env TC_INSECURE_SKIP_WARN=1` (the hop to ssoxy is HTTP on loopback, which the CLI would warn about on every command) |
 | `grafanactl` | `--token-env GRAFANA_TOKEN --env GRAFANA_SERVER={site}` |
 | `vault` | `--token-env SSOXY_TOKEN --env VAULT_ADDR={site} --env VAULT_HEADERS={"Authorization":"Bearer ${SSOXY_TOKEN}"}` |
 
@@ -123,7 +124,7 @@ parser would be a new dependency in each binary for a file people rarely edit.
   "teamcity": {
     "method": "ssoxy-cookies",
     "run": ["https://teamcity.example.org", "--browser", "brave", "--token-env", "TEAMCITY_TOKEN",
-            "--env", "TEAMCITY_URL=https://teamcity.example.org"],
+            "--env", "TEAMCITY_URL=https://teamcity.example.org", "--env", "TC_INSECURE_SKIP_WARN=1"],
     "command": ["teamcity"]
   }
 }

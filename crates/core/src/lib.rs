@@ -14,6 +14,7 @@ pub mod notify;
 pub mod probe;
 pub mod proxy;
 pub mod run;
+pub mod shim;
 pub mod upstream;
 
 /// The shared end-to-end test harness (a fake SSO-protected upstream). Off in release builds;

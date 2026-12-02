@@ -311,8 +311,10 @@ fn build_child(
     for arg in &args.command[1..] {
         cmd.arg(replace_origin(arg, origin, local_url).0);
     }
+    let token_ref = format!("${{{}}}", args.token_env);
     for (k, v) in &args.env {
-        cmd.env(k, replace_origin(v, origin, local_url).0);
+        let v = replace_origin(v, origin, local_url).0;
+        cmd.env(k, v.replace(&token_ref, secret));
     }
     for (k, v) in loopback_no_proxy(|name| child_var(args, name)) {
         cmd.env(k, v);
@@ -515,6 +517,31 @@ mod tests {
             .find(|(k, _)| k.eq_ignore_ascii_case("NO_PROXY"))
             .and_then(|(_, v)| v?.to_str());
         assert_eq!(no_proxy, Some("corp.example,127.0.0.1,localhost"));
+    }
+
+    #[test]
+    fn an_env_value_can_name_the_token_variable() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: crate::config::RunArgs,
+        }
+        let cli = Cli::try_parse_from([
+            "t",
+            "http://app.test",
+            "--token-env",
+            "T",
+            "--env",
+            r#"H={"Authorization":"Bearer ${T}","U":"${U}"}"#,
+            "--",
+            "x",
+        ])
+        .unwrap();
+        let cmd = build_child(&cli.run, "http://app.test", "http://127.0.0.1:1", "s3cret");
+        let h = cmd.as_std().get_envs().find(|(k, _)| *k == "H");
+        let h = h.and_then(|(_, v)| v?.to_str());
+        assert_eq!(h, Some(r#"{"Authorization":"Bearer s3cret","U":"${U}"}"#));
     }
 
     #[test]
