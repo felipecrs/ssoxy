@@ -126,7 +126,7 @@ fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) 
         std::thread::sleep(Duration::from_secs(2));
         let _ = clip.clear();
     }
-    // Clearing does not touch clipboard history (Win+V), which recorded the browser's copy.
+    // Clearing leaves clipboard history (Win+V), which may have recorded the browser's copy.
     forget_in_history(&copied, since, "the response body");
 
     match read? {
@@ -451,18 +451,21 @@ fn wait_for_stable_title(target: &Url, hwnd: HWND, deadline: Instant) -> Option<
     }
 }
 
-/// How long [`forget_in_history`] looks for the copies in clipboard history.
+/// Under load history listed a copy 1.7 s late, and a later one gets no warning (ADR 0007).
 const HISTORY_WAIT: Duration = Duration::from_secs(2);
 
 /// Delete the clipboard history (Win+V) entries that hold one of `texts`, the browser's copies ssoxy
 /// read, and that history added at or after `since`, so an identical entry of the user's own is
 /// never touched; `what` names them in the warning. The browser writes those copies, and Chrome marks only
 /// password and incognito copies as excluded from history (`ScopedClipboardWriter::MarkAsConfidential`,
-/// `MarkAsOffTheRecord`), so with history on Windows records them, and clearing the clipboard leaves
-/// the history entry. The service may record a copy a moment after it lands, so this looks again
-/// until every text has been found and deleted, for up to two seconds. With history off it returns
-/// at once. Anything left over is a warning on stderr, not an error: the clipboard is already
-/// cleared, and this only shortens what history keeps.
+/// `MarkAsOffTheRecord`), so with history on Windows may record them, and clearing the clipboard
+/// leaves the history entry. History reads the clipboard a moment after it changes (ADR 0007 has
+/// the timing), so a copy ssoxy clears at once often never reaches history. This looks again until
+/// each copy has had its entry deleted, identical copies counted one by one, or [`HISTORY_WAIT`]
+/// is up; a copy history lists only after that stays without a warning. With history off it
+/// returns at once. A warning on stderr is left for what may really remain ([`sweep`]), a failed
+/// listing, or no answer. It is not an error: the clipboard is already cleared, and this only
+/// shortens what history keeps.
 pub fn forget_in_history(texts: &[String], since: std::time::SystemTime, what: &str) {
     if texts.is_empty() {
         return;
@@ -478,7 +481,13 @@ pub fn forget_in_history(texts: &[String], since: std::time::SystemTime, what: &
     });
     let problem = match outcome.recv_timeout(HISTORY_WAIT + Duration::from_secs(3)) {
         Ok(Ok(0)) => return,
-        Ok(Ok(left)) => format!("{left} of them did not show up there to delete"),
+        Ok(Ok(1)) => "1 entry added to it during the run was left in place: ssoxy could not \
+                      check or delete it"
+            .to_owned(),
+        Ok(Ok(left)) => format!(
+            "{left} entries added to it during the run were left in place: ssoxy could not check \
+             or delete them"
+        ),
         Ok(Err(e)) => e.message().to_string(),
         Err(_) => "clipboard history did not answer".to_owned(),
     };
@@ -488,16 +497,17 @@ pub fn forget_in_history(texts: &[String], since: std::time::SystemTime, what: &
     );
 }
 
-/// Delete the history entries holding `pending`. Returns how many of the texts were never found;
-/// 0 also when history is off.
+/// Delete the history entries holding one of `texts`. Returns how many entries added since `since`
+/// may still hold a copy ([`sweep`]); 0 also when history is off.
 fn delete_from_history(
-    mut pending: Vec<String>,
+    texts: Vec<String>,
     since: std::time::SystemTime,
 ) -> windows::core::Result<usize> {
     use windows::ApplicationModel::DataTransfer::{Clipboard, ClipboardHistoryItemsResultStatus};
     sta()?;
     let since = history_time(since);
     let deadline = Instant::now() + HISTORY_WAIT;
+    let mut deleted = Vec::new();
     loop {
         let history = Clipboard::GetHistoryItemsAsync()?.join()?;
         match history.Status()? {
@@ -510,27 +520,53 @@ fn delete_from_history(
                 ));
             }
         }
-        let mut found = Vec::new();
-        for item in history.Items()? {
+        let added = history.Items()?.into_iter().filter_map(|item| {
             if item.Timestamp().is_ok_and(|t| t.UniversalTime < since) {
-                continue;
+                return None;
             }
-            // An entry without text (an image) or one that fails to read is skipped, not fatal.
-            let Ok(text) = item.Content().and_then(|c| c.GetTextAsync()?.join()) else {
-                continue;
-            };
-            if let Some(t) = pending.iter().find(|t| text == **t)
-                && Clipboard::DeleteItemFromHistory(&item)?
-            {
-                found.push(t.clone());
-            }
-        }
-        pending.retain(|t| !found.contains(t));
-        if pending.is_empty() || Instant::now() >= deadline {
-            return Ok(pending.len());
+            let text = item.Content().and_then(|c| c.GetTextAsync()?.join());
+            Some((text.ok().map(|t| t.to_string()), item))
+        });
+        let left = sweep(
+            &texts,
+            added,
+            |item| Clipboard::DeleteItemFromHistory(&item),
+            &mut deleted,
+        )?;
+        if all_deleted(&texts, &deleted) || Instant::now() >= deadline {
+            return Ok(left);
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// One pass over the history entries added since the copying began, each with its text if it
+/// could be read: delete every entry holding one of `texts`, adding its text to `deleted`, and
+/// count the entries that may still hold a copy. Those are an entry that would not delete, and one
+/// whose text cannot be read or is none of `texts`, since it may be a copy ssoxy never read (one
+/// a slow browser wrote after the read); such an entry is never deleted. A copy history has not
+/// listed is not counted: usually it was cleared before history read it.
+fn sweep<T>(
+    texts: &[String],
+    added: impl IntoIterator<Item = (Option<String>, T)>,
+    mut delete: impl FnMut(T) -> windows::core::Result<bool>,
+    deleted: &mut Vec<String>,
+) -> windows::core::Result<usize> {
+    let mut left = 0;
+    for (text, entry) in added {
+        match text.filter(|t| texts.contains(t)) {
+            Some(text) if delete(entry)? => deleted.push(text),
+            _ => left += 1,
+        }
+    }
+    Ok(left)
+}
+
+/// Whether each copy in `texts` has had an entry deleted, identical copies counted one by one, so
+/// the second of two identical copies is still looked for after the first is deleted.
+fn all_deleted(texts: &[String], deleted: &[String]) -> bool {
+    let count = |of: &[String], text: &String| of.iter().filter(|t| *t == text).count();
+    texts.iter().all(|t| count(texts, t) <= count(deleted, t))
 }
 
 /// `at` as WinRT's `DateTime` counts it (100 ns ticks since 1601), a second early: history stamps
@@ -601,4 +637,79 @@ pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
             kind.name()
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [`sweep`] over entries given as (text, whether deleting it works): what it leaves, the texts
+    /// it deleted, and the entries (by index) it asked to delete.
+    fn sweep_of(
+        texts: &[&str],
+        added: &[(Option<&str>, bool)],
+    ) -> (usize, Vec<String>, Vec<usize>) {
+        let texts: Vec<String> = texts.iter().map(|t| (*t).to_owned()).collect();
+        let mut deleted = Vec::new();
+        let mut asked = Vec::new();
+        let entries = added
+            .iter()
+            .enumerate()
+            .map(|(i, (t, works))| (t.map(str::to_owned), (i, *works)));
+        let delete = |(i, works)| {
+            asked.push(i);
+            Ok(works)
+        };
+        let left = sweep(&texts, entries, delete, &mut deleted).unwrap();
+        (left, deleted, asked)
+    }
+
+    #[test]
+    fn a_copy_history_never_listed_is_not_left_behind() {
+        assert_eq!(sweep_of(&["url"], &[]), (0, vec![], vec![]));
+    }
+
+    #[test]
+    fn a_listed_copy_is_deleted() {
+        assert_eq!(
+            sweep_of(&["url"], &[(Some("url"), true)]),
+            (0, vec!["url".into()], vec![0])
+        );
+    }
+
+    #[test]
+    fn a_listed_copy_that_would_not_delete_is_left_behind() {
+        assert_eq!(
+            sweep_of(&["url"], &[(Some("url"), false)]),
+            (1, vec![], vec![0])
+        );
+    }
+
+    #[test]
+    fn identical_copies_count_once_per_entry() {
+        // Two entries of one body (a retried copy): one failed delete stays counted.
+        let added = [(Some("body"), true), (Some("body"), false)];
+        assert_eq!(
+            sweep_of(&["body", "body"], &added),
+            (1, vec!["body".into()], vec![0, 1])
+        );
+        assert_eq!(
+            sweep_of(&["body", "body"], &[(Some("body"), false)]),
+            (1, vec![], vec![0])
+        );
+    }
+
+    #[test]
+    fn an_entry_it_cannot_read_or_match_is_left_and_never_deleted() {
+        let added = [(None, true), (Some("url "), true), (Some("url"), true)];
+        assert_eq!(sweep_of(&["url"], &added), (2, vec!["url".into()], vec![2]));
+    }
+
+    #[test]
+    fn it_looks_for_each_identical_copy() {
+        let texts = ["body".to_owned(), "body".to_owned()];
+        assert!(!all_deleted(&texts, &["body".to_owned()]));
+        assert!(all_deleted(&texts, &["body".to_owned(), "body".to_owned()]));
+        assert!(!all_deleted(&["url".to_owned()], &[]));
+    }
 }

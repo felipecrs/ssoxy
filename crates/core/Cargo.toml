@@ -28,6 +28,8 @@ base64 = "0.23.1"
 dirs = "7.0.0"
 # RFC 6265 cookie jar: request-value selection and Set-Cookie parsing.
 cookie_store = "0.22"
+# Decodes a double-submit CSRF cookie as a page's script would; already in the tree via url.
+percent-encoding = "2"
 # The `mcp` bridge reads JSON-RPC messages (src/bridge.rs); the proxy answers API clients in JSON,
 # and the `testkit` fake upstream uses it too. Both are already in every binary's tree, through
 # cookie_store.

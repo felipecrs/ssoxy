@@ -40,16 +40,31 @@ has logged in it works without a restart.
 ### Counterpoints checked before deciding
 
 - macOS Keychain prompts. On macOS, Chromium encrypts cookies with AES-128-CBC and a key from
-  the login Keychain ("Chrome Safe Storage" and similar), and each new program that reads the key
-  gets an Allow / Always Allow prompt. A wrapper started per command would prompt on every
-  run unless Always Allow sticks. Developer reports (Apple's documentation does not cover
-  it) agree that Always Allow is tied to the program's designated requirement. An ad-hoc
-  signature's requirement is the hash of one build, so each rebuild or update prompts again.
-  A stable signing identity, even a self-signed one, keeps the requirement across updates,
-  so one Always Allow lasts. That holds only if the key is read in-process through
-  Security.framework, which is what `rookie-cookies` does; shelling out to `/usr/bin/security`
-  would grant every caller of that tool. The prompt is therefore a release-signing problem,
-  and a daemon would not solve it any better.
+  the login Keychain ("Chrome Safe Storage" and similar). `rookie-cookies` reads it by running
+  `/usr/bin/security`, so the prompt names that Apple tool, not ssoxy. Always Allow ends the
+  prompts and lasts across ssoxy updates, but it lets any process of the user read the key, so
+  [SECURITY.md](../../SECURITY.md#macos-keychain-prompts) leaves careful users with Allow, which
+  covers one read. Each wrapper reads the key at startup and again after an authentication
+  failure, so five wrapped servers mean five prompts when the host starts them and five more
+  after their session expires. A daemon would read once and prompt once. The wrapper stays
+  because the lifecycle work above costs more than those prompts; an optional daemon (see
+  Consequences) remains the way out if they turn out to matter more.
+
+  Signing ssoxy differently doesn't change these prompts, since `security` is the program
+  asking. If ssoxy read the key in-process, Always Allow would cover only ssoxy, and making it
+  last across updates would need a signature with a stable `teamid:` partition
+  ([SECURITY.md](../../SECURITY.md#why-signing-alone-doesnt-fix-it)). Developer ID is the
+  certificate for Mac software distributed outside the Mac App Store
+  ([Apple](https://developer.apple.com/help/account/certificates/certificates-overview/)), and
+  Apple issues it only to members of the Apple Developer Program
+  ([Apple](https://developer.apple.com/help/glossary/developer-id-certificate/)). A free Apple
+  Account gets an Apple Development certificate whose leaf carries the Mac Development
+  extension, so it would get a stable partition too
+  ([Apple WWDR CPS v2.0](https://images.apple.com/certificateauthority/pdf/Apple_WWDR_CPS_v2.0.pdf),
+  §4.2 and §4.11.23). But Apple issues that certificate so an app can be tested (CPS §2.2.26),
+  and the [Xcode and Apple SDKs Agreement](https://www.apple.com/legal/sla/docs/xcode.pdf)
+  §2.2.A(iv) allows Apple's services, certificate issuance included, solely to test and develop,
+  so public releases can't use it.
 - Several wrappers at once. A user can run five or more wrapped servers against the same
   site, and one expiry must not open five browser tabs. ssoxy dedupes login pages per site
   with a timestamp file in the OS cache directory (`src/expiry/login.rs`, `open_once`),
