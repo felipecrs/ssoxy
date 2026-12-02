@@ -353,7 +353,7 @@ still leaves the lab's logs.
 
 ```sh
 mise run e2e:sso -- --argocd                                             # Argo CD's default scenarios
-ARGOCD_SESSION_DURATION=6m mise run e2e:sso -- --argocd argocd-renewal   # the slow one
+ARGOCD_SESSION_DURATION=6m mise run e2e:sso -- --argocd argocd-renewal   # one that needs short sessions
 ```
 
 With `--argocd` the lab starts Caddy, Dex, the IAP stand-in and Argo CD, without the Grafanas: the
@@ -392,6 +392,10 @@ These run only when named:
 - `argocd-renewal` needs 6-minute sessions and takes about 9 minutes. It closes the browser after
   logging in and calls every 30 seconds for 8 minutes. That works past the browser token's expiry
   only if ssoxy keeps the tokens Argo CD renews with `Set-Cookie`.
+- `argocd-logout-after-renewal` needs 6-minute sessions too and takes about 2 minutes. Once the
+  browser's token is in its last 5 minutes, it makes one call through ssoxy, which gets a renewed
+  token, then logs out in the browser. Argo CD must then reject the browser's token, and ssoxy's
+  calls must keep working, before and after Chromium writes the logout to disk.
 
 [docs/mcp-servers/argocd.md](mcp-servers/argocd.md) has what they found.
 

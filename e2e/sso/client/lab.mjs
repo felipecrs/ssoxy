@@ -499,7 +499,9 @@ async function toolsAndExpiry(site) {
     check(!left, `the browser still has ${site.session} after logging out`);
     const expired = await mcp.probe();
     log(`  after logging out, the tool answered: ${expired.text.slice(0, 200).replaceAll('\n', ' ')}`);
-    // argocd-mcp ignores the status code, so ssoxy's JSON error (felipecrs/ssoxy#20) reaches it as a result.
+    // Today ssoxy answers plain text, which the MCP servers fail to parse. With its JSON error, argocd-mcp
+    // (which ignores the status code) returns it as a result, and mcp-grafana as an error.
+    // TODO: check `told` alone once https://github.com/felipecrs/ssoxy/pull/20 is merged.
     const told = expired.text.includes('session_expired') && expired.text.includes('log in');
     check(expired.isError || told, "the call after logging out neither failed nor carried ssoxy's log-in message");
     check(/session for \S+ expired: log in/.test(mcp.stderr()), 'ssoxy did not say to log in');
@@ -651,6 +653,40 @@ async function renewal(site, minutes = 8) {
   return out;
 }
 
+/**
+ * Logs out in the browser once ssoxy holds a renewed token. Argo CD's logout revokes only the token
+ * the browser sends, so ssoxy's must keep working: logging out in the browser doesn't cut it off.
+ */
+async function logoutAfterRenewal(site) {
+  const page = await browser.page();
+  await login(page, site);
+  const token = (await browser.cookies(site.url)).find((c) => c.name === site.session).value;
+  const { iat, exp } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
+  check(exp - iat <= 360, 'the session must be short enough to renew soon: start the lab with ARGOCD_SESSION_DURATION=6m');
+  await waitOnDisk(site);
+  // Otherwise the web UI's own calls renew the browser's token, and the logout sends that one.
+  await page.goto('about:blank');
+  const mcp = await appMcp(site);
+  try {
+    // Argo CD renews a token on a call in its last 5 minutes.
+    await sleep(Math.max(0, (exp - 295) * 1000 - Date.now()));
+    check((await mcp.probe()).ok, 'the call that renews the token failed');
+    await page.goto(`${site.url}${site.logout}`);
+    await sleep(1000);
+    const headers = { Authorization: `Bearer ${token}` };
+    const browserToken = await (await fetch(`${site.url}/api/v1/session/userinfo`, { headers })).json();
+    check(!browserToken.loggedIn, "the browser's token still works after logging out");
+    check((await mcp.probe()).ok, 'ssoxy lost the session when the browser logged out');
+    // And after Chromium writes the emptied cookie to disk.
+    await sleep(40_000);
+    check((await mcp.probe()).ok, 'ssoxy lost the session once the logout reached the disk');
+    log("  after the browser logged out, Argo CD rejects the browser's token, and ssoxy's renewed one still works");
+    return { worksAfterLogout: true };
+  } finally {
+    await mcp.close();
+  }
+}
+
 // Each scenario belongs to one lab: the Grafanas' (compose.yaml) or Argo CD's (compose.argocd.yaml).
 const SCENARIOS = {
   iap: { app: GRAFANA, run: () => toolsAndExpiry(SITES.iap) },
@@ -673,8 +709,9 @@ const SCENARIOS = {
     },
   },
   'argocd-session-cookies': { app: ARGOCD, slow: true, run: () => sessionCookies(SITES.argocd) },
-  // Slow, and needs ARGOCD_SESSION_DURATION=6m.
+  // Slow, and need ARGOCD_SESSION_DURATION=6m.
   'argocd-renewal': { app: ARGOCD, slow: true, run: () => renewal(SITES.argocd) },
+  'argocd-logout-after-renewal': { app: ARGOCD, slow: true, run: () => logoutAfterRenewal(SITES.argocd) },
 };
 
 /** Waits until `url` answers with a status `ok` accepts, for up to 3 minutes. */
