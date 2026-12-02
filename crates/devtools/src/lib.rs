@@ -216,9 +216,8 @@ fn dedicated(browser: BrowserKind, dir: &Path) -> Result<Vec<Cookie>> {
             return Err(cdp::policy_error(browser, cdp::REMOTE_DEBUGGING));
         }
         Some(cdp::Stop::Closed) => bail!(
-            "{name} exited before answering. If the ssoxy {name} window is still open, close it \
-             and run ssoxy again; ssoxy can only start that profile when nothing else has it \
-             open.\n{}",
+            "{name} exited before answering. If the ssoxy {name} window is still open, close it, \
+             then try again; ssoxy can only read that profile when nothing else has it open.\n{}",
             b.stderr_tail()
         ),
         Some(cdp::Stop::TimedOut) => bail!(

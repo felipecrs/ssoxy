@@ -129,7 +129,7 @@ impl Upstream for CookieReplayUpstream {
             .context("building the upstream URL")?;
         let cookie_header = {
             let jar = self.jar.lock().unwrap();
-            if jar.names().is_empty() {
+            if jar.is_empty() {
                 // No session yet (ssoxy started logged out) or every cookie expired. Never go out
                 // without one: some sites answer anonymous calls with 200. The 401 sends the proxy
                 // down its expiry path: read the session again and retry, or ask for a login.

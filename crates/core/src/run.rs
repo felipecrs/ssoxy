@@ -14,8 +14,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use url::Url;
 
-/// How long the child gets to exit once ssoxy is asked to stop, before ssoxy kills it.
-const STOP_GRACE: Duration = Duration::from_secs(5);
+/// How long the child gets to exit once ssoxy is asked to stop, before ssoxy kills it. The MCP SDKs
+/// send SIGTERM 2 s after closing stdin and SIGKILL 2 s after that, so this ends before the SIGKILL
+/// reaches ssoxy, which would leave the child running on macOS.
+const STOP_GRACE: Duration = Duration::from_millis(1500);
 
 /// The child's exit code when it does not fit the `u8` that [`ExitCode`] holds: Windows codes are 32
 /// bits, such as an NTSTATUS after a crash. [`exit`] passes it on whole.
@@ -53,7 +55,8 @@ pub async fn run<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
 
 /// Run a command against a loopback proxy that replays the cookies `source` supplies. The startup
 /// read prints which profile was used and the cookie names (never values); with no session it
-/// opens the login page and returns the error. Returns the process exit code.
+/// opens the login page and starts the command anyway, unless the source says not to. Returns the
+/// process exit code.
 pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>) -> Result<u8> {
     notify::init(args.notify);
     // Fail before touching any cookie if the command would never reach the proxy.
@@ -104,12 +107,19 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
                     return Err(e);
                 }
                 eprintln!("ssoxy: {e:#}");
+                // The source's first line says how to log in for this method (in which browser or
+                // window, and whether to quit or close it after), which a generic line could not.
                 notify::tell(
                     "needs you to log in",
                     &format!(
-                        "no session for {origin} yet: log in in your browser{}. The command \
-                         starts now, and its requests fail with 401 until you have logged in",
-                        if opened { " (opened for you)" } else { "" }
+                        "{}{} The command runs meanwhile, and its requests get 401 until ssoxy \
+                         reads your session; no restart needed.",
+                        notify::first_line(&e),
+                        if opened {
+                            " ssoxy opened the login page."
+                        } else {
+                            ""
+                        }
                     ),
                 );
                 Vec::new()
@@ -216,14 +226,15 @@ fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
         return anyhow::Error::new(e).context(format!("could not start {program}"));
     }
     // Windows looks a bare name up as `<name>.exe` only, so script shims such as `npx.cmd` are
-    // not found, while they work in a shell.
-    let windows = if cfg!(windows) {
-        ". On Windows only .exe files are found by name, so start Node and Python tools through \
-         `mise x`, as the README shows"
+    // not found, while they work in a shell. On Unix NotFound also means a script's `#!`
+    // interpreter is missing.
+    let hint = if cfg!(windows) {
+        ": install it or give its full path. On Windows only .exe files are found by name, so \
+         start Node and Python tools through `mise x`, as the README shows"
     } else {
-        ""
+        ", or the interpreter its #! line names: install it or give its full path"
     };
-    anyhow::anyhow!("could not find {program}: install it or give its full path{windows}")
+    anyhow::anyhow!("could not find {program}{hint}")
 }
 
 /// Fail before starting the command if the target origin appears in neither the command's arguments
@@ -297,6 +308,28 @@ fn build_child(
         cmd.env(k, v);
     }
     cmd.env(&args.token_env, secret);
+    #[cfg(target_os = "linux")]
+    {
+        // The kernel kills the child when the thread that spawned it exits. That is the main
+        // thread, which `block_on` runs ssoxy on, so it means when ssoxy exits, even by SIGKILL.
+        // macOS has no equivalent.
+        let parent = std::process::id() as libc::pid_t;
+        // SAFETY: prctl(2) and getppid(2) are async-signal-safe and touch no memory of ours.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // ssoxy died before the prctl took effect.
+                if libc::getppid() != parent {
+                    return Err(std::io::Error::other(
+                        "ssoxy exited while starting the command",
+                    ));
+                }
+                Ok(())
+            });
+        }
+    }
     cmd
 }
 
@@ -311,11 +344,27 @@ fn child_var(args: &RunArgs, name: &str) -> Option<String> {
 }
 
 /// `NO_PROXY` and `no_proxy` with `127.0.0.1` and `localhost` added, so a child whose HTTP client
-/// honours a proxy (from `HTTP(S)_PROXY`, the Windows Internet settings, npm's config) reaches the
-/// loopback proxy directly. Each variable the child already gets keeps its list. When neither is
+/// takes a proxy from `HTTP(S)_PROXY` or `ALL_PROXY` reaches the loopback proxy directly. Nothing
+/// is added when none of those is set: Python reads the system proxy (Windows Internet settings,
+/// macOS network settings) only when no `*_proxy` variable exists, so a lone `no_proxy` would turn
+/// it off for every host. Each variable the child already gets keeps its list. When neither is
 /// set both are, since clients differ in which one they read, and when both are set Python, Node
 /// and curl prefer the lowercase one, so creating only the missing one would hide the user's list.
 fn loopback_no_proxy(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    const PROXIES: [&str; 6] = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ];
+    if !PROXIES
+        .iter()
+        .any(|&n| get(n).is_some_and(|v| !v.is_empty()))
+    {
+        return Vec::new();
+    }
     const NAMES: [&str; 2] = ["NO_PROXY", "no_proxy"];
     let set: Vec<_> = NAMES.iter().filter_map(|&n| Some((n, get(n)?))).collect();
     if set.is_empty() {
@@ -447,7 +496,8 @@ mod tests {
 
     #[test]
     fn sets_both_no_proxy_names_only_when_neither_is_set() {
-        let none = loopback_no_proxy(|_| None);
+        let proxy = |n: &str| (n == "https_proxy").then(|| "http://corp:3128".to_owned());
+        let none = loopback_no_proxy(proxy);
         assert_eq!(
             none,
             [
@@ -457,7 +507,10 @@ mod tests {
         );
         // Adding the lowercase one would hide the user's uppercase list from clients that prefer
         // lowercase.
-        let upper = loopback_no_proxy(|n| (n == "NO_PROXY").then(|| "corp".into()));
+        let upper = loopback_no_proxy(|n| match n {
+            "NO_PROXY" => Some("corp".into()),
+            n => proxy(n),
+        });
         assert_eq!(upper, [("NO_PROXY", "corp,127.0.0.1,localhost".into())]);
         let both = loopback_no_proxy(|n| Some(n.into()));
         assert_eq!(
@@ -467,6 +520,14 @@ mod tests {
                 ("no_proxy", "no_proxy,127.0.0.1,localhost".into())
             ]
         );
+    }
+
+    #[test]
+    fn leaves_no_proxy_alone_without_a_proxy_variable() {
+        // A system proxy only: a new no_proxy would make Python ignore it for every host.
+        assert!(loopback_no_proxy(|_| None).is_empty());
+        assert!(loopback_no_proxy(|n| (n == "HTTP_PROXY").then(String::new)).is_empty());
+        assert!(loopback_no_proxy(|n| (n == "no_proxy").then(|| "corp".into())).is_empty());
     }
 
     const O: &str = "https://app.example.org";

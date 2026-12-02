@@ -36,7 +36,7 @@ pub fn connect_error(browser: BrowserKind, e: ConnectError) -> anyhow::Error {
         ConnectError::NotListening => anyhow!(
             "{name} is not accepting DevTools connections: it is not running, or remote debugging \
              is off. In {name}, open {}://inspect/#remote-debugging and allow remote debugging, \
-             then run ssoxy again.",
+             then try again.",
             scheme(browser)
         ),
         ConnectError::Refused(e) => anyhow!(

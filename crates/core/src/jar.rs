@@ -75,6 +75,11 @@ impl Jar {
         self.seed(&fresh);
     }
 
+    /// No unexpired cookie: no session to send.
+    pub fn is_empty(&self) -> bool {
+        self.store.iter_unexpired().next().is_none()
+    }
+
     /// Names only, for logging.
     pub fn names(&self) -> Vec<String> {
         self.store

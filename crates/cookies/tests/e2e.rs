@@ -286,21 +286,14 @@ fn propagates_child_exit_code() {
     assert_eq!(out.status.code(), Some(42));
 }
 
+/// Starts `command` under ssoxy, waits for it to print SLEEPING, sends ssoxy SIGTERM, and returns
+/// how ssoxy exited and how long that took.
 #[cfg(unix)]
-#[test]
-fn forwards_shutdown_signal_to_child() {
+fn sigterm_ssoxy(command: &[&str]) -> (std::process::ExitStatus, std::time::Duration) {
     use std::io::{BufRead, BufReader};
     use std::time::{Duration, Instant};
     let up = common::start();
-    let target = up.origin();
-    let env = format!("SSOXY_PROBE_URL={target}");
-    let mut args = vec!["run", target.as_str(), "--env", env.as_str()];
-    args.extend_from_slice(&REQUIRED);
-    args.extend_from_slice(&["--", BIN, "probe", "--sleep-secs", "30"]);
-    let mut child = Command::new(BIN)
-        .args(args)
-        .env("SSOXY_NOTIFY", "never")
-        .stdin(Stdio::null())
+    let mut child = run_command(&up, command)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -323,9 +316,9 @@ fn forwards_shutdown_signal_to_child() {
     }
     let signaled = Instant::now();
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-    let status = loop {
+    loop {
         if let Some(status) = child.try_wait().unwrap() {
-            break status;
+            return (status, signaled.elapsed());
         }
         if signaled.elapsed() > Duration::from_secs(10) {
             let _ = child.kill();
@@ -333,18 +326,30 @@ fn forwards_shutdown_signal_to_child() {
             panic!("ssoxy did not exit within 10 s of SIGTERM");
         }
         std::thread::sleep(Duration::from_millis(20));
-    };
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn forwards_shutdown_signal_to_child() {
+    let (status, _) = sigterm_ssoxy(&[BIN, "probe", "--sleep-secs", "30"]);
     // ssoxy caught SIGTERM and passed it on, the child died of it, and ssoxy exited 128+SIGTERM.
-    assert_eq!(
-        status.code(),
-        Some(128 + libc::SIGTERM),
-        "exit code: {:?}",
-        status.code()
+    assert_eq!(status.code(), Some(128 + libc::SIGTERM));
+}
+
+#[cfg(unix)]
+#[test]
+fn kills_a_command_that_ignores_sigterm() {
+    let (status, took) = sigterm_ssoxy(&["sh", "-c", "trap '' TERM; echo SLEEPING; exec sleep 30"]);
+    assert_eq!(status.code(), Some(128 + libc::SIGKILL));
+    // The grace is 1.5 s, short of the 2 s MCP SDKs give ssoxy before they kill it.
+    assert!(
+        took > std::time::Duration::from_secs(1) && took < std::time::Duration::from_secs(5),
+        "ssoxy took {took:?} to kill the command"
     );
 }
 
 /// `ssoxy run <up> --env SSOXY_PROBE_URL=<up> <REQUIRED> -- <command>`
-#[cfg(windows)]
 fn run_command(up: &common::FakeUpstream, command: &[&str]) -> Command {
     let target = up.origin();
     let mut cmd = Command::new(BIN);
@@ -375,7 +380,8 @@ fn passes_on_exit_codes_wider_than_a_byte() {
     }
 }
 
-#[cfg(windows)]
+// Linux through PR_SET_PDEATHSIG; macOS has no equivalent.
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn killing_ssoxy_kills_the_command() {
     use std::io::{BufRead, BufReader, Read};
@@ -389,7 +395,7 @@ fn killing_ssoxy_kills_the_command() {
     let mut line = String::new();
     stdout.read_line(&mut line).unwrap();
     assert_eq!(line.trim(), "SLEEPING");
-    // TerminateProcess, as an MCP host stops a server. The child shares ssoxy's stdout, so the pipe
+    // TerminateProcess or SIGKILL, as an MCP host stops a server. The child shares ssoxy's stdout, so the pipe
     // reaches its end only once the child is gone too.
     ssoxy.kill().unwrap();
     ssoxy.wait().unwrap();
