@@ -8,13 +8,19 @@ use crate::{
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
 const COOLDOWN_SECS: i64 = 60;
 /// How long the sign-in dialog waits for Continue: time to find the window and sign in, with a
 /// second factor.
 const SIGN_IN_WITHIN: Duration = Duration::from_secs(600);
+/// The pause between Continue's reads while a sign-in settles: the proxy's own least gap.
+const PAUSE: Duration = if cfg!(test) {
+    Duration::from_millis(1)
+} else {
+    crate::cookie::REREAD_AFTER
+};
 
 /// Whether this process is guiding the user through signing in.
 static GUIDING: AtomicBool = AtomicBool::new(false);
@@ -44,6 +50,9 @@ pub struct SignIn {
     /// Whether Continue has the method take the screen to read the session. Continue then counts
     /// as the user's consent to it, and Enter does not press it.
     pub takes_screen: bool,
+    /// How long a sign-in can take to reach what the method reads: after Continue, ssoxy keeps
+    /// reading until it shows up or this much time has passed.
+    pub settles: Duration,
 }
 
 impl Default for SignIn {
@@ -53,6 +62,7 @@ impl Default for SignIn {
             then: None,
             after: None,
             takes_screen: false,
+            settles: Duration::ZERO,
         }
     }
 }
@@ -147,7 +157,18 @@ pub fn guide(
         if how.takes_screen {
             takeover::grant();
         }
-        match reread() {
+        let continued = Instant::now();
+        let read = loop {
+            let read = reread();
+            if read != Refresh::LoggedOut
+                || continued.elapsed() + PAUSE > how.settles
+                || ask::closing()
+            {
+                break read;
+            }
+            std::thread::sleep(PAUSE);
+        };
+        match read {
             Refresh::Renewed => break Guide::Shown,
             Refresh::LoggedOut => {
                 heading = format!("Still not signed in to {host}");
@@ -250,13 +271,16 @@ mod tests {
     use super::*;
     use crate::ask::tests::{answering, asked};
 
+    /// Runs [`guide`], one test at a time: [`GUIDING`] is the process's, which tests share.
     fn run_guide(dir: &Path, how: &SignIn, rereads: &mut Vec<Refresh>) -> Guide {
+        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let target = Url::parse("https://app.test/api").unwrap();
         let login = Url::parse("https://app.test/login").unwrap();
         let Start::Here(held) = start(&target, Some(dir)) else {
             panic!("another guide holds the site");
         };
-        guide(
+        let guided = guide(
             held,
             &target,
             &login,
@@ -265,7 +289,9 @@ mod tests {
             how,
             || {},
             || rereads.remove(0),
-        )
+        );
+        assert!(!guiding(), "the guide is over");
+        guided
     }
 
     #[test]
@@ -296,7 +322,20 @@ mod tests {
                  click Continue.",
             ]
         );
-        assert!(!guiding());
+    }
+
+    #[test]
+    fn continue_waits_for_a_sign_in_to_settle() {
+        answering(&[Answer::Yes]);
+        let dir = tempfile::tempdir().unwrap();
+        let how = SignIn {
+            settles: Duration::from_secs(30),
+            ..SignIn::default()
+        };
+        let mut rereads = vec![Refresh::LoggedOut, Refresh::LoggedOut, Refresh::Renewed];
+        assert_eq!(run_guide(dir.path(), &how, &mut rereads), Guide::Shown);
+        assert!(rereads.is_empty());
+        assert_eq!(asked().len(), 1);
     }
 
     #[test]

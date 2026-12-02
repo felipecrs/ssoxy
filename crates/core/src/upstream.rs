@@ -110,6 +110,8 @@ pub struct CookieReplayUpstream {
     source: Arc<dyn CookieSource>,
     /// Single-flight gate for [`refresh`](Self::refresh): the time and outcome of the last one.
     last_refresh: Arc<tokio::sync::Mutex<Option<(Instant, Refresh)>>>,
+    /// The cookies the source gave last. A read after the user signed in must find others.
+    seen: Arc<Mutex<Vec<Cookie>>>,
 }
 
 impl CookieReplayUpstream {
@@ -130,6 +132,7 @@ impl CookieReplayUpstream {
         Ok(Self {
             target,
             target_origin,
+            seen: Arc::new(Mutex::new(seed.clone())),
             jar: Arc::new(Mutex::new(Jar::new(seed))),
             client,
             source,
@@ -241,7 +244,7 @@ impl Upstream for CookieReplayUpstream {
             }
             return outcome;
         }
-        self.read(last).await
+        self.read(last, false).await
     }
 
     fn open_login(&self, login_url: &Url) {
@@ -254,15 +257,18 @@ impl Upstream for CookieReplayUpstream {
 
     async fn reread(&self) -> Refresh {
         let last = Arc::clone(&self.last_refresh).lock_owned().await;
-        self.read(last).await
+        self.read(last, true).await
     }
 }
 
 impl CookieReplayUpstream {
     /// Reads the session and records the outcome in `last`, the gate [`Upstream::refresh`] holds.
+    /// With `new_only`, the cookies the source gave last count as logged out: the user said they
+    /// signed in, and a browser can take a while to save that where the source reads.
     async fn read(
         &self,
         mut last: tokio::sync::OwnedMutexGuard<Option<(Instant, Refresh)>>,
+        new_only: bool,
     ) -> Refresh {
         // The read runs in a task of its own that records its outcome, holding the gate until it
         // has. If the request that triggered it is cancelled mid-read (hyper drops the handler
@@ -270,8 +276,9 @@ impl CookieReplayUpstream {
         // reuses its real outcome instead of starting a second browser read and Allow dialog.
         let (source, target) = (self.source.clone(), self.target.clone());
         let (jar, origin) = (self.jar.clone(), self.target_origin.clone());
+        let seen = self.seen.clone();
         let read = tokio::spawn(async move {
-            let outcome = read_session(source, target, &jar, &origin).await;
+            let outcome = read_session(source, target, &jar, &seen, new_only, &origin).await;
             *last = Some((Instant::now(), outcome.clone()));
             outcome
         });
@@ -295,15 +302,25 @@ pub(crate) fn streamed(resp: reqwest::Response) -> UpstreamResponse {
     }
 }
 
-/// Reads the session from `source` again and reseeds `jar` with it.
+/// Reads the session from `source` again and reseeds `jar` with it. `seen` holds what the source
+/// gave last; with `new_only`, getting the same again counts as logged out.
 async fn read_session(
     source: Arc<dyn CookieSource>,
     target: Url,
     jar: &Mutex<Jar>,
+    seen: &Mutex<Vec<Cookie>>,
+    new_only: bool,
     origin: &str,
 ) -> Refresh {
     match tokio::task::spawn_blocking(move || source.load(&target)).await {
         Ok(Ok(found)) => {
+            let mut seen = seen.lock().unwrap();
+            if new_only && found.cookies == *seen {
+                eprintln!("ssoxy: the browser still holds the session for {origin} that expired");
+                return Refresh::LoggedOut;
+            }
+            seen.clone_from(&found.cookies);
+            drop(seen);
             let n = found.cookies.len();
             jar.lock().unwrap().reseed(found.cookies);
             eprintln!("ssoxy: re-read the session for {origin} ({n} cookies), retrying");
@@ -358,6 +375,47 @@ mod tests {
 
     /// A source that counts its reads, takes `delay` for each, finds the session `sid=<reads>`, and
     /// wants its reads a minute apart, like ssoxy-devtools and ssoxy-capture.
+    fn sid(target: &Url, value: &str) -> Cookie {
+        Cookie {
+            name: "sid".into(),
+            value: value.into(),
+            domain: target.host_str().unwrap().into(),
+            path: "/".into(),
+            secure: false,
+            http_only: true,
+            expires: None,
+            partition_key: None,
+        }
+    }
+
+    /// A browser whose `sid` cookie the test sets.
+    struct Sid(Mutex<&'static str>);
+
+    impl CookieSource for Sid {
+        fn load(&self, target: &Url) -> Result<crate::cookie::Found> {
+            Ok(crate::cookie::Found {
+                profile: "test".into(),
+                cookies: vec![sid(target, &self.0.lock().unwrap())],
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn continue_wants_other_cookies_than_the_ones_that_expired() {
+        let target = Url::parse("https://app.test/").unwrap();
+        let browser = Arc::new(Sid(Mutex::new("old")));
+        let upstream =
+            CookieReplayUpstream::new(target.clone(), vec![sid(&target, "old")], browser.clone())
+                .unwrap();
+        assert_eq!(upstream.reread().await, Refresh::LoggedOut);
+        *browser.0.lock().unwrap() = "new";
+        assert_eq!(upstream.reread().await, Refresh::Renewed);
+        assert_eq!(
+            upstream.jar.lock().unwrap().header_for(&target).as_deref(),
+            Some("sid=new")
+        );
+    }
+
     struct Counting {
         reads: std::sync::atomic::AtomicUsize,
         delay: Duration,
@@ -382,16 +440,7 @@ mod tests {
             std::thread::sleep(self.delay);
             Ok(crate::cookie::Found {
                 profile: "test".into(),
-                cookies: vec![Cookie {
-                    name: "sid".into(),
-                    value: n.to_string(),
-                    domain: target.host_str().unwrap().into(),
-                    path: "/".into(),
-                    secure: false,
-                    http_only: true,
-                    expires: None,
-                    partition_key: None,
-                }],
+                cookies: vec![sid(target, &n.to_string())],
             })
         }
 
