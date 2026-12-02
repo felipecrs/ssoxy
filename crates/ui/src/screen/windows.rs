@@ -594,14 +594,11 @@ fn user_dword(key: windows::core::PCWSTR, value: windows::core::PCWSTR) -> Optio
 /// First existing executable for `kind` among its standard install locations.
 // Ignores SSOXY_BROWSER_PATH like the other screen backends, which match the browser by name.
 pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
-    ssoxy_core::browser::install_locations(kind)
-        .into_iter()
-        .find(|p| p.is_file())
-        .with_context(|| {
-            format!(
-                "could not find {} in its standard install locations; the screen method's launch \
+    ssoxy_core::browser::installed(kind).with_context(|| {
+        format!(
+            "could not find {} in its standard install locations; the screen method's launch \
                  mode needs it on disk",
-                kind.name()
-            )
-        })
+            kind.name()
+        )
+    })
 }

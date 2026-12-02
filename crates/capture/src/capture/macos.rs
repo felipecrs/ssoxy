@@ -18,12 +18,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use enigo::{Direction, Enigo, Key, Keyboard, NewConError, Settings};
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CFURL, CGPoint};
-use ssoxy_core::config::BrowserKind;
 use ssoxy_ui::screen::arm_sentinel;
-// Shared with the screen method, which also handles a browser that updated itself mid-run.
-use ssoxy_ui::screen::macos::browser_pids;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+// Shared with the screen method, whose browser_pids also handles a browser that updated itself
+// mid-run.
+use ssoxy_ui::screen::macos::{browser_pids, launch};
+use std::process::Child;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
@@ -38,7 +37,7 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
     let mut attached: Option<i32> = None;
     let result = (|| -> Result<Captured> {
         let front = if opts.launch {
-            let c = launch(opts.browser, opts.user_data_dir.as_deref(), "about:blank")?;
+            let c = launch(opts.browser, opts.user_data_dir.as_deref())?;
             let pid = i32::try_from(c.id()).context("browser PID out of range")?;
             child = Some(c);
             // Let the new window come up before bringing it to the front.
@@ -446,7 +445,7 @@ fn open_window_in_running_browser(
     })
     .ok_or_else(|| anyhow!("{name} is not running; start it and log in, or use --launch"))?;
     let known: Vec<_> = pids.iter().flat_map(|&p| windows_of(p)).collect();
-    let mut handoff = launch(opts.browser, opts.user_data_dir.as_deref(), "about:blank")?;
+    let mut handoff = launch(opts.browser, opts.user_data_dir.as_deref())?;
     let deadline = Instant::now() + Duration::from_secs(opts.timeout.max(1));
     let new = wait_for(deadline, || {
         browser_pids(opts.browser).into_iter().find_map(|p| {
@@ -601,25 +600,6 @@ fn cancel(items: &[CFRetained<AXUIElement>]) {
         // SAFETY: a plain action call on a live element.
         let _ = unsafe { any.perform_action(&CFString::from_static_str("AXCancel")) };
     }
-}
-
-/// Start the browser binary inside its app bundle directly (not through `open`), so the child's PID
-/// is the browser process when it starts a new instance.
-fn launch(kind: BrowserKind, user_data_dir: Option<&Path>, url: &str) -> Result<Child> {
-    let exe = browser_exe(kind)?;
-    let mut cmd = std::process::Command::new(&exe);
-    cmd.arg(url)
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg("--new-window")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(dir) = user_data_dir {
-        cmd.arg(format!("--user-data-dir={}", dir.display()));
-    }
-    cmd.spawn()
-        .with_context(|| format!("launching {}", exe.display()))
 }
 
 /// Wait for the launched browser to show a window, then bring it to the front.
@@ -800,18 +780,4 @@ fn wait_for<T>(deadline: Instant, mut f: impl FnMut() -> Option<T>) -> Option<T>
         }
         std::thread::sleep(POLL);
     }
-}
-
-/// First existing executable for `kind` in `/Applications` or `~/Applications`.
-// Ignores SSOXY_BROWSER_PATH: ui::browser_pids finds the browser by its standard app name only.
-fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
-    ssoxy_core::browser::install_locations(kind)
-        .into_iter()
-        .find(|p| p.is_file())
-        .with_context(|| {
-            format!(
-                "could not find {} in /Applications or ~/Applications",
-                kind.name()
-            )
-        })
 }

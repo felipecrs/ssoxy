@@ -18,7 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 ssoxy-core = { path = "../core" }
-# Shares the clipboard sentinel, and on Windows the launch, focus and address-bar helpers.
+# Shares the clipboard sentinel and the screen method's helpers that find, launch and drive the browser.
 ssoxy-ui = { path = "../ui" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }

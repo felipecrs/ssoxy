@@ -301,7 +301,7 @@ fn select_all_copy() -> Result<()> {
 /// profile clear of the real session; without one it opens the user's normal profile. The binary
 /// inside the app bundle is run directly, not through `open`, so the child's PID is the browser
 /// process that owns the window.
-fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<Child> {
+pub fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Result<Child> {
     let exe = browser_exe(kind)?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("about:blank")
@@ -556,16 +556,13 @@ fn wait_for_stable_title(target: &Url, pid: i32, deadline: Instant) -> Option<St
 /// First existing executable for `kind` in `/Applications` or `~/Applications`.
 // Ignores SSOXY_BROWSER_PATH: browser_pids finds the browser by its standard app name only.
 fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
-    ssoxy_core::browser::install_locations(kind)
-        .into_iter()
-        .find(|p| p.is_file())
-        .with_context(|| {
-            format!(
-                "could not find {} in /Applications or ~/Applications; the screen method's launch \
+    ssoxy_core::browser::installed(kind).with_context(|| {
+        format!(
+            "could not find {} in /Applications or ~/Applications; the screen method's launch \
                  mode needs it on disk",
-                kind.name()
-            )
-        })
+            kind.name()
+        )
+    })
 }
 
 #[cfg(test)]

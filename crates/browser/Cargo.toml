@@ -21,7 +21,7 @@ ssoxy-core = { path = "../core" }
 ssoxy-cdp = { path = "../cdp" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "time"] }
 url = "2"
 # The seam exposes hyper types; a direct Upstream builds its responses with them.
 hyper = "1"

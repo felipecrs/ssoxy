@@ -11,26 +11,29 @@ use url::Url;
 /// Hidden override for tests and unusual installs: the browser's executable.
 pub const BROWSER_PATH_ENV: &str = "SSOXY_BROWSER_PATH";
 
-/// The browser's executable: `SSOXY_BROWSER_PATH`, else the first of [`install_locations`] there.
+/// The browser's executable: `SSOXY_BROWSER_PATH`, else the [`installed`] one.
 pub fn executable(browser: BrowserKind) -> Result<PathBuf> {
     if let Some(p) = std::env::var_os(BROWSER_PATH_ENV) {
         return Ok(p.into());
     }
-    install_locations(browser)
-        .into_iter()
-        .find(|p| p.is_file())
-        .with_context(|| {
-            format!(
-                "{} is not installed in a standard location. Install it, or set {BROWSER_PATH_ENV} \
+    installed(browser).with_context(|| {
+        format!(
+            "{} is not installed in a standard location. Install it, or set {BROWSER_PATH_ENV} \
              to its executable.",
-                browser.name()
-            )
-        })
+            browser.name()
+        )
+    })
+}
+
+/// The executable of a standard install of the browser: the first of its install locations that
+/// holds one.
+pub fn installed(browser: BrowserKind) -> Option<PathBuf> {
+    install_locations(browser).into_iter().find(|p| p.is_file())
 }
 
 /// Where a standard install of the browser puts its executable on this platform, in the order to
 /// try them.
-pub fn install_locations(browser: BrowserKind) -> Vec<PathBuf> {
+fn install_locations(browser: BrowserKind) -> Vec<PathBuf> {
     if cfg!(windows) {
         ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
             .iter()

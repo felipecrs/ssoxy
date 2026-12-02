@@ -549,16 +549,13 @@ pub fn launch(kind: BrowserKind, user_data_dir: Option<&Path>) -> Result<Child> 
 /// The browser's launcher on `PATH` (see [`ssoxy_core::browser::linux_launchers`]).
 // Ignores SSOXY_BROWSER_PATH: the browser is found by its app_name and exe_names only.
 pub fn browser_exe(kind: BrowserKind) -> Result<PathBuf> {
-    ssoxy_core::browser::install_locations(kind)
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| {
-            anyhow!(
-                "could not find {} on PATH (tried {}); the screen method's launch mode needs it",
-                kind.name(),
-                ssoxy_core::browser::linux_launchers(kind).join(", ")
-            )
-        })
+    ssoxy_core::browser::installed(kind).ok_or_else(|| {
+        anyhow!(
+            "could not find {} on PATH (tried {}); the screen method's launch mode needs it",
+            kind.name(),
+            ssoxy_core::browser::linux_launchers(kind).join(", ")
+        )
+    })
 }
 
 /// The browser process's executable file name, behind the launcher script.
