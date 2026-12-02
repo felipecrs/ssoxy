@@ -24,7 +24,11 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::net::TcpListener;
 use url::Url;
 
@@ -310,6 +314,7 @@ async fn handle<U: Upstream>(
     };
 
     let mut retried = false;
+    let sent = Instant::now();
     loop {
         let resp = match state.upstream.send(request.clone()).await {
             Ok(r) => r,
@@ -339,7 +344,7 @@ async fn handle<U: Upstream>(
         // unread, and streams through if it is passed on after all.
         let failed = match retried {
             true => None,
-            false => match state.upstream.refresh().await {
+            false => match state.upstream.refresh(sent).await {
                 Refresh::Renewed => {
                     retried = true;
                     continue;
@@ -408,7 +413,11 @@ async fn handle<U: Upstream>(
         let msg = format!(
             "session for {} expired: log in in your browser{}, then retry",
             state.target_origin,
-            if opened { " (opened for you)" } else { "" }
+            if opened {
+                " (ssoxy is opening the login page)"
+            } else {
+                ""
+            }
         );
         // Only the wrapper that won the login dedupe notifies, so one expiry is one
         // notification however many requests and wrappers hit it.
@@ -589,7 +598,7 @@ mod tests {
             })
         }
 
-        async fn refresh(&self) -> Refresh {
+        async fn refresh(&self, _: Instant) -> Refresh {
             self.seen.refreshes.fetch_add(1, SeqCst);
             self.refresh.clone()
         }

@@ -707,22 +707,3 @@ fn type_text(text: &str) -> Result<()> {
         .text(text)
         .map_err(|e| anyhow!("typing failed: {e}"))
 }
-
-/// Open `login_url` in the browser the capture reads: handed to the running one, or started on the
-/// `--user-data-dir` profile, so logging in there is what the next capture sees. The system default
-/// browser may be a different one.
-pub(crate) fn open_login(opts: &CaptureOptions, login_url: &url::Url) {
-    let Ok(exe) = ui::browser_exe(opts.browser) else {
-        return;
-    };
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg(login_url.as_str())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    if let Some(dir) = &opts.user_data_dir {
-        cmd.arg(format!("--user-data-dir={}", dir.display()));
-    }
-    // The browser outlives ssoxy; nothing waits on it.
-    drop(cmd.spawn());
-}

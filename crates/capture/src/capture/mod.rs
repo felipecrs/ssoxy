@@ -148,17 +148,13 @@ pub fn capture(opts: &CaptureOptions) -> Result<Captured> {
 }
 
 /// Open `login_url` where the capture will look for the session: the named browser, on the
-/// `--user-data-dir` profile if one is set. Only Windows, macOS and Linux have a capture, so
-/// elsewhere this never runs.
+/// `--user-data-dir` profile if one is set, rather than the system default browser.
 pub fn open_login(opts: &CaptureOptions, login_url: &Url) {
-    #[cfg(windows)]
-    windows::open_login(opts, login_url);
-    #[cfg(target_os = "macos")]
-    macos::open_login(opts, login_url);
-    #[cfg(target_os = "linux")]
-    linux::open_login(opts, login_url);
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    let _ = (opts, login_url);
+    let profile = opts.user_data_dir.iter();
+    let args: Vec<String> = profile
+        .map(|d| format!("--user-data-dir={}", d.display()))
+        .collect();
+    ssoxy_core::browser::open(opts.browser, login_url, &args);
 }
 
 /// The capture URL must be on the target's origin: its cookies are replayed to the target only.
