@@ -137,8 +137,9 @@ those, because it sends only your cookies.
 ### Remote MCP servers
 
 Some MCP servers run on a web server, behind the same browser login as the rest of the site:
-Google IAP, oauth2-proxy, Cloudflare Access, or the app's own login, as for TeamCity's `/app/mcp`.
-MCP hosts can connect to remote servers, but not with a browser session. `mcp` gives the host a
+Google IAP, oauth2-proxy, Cloudflare Access, or the app's own login, as for
+[TeamCity's](docs/mcp-servers/teamcity.md) and
+[Jenkins'](docs/mcp-servers/jenkins.md#the-mcp-server-plugin) MCP servers. MCP hosts can connect to remote servers, but not with a browser session. `mcp` gives the host a
 local server on stdio that sends every message on to the remote one, with your session attached:
 
 ```json

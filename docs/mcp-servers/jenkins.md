@@ -28,11 +28,34 @@ your Jenkins login, for writes as well as reads: it can list jobs and start buil
   admin; add `--read-only` to mcp-jenkins' arguments to keep only the tools that read.
 - Jenkins forgets every session when it restarts. If your login page has "Keep me signed in",
   tick it: the remember-me cookie survives a restart.
-- The endpoint of Jenkins' own MCP Server plugin (`/mcp-server/mcp`) doesn't work through
-  ssoxy. The plugin lets a POST skip the crumb check only when it carries an `Authorization`
-  header, which ssoxy removes, so Jenkins answers 403.
 
 Tested on 2026-12-02 with ssoxy 0.3.0 on Linux (Chromium), Jenkins 2.580.3 with its own user
 database, and mcp-jenkins 3.6.0: `get_all_items`, `build_item` (also after restarting Jenkins
 under a running server, with and without `--no-jenkins-session-singleton`) and
 `get_all_queue_items`.
+
+## The MCP Server plugin
+
+Jenkins' own [MCP Server plugin](https://plugins.jenkins.io/mcp-server/) serves MCP at
+`/mcp-server/mcp`. ssoxy's [`mcp`](../../README.md#remote-mcp-servers) connects an MCP host to
+it with your Jenkins login:
+
+```json
+{
+  "mcpServers": {
+    "jenkins": {
+      "command": "ssoxy-cookies",
+      "args": ["mcp", "https://jenkins.example.org/mcp-server/mcp", "--browser", "chrome"]
+    }
+  }
+}
+```
+
+The plugin exempts a POST from Jenkins' crumb check only when it carries an `Authorization` header
+([plugin docs](https://github.com/jenkinsci/mcp-server-plugin#readme)), and ssoxy sends only your
+cookies. So ssoxy gets a crumb from `/crumbIssuer/api/json` with your session after the first
+refusal, and sends it with every later message (see [CSRF tokens](../../SECURITY.md#csrf-tokens)).
+Jenkins logs one "No valid crumb" warning per session for that first refusal.
+
+Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium), Jenkins
+2.580.3 and MCP Server plugin 0.231: `getJobs`, `triggerBuild` and `getBuild`.
