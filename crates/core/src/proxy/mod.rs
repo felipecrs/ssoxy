@@ -668,7 +668,11 @@ fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap) -> HeaderMap
     h.remove("sec-fetch-dest");
     h.remove("sec-fetch-user");
     h.remove(header::AUTHORIZATION); // the per-run secret; the site only gets the cookies
-    if let Ok(v) = HeaderValue::from_str(&state.target_origin) {
+    // The site's own pages send its origin. The `mcp` bridge is no page, and MCP servers must
+    // refuse an Origin they do not expect, against DNS rebinding: mcp-grafana's default is none.
+    if !state.args.bridge
+        && let Ok(v) = HeaderValue::from_str(&state.target_origin)
+    {
         h.insert(header::ORIGIN, v);
     }
     if let Ok(v) = HeaderValue::from_str(&format!("{}/", state.target_origin)) {
@@ -1256,6 +1260,35 @@ mod tests {
             let seen = page.seen.clone();
             assert_eq!(refused_writes(page, "/x", 1).await, sent, "{issued:?}");
             assert_eq!(seen.refreshes.load(SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_run_s_command_gets_the_site_s_origin() {
+        // `run`'s command gets the Origin and Referer the site's pages send. The `mcp` bridge's
+        // requests get no Origin, which MCP servers check against DNS rebinding.
+        use crate::cookie::CookieSource;
+        let (run, _dir, site) = behind(session(), &[]).await;
+        let target = Url::parse(&site.origin()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mcp = crate::bridge::McpArgs {
+            url: target.join("/mcp").unwrap(),
+            login_url: None,
+            notify: crate::notify::Notify::Never,
+            seed_cookie: vec![],
+            no_open: true,
+            state_dir: Some(dir.path().into()),
+        };
+        let seed = session().load(&target).unwrap().cookies;
+        let upstream =
+            crate::upstream::CookieReplayUpstream::new(target, seed, Arc::new(session())).unwrap();
+        let args = mcp.into_run().unwrap();
+        let bridge = start(&args, upstream, "s3cret".into()).await.unwrap();
+        for (proxy, origin) in [(&run, site.origin()), (&bridge, String::new())] {
+            let (_, echo) = call(proxy, Method::GET, "/echo").await;
+            let echo: serde_json::Value = serde_json::from_str(&echo).unwrap();
+            assert_eq!(echo["origin"], origin);
+            assert_eq!(echo["referer"], format!("{}/", site.origin()));
         }
     }
 

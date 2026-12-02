@@ -68,6 +68,9 @@ pub struct RunArgs {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
+    /// Set by `mcp`, not a flag: the command is its bridge to a remote MCP server.
+    #[arg(skip)]
+    pub bridge: bool,
     /// Local port for the proxy; 0 picks a free one.
     #[arg(long, default_value_t = 0)]
     pub port: u16,
