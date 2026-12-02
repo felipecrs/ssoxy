@@ -108,9 +108,9 @@ profile:
 |----------|--------|
 | No login yet | `run` stops, exit 70, with "Log in to … in chromium" |
 | 2025-11-25 session | `initialize`, `tools/list` (31 KB on one line), `echo`; the server's `roots/list` and `sampling/createMessage` reached the host mid-call and the host's answers went back; four progress notifications streamed before the result |
-| Server restarted (session lost) | The next call started a new session and returned its result, and so did the one after, with no error to the host |
+| Server restarted (session lost) | The next call started a new session and returned its result, and so did the one after, with no error to the host; the GET stream, refused with a 404, opened again on the new session |
 | Host closes stdin with a 30 second call in flight | `DELETE` 200, exit 0 after 1.02 seconds |
-| 2026-07-28 | `server/discover`, `tools/list` (40 KB); `get-header-params` reported `Mcp-Param-Region: eu-west` arriving through both proxies; cancelling a 20-step operation stopped it at step 3 with no POST for the cancel; `subscriptions/listen` delivered `tools/list_changed`, and EOF exited at once |
+| 2026-07-28 | `server/discover`, `tools/list` (40 KB); `get-header-params` reported `Mcp-Param-Region: eu-west` arriving through both proxies; a cancel without `_meta`, as in the spec's example, stopped a 20-step operation at step 3 with no POST for the cancel; `subscriptions/listen` delivered `tools/list_changed`, and EOF exited at once |
 | SSO session expired mid-session (oauth2-proxy cookie lifetime 1 minute) | The call got `-32000` "ssoxy: the session for http://127.0.0.1:18200 expired; log in at http://127.0.0.1:18200/ in your browser, then retry" and the bridge kept running; after a new login in Chromium, the next call worked in the same MCP session |
 | Browser cookie the server no longer accepts | `initialize` got the same error; after a new login, the host's next `initialize` and calls worked |
 | MCP Inspector CLI 2.17.0 | `tools/list`, `echo`, `get-header-params` |
