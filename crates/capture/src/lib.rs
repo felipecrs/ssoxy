@@ -21,50 +21,29 @@ use anyhow::Result;
 use capture::Captured;
 use ssoxy_core::cookie::{CookieSource, Found, NoCookies};
 use ssoxy_core::notify;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use url::Url;
-
-/// The least time between two captures. A capture takes the keyboard for a few seconds, and core
-/// asks for a new one on every auth failure past its own 3 s cooldown, so without this a logged-out
-/// session would take the keyboard back every few seconds, while the user is typing their password
-/// into the login page ssoxy opened.
-const RECAPTURE_AFTER: Duration = Duration::from_secs(60);
 
 /// The visible capture as a core [`CookieSource`]: each load drives the browser once.
 pub struct CaptureSource {
     opts: CaptureOptions,
-    /// When the last capture ended. The lock also keeps two captures from ever running at once:
-    /// core lets a refresh run on detached when its request is cancelled.
-    last: Mutex<Option<Instant>>,
+    /// Whether a capture has run: the first one is ssoxy starting.
+    captured: AtomicBool,
 }
 
 impl CaptureSource {
     pub fn new(opts: CaptureOptions) -> Self {
         Self {
             opts,
-            last: Mutex::new(None),
+            captured: AtomicBool::new(false),
         }
     }
 }
 
 impl CookieSource for CaptureSource {
     fn load(&self, target: &Url) -> Result<Found> {
-        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = *last
-            && at.elapsed() < RECAPTURE_AFTER
-        {
-            // A session copied this recently that still fails is logged out, as far as the user can
-            // fix it: core's expiry notice says to log in.
-            return Err(NoCookies(format!(
-                "the session was copied {}s ago and still fails; ssoxy waits {}s between captures \
-                 so it does not keep taking the keyboard",
-                at.elapsed().as_secs(),
-                RECAPTURE_AFTER.as_secs()
-            ))
-            .into());
-        }
-        let first = last.is_none();
+        let first = !self.captured.swap(true, Ordering::Relaxed);
         let site = self.opts.capture_url.origin().ascii_serialization();
         let name = self.opts.browser.name();
         notify::heads_up(&format!(
@@ -72,7 +51,6 @@ impl CookieSource for CaptureSource {
              keyboard and mouse alone until ssoxy says it is done"
         ));
         let found = self.copy(target);
-        *last = Some(Instant::now());
         match &found {
             // At start core prints the same names on stderr ("sending N cookie(s)"), so only the
             // desktop gets this one.
@@ -93,6 +71,12 @@ impl CookieSource for CaptureSource {
     /// than run a command whose requests would capture again.
     fn start_logged_out(&self) -> bool {
         false
+    }
+
+    /// A capture takes the keyboard for a few seconds: a logged-out session must not take it back
+    /// every few seconds while the user types their password into the login page ssoxy opened.
+    fn reread_after(&self) -> Duration {
+        Duration::from_secs(60)
     }
 }
 
@@ -150,25 +134,6 @@ impl CaptureSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ssoxy_core::config::BrowserKind;
-
-    #[test]
-    fn a_second_capture_within_the_minute_is_refused_without_driving_the_browser() {
-        let target = Url::parse("http://127.0.0.1:1/").unwrap();
-        let source = CaptureSource {
-            opts: CaptureOptions {
-                browser: BrowserKind::Chrome,
-                capture_url: target.clone(),
-                timeout: 1,
-                launch: true,
-                user_data_dir: None,
-            },
-            last: Mutex::new(Some(Instant::now())),
-        };
-        // Refused before any browser is touched: the error names the wait, not a browser step.
-        let err = source.load(&target).err().expect("refused").to_string();
-        assert!(err.contains("waits 60s between captures"), "{err}");
-    }
 
     #[test]
     fn the_done_report_names_cookies_and_never_shows_values() {

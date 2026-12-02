@@ -138,17 +138,35 @@ fn answer(json: bool, status: StatusCode, code: &str, msg: &str) -> Response<Res
         .unwrap()
 }
 
-/// Whether ssoxy's own answers to a request with this `Accept` are JSON: when it takes
-/// `application/json`, directly, through `application/*` or `*/*` (what Node's `fetch`, Python's
-/// requests and curl send), or as a `+json` type, and when there is none, as from Go's HTTP client.
-fn wants_json(accept: Option<&HeaderValue>) -> bool {
-    let Some(accept) = accept else { return true };
-    accept.to_str().unwrap_or_default().split(',').any(|range| {
-        let media = range.split(';').next().unwrap_or_default();
-        let media = media.trim().to_ascii_lowercase();
-        matches!(media.as_str(), "application/json" | "application/*" | "*/*")
-            || media.ends_with("+json")
-    })
+/// What a request's `Accept` says about JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Accept {
+    /// Names a JSON type: `application/json` or a `+json` one.
+    Json,
+    /// Takes JSON among anything else: `*/*` (what Node's `fetch`, Python's requests and curl
+    /// send) or `application/*`, or has no `Accept` at all, as from Go's HTTP client.
+    Any,
+    /// Names only other types, such as `text/html`.
+    Other,
+}
+
+impl Accept {
+    fn of(header: Option<&HeaderValue>) -> Self {
+        let Some(header) = header else {
+            return Self::Any;
+        };
+        let mut any = false;
+        for range in header.to_str().unwrap_or_default().split(',') {
+            let media = range.split(';').next().unwrap_or_default().trim();
+            let is = |t: &str| media.eq_ignore_ascii_case(t);
+            let suffix = media.len().checked_sub(5).and_then(|i| media.get(i..));
+            if is("application/json") || suffix.is_some_and(|s| s.eq_ignore_ascii_case("+json")) {
+                return Self::Json;
+            }
+            any |= is("*/*") || is("application/*");
+        }
+        if any { Self::Any } else { Self::Other }
+    }
 }
 
 /// Reject requests that are not clearly from the local non-browser client.
@@ -228,7 +246,9 @@ async fn handle<U: Upstream>(
     state: Arc<State<U>>,
     req: Request<Incoming>,
 ) -> Result<Response<RespBody>, BoxErr> {
-    let json = wants_json(req.headers().get(header::ACCEPT));
+    let accept = Accept::of(req.headers().get(header::ACCEPT));
+    // ssoxy's own answers are JSON for every client that takes it.
+    let json = accept != Accept::Other;
     if let Some(rej) = security_reject(&state, &req, json) {
         return Ok(rej);
     }
@@ -258,12 +278,6 @@ async fn handle<U: Upstream>(
         .unwrap_or("/")
         .to_string();
     let method = parts.method.clone();
-    let client_accepts_json = parts
-        .headers
-        .get(header::ACCEPT)
-        .and_then(|h| h.to_str().ok())
-        .map(|a| a.contains("application/json"))
-        .unwrap_or(false);
 
     // Buffer the request body (small for MCP) so we can retry once. The cap applies while reading.
     let collected = match Limited::new(body, MAX_REQUEST_BODY).collect().await {
@@ -314,7 +328,7 @@ async fn handle<U: Upstream>(
             status: resp.status.as_u16(),
             location: get(header::LOCATION),
             content_type: get(header::CONTENT_TYPE),
-            client_accepts_json,
+            client_accepts_json: accept == Accept::Json,
             target: &state.target,
         });
         if verdict == Verdict::Fine {
@@ -353,15 +367,15 @@ async fn handle<U: Upstream>(
             msg
         });
         if verdict == Verdict::Suspect {
-            // A 403 that a fresh read of the session does not fix is the site refusing a
-            // permission, or a browser that is logged out too: Jenkins and oauth2-proxy answer
-            // both with a 403 page. Pass it on as sent and open nothing, but say where to log in.
-            // Not even a read that found no session opens the login page: the capture and
-            // devtools read gates report a recent read as one.
+            // A 403 that survives the refresh is the site refusing a permission, or a browser
+            // that is logged out too: Jenkins and oauth2-proxy answer both with a 403 page. Pass
+            // it on as sent and open nothing, but say where to log in. Not even a refresh that
+            // calls the session logged out opens the login page: the methods that proxy through
+            // the browser say that without reading anything.
             if failed.is_none() {
                 let msg = format!(
-                    "{} still answers 403 after ssoxy read your session again; if you are \
-                     logged out, log in at {login_url}, then retry",
+                    "{} answered 403; if that is because you are logged out, log in at \
+                     {login_url}, then retry",
                     state.target_origin
                 );
                 if login::claim(&state.target, dir, "forbidden") {
@@ -536,6 +550,8 @@ mod tests {
         sent: AtomicUsize,
         refreshes: AtomicUsize,
         logins: AtomicUsize,
+        /// The headers of the last request the site got.
+        headers: std::sync::Mutex<HeaderMap>,
     }
 
     impl Fake {
@@ -553,8 +569,9 @@ mod tests {
     }
 
     impl Upstream for Fake {
-        async fn send(&self, _: UpstreamRequest) -> Result<UpstreamResponse> {
+        async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
             self.seen.sent.fetch_add(1, SeqCst);
+            *self.seen.headers.lock().unwrap() = req.headers;
             let mut headers = HeaderMap::new();
             for (k, v) in &self.headers {
                 headers.append(*k, HeaderValue::from_static(v));
@@ -755,26 +772,22 @@ mod tests {
     }
 
     #[test]
-    fn json_is_for_clients_that_take_it() {
-        let wants = |accept: Option<&'static str>| {
-            wants_json(accept.map(HeaderValue::from_static).as_ref())
-        };
+    fn accept_says_who_asks_for_json_and_who_takes_it() {
         // Go's HTTP client sends no Accept; Node's fetch, Python's requests and curl send `*/*`.
-        for yes in [
-            None,
-            Some("*/*"),
-            Some("application/json, text/event-stream"),
-            Some("application/problem+json"),
-            Some("Application/*;q=0.5"),
+        for (header, want) in [
+            (None, Accept::Any),
+            (Some("*/*"), Accept::Any),
+            (Some("Application/*;q=0.5"), Accept::Any),
+            (Some("text/html, */*"), Accept::Any),
+            (Some("application/json, text/event-stream"), Accept::Json),
+            (Some("text/html, application/problem+JSON"), Accept::Json),
+            (Some("text/html"), Accept::Other),
+            (Some("text/event-stream"), Accept::Other),
+            (Some("text/plain, text/*"), Accept::Other),
+            (Some("json"), Accept::Other),
         ] {
-            assert!(wants(yes), "{yes:?}");
-        }
-        for no in [
-            Some("text/html"),
-            Some("text/event-stream"),
-            Some("text/plain, text/*"),
-        ] {
-            assert!(!wants(no), "{no:?}");
+            let got = Accept::of(header.map(HeaderValue::from_static).as_ref());
+            assert_eq!(got, want, "{header:?}");
         }
     }
 
@@ -893,6 +906,36 @@ mod tests {
             .expect("no answer")
             .unwrap();
         assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn the_proxy_forwards_no_hop_by_hop_header_either_way() {
+        let mut site = Fake::new(200);
+        site.headers = vec![
+            ("connection", "x-hop"),
+            ("x-hop", "1"),
+            ("proxy-authenticate", "Basic"),
+            ("x-end-to-end", "1"),
+        ];
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve(site).await;
+        let resp = client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::CONNECTION, "x-hop")
+            .header("x-hop", "1")
+            .header(header::PROXY_AUTHORIZATION, "Basic eDp5")
+            .header("x-end-to-end", "1")
+            .send()
+            .await
+            .unwrap();
+        let sent = seen.headers.lock().unwrap().clone();
+        for (to, h) in [("the site", &sent), ("the command", resp.headers())] {
+            assert!(h.contains_key("x-end-to-end"), "{to} got {h:?}");
+            for hop in ["x-hop", "proxy-authorization", "proxy-authenticate"] {
+                assert!(!h.contains_key(hop), "{to} got {hop}: {h:?}");
+            }
+        }
     }
 
     #[test]

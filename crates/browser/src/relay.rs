@@ -31,9 +31,9 @@ const COMMAND: Duration = Duration::from_secs(30);
 /// A redirect to another origin that sends no CORS headers, such as an SSO login page, fails
 /// like a network error. After a network error (a `TypeError`; a timeout is not one) the tab asks
 /// again with GETs, which are safe to repeat, unlike a POST: one that does not follow redirects,
-/// then one that does. A redirect that fails only when followed went to another origin, and the
-/// result says the site sent the request away. A redirect within the origin hides its target from
-/// the first GET, which is why the second one is needed. Neither GET's body is read, so neither
+/// to see that the site redirects it, then a `no-cors` one that does, which comes back opaque only
+/// when the redirect ended on another origin. Only then does the result say the site sent the
+/// request away; any other failure stays a network error. Neither GET's body is read, so neither
 /// holds a stream open, such as an MCP server's one SSE channel.
 const FETCH_JS: &str = r#"async (req) => {
   if (location.origin !== req.origin) return { wrongOrigin: location.origin };
@@ -45,15 +45,11 @@ const FETCH_JS: &str = r#"async (req) => {
     res = await fetch(req.url, init);
   } catch (e) {
     if (e.name !== "TypeError") throw e;
-    const get = async (redirect) => {
-      const r = await fetch(req.url, { headers: req.headers, credentials: "include",
-        cache: "no-store", redirect, signal: AbortSignal.timeout(30000) });
-      r.body?.cancel().catch(() => {});
-      return r;
-    };
-    const unfollowed = await get("manual").catch(() => null);
-    if (unfollowed?.type === "opaqueredirect" && !(await get("follow").then(() => true, () => false)))
-      return { sentAway: true };
+    const probe = (redirect, mode) => fetch(req.url, { headers: req.headers, mode, redirect,
+      credentials: "include", cache: "no-store", signal: AbortSignal.timeout(req.timeoutMs) })
+      .then((r) => { r.body?.cancel().catch(() => {}); return r.type; }, () => null);
+    if ((await probe("manual", "cors")) === "opaqueredirect"
+        && (await probe("follow", "no-cors")) === "opaque") return { sentAway: true };
     throw e;
   }
   const bytes = new Uint8Array(await res.arrayBuffer());

@@ -4,7 +4,7 @@
 //! the [`CookieSource`] seam; core replays them with [`crate::upstream::CookieReplayUpstream`].
 //! Cookie values must never reach logs, `Debug` output, errors or disk.
 use anyhow::Result;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
 /// A cookie as stored by a browser. `Debug` redacts `value`.
@@ -57,6 +57,12 @@ pub trait CookieSource: Send + Sync + 'static {
     /// later read finds one. A source whose every read is a burden on the user can stop instead.
     fn start_logged_out(&self) -> bool {
         true
+    }
+
+    /// The least time between two reads, the one at startup included: within it, core reuses the
+    /// last read's outcome. A source whose read costs the user something asks for more.
+    fn reread_after(&self) -> Duration {
+        Duration::from_secs(3)
     }
 }
 

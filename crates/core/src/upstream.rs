@@ -20,7 +20,7 @@ use hyper::{
 use std::{
     future::Future,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use url::Url;
 
@@ -78,12 +78,6 @@ pub enum Refresh {
     Failed(String),
 }
 
-/// How long the outcome of a [`CookieReplayUpstream::refresh`] is reused before another read is
-/// allowed, so a burst of auth failures shares one browser read instead of each starting its own.
-/// A source whose read costs the user something (an Allow dialog, the keyboard) spaces its reads
-/// out further itself.
-const REFRESH_COOLDOWN: Duration = Duration::from_secs(3);
-
 /// Core's built-in [`Upstream`]: replay cookies from a [`CookieSource`] through a normal HTTP
 /// client. Shared by every cookie-extracting method; the method differs only in the source.
 pub struct CookieReplayUpstream {
@@ -111,7 +105,11 @@ impl CookieReplayUpstream {
             jar: Arc::new(Mutex::new(Jar::new(seed))),
             client,
             source,
-            last_refresh: Arc::default(),
+            // The startup read counts: it may have cost an Allow dialog or the keyboard too.
+            last_refresh: Arc::new(tokio::sync::Mutex::new(Some((
+                Instant::now(),
+                Refresh::Renewed,
+            )))),
         })
     }
 }
@@ -175,10 +173,10 @@ impl Upstream for CookieReplayUpstream {
         // Single-flight + a cooldown. The proxy calls this on every auth failure; with a
         // browser-driven source each call launches a browser and may pop an Allow dialog, so a
         // burst of concurrent or rapid failures must not each start one. The mutex serializes the
-        // reads, and within the cooldown later callers reuse the last outcome instead of re-reading.
+        // reads, and within the source's gap later callers reuse the last outcome instead.
         let mut last = Arc::clone(&self.last_refresh).lock_owned().await;
         if let Some((when, outcome)) = &*last
-            && when.elapsed() < REFRESH_COOLDOWN
+            && when.elapsed() < self.source.reread_after()
         {
             return outcome.clone();
         }
@@ -232,6 +230,7 @@ async fn read_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     struct Failing(fn() -> anyhow::Error);
 
@@ -246,15 +245,23 @@ mod tests {
         let target = Url::parse("https://app.test/").unwrap();
         let upstream = |e| CookieReplayUpstream::new(target.clone(), vec![], Arc::new(Failing(e)));
         let locked = upstream(|| anyhow::anyhow!("unlock the keychain\nthe details")).unwrap();
+        forget_startup(&locked).await;
         assert_eq!(
             locked.refresh().await,
             Refresh::Failed("unlock the keychain".into())
         );
         let logged_out = upstream(|| NoCookies("log in".into()).into()).unwrap();
+        forget_startup(&logged_out).await;
         assert_eq!(logged_out.refresh().await, Refresh::LoggedOut);
     }
 
-    /// A source that counts its reads, takes `delay` for each, and finds a session.
+    /// As if ssoxy had started longer ago than any source's gap, so the next refresh reads.
+    async fn forget_startup(upstream: &CookieReplayUpstream) {
+        *upstream.last_refresh.lock().await = None;
+    }
+
+    /// A source that counts its reads, takes `delay` for each, finds a session, and wants its reads
+    /// a minute apart, like ssoxy-devtools and ssoxy-capture.
     struct Counting {
         reads: std::sync::atomic::AtomicUsize,
         delay: Duration,
@@ -282,6 +289,10 @@ mod tests {
                 cookies: vec![],
             })
         }
+
+        fn reread_after(&self) -> Duration {
+            Duration::from_secs(60)
+        }
     }
 
     fn upstream_on(target: &str, source: &Arc<Counting>) -> CookieReplayUpstream {
@@ -293,6 +304,7 @@ mod tests {
     async fn a_refresh_whose_caller_hangs_up_still_counts() {
         let source = Counting::new(Duration::from_millis(400));
         let upstream = upstream_on("https://app.test/", &source);
+        forget_startup(&upstream).await;
         // The request that started the read is cancelled, as when its client hangs up.
         let cancelled = tokio::time::timeout(Duration::from_millis(50), upstream.refresh()).await;
         assert!(cancelled.is_err(), "the read should still be running");
@@ -303,6 +315,26 @@ mod tests {
             1,
             "the second caller must reuse the first read"
         );
+    }
+
+    #[tokio::test]
+    async fn reads_are_the_source_s_gap_apart_from_the_startup_read_on() {
+        let source = Counting::new(Duration::ZERO);
+        let upstream = upstream_on("https://app.test/", &source);
+        assert_eq!(upstream.refresh().await, Refresh::Renewed);
+        assert_eq!(source.reads(), 0, "read again right after the startup read");
+        // Past core's default 3 s but within the source's minute: the last outcome stands.
+        let ago = |secs| {
+            Instant::now()
+                .checked_sub(Duration::from_secs(secs))
+                .unwrap()
+        };
+        *upstream.last_refresh.lock().await = Some((ago(10), Refresh::LoggedOut));
+        assert_eq!(upstream.refresh().await, Refresh::LoggedOut);
+        assert_eq!(source.reads(), 0, "read again within the source's minute");
+        *upstream.last_refresh.lock().await = Some((ago(61), Refresh::LoggedOut));
+        assert_eq!(upstream.refresh().await, Refresh::Renewed);
+        assert_eq!(source.reads(), 1);
     }
 
     #[tokio::test]
