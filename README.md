@@ -103,9 +103,12 @@ Put ssoxy in front of the server's command in the host's configuration:
 ```
 
 The server must send `APP_TOKEN` as its API token, as described above. `mise x` installs the
-server on first use and runs it, as `npx` or `uvx` would (`mise x pipx:<package>` for Python
-servers). On Windows it also avoids a problem: `npx` is a `.cmd` script there, and ssoxy
-starts commands directly, which only finds `.exe` files by name.
+server on first use and runs it, as `npx` or `uvx` would. For a Python server, write
+`mise x uv pypi:<package>`: mise's Python backend needs uv or pipx, and naming `uv` in the
+command installs it. On Windows `mise x` also avoids a problem: `npx` is a `.cmd` script
+there, and ssoxy starts commands directly, which only finds `.exe` files by name.
+[docs/mcp-servers](docs/mcp-servers/README.md) has tested configs for specific servers, and
+lists the ones known not to work.
 
 Some apps refuse cookie-only calls to their API, for example by answering anything under
 their API path without an `Authorization` header with an empty result. ssoxy cannot help with
