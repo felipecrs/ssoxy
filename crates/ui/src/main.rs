@@ -88,8 +88,8 @@ fn dispatch(cli: Cli) -> Result<u8> {
                     "ssoxy-ui: WARNING: --attach types Ctrl+L (Cmd+L on macOS), the URL and Enter \
                      into whatever window is focused. If that is your terminal or chat app, the URL \
                      runs as a command or is sent as a message (macOS refuses unless the --browser \
-                     browser is the frontmost app). Focus the target browser window and keep it \
-                     focused while ssoxy runs."
+                     browser is the frontmost app, Linux unless its window is the active one). \
+                     Focus the target browser window and keep it focused while ssoxy runs."
                 );
             }
             let opts = ScreenOptions {

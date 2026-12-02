@@ -5,7 +5,7 @@
 //! The cookie DB method reads the browser's store behind the user's back; this one gets the same
 //! cookies from the browser's own UI. It opens the capture URL in a browser window, opens DevTools
 //! on the Network panel, reloads, and reads the page's request as DevTools shows it: on Windows and
-//! macOS through "Copy as cURL (bash)" and the clipboard, on Linux from the Headers pane over
+//! macOS through "Copy as cURL" and the clipboard, on Linux from the Headers pane over
 //! AT-SPI. DevTools shows the headers the browser actually sent, so the `Cookie` header includes
 //! `HttpOnly` cookies, which page script can never see. The request is checked to be for the
 //! capture URL's site, and its cookies handed to core, which replays them for every method, headers

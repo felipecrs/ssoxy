@@ -324,8 +324,8 @@ what it does on your machine, and each is its own binary. The release packages a
 - `ssoxy-extension`: a browser extension and a small native helper hand the cookies over.
 - `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
-- `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort, reading the body
-  off the clipboard with the browser's own copy. GET only, reads small JSON bodies, and steals
+- `ssoxy-ui` (experimental): drive the browser's own address bar as a last resort and read the body
+  back from the page. GET only, reads small JSON bodies, and steals
   keyboard focus while it runs (a [notification](#notifications) warns you first). On Windows and
   macOS it passes the response through the clipboard. It clears the clipboard after every read, even
   a failed one, and on Windows asks clipboard history (Win+V) to delete the copy, warning if it stays
@@ -338,17 +338,18 @@ what it does on your machine, and each is its own binary. The release packages a
   KDE Plasma containers; see [ADR 0006](docs/adr/0006-screen-automation.md) and
   [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
 - `ssoxy-capture` (experimental): copy the session once on screen, in your own browser, through its
-  DevTools ("Copy as cURL" on the page's request), then replay it for every method, not only GET. It
-  gets `HttpOnly` cookies without reading the cookie store, but only the ones the browser sends to the
-  capture URL, and it needs DevTools allowed and in English. Windows, macOS (where it needs the
-  Accessibility permission) and Linux on Wayland (GNOME and KDE Plasma). It drives DevTools with
-  keystrokes and the accessibility tree, not the mouse, and takes the keyboard for a few seconds at
-  start and on expiry, after a [notification](#notifications) warns you. On Windows and macOS the
-  copied command passes through the clipboard as the `ssoxy-ui` read does, with the same cleanup,
-  and on Windows the capture refuses to run while every copy is synced to the cloud clipboard. On
-  Linux it reads the request's `Cookie` header from DevTools over the accessibility bus instead, and
-  the clipboard is never involved; see [ADR 0007](docs/adr/0007-visible-cookie-capture.md) and
-  [ADR 0009](docs/adr/0009-wayland-screen-methods.md).
+  DevTools (the page's request, copied as cURL or, on Linux, read from the Headers pane), then
+  replay it for every method, not only GET. It gets `HttpOnly` cookies without reading the cookie
+  store, but only the ones the browser sends to the capture URL, and it needs DevTools allowed and
+  in English. Windows, macOS (where it needs the Accessibility permission) and Linux on Wayland
+  (GNOME and KDE Plasma). It drives DevTools with keystrokes and the accessibility tree, not the
+  mouse, and takes the keyboard for a few seconds at start and on expiry, after a
+  [notification](#notifications) warns you. On Windows and macOS the copied command passes through
+  the clipboard as the `ssoxy-ui` read does, with the same cleanup, and on Windows the capture
+  refuses to run while every copy is synced to the cloud clipboard. On Linux it reads the request's
+  `Cookie` header from DevTools over the accessibility bus instead, and the clipboard is never
+  involved; see [ADR 0007](docs/adr/0007-visible-cookie-capture.md) and [ADR
+  0009](docs/adr/0009-wayland-screen-methods.md).
 
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
 binaries and how a method plugs in.
