@@ -30,7 +30,7 @@ services:
         aliases: [argocd.lab.test, argocd-iap.lab.test]
 
   argocd-k3s:
-    image: rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
+    image: rancher/k3s:v1.37.3-k3s1@sha256:80bfd663457d6bab8f12c97a6023bd681ceca2a3e9de8279e995665a33a2b956
     command:
       - server
       - --disable-agent
@@ -55,7 +55,7 @@ services:
     cpus: 1
 
   argocd-init:
-    image: rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332
+    image: rancher/k3s:v1.37.3-k3s1@sha256:80bfd663457d6bab8f12c97a6023bd681ceca2a3e9de8279e995665a33a2b956
     entrypoint: [/bin/sh, /argocd/init.sh]
     environment:
       ARGOCD_SESSION_DURATION: ${ARGOCD_SESSION_DURATION:-24h}
