@@ -186,9 +186,13 @@ async fn serve(
         (&Method::GET, "/always401") => body(StatusCode::UNAUTHORIZED, "nope"),
         // A login that a real browser performs in the `--devtools` tests: one session cookie
         // (gone after a restart unless the browser restores the session) and one persistent.
-        // `/csp-login` is the same login on a page whose CSP lets it connect only to its own
-        // origin, so the browser blocks a redirect to another one before CORS does.
-        (&Method::GET, path @ ("/login" | "/csp-login")) => {
+        // The others are the same login on a page with a CSP: `/csp-login` may connect only to its
+        // own origin, so the browser blocks a redirect to another one before CORS does;
+        // `/csp-none-login` may connect nowhere; `/sandboxed-login` has no origin.
+        (
+            &Method::GET,
+            path @ ("/login" | "/csp-login" | "/csp-none-login" | "/sandboxed-login"),
+        ) => {
             let mut login = Response::builder()
                 .status(200)
                 .header(
@@ -199,8 +203,14 @@ async fn serve(
                     header::SET_COOKIE,
                     format!("keep={PERSISTENT_VALUE}; Path=/; Max-Age=3600"),
                 );
-            if path == "/csp-login" {
-                login = login.header(header::CONTENT_SECURITY_POLICY, "connect-src 'self'");
+            let csp = match path {
+                "/csp-login" => "connect-src 'self'",
+                "/csp-none-login" => "default-src 'none'",
+                "/sandboxed-login" => "sandbox",
+                _ => "",
+            };
+            if !csp.is_empty() {
+                login = login.header(header::CONTENT_SECURITY_POLICY, csp);
             }
             login.body(Full::new(Bytes::from("logged in"))).unwrap()
         }
