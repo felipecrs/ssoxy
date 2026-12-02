@@ -235,8 +235,7 @@ fn a_redirect_to_a_login_site_reads_as_an_expired_session() {
     let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
     assert!(
         stdout.contains("STATUS 401"),
-        "stdout: {stdout}
-stderr: {stderr}"
+        "stdout: {stdout}\nstderr: {stderr}"
     );
     assert!(stderr.contains("expired"), "stderr: {stderr}");
 }
