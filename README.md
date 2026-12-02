@@ -525,10 +525,9 @@ and lints the harness. All nine cases, four for `ssoxy-ui` and five for `ssoxy-c
 locally and on the Ubuntu KVM runner. On macOS the same cases, plus a macOS-only attach case, run
 directly on a hosted macOS runner, a real Mac whose image already grants Accessibility to the runner,
 and pass there too. On Linux the same cases, plus four Linux-only ones (two attach cases for
-`ssoxy-ui`, two for `ssoxy-capture`), run in Wayland desktop containers, a headless GNOME Shell and
-linuxserver.io's KDE webtop, through Docker (in WSL on Windows) and on an Ubuntu runner, and pass on
-both. See
-[docs/e2e-tests.md](docs/e2e-tests.md).
+`ssoxy-ui`, two launch cases for `ssoxy-capture`), run in Wayland desktop containers, a headless
+GNOME Shell and linuxserver.io's KDE webtop, through Docker (in WSL on Windows) and on an Ubuntu
+runner, and pass on both. See [docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## License
 

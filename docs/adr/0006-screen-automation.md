@@ -12,12 +12,13 @@ of UI Automation, and passes the same end-to-end cases on a hosted macOS runner.
 Wayland, recorded in [ADR 0009](0009-wayland-screen-methods.md), types through the RemoteDesktop
 portal and reads the page over AT-SPI instead of the clipboard. Details and limits below.
 
-Note (2026-12-02): two statements in this record are out of date. "On Chrome the read step still returns no
+Note (2026-12-02): three statements in this record are out of date. "On Chrome the read step still returns no
 body" predates the clipboard read, which returns it. And reading the cookie off the screen (4a) is
 no longer only rejected: [ADR 0007](0007-visible-cookie-capture.md) built a narrow form of it as
 `ssoxy-capture` (v0.2.0), which reads the page request's `Cookie` header in DevTools' Network panel
 ("Copy as cURL" on Windows and macOS, and since v0.3.0 the Headers pane on Linux), not a value from
-the Application panel's cookie table.
+the Application panel's cookie table. And the platform crates under Consequences no longer link
+into one binary only: `ssoxy-capture` links `ssoxy-ui` and the same input and clipboard crates.
 
 ## Context
 

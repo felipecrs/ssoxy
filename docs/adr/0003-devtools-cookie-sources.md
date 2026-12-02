@@ -6,7 +6,10 @@ v0.1.0.
 Note (2026-12-02): since ADR 0005 each method is a binary of its own, so `--devtools` is required
 and never falls back to the cookie-database method, `ssoxy-cookies`. The code lives in
 `crates/devtools`, with the CDP client and the policy check in `crates/cdp`. The policy check runs
-before each read only until one passes, then never again in that process.
+before each read only until one passes, then never again in that process. Two items the Context
+calls never to be built shipped elsewhere: ADR 0006 and ADR 0007 drive the screen (`ssoxy-ui`,
+`ssoxy-capture`), and `ssoxy-cookies` has an opt-in `app-bound` build feature for App-Bound
+Encryption.
 
 ## Context
 
