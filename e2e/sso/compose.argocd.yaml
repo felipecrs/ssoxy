@@ -1,0 +1,105 @@
+# Argo CD in the SSO lab, on top of compose.yaml: `docker compose -f compose.yaml -f compose.argocd.yaml`.
+#
+# Argo CD needs a Kubernetes API for its own state (Applications, settings), not a cluster that runs
+# pods. So the lab runs k3s's control plane only (no kubelet, no pod networking) and Argo CD's server,
+# controller and repo server as ordinary containers pointed at it, the way Argo CD's own Procfile runs
+# them for local development (ARGOCD_FAKE_IN_CLUSTER and KUBECONFIG). Together they stay under 1 GB.
+#
+# Two sites front the same Argo CD, both through Caddy, which terminates TLS as an ingress would (so
+# argocd-server runs --insecure, as Argo CD's ingress docs say for TLS-terminating proxies):
+# - https://argocd.lab.test: Argo CD's own login, local admin or SSO against Dex;
+# - https://argocd-iap.lab.test: the same, behind the IAP stand-in, as on GKE with IAP.
+x-argocd: &argocd
+  image: quay.io/argoproj/argocd:v3.6.3@sha256:f2e45010dbd6aeff01b845d212b436b2d8e7f44d90d437274906c2ab21e59e0d
+  environment:
+    # Argo CD and its in-cluster destination use this kubeconfig instead of a pod's service account.
+    ARGOCD_FAKE_IN_CLUSTER: "true"
+    KUBECONFIG: /kube/config
+    ARGOCD_GPG_ENABLED: "false"
+  volumes:
+    - argocd-kube:/kube:ro
+  depends_on:
+    argocd-init:
+      condition: service_completed_successfully
+
+services:
+  caddy:
+    networks:
+      default:
+        aliases: [argocd.lab.test, argocd-iap.lab.test]
+
+  argocd-k3s:
+    image: rancher/k3s:v1.35.5-k3s1@sha256:2074403abe1bded11ef3dde09d457e13be8e0b64c218b1c4f8269b4565cfbc65
+    command:
+      - server
+      - --disable-agent
+      - --disable=traefik,servicelb,metrics-server,local-storage,coredns
+      # Nothing here schedules or networks pods.
+      - --disable-scheduler
+      - --disable-cloud-controller
+      - --disable-helm-controller
+      - --disable-network-policy
+      - --disable-kube-proxy
+      - --tls-san=argocd-k3s
+      - --write-kubeconfig=/kube/k3s.yaml
+      - --write-kubeconfig-mode=644
+    tmpfs: [/run, /var/run]
+    environment:
+      # The Go runtime collects harder near this, well under mem_limit.
+      GOMEMLIMIT: 384MiB
+    volumes:
+      - argocd-kube:/kube
+    mem_limit: 512m
+    cpus: 1
+
+  argocd-init:
+    image: rancher/k3s:v1.35.5-k3s1@sha256:2074403abe1bded11ef3dde09d457e13be8e0b64c218b1c4f8269b4565cfbc65
+    entrypoint: [/bin/sh, /argocd/init.sh]
+    environment:
+      ARGOCD_SESSION_DURATION: ${ARGOCD_SESSION_DURATION:-24h}
+    volumes:
+      - ./argocd:/argocd:ro
+      - argocd-kube:/kube
+      - caddy-data:/caddy:ro
+    depends_on: [argocd-k3s, caddy]
+    mem_limit: 128m
+    cpus: 0.5
+
+  argocd-repo-server:
+    <<: *argocd
+    command: [argocd-repo-server, --redis=valkey:6379, --redisdb=1, --parallelismlimit=1]
+    mem_limit: 256m
+    cpus: 0.5
+
+  argocd-application-controller:
+    <<: *argocd
+    command:
+      - argocd-application-controller
+      - --namespace=argocd
+      - --redis=valkey:6379
+      - --redisdb=1
+      - --repo-server=argocd-repo-server:8081
+      - --status-processors=2
+      - --operation-processors=1
+    mem_limit: 256m
+    cpus: 0.5
+
+  argocd-server:
+    <<: *argocd
+    command:
+      - argocd-server
+      - --namespace=argocd
+      - --redis=valkey:6379
+      - --redisdb=1
+      - --repo-server=argocd-repo-server:8081
+      - --insecure
+    mem_limit: 256m
+    cpus: 0.5
+
+  client:
+    environment:
+      SSOXY_LAB_ARGOCD: "1"
+    depends_on: [argocd-server, argocd-application-controller]
+
+volumes:
+  argocd-kube:
