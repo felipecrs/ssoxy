@@ -7,7 +7,9 @@
 //! Windows binaries, which is how CI passes in exes cross-built on a Windows runner.
 //!
 //! `cargo xtask e2e-wayland <gnome|kde> [test arguments]` runs the same tests in a Wayland desktop
-//! container. See docs/e2e-tests.md.
+//! container, and `cargo xtask e2e-sso [scenarios]` runs the SSO lab: real MCP servers through
+//! `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers. See
+//! docs/e2e-tests.md.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -36,9 +38,10 @@ fn main() -> Result {
     let code = match (args.next().as_deref(), args.next()) {
         (Some("e2e"), first) => e2e(&first.into_iter().chain(args).collect::<Vec<_>>())?,
         (Some("e2e-wayland"), Some(desktop)) => e2e_wayland(&desktop, &args.collect::<Vec<_>>())?,
+        (Some("e2e-sso"), first) => e2e_sso(&first.into_iter().chain(args).collect::<Vec<_>>())?,
         _ => {
             return Err(
-                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments]"
+                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [scenarios]"
                     .into(),
             );
         }
@@ -54,33 +57,8 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     sh.change_dir(root);
     let linux = Linux::new(&sh)?;
-    let repo = match &linux.wsl {
-        Some(_) => linux
-            .cmd("wslpath")
-            .args([
-                "-a",
-                root.to_str().ok_or("the repository path is not UTF-8")?,
-            ])
-            .read()?,
-        None => root.display().to_string(),
-    };
-    let cargo = |args: &str| -> Cmd<'_> {
-        match &linux.wsl {
-            // A target directory of its own on WSL's disk: one in the Windows checkout would be slow
-            // and shared with the Windows builds.
-            Some(_) => linux.cmd("bash").args([
-                "-lc",
-                &format!(
-                    "cd '{repo}' && CARGO_TARGET_DIR=\"$HOME/.cache/ssoxy-e2e/linux-target\" \
-                     mise exec -- cargo {args} --message-format=json-render-diagnostics"
-                ),
-            ]),
-            None => sh
-                .cmd("cargo")
-                .args(args.split(' '))
-                .arg("--message-format=json-render-diagnostics"),
-        }
-    };
+    let repo = linux.repo(root)?;
+    let cargo = |args: &str| linux.cargo(&repo, args);
     let ui = built_executable(cargo("build --package ssoxy-ui --locked"), "ssoxy-ui")?;
     let capture = built_executable(
         cargo("build --package ssoxy-capture --locked"),
@@ -169,6 +147,108 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
         eprintln!("the desktop's logs are in {}", dir.display());
     }
     Ok(code)
+}
+
+/// Runs the SSO lab (`e2e/sso/compose.yaml`) and returns the exit code of its runner, which runs the
+/// named scenarios (all but the slow ones when none is named). It builds a Linux `ssoxy-cookies` the
+/// way [`e2e_wayland`] builds its binaries and mounts it into the lab's client. See docs/e2e-tests.md.
+fn e2e_sso(scenarios: &[String]) -> Result<i32> {
+    let sh = Shell::new()?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    sh.change_dir(root);
+    let linux = Linux::new(&sh)?;
+    let repo = linux.repo(root)?;
+    // Built against the host's glibc, so the host's must be no newer than the client's (Debian trixie,
+    // 2.41).
+    let cookies = built_executable(
+        linux.cargo(&repo, "build --package ssoxy-cookies --locked"),
+        "ssoxy-cookies",
+    )?;
+    let lab = Lab {
+        linux: &linux,
+        file: format!("{repo}/e2e/sso/compose.yaml"),
+        cookies: cookies.display().to_string(),
+    };
+    // Runs share the project, its ports and volumes, so only one can run at a time.
+    let running = lab
+        .compose()
+        .args(["ps", "--format", "{{.Project}}"])
+        .read()?;
+    if let Some(project) = running.lines().next() {
+        let docker = if cfg!(windows) {
+            "wsl.exe docker"
+        } else {
+            "docker"
+        };
+        return Err(format!(
+            "Another run is using the SSO lab. If none is, take it down with: {docker} compose --project-name {project} down --volumes"
+        )
+        .into());
+    }
+    let _down = TakeDown(&lab);
+    // Clears stopped containers an interrupted run left (the guard above refuses a running lab).
+    lab.down();
+    lab.compose()
+        .args(["up", "--detach", "--quiet-pull"])
+        .run()?;
+    let run = lab
+        .compose()
+        .args(["--profile", "client", "run", "--rm", "--build", "client"])
+        .args(scenarios);
+    let code = Command::from(run).status()?.code().unwrap_or(1);
+    if code != 0 {
+        // Kept for CI to upload: the lab goes when the guard drops.
+        let dir = root.join("target/e2e-sso-logs");
+        fs::create_dir_all(&dir)?;
+        let logs = lab.compose().args(["logs", "--no-color", "--timestamps"]);
+        let out = logs.ignore_status().quiet().output()?;
+        fs::write(dir.join("lab.log"), [out.stdout, out.stderr].concat())?;
+        eprintln!("the lab's logs are in {}", dir.display());
+    }
+    Ok(code)
+}
+
+/// The SSO lab's compose project.
+struct Lab<'a> {
+    linux: &'a Linux<'a>,
+    /// compose.yaml, as the Linux side sees it.
+    file: String,
+    /// The Linux ssoxy-cookies the client mounts.
+    cookies: String,
+}
+
+impl Lab<'_> {
+    fn compose(&self) -> Cmd<'_> {
+        self.linux
+            .cmd("env")
+            .arg(format!("SSOXY_COOKIES_BIN={}", self.cookies))
+            .args(["docker", "compose", "--file", &self.file])
+    }
+
+    fn down(&self) {
+        let _ = self
+            .compose()
+            .args([
+                "--profile",
+                "client",
+                "down",
+                "--volumes",
+                "--remove-orphans",
+            ])
+            .quiet()
+            .ignore_stdout()
+            .ignore_stderr()
+            .run();
+    }
+}
+
+/// Takes the lab down with its volumes on drop.
+struct TakeDown<'a>(&'a Lab<'a>);
+
+impl Drop for TakeDown<'_> {
+    fn drop(&mut self) {
+        self.0.down();
+    }
 }
 
 /// A desktop container, named after its image and removed on drop (and before it starts, in case an
@@ -459,6 +539,40 @@ impl<'a> Linux<'a> {
         match &self.wsl {
             Some(_) => self.sh.cmd("wsl.exe").args(["--exec", program]),
             None => self.sh.cmd(program),
+        }
+    }
+
+    /// The repository's path on the Linux side.
+    fn repo(&self, root: &Path) -> Result<String> {
+        Ok(match &self.wsl {
+            Some(_) => self
+                .cmd("wslpath")
+                .args([
+                    "-a",
+                    root.to_str().ok_or("the repository path is not UTF-8")?,
+                ])
+                .read()?,
+            None => root.display().to_string(),
+        })
+    }
+
+    /// A cargo command that builds Linux binaries from `repo`, for [`built_executable`].
+    fn cargo(&self, repo: &str, args: &str) -> Cmd<'a> {
+        match &self.wsl {
+            // A target directory of its own on WSL's disk: one in the Windows checkout would be slow
+            // and shared with the Windows builds.
+            Some(_) => self.cmd("bash").args([
+                "-lc",
+                &format!(
+                    "cd '{repo}' && CARGO_TARGET_DIR=\"$HOME/.cache/ssoxy-e2e/linux-target\" \
+                     mise exec -- cargo {args} --message-format=json-render-diagnostics"
+                ),
+            ]),
+            None => self
+                .sh
+                .cmd("cargo")
+                .args(args.split(' '))
+                .arg("--message-format=json-render-diagnostics"),
         }
     }
 

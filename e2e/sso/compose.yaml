@@ -1,0 +1,161 @@
+# The SSO lab: real apps behind a realistic single sign-on, and a client container that logs in through
+# it in Chromium and runs real MCP servers through ssoxy-cookies. `mise run e2e:sso` builds
+# ssoxy-cookies and runs it; see docs/e2e-tests.md#the-sso-lab.
+#
+# Nothing is published on the host: every *.lab.test name resolves only inside the lab's network,
+# to Caddy, which terminates TLS with its internal CA.
+name: ssoxy-lab
+
+# Every service has a memory and CPU cap: the whole lab stays under 2.3 GB and about 2 cores, so it
+# runs beside other work on a laptop and on a 4-core CI runner.
+
+services:
+  # TLS for every *.lab.test site, and the IAP stand-in's routing (caddy/Caddyfile).
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks:
+      default:
+        aliases: [dex.lab.test, grafana.lab.test, grafana-iap.lab.test]
+    mem_limit: 64m
+    cpus: 0.1
+
+  # The IdP, with one static password user (dex/config.yaml).
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
+    command: [dex, serve, /etc/dex/config.yaml]
+    volumes:
+      - ./dex/config.yaml:/etc/dex/config.yaml:ro
+    mem_limit: 96m
+    cpus: 0.1
+
+  # The identity-aware proxy standing in for Google IAP, behind Caddy's forward_auth. One instance
+  # serves every *-iap.lab.test site: it derives each site's callback from the request.
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+    environment:
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_UPSTREAMS: static://202
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_PROVIDER_DISPLAY_NAME: Dex
+      OAUTH2_PROXY_CLIENT_ID: oauth2-proxy
+      OAUTH2_PROXY_CLIENT_SECRET: lab-oauth2-proxy-secret
+      OAUTH2_PROXY_CODE_CHALLENGE_METHOD: S256
+      # The browser reaches Dex at its public name; oauth2-proxy reaches it inside the network, so
+      # it needs no trust in the lab CA.
+      OAUTH2_PROXY_OIDC_ISSUER_URL: https://dex.lab.test/dex
+      OAUTH2_PROXY_SKIP_OIDC_DISCOVERY: "true"
+      OAUTH2_PROXY_LOGIN_URL: https://dex.lab.test/dex/auth
+      OAUTH2_PROXY_REDEEM_URL: http://dex:5556/dex/token
+      OAUTH2_PROXY_OIDC_JWKS_URL: http://dex:5556/dex/keys
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      # oauth2-proxy asks for consent on every login by default, which makes Dex show its approval
+      # screen; IAP asks once.
+      OAUTH2_PROXY_APPROVAL_PROMPT: auto
+      OAUTH2_PROXY_WHITELIST_DOMAINS: .lab.test
+      # Google IAP's cookie: __Host-GCP_IAP_AUTH_TOKEN_<id>, Secure, HttpOnly, SameSite=None, and no
+      # expiry, so it lives as long as the browser session.
+      OAUTH2_PROXY_COOKIE_NAME: __Host-GCP_IAP_AUTH_TOKEN_LAB
+      OAUTH2_PROXY_COOKIE_SECRET: lab-cookie-secret-32-bytes-long!
+      OAUTH2_PROXY_COOKIE_SAMESITE: none
+      OAUTH2_PROXY_COOKIE_EXPIRE: "0"
+      # Sessions live server side, so signing out ends them for every copy of the cookie, as
+      # signing out of the IdP ends an IAP session.
+      OAUTH2_PROXY_SESSION_STORE_TYPE: redis
+      OAUTH2_PROXY_REDIS_CONNECTION_URL: redis://valkey:6379
+      # /oauth2/auth answers with the identity: the user's ID token in Authorization, which Caddy
+      # hands the app as x-goog-iap-jwt-assertion, and the email.
+      OAUTH2_PROXY_SET_AUTHORIZATION_HEADER: "true"
+      OAUTH2_PROXY_SET_XAUTHREQUEST: "true"
+    mem_limit: 64m
+    cpus: 0.1
+
+  valkey:
+    image: valkey/valkey:9.2.1-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    mem_limit: 32m
+    cpus: 0.1
+
+  # Real metrics for the Grafanas' Prometheus datasource: its default config scrapes itself.
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    mem_limit: 160m
+    cpus: 0.1
+
+  # Grafana (a): behind the IAP stand-in, taking the user from x-goog-iap-jwt-assertion.
+  grafana-iap:
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    environment:
+      GF_SERVER_ROOT_URL: https://grafana-iap.lab.test/
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_JWT_ENABLED: "true"
+      GF_AUTH_JWT_HEADER_NAME: X-Goog-Iap-Jwt-Assertion
+      GF_AUTH_JWT_USERNAME_CLAIM: email
+      GF_AUTH_JWT_EMAIL_CLAIM: email
+      # Behind Google IAP this is https://www.gstatic.com/iap/verify/public_key-jwk, with the
+      # backend service's audience; here the JWT is Dex's ID token for oauth2-proxy. Grafana takes
+      # only an https URL, and this backend fetch is the one place that skips the lab CA.
+      GF_AUTH_JWT_JWK_SET_URL: https://dex.lab.test/dex/keys
+      GF_AUTH_JWT_TLS_SKIP_VERIFY_INSECURE: "true"
+      GF_AUTH_JWT_EXPECT_CLAIMS: '{"iss": "https://dex.lab.test/dex", "aud": "oauth2-proxy"}'
+      GF_AUTH_JWT_AUTO_SIGN_UP: "true"
+      GF_AUTH_JWT_ROLE_ATTRIBUTE_PATH: "'Editor'"
+      <<: &grafana-quiet
+        GF_ANALYTICS_REPORTING_ENABLED: "false"
+        GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+        GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+        GF_NEWS_NEWS_FEED_ENABLED: "false"
+        # No plugin downloads from grafana.com at startup: the bundled ones are all the lab uses.
+        GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes: &grafana-provisioning
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    mem_limit: 320m
+    cpus: 0.4
+
+  # Grafana (b): its own SSO login (generic OAuth against Dex), so the session is grafana_session.
+  grafana:
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    environment:
+      GF_SERVER_ROOT_URL: https://grafana.lab.test/
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+      GF_AUTH_GENERIC_OAUTH_NAME: Dex
+      GF_AUTH_GENERIC_OAUTH_CLIENT_ID: grafana
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: lab-grafana-secret
+      GF_AUTH_GENERIC_OAUTH_SCOPES: openid email profile
+      GF_AUTH_GENERIC_OAUTH_AUTH_URL: https://dex.lab.test/dex/auth
+      GF_AUTH_GENERIC_OAUTH_TOKEN_URL: http://dex:5556/dex/token
+      GF_AUTH_GENERIC_OAUTH_API_URL: http://dex:5556/dex/userinfo
+      GF_AUTH_GENERIC_OAUTH_USE_PKCE: "true"
+      GF_AUTH_GENERIC_OAUTH_AUTO_LOGIN: "true"
+      GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: "'Editor'"
+      # Grafana's minimum (default 10): the session cookie rotates every 2 minutes, so the lab sees
+      # rotations within a run.
+      GF_AUTH_TOKEN_ROTATION_INTERVAL_MINUTES: "2"
+      <<: *grafana-quiet
+    volumes: *grafana-provisioning
+    mem_limit: 320m
+    cpus: 0.4
+
+  # The user's machine: Chromium, ssoxy-cookies (built from this checkout and mounted in) and the
+  # MCP servers, driven by client/lab.mjs. Started with `docker compose run`.
+  client:
+    build: ./client
+    profiles: [client]
+    environment:
+      SSOXY_NOTIFY: never
+      # Node's own fetch (lab.mjs waiting for the lab) trusts the lab CA too.
+      NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/ssoxy-lab.crt
+    volumes:
+      - caddy-data:/caddy:ro
+      - ${SSOXY_COOKIES_BIN:?set SSOXY_COOKIES_BIN to a Linux ssoxy-cookies}:/usr/local/bin/ssoxy-cookies:ro
+    shm_size: 256m
+    mem_limit: 1200m
+    cpus: 0.7
+    depends_on: [caddy, dex, oauth2-proxy, valkey, prometheus, grafana-iap, grafana]
+
+volumes:
+  caddy-data:

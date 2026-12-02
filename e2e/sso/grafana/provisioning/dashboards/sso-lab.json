@@ -1,0 +1,25 @@
+{
+  "uid": "sso-lab",
+  "title": "SSO lab",
+  "tags": ["ssoxy"],
+  "schemaVersion": 41,
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Prometheus targets up",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "up", "datasource": { "type": "prometheus", "uid": "prometheus" } }]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Random walk",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "grafana-testdata-datasource", "uid": "testdata" },
+      "targets": [{ "refId": "A", "scenarioId": "random_walk", "datasource": { "type": "grafana-testdata-datasource", "uid": "testdata" } }]
+    }
+  ]
+}

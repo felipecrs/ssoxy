@@ -110,6 +110,9 @@ there, and ssoxy starts commands directly, which only finds `.exe` files by name
 [docs/mcp-servers](docs/mcp-servers/README.md) has tested configs for specific servers, and
 lists the ones known not to work.
 
+Verified configurations for specific servers, with what to expect from each:
+[Grafana](docs/mcp-servers/grafana.md).
+
 Some apps refuse cookie-only calls to their API, for example by answering anything under
 their API path without an `Authorization` header with an empty result. ssoxy cannot help with
 those, because it sends only your cookies.
@@ -373,6 +376,7 @@ mise run check   # fmt, clippy and tests
 mise run build   # release binary
 mise run e2e     # screen-method end-to-end tests, in a Windows VM (macOS runs on CI)
 mise run e2e:wayland gnome   # the same tests in a GNOME (or kde) Wayland desktop container
+mise run e2e:sso   # Grafana's MCP server through ssoxy-cookies, behind SSO, in Docker containers
 ```
 
 The end-to-end tests run the real binary against a fake upstream server. The browser-backed methods

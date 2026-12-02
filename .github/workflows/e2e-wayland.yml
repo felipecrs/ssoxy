@@ -14,6 +14,7 @@ on:
       - crates/ui/**
       - crates/capture/**
       - e2e/**
+      - '!e2e/sso/**'
       - Cargo.lock
       - xtask/**
       - .github/workflows/e2e-wayland.yml

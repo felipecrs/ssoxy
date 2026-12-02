@@ -1,0 +1,8 @@
+{
+  "name": "ssoxy-sso-lab-client",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0"
+  }
+}

@@ -39,3 +39,7 @@ run = "cargo xtask e2e"
 [tasks."e2e:wayland"]
 description = "Run the screen-method end-to-end tests in a Wayland desktop container. Name the desktop (gnome or kde) first; other arguments go to the tests."
 run = "cargo xtask e2e-wayland"
+
+[tasks."e2e:sso"]
+description = "Run the SSO lab: MCP servers through ssoxy-cookies against apps behind a single sign-on, in Linux containers. Arguments name the scenarios."
+run = "cargo xtask e2e-sso"
