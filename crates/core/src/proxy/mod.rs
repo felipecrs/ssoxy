@@ -45,6 +45,8 @@ struct State<U> {
     local_url: String,
     secret: String,
     upstream: U,
+    /// Single-flight gate for [`rotate`]: when the last rotation finished and whether it worked.
+    rotation: tokio::sync::Mutex<Option<(Instant, bool)>>,
 }
 
 pub struct Proxy {
@@ -71,6 +73,7 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         local_url,
         secret: secret.clone(),
         upstream,
+        rotation: Default::default(),
     });
 
     let task = tokio::spawn(async move {
@@ -313,10 +316,10 @@ async fn handle<U: Upstream>(
         body: collected,
     };
 
-    let mut retried = false;
-    let sent = Instant::now();
+    let (mut retried, mut rotated) = (false, false);
     loop {
-        let resp = match state.upstream.send(request.clone()).await {
+        let sent = Instant::now();
+        let mut resp = match state.upstream.send(request.clone()).await {
             Ok(r) => r,
             Err(e) => {
                 return Ok(answer(
@@ -338,6 +341,29 @@ async fn handle<U: Upstream>(
         });
         if verdict == Verdict::Fine {
             return Ok(build_response(&state, &method, resp));
+        }
+
+        // Grafana's session is valid but its token is due for rotation: rotate it, as Grafana's web
+        // page does, and retry once. A 401 never reaches the command, so its body can be read; it
+        // is a short JSON error, and a longer one or another type is not Grafana's.
+        if resp.status == StatusCode::UNAUTHORIZED
+            && !rotated
+            && get(header::CONTENT_TYPE).map(detect::media_type).as_deref()
+                == Some("application/json")
+        {
+            let mut body = Vec::new();
+            while body.len() <= 64 * 1024
+                && let Some(Ok(frame)) = resp.body.frame().await
+            {
+                body.extend(frame.into_data().unwrap_or_default());
+            }
+            let encoding = resp.headers.get(header::CONTENT_ENCODING);
+            if detect::grafana_wants_rotation(&body, encoding.and_then(|v| v.to_str().ok())) {
+                rotated = true;
+                if rotate(&state, &request, sent).await {
+                    continue;
+                }
+            }
         }
 
         // The upstream backend re-reads its session once before we give up. The response waits,
@@ -433,6 +459,62 @@ async fn handle<U: Upstream>(
             &expired,
         ));
     }
+}
+
+/// Rotates Grafana's session token with `POST <sub path>/api/user/auth-tokens/rotate`, as
+/// Grafana's web page does. It goes through the upstream like any request, so the new cookie it
+/// sets lands where the session lives: the cookie-replay jar, or the browser. Returns whether it
+/// worked.
+///
+/// Single-flight: concurrent 401s rotate once, and a request that went out before the last
+/// rotation finished takes its outcome instead of rotating again. The rotation runs in a task of
+/// its own, so a client that hangs up mid-rotation does not lose the new token.
+async fn rotate<U: Upstream>(
+    state: &Arc<State<U>>,
+    request: &UpstreamRequest,
+    sent: Instant,
+) -> bool {
+    let mut headers = request.headers.clone();
+    headers.remove(header::CONTENT_TYPE);
+    headers.remove(header::CONTENT_ENCODING);
+    let post = UpstreamRequest {
+        method: Method::POST,
+        path_and_query: detect::grafana_rotate_path(&request.path_and_query),
+        headers,
+        body: Bytes::new(),
+    };
+    let state = Arc::clone(state);
+    let task = tokio::spawn(async move {
+        let mut last = state.rotation.lock().await;
+        if let Some((when, ok)) = *last
+            && when > sent
+        {
+            return ok;
+        }
+        let ok = match state.upstream.send(post).await {
+            Ok(resp) if resp.status.is_success() => {
+                eprintln!(
+                    "ssoxy: rotated Grafana's session token for {}, retrying",
+                    state.target_origin
+                );
+                true
+            }
+            Ok(resp) => {
+                eprintln!(
+                    "ssoxy: Grafana at {} refused to rotate the session token: {}",
+                    state.target_origin, resp.status
+                );
+                false
+            }
+            Err(e) => {
+                eprintln!("ssoxy: rotating Grafana's session token failed: {e:#}");
+                false
+            }
+        };
+        *last = Some((Instant::now(), ok));
+        ok
+    });
+    task.await.unwrap_or(false)
 }
 
 /// Removes the hop-by-hop fields, which describe one connection and must not be forwarded (RFC 9110
@@ -611,6 +693,11 @@ mod tests {
 
     /// A real proxy for `http://app.test` in front of `upstream`, with the secret `s3cret`.
     async fn serve(upstream: Fake) -> (Proxy, tempfile::TempDir) {
+        serve_at("http://app.test", upstream).await
+    }
+
+    /// A real proxy for `target` in front of `upstream`, with the secret `s3cret`.
+    async fn serve_at(target: &str, upstream: impl Upstream) -> (Proxy, tempfile::TempDir) {
         use clap::Parser;
         #[derive(Parser)]
         struct Cli {
@@ -621,7 +708,7 @@ mod tests {
         let state = dir.path().to_str().unwrap();
         let cli = Cli::try_parse_from([
             "t",
-            "http://app.test",
+            target,
             "--token-env",
             "T",
             "--state-dir",
@@ -831,6 +918,127 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(seen.refreshes.load(SeqCst), 1);
+    }
+
+    /// A browser whose session for the fake Grafana is `grafana_session=<value>`, scoped to its sub
+    /// path as Grafana scopes it.
+    struct Browser(&'static str);
+
+    impl crate::cookie::CookieSource for Browser {
+        fn load(&self, target: &Url) -> Result<crate::cookie::Found> {
+            Ok(crate::cookie::Found {
+                profile: "test".into(),
+                cookies: vec![crate::cookie::Cookie {
+                    name: "grafana_session".into(),
+                    value: self.0.into(),
+                    domain: target.host_str().unwrap().into(),
+                    path: "/grafana".into(),
+                    secure: false,
+                    http_only: true,
+                    expires: None,
+                    partition_key: None,
+                }],
+            })
+        }
+
+        fn open_login(&self, _: &Url) {}
+    }
+
+    /// A proxy that replays the browser's `grafana_session=<session>` to the fake site's Grafana.
+    async fn grafana(
+        session: &'static str,
+    ) -> (Proxy, tempfile::TempDir, crate::testkit::FakeUpstream) {
+        use crate::cookie::CookieSource;
+        let site = crate::testkit::start();
+        let target = Url::parse(&site.origin()).unwrap();
+        let seed = Browser(session).load(&target).unwrap().cookies;
+        let upstream =
+            crate::upstream::CookieReplayUpstream::new(target, seed, Arc::new(Browser(session)))
+                .unwrap();
+        let (proxy, dir) = serve_at(&site.origin(), upstream).await;
+        (proxy, dir, site)
+    }
+
+    /// The status and body the command gets for `GET path` through `proxy`, asking for gzip as
+    /// Go's HTTP client does.
+    async fn get(proxy: &Proxy, path: &str) -> (u16, String) {
+        let resp = client()
+            .get(format!("http://127.0.0.1:{}{path}", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .send()
+            .await
+            .unwrap();
+        (resp.status().as_u16(), resp.text().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn grafana_s_session_token_is_rotated_and_the_call_retried() {
+        let (proxy, _dir, site) = grafana("stale").await;
+        // Under the sub path the call was made at, whose cookie the rotation scopes to it.
+        let (status, body) = get(&proxy, "/grafana/api/search?query=x").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body, r#"{"cookie":"grafana_session=fresh"}"#);
+        assert_eq!(site.rotations.load(SeqCst), 1);
+        // The new token stays in the jar, and the command never sees it.
+        assert_eq!(get(&proxy, "/grafana/api/user").await.0, 200);
+        assert_eq!(site.rotations.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn grafana_s_token_is_rotated_again_when_it_falls_due_again() {
+        let (proxy, _dir, site) = grafana("stale").await;
+        assert_eq!(get(&proxy, "/grafana/api/search").await.0, 200);
+        // A later call, made after the first rotation finished, must rotate again, not take that
+        // rotation's outcome.
+        let (status, body) = get(&proxy, "/grafana/api/later").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body, r#"{"cookie":"grafana_session=fresher"}"#);
+        assert_eq!(site.rotations.load(SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_calls_rotate_grafana_s_token_once() {
+        let (proxy, _dir, site) = grafana("stale").await;
+        let paths = [
+            "/grafana/api/search",
+            "/grafana/apis/dashboard.grafana.app/v1/x",
+        ];
+        let calls = (0..8).map(|i| get(&proxy, paths[i % 2]));
+        let got = futures_util::future::join_all(calls).await;
+        assert!(got.iter().all(|(status, _)| *status == 200), "{got:?}");
+        assert_eq!(site.rotations.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_token_grafana_will_not_rotate_is_an_expired_session() {
+        let (proxy, _dir, site) = grafana("gone").await;
+        let (status, body) = get(&proxy, "/grafana/api/search").await;
+        assert_eq!(status, 401);
+        assert!(body.contains("session_expired"), "{body}");
+        assert_eq!(site.rotations.load(SeqCst), 1, "rotated more than once");
+    }
+
+    #[tokio::test]
+    async fn a_rotation_that_changes_no_token_is_tried_once() {
+        let (proxy, _dir, site) = grafana("stuck").await;
+        // Grafana answers 2xx but sets no cookie, so the retry still gets `session.token.rotate`.
+        let call = get(&proxy, "/grafana/api/search");
+        let (status, body) = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("the call kept rotating");
+        assert_eq!(status, 401);
+        assert!(body.contains("session_expired"), "{body}");
+        assert_eq!(site.rotations.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn another_401_rotates_nothing() {
+        let (proxy, _dir, site) = grafana("stale").await;
+        let (status, body) = get(&proxy, "/always401").await;
+        assert_eq!(status, 401);
+        assert!(body.contains("session_expired"), "{body}");
+        assert_eq!(site.rotations.load(SeqCst), 0);
     }
 
     #[tokio::test]

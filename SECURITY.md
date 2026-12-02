@@ -23,6 +23,15 @@ The capability is the same, so the protections below are about callers that do n
 have your access. Running ssoxy should never give anyone more than your browser already
 gives you.
 
+One exception: an app that renews or rotates the session for whoever uses it can leave ssoxy
+with a session of its own. Argo CD renews a token close to its expiry, and Grafana rotates its
+session token on a schedule, as its web page does. Once ssoxy holds such a session, signing
+out in the browser doesn't end ssoxy's access while ssoxy runs. ssoxy loses it when it exits,
+since the token is only in its memory. The session itself stays valid in the app until it
+times out or you revoke it there (in Grafana, under Profile > Sessions). See
+[Logging out](docs/mcp-servers/argocd.md#logging-out) and
+[Session token rotation](docs/mcp-servers/grafana.md#session-token-rotation).
+
 ## Threats and protections
 
 ### Web pages in your browser

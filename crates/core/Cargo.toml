@@ -33,6 +33,8 @@ cookie_store = "0.22"
 # cookie_store.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Reads Grafana's gzipped 401, which says whether its session token wants rotating.
+flate2 = "1"
 
 # Desktop notifications (src/notify.rs). WinRT toasts on Windows, with the app identity registered in
 # HKCU; org.freedesktop.Notifications over D-Bus on Linux and the BSDs, through zbus with its tokio

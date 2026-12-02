@@ -48,19 +48,34 @@ ssoxy reads them from disk. Until then, ssoxy finds no session and says so. When
 while it runs, it keeps answering with its "log in" message for those 30 seconds, then works without
 a restart.
 
-## Keep a Grafana tab open
-
-<!-- TODO: drop this section once https://github.com/felipecrs/ssoxy/issues/27 is fixed. -->
+## Session token rotation
 
 This applies when you log in to Grafana itself. Behind an identity-aware proxy that signs you in to
 Grafana with a JWT header, Grafana keeps no session cookie of its own and there is nothing to rotate.
 
-Grafana rotates the session token every 10 minutes by default (`token_rotation_interval_minutes`),
-and only its web page does the rotating. With a Grafana tab open, the page rotates the token and
-ssoxy picks up the new cookie: in the lab, 15 calls over 5 minutes of 2-minute rotations all worked.
-With no Grafana tab open, ssoxy's calls fail with its "log in" message once the interval passes,
-although the session is still valid. Opening Grafana in the browser rotates it without a new login,
-and ssoxy works again once Chrome writes the new cookie.
+Grafana rotates the session token every 10 minutes by default (`token_rotation_interval_minutes`)
+and leaves the rotating to the client: once the interval passes, it answers API calls with a 401
+`session.token.rotate` until the client calls `POST /api/user/auth-tokens/rotate`. ssoxy makes that
+call itself, as Grafana's web page does, under the same sub path as the failed call. It keeps the
+new cookie to itself and retries, so mcp-grafana keeps working with no Grafana tab open.
+
+Grafana also accepts the token from before the current one, so the browser and ssoxy can take
+turns. With a Grafana tab open in the lab, the page rotated its token 3 times and ssoxy 2 times in 5
+minutes, and both stayed logged in.
+
+With no Grafana page open, the browser has to log in to Grafana again after ssoxy's second
+rotation, which drops the token the browser holds. Grafana counts each interval from the token's
+last rotation, so that takes one to two rotation intervals of ssoxy use (10 to 20 minutes by
+default). It's one when the browser last rotated more than an interval before ssoxy's first call,
+for example after a login the day before. It happens sooner when more than one ssoxy, such as two MCP hosts each running
+mcp-grafana, uses the same Grafana session. In the lab, the browser was still logged in after one
+of ssoxy's rotations and logged out after two. With single sign-on, logging in again is often just
+a redirect through your identity provider.
+
+Until the browser is logged out this way, it and ssoxy share one Grafana session, and signing out
+in the browser signs ssoxy out too. Once the browser logs in again, they hold separate sessions:
+signing out in the browser no longer ends ssoxy's access, which lasts until ssoxy exits, Grafana's
+session lifetime runs out, or you revoke it under Profile > Sessions.
 
 ## When the session expires
 

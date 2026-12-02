@@ -77,3 +77,45 @@ fn login_open_once_dedupes_within_cooldown() {
     std::fs::write(&file, (now - 120).to_string()).unwrap();
     assert!(open_once(&target, Some(dir.path()), true, || {}));
 }
+
+#[test]
+fn grafana_s_rotation_answer_and_where_to_rotate() {
+    use ssoxy_core::expiry::detect::{grafana_rotate_path, grafana_wants_rotation};
+    // Grafana 13's answer to an API call whose session token is due for rotation.
+    let rotate = br#"{"extra":null,"message":"Unauthorized","messageId":"session.token.rotate","statusCode":401,"traceID":""}"#;
+    assert!(grafana_wants_rotation(rotate, None));
+    assert!(grafana_wants_rotation(rotate, Some("identity")));
+    // Gzipped, as Grafana sends it to a client that takes gzip.
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gzip, rotate).unwrap();
+    let gzip = gzip.finish().unwrap();
+    assert!(grafana_wants_rotation(&gzip, Some("GZIP")));
+    assert!(!grafana_wants_rotation(&gzip, None));
+    assert!(!grafana_wants_rotation(rotate, Some("br")), "not brotli");
+    for other in [&br#"{"message":"Unauthorized"}"#[..], b"Unauthorized", b""] {
+        assert!(!grafana_wants_rotation(other, None), "{other:?}");
+    }
+    // Under the sub path the call was made at: everything before its first `api` or `apis` segment.
+    for (call, want) in [
+        ("/api/search?query=x", "/api/user/auth-tokens/rotate"),
+        (
+            "/grafana/api/search",
+            "/grafana/api/user/auth-tokens/rotate",
+        ),
+        (
+            "/grafana/apis/dashboard.grafana.app/v1/x",
+            "/grafana/api/user/auth-tokens/rotate",
+        ),
+        (
+            "/g/api/datasources/proxy/uid/p/api/v1/query",
+            "/g/api/user/auth-tokens/rotate",
+        ),
+        ("/apiary/api/user", "/apiary/api/user/auth-tokens/rotate"),
+        (
+            "/tools/grafana/api",
+            "/tools/grafana/api/user/auth-tokens/rotate",
+        ),
+    ] {
+        assert_eq!(grafana_rotate_path(call), want, "{call}");
+    }
+}

@@ -294,7 +294,7 @@ Chromium reads. Every service has a memory and CPU cap; together they stay under
 | `dex` | The IdP, with static password users: `lab@lab.test`, and `long@lab.test` for Argo CD's split token, both with `password` |
 | `oauth2-proxy`, `valkey` | The identity-aware proxy standing in for Google IAP, with its sessions in Valkey so signing out revokes them |
 | `grafana-iap` | Grafana behind the IAP stand-in, signing users in from the IAP's JWT header (`auth.jwt`) |
-| `grafana` | Grafana with its own SSO login: generic OAuth against Dex, so the session is `grafana_session` |
+| `grafana` | Grafana with its own SSO login, under the sub path `/grafana`: generic OAuth against Dex, so the session is `grafana_session` |
 | `prometheus` | A datasource with real data for both Grafanas, which also have a TestData datasource and an "SSO lab" dashboard |
 | `client` | Chromium, `ssoxy-cookies`, `mcp-grafana` 2.4.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), and `client/lab.mjs`, which drives Chromium over CDP and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
 
@@ -336,12 +336,12 @@ database, which Chromium writes about 30 seconds after a change. Then it starts 
   logged in. What the default startup does after the restart is recorded, not checked.
 - `sso-rotation-browser-closed` and `sso-rotation-browser-open` are slow (about 5 minutes each), so
   they run only when named. The `grafana` service rotates its session token every 2 minutes,
-  Grafana's minimum. The first closes the browser and calls through ssoxy across two rotation
-  intervals, then checks whether the browser is still logged in; the second keeps the browser on a
-  Grafana dashboard while ssoxy calls every 20 seconds. The second passes. The first fails today:
-  only Grafana's web page rotates the token, so once the interval passes, ssoxy's calls get a 401
-  `session.token.rotate` although the session is still valid.
-  <!-- TODO: say it passes once https://github.com/felipecrs/ssoxy/issues/27 is fixed. -->
+  Grafana's minimum, and leaves the rotating to the client: once the interval passes, API calls get
+  a 401 `session.token.rotate`. The first closes the browser and calls through ssoxy across two
+  rotation intervals, so ssoxy must rotate the token itself each time; then it records whether the
+  browser is still logged in. The second keeps the browser on a Grafana dashboard while ssoxy calls
+  every 20 seconds, so both rotate, each turning the other's token into the previous one. Both must
+  keep working, and it counts each one's rotations.
 
 A scenario still running after 5 minutes (15 for the slow ones) fails and ends the run, so a hang
 still leaves the lab's logs.
