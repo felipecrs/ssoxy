@@ -20,7 +20,7 @@ ssoxy ships as one binary per method (see [Install](#install)). The cookie-datab
 `ssoxy-cookies`, is the friendly default. Install it with [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'
+mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies
 ```
 
 Name the site, the browser to read, and an environment variable for the token, then give
@@ -277,33 +277,37 @@ on your machine, and your environment's security software may object to one whil
 alone. `ssoxy-cookies` (read the browser's cookie store directly) is the friendly default; the six
 methods are listed [below](#methods).
 
-[mise](https://mise.jdx.dev) is the primary path. Its github backend picks the release asset whose
-name contains the `matching` substring, per OS and architecture.
+[mise](https://mise.jdx.dev) (2026.9.16 or later) is the primary path, through its
+[packslip backend](https://mise.jdx.dev/dev-tools/backends/packslip.html). Every release since
+v0.3.1 publishes a signed [packslip](https://packslip.dev) per method: a manifest of that method's builds, signed by
+this repository's release workflow. Before installing, mise checks that signature against this
+repository, picks the build for your OS and architecture, and checks the download's digest. Each
+method is its own packslip project, `github.com/felipecrs/ssoxy/<method>`.
 
 For one method:
 
 ```sh
-mise use -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'
+mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies
 ```
 
-For several at once, use a `mise.toml`. You cannot repeat the `github:felipecrs/ssoxy` tools key, so
-give each method an alias and point every alias at the same source with its own `matching`:
+For several, list each one in a `mise.toml`:
 
 ```toml
-[alias]
-ssoxy-cookies = "github:felipecrs/ssoxy"
-ssoxy-devtools = "github:felipecrs/ssoxy"
-ssoxy-browser = "github:felipecrs/ssoxy"
-ssoxy-extension = "github:felipecrs/ssoxy"
 [tools]
-ssoxy-cookies = { version = "latest", matching = "ssoxy-cookies" }
-ssoxy-devtools = { version = "latest", matching = "ssoxy-devtools" }
-ssoxy-browser = { version = "latest", matching = "ssoxy-browser" }
-ssoxy-extension = { version = "latest", matching = "ssoxy-extension" }
+"packslip:github.com/felipecrs/ssoxy/ssoxy-cookies" = "latest"
+"packslip:github.com/felipecrs/ssoxy/ssoxy-devtools" = "latest"
+"packslip:github.com/felipecrs/ssoxy/ssoxy-browser" = "latest"
+"packslip:github.com/felipecrs/ssoxy/ssoxy-extension" = "latest"
+"packslip:github.com/felipecrs/ssoxy/ssoxy-ui" = "latest"
+"packslip:github.com/felipecrs/ssoxy/ssoxy-capture" = "latest"
 ```
 
-`ssoxy-ui` and `ssoxy-capture` are left out above. Add them the same way, for example with an
-`ssoxy-ui` alias and an `ssoxy-ui = { version = "latest", matching = "ssoxy-ui" }` entry.
+`latest` skips a release for its first 24 hours (mise's `minimum_release_age`). To install a newer
+one sooner, name its version: `mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies@X.Y.Z`.
+
+If you installed an earlier release through mise's github backend, remove that entry first so two
+tools don't provide the same command, for example
+`mise unuse -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'`.
 
 With Cargo, from source, name the method's crate:
 
@@ -311,14 +315,14 @@ With Cargo, from source, name the method's crate:
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
 
-Each release asset ships a build-provenance attestation and a `SHA256SUMS` file; see
-[SECURITY.md](SECURITY.md#release-integrity) to verify a download.
+Each release asset also ships a build-provenance attestation and a `SHA256SUMS` file; see
+[SECURITY.md](SECURITY.md#release-integrity) to verify a download by hand.
 
 ### Methods
 
 Each method borrows the session a different way, with different trade-offs in reliability and in
-what it does on your machine, and each is its own binary. The release packages all of them, so
-`matching=` picks the one you want:
+what it does on your machine, and each is its own binary and its own packslip project, so the name
+after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
 
 - `ssoxy-cookies` (default): read and decrypt the browser's own cookie store.
 - `ssoxy-extension`: a browser extension and a small native helper hand the cookies over.
