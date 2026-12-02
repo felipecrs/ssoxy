@@ -155,10 +155,11 @@ jobs:
             printf '%s\n' "$newest" GLIBC_2.28 | sort -VC
             "target/${{ matrix.target }}/release/$bin" --version
           done
-      # Ad-hoc sign the macOS method binaries so each has a designated requirement. Without a Developer
-      # ID certificate this is the most ssoxy can do, and the requirement is the one build's hash, so
-      # the macOS Keychain prompt recurs after each update, as SECURITY.md documents. The signature is
-      # embedded in the binary and survives the tarball.
+      # Ad-hoc sign the macOS method binaries so each has a designated requirement. The Keychain prompt
+      # doesn't depend on it: rookie-cookies reads the browser's key through /usr/bin/security. A
+      # self-signed identity wouldn't keep a Keychain grant across updates either, because macOS also
+      # ties it to each build's cdhash; only a Developer ID would (SECURITY.md, "macOS Keychain
+      # prompts"). The signature is embedded in the binary and survives the tarball.
       - name: Ad-hoc sign the macOS binaries
         if: runner.os == 'macOS'
         shell: bash

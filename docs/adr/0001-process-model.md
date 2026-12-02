@@ -42,14 +42,14 @@ has logged in it works without a restart.
 - macOS Keychain prompts. On macOS, Chromium encrypts cookies with AES-128-CBC and a key from
   the login Keychain ("Chrome Safe Storage" and similar), and each new program that reads the key
   gets an Allow / Always Allow prompt. A wrapper started per command would prompt on every
-  run unless Always Allow sticks. Developer reports (Apple's documentation does not cover
-  it) agree that Always Allow is tied to the program's designated requirement. An ad-hoc
-  signature's requirement is the hash of one build, so each rebuild or update prompts again.
-  A stable signing identity, even a self-signed one, keeps the requirement across updates,
-  so one Always Allow lasts. That holds only if the key is read in-process through
-  Security.framework, which is what `rookie-cookies` does; shelling out to `/usr/bin/security`
-  would grant every caller of that tool. The prompt is therefore a release-signing problem,
-  and a daemon would not solve it any better.
+  run unless Always Allow sticks. Corrected 2026-12-02: this point first said `rookie-cookies`
+  reads the key in-process and that a self-signed identity would make one Always Allow last.
+  Neither holds. `rookie-cookies` runs `/usr/bin/security`, so Always Allow goes to that Apple
+  tool. It lasts across ssoxy updates, and it also lets any process of the user read the key.
+  An in-process read would scope the grant to ssoxy, but for code without a Developer ID,
+  self-signed included, macOS pins the grant to each build's hash, so every update would ask
+  again ([SECURITY.md](../../SECURITY.md#macos-keychain-prompts)). How the key is read and how
+  releases are signed decide this. A daemon is replaced on update too, so it would not do better.
 - Several wrappers at once. A user can run five or more wrapped servers against the same
   site, and one expiry must not open five browser tabs. ssoxy dedupes login pages per site
   with a timestamp file in the OS cache directory (`src/expiry/login.rs`, `open_once`),
