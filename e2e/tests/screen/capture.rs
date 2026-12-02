@@ -95,6 +95,8 @@ fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
         "{\"via\":\"proxy\"}",
     ]);
     let started = std::time::Instant::now();
+    #[cfg(windows)]
+    let since = super::history_check_start();
     let out = Command::new(&bin)
         .args(&args)
         .env("SSOXY_TOKEN", "e2e-token")
@@ -110,6 +112,8 @@ fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
         "--- probe stdout ({capture_path}) ---\n{}",
         String::from_utf8_lossy(&out.stdout)
     );
+    #[cfg(windows)]
+    super::assert_history_clean(since, &out.stderr);
     out
 }
 
