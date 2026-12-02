@@ -159,7 +159,10 @@ elsewhere. With the packslip CLI you can check a download by hand; the flags mak
 manifest signed by any other repository:
 
 ```sh
-packslip verify packslip.ssoxy-cookies.sigstore.json   --source-repository https://github.com/felipecrs/ssoxy   --issuer https://token.actions.githubusercontent.com   --artifact ssoxy-cookies-x86_64-unknown-linux-gnu.tar.gz
+packslip verify packslip.ssoxy-cookies.sigstore.json \
+  --source-repository https://github.com/felipecrs/ssoxy \
+  --issuer https://token.actions.githubusercontent.com \
+  --artifact ssoxy-cookies-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 Then check that its `ok:` line names `github.com/felipecrs/ssoxy/ssoxy-cookies` and the version you

@@ -277,9 +277,9 @@ on your machine, and your environment's security software may object to one whil
 alone. `ssoxy-cookies` (read the browser's cookie store directly) is the friendly default; the six
 methods are listed [below](#methods).
 
-[mise](https://mise.jdx.dev) (2026.9.10 or later) is the primary path, through its
-[packslip backend](https://mise.jdx.dev/dev-tools/backends/packslip.html). Every release publishes a
-signed [packslip](https://packslip.dev) per method: a manifest of that method's builds, signed by
+[mise](https://mise.jdx.dev) (2026.9.16 or later) is the primary path, through its
+[packslip backend](https://mise.jdx.dev/dev-tools/backends/packslip.html). Every release since
+v0.3.1 publishes a signed [packslip](https://packslip.dev) per method: a manifest of that method's builds, signed by
 this repository's release workflow. Before installing, mise checks that signature against this
 repository, picks the build for your OS and architecture, and checks the download's digest. Each
 method is its own packslip project, `github.com/felipecrs/ssoxy/<method>`.
@@ -304,6 +304,10 @@ For several, list each one in a `mise.toml`:
 
 `latest` skips a release for its first 24 hours (mise's `minimum_release_age`). To install a newer
 one sooner, name its version: `mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies@X.Y.Z`.
+
+If you installed an earlier release through mise's github backend, remove that entry first so two
+tools don't provide the same command, for example
+`mise unuse -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'`.
 
 With Cargo, from source, name the method's crate:
 
