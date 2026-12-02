@@ -3009,7 +3009,7 @@ name = "ssoxy-browser"
 version = "0.0.0-development"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "futures-util",
@@ -3077,7 +3077,7 @@ name = "ssoxy-core"
 version = "0.0.0-development"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "cookie_store",
