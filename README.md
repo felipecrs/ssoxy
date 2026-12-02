@@ -107,6 +107,9 @@ server on first use and runs it, as `npx` or `uvx` would (`mise x pipx:<package>
 servers). On Windows it also avoids a problem: `npx` is a `.cmd` script there, and ssoxy
 starts commands directly, which only finds `.exe` files by name.
 
+Verified configurations for specific servers, with what to expect from each:
+[Grafana](docs/mcp-servers/grafana.md).
+
 Some apps refuse cookie-only calls to their API, for example by answering anything under
 their API path without an `Authorization` header with an empty result. ssoxy cannot help with
 those, because it sends only your cookies.
