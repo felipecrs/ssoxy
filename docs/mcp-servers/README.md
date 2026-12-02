@@ -10,6 +10,9 @@ MCP host configs for servers tested through `ssoxy-cookies` against a running ap
 - [Jenkins](jenkins.md): mcp-jenkins lists jobs and starts builds.
 - [Prometheus](prometheus.md): prometheus-mcp-server runs PromQL queries.
 
+To run one of them under MCPProxy, see [Run ssoxy under MCPProxy](../mcpproxy.md) for the settings
+it needs there.
+
 ## Known not to work
 
 - SonarSource's [sonarqube-mcp-server](https://github.com/SonarSource/sonarqube-mcp-server)

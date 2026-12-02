@@ -127,6 +127,10 @@ lists the ones known not to work.
 Verified configurations for specific servers, with what to expect from each:
 [Argo CD](docs/mcp-servers/argocd.md) and [Grafana](docs/mcp-servers/grafana.md).
 
+To keep servers running in the background under [MCPProxy](https://mcpproxy.app), see
+[docs/mcpproxy.md](docs/mcpproxy.md). ssoxy needs Docker isolation turned off there, and a few
+environment variables passed on.
+
 Some apps refuse cookie-only calls to their API, for example by answering anything under
 their API path without an `Authorization` header with an empty result. ssoxy cannot help with
 those, because it sends only your cookies.
