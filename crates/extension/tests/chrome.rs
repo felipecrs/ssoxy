@@ -1,0 +1,210 @@
+//! End-to-end test of the extension method in a real browser: the extension that `install` writes,
+//! loaded into Chrome on a throwaway profile, reached through the native messaging host `install`
+//! registers, against the fake upstream from core's test harness. It needs Chrome and runs only when
+//! `SSOXY_REQUIRE_BROWSER` is set (as it is in CI). It also checks that the extension reconnects by
+//! itself once a missing host appears. On Windows the registration is the user's own
+//! `HKCU` key and the extension goes to `%LOCALAPPDATA%\ssoxy`, so there the test refuses to run if
+//! ssoxy is already set up for any browser, and removes both when it ends.
+use serde_json::{Value, json};
+use ssoxy_cdp as cdp;
+use ssoxy_core::{config::BrowserKind, testkit as common};
+use ssoxy_extension::EXTENSION_ID;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-extension");
+
+/// `ssoxy-extension <args>`, keeping what it writes in `home` where the OS allows it.
+fn ssoxy(home: &Path, args: &[&str]) -> Output {
+    Command::new(BIN)
+        .args(args)
+        .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+        .env("SSOXY_STATE_DIR", home)
+        .env("XDG_CONFIG_HOME", home) // Linux: the host manifest
+        .env("XDG_DATA_HOME", home) // Linux: the extension
+        .env("HOME", home) // macOS: both
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn ssoxy-extension")
+}
+
+/// The profile whose `NativeMessagingHosts` directory the browser reads, the host manifest that
+/// `install` writes, and the extension's directory.
+fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let manifest = Path::new("NativeMessagingHosts").join("io.github.felipecrs.ssoxy.json");
+    #[cfg(target_os = "linux")]
+    let (profile, extension) = (home.join("google-chrome"), home.join("ssoxy/extension"));
+    #[cfg(target_os = "macos")]
+    let (profile, extension) = {
+        let support = home.join("Library/Application Support");
+        (
+            support.join("Google/Chrome"),
+            support.join("ssoxy/extension"),
+        )
+    };
+    #[cfg(unix)]
+    let manifest = profile.join(manifest);
+    #[cfg(windows)]
+    let (profile, manifest, extension) = {
+        let key = r"HKCU\Software\Google\Chrome\NativeMessagingHosts\io.github.felipecrs.ssoxy";
+        let ssoxy =
+            Path::new(&std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("ssoxy");
+        let taken = Command::new("reg").args(["query", key]).output().unwrap();
+        // Any browser's manifest would change what `run` says, and they all share the extension.
+        let used = ["chrome", "edge", "brave", "chromium", "extension"].map(|d| ssoxy.join(d));
+        assert!(
+            !taken.status.success() && !used.iter().any(|d| d.exists()),
+            "refusing to replace your own ssoxy setup ({key} or {}); run `ssoxy-extension \
+             uninstall --browser <browser>` for each browser first",
+            ssoxy.display()
+        );
+        let manifest = ssoxy.join("chrome").join(manifest);
+        (home.join("profile"), manifest, ssoxy.join("extension"))
+    };
+    (profile, manifest, extension)
+}
+
+/// Undoes `install` when the test ends, also when it fails: first the host manifest the test hid
+/// at `hidden`, then the rest.
+struct Uninstall<'a> {
+    home: &'a Path,
+    hidden: PathBuf,
+}
+
+impl Drop for Uninstall<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.hidden);
+        ssoxy(self.home, &["uninstall", "--browser", "chrome"]);
+    }
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+#[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn run_gets_the_cookies_from_the_extension_in_chrome() {
+    if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+        eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+        return;
+    }
+    let exe = cdp::executable(BrowserKind::Chrome).unwrap_or_else(|e| panic!("{e:#}"));
+    let home = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let endpoint = home.path().join("host.sock").into_os_string();
+    #[cfg(windows)]
+    let endpoint = format!(
+        r"\\.\pipe\ssoxy-test-{}",
+        home.path().file_name().unwrap().to_string_lossy()
+    );
+    // A private endpoint, never a real host's. The browser hands its environment to the host.
+    // SAFETY: the only test in this binary, before it starts any thread or process.
+    unsafe { std::env::set_var("SSOXY_ENDPOINT", &endpoint) };
+
+    let (profile, host_manifest, extension) = paths(home.path());
+    let hidden = host_manifest.with_extension("hidden");
+    let out = ssoxy(home.path(), &["install", "--browser", "chrome"]);
+    let _uninstall = Uninstall {
+        home: home.path(),
+        hidden: hidden.clone(),
+    };
+    assert!(out.status.success(), "install: {}", text(&out.stderr));
+    // A user allows the site from the extension's popup, behind a browser prompt this test cannot
+    // click. An unpacked extension gets the host permissions its manifest requires without one.
+    let manifest = extension.join("manifest.json");
+    let mut m: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    m["host_permissions"] = json!(["http://127.0.0.1/*"]);
+    std::fs::write(&manifest, m.to_string()).unwrap();
+    // The extension loads while its host is missing, as when an upgrade removed it.
+    std::fs::rename(&host_manifest, &hidden).unwrap();
+
+    let flags = ["--headless", "--enable-unsafe-extension-debugging"];
+    let mut browser = cdp::Browser::launch(&exe, &profile, &flags).unwrap();
+    let wait = Duration::from_secs(30);
+    let loaded = browser
+        .session
+        .call(
+            "Extensions.loadUnpacked",
+            json!({ "path": extension }),
+            wait,
+        )
+        .unwrap();
+    assert_eq!(
+        loaded["id"], EXTENSION_ID,
+        "the manifest's key fixes the ID that the host manifest allows"
+    );
+    let up = common::start();
+    let target = up.origin();
+    let cookie = json!({ "name": "session", "value": "from-chrome", "url": target });
+    browser
+        .session
+        .call("Storage.setCookies", json!({ "cookies": [cookie] }), wait)
+        .unwrap();
+
+    let env = format!("SSOXY_PROBE_URL={target}");
+    #[rustfmt::skip]
+    let run = [
+        "run", &target, "--no-open", "--token-env", "SSOXY_TOKEN", "--env", &env,
+        "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN", "--path", "/echo",
+    ];
+    let out = ssoxy(home.path(), &run);
+    assert_eq!(out.status.code(), Some(70));
+    assert!(
+        text(&out.stderr).contains("host is not installed"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    // Let the service worker start and fail to reach the missing host before it comes back.
+    let started = Instant::now();
+    while !browser
+        .session
+        .call("Target.getTargets", json!({}), wait)
+        .unwrap()["targetInfos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["type"] == "service_worker" && t["url"].as_str().unwrap().contains(EXTENSION_ID))
+    {
+        assert!(
+            started.elapsed() < wait,
+            "the extension's service worker never started"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    std::fs::rename(&hidden, &host_manifest).unwrap();
+    let out = ssoxy(home.path(), &run);
+    assert!(
+        text(&out.stderr).contains("could not reach the ssoxy browser extension"),
+        "nothing connects until the extension retries: {}",
+        text(&out.stderr)
+    );
+
+    // The extension's alarm retries within a minute; run fails fast until then.
+    let restored = Instant::now();
+    let out = loop {
+        let out = ssoxy(home.path(), &run);
+        if out.status.success() || restored.elapsed() > Duration::from_secs(90) {
+            break out;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    assert!(
+        out.status.success(),
+        "run: {}\nbrowser: {}",
+        text(&out.stderr),
+        browser.stderr_tail()
+    );
+    eprintln!(
+        "reconnected {:?} after the host came back",
+        restored.elapsed()
+    );
+    let stdout = text(&out.stdout);
+    let body = stdout.split_once("\n\n").expect("probe output").1;
+    let echo: Value = serde_json::from_str(body.trim()).unwrap();
+    assert_eq!(echo["cookie"], "session=from-chrome");
+    browser.close();
+}

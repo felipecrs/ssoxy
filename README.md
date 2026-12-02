@@ -415,6 +415,59 @@ after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
 [ADR 0005](docs/adr/0005-per-method-binaries.md) records why ssoxy is a workspace of per-method
 binaries and how a method plugs in.
 
+## Set up the extension method
+
+`ssoxy-extension` gets the cookies from your running browser through a small companion extension,
+so it works while the browser is open, including Chrome and Edge on Windows, whose cookie store
+`ssoxy-cookies` cannot read. The extension is not in a web store yet, so you load it unpacked, once
+per browser profile:
+
+1. Install `ssoxy-extension` as shown in [Install](#install).
+2. Write the extension and register the native messaging host, the part of `ssoxy-extension` that
+   the browser starts to talk to the extension. `--browser` takes `chrome`, `edge`, `brave` or
+   `chromium`:
+
+   ```sh
+   ssoxy-extension install --browser chrome
+   ```
+
+   It writes the extension to `%LOCALAPPDATA%\ssoxy\extension` on Windows,
+   `~/Library/Application Support/ssoxy/extension` on macOS and `~/.local/share/ssoxy/extension` on
+   Linux, and prints the steps below with the exact folder. A browser installed as a snap or a
+   Flatpak, like Ubuntu's Chromium, can't start a native messaging host outside its sandbox
+   ([LP: #2052343](https://bugs.launchpad.net/ubuntu/+source/chromium-browser/+bug/2052343)), so
+   this method doesn't work with one. ssoxy hasn't been tested with them.
+3. Open `chrome://extensions` (`edge://extensions` in Edge, `brave://extensions` in Brave), turn on
+   Developer mode, click "Load unpacked" and choose that folder. The folder picker may hide it:
+   paste the path into its address bar (Cmd+Shift+G on macOS). The extension shows up as ssoxy, ID
+   `mgdfnbnppokoknjioeopghebffgomfjk`.
+4. Open the site in that browser, click the ssoxy icon in the toolbar (it starts under the puzzle
+   piece) and allow the site. If the site keeps its session cookie on a parent domain, allow that
+   domain too; the popup lists them.
+5. Run your command as with any other method:
+
+   ```sh
+   ssoxy-extension run https://app.example.org --token-env APP_TOKEN -- some-mcp-server --url https://app.example.org
+   ```
+
+The popup says whether ssoxy is connected. Only one browser profile can serve ssoxy at a time. When
+the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
+within a minute of the fix.
+
+To update the extension after an upgrade, run `ssoxy-extension install --browser <browser>` again
+and click the extension's reload button on the extensions page. The host itself keeps working
+across mise upgrades, because the registration points at mise's `global` or `latest` link and not
+at one version's folder. If the program the browser starts is gone, `ssoxy-extension run` says so and
+prints the command that repairs it. `ssoxy-extension uninstall --browser <browser>` removes the
+registration, and the extension's folder once no browser is registered.
+
+Companies can turn this method off by policy: Developer mode on the extensions page
+([`ExtensionDeveloperModeSettings`](https://chromeenterprise.google/policies/#ExtensionDeveloperModeSettings)),
+user-level native messaging hosts
+([`NativeMessagingUserLevelHosts`](https://chromeenterprise.google/policies/#NativeMessagingUserLevelHosts)),
+or this one host (`NativeMessagingBlocklist`). See
+[ADR 0002](docs/adr/0002-browser-extension.md) for the design.
+
 ## Development
 
 The toolchain and tasks are in `mise.toml`:

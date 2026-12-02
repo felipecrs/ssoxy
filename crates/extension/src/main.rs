@@ -22,10 +22,14 @@ enum Command {
     Run(RunArgs),
     /// Print the names (never values) of the cookies the extension would send to TARGET.
     Cookies(CookiesCmd),
-    /// Register the native messaging host so a browser can start it. Run once per browser.
-    InstallNativeHost(HostArgs),
-    /// Remove the native messaging host registration for a browser.
-    UninstallNativeHost(HostArgs),
+    /// Write the ssoxy extension for a browser to load, and register the native messaging host that
+    /// browser starts. Run once per browser, and again after an upgrade to update the extension.
+    #[command(alias = "install-native-host")]
+    Install(HostArgs),
+    /// Remove a browser's native messaging host registration, and the extension's files once no
+    /// browser is registered.
+    #[command(alias = "uninstall-native-host")]
+    Uninstall(HostArgs),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
     Probe(ProbeArgs),
@@ -63,8 +67,8 @@ fn dispatch(cli: Cli) -> Result<u8> {
             run,
             Arc::new(ExtensionSource),
         )),
-        Command::InstallNativeHost(args) => install(args),
-        Command::UninstallNativeHost(args) => uninstall(args),
+        Command::Install(args) => install(args),
+        Command::Uninstall(args) => uninstall(args),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }
