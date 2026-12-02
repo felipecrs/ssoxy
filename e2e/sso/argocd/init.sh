@@ -21,9 +21,10 @@ sed 's#https://127.0.0.1:6443#https://argocd-k3s:6443#' /kube/k3s.yaml >/kube/co
 export KUBECONFIG=/kube/config
 wait_for 'kubectl get --raw /readyz >/dev/null 2>&1'
 
+# Fetched from GitHub, so retried like the waits above.
 base=https://raw.githubusercontent.com/argoproj/argo-cd/$version/manifests/crds
 for crd in application appproject applicationset; do
-  kubectl apply --server-side -f "$base/$crd-crd.yaml" >/dev/null
+  wait_for "kubectl apply --server-side -f $base/$crd-crd.yaml >/dev/null"
 done
 kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
@@ -90,7 +91,8 @@ spec:
   project: default
   source:
     repoURL: https://github.com/argoproj/argocd-example-apps
-    targetRevision: HEAD
+    # The repository's master on 2026-05-19, so its changes can't break the lab.
+    targetRevision: 8088f4c0d970abb09e250248cc97e35623447cb5
     path: guestbook
   destination:
     server: https://kubernetes.default.svc
