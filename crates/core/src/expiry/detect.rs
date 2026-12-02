@@ -56,10 +56,23 @@ pub fn judge(o: &Observed) -> Verdict {
     }
 }
 
-/// Whether a 401's JSON body is Grafana's `session.token.rotate`: the session is valid, but its
-/// token is due for rotation, which only Grafana's web page does
+/// Whether a 401's body, as sent with `content_encoding`, is Grafana's `session.token.rotate`: the
+/// session is valid, but its token is due for rotation, which only Grafana's web page does
 /// (`public/app/core/services/backend_srv.ts`, `rotateToken()`).
-pub fn grafana_wants_rotation(body: &[u8]) -> bool {
+pub fn grafana_wants_rotation(body: &[u8], content_encoding: Option<&str>) -> bool {
+    let mut plain = Vec::new();
+    let body = match content_encoding.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("identity") => body,
+        // Grafana gzips its answers for a client that takes gzip, as Go's mcp-grafana does.
+        Some("gzip" | "x-gzip") => {
+            use std::io::Read;
+            let mut unzip = flate2::read::GzDecoder::new(body).take(64 * 1024);
+            let _ = unzip.read_to_end(&mut plain);
+            &plain
+        }
+        // shortcut: gzip is all Grafana and Go's client use; decode others if a front end sends them.
+        Some(_) => return false,
+    };
     serde_json::from_slice::<serde_json::Value>(body)
         .is_ok_and(|v| v["messageId"] == "session.token.rotate")
 }

@@ -82,10 +82,18 @@ fn login_open_once_dedupes_within_cooldown() {
 fn grafana_s_rotation_answer_and_where_to_rotate() {
     use ssoxy_core::expiry::detect::{grafana_rotate_path, grafana_wants_rotation};
     // Grafana 13's answer to an API call whose session token is due for rotation.
-    let rotate = br#"{"message":"Unauthorized","messageId":"session.token.rotate","statusCode":401,"traceID":""}"#;
-    assert!(grafana_wants_rotation(rotate));
+    let rotate = br#"{"extra":null,"message":"Unauthorized","messageId":"session.token.rotate","statusCode":401,"traceID":""}"#;
+    assert!(grafana_wants_rotation(rotate, None));
+    assert!(grafana_wants_rotation(rotate, Some("identity")));
+    // Gzipped, as Grafana sends it to a client that takes gzip.
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gzip, rotate).unwrap();
+    let gzip = gzip.finish().unwrap();
+    assert!(grafana_wants_rotation(&gzip, Some("GZIP")));
+    assert!(!grafana_wants_rotation(&gzip, None));
+    assert!(!grafana_wants_rotation(rotate, Some("br")), "not brotli");
     for other in [&br#"{"message":"Unauthorized"}"#[..], b"Unauthorized", b""] {
-        assert!(!grafana_wants_rotation(other), "{other:?}");
+        assert!(!grafana_wants_rotation(other, None), "{other:?}");
     }
     // Under the sub path the call was made at: everything before its first `api` or `apis` segment.
     for (call, want) in [

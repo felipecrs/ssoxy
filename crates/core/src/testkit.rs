@@ -211,18 +211,27 @@ async fn serve(
                     .unwrap()
             }
         }
+        // Its 401 is gzipped for a client that takes gzip, as Grafana's is.
         (&Method::GET, p) if p.starts_with("/grafana/api") => {
             let cookie = h(&req, header::COOKIE);
-            match cookie.contains("grafana_session=fresh") {
-                true => body(StatusCode::OK, &serde_json::json!({ "cookie": cookie }).to_string()),
-                false => Response::builder()
-                    .status(StatusCode::UNAUTHORIZED)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Full::new(Bytes::from(
-                        r#"{"message":"Unauthorized","messageId":"session.token.rotate","statusCode":401}"#,
-                    )))
-                    .unwrap(),
+            if cookie.contains("grafana_session=fresh") {
+                return Ok(body(
+                    StatusCode::OK,
+                    &serde_json::json!({ "cookie": cookie }).to_string(),
+                ));
             }
+            let rotate = r#"{"message":"Unauthorized","messageId":"session.token.rotate"}"#;
+            let mut resp = Response::builder()
+                .status(StatusCode::UNAUTHORIZED)
+                .header(header::CONTENT_TYPE, "application/json");
+            if !h(&req, header::ACCEPT_ENCODING).contains("gzip") {
+                return Ok(resp.body(Full::new(Bytes::from(rotate))).unwrap());
+            }
+            let mut gzip =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            std::io::Write::write_all(&mut gzip, rotate.as_bytes())?;
+            resp = resp.header(header::CONTENT_ENCODING, "gzip");
+            resp.body(Full::new(Bytes::from(gzip.finish()?))).unwrap()
         }
         // A login that a real browser performs in the `--devtools` tests: one session cookie
         // (gone after a restart unless the browser restores the session) and one persistent.

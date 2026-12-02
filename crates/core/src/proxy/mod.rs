@@ -353,7 +353,8 @@ async fn handle<U: Upstream>(
             {
                 body.extend(frame.into_data().unwrap_or_default());
             }
-            if detect::grafana_wants_rotation(&body) {
+            let encoding = resp.headers.get(header::CONTENT_ENCODING);
+            if detect::grafana_wants_rotation(&body, encoding.and_then(|v| v.to_str().ok())) {
                 rotated = true;
                 if rotate(&state, &request, sent).await {
                     continue;
@@ -954,11 +955,13 @@ mod tests {
         (proxy, dir, site)
     }
 
-    /// The status and body the command gets for `GET path` through `proxy`.
+    /// The status and body the command gets for `GET path` through `proxy`, asking for gzip as
+    /// Go's HTTP client does.
     async fn get(proxy: &Proxy, path: &str) -> (u16, String) {
         let resp = client()
             .get(format!("http://127.0.0.1:{}{path}", proxy.port))
             .bearer_auth("s3cret")
+            .header(header::ACCEPT_ENCODING, "gzip")
             .send()
             .await
             .unwrap();
