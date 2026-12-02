@@ -39,10 +39,11 @@ picks it by installing it, and ssoxy never falls back from one source to another
   directory, or a named pipe whose ACL names only that user. The socket goes under
   `/run/user/<uid>` when the user owns that directory, as the XDG spec requires (older WSL versions
   mounted one owned by UID 1000 there for every user, [microsoft/WSL#9025](https://github.com/microsoft/WSL/issues/9025)),
-  and under the cache directory otherwise. It never follows `XDG_RUNTIME_DIR`: the browser that
-  starts the host and the program that runs ssoxy can have different environments, and both must
-  find the same socket. `run` also tries the cache directory, where a host started before
-  `/run/user/<uid>` existed listens. `ssoxy-extension run` connects, sends the
+  and under the cache directory in the home directory otherwise. It follows neither
+  `XDG_RUNTIME_DIR` nor `XDG_CACHE_HOME`: the browser that starts the host and the program that
+  runs ssoxy can have different environments, and both must find the same socket. `run` also
+  tries the cache directory, where a host started before `/run/user/<uid>` existed listens, and
+  a new host checks both before it listens. `ssoxy-extension run` connects, sends the
   target URL, and gets back what `chrome.cookies.getAll` returned, which goes through the
   same RFC 6265 selection and jar as the database path.
 - The extension is built into the binary, so a release needs nothing else.
@@ -57,7 +58,9 @@ picks it by installing it, and ssoxy never falls back from one source to another
   default ([mise upgrade](https://mise.jdx.dev/cli/upgrade.html)), which would break the
   registration. It tries `global` first, which follows the version `mise use -g` selects
   ([jdx/mise#14271](https://github.com/jdx/mise/pull/14271), mise 2026.10.8), the one
-  `ssoxy-extension run` gets in a terminal, then `latest`, the newest installed.
+  `ssoxy-extension run` gets in a terminal, then `latest`, the newest installed. Only links in
+  mise's `installs/<tool>/` directory count: another user who can write next to a link elsewhere,
+  such as in `/tmp`, could later point it at their own program.
   When the registered program is gone anyway, `run` says so and prints the `install` command that
   repairs it.
 - The manifest has a fixed `key`, so the extension has the same ID wherever it is loaded and

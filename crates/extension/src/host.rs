@@ -1,7 +1,7 @@
 //! The native messaging host. The browser starts it when the extension connects and stops it when
 //! the extension disconnects. It sends the extension `{ready}` once it listens, or `{error}` when it
 //! cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
-use crate::{encode, endpoint, frame_len};
+use crate::{encode, frame_len};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
@@ -158,20 +158,25 @@ struct Listener(tokio::net::UnixListener);
 impl Listener {
     fn bind() -> Result<Self> {
         use std::{fs, os::unix::fs::PermissionsExt};
-        let path = endpoint()?;
+        let paths = crate::endpoints()?;
+        let path = &paths[0];
         let dir = path.parent().context("the socket path has no directory")?;
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         // Only this user may reach the socket, whatever mode the directory had before.
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
             .with_context(|| format!("making {} private", dir.display()))?;
-        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+        // Also where a host that started before /run/user/<uid> existed listens.
+        if paths
+            .iter()
+            .any(|p| std::os::unix::net::UnixStream::connect(p).is_ok())
+        {
             anyhow::bail!(ALREADY_SERVED);
         }
         // A socket file left by a host that was killed.
-        let _ = fs::remove_file(&path);
-        let listener = tokio::net::UnixListener::bind(&path)
+        let _ = fs::remove_file(path);
+        let listener = tokio::net::UnixListener::bind(path)
             .with_context(|| format!("listening on {}", path.display()))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         Ok(Self(listener))
     }
 
@@ -191,7 +196,7 @@ struct Listener {
 #[cfg(windows)]
 impl Listener {
     fn bind() -> Result<Self> {
-        let name = endpoint()?.into_os_string();
+        let name = crate::endpoint()?.into_os_string();
         let security = crate::win::PipeSecurity::current_user_only()?;
         let next = Self::create(&name, &security, true).map_err(|e| {
             if e.kind() == io::ErrorKind::PermissionDenied {

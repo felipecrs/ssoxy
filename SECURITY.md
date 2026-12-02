@@ -135,7 +135,12 @@ other methods:
   ([source](https://github.com/chromium/chromium/blob/1bdb8478ca6d49a03c8fb7f8e06d6eb642ccbbad/chrome/browser/extensions/chrome_extension_registrar_delegate.cc)),
   so a rewrite that widens the extension's host access is not flagged. Whether Chrome then grants
   that access when it next starts has not been tested: an extension loaded through the DevTools
-  protocol, as the tests load it, does not survive a restart.
+  protocol, as the tests load it, does not survive a restart. If it does, on Windows a program
+  running as the user could get past App-Bound Encryption for every site, and keep that access
+  across restarts. Chrome 137 removed `--load-extension` from branded builds because unwanted
+  software commonly used it to load extensions
+  ([announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY/m/S0ET5wPjCAAJ)).
+  A store listing would close this gap.
 
 ## macOS Keychain prompts
 

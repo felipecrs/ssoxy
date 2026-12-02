@@ -109,20 +109,27 @@ fn extension_dir() -> Result<PathBuf> {
     Ok(dir.join("ssoxy").join("extension"))
 }
 
-/// The program the browser should start: `exe`, or a link that resolves to it. mise keeps such
-/// links next to the versions it installs and removes a version some time after upgrading from it,
-/// so a link keeps the registration working where `exe`'s own path would break. `global` follows
-/// the version `mise use -g` selects, the one `ssoxy-extension run` gets in a terminal; `latest` is
-/// the newest installed.
+/// The program the browser should start: `exe`, or a link that resolves to it in the
+/// `installs/<tool>/` directory of mise that holds `exe`'s version. mise removes a version some
+/// time after upgrading from it, so a link keeps the registration working where `exe`'s own path
+/// would break. `global` follows the version `mise use -g` selects, the one `ssoxy-extension run`
+/// gets in a terminal; `latest` is the newest installed. A link anywhere else is ignored: whoever
+/// can write next to it could later point it at another program.
 fn host_path(exe: &Path) -> PathBuf {
     let Ok(real) = exe.canonicalize() else {
         return exe.to_owned();
     };
     exe.ancestors()
         .skip(1)
-        .filter_map(|version| Some((version.parent()?, exe.strip_prefix(version).ok()?)))
+        .filter_map(|version| {
+            let tool = version.parent()?;
+            if tool.parent()?.file_name()? != "installs" {
+                return None;
+            }
+            Some((tool, exe.strip_prefix(version).ok()?))
+        })
         .flat_map(|(tool, rest)| ["global", "latest"].map(|link| tool.join(link).join(rest)))
-        .find(|link| link != exe && link.canonicalize().is_ok_and(|l| l == real))
+        .find(|link| link.canonicalize().is_ok_and(|l| l == real))
         .unwrap_or_else(|| exe.to_owned())
 }
 
@@ -250,7 +257,7 @@ mod tests {
     #[test]
     fn registers_a_mise_link_that_resolves_to_this_binary() {
         let root = tempfile::tempdir().unwrap();
-        let tool = root.path().join("tool");
+        let tool = root.path().join("installs").join("ssoxy-extension");
         let version = tool.join("1.2.3");
         std::fs::create_dir_all(&version).unwrap();
         let exe = version.join("ssoxy-extension");
@@ -260,11 +267,9 @@ mod tests {
         link(&version, &tool.join("latest"));
         assert_eq!(host_path(&exe), tool.join("latest").join("ssoxy-extension"));
         link(&version, &tool.join("global"));
-        assert_eq!(
-            host_path(&exe),
-            tool.join("global").join("ssoxy-extension"),
-            "the version `mise use -g` selects comes first"
-        );
+        let global = tool.join("global").join("ssoxy-extension");
+        assert_eq!(host_path(&exe), global, "`mise use -g` comes first");
+        assert_eq!(host_path(&global), global, "also when run through it");
 
         let older = tool.join("1.2.2");
         std::fs::create_dir_all(&older).unwrap();
@@ -275,6 +280,14 @@ mod tests {
             older,
             "a link to another version is not this binary"
         );
+
+        // Not mise's: another user could plant /tmp/global next to /tmp/x/ssoxy-extension.
+        let loose = root.path().join("x");
+        std::fs::create_dir_all(&loose).unwrap();
+        std::fs::write(loose.join("ssoxy-extension"), "").unwrap();
+        link(&loose, &root.path().join("global"));
+        let exe = loose.join("ssoxy-extension");
+        assert_eq!(host_path(&exe), exe, "a link outside an installs directory");
     }
 
     #[test]

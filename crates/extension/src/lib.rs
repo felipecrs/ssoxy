@@ -237,24 +237,25 @@ fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
     }
     #[cfg(unix)]
     {
-        // Not XDG_RUNTIME_DIR: the browser that starts the host and the program that runs ssoxy can
-        // have different environments (a cron job, an IDE's server, `env -i`), and both must pick
-        // the same path. logind makes /run/user/<uid> for each logged-in user, which is where
-        // XDG_RUNTIME_DIR points. It counts only when this user owns it, as the XDG spec requires:
-        // older WSL versions mounted a directory owned by UID 1000 there for every user
-        // (https://github.com/microsoft/WSL/issues/9025). macOS and systems without logind use the
-        // cache directory, as does a host started before /run/user/<uid> existed, so `run` tries
-        // that one second.
+        // Not XDG_RUNTIME_DIR or XDG_CACHE_HOME: the browser that starts the host and the program
+        // that runs ssoxy can have different environments (a cron job, an IDE's server, `env -i`),
+        // and both must pick the same path. logind makes /run/user/<uid> for each logged-in user,
+        // which is where XDG_RUNTIME_DIR points. macOS and systems without logind use the cache
+        // directory under HOME, which login, cron and systemd all set from the user database (and
+        // which `dirs` reads from there when it is unset). A host started before /run/user/<uid>
+        // existed listens there too, so `run` tries it second.
         // SAFETY: getuid has no preconditions and cannot fail.
         let uid = unsafe { libc::getuid() };
-        let run = std::path::PathBuf::from(format!("/run/user/{uid}"));
-        let cache = dirs::cache_dir()
-            .ok_or_else(|| io::Error::other("no cache directory for this user"))?;
-        let bases = if owned_by(&run, uid) {
-            vec![run, cache]
-        } else {
-            vec![cache]
-        };
+        #[cfg(target_os = "macos")]
+        let cache = dirs::home_dir().map(|h| h.join("Library/Caches"));
+        #[cfg(not(target_os = "macos"))]
+        let cache = dirs::home_dir().map(|h| h.join(".cache"));
+        let bases = socket_dirs(format!("/run/user/{uid}").into(), uid, cache);
+        if bases.is_empty() {
+            return Err(io::Error::other(
+                "no runtime or home directory for this user",
+            ));
+        }
         Ok(bases
             .into_iter()
             .map(|d| d.join("ssoxy-extension").join("host.sock"))
@@ -273,22 +274,36 @@ fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
     }
 }
 
-/// Whether `dir` is a directory that `uid` owns.
+/// The directories the host's socket may go in, best first: `run` when `uid` owns it, as the XDG
+/// spec requires of a runtime directory (older WSL versions mounted one owned by UID 1000 at
+/// /run/user/<uid> for every user, https://github.com/microsoft/WSL/issues/9025), then `cache`.
 #[cfg(unix)]
-fn owned_by(dir: &std::path::Path, uid: u32) -> bool {
+fn socket_dirs(
+    run: std::path::PathBuf,
+    uid: u32,
+    cache: Option<std::path::PathBuf>,
+) -> Vec<std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(dir).is_ok_and(|m| m.is_dir() && m.uid() == uid)
+    let ours = std::fs::metadata(&run).is_ok_and(|m| m.is_dir() && m.uid() == uid);
+    ours.then_some(run).into_iter().chain(cache).collect()
 }
 
 #[cfg(unix)]
 fn connect() -> io::Result<std::os::unix::net::UnixStream> {
-    use std::os::unix::net::UnixStream;
-    let mut tries = endpoints()?.into_iter().map(UnixStream::connect);
-    let first = tries.next().expect("endpoints returns at least one");
-    // Report the first endpoint's error: that is where a host started now would listen.
-    let conn = first.or_else(|e| tries.find_map(Result::ok).ok_or(e))?;
+    let conn = connect_any(endpoints()?)?;
     conn.set_read_timeout(Some(ANSWER_TIMEOUT))?;
     Ok(conn)
+}
+
+/// Connects to the first of `paths` that accepts. When none does, the error is the first one's:
+/// that is where a host started now would listen.
+#[cfg(unix)]
+fn connect_any(paths: Vec<std::path::PathBuf>) -> io::Result<std::os::unix::net::UnixStream> {
+    let mut tries = paths
+        .into_iter()
+        .map(std::os::unix::net::UnixStream::connect);
+    let first = tries.next().expect("endpoints returns at least one");
+    first.or_else(|e| tries.find_map(Result::ok).ok_or(e))
 }
 
 #[cfg(windows)]
@@ -411,16 +426,39 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn uses_a_runtime_directory_only_when_this_user_owns_it() {
+    fn puts_the_socket_in_the_runtime_directory_only_when_this_user_owns_it() {
         let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().to_owned();
+        let cache = std::path::PathBuf::from("/home/u/.cache");
         // SAFETY: getuid has no preconditions and cannot fail.
         let uid = unsafe { libc::getuid() };
-        assert!(owned_by(dir.path(), uid));
-        assert!(
-            !owned_by(dir.path(), uid + 1),
-            "as on older WSL, owned by UID 1000"
+        let both = socket_dirs(run.clone(), uid, Some(cache.clone()));
+        assert_eq!(both, [run.clone(), cache.clone()]);
+        let theirs = socket_dirs(run.clone(), uid + 1, Some(cache.clone()));
+        let only_cache = std::slice::from_ref(&cache);
+        assert_eq!(theirs, only_cache, "as on older WSL, owned by UID 1000");
+        let missing = socket_dirs(run.join("none"), uid, Some(cache.clone()));
+        assert_eq!(missing, only_cache);
+        assert_eq!(
+            socket_dirs(run.clone(), uid, None),
+            [run],
+            "no home directory"
         );
-        assert!(!owned_by(&dir.path().join("missing"), uid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_tries_the_second_endpoint_when_the_first_has_no_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = vec![dir.path().join("run.sock"), dir.path().join("cache.sock")];
+        let e = connect_any(paths.clone()).unwrap_err();
+        assert_eq!(
+            e.kind(),
+            io::ErrorKind::NotFound,
+            "the first endpoint's error"
+        );
+        let _host = std::os::unix::net::UnixListener::bind(&paths[1]).unwrap();
+        assert!(connect_any(paths).is_ok());
     }
 
     #[test]
