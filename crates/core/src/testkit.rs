@@ -103,6 +103,13 @@ pub fn tc_token(session: &str) -> String {
     format!("00000000-0000-4000-8000-{hex:0>12.12}")
 }
 
+/// `text` gzipped, as a site answers a client that takes gzip.
+fn gzip(text: &str) -> std::io::Result<Bytes> {
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gzip, text.as_bytes())?;
+    Ok(Bytes::from(gzip.finish()?))
+}
+
 /// The value of the cookie `name` the request carries, or "".
 fn cookie<'a>(req: &'a Request<Incoming>, name: &str) -> &'a str {
     h(req, header::COOKIE)
@@ -231,11 +238,18 @@ async fn serve(
         // CSRF token tied to the session (the `JSESSIONID` cookie) with a 403 page, as theirs do.
         // A write to a `denied` job is refused whatever it carries, like a missing permission, and
         // `/jenkins/relogin` starts a new session.
+        // The crumb is gzipped for a client that takes gzip, as Jenkins' is.
         (&Method::GET, "/jenkins/crumbIssuer/api/json") => {
             tokens.fetch_add(1, Ordering::SeqCst);
             let crumb = format!("c-{}", cookie(&req, "JSESSIONID"));
             let json = serde_json::json!({"crumb": crumb, "crumbRequestField": "Jenkins-Crumb"});
-            body(StatusCode::OK, &json.to_string())
+            if !h(&req, header::ACCEPT_ENCODING).contains("gzip") {
+                return Ok(body(StatusCode::OK, &json.to_string()));
+            }
+            Response::builder()
+                .header(header::CONTENT_ENCODING, "gzip")
+                .body(Full::new(gzip(&json.to_string())?))
+                .unwrap()
         }
         (&Method::GET, "/tc/authenticationTest.html") if req.uri().query() == Some("csrf") => {
             tokens.fetch_add(1, Ordering::SeqCst);
@@ -314,11 +328,8 @@ async fn serve(
             if !h(&req, header::ACCEPT_ENCODING).contains("gzip") {
                 return Ok(resp.body(Full::new(Bytes::from(rotate))).unwrap());
             }
-            let mut gzip =
-                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-            std::io::Write::write_all(&mut gzip, rotate.as_bytes())?;
             resp = resp.header(header::CONTENT_ENCODING, "gzip");
-            resp.body(Full::new(Bytes::from(gzip.finish()?))).unwrap()
+            resp.body(Full::new(gzip(rotate)?)).unwrap()
         }
         // A login that a real browser performs in the `--devtools` tests: one session cookie
         // (gone after a restart unless the browser restores the session) and one persistent.

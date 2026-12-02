@@ -10,7 +10,7 @@
 //!   (<https://www.jetbrains.com/help/teamcity/csrf-protection.html>).
 //!
 //! The proxy asks for one on a 403 to a write, and retries once with it unless the write already
-//! carried it. A site that hands out none is not asked again until the session is renewed.
+//! carried it. A site that has no issuer is not asked again until the session is read again.
 use crate::upstream::{Upstream, UpstreamRequest};
 use bytes::Bytes;
 use http_body_util::BodyExt;
@@ -45,14 +45,23 @@ const DEPTH: usize = 3;
 pub(super) struct Known {
     /// The token the site handed out, which every write carries.
     pub token: Option<Token>,
-    /// The site was asked and handed out none, so it has no issuer: a refused write does not ask
-    /// again until the session changes.
+    /// The site has no issuer: a refused write does not ask again until the session is read again.
     pub none: bool,
+}
+
+/// What the site's issuers answered.
+#[derive(Debug)]
+pub(super) enum Fetched {
+    Token(Token),
+    /// Each said it is none: a `404`, or a whole `200` that is no token, such as a page.
+    NoIssuer,
+    /// Some could not say: no answer, an error status, a redirect, or a body cut short.
+    Unknown,
 }
 
 /// Asks the site for its token through `upstream`, with `request`'s session and headers, and
 /// returns the first one found.
-pub(super) async fn fetch<U: Upstream>(upstream: &U, request: &UpstreamRequest) -> Option<Token> {
+pub(super) async fn fetch<U: Upstream>(upstream: &U, request: &UpstreamRequest) -> Fetched {
     let mut headers = request.headers.clone();
     // A GET has no body, the client's Accept-Encoding would get the token compressed, and the
     // write's conditions are not the token's.
@@ -69,6 +78,7 @@ pub(super) async fn fetch<U: Upstream>(upstream: &U, request: &UpstreamRequest) 
     ] {
         headers.remove(h);
     }
+    let mut known = true;
     for root in roots(&request.path_and_query) {
         for (path, parse) in ISSUERS {
             let get = UpstreamRequest {
@@ -77,33 +87,42 @@ pub(super) async fn fetch<U: Upstream>(upstream: &U, request: &UpstreamRequest) 
                 headers: headers.clone(),
                 body: Bytes::new(),
             };
-            let Ok(mut resp) = upstream.send(get).await else {
-                continue;
+            let mut resp = match upstream.send(get).await {
+                Ok(resp) if resp.status == StatusCode::OK => resp,
+                Ok(resp) if resp.status == StatusCode::NOT_FOUND => continue,
+                _ => {
+                    known = false;
+                    continue;
+                }
             };
-            if resp.status != StatusCode::OK {
-                continue;
-            }
-            // A token is short: a longer answer is a page, and one cut short is no token.
+            // A token is short: a longer answer is a page.
             // TODO: use `Limited::new(resp.body, MAX_TOKEN).collect()` once
             // https://github.com/rust-lang/rust/issues/110338 is fixed: on this boxed body it fails
             // to compile with "implementation of `From` is not general enough" in the proxy's task.
             let mut body = Vec::new();
-            let whole = loop {
+            let page = loop {
                 match resp.body.frame().await {
-                    None => break true,
+                    None => break false,
                     Some(Ok(frame)) => body.extend(frame.into_data().unwrap_or_default()),
-                    Some(Err(_)) => break false,
+                    Some(Err(_)) => {
+                        known = false;
+                        break true;
+                    }
                 }
                 if body.len() > MAX_TOKEN {
-                    break false;
+                    break true;
                 }
             };
-            if whole && let Some(token) = parse(&body) {
-                return Some(token);
+            if !page && let Some(token) = parse(&body) {
+                return Fetched::Token(token);
             }
         }
     }
-    None
+    if known {
+        Fetched::NoIssuer
+    } else {
+        Fetched::Unknown
+    }
 }
 
 /// The longest answer read as a token.

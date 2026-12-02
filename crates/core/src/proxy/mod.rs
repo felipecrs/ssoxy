@@ -450,9 +450,12 @@ async fn handle<U: Upstream>(
             true => None,
             false => match state.upstream.refresh(sent).await {
                 Refresh::Renewed => {
-                    // A new session wants a new token, which the site may hand out now.
-                    (retried, tokened) = (true, false);
-                    state.csrf.lock().unwrap().none = false;
+                    // The session read again may hand out a token, and may have outdated the one
+                    // a write carries: ask again for such a write. Without one, the site was asked
+                    // for this write already.
+                    let mut known = state.csrf.lock().unwrap();
+                    known.none = false;
+                    (retried, tokened) = (true, tokened && known.token.is_none());
                     continue;
                 }
                 Refresh::LoggedOut => None,
@@ -547,14 +550,19 @@ async fn handle<U: Upstream>(
 fn remember<U>(
     state: &State<U>,
     request: &UpstreamRequest,
-    fetched: Option<csrf::Token>,
+    fetched: csrf::Fetched,
 ) -> Option<csrf::Token> {
     let mut known = state.csrf.lock().unwrap();
-    let Some(t) = fetched else {
-        // No issuer answered. A site that never handed out a token has none; one that did keeps
-        // it, since this may have been a passing failure.
-        known.none = known.token.is_none();
-        return None;
+    let t = match fetched {
+        csrf::Fetched::Token(t) => t,
+        // A site that never handed out a token has none. One that did keeps it: its issuer may
+        // answer so while the session is logged out.
+        csrf::Fetched::NoIssuer => {
+            known.none = known.token.is_none();
+            return None;
+        }
+        // Nothing settled: the next refused write asks again.
+        csrf::Fetched::Unknown => return None,
     };
     let retry = request.headers.get(&t.name) != Some(&t.value);
     if retry && known.token.is_none() {
@@ -734,15 +742,15 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     /// A site that answers every request with `status`, `headers` and `body` (cut short with an
-    /// error when `broken`), except Jenkins' crumb issuer with `crumb` when set, whose refresh
-    /// returns `refresh`, and whose login page takes `login_takes` to open. `seen` counts what the
-    /// proxy did with it.
+    /// error when `broken`), except Jenkins' and TeamCity's token issuers with `issuers` when set,
+    /// whose refresh returns `refresh`, and whose login page takes `login_takes` to open. `seen`
+    /// counts what the proxy did with it.
     struct Fake {
         status: u16,
         headers: Vec<(&'static str, &'static str)>,
         body: &'static str,
         broken: bool,
-        crumb: Option<&'static str>,
+        issuers: Option<(u16, &'static str)>,
         refresh: Refresh,
         login_takes: Duration,
         seen: Arc<Seen>,
@@ -766,7 +774,7 @@ mod tests {
                 headers: vec![],
                 body: "",
                 broken: false,
-                crumb: None,
+                issuers: None,
                 refresh: Refresh::LoggedOut,
                 login_takes: Duration::ZERO,
                 seen: Arc::default(),
@@ -780,8 +788,11 @@ mod tests {
             let request = format!("{} {}", req.method, req.path_and_query);
             self.seen.requests.lock().unwrap().push(request);
             *self.seen.headers.lock().unwrap() = req.headers;
-            let (status, body) = match self.crumb {
-                Some(crumb) if req.path_and_query == "/crumbIssuer/api/json" => (200, crumb),
+            let issuer = ["/crumbIssuer/api/json", "/authenticationTest.html?csrf"]
+                .iter()
+                .any(|p| req.path_and_query.ends_with(p));
+            let (status, body) = match self.issuers {
+                Some(answer) if issuer => answer,
                 _ => (self.status, self.body),
             };
             let mut headers = HeaderMap::new();
@@ -1171,6 +1182,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_token_is_asked_for_uncompressed() {
+        // The command takes gzip, which Jenkins would gzip its crumb for, and ssoxy reads the crumb
+        // as it comes.
+        let (proxy, _dir, _site) = behind(session(), &[]).await;
+        let resp = client()
+            .post(format!(
+                "http://127.0.0.1:{}/jenkins/job/x/build",
+                proxy.port
+            ))
+            .bearer_auth("s3cret")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let body = resp.text().await.unwrap();
+        assert_eq!(body, r#"{"csrf":{"jenkins-crumb":"c-s1"}}"#);
+    }
+
+    #[tokio::test]
     async fn a_new_session_gets_a_new_csrf_token() {
         let (proxy, _dir, site) = behind(session(), &[]).await;
         assert_eq!(
@@ -1223,43 +1254,58 @@ mod tests {
 
     #[tokio::test]
     async fn refused_writes_ask_for_the_token_only_while_it_may_help() {
-        let denied = |crumb| {
+        let denied = |issuers| {
             let mut site = Fake::new(403);
             site.headers = vec![("content-type", "application/json")];
             site.body = r#"{"message":"Permission denied"}"#;
-            site.crumb = crumb;
+            site.issuers = Some(issuers);
             site
         };
-        // A site that hands out no token is asked for one once per session, at both issuers under
-        // the origin's root and the path's first two directories.
-        let got = refused_writes(denied(None), "/a/b/c", 3).await;
-        let asked = got.iter().filter(|r| r.starts_with("GET ")).count();
-        assert_eq!((got.len() - asked, asked), (3, 6), "{got:?}");
+        // A site whose issuers say there is none, with a 404 or a page, is asked once per session,
+        // at both issuers under the origin's root and the path's first two directories. A crumb
+        // padded past 4 KiB is a page too.
+        let padded: &'static str = format!("{CRUMB}{}", " ".repeat(4096)).leak();
+        for answer in [(404, ""), (200, "<h1>Dashboard</h1>"), (200, padded)] {
+            let got = refused_writes(denied(answer), "/a/b/c", 3).await;
+            let asked = got.iter().filter(|r| r.starts_with("GET ")).count();
+            assert_eq!((got.len() - asked, asked), (3, 6), "{answer:.30?}: {got:?}");
+        }
+        // Issuers that could not say, such as with a 500, are asked again on the next refusal.
+        let (write, crumb) = ("POST /x", "GET /crumbIssuer/api/json");
+        let asked = [write, crumb, "GET /authenticationTest.html?csrf"];
+        let got = refused_writes(denied((500, "")), "/x", 2).await;
+        assert_eq!(got, [asked, asked].concat());
         // A write that already carried the site's crumb is not sent again with it.
-        let got = refused_writes(denied(Some(CRUMB)), "/x", 2).await;
-        let tried = ["POST /x", "GET /crumbIssuer/api/json", "POST /x"];
-        assert_eq!(got, [&tried[..], &tried[..2]].concat());
+        let got = refused_writes(denied((200, CRUMB)), "/x", 2).await;
+        assert_eq!(got, [write, crumb, write, write, crumb]);
     }
 
     #[tokio::test]
-    async fn a_renewed_session_is_asked_for_its_token_again() {
-        // A 403 page to a write: ssoxy asks for a token, re-reads the session, which is new, and
-        // asks again, since the new session may hand one out.
+    async fn a_session_read_again_is_asked_for_its_token_again() {
+        // A 403 page to a write: ssoxy asks for a token, reads the session again, and retries.
         let (write, crumb) = ("POST /x", "GET /crumbIssuer/api/json");
-        let none = [write, crumb, "GET /authenticationTest.html?csrf"];
-        for (issued, sent) in [
-            (None, [none, none].concat()),
-            // The renewed session's write carries the crumb from the start.
-            (Some(CRUMB), vec![write, crumb, write, write, crumb]),
+        let none = [write, crumb, "GET /authenticationTest.html?csrf", write];
+        for (issuers, writes, sent) in [
+            // A site with no issuer is asked once per write, since a session read again may have
+            // one to hand out.
+            ((404, ""), 2, [none, none].concat()),
+            // The crumb fixes nothing: the write is tried with it, then asked for it again after
+            // the read, since a new session outdates it.
+            ((200, CRUMB), 1, vec![write, crumb, write, write, crumb]),
         ] {
             let mut page = Fake::new(403);
             page.headers = vec![("content-type", "text/html")];
             page.body = "<h1>No valid crumb was included</h1>";
-            page.crumb = issued;
+            page.issuers = Some(issuers);
             page.refresh = Refresh::Renewed;
             let seen = page.seen.clone();
-            assert_eq!(refused_writes(page, "/x", 1).await, sent, "{issued:?}");
-            assert_eq!(seen.refreshes.load(SeqCst), 1);
+            assert_eq!(
+                refused_writes(page, "/x", writes).await,
+                sent,
+                "{}",
+                issuers.0
+            );
+            assert_eq!(seen.refreshes.load(SeqCst), writes);
         }
     }
 
