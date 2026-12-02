@@ -20,7 +20,7 @@ use hyper::{
 use std::{
     future::Future,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use url::Url;
 
@@ -85,6 +85,9 @@ pub enum Refresh {
     Renewed,
     /// The session is logged out: the user must log in, so the proxy opens the login page.
     LoggedOut,
+    /// As `LoggedOut`, but by the last read, made before the request went out and reused until the
+    /// next one in `.0`: a login since then shows only from that read on.
+    Stale(Duration),
     /// Reading it failed for another reason (a locked keychain, a dialog to allow, a browser to
     /// quit), which the login page would not fix. Holds the error's first line, which names the fix.
     Failed(String),
@@ -210,12 +213,12 @@ impl Upstream for CookieReplayUpstream {
             // Cookies read before the request went out are the ones it failed with: resending it
             // would only fail again.
             let outcome = match outcome {
-                Refresh::Renewed if *when <= sent => Refresh::LoggedOut,
+                Refresh::Renewed | Refresh::LoggedOut if *when <= sent => Refresh::Stale(left),
                 other => other.clone(),
             };
             // A user who just logged in would otherwise retry in vain until the gap is over. A
             // failed read has another fix, printed beside it.
-            if outcome == Refresh::LoggedOut && gap > REREAD_AFTER {
+            if matches!(outcome, Refresh::LoggedOut | Refresh::Stale(_)) && gap > REREAD_AFTER {
                 eprintln!(
                     "ssoxy: this method reads the session for {} at most once every {}s; log in, \
                      then retry in {}s",
@@ -290,7 +293,6 @@ async fn read_session(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     struct Failing(fn() -> anyhow::Error);
 
@@ -428,14 +430,17 @@ mod tests {
     async fn reads_are_the_source_s_gap_apart_from_the_startup_read_on() {
         let source = Counting::new(Duration::ZERO);
         // No seed: the startup read found the user logged out, and that outcome stands for now.
+        // It is stale for a request sent after it, which learns when the next read is.
         let logged_out = upstream_on("https://app.test/", &source);
-        assert_eq!(logged_out.refresh(Instant::now()).await, Refresh::LoggedOut);
+        let stale =
+            |r, secs: u64| matches!(r, Refresh::Stale(left) if left.as_secs().abs_diff(secs) <= 1);
+        assert!(stale(logged_out.refresh(Instant::now()).await, 60));
         let before = Instant::now();
         let upstream = seeded_on("https://app.test/", &source);
         // A request sent before the last read retries with what it read...
         assert_eq!(upstream.refresh(before).await, Refresh::Renewed);
         // ...and one sent after it already failed with that, so it does not go out again.
-        assert_eq!(upstream.refresh(Instant::now()).await, Refresh::LoggedOut);
+        assert!(stale(upstream.refresh(Instant::now()).await, 60));
         assert_eq!(source.reads(), 0, "read again right after the startup read");
         // Past core's default 3 s but within the source's minute: the last outcome stands.
         let ago = |secs| {
@@ -444,7 +449,10 @@ mod tests {
                 .unwrap()
         };
         *upstream.last_refresh.lock().await = Some((ago(10), Refresh::LoggedOut));
-        assert_eq!(upstream.refresh(Instant::now()).await, Refresh::LoggedOut);
+        assert!(stale(upstream.refresh(Instant::now()).await, 50));
+        // A logged-out read made after the request went out is no older than its cookies.
+        *upstream.last_refresh.lock().await = Some((Instant::now(), Refresh::LoggedOut));
+        assert_eq!(upstream.refresh(before).await, Refresh::LoggedOut);
         assert_eq!(source.reads(), 0, "read again within the source's minute");
         *upstream.last_refresh.lock().await = Some((ago(61), Refresh::LoggedOut));
         assert_eq!(upstream.refresh(Instant::now()).await, Refresh::Renewed);

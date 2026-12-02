@@ -2876,6 +2876,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "ssoxy-core",
  "tempfile",
  "tokio",
  "url",

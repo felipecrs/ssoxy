@@ -3,9 +3,10 @@
 use anyhow::Result;
 use clap::Parser;
 use ssoxy_core::config::RunArgs;
-use ssoxy_core::cookie::{Cookie, CookieSource, Found, NoCookies};
+use ssoxy_core::cookie::{CookieSource, Found, NoCookies};
+use ssoxy_core::testkit::{Login, SESSION_VALUE};
 use ssoxy_core::upstream::CookieReplayUpstream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
@@ -35,31 +36,6 @@ fn args(target: &str, state: &std::path::Path, command: &[&str]) -> RunArgs {
     ];
     argv.extend_from_slice(command);
     Cli::parse_from(argv).run
-}
-
-/// Logged out until `logged_in` is set, then a session cookie for 127.0.0.1.
-#[derive(Default)]
-struct Login(AtomicBool);
-
-impl CookieSource for Login {
-    fn load(&self, _: &Url) -> Result<Found> {
-        if !self.0.load(Ordering::SeqCst) {
-            return Err(NoCookies("log in first".into()).into());
-        }
-        Ok(Found {
-            profile: "test".into(),
-            cookies: vec![Cookie {
-                name: "sid".into(),
-                value: "1".into(),
-                domain: "127.0.0.1".into(),
-                path: "/".into(),
-                secure: false,
-                http_only: true,
-                expires: None,
-                partition_key: None,
-            }],
-        })
-    }
 }
 
 /// A site that answers 200 to anyone, as some do to anonymous API calls, and records each request.
@@ -118,7 +94,8 @@ async fn answers_401_until_the_session_appears_then_uses_it() {
     assert_eq!(after.status(), 200);
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
-    assert!(seen[0].contains("cookie: sid=1"), "request: {}", seen[0]);
+    let sent = format!("cookie: sid={SESSION_VALUE}");
+    assert!(seen[0].contains(&sent), "request: {}", seen[0]);
 }
 
 #[tokio::test]
