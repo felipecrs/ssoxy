@@ -61,10 +61,18 @@ new cookie to itself and retries, so mcp-grafana keeps working with no Grafana t
 
 Grafana also accepts the token from before the current one, so the browser and ssoxy can take
 turns. With a Grafana tab open in the lab, the page rotated its token 3 times and ssoxy 2 times in 5
-minutes, and both stayed logged in. With the browser closed, it was still logged in after one of
-ssoxy's rotations and had to log in to Grafana again after two. With no Grafana page open, that
-takes one rotation interval of ssoxy calls; with single sign-on, logging in again is often just a
-redirect through your identity provider.
+minutes, and both stayed logged in.
+
+With no Grafana page open, the browser has to log in to Grafana again after about two rotation
+intervals of ssoxy use (20 minutes by default), because ssoxy's second rotation drops the token the
+browser holds. In the lab, the browser was still logged in after one of ssoxy's rotations and
+logged out after two. With single sign-on, logging in again is often just a redirect through your
+identity provider.
+
+Until the browser is logged out this way, it and ssoxy share one Grafana session, and signing out
+in the browser signs ssoxy out too. Once the browser logs in again, they hold separate sessions:
+signing out in the browser no longer ends ssoxy's access, which lasts until ssoxy exits, Grafana's
+session lifetime runs out, or you revoke it under Profile > Sessions.
 
 ## When the session expires
 
