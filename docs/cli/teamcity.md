@@ -31,8 +31,8 @@ and ssoxy fetches it after the first refusal.
 Tested on 2026-12-02 with teamcity 1.9.1 against TeamCity 2026.2.3 with its own login, as a user
 without admin rights: `auth status`, `project list`, `run list`, `api /app/rest/server` and
 `run start`. On Linux with Chromium, through `mise x` and through an installed binary; on Windows 11
-from PowerShell and `cmd.exe`, through `mise x`, with the session cookie handed to ssoxy directly
-since the browsers were open.
+with `ssoxy-extension` and the session in a headless Chrome, from PowerShell and `cmd.exe`, through
+`mise x`.
 
 ## What doesn't work
 

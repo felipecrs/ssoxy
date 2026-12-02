@@ -10,8 +10,9 @@ ssoxy-cookies shim add vault https://vault.example.org --browser chrome --env 'V
 
 The part from `--` on has mise fetch the CLI on first use; leave it out when `vault` is already
 installed. On Windows, where `ssoxy-cookies` reads only a closed browser, use
-`ssoxy-extension shim add` with the same options except `--browser`. Then use `vault` with your Vault
-token as usual, in `VAULT_TOKEN` or from `vault login`:
+`ssoxy-extension shim add` with the same options except `--browser`, in `pwsh`: Windows PowerShell
+5.1 drops the double quotes inside `VAULT_HEADERS`. Then use `vault` with your Vault token as usual,
+in `VAULT_TOKEN` or from `vault login`:
 
 ```sh
 vault kv get secret/team/database

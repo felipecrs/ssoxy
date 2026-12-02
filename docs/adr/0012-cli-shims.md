@@ -51,7 +51,7 @@ address where an argument or `--env` value says `{url}`
 | [TeamCity CLI](https://github.com/JetBrains/teamcity-cli/blob/HEAD/docs/topics/teamcity-cli-configuration.md) `teamcity` | `TEAMCITY_URL` | `TEAMCITY_TOKEN`, sent as `Authorization: Bearer` (`api/client.go`); `TEAMCITY_HEADER_<NAME>` adds any header | yes |
 | [grafanactl](https://github.com/grafana/grafanactl/blob/HEAD/docs/reference/environment-variables/index.md) | `GRAFANA_SERVER` | `GRAFANA_TOKEN`, sent as `Authorization: Bearer` (`internal/server/grafana/requests.go`) | yes |
 | [Vault](https://developer.hashicorp.com/vault/docs/commands) `vault` | `VAULT_ADDR`, whose path it keeps (`path.Join(addr.Path, …)` in `api/client.go`) | its own token in `X-Vault-Token`; `VAULT_HEADERS`, a JSON object, adds headers except `X-Vault-*` | yes, with `{token}` inside `VAULT_HEADERS` |
-| [Argo CD](https://github.com/argoproj/argo-cd/blob/HEAD/docs/user-guide/environment-variables.md) `argocd` | `ARGOCD_SERVER`, host and port without a scheme | `ARGOCD_AUTH_TOKEN`; `-H` adds headers; gRPC, or gRPC-Web with `--grpc-web` | no: ssoxy replaces a URL, and `argocd` takes `host:port` |
+| [Argo CD](https://github.com/argoproj/argo-cd/blob/HEAD/docs/user-guide/environment-variables.md) `argocd` | `ARGOCD_SERVER`, host and port without a scheme | `ARGOCD_AUTH_TOKEN`; `-H` adds headers; gRPC, or gRPC-Web with `--grpc-web` | no: `{url}` is a URL, and `argocd` takes `host:port` |
 | [Jenkins CLI](https://www.jenkins.io/doc/book/managing/cli/) | `JENKINS_URL` | `JENKINS_USER_ID` and `JENKINS_API_TOKEN`, sent as Basic | with `-http` only: its default transport is WebSocket, which ssoxy refuses |
 | [GitHub CLI](https://cli.github.com/manual/gh_help_environment) `gh` | `GH_HOST`, a host name it reaches over HTTPS | `GH_ENTERPRISE_TOKEN` | no: it cannot reach the plain-HTTP proxy |
 | `kubectl` | the kubeconfig's `server` | the kubeconfig's token or client certificate; no extra headers | no: a cluster accepts no browser session, so the token must reach it |
@@ -76,7 +76,7 @@ ssoxy-extension shim add teamcity https://teamcity.example.org \
 teamcity run list
 # runs: ssoxy-extension run https://teamcity.example.org \
 #         --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1 \
-#         --quiet --env SSOXY_SHIM=teamcity \
+#         --quiet --verbatim-args 2 --env SSOXY_SHIM=teamcity \
 #         --env PATH=<PATH without the shim directory> -- <the real teamcity> run list
 ```
 
@@ -98,10 +98,10 @@ then names the shim alone. Logging out, expiry, exit codes and signals behave as
 
 - The arguments typed after the shim's name reach the tool as typed. `run` replaces `{url}` in the
   command's arguments, which suits a line written for ssoxy, but a person typing a Mustache
-  template with `{{url}}` means it literally, so the shim tells `run` which arguments are the
-  user's and `run` leaves those alone. A site URL typed as `url=https://vault.example.org/ui` stays
-  the site's too. `{token}` goes only into `--env` values, never into arguments, which other local
-  users can read.
+  template with `{{url}}` means it literally. So the shim tells `run`, with the hidden
+  `--verbatim-args N`, that the last N arguments are the user's, and `run` neither fills those in
+  nor refuses a `{token}` among them. Its secret still goes only into `--env` values, never into
+  arguments, which other local users can read.
 - `--quiet`, unless `SSOXY_QUIET` is set: no "sending N cookie(s)" line and no notice of a CSRF retry
   or a Grafana token rotation on every call. Errors and whatever needs the user (log in, a
   notification) stay. `SSOXY_QUIET=0` shows the lines again; `--quiet` works for `run` too.
@@ -228,40 +228,38 @@ A reviewer's rerun on the same kind of machine while idle (0.4.1, n=21, no brows
 exit 0` alone 12.7 ms, `--version` 16.2 ms, `run` with a seeded jar 42.4 ms, and `--version`
 through mise's shim 294 ms. Without a browser read, ssoxy adds about 30 ms to a call.
 
-Through a shim, on the same machine with its CPU 70–100% busy with other builds, the shim a
-symbolic link, both cases started by name from PowerShell in turn, n=21 (`measure-shim.ps1` below):
-
-| Case | Median | Min |
-|------|-------:|----:|
-| `cmd /c exit 0` alone | 17.4 ms | 15.5 ms |
-| `run` with a seeded jar | 66.1 ms | 59.1 ms |
-| the same `run` through a shim | 66.6 ms | 61.1 ms |
-
-A second round gave 80.1 and 72.8 ms (medians): the shim stays within the noise of typing the
-`run` line.
-
-With `ssoxy-extension`, the method a Windows shim should use: the extension loaded unpacked in
-headless Chrome 160 on a throwaway profile, the test suite's fake site as the target, the CPU 70–100%
-busy with other builds, n=21, two rounds (`measure-ext.ps1` below):
+Through a shim, on the same machine, the shim a symbolic link, both cases started by name from
+PowerShell in turn, n=21, two rounds (`measure-shim.ps1` below):
 
 | Case | Median (round 1, 2) | Min (round 1, 2) |
 |------|--------------------:|-----------------:|
-| `cmd /c exit 0` alone | 19.7, 14.9 ms | 13.4, 12.7 ms |
-| `run` with a seeded jar (no read) | 60.5, 47.0 ms | 48.1, 41.1 ms |
-| `run` reading the session from the extension | 66.2, 47.3 ms | 51.1, 41.1 ms |
-| the same `run` through a shim | 66.0, 50.9 ms | 53.7, 45.5 ms |
+| `cmd /c exit 0` alone | 11.4, 12.2 ms | 10.6, 11.0 ms |
+| `run` with a seeded jar | 40.2, 40.7 ms | 38.8, 39.3 ms |
+| the same `run` through a shim | 40.2, 41.8 ms | 38.8, 39.2 ms |
 
-Reading the session from the running browser costs 0 to 6 ms, and the shim stays within the noise,
-so a shimmed call with the extension costs what a `run` with no read does.
+The shim adds 0 to 1 ms over typing the `run` line.
 
-Linux: WSL2 (kernel 6.18) on the same machine, release build, seeded jar, child `true`, n=31, the
-quietest of three rounds (`measure-linux.sh` below). `true` alone takes about 6 ms and
-`ssoxy-cookies --version` about 8 ms.
+With `ssoxy-extension`, the method a Windows shim should use: the extension loaded unpacked in
+headless Chrome 160 on a throwaway profile, the test suite's fake site as the target, n=21, two
+rounds (`measure-ext.ps1` below):
+
+| Case | Median (round 1, 2) | Min (round 1, 2) |
+|------|--------------------:|-----------------:|
+| `cmd /c exit 0` alone | 12.0, 11.7 ms | 11.5, 11.4 ms |
+| `run` with a seeded jar (no read) | 38.1, 38.2 ms | 36.7, 36.2 ms |
+| `run` reading the session from the extension | 40.0, 40.3 ms | 38.2, 37.6 ms |
+| the same `run` through a shim | 42.8, 42.5 ms | 41.5, 40.9 ms |
+
+Reading the session from the running browser costs about 2 ms, and the shim 2 to 3 ms more, so a
+shimmed call with the extension costs about 5 ms more than a `run` with no read.
+
+Linux: WSL2 (kernel 6.18) on the same machine, release build, seeded jar, child `true`, n=15
+(`measure-linux.sh` below). `true` alone took 3.4 ms and `ssoxy-cookies --version` 5.2 ms.
 
 | Case | Median | Min |
 |------|-------:|----:|
-| `run` with a seeded jar | 28.7 ms | 25.4 ms |
-| the same `run` through a shim | 27.3 ms | 25.1 ms |
+| `run` with a seeded jar | 25.1 ms | 24.0 ms |
+| the same `run` through a shim | 25.1 ms | 23.5 ms |
 
 The shim's own work is reading `shims.json` and finding the real program on `PATH` without its own
 directory. Resolving every `PATH` entry to recognise that directory cost 228 ms (min) here: WSL's

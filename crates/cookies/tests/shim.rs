@@ -59,10 +59,9 @@ impl User {
     /// `shim add <name> <site> <the flags a test run needs> <extra>`
     fn add(&self, name: &str, up: &testkit::FakeUpstream, extra: &[&str]) -> Output {
         let site = up.origin();
-        let probe_url = format!("SSOXY_PROBE_URL={site}");
         let mut args = vec!["shim", "add", name, &site, "--browser", "chrome"];
-        args.extend(["--token-env", "T", "--no-open", "--seed-cookie", "s=1"]);
-        args.extend(["--env", &probe_url]);
+        args.extend(["--env", "T={token}", "--no-open", "--seed-cookie", "s=1"]);
+        args.extend(["--env", "SSOXY_PROBE_URL={url}"]);
         args.extend_from_slice(extra);
         self.ssoxy(&args)
     }
@@ -126,6 +125,34 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
         "the proxy took the token and sent the session: {stdout}"
     );
     assert!(stdout.contains("s=1"), "through ssoxy: {stdout}");
+
+    // What the user types goes as typed: this URL reaches the site itself, without the session,
+    // and the placeholders stay the user's.
+    let typed = user
+        .cmd("tool")
+        .args(["probe", "--url", &up.origin(), "--path", "/echo"])
+        .output()
+        .unwrap();
+    let typed = text(&typed.stdout);
+    assert!(typed.lines().any(|l| l == "STATUS 200"), "{typed}");
+    assert!(!typed.contains("s=1"), "{typed}");
+    let out = user
+        .cmd("tool")
+        .args([
+            "probe",
+            "--bearer-env",
+            "T",
+            "--path",
+            "/echo?u={{url}}&t={token}",
+        ])
+        .output()
+        .unwrap();
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", text(&out.stderr));
+    assert!(
+        stdout.contains(r#""query":"u={{url}}&t={token}""#),
+        "{stdout}"
+    );
 
     // Bypassed, or started again by its own run's child: the real program alone.
     for (var, value) in [("SSOXY_SHIM_BYPASS", "1"), ("SSOXY_SHIM", "tool")] {

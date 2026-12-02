@@ -242,6 +242,8 @@ fn run_argv(
     if quiet && !profile.run.iter().any(|a| a == "--quiet") {
         out.push("--quiet".into());
     }
+    let typed = (args.len() - 1).to_string();
+    out.extend(["--verbatim-args".into(), typed.into()]);
     out.extend(["--env".into(), format!("{GUARD}={name}").into()]);
     if let Some(p) = child_path {
         out.extend(["--env".into(), format!("PATH={p}").into()]);
@@ -702,7 +704,7 @@ mod tests {
         let source = PathBuf::from("/opt/ssoxy-cookies");
         let run = strings(&[
             "https://tc.test",
-            "--token-env=T",
+            "--env=T={token}",
             "--",
             "mise",
             "x",
@@ -710,7 +712,7 @@ mod tests {
             "teamcity",
         ]);
         let p = profile("ssoxy-cookies", "teamcity", source.clone(), run);
-        assert_eq!(p.run, strings(&["https://tc.test", "--token-env=T"]));
+        assert_eq!(p.run, strings(&["https://tc.test", "--env=T={token}"]));
         assert_eq!(p.command, strings(&["mise", "x", "--", "teamcity"]));
         let p = profile(
             "ssoxy-cookies",
@@ -792,6 +794,8 @@ mod tests {
             "run".into(),
             "https://a.test".into(),
             "--quiet".into(),
+            "--verbatim-args".into(),
+            "2".into(),
             "--env".into(),
             "SSOXY_SHIM=tool".into(),
             "--env".into(),

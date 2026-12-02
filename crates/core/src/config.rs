@@ -91,6 +91,10 @@ pub struct RunArgs {
     /// `SSOXY_QUIET` is set; `SSOXY_QUIET=0` shows those lines again.
     #[arg(long, env = "SSOXY_QUIET", value_parser = clap::builder::FalseyValueParser::new())]
     pub quiet: bool,
+    /// Set by shims: the last N arguments of the command are what the shim's user typed, and go to
+    /// it as typed, `{url}` and `{token}` included. Hidden.
+    #[arg(long, hide = true, default_value_t = 0)]
+    pub verbatim_args: usize,
     /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable. Hidden.
     #[arg(long = "seed-cookie", value_name = "NAME=VALUE", hide = true)]
     pub seed_cookie: Vec<String>,
