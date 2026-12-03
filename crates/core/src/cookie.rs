@@ -53,7 +53,8 @@ impl Found {
 /// A method that supplies the cookies to send to a target. Implemented per method (method 1 reads
 /// the browser store; method 3 will read DevTools); core replays whatever it returns. Blocking
 /// (DB read + decryption): core calls it from a blocking thread. Return a [`NoCookies`] error when
-/// there is simply no session yet, so core can open the login page instead of failing hard.
+/// there is simply no session yet, so core can open the login page instead of failing hard, and a
+/// [`NotReady`] one when the browser it reads through is not running.
 pub trait CookieSource: Send + Sync + 'static {
     fn load(&self, target: &Url) -> Result<Found>;
 
@@ -63,10 +64,21 @@ pub trait CookieSource: Send + Sync + 'static {
     fn open_login(&self, login_url: &Url) {
         let _ = crate::browser::open_default(login_url);
     }
+    /// How the user signs in, for the sign-in dialog: in which browser, and what to do after.
+    fn sign_in(&self) -> crate::expiry::login::SignIn {
+        crate::expiry::login::SignIn::default()
+    }
 
     /// Whether core starts the command when the first read finds no session, answering 401 until a
     /// later read finds one. A source whose every read is a burden on the user can stop instead.
     fn start_logged_out(&self) -> bool {
+        true
+    }
+
+    /// Whether core reads the session before it starts the command. A source whose read asks the
+    /// user first can leave it to the first request instead: an MCP host gives a server about 30
+    /// seconds to start, and the question can wait longer.
+    fn read_at_start(&self) -> bool {
         true
     }
 
@@ -94,6 +106,20 @@ impl std::fmt::Display for NoCookies {
 }
 
 impl std::error::Error for NoCookies {}
+
+/// The source cannot read yet, though nothing is set up wrong: the browser it reads through is not
+/// running, as when ssoxy starts with the desktop session before the browser. Core starts the
+/// command anyway and reads again on a request, as for [`NoCookies`], but opens no login page.
+#[derive(Debug)]
+pub struct NotReady(pub String);
+
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotReady {}
 
 /// RFC 6265 request-selection over an arbitrary cookie set: the cookies the browser would attach to
 /// a top-level request to `target`. Pure and deterministic — the unit-tested core of every cookie

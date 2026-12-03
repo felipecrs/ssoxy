@@ -182,7 +182,7 @@ pub fn first_line(e: &anyhow::Error) -> String {
 }
 
 /// The running binary's name, such as `ssoxy-ui`.
-fn program() -> String {
+pub(crate) fn program() -> String {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
@@ -190,7 +190,7 @@ fn program() -> String {
 }
 
 /// stderr lines read `ssoxy: lowercase clause`; a notification body reads as a sentence.
-fn capitalized(msg: &str) -> String {
+pub(crate) fn capitalized(msg: &str) -> String {
     let mut chars = msg.chars();
     chars
         .next()

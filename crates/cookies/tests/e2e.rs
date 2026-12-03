@@ -13,6 +13,7 @@ fn run(args: &[&str]) -> (Output, tempfile::TempDir) {
     let out = Command::new(BIN)
         .args(args)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+        .env("SSOXY_ASK", "never") // nor dialogs
         .env("SSOXY_STATE_DIR", state.path())
         .stdin(Stdio::null())
         .output()
@@ -397,6 +398,7 @@ fn run_command(up: &common::FakeUpstream, command: &[&str]) -> Command {
         .arg("--")
         .args(command)
         .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_ASK", "never") // nor dialogs
         .stdin(Stdio::null());
     cmd
 }

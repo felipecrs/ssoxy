@@ -66,6 +66,11 @@ fn read_through_browser(path: &str) -> Output {
 /// (ssoxy replaces `{url}` with the proxy's address when it spawns the probe, and refuses to run if
 /// `{url}` appears nowhere in the command), and `--path` picks which page to GET.
 fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
+    read_with(port, host, path, launch, &[])
+}
+
+/// [`read_as`], with `env` set for `ssoxy-ui`.
+fn read_with(port: u16, host: &str, path: &str, launch: bool, env: &[(&str, &str)]) -> Output {
     let origin = format!("http://{host}:{port}");
     let probe_url = "SSOXY_PROBE_URL={url}".to_owned();
     let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
@@ -97,6 +102,7 @@ fn read_as(port: u16, host: &str, path: &str, launch: bool) -> Output {
             path,
         ])
         .env("SSOXY_TOKEN", "e2e-token")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .output()
         .expect("spawn ssoxy-ui");
@@ -203,10 +209,8 @@ fn wait_until_front(pid: u32) {
 #[cfg(windows)]
 fn foreground(pid: u32) {
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW,
-        GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow,
+        EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
     };
     use windows::core::BOOL;
 
@@ -226,23 +230,31 @@ fn foreground(pid: u32) {
         let mut search = (pid, None);
         // Err only means the callback stopped it early.
         let _ = unsafe { EnumWindows(Some(find), LPARAM(&mut search as *mut _ as isize)) };
-        if let Some(hwnd) = search.1 {
-            // SAFETY: plain Win32 calls on a window handle; a stale one makes them fail harmlessly.
-            unsafe {
-                let ours = GetCurrentThreadId();
-                let theirs = GetWindowThreadProcessId(GetForegroundWindow(), None);
-                let _ = AttachThreadInput(ours, theirs, true);
-                let _ = BringWindowToTop(hwnd);
-                let _ = SetForegroundWindow(hwnd);
-                let _ = AttachThreadInput(ours, theirs, false);
-                if GetForegroundWindow() == hwnd {
-                    return;
-                }
-            }
+        if search.1.is_some_and(to_front) {
+            return;
         }
         std::thread::sleep(Duration::from_millis(500));
     }
     panic!("could not bring Chrome to the foreground for the attach-mode read");
+}
+
+/// Bring `hwnd` to the foreground, as a click on it would, and say whether it got there.
+#[cfg(windows)]
+fn to_front(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+    };
+    // SAFETY: plain Win32 calls on a window handle; a stale one makes them fail harmlessly.
+    unsafe {
+        let ours = GetCurrentThreadId();
+        let theirs = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let _ = AttachThreadInput(ours, theirs, true);
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = AttachThreadInput(ours, theirs, false);
+        GetForegroundWindow() == hwnd
+    }
 }
 
 /// How long [`assert_history_clean`] keeps listing after ssoxy exits, and how long the canary may
@@ -641,4 +653,189 @@ fn attach_refuses_when_the_browser_is_not_frontmost() {
         !stdout.contains(upstream::PLANT_BODY),
         "attach mode must not read anything while Chrome is not frontmost:\n{stdout}"
     );
+}
+
+/// While a read drives the browser, the user moves the mouse: the read stops before its next keys
+/// and says why, rather than type into whatever the user is doing. The moves come from this test,
+/// another process than ssoxy, which is all that tells a user's input from ssoxy's own (see
+/// crates/ui/src/screen/hands.rs). Linux has no such watch: the portal shows no input.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn stops_when_the_user_moves_the_mouse() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let done = Arc::new(AtomicBool::new(false));
+    let mover = std::thread::spawn({
+        let done = Arc::clone(&done);
+        move || {
+            let mut step = 0;
+            while !done.load(Ordering::Relaxed) {
+                step += 1;
+                nudge_mouse(if step % 2 == 0 { 40 } else { -40 });
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    });
+    let out = read_as(upstream::start().port, "127.0.0.1", "/plant", true);
+    done.store(true, Ordering::Relaxed);
+    mover.join().expect("the mouse mover panicked");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("STATUS 503") && stdout.contains("used the keyboard or mouse"),
+        "a read the user interrupts should stop and say why:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains(upstream::PLANT_BODY),
+        "an interrupted read must not return a body:\n{stdout}"
+    );
+}
+
+/// With dialogs on, `ssoxy-ui` asks "Can ssoxy-ui use your screen?" in a task dialog before it types:
+/// Not now (Esc) fails the read with a 503 that says why, Use the screen (Tab, then Enter, since Not
+/// now is the default button) lets it read, and a dialog nobody answers ends itself after a minute.
+/// The harness sets `CI`, which turns dialogs off, so the runs turn them on.
+#[cfg(windows)]
+#[test]
+fn asks_before_it_takes_the_screen() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_TAB};
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let (out, _) = read_answering(&[VK_ESCAPE]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("STATUS 503") && stdout.contains("you chose Not now"),
+        "Not now should fail the read and say why:\n{stdout}"
+    );
+    assert!(!stdout.contains(upstream::PLANT_BODY), "{stdout}");
+
+    let (out, _) = read_answering(&[VK_TAB, VK_RETURN]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("STATUS 200") && stdout.contains(upstream::PLANT_BODY),
+        "Use the screen should let the read go ahead:\n{stdout}"
+    );
+
+    let (out, took) = read_answering(&[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("STATUS 503") && stdout.contains("nobody answered within a minute"),
+        "a dialog nobody answers should count as Not now:\n{stdout}"
+    );
+    assert!(
+        took < Duration::from_secs(90),
+        "the dialog took {took:?} to give up"
+    );
+}
+
+/// Read `/plant` with dialogs on, typing `keys` into the question about the screen once it shows,
+/// or leaving it alone with none. The dialog comes up above other windows but without the focus,
+/// so it is brought to the front first, as the user's click on it would. Returns the read's output
+/// and how long it took.
+#[cfg(windows)]
+fn read_answering(
+    keys: &'static [windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY],
+) -> (Output, Duration) {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
+    use windows::core::w;
+    let answer = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let dialog = loop {
+            // A task dialog's class is #32770; its title is the program's name.
+            // SAFETY: plain Win32 lookups.
+            let found = unsafe { FindWindowW(w!("#32770"), w!("ssoxy-ui")) };
+            if let Ok(hwnd) = found
+                && unsafe { IsWindowVisible(hwnd) }.as_bool()
+            {
+                break hwnd;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no \"ssoxy-ui\" dialog showed within 30 seconds"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        if keys.is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(to_front(dialog), "could not bring the dialog to the front");
+        for &key in keys {
+            press(key);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    });
+    let start = std::time::Instant::now();
+    let out = read_with(
+        upstream::start().port,
+        "127.0.0.1",
+        "/plant",
+        true,
+        &[("SSOXY_ASK", "always")],
+    );
+    let took = start.elapsed();
+    if let Err(e) = answer.join() {
+        std::panic::resume_unwind(e);
+    }
+    (out, took)
+}
+
+/// Presses and releases `key`, as a user would.
+#[cfg(windows)]
+fn press(key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+    };
+    let input = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let inputs = [input(KEYBD_EVENT_FLAGS(0)), input(KEYEVENTF_KEYUP)];
+    // SAFETY: two well-formed INPUTs, sized as SendInput expects.
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    assert_eq!(sent, 2, "SendInput did not press the key");
+}
+
+/// Moves the mouse `dx` pixels sideways, as a user would: an event without ssoxy's marker.
+#[cfg(windows)]
+fn nudge_mouse(dx: i32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+    };
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dwFlags: MOUSEEVENTF_MOVE,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: one well-formed INPUT, sized as SendInput expects.
+    let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    assert_eq!(sent, 1, "SendInput did not move the mouse");
+}
+
+/// Moves the mouse `dx` pixels sideways, as a user would: an event without ssoxy's marker.
+#[cfg(target_os = "macos")]
+fn nudge_mouse(dx: i32) {
+    use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton};
+    let at = CGEvent::location(CGEvent::new(None).as_deref());
+    let to = objc2_core_foundation::CGPoint::new(at.x + f64::from(dx), at.y);
+    let event = CGEvent::new_mouse_event(None, CGEventType::MouseMoved, to, CGMouseButton::Left);
+    assert!(event.is_some(), "could not make a mouse event");
+    CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
 }

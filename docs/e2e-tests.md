@@ -96,6 +96,11 @@ it typed, the body, the DevTools command), and nothing else in the VM copies. Fo
   in for a terminal. `ssoxy-ui --attach` must refuse with a 502 rather than type the URL there.
 - `attach_refuses_when_the_browser_is_not_frontmost` (macOS only) starts Chrome, puts Finder in front,
   and runs `ssoxy-ui --attach`. It must refuse with a 502 rather than type the URL into Finder.
+- `asks_before_it_takes_the_screen` (Windows only) turns dialogs on with `SSOXY_ASK=always`, since
+  the harness sets `CI`, and reads `/plant` three times. Each time it brings the "Can ssoxy-ui use
+  your screen?" dialog to the front, as a click would, and types the answer: Esc must fail the read
+  with a 503 that says Not now, Tab then Enter (Use the screen) must let it read, and with no answer
+  the dialog must end itself after a minute with a 503 that says nobody answered.
 
 For `ssoxy-capture` (in `e2e/tests/screen/capture.rs`), the cases rely on `/login`, which sets an
 `HttpOnly` session cookie and a persistent one, and POST through the proxy to `/echo`, which echoes

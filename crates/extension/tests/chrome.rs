@@ -20,6 +20,7 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
     Command::new(BIN)
         .args(args)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+        .env("SSOXY_ASK", "never") // nor dialogs
         .env("SSOXY_STATE_DIR", home)
         .env("XDG_CONFIG_HOME", home) // Linux: the host manifest
         .env("XDG_DATA_HOME", home) // Linux: the extension
@@ -183,11 +184,13 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
         text(&out.stderr)
     );
 
-    // The extension's alarm retries within a minute; run fails fast until then.
+    // The extension's alarm retries within a minute; until then the command gets a 401.
     let restored = Instant::now();
     let out = loop {
         let out = ssoxy(home.path(), &run);
-        if out.status.success() || restored.elapsed() > Duration::from_secs(90) {
+        if text(&out.stdout).starts_with("STATUS 200")
+            || restored.elapsed() > Duration::from_secs(90)
+        {
             break out;
         }
         std::thread::sleep(Duration::from_millis(500));

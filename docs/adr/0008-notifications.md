@@ -1,6 +1,8 @@
 # ADR 0008: Tell the user through desktop notifications
 
-Status: proposed (2026-12-01), then merged. It has shipped since v0.3.0.
+Status: proposed (2026-12-01), then merged. It has shipped since v0.3.0. ADR 0011 asks in a
+dialog where this ADR only warns: before a takeover and when the user must sign in. Its
+notifications remain the fallback where no dialog can show.
 
 ## Context
 

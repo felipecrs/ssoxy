@@ -115,14 +115,33 @@ before anything reaches the site.
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the
   `Cookie` type leaves the value out, and logs name cookies only.
 - The cookie jar lives in memory for one run. Apart from the extension method's setup
-  ([below](#the-extension-method)), the only file ssoxy writes is a timestamp per
-  site in the OS cache directory, used to open the login page once. On Windows it also writes
-  the registry key that names its notifications, `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
+  ([below](#the-extension-method)), the only files ssoxy writes are in the OS cache directory: a
+  timestamp per site, used to open the login page once, and empty lock files, one per site for its
+  sign-in dialog and `screen.lock` for the screen methods. On Windows it also writes the registry
+  key that names its notifications, `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
 - Desktop notifications name the site and, for `ssoxy-capture`, the cookie names, never values.
   Windows and macOS keep past notifications in their notification center, and so do Linux desktops
-  such as GNOME and KDE, since ssoxy does not mark them transient.
+  such as GNOME and KDE, since ssoxy does not mark them transient. Dialogs name the site, the login
+  page and the browser.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
+
+### Taking the screen
+
+`ssoxy-ui` and `ssoxy-capture` type into your browser. Before they do, ssoxy asks in a dialog and
+goes ahead only on "Use the screen"; Not now, closing the dialog or no answer within a minute leaves
+the screen alone ([ADR 0011](docs/adr/0011-dialogs.md)). Not now is the default button, so a key
+pressed while the dialog appears does not agree to it. One ssoxy process drives the screen at a
+time, through a lock file in the OS cache directory. A program running as you can still answer the
+dialog, or take that lock and hold the screen methods back, as it could already type into your
+browser itself. Where no dialog can show, or with `--ask never`, ssoxy takes the screen after a
+5-second notification, as before.
+
+While it types, ssoxy watches the keyboard and mouse so it can stop when you use them: a low-level
+keyboard and mouse hook on Windows, an event tap on macOS. It looks only at what kind of event came
+(a key or button pressed, a scroll, a move) and whether ssoxy sent it, never at which key, and keeps
+nothing. The watch starts with ssoxy's first key and ends with the read. On macOS the tap needs no
+permission beyond the Accessibility one ssoxy already uses to type.
 
 ### The clipboard, for the screen methods
 
