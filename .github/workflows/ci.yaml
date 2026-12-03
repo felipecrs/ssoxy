@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm] # TEMPORARY
+        os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
@@ -36,7 +36,7 @@ jobs:
       # mr-boxington's cache of the target directory and registry: restored on every run, saved
       # only by pushes to master.
       - uses: jdx/mr-boxington-action@v1
-      # Chrome is preinstalled on all three runners today; on macOS this keeps the job working if an
+      # Chrome is preinstalled on all four runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
       - if: runner.os == 'macOS'
         run: brew install --cask google-chrome
@@ -79,59 +79,18 @@ jobs:
       # disk (actions/runner-images#8755). There a new profile's first cookie read took up to 8.2 s
       # on probed runners, and over 60 s in the failed runs; in the job's temp directory, on the
       # workspace disk, it took 1.5 s at most. macOS reads TMPDIR, so this changes nothing there.
-      - name: Diagnose the job tests (temporary)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          TMP: ${{ runner.temp }}
-          TEMP: ${{ runner.temp }}
-        run: |
-          $ErrorActionPreference = 'Continue'
-          mise exec -- cargo test --locked -p ssoxy-core --lib --no-run 2>&1 | Select-Object -Last 2
-          $events = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
-          Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace -SourceIdentifier pstart -MessageData $events -Action { $e = $event.SourceEventArgs.NewEvent; $event.MessageData.Enqueue("$(Get-Date -Format HH:mm:ss.fff) start $($e.ProcessName) pid $($e.ProcessID) parent $($e.ParentProcessID)") } | Out-Null
-          Register-CimIndicationEvent -ClassName Win32_ProcessStopTrace -SourceIdentifier pstop -MessageData $events -Action { $e = $event.SourceEventArgs.NewEvent; $event.MessageData.Enqueue("$(Get-Date -Format HH:mm:ss.fff) stop $($e.ProcessName) pid $($e.ProcessID) exit $('0x{0:X8}' -f $e.ExitStatus)") } | Out-Null
-          "explorer: $((Get-Process explorer).Id -join ',')"
-          "$(Get-Date -Format HH:mm:ss.fff) tests start"
-          mise exec -- cargo test --locked -p ssoxy-core --lib -- --include-ignored a_browser_it_starts_outlives_the_job --nocapture 2>&1 | Select-String 'DIAG|test result|panicked'
-          "$(Get-Date -Format HH:mm:ss.fff) tests end"
-          $line = $null; while ($events.TryDequeue([ref]$line)) { if ($line -notmatch ' (mise|cargo|rustc|conhost|WmiPrvSE|svchost|node|Runner\.Worker|ssoxy_core-\w+|mbx|rustup)(\.exe)? ') { $line } }
-          Add-Type -TypeDefinition @'
-          using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
-          public static class Wins {
-            delegate bool EnumProc(IntPtr h, IntPtr l);
-            [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
-            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
-            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
-            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-            public static List<string> Visible() {
-              var list = new List<string>();
-              EnumWindows((h, l) => { if (IsWindowVisible(h)) { uint pid; GetWindowThreadProcessId(h, out pid); var t = new StringBuilder(256); GetWindowTextW(h, t, 256); var c = new StringBuilder(256); GetClassNameW(h, c, 256); list.Add(pid + " [" + c + "] '" + t + "'"); } return true; }, IntPtr.Zero);
-              return list;
-            }
-          }
-          '@
-          [Wins]::Visible() | ForEach-Object { $id = [int]($_ -split ' ')[0]; "$((Get-Process -Id $id -ErrorAction SilentlyContinue).Name) $_" }
-          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $bmp = [System.Drawing.Bitmap]::new($b.Width, $b.Height)
-          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $bmp.Save("$env:RUNNER_TEMP/desktop-${{ matrix.os }}.png")
-          exit 0
-      - if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-${{ matrix.os }}
-          path: ${{ runner.temp }}/desktop-${{ matrix.os }}.png
-      - if: runner.os == 'Windows'
-        run: exit 1 # TEMPORARY: stop after the diagnosis
+      # On windows-11-arm the `outlives_the_job` tests are skipped: they start a browser through
+      # Explorer, and that image's session is still on Windows setup's "Choose privacy settings"
+      # screen, where Explorer accepts the ShellExecute and starts nothing.
+      # TODO: run them there once the windows-11-arm image finishes Windows setup before a job
+      # starts; an actions/runner-images issue is drafted for the owner to file.
       - if: runner.os != 'Linux'
-        continue-on-error: true # TEMPORARY
         env:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
+        run: >-
+          mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
+          ${{ matrix.os == 'windows-11-arm' && '--skip outlives_the_job' || '' }}
       # The policy tests, one policy at a time, so the run above and each test see only their own.
       # Google Chrome reads machine policies at every start from this directory on Linux
       # (https://www.chromium.org/administrators/linux-quick-start/) and from managed preferences on
@@ -451,11 +410,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       - name: Stamp the version from the tag
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          version=0.6.1-probe # TEMPORARY
           perl -pi -e "s/^version = \"0\.0\.0-development\"\$/version = \"${version}\"/" Cargo.toml Cargo.lock
           grep -q "^version = \"${version}\"\$" Cargo.toml
           grep -q "^version = \"${version}\"\$" Cargo.lock
@@ -471,23 +429,6 @@ jobs:
       - if: runner.os == 'Windows'
         shell: bash
         run: for bin in $METHODS; do "target/${{ matrix.target }}/release/$bin.exe" --version; done
-      - name: Probe ARM64 (temporary)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Continue'
-          mise --version
-          mise exec -- rustc -vV
-          Get-Command clang | Format-Table Name, Source, Version
-          foreach ($bin in $env:METHODS.Split(' ')) {
-            "== $bin"
-            llvm-readobj --file-headers --coff-imports "target/${{ matrix.target }}/release/$bin.exe" | Select-String 'Machine:|^  Name: '
-          }
-          mise x packslip:github.com/felipecrs/ssoxy/ssoxy-cookies@0.6.0 -- ssoxy-cookies --version
-          "mise exit code: $LASTEXITCODE"
-          exit 0
       # Link the Linux binaries against glibc 2.28 (Debian 10, RHEL 8, Ubuntu 20.04 and later) instead of
       # the runner's 2.39 (see the build:linux task). The binaries still land in target/<triple>/release.
       - if: runner.os == 'Linux'
