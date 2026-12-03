@@ -340,7 +340,15 @@ class FirefoxPage extends Page {
   }
 
   async goto(url) {
-    await this.browser.send('browsingContext.navigate', { context: this.sessionId, url, wait: 'none' });
+    const go = () => this.browser.send('browsingContext.navigate', { context: this.sessionId, url, wait: 'none' });
+    // A navigation the page starts itself aborts ours: Grafana reloads with `?chunkNotFound=true`
+    // when, after a logout, a script chunk gets a 401. Chromium's Page.navigate reports that only in
+    // its result, so go again once that navigation has started.
+    await go().catch(async (e) => {
+      if (!e.message.includes('NS_BINDING_ABORTED')) throw e;
+      await sleep(500);
+      await go();
+    });
     await sleep(300);
   }
 
