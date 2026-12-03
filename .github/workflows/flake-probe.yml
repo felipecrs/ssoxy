@@ -8,6 +8,7 @@ permissions:
   contents: read
 jobs:
   probe:
+    if: false
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -101,27 +102,29 @@ jobs:
           path: ${{ runner.temp }}/probe
           retention-days: 7
 
-  # Policy checks back to back across a fresh runner's first minutes, with Google's updater free to
-  # update Chrome or told never to (https://support.google.com/chrome/a/answer/7591084).
+  # Wake Google's updater the way a long-lived test browser does, then run policy checks back to back
+  # through the window where it updates Chrome in place. Legs: as is, with Google's "never update"
+  # policy (https://support.google.com/chrome/a/answer/7591084), or with the switch Chromium's own
+  # browser tests use so Chrome never schedules the updater (chrome/test/base/in_process_browser_test.cc).
   storm:
-    if: false
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        updates: [default, never]
+        updates: [default, policy, flag]
         shard: [1, 2, 3]
     runs-on: macos-latest
     env:
       CARGO_TERM_COLOR: never
-      STORM_SECS: "300"
-      STORM_THREADS: "6"
+      STORM_SECS: "360"
+      STORM_THREADS: "4"
+      KEEPALIVE_FLAGS: ${{ matrix.updates == 'flag' && '--disable-updater-scheduler' || '--no-first-run' }}
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       - uses: jdx/mr-boxington-action@v1
       - run: brew install --cask google-chrome
-      - if: matrix.updates == 'never'
+      - if: matrix.updates == 'policy'
         run: |
           sudo mkdir -p "/Library/Managed Preferences"
           sudo tee "/Library/Managed Preferences/com.google.Keystone.plist" > /dev/null <<'PLIST'
@@ -141,7 +144,6 @@ jobs:
           </plist>
           PLIST
           plutil -lint "/Library/Managed Preferences/com.google.Keystone.plist"
-          defaults read "/Library/Managed Preferences/com.google.Keystone"
       - name: Probe environment
         run: |
           mkdir -p "$RUNNER_TEMP/probe"
@@ -150,18 +152,19 @@ jobs:
       - run: bash .github/probe/state.sh 2>&1 | tee "$SSOXY_PROBE_DIR/state-before.txt"
       - run: mise exec -- cargo test --locked -p ssoxy-cdp --test storm --no-run
       - run: nohup bash .github/probe/monitor.sh > "$SSOXY_PROBE_DIR/ps.log" 2>&1 &
-      - name: Start Chrome once
+      - name: Wake the updater
         run: |
-          echo "$(date -u +%T) warm-up start" | tee "$SSOXY_PROBE_DIR/warmup.txt"
-          time "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --no-first-run             --user-data-dir="$RUNNER_TEMP/chrome-once" --dump-dom about:blank > /dev/null
-      # A browser that stays up past 19 s runs Chrome's updater tasks (EnsureUpdater, then waking
-      # the updater: chrome/browser/updater/scheduler.cc), as the suite's longer tests do.
+          chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+          echo "$(date -u +%T) keep-alive start" | tee "$SSOXY_PROBE_DIR/warmup.txt"
+          "$chrome" --headless $KEEPALIVE_FLAGS --user-data-dir="$RUNNER_TEMP/keepalive" \
+            --remote-debugging-port=0 about:blank 2> /dev/null &
+          keep=$!
+          for _ in $(seq 150); do pgrep -f GoogleUpdater > /dev/null && break; sleep 1; done
+          echo "$(date -u +%T) updater: $(pgrep -f GoogleUpdater | wc -l | tr -d ' ') processes" | tee -a "$SSOXY_PROBE_DIR/warmup.txt"
+          kill $keep
       - name: Storm
         run: |
           echo "$(date -u +%T) storm start" | tee -a "$SSOXY_PROBE_DIR/warmup.txt"
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --no-first-run             --user-data-dir="$RUNNER_TEMP/keepalive" --remote-debugging-port=0 about:blank 2> /dev/null &
-          keep=$!
-          (sleep 45; kill $keep) &
           mise exec -- cargo test --locked -p ssoxy-cdp --test storm -- --ignored --nocapture
       - if: always()
         run: bash .github/probe/state.sh 2>&1 | tee "$SSOXY_PROBE_DIR/state-after.txt"
