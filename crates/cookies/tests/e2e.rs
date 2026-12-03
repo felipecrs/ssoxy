@@ -388,16 +388,20 @@ fn forwards_shutdown_signal_to_child() {
 
 #[cfg(unix)]
 #[test]
-fn kills_a_command_that_ignores_sigterm() {
-    let ignores = ["sh", "-c", "trap '' TERM; echo SLEEPING; exec sleep 30"];
-    let (status, took) = signal_ssoxy(libc::SIGTERM, &ignores);
-    assert_eq!(status.code(), Some(128 + libc::SIGKILL));
-    // The grace is 0.9 s, short of the 1 s the TypeScript MCP SDK's probe gives ssoxy before it
-    // kills it.
-    assert!(
-        took > std::time::Duration::from_millis(800) && took < std::time::Duration::from_secs(5),
-        "ssoxy took {took:?} to kill the command"
-    );
+fn kills_a_command_that_ignores_the_signal() {
+    // A SIGINT that no terminal sent gets the same grace as SIGTERM.
+    let ignores = ["sh", "-c", "trap '' TERM INT; echo SLEEPING; exec sleep 30"];
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let (status, took) = signal_ssoxy(signal, &ignores);
+        assert_eq!(status.code(), Some(128 + libc::SIGKILL), "signal {signal}");
+        // The grace is 0.9 s, short of the 1 s the TypeScript MCP SDK's probe gives ssoxy before
+        // it kills it.
+        assert!(
+            took > std::time::Duration::from_millis(800)
+                && took < std::time::Duration::from_secs(5),
+            "signal {signal}: ssoxy took {took:?} to kill the command"
+        );
+    }
 }
 
 /// Ctrl-C in ssoxy's terminal reaches the command too, and ssoxy waits for it to finish, however
