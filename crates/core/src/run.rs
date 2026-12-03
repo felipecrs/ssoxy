@@ -443,15 +443,28 @@ fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
     anyhow::anyhow!("could not find {program}{hint}")
 }
 
-/// Fail before starting the command if it could never use the proxy: [`URL`] appears in neither the
-/// command's arguments nor any --env value, or no --env value has [`TOKEN`] to give the command the
-/// per-run secret, or an argument has it. A shim's typed arguments don't count. Public so a method
-/// that must touch the browser before [`run`] (the browser backend opens a consented connection
-/// first) can bail on a misconfigured command before prompting the user.
+/// Fail before starting the command if it could never use the proxy: an argument has [`TOKEN`] or
+/// [`PROXY`], or [`URL`] appears in neither the command's arguments nor any --env value, or no
+/// --env value has [`TOKEN`] to give the command the per-run secret; [`PROXY`] in an --env value
+/// stands for both. A shim's typed arguments don't count. Public so a method that must touch the
+/// browser before [`run`] (the browser backend opens a consented connection first) can bail on a
+/// misconfigured command before prompting the user.
 pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
     let (own, _) = split_typed(args);
+    if let Some(secret) = [TOKEN, PROXY]
+        .into_iter()
+        .find(|p| own.iter().any(|a| a.contains(p)))
+    {
+        bail!(
+            "{secret} can't go in the command's arguments: pass it through --env, or rename the \
+             command's own variable if it's template syntax, such as curl's {{{{token}}}}\nother \
+             users on the machine can read a command's arguments, so ssoxy puts its token only in \
+             the environment"
+        );
+    }
+    let proxied = args.env.iter().any(|(_, v)| v.contains(PROXY));
     let mut values = own.iter().chain(args.env.iter().map(|(_, v)| v));
-    if !values.any(|s| s.contains(URL)) {
+    if !proxied && !values.any(|s| s.contains(URL)) {
         // The fix first: a notification shows only the first line.
         bail!(
             "put {{url}} where the command takes the site's URL, such as `--env 'APP_URL={{url}}'` \
@@ -460,19 +473,11 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
              would bypass the proxy"
         );
     }
-    if !args.env.iter().any(|(_, v)| v.contains(TOKEN)) {
+    if !proxied && !args.env.iter().any(|(_, v)| v.contains(TOKEN)) {
         bail!(
             "put {{token}} in an --env value, such as `--env 'API_TOKEN={{token}}'`, quoted for \
              PowerShell and fish\nthe command must send ssoxy's per-run token on every request, and \
              no --env value has {{token}}, which ssoxy replaces with it"
-        );
-    }
-    if own.iter().any(|a| a.contains(TOKEN)) {
-        bail!(
-            "{{token}} can't go in the command's arguments: pass it through --env, or rename the \
-             command's own variable if it's template syntax, such as curl's {{{{token}}}}\nother \
-             users on the machine can read a command's arguments, so ssoxy puts its token only in \
-             the environment"
         );
     }
     Ok(())
@@ -492,6 +497,11 @@ const TOKEN: &str = "{token}";
 /// The placeholder for the proxy's URL, `http://127.0.0.1:<port>` with no trailing slash, in the
 /// command's arguments and --env values.
 const URL: &str = "{url}";
+
+/// The placeholder for ssoxy as the command's HTTP proxy, `http://ssoxy:<secret>@127.0.0.1:<port>`,
+/// in --env values only, since it holds the secret: for `HTTP_PROXY`, so a command that can't add a
+/// header sends the secret in `Proxy-Authorization` and keeps `Authorization` for its own.
+const PROXY: &str = "{proxy}";
 
 /// The --seed-cookie test hook as a [`CookieSource`]: host-scope each `name=value` to the target.
 struct SeedSource(Vec<String>);
@@ -532,8 +542,17 @@ fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process:
         cmd.arg(arg.replace(URL, local_url));
     }
     cmd.args(typed);
+    let proxy = local_url.replacen("://", &format!("://ssoxy:{secret}@"), 1);
+    let fill = |v: &str| {
+        v.replace(PROXY, &proxy)
+            .replace(URL, local_url)
+            .replace(TOKEN, secret)
+    };
     for (k, v) in &args.env {
-        cmd.env(k, v.replace(URL, local_url).replace(TOKEN, secret));
+        cmd.env(k, fill(v));
+    }
+    for (k, v) in mirrored_http_proxy(&args.env) {
+        cmd.env(k, fill(v));
     }
     for (k, v) in loopback_no_proxy(|name| child_var(args, name)) {
         cmd.env(k, v);
@@ -560,6 +579,27 @@ fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process:
         }
     }
     cmd
+}
+
+/// `HTTP_PROXY` and `http_proxy`, for each spelling no --env sets, when an --env `http_proxy` in
+/// any case has {proxy}. curl, Python and Node.js prefer the lowercase name and Go the uppercase
+/// one, so a {proxy} in one spelling would hand the command's requests, its own credentials
+/// included, to a proxy it inherits in the other. Nothing on Windows, which has one variable
+/// whatever the case.
+fn mirrored_http_proxy(env: &[(String, String)]) -> Vec<(&'static str, &str)> {
+    let same = |k: &str, name: &str| k == name || (cfg!(windows) && k.eq_ignore_ascii_case(name));
+    let Some((_, value)) = env
+        .iter()
+        .rev()
+        .find(|(k, v)| k.eq_ignore_ascii_case("http_proxy") && v.contains(PROXY))
+    else {
+        return Vec::new();
+    };
+    ["HTTP_PROXY", "http_proxy"]
+        .into_iter()
+        .filter(|&name| !env.iter().any(|(k, _)| same(k, name)))
+        .map(|name| (name, value.as_str()))
+        .collect()
 }
 
 /// The value the child gets for `name`: the last `--env` that sets it, else ssoxy's own.
@@ -726,12 +766,15 @@ mod tests {
             headers,
             "--env",
             "U={url}/x?t={token}&site=http://app.test",
+            "--env",
+            "HTTP_PROXY={proxy}",
             "--",
             "x",
             "{url}",
             "--api={url}/api/",
             "http://app.test",
             "{token}",
+            "{proxy}",
         ]);
         let cmd = build_child(&args, "http://127.0.0.1:1", "s3cret");
         let env = |name: &str| {
@@ -746,6 +789,10 @@ mod tests {
             env("U").as_deref(),
             Some("http://127.0.0.1:1/x?t=s3cret&site=http://app.test")
         );
+        assert_eq!(
+            env("HTTP_PROXY").as_deref(),
+            Some("http://ssoxy:s3cret@127.0.0.1:1")
+        );
         let argv: Vec<_> = cmd.as_std().get_args().collect();
         assert_eq!(
             argv,
@@ -753,7 +800,8 @@ mod tests {
                 "http://127.0.0.1:1",
                 "--api=http://127.0.0.1:1/api/",
                 "http://app.test",
-                "{token}"
+                "{token}",
+                "{proxy}"
             ]
         );
     }
@@ -776,6 +824,18 @@ mod tests {
             &[&site[..], &["{url}", "--token={token}"]].concat(),
             "{token} can't go in the command's arguments: pass it through --env",
         );
+        // {proxy} holds the token too.
+        fails(
+            &[
+                "http://app.test",
+                "--env",
+                "P={proxy}",
+                "--",
+                "x",
+                "{proxy}",
+            ],
+            "{proxy} can't go in the command's arguments: pass it through --env",
+        );
         // A tool's own template syntax, such as curl's, gets its fix on the same first line.
         let curl = ["{url}", "--expand-user", "ssoxy:{{token}}"];
         let e = ensure_target_reachable(&run_args(&[&site[..], &curl].concat())).unwrap_err();
@@ -784,9 +844,60 @@ mod tests {
         for ok in [
             &["--env", "U={url}", "--env", "T={token}", "--", "x"][..],
             &["--env", "T={token}", "--", "x", "--url={url}/api"],
+            // As the command's HTTP proxy, ssoxy takes the site's own URL.
+            &["--env", "HTTP_PROXY={proxy}", "--", "x", "http://app.test"],
         ] {
             let argv = [&["http://app.test"][..], ok].concat();
             assert!(ensure_target_reachable(&run_args(&argv)).is_ok(), "{ok:?}");
+        }
+    }
+
+    #[test]
+    fn a_proxy_in_one_http_proxy_spelling_goes_in_both() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: crate::config::RunArgs,
+        }
+        let child = |env: &[&str]| -> Vec<(String, String)> {
+            let flags = env.iter().flat_map(|e| ["--env", e]);
+            let argv = ["t", "http://app.test"]
+                .into_iter()
+                .chain(flags)
+                .chain(["--", "x"]);
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s");
+            let envs = cmd.as_std().get_envs();
+            envs.filter_map(|(k, v)| Some((k.to_str()?.into(), v?.to_str()?.into())))
+                .collect()
+        };
+        // Windows keeps one variable whatever the case, so look it up the way it does.
+        let get = |envs: &[(String, String)], name: &str| {
+            let same = |k: &String| k == name || (cfg!(windows) && k.eq_ignore_ascii_case(name));
+            envs.iter()
+                .rev()
+                .find(|(k, _)| same(k))
+                .map(|(_, v)| v.clone())
+        };
+        let proxy = "http://ssoxy:s@127.0.0.1:1";
+        for given in ["HTTP_PROXY", "http_proxy"] {
+            let envs = child(&[&format!("{given}={{proxy}}")]);
+            for name in ["HTTP_PROXY", "http_proxy"] {
+                assert_eq!(get(&envs, name).as_deref(), Some(proxy), "{given}: {name}");
+            }
+        }
+        if cfg!(not(windows)) {
+            // The other spelling set by --env too stays as given.
+            let envs = child(&["HTTP_PROXY={proxy}", "http_proxy=http://corp:3128"]);
+            assert_eq!(get(&envs, "HTTP_PROXY").as_deref(), Some(proxy));
+            assert_eq!(
+                get(&envs, "http_proxy").as_deref(),
+                Some("http://corp:3128")
+            );
+            // Another proxy is the user's business.
+            let envs = child(&["T={token}", "HTTP_PROXY=http://corp:3128"]);
+            assert_eq!(get(&envs, "http_proxy"), None);
         }
     }
 

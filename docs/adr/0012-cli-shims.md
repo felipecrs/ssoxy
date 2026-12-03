@@ -357,7 +357,9 @@ It is worth revisiting if someone calls a tool through a shim in a tight loop.
 
 - `Proxy-Authorization` for tools that send their own `Authorization` behind an identity-aware proxy
   (`kubectl`, `gh`, TeamCity with its own access token); Google IAP takes its token there. A
-  follow-up now that the CSRF work in `proxy/mod.rs` has merged.
+  follow-up now that the CSRF work in `proxy/mod.rs` has merged. (2026-12-03: ADR 0013 takes ssoxy's
+  token there and adds `{proxy}`; `kubectl` and `gh` still can't, since they send their token only
+  over HTTPS.)
 - A placeholder for the proxy's `host:port`, which `argocd` needs.
 - Per-site defaults shared by `run`, `mcp` and shims (say, `--browser` per site). `mcp` already takes
   one line in an MCP host's config, so a shim gains it little.
