@@ -1,6 +1,6 @@
 """Temporary probe, removed before merge: a registry proxy on :5000 in front of the registry on
-127.0.0.1:5001. It answers manifest requests with GHCR's 429 for 25 seconds from the first one, and
-logs every request."""
+127.0.0.1:5001. It answers every request but the /v2/ ping with GHCR's 429 for 25 seconds from the first one,
+and logs every request."""
 
 import http.server
 import ssl
@@ -27,9 +27,9 @@ class Proxy(http.server.BaseHTTPRequestHandler):
     def forward(self):
         global first
         stamp = time.strftime("%H:%M:%S")
-        if "/manifests/" in self.path:
+        if self.path != "/v2/":
             first = first or time.monotonic()
-        if "/manifests/" in self.path and time.monotonic() - first < THROTTLE_SECONDS:
+        if self.path != "/v2/" and time.monotonic() - first < THROTTLE_SECONDS:
             print(f"{stamp} {self.command} {self.path} -> 429 (forced)", flush=True)
             self.reply(429, {"Content-Type": "application/json"}, BODY_429, len(BODY_429))
             return

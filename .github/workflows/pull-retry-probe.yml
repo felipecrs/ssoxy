@@ -1,6 +1,6 @@
 name: pull-retry-probe
 # Temporary, removed before merge. Serves the GNOME desktop's base image from a local registry behind
-# .github/probe/throttle.py, which answers manifest requests with GHCR's 429 for 25 seconds, then runs
+# .github/probe/throttle.py, which answers registry requests with GHCR's 429 for 25 seconds, then runs
 # the GNOME e2e: the xtask must retry the pull, and the registry log shows whether the build asks the
 # registry again after the pull. A compose build of the same base image checks the bake path too.
 on:
