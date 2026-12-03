@@ -1,0 +1,135 @@
+name: e2e-store
+# Checks, in real browsers, the mechanism `ssoxy-extension install` uses to add the extension from
+# its store: an external extension entry (a registry key on Windows, a JSON file in the browser's
+# user data folder elsewhere) naming the store's update URL. A stand-in extension that is in both
+# stores takes the place of ssoxy's, on a throwaway profile. See docs/e2e-tests.md.
+on:
+  pull_request:
+    # The stores and the stand-in are outside this repository, so run only for the extension.
+    paths:
+      - crates/extension/**
+      - .github/workflows/e2e-store.yml
+  push:
+    branches: [development/store-install-06262f]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+env:
+  # uBlock Origin Lite, in the Chrome Web Store and in Edge Add-ons.
+  CWS_ID: ddkjiahejlhfcafbddmgiahcphecmpfh
+  CWS_URL: https://clients2.google.com/service/update2/crx
+  EDGE_ID: cimighlppcgcoapaliogpjjdehbnofhn
+  EDGE_URL: https://edge.microsoft.com/extensionwebstorebase/v1/crx
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Install Brave
+        run: choco install brave -y --no-progress
+      - name: Add the stand-in through the registry
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Show-Prefs($udd, $id) {
+            foreach ($f in 'Preferences', 'Secure Preferences') {
+              $p = Join-Path $udd "Default\$f"
+              if (-not (Test-Path $p)) { continue }
+              $s = (Get-Content $p -Raw | ConvertFrom-Json -AsHashtable).extensions.settings[$id]
+              if ($s) { "  $f`: location=$($s.location) disable_reasons=$($s.disable_reasons | ConvertTo-Json -Compress) from_webstore=$($s.from_webstore)" }
+            }
+          }
+          function Start-Browser($exe, $udd) {
+            Start-Process $exe -PassThru -ArgumentList '--headless', "--user-data-dir=$udd", '--no-first-run', 'about:blank'
+          }
+          function Wait-Extension($udd, $id, $seconds) {
+            $t = 0
+            while ($t -lt $seconds -and -not (Test-Path "$udd\Default\Extensions\$id")) { Start-Sleep 1; $t++ }
+            return $t
+          }
+          function Stop-Browser($p, $exe) {
+            # Let Preferences reach the disk (Chrome writes them at most every 10 seconds).
+            Start-Sleep 15
+            Get-Process | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
+            Start-Sleep 3
+          }
+          function Test-Entry($name, $exe, $id, $key, $url, [switch]$whileRunning) {
+            "== $name ($key, $(if ($whileRunning) { 'written while the browser runs' } else { 'written before it starts' }))"
+            $udd = Join-Path $env:RUNNER_TEMP "udd-$name"
+            $k = "$key\$id"
+            if (-not $whileRunning) { New-Item -Force $k | Out-Null; Set-ItemProperty $k update_url $url }
+            $p = Start-Browser $exe $udd
+            if ($whileRunning) { Start-Sleep 10; New-Item -Force $k | Out-Null; Set-ItemProperty $k update_url $url }
+            $t = Wait-Extension $udd $id 120
+            "  installed: $(Test-Path "$udd\Default\Extensions\$id") after ${t}s"
+            Stop-Browser $p $exe
+            Show-Prefs $udd $id
+            Remove-Item -Recurse $k
+            $p = Start-Browser $exe $udd
+            Start-Sleep 20
+            Stop-Browser $p $exe
+            "  after removing the entry and restarting, installed: $(Test-Path "$udd\Default\Extensions\$id")"
+            Show-Prefs $udd $id
+            Remove-Item -Recurse -Force $udd
+          }
+          $chrome = "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe"
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          $brave = "${env:ProgramFiles}\BraveSoftware\Brave-Browser\Application\brave.exe"
+          foreach ($b in $chrome, $edge, $brave) { "$b $((Get-Item $b).VersionInfo.ProductVersion)" }
+          Test-Entry chrome $chrome $env:CWS_ID 'HKCU:\Software\Google\Chrome\Extensions' $env:CWS_URL
+          Test-Entry chrome-running $chrome $env:CWS_ID 'HKCU:\Software\Google\Chrome\Extensions' $env:CWS_URL -whileRunning
+          Test-Entry edge $edge $env:EDGE_ID 'HKCU:\Software\Microsoft\Edge\Extensions' $env:EDGE_URL
+          Test-Entry edge-google-key $edge $env:EDGE_ID 'HKCU:\Software\Google\Chrome\Extensions' $env:EDGE_URL
+          Test-Entry edge-hklm $edge $env:EDGE_ID 'HKLM:\Software\WOW6432Node\Microsoft\Edge\Extensions' $env:EDGE_URL
+          Test-Entry brave $brave $env:CWS_ID 'HKCU:\Software\Google\Chrome\Extensions' $env:CWS_URL
+          Test-Entry brave-own-key $brave $env:CWS_ID 'HKCU:\Software\BraveSoftware\Brave-Browser\Extensions' $env:CWS_URL
+
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Add the stand-in through External Extensions
+        shell: bash
+        run: |
+          prefs() {
+            for f in Preferences "Secure Preferences"; do
+              [ -f "$1/Default/$f" ] || continue
+              jq -c --arg id "$2" --arg f "$f" '.extensions.settings[$id] // empty | {file: $f, location, disable_reasons, from_webstore}' "$1/Default/$f"
+            done
+          }
+          try() { # name, executable, id, update URL
+            echo "== $1"
+            udd=$(mktemp -d)
+            mkdir -p "$udd/External Extensions"
+            jq -n --arg u "$4" '{external_update_url: $u}' > "$udd/External Extensions/$3.json"
+            "$2" --headless --user-data-dir="$udd" --no-first-run about:blank 2>/dev/null &
+            pid=$!
+            for t in $(seq 120); do [ -d "$udd/Default/Extensions/$3" ] && break; sleep 1; done
+            echo "  installed: $([ -d "$udd/Default/Extensions/$3" ] && echo yes || echo no) after ${t}s"
+            sleep 15; kill $pid; wait $pid 2>/dev/null; sleep 2
+            prefs "$udd" "$3"
+            rm "$udd/External Extensions/$3.json"
+            "$2" --headless --user-data-dir="$udd" --no-first-run about:blank 2>/dev/null &
+            pid=$!
+            sleep 20; kill $pid; wait $pid 2>/dev/null; sleep 2
+            echo "  after removing the entry and restarting, installed: $([ -d "$udd/Default/Extensions/$3" ] && echo yes || echo no)"
+            rm -rf "$udd"
+          }
+          if [ "$RUNNER_OS" = macOS ]; then
+            chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+            edge="/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+          else
+            chrome=$(command -v google-chrome)
+            edge=$(command -v microsoft-edge || true)
+          fi
+          for b in "$chrome" "$edge"; do [ -x "$b" ] && "$b" --version; done
+          try chrome "$chrome" "$CWS_ID" "$CWS_URL"
+          [ -x "$edge" ] && try edge "$edge" "$EDGE_ID" "$EDGE_URL"
+          true
