@@ -115,28 +115,24 @@ before anything reaches the site.
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the
   `Cookie` type leaves the value out, and logs name cookies only.
 - The cookie jar lives in memory for one run. Apart from the extension method's setup
-  ([below](#the-extension-method)) and shims ([below](#shims)), the only files ssoxy writes are in
-  the OS cache directory: a timestamp per site, used to open the login page once, and empty lock
-  files, one per site for its sign-in dialog and `screen.lock` for the screen methods. On Windows
-  it also writes the registry key that names its notifications,
+  ([below](#the-extension-method)) and shims, the only files ssoxy writes are in the OS cache
+  directory: a timestamp per site, used to open the login page once, and empty lock files, one per
+  site for its sign-in dialog and `screen.lock` for the screen methods. On Windows it also writes
+  the registry key that names its notifications,
   `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
+- `shim add` saves the `run` line in `shims.json`, next to a lock file, in the OS's local config
+  directory, and puts a link, hard link or copy of ssoxy in a shim directory under the local data
+  directory ([ADR 0012](docs/adr/0012-cli-shims.md)). It saves `--env` values as you typed them, so
+  keep secrets out of the `run` line: the command still reads its own from your environment or its
+  config. You put the shim directory ahead of the real program on `PATH`, and a shim left behind by
+  an upgrade starts the binary `shims.json` names, so a program running as you can choose what a
+  shim runs by changing either file, as it could already by changing your `PATH`.
 - Desktop notifications name the site and, for `ssoxy-capture`, the cookie names, never values.
   Windows and macOS keep past notifications in their notification center, and so do Linux desktops
   such as GNOME and KDE, since ssoxy does not mark them transient. Dialogs name the site, the login
   page and the browser.
 - ssoxy keeps the site's `Set-Cookie` headers in its jar and removes them from the
   responses the command sees, so a rotated session cookie never reaches the command.
-
-### Shims
-
-`shim add` saves the `run` line in `shims.json`, next to a lock file, in the OS's local config
-directory, and puts a link, hard link or copy of ssoxy in a shim directory under the local data
-directory ([ADR 0012](docs/adr/0012-cli-shims.md)). `--env` values are saved as you typed them, so
-keep secrets out of the `run` line: the command can still read its own from your environment or its
-config, which the shim passes through. You put the shim directory ahead of the real program on
-`PATH`, and a shim left behind by an upgrade starts the binary `shims.json` names. A program running
-as you can change either file and choose what a shim runs, as it could already change your `PATH` or
-your shell profile.
 
 ### Taking the screen
 
