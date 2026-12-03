@@ -54,8 +54,8 @@ jobs:
             macOS) chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
             Windows) chrome="C:/Program Files/Google/Chrome/Application/chrome.exe" ;;
           esac
-          time "$chrome" --headless --no-first-run --user-data-dir="$RUNNER_TEMP/chrome-once" \
-            --dump-dom about:blank > /dev/null
+          time "$chrome" --headless --no-first-run --disable-updater-scheduler \
+            --user-data-dir="$RUNNER_TEMP/chrome-once" --dump-dom about:blank > /dev/null
       # One run: the normal suite plus the #[ignore] browser e2e (a real browser on throwaway
       # profiles against the fake upstream), minus the policy tests, which need an enterprise policy
       # set and run in the next step. Linux needs a virtual display for the test that opens a
@@ -69,7 +69,14 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
           mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
+      # The browsers' throwaway profiles go to TEMP, which Windows keeps on C:, the runner's slow OS
+      # disk (actions/runner-images#8755). There a new profile's first cookie read took up to 8.2 s
+      # on probed runners, and over 60 s in the failed runs; in the job's temp directory, on the
+      # workspace disk, it took 1.5 s at most. macOS reads TMPDIR, so this changes nothing there.
       - if: runner.os != 'Linux'
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
       # The policy tests, one policy at a time, so the run above and each test see only their own.
       # Google Chrome reads machine policies at every start from this directory on Linux
@@ -317,6 +324,42 @@ jobs:
       # locally with `mise run e2e`. See docs/e2e-tests.md.
       - if: runner.os == 'Windows'
         run: mise exec -- cargo clippy --locked -p ssoxy-e2e -p xtask --all-targets
+
+  # cargo-deny checks the dependency tree against deny.toml: vulnerabilities and yanked crates
+  # (advisories), then licences, duplicate crates and crate sources. Advisories get a job of their
+  # own, as the action recommends when checking them
+  # (https://github.com/EmbarkStudios/cargo-deny-action#recommended-pipeline-if-using-advisories-to-avoid-sudden-breakages),
+  # since a new advisory or yank fails them with no change here. So in a pull request that leaves
+  # Cargo.lock and deny.toml alone, that failure only warns, and it doesn't turn every pull request
+  # red. A pull request that changes either can cause or fix it, so there it fails, as it does on
+  # master and tags, which is how it gets noticed. `continue-on-error` is on the step, not the job as
+  # in the README: a job that fails with it still shows a failed check on the pull request.
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        checks: [advisories, bans licenses sources]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull request's merge commit and its base, for the diff below.
+          fetch-depth: 2
+      - name: Check whether the pull request changes Cargo.lock or deny.toml
+        id: deps
+        if: matrix.checks == 'advisories' && github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet HEAD^ HEAD -- Cargo.lock deny.toml; then
+            echo "unchanged=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        id: deny
+        continue-on-error: ${{ steps.deps.outputs.unchanged == 'true' }}
+        with:
+          command: check ${{ matrix.checks }}
+      - if: steps.deny.outcome == 'failure'
+        run: echo "::warning title=cargo-deny::Not caused by this pull request, which leaves Cargo.lock and deny.toml alone, so it only warns here. A new advisory or yank, or an ignore that no longer matches, fails master's run until deny.toml or Cargo.lock deals with it; see this job's log."
 
   # One release asset per method per target, named `ssoxy-<method>-<target>.<ext>`. The packslip job
   # below signs one manifest per method, from which mise's packslip backend picks the asset for the
