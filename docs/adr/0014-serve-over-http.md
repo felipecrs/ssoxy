@@ -82,6 +82,11 @@ it unless it is a program of the same user (`src/serve/peer.rs`):
 | Linux | `/proc/net/tcp` and `tcp6` give the uid of the client's socket | In WSL, a client run as `nobody` showed uid 65534 there, the user's own end 1000 |
 | macOS | `lsof`, limited to the user's own processes, must list the client's socket | Not measured: CI runs the same-user test there |
 
+The client's socket is the row with its whole address, local address and port, connected to
+`serve`'s port on `127.0.0.1`, and the client must be on `127.0.0.1` too. The first version matched
+the port alone: another user bound `127.0.0.2` with the port of one of the user's connections, and
+the lookup found the user's row (the round-1 review's script did it in WSL as `nobody`).
+
 A program of the same user still gets in, consent included. It could read the browser's cookie
 store anyway, as `ssoxy-cookies` does.
 
@@ -97,11 +102,12 @@ non-elevated user could read the command lines of 5 of 183 other users' processe
 |---|---|---|
 | Protected resource metadata, pointed at from the 401 | `/.well-known/oauth-protected-resource/mcp` (and without `/mcp`) names `http://127.0.0.1:<port>` as the authorization server | [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) |
 | Authorization server metadata | `/.well-known/oauth-authorization-server` | [RFC 8414](https://datatracker.ietf.org/doc/html/rfc8414) |
-| Client registration, in the spec's order: pre-registered, then Client ID Metadata Documents, then Dynamic Client Registration | Both. A `client_id` that is an `https` URL is fetched (10 seconds, 64 KiB, no redirects), must name itself as `client_id`, and its `redirect_uris` are checked. DCR at `/register`. | [Client registration](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration); the [2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog) deprecates DCR in favour of CIMD, but the TypeScript SDK, the Inspector, mcpproxy and Cursor still register |
+| Client registration, in the spec's order: pre-registered, then Client ID Metadata Documents, then Dynamic Client Registration | Both. A `client_id` that is an `https` URL with a path is fetched (10 seconds, 64 KiB, no redirects), must name itself as `client_id`, must have `client_name` and `redirect_uris`, and its `redirect_uris` are checked. It is kept for its `max-age`, at most a day, an hour without one; one that fails stays refused for a minute. A `client_id` is at most 4096 bytes. DCR at `/register`. | [Client registration](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration); the [2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog) deprecates DCR in favour of CIMD, but the TypeScript SDK, the Inspector, mcpproxy and Cursor still register |
 | PKCE with `S256` | Required; `plain` refused | [RFC 7636](https://datatracker.ietf.org/doc/html/rfc7636) |
 | Resource indicators in the authorization and token requests | Checked when sent: anything but `http://127.0.0.1:<port>/mcp` is refused | [RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707) |
 | `iss` in the authorization response | Sent, and advertised with `authorization_response_iss_parameter_supported` | [RFC 9207](https://datatracker.ietf.org/doc/html/rfc9207) |
-| Redirect URIs | Loopback `http` on any port ([RFC 8252 §7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)), `https`, and an app's own scheme (§7.1). `javascript:`, `data:`, `file:` and the like are refused. | |
+| Redirect URIs | Loopback `http` on any port ([RFC 8252 §7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)), `https`, and an app's own scheme (§7.1). `javascript:`, `data:`, `file:` and the like are refused, and so are Windows' shell handlers (`ms-settings:`, `ms-appinstaller:`, `search-ms:`, `shell:` and the rest of `ms-*`). An app's scheme can't be listed in advance (Cursor's is `cursor://`), so this stays a blocklist. | |
+| Errors in the authorization request | Before the client and its redirect URI are known, a page that says what's wrong. After, a redirect to the host with `error=` and `state` | [RFC 6749 §4.1.2.1](https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.2.1) |
 
 Tokens are 256 random bits. Codes are single-use and live 60 seconds; access tokens live an hour;
 refresh tokens rotate and expire after 30 days unused. There are no scopes: a token reaches the one
@@ -123,12 +129,19 @@ opens the login page, and the method's own sign-in steps, the ones its dialog gi
 button opens the login page in the browser ssoxy reads, which need not be the one showing the
 page: `ssoxy-cookies --browser firefox` reads Firefox whatever the default browser is. Where that
 browser must be quit after signing in (`ssoxy-cookies` with a Chromium browser on Windows), the
-page says to copy its address first and open it again, since the host's sign-in can resume from a
-second page for the same request. The page asks ssoxy every 2 seconds whether the proxy has the
-session, which re-reads it no more often than the method allows (3 seconds, or a minute for
-`ssoxy-devtools`). Once it does, it shows Allow and Deny. Allow checks the session again
-before it sends the host its code; Deny sends `access_denied`. The page has a strict CSP with a
-nonce for its one script, cannot be framed, and its form only works with ssoxy's own `Origin`.
+page says that if it is open in that browser, to copy its address first and open it in another
+one, since ssoxy reads the session only while that browser is closed. The host's sign-in resumes
+from a second page for the same request. The page asks ssoxy every 2 seconds whether the proxy has
+the session, which re-reads it no more often than the method allows (3 seconds, or a minute for
+`ssoxy-devtools`). It asks with a JSON-RPC `ping` without a session: the server answers it at once,
+but checks the sign-in first, as it must for every request, where a GET can get a 405 before that.
+Once the proxy has the session, the page shows Allow and Deny. Allow checks the session again
+before it sends the host its code, and if the session went out meanwhile, it redirects to the page
+again for the same request, so reloading it posts nothing; Deny sends `access_denied`. At most 64
+pages are open at once, and a new one closes the oldest. The page has a strict CSP with a nonce for
+its one script, cannot be framed, and its form only works with ssoxy's own `Origin`. It sends
+`Referrer-Policy: same-origin`: with `no-referrer`, Chromium sends `Origin: null` on the form's
+POST, and Allow and Deny never worked in a real browser.
 
 When the session ends at the site, the proxy answers 401 `session_expired`. `serve` retries once a
 401 whose `Retry-After` is 3 seconds or less, as the bridge does, and otherwise answers the host
@@ -249,11 +262,15 @@ themselves was not measured.
 
 - A host that runs as another user, or that ssoxy cannot open on Windows, is refused. That
   includes, untested, an elevated host when `serve` is not elevated.
+- A host on the other side of WSL is refused: a Windows host connecting to `serve` in WSL, or the
+  other way. Its connection reaches `serve` through WSL's forwarding, whose socket isn't the host's,
+  so ssoxy can't tell whose program it is. The log line says so; the host and `serve` have to run
+  on the same side.
 - The tokens' hashes live in a file in the state directory. Deleting it signs every host out; a
   copy of it gets no one in.
 - On Windows, `ssoxy-cookies` can't read Chrome or Edge, and reads the other Chromium browsers only
   while they're closed. If the sign-in page is in that browser, quitting it closes the page, and the
-  user opens it again from its copied address. `ssoxy-devtools` and, once it has `serve`,
+  user opens its copied address in another browser. `ssoxy-devtools` and, once it has `serve`,
   `ssoxy-extension` read the running browser.
 - A host that runs in a web page sends `Origin` and is refused. None of the hosts above does.
 - Hosts that only take stdio servers, or that connect from the cloud, keep using `mcp`.

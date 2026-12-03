@@ -3,15 +3,24 @@
 //! a secret in the URL would reach the browser's command line in the authorization request's
 //! `resource`, which other users can read on Linux.
 
-/// Whether the loopback connection from local port `peer` to `serve`'s port `ours` is a process of
-/// this user's. False whenever that can't be told.
-pub(super) fn same_user(peer: u16, ours: u16) -> bool {
-    imp::same_user(peer, ours)
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+
+/// Whether the connection from `peer` to `serve`'s port `ours` on 127.0.0.1 is a process of this
+/// user's. False whenever that can't be told.
+pub(super) fn same_user(peer: SocketAddr, ours: u16) -> bool {
+    match peer {
+        // Only 127.0.0.1, where `serve` listens. A socket on another loopback address, such as
+        // another user's on 127.0.0.2, can share a port with one of this user's connections, so the
+        // owner is looked up by the whole address.
+        SocketAddr::V4(p) if *p.ip() == Ipv4Addr::LOCALHOST => imp::same_user(p, ours),
+        _ => false,
+    }
 }
 
 /// The client end is a row of the system's TCP table, which names its process.
 #[cfg(windows)]
 mod imp {
+    use super::SocketAddrV4;
     use std::mem::{offset_of, size_of};
     use windows::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
@@ -21,11 +30,11 @@ mod imp {
     const AF_INET: u32 = 2;
     const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
-    pub fn same_user(peer: u16, ours: u16) -> bool {
+    pub fn same_user(peer: SocketAddrV4, ours: u16) -> bool {
         owning_pid(peer, ours).is_some_and(crate::browser::same_user)
     }
 
-    fn owning_pid(peer: u16, ours: u16) -> Option<u32> {
+    fn owning_pid(peer: SocketAddrV4, ours: u16) -> Option<u32> {
         // Ports are in network order in the low 16 bits, addresses in network order.
         let port = |p: u32| u16::from_be(p as u16);
         let loopback = u32::from_ne_bytes([127, 0, 0, 1]);
@@ -59,9 +68,10 @@ mod imp {
                 return rows
                     .iter()
                     .find(|r| {
-                        port(r.dwLocalPort) == peer
-                            && port(r.dwRemotePort) == ours
+                        r.dwLocalAddr == u32::from_ne_bytes(peer.ip().octets())
+                            && port(r.dwLocalPort) == peer.port()
                             && r.dwRemoteAddr == loopback
+                            && port(r.dwRemotePort) == ours
                     })
                     .map(|r| r.dwOwningPid);
             }
@@ -74,7 +84,7 @@ mod imp {
 /// names its owner's uid.
 #[cfg(target_os = "linux")]
 mod imp {
-    pub fn same_user(peer: u16, ours: u16) -> bool {
+    pub fn same_user(peer: super::SocketAddrV4, ours: u16) -> bool {
         // SAFETY: takes nothing and cannot fail.
         let me = unsafe { libc::geteuid() };
         ["/proc/net/tcp", "/proc/net/tcp6"]
@@ -90,17 +100,17 @@ mod imp {
 mod imp {
     // shortcut: one lsof run per connection, fine for the few a host keeps open; read
     // net.inet.tcp.pcblist_n if that ever shows up in a profile.
-    pub fn same_user(peer: u16, ours: u16) -> bool {
+    pub fn same_user(peer: super::SocketAddrV4, ours: u16) -> bool {
         // SAFETY: takes nothing and cannot fail.
         let me = unsafe { libc::geteuid() }.to_string();
-        let socket = format!("-iTCP@127.0.0.1:{peer}");
+        let socket = format!("-iTCP@{peer}");
         let Ok(out) = std::process::Command::new("/usr/sbin/lsof")
             .args(["-nP", "-a", "-u", &me, &socket, "-Fn"])
             .output()
         else {
             return false;
         };
-        let client = format!("n127.0.0.1:{peer}->127.0.0.1:{ours}");
+        let client = format!("n{peer}->127.0.0.1:{ours}");
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .any(|l| l == client)
@@ -109,27 +119,32 @@ mod imp {
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod imp {
-    pub fn same_user(_: u16, _: u16) -> bool {
+    pub fn same_user(_: super::SocketAddrV4, _: u16) -> bool {
         false
     }
 }
 
-/// The uid on the line of a `/proc/net/tcp` or `tcp6` table for the client end, local port `peer`
-/// on loopback to port `ours`.
+/// The uid on the line of a `/proc/net/tcp` or `tcp6` table for the client end, `peer` to port
+/// `ours` on 127.0.0.1.
 #[cfg(any(test, target_os = "linux"))]
-fn owner(table: &str, peer: u16, ours: u16) -> Option<u32> {
-    // 127.0.0.1, and ::ffff:127.0.0.1 in tcp6, as the kernel prints them on little-endian.
-    let loopback =
-        |a: &str| a.starts_with("0100007F:") || a.starts_with("0000000000000000FFFF00000100007F:");
-    let port = |a: &str| u16::from_str_radix(a.rsplit(':').next()?, 16).ok();
+fn owner(table: &str, peer: SocketAddrV4, ours: u16) -> Option<u32> {
+    // The kernel prints each 32-bit word of an address as the hex of its in-memory value, and
+    // an IPv4 address in tcp6 as ::ffff:a.b.c.d.
+    let hex = |a: SocketAddrV4| {
+        let ip = u32::from_ne_bytes(a.ip().octets());
+        let mapped = u32::from_ne_bytes([0, 0, 0xff, 0xff]);
+        let port = a.port();
+        [
+            format!("{ip:08X}:{port:04X}"),
+            format!("0000000000000000{mapped:08X}{ip:08X}:{port:04X}"),
+        ]
+    };
+    let (client, server) = (hex(peer), hex(SocketAddrV4::new(Ipv4Addr::LOCALHOST, ours)));
     table.lines().skip(1).find_map(|line| {
         let f: Vec<&str> = line.split_whitespace().collect();
         let (local, remote, uid) = (f.get(1)?, f.get(2)?, f.get(7)?);
-        let client = loopback(local)
-            && loopback(remote)
-            && port(local) == Some(peer)
-            && port(remote) == Some(ours);
-        client.then(|| uid.parse().ok())?
+        let ours = (0..2).any(|i| *local == client[i] && *remote == server[i]);
+        ours.then(|| uid.parse().ok())?
     })
 }
 
@@ -142,26 +157,53 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let ours = listener.local_addr().unwrap().port();
         let client = std::net::TcpStream::connect(("127.0.0.1", ours)).unwrap();
-        let peer = client.local_addr().unwrap().port();
+        let peer = client.local_addr().unwrap();
         let _accepted = listener.accept().unwrap();
         assert!(same_user(peer, ours));
         // No such connection: nothing to vouch for it.
         assert!(!same_user(peer, ours.wrapping_add(1)));
     }
 
-    /// Lines from WSL's tables: `nobody` (65534) connected from port 45494 to 48191, the server's
-    /// own end, which belongs to 1000, and a socket on another address with the same ports.
+    /// Even this user's own socket, when it is not on 127.0.0.1: another user's on 127.0.0.2 could
+    /// share its port with one of this user's connections. macOS has only 127.0.0.1 by default.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn a_connection_from_another_loopback_address_is_refused() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ours = listener.local_addr().unwrap().port();
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+        let client = socket
+            .connect(SocketAddr::from((Ipv4Addr::LOCALHOST, ours)))
+            .await
+            .unwrap();
+        let (_accepted, from) = listener.accept().await.unwrap();
+        assert_eq!(from, client.local_addr().unwrap());
+        assert_eq!(from.ip(), std::net::IpAddr::from([127, 0, 0, 2]));
+        assert!(
+            !tokio::task::spawn_blocking(move || same_user(from, ours))
+                .await
+                .unwrap()
+        );
+    }
+
+    /// Lines from WSL's tables, server port 48191: this user's (1000) host connected from
+    /// 127.0.0.1:45494, `nobody` (65534) from 127.0.0.2 on the same port, and the server's own end.
     #[test]
     fn reads_the_client_end_s_uid_from_proc_net_tcp() {
         let tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
-   0: 0100007F:BC3F 0100007F:B1B6 01 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 20 4 30 10 -1
-   1: 0A000002:B1B6 0100007F:BC3F 01 00000000:00000000 00:00000000 00000000     0        0 3 1 0 20 4 30 10 -1
-   2: 0100007F:B1B6 0100007F:BC3F 01 00000000:00000000 00:00000000 00000000 65534        0 2 1 0 20 4 30 10 -1";
-        assert_eq!(owner(tcp, 45494, 48191), Some(65534));
-        assert_eq!(owner(tcp, 48191, 45494), Some(1000));
-        assert_eq!(owner(tcp, 45494, 1), None);
+   0: 0200007F:B1B6 0100007F:BC3F 01 00000000:00000000 00:00000000 00000000 65534        0 3 1 0 20 4 30 10 -1
+   1: 0100007F:BC3F 0100007F:B1B6 01 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 20 4 30 10 -1
+   2: 0100007F:B1B6 0100007F:BC3F 01 00000000:00000000 00:00000000 00000000  1000        0 2 1 0 20 4 30 10 -1";
+        let at = |ip: [u8; 4], port| SocketAddrV4::new(ip.into(), port);
+        assert_eq!(owner(tcp, at([127, 0, 0, 1], 45494), 48191), Some(1000));
+        assert_eq!(owner(tcp, at([127, 0, 0, 2], 45494), 48191), Some(65534));
+        assert_eq!(owner(tcp, at([127, 0, 0, 1], 48191), 45494), Some(1000));
+        assert_eq!(owner(tcp, at([127, 0, 0, 1], 45494), 1), None);
         let tcp6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
-   0: 0000000000000000FFFF00000100007F:B1B6 0000000000000000FFFF00000100007F:BC3F 01 00000000:00000000 00:00000000 00000000  1000        0 4 1 0 20 4 30 10 -1";
-        assert_eq!(owner(tcp6, 45494, 48191), Some(1000));
+   0: 0000000000000000FFFF00000200007F:B1B6 0000000000000000FFFF00000100007F:BC3F 01 00000000:00000000 00:00000000 00000000 65534        0 5 1 0 20 4 30 10 -1
+   1: 0000000000000000FFFF00000100007F:B1B6 0000000000000000FFFF00000100007F:BC3F 01 00000000:00000000 00:00000000 00000000  1000        0 4 1 0 20 4 30 10 -1";
+        assert_eq!(owner(tcp6, at([127, 0, 0, 1], 45494), 48191), Some(1000));
+        assert_eq!(owner(tcp6, at([127, 0, 0, 2], 45494), 48191), Some(65534));
     }
 }

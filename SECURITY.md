@@ -446,10 +446,6 @@ and the packslips, attestations and checksums above already cover integrity.
   cookie-replay tool like this may be judged to be. A traditional OV or EV certificate otherwise,
   which now needs a hardware token or a cloud HSM.
 
-## Reporting a vulnerability
-
-Open a private security advisory on the GitHub repository. There is no bug bounty.
-
 ## `serve`
 
 `serve` gives a remote MCP server an address on loopback, `http://127.0.0.1:<port>/mcp`, for MCP
@@ -466,15 +462,22 @@ program of the user who runs `serve` is closed:
 - Linux: `/proc/net/tcp` (or `tcp6`) gives the uid that owns the other end.
 - macOS: `lsof`, limited to the user's own processes, must list the other end.
 
+The other end is looked up by its whole address, and must be on `127.0.0.1`, where `serve` listens.
+Another user's socket on `127.0.0.2` can take the port of one of the user's own connections, and a
+lookup by port alone took it for the user's. A connection that crosses between WSL and Windows is
+refused too, since ssoxy can't tell which program is at the other end, and the log says so.
+
 A secret in the URL would not do: hosts put the URL in the `resource` of the authorization request,
 the browser is started with that request on its command line, and on Linux other users can read
 any process's command line.
 
-Web pages get the same checks as the proxy's: `Host` must be `127.0.0.1:<port>` or
-`localhost:<port>`, and `/mcp`, `/token` and `/register` refuse any request with an `Origin`. The
-sign-in page's form and its button that opens the login page only take a post with ssoxy's own
-`Origin`, and the page has a content security policy with a nonce for its one script and cannot be
-framed.
+Against web pages, `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, as for the proxy, and
+`/mcp`, `/token` and `/register` refuse any request with an `Origin`. Unlike the proxy, they don't
+look at `Sec-Fetch-Site`: a page's request without `Origin` is a plain GET, which gets a 401 or a
+404 there. The sign-in page's form and its button that opens the login page only take a post with
+ssoxy's own `Origin`, never `null`, and the page asks for it with `Referrer-Policy: same-origin`
+(with `no-referrer`, Chromium sends `null`). The page has a content security policy with a nonce for
+its one script and cannot be framed.
 
 Any program of the same user can still get a token, consent included: the form's `Origin` check
 stops web pages, and a local program sets the header it likes. That gives it nothing it couldn't
@@ -491,4 +494,10 @@ Registering is open to any program that may connect, and the `client_id` it retu
 registration itself (the client's name and redirect URIs), so nothing is stored for it. While the
 session is out at the site, refresh tokens are refused, so the host sends the user to sign in again.
 For a host that names itself with a client metadata document, ssoxy fetches that `https` URL, with no
-redirects, a 10 second limit and 64 KiB at most.
+redirects, a 10 second limit and 64 KiB at most, keeps it as long as its `max-age` says (at most a
+day, an hour without one), and refuses one it couldn't fetch for a minute before trying again. A
+`client_id` is at most 4096 bytes, and 64 sign-in pages at most are open at once.
+
+## Reporting a vulnerability
+
+Open a private security advisory on the GitHub repository. There is no bug bounty.
