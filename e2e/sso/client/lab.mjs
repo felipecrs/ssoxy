@@ -62,7 +62,7 @@ const UNREAD_TOKEN = ['--env', 'SSOXY_TOKEN={token}'];
  * ssoxy as the command's HTTP proxy, as the recipes set it (docs/mcp-servers/argocd.md), and the site's
  * address through it: a name that never resolves (RFC 6761), so a client that skips the proxy stops there.
  */
-const PROXY_ENV = ['HTTP_PROXY={proxy}', 'http_proxy={proxy}', 'NO_PROXY=', 'no_proxy='].flatMap((e) => ['--env', e]);
+const PROXY_ENV = ['HTTP_PROXY={proxy}', 'NO_PROXY=', 'no_proxy='].flatMap((e) => ['--env', e]);
 const VIA_PROXY = 'http://ssoxy.invalid';
 const VAULT = {
   // Behind the IAP stand-in, Vault's own login is a token in the page's local storage: the
@@ -1125,14 +1125,12 @@ async function argocdOwnToken(site) {
     }
     check(!corp.seen.length, `the inherited http_proxy got ${JSON.stringify(corp.seen)}`);
 
-    // With HTTP_PROXY alone, argocd-mcp takes the inherited http_proxy, and Argo CD's token goes there.
+    // Node prefers the lowercase http_proxy, which ssoxy sets to HTTP_PROXY's {proxy} too: with
+    // NO_PROXY left as it is as well, the inherited http_proxy still gets nothing.
     const alone = await listApps('--env', 'HTTP_PROXY={proxy}', '--env', 'NODE_USE_ENV_PROXY=1');
-    const [leak] = corp.seen.splice(0);
-    out.httpProxyAlone = `${alone.text.slice(0, 200)}; the inherited http_proxy got ${leak?.method} ${leak?.url} with ${
-      leak?.authorization === own ? "Argo CD's token" : `Authorization ${leak?.authorization}`
-    }${leak?.proxyAuthorization ? ' and a Proxy-Authorization' : ''}`;
+    out.httpProxyAlone = `${alone.ok ? 'listed' : alone.text.slice(0, 200)}; the inherited http_proxy got ${corp.seen.length} request(s)`;
     log(`  HTTP_PROXY alone: ${out.httpProxyAlone}`);
-    check(!alone.ok && leak?.url.startsWith(`${VIA_PROXY}/api/v1/`) && leak.authorization === own, `HTTP_PROXY alone: ${out.httpProxyAlone}`);
+    check(alone.ok && alone.text.includes(`"name":"${ARGOCD_APP}"`) && !corp.seen.length, `HTTP_PROXY alone: ${out.httpProxyAlone}`);
 
     // Without NODE_USE_ENV_PROXY, Node's fetch skips the proxy and looks ssoxy.invalid up, which
     // argocd-mcp reports as `fetch failed`; Node itself names the cause.
@@ -1165,6 +1163,19 @@ async function argocdOwnToken(site) {
   const viaProxy = await curl(PROXY_ENV, VIA_PROXY);
   check(viaProxy.code === 0 && json(viaProxy.stdout)?.username === 'admin', `curl through {proxy}: ${outcome(viaProxy)}`);
   log(`  curl's userinfo through {proxy}: ${viaProxy.stdout.trim()}`);
+  // A token Argo CD refuses: its 401 reaches curl as sent, JSON body and all, since it may be about
+  // the token and not the session. (userinfo answers anyone, with `{}`; the applications don't.)
+  const wrong = await ssoxyRun(
+    site,
+    PROXY_ENV,
+    ['curl', '--silent', '--show-error', '--fail-with-body', '--variable', '%ARGOCD_TOKEN', '--expand-header', argocdHeader,
+      '--write-out', '\n%{http_code} %{content_type}', `${VIA_PROXY}/api/v1/applications`],
+    { ARGOCD_TOKEN: 'not-an-argocd-token' },
+  );
+  const [body, status] = wrong.stdout.trim().split('\n');
+  out.wrongToken = `${status}: ${body}`;
+  log(`  a token Argo CD refuses: ${out.wrongToken}`);
+  check(wrong.code === 22 && status?.startsWith('401 application/json') && json(body)?.code === 16, `a token Argo CD refuses: ${outcome(wrong)}`);
   // curl's exit 6 is "Couldn't resolve host": nothing left the machine.
   const bypass = await curl(PROXY_ENV, VIA_PROXY, '--noproxy', '*');
   out.curlSkipsProxy = outcome(bypass);
