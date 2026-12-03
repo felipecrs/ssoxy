@@ -1,0 +1,39 @@
+# Throwaway measurements for docs/company-machines.md on hosted runners; deleted again before this branch is done.
+name: lab-managed
+on:
+  push:
+    branches: [development/managed-machines-ce84a1]
+    paths: [.github/workflows/lab-managed.yml]
+permissions:
+  contents: read
+jobs:
+  macos-bypass:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: How macOS applies its own bypass list
+        run: |
+          set -x
+          sw_vers
+          each_service() {
+            networksetup -listallnetworkservices | tail -n +2 | tr -d '*' |
+              while IFS= read -r s; do sudo networksetup "$1" "$s" "${@:2}"; done
+          }
+          each_service -setwebproxy 127.0.0.1 18710
+          each_service -setsecurewebproxy 127.0.0.1 18710
+          each_service -setproxybypassdomains 'portbypass.test:18712' '*.local' '169.254/16' 'plain.test' '127.0.0.2'
+          sleep 2
+          scutil --proxy
+          cat > p.swift <<'EOF'
+          import Foundation
+          import SystemConfiguration
+          let settings = SCDynamicStoreCopyProxies(nil)!
+          for u in CommandLine.arguments.dropFirst() {
+            let proxies = CFNetworkCopyProxiesForURL(URL(string: u)! as CFURL, settings).takeRetainedValue() as! [[String: Any]]
+            print("RESULT", u, proxies.map { ($0[kCFProxyTypeKey as String] as? String ?? "?") + " " + ($0[kCFProxyHostNameKey as String] as? String ?? "") })
+          }
+          EOF
+          swiftc -o p p.swift
+          ./p http://portbypass.test:18712/ http://portbypass.test:18713/ http://portbypass.test/ https://portbypass.test:18712/ http://plain.test:8080/ http://www.plain.test/ http://printer.local/ http://169.254.3.4/ http://127.0.0.1/ http://127.0.0.5/ http://localhost/ 'http://[::1]/' http://intranet/
+          each_service -setwebproxystate off
+          each_service -setsecurewebproxystate off
