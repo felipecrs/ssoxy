@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [master]
+    branches: [master, flake-verify] # TEMP: flake-verify only, never merged
     tags: ["v*.*.*"]
   pull_request:
     branches: [master]
@@ -22,6 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        shard: [1, 2, 3, 4, 5, 6] # TEMP: flake-verify only, never merged
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
