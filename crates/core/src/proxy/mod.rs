@@ -62,6 +62,8 @@ struct State<U> {
     /// Whether this process's sign-in dialog is open, from the moment it is claimed: requests
     /// that wait for it ([`hold`]) watch it close.
     signing: tokio::sync::watch::Sender<bool>,
+    /// Whether `serve` fronts the proxy ([`start_for_serve`]).
+    serve: bool,
 }
 
 pub struct Proxy {
@@ -80,6 +82,26 @@ impl Proxy {
 
 /// Bind 127.0.0.1:args.port, spawn the accept loop, return once listening.
 pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> Result<Proxy> {
+    start_as(args, upstream, secret, false).await
+}
+
+/// [`start`] behind `serve`, whose MCP host signs in through `serve`'s page: an expired session
+/// gets a 401 that says to sign in from the host, and opens nothing, notifies nothing and prints
+/// nothing, since `serve` logs when the session ends.
+pub(crate) async fn start_for_serve<U: Upstream>(
+    args: &RunArgs,
+    upstream: U,
+    secret: String,
+) -> Result<Proxy> {
+    start_as(args, upstream, secret, true).await
+}
+
+async fn start_as<U: Upstream>(
+    args: &RunArgs,
+    upstream: U,
+    secret: String,
+    serve: bool,
+) -> Result<Proxy> {
     let target = args.target.clone();
     let target_origin = origin_of(&target);
 
@@ -110,6 +132,7 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         csrf: Default::default(),
         served: Default::default(),
         signing: tokio::sync::watch::Sender::new(false),
+        serve,
     });
 
     let guided = Arc::clone(&state);
@@ -753,6 +776,21 @@ async fn handle<U: Upstream>(
         // seconds, in words and in `Retry-After`: a login since then works from then on. The mcp
         // bridge waits for a short one.
         let after = next_read.map(|left| left.as_millis().div_ceil(1000) as u64);
+        let retry_after = |mut resp: Response<RespBody>| {
+            if let Some(s) = after {
+                resp.headers_mut()
+                    .insert(header::RETRY_AFTER, header::HeaderValue::from(s));
+            }
+            resp
+        };
+        if state.serve {
+            let msg = format!(
+                "ssoxy: the session for {} expired; sign in again from your MCP host",
+                state.target_origin
+            );
+            let resp = answer(json, StatusCode::UNAUTHORIZED, "session_expired", &msg);
+            return Ok(retry_after(resp));
+        }
         let expired = format!(
             "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry{}",
             state.target_origin,
@@ -772,12 +810,8 @@ async fn handle<U: Upstream>(
         } else {
             eprintln!("ssoxy: {msg}");
         }
-        let mut resp = answer(json, StatusCode::UNAUTHORIZED, "session_expired", &expired);
-        if let Some(s) = after {
-            resp.headers_mut()
-                .insert(header::RETRY_AFTER, header::HeaderValue::from(s));
-        }
-        return Ok(resp);
+        let resp = answer(json, StatusCode::UNAUTHORIZED, "session_expired", &expired);
+        return Ok(retry_after(resp));
     }
 }
 

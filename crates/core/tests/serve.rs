@@ -1,7 +1,7 @@
 //! `serve` (ADR 0014) as an MCP host drives it: 401 pointing at the metadata, sign-in through
 //! ssoxy's page, a token that reaches the site with the session, and 401 again once the session
 //! ends at the site, with the refresh token refused.
-use serde_json::Value;
+use serde_json::{Value, json};
 use ssoxy_core::serve::{ServeArgs, start};
 use ssoxy_core::testkit::{Login, SESSION_VALUE};
 use std::sync::Arc;
@@ -165,7 +165,12 @@ async fn a_host_signs_in_through_ssoxy_and_is_sent_back_when_the_session_ends() 
             .header("sec-fetch-site", "same-origin")
             .send()
     };
-    assert_eq!(json(session().await.unwrap()).await["signed_in"], false);
+    // The page says itself that the user is signed out: the proxy's text for that is the host's.
+    let out = json(session().await.unwrap()).await;
+    assert_eq!(
+        (&out["signed_in"], &out["message"]),
+        (&json!(false), &json!(""))
+    );
     // Allow while still signed out shows the page again instead of a code.
     let allow = form(&[("id", &id), ("nonce", &nonce), ("action", "allow")]);
     let resp = post("/authorize", allow.clone())
@@ -245,7 +250,8 @@ async fn a_host_signs_in_through_ssoxy_and_is_sent_back_when_the_session_ends() 
     assert_eq!(resp.status(), 401);
     let challenge = resp.headers()["www-authenticate"].to_str().unwrap();
     assert!(
-        challenge.contains(r#"error="invalid_token""#),
+        challenge.contains(r#"error="invalid_token""#)
+            && challenge.contains("sign in again from your MCP host"),
         "{challenge}"
     );
     let resp = post(

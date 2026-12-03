@@ -103,7 +103,7 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
         .started(None)
         .await;
     let secret = random();
-    let proxy = proxy::start(&run, upstream, secret.clone()).await?;
+    let proxy = proxy::start_for_serve(&run, upstream, secret.clone()).await?;
 
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], args.port)))
         .await
@@ -440,7 +440,7 @@ impl Front {
         let out = self.probe().await;
         json_reply(
             StatusCode::OK,
-            json!({ "signed_in": out.is_none(), "message": out.unwrap_or_default() }),
+            json!({ "signed_in": out.is_none(), "message": on_page(out.as_ref()) }),
         )
     }
 
@@ -479,8 +479,8 @@ impl Front {
             Err(_) => return error_page("bad redirect_uri"),
         };
         if field("action") == "allow" {
-            if let Some(why) = self.probe().await {
-                let html = self.page(field("id"), &page, Some(&why));
+            if let Some(out) = self.probe().await {
+                let html = self.page(field("id"), &page, Some(on_page(Some(&out))));
                 self.grants
                     .lock()
                     .unwrap()
@@ -657,12 +657,12 @@ impl Front {
                 }
             };
             if !matches!(resp.status().as_u16(), 401 | 503) {
-                *self.signed_out.lock().unwrap() = None;
+                self.note(None);
                 return streamed(resp);
             }
             let (status, resp_headers) = (resp.status(), resp.headers().clone());
             let bytes = resp.bytes().await.unwrap_or_default();
-            let Some(why) = sign_in_message(&bytes) else {
+            let Some((_, why)) = sign_in_message(&bytes) else {
                 return buffered(status, &resp_headers, bytes);
             };
             // As the bridge does: a read of the session due within 3 seconds may find a login
@@ -676,13 +676,23 @@ impl Front {
                 tokio::time::sleep(Duration::from_secs(s)).await;
                 continue;
             }
-            *self.signed_out.lock().unwrap() = Some(why.clone());
+            self.note(Some(why.clone()));
             return challenge(base, Some(&why), Some(bytes));
         }
     }
 
-    /// Reads the session through the proxy. `None` when it works, else what the proxy said.
-    async fn probe(&self) -> Option<String> {
+    /// Records why the session is out, `None` when it works, and logs when it goes out.
+    fn note(&self, out: Option<String>) {
+        let mut was = self.signed_out.lock().unwrap();
+        if let (None, Some(why)) = (&*was, &out) {
+            crate::eprintln!("{why}");
+        }
+        *was = out;
+    }
+
+    /// Reads the session through the proxy. `None` when it works, else the code and message of
+    /// the proxy's answer.
+    async fn probe(&self) -> Option<(String, String)> {
         let sent = self
             .client
             .get(&self.proxy)
@@ -693,11 +703,14 @@ impl Front {
             .send()
             .await;
         let out = match sent {
-            Err(e) => Some(format!("ssoxy could not check the session: {e}")),
+            Err(e) => Some((
+                "unchecked".to_owned(),
+                format!("ssoxy could not check the session: {e}"),
+            )),
             Ok(r) if !matches!(r.status().as_u16(), 401 | 503) => None,
             Ok(r) => sign_in_message(&r.bytes().await.unwrap_or_default()),
         };
-        *self.signed_out.lock().unwrap() = out.clone();
+        self.note(out.clone().map(|(_, why)| why));
         out
     }
 
@@ -774,12 +787,22 @@ check();
 </script></body></html>
 "#;
 
-/// The message of ssoxy's own answer that asks for a sign-in, as the proxy sends it.
-fn sign_in_message(body: &[u8]) -> Option<String> {
+/// The code and message of ssoxy's own answer that asks for a sign-in, as the proxy sends it.
+fn sign_in_message(body: &[u8]) -> Option<(String, String)> {
     let v: Value = serde_json::from_slice(body).ok()?;
     let ours = ["session_expired", "session_unreadable", "screen_declined"];
-    ours.contains(&v["error"].as_str()?)
-        .then(|| v["message"].as_str().unwrap_or_default().to_owned())
+    let code = v["error"].as_str().filter(|c| ours.contains(c))?;
+    let msg = v["message"].as_str().unwrap_or_default();
+    Some((code.to_owned(), msg.to_owned()))
+}
+
+/// What the sign-in page shows of a probe's answer. The page says itself that the user is signed
+/// out, and the proxy's text for that is for the host: only why the session could not be read.
+fn on_page(out: Option<&(String, String)>) -> &str {
+    match out {
+        Some((code, why)) if code != "session_expired" => why,
+        _ => "",
+    }
 }
 
 /// The 401 that points the host at ssoxy's metadata (RFC 9728 §5.1). With `why`, the host had a
@@ -1035,7 +1058,12 @@ mod tests {
     #[test]
     fn only_ssoxy_s_own_sign_in_answers_send_the_host_to_sign_in() {
         let expired = br#"{"error":"session_expired","message":"ssoxy: log in"}"#;
-        assert_eq!(sign_in_message(expired).as_deref(), Some("ssoxy: log in"));
+        let (code, msg) = sign_in_message(expired).unwrap();
+        assert_eq!(
+            (code.as_str(), msg.as_str()),
+            ("session_expired", "ssoxy: log in")
+        );
+        assert_eq!(on_page(Some(&(code, msg))), "");
         assert_eq!(sign_in_message(br#"{"error":"invalid_token"}"#), None);
         assert_eq!(sign_in_message(b"log in"), None);
     }
