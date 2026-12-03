@@ -55,8 +55,10 @@ pub struct RunArgs {
     /// command that reads extra headers from a variable. ssoxy refuses `{token}` in the command's
     /// arguments, which other users can read. `{url}` becomes the local proxy's origin,
     /// `http://127.0.0.1:<port>`, as in the command's arguments: a site at
-    /// https://example.org/grafana is `{url}/grafana`. Quote VALUE in PowerShell and fish, which
-    /// expand `{...}`.
+    /// https://example.org/grafana is `{url}/grafana`. `{proxy}` becomes ssoxy as an HTTP proxy
+    /// with the secret as its password, for a command that sends its own `Authorization`:
+    /// `HTTP_PROXY={proxy}`, and the command takes the site's URL with http:// in place of
+    /// https://. Quote VALUE in PowerShell and fish, which expand `{...}`.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
     /// The removed `--token-env VAR`, kept to say what replaced it. Hidden.
