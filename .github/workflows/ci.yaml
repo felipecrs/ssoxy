@@ -91,7 +91,12 @@ jobs:
           $pid0 = 0; $hwnd = [W.U]::GetShellWindow(); [void][W.U]::GetWindowThreadProcessId($hwnd, [ref]$pid0)
           "Shell window $hwnd, owner pid $pid0; this pwsh $PID in session $((Get-Process -Id $PID).SessionId) as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
           Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | ForEach-Object { "explorer $($_.ProcessId) session $($_.SessionId) owner $((Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User) started $($_.CreationDate)" }
-          $log = "$env:RUNNER_TEMP/jobtests.log"
+          Add-Type -Namespace W -Name H -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);'
+          $r = [IntPtr]::Zero
+          "IsHungAppWindow: $([W.H]::IsHungAppWindow($hwnd)); WM_NULL answered: $([W.H]::SendMessageTimeoutW($hwnd, 0, 0, 0, 2, 3000, [ref]$r) -ne 0)"
+          qwinsta
+          function Test-Jobs($tag) {
+          $log = "$env:RUNNER_TEMP/jobtests-$tag.log"
           $p = Start-Process -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err" mise -ArgumentList 'exec','--','cargo','test','--locked','-p','ssoxy-core','--lib','--','--include-ignored','outlives_the_job','--nocapture','--test-threads=1'
           $seen = @{}
           while (-not $p.HasExited) {
@@ -104,6 +109,14 @@ jobs:
           }
           Get-Content "$log.err" | Select-Object -Last 15
           Get-Content $log | Select-String -NotMatch '^\s*$'
+          }
+          Test-Jobs before
+          "== Restarting Explorer"
+          Stop-Process -Name explorer -Force
+          Start-Sleep 5
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 5 }
+          Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | ForEach-Object { "explorer $($_.ProcessId) session $($_.SessionId) started $($_.CreationDate)" }
+          Test-Jobs after
           exit 0
       - if: runner.os != 'Linux'
         continue-on-error: true # TEMPORARY

@@ -296,8 +296,10 @@ mod shell {
     pub fn execute(file: &OsStr, args: &[u16]) -> bool {
         // SAFETY: takes nothing.
         if !ours(unsafe { GetShellWindow() }) {
+            eprintln!("DIAG execute: the shell window is not ours");
             return false;
         }
+        let diag_t = std::time::Instant::now();
         let wide = |s: &OsStr| s.encode_wide().collect::<Vec<u16>>();
         let (file, args) = (wide(file), args.to_vec());
         let (done, outcome) = channel();
@@ -326,7 +328,9 @@ mod shell {
             let _ = done.send(started);
         });
         // A hung Explorer must not hang ssoxy, which may be waiting to serve.
-        match outcome.recv_timeout(Duration::from_secs(5)) {
+        let diag_r = outcome.recv_timeout(Duration::from_secs(5));
+        eprintln!("DIAG execute: {diag_r:?} after {:?}", diag_t.elapsed());
+        match diag_r {
             Ok(started) => started.is_ok(),
             // Explorer may yet start it: starting it another way could open it twice.
             Err(RecvTimeoutError::Timeout) => true,
@@ -580,7 +584,9 @@ mod tests {
         }
         .unwrap();
         ssoxy.stdin.take().unwrap().write_all(b"\n").unwrap();
-        assert_ran(&ssoxy.wait_with_output().unwrap());
+        let diag_out = ssoxy.wait_with_output().unwrap();
+        eprintln!("DIAG child stderr: {}", String::from_utf8_lossy(&diag_out.stderr));
+        assert_ran(&diag_out);
 
         // The browser may also open a spare connection that never carries a request, and close
         // it whenever it likes, so watch the one the request comes on.
