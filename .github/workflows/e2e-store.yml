@@ -8,8 +8,6 @@ on:
     paths:
       - crates/extension/**
       - .github/workflows/e2e-store.yml
-  push:
-    branches: [development/store-install-06262f]
   workflow_dispatch:
 permissions:
   contents: read
@@ -38,8 +36,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       - uses: jdx/mr-boxington-action@v1
-      # Chrome and Edge are preinstalled on all three runners.
-      - name: Install Brave and Chromium
+      # Chrome and Edge are preinstalled on all three runners, and Chromium on Ubuntu.
+      - name: Install Brave
         shell: bash
         run: |
           case "$RUNNER_OS" in
@@ -49,7 +47,7 @@ jobs:
               sudo curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
               sudo apt-get update -q
               sudo apt-get install -yq brave-browser
-              # Ubuntu 24.04 lets only programs with an AppArmor profile create user namespaces,
+              # Ubuntu (23.10 on) lets only programs with an AppArmor profile create user namespaces,
               # and Edge and the runner's Chromium have none, so their sandbox aborts them. On
               # this throwaway runner, turn the restriction off, Chromium's "Option 1":
               # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
