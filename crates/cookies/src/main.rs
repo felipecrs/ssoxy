@@ -4,7 +4,7 @@ use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use ssoxy_cookies::{RookieSource, SourceArgs};
 use ssoxy_core::bridge::McpArgs;
-use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
+use ssoxy_core::config::{Browser, ProbeArgs, RunArgs};
 use ssoxy_core::run::runtime;
 use std::sync::Arc;
 
@@ -38,9 +38,11 @@ enum Command {
 struct Store {
     /// Browser to read cookies from. ssoxy reads only this browser.
     #[arg(long, value_enum)]
-    browser: BrowserKind,
-    /// Profile to read, by directory name ("Default", "Profile 2") or full path. Needed when
-    /// more than one profile of the browser has cookies for the target.
+    browser: Browser,
+    /// Profile to read, by directory name ("Default", "Profile 2"), profile name or full path.
+    /// Without it, ssoxy reads every profile and needs exactly one with cookies for the target,
+    /// except when Firefox's profiles.ini names the profile of exactly one installation (a removed
+    /// one counts): then it reads that profile.
     #[arg(long)]
     profile: Option<String>,
 }

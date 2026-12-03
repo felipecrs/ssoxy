@@ -68,7 +68,13 @@ jobs:
       - if: runner.os == 'Linux'
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
-          mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
+          mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
+      # Firefox's test on its own, with its output: how long Firefox takes to save each cookie where
+      # ssoxy-cookies reads it while Firefox runs, and what it stores for a container tab and a
+      # frame under another site.
+      - name: Read a running Firefox
+        timeout-minutes: 5
+        run: mise exec -- cargo test --locked -p ssoxy-cookies --test firefox -- --include-ignored --nocapture
       # The policy tests, one policy at a time, so the run above and each test see only their own.
       # Google Chrome reads machine policies from this directory at every start
       # (https://www.chromium.org/administrators/linux-quick-start/). `--tests` builds what the run
@@ -97,7 +103,7 @@ jobs:
         env:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
+        run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
       # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`) and unit-test `xtask`, which the
       # default-members run above skips, so a build break, warning or failing test in them still
       # fails CI. The live screen read itself is NOT run on this hosted Windows runner: it injects

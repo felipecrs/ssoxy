@@ -36,7 +36,7 @@ fn the_login_page_opens_in_the_named_browser() {
     let login = Url::parse("https://app.test/login?next=%2F").unwrap();
     let source = RookieSource::new(SourceArgs {
         target: Url::parse("https://app.test/").unwrap(),
-        browser: BrowserKind::Chrome,
+        browser: BrowserKind::Chrome.into(),
         profile: None,
     });
     source.open_login(&login);
