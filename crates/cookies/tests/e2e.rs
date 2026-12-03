@@ -924,6 +924,50 @@ fn exits_with_the_command_while_what_it_left_still_writes() {
     );
 }
 
+/// All the command printed reaches a reader that takes its time, though the command has long
+/// exited.
+#[test]
+fn a_slow_reader_gets_all_the_command_printed() {
+    let up = common::start();
+    let me = std::env::current_exe().unwrap();
+    let command = [
+        me.to_str().unwrap(),
+        "--exact",
+        "prints_a_megabyte",
+        "--ignored",
+        "--nocapture",
+    ];
+    let ssoxy = run_command(&up, &command)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The command is done well before this, and ssoxy holds what it printed.
+    std::thread::sleep(Duration::from_secs(2));
+    let out = ssoxy.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let all = format!("{}END", "x".repeat(1_000_000));
+    assert!(
+        stdout(&out).contains(&all),
+        "got {} bytes",
+        out.stdout.len()
+    );
+}
+
+/// The command `a_slow_reader_gets_all_the_command_printed` runs.
+#[test]
+#[ignore = "runs as the command of a_slow_reader_gets_all_the_command_printed"]
+fn prints_a_megabyte() {
+    use std::io::Write;
+    // Set only under ssoxy.
+    if std::env::var_os("SSOXY_PROBE_URL").is_none() {
+        return;
+    }
+    let mut out = std::io::stdout().lock();
+    out.write_all(&[b'x'; 1_000_000]).unwrap();
+    out.write_all(b"END\n").unwrap();
+}
+
 /// A reader that stops reading (`| head`) ends a command that goes on writing, as without ssoxy.
 #[cfg(unix)]
 #[test]

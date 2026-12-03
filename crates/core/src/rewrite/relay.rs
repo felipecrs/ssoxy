@@ -1,26 +1,28 @@
 //! The command's stdout and stderr reach ssoxy's through a [`Rewrite`]. A stream that goes to a
 //! pipe or a file gets a pipe; on Linux and macOS, one that goes to a terminal gets a pseudo-terminal,
-//! so the command still sees a terminal (colours, progress bars, its width). A Windows console stays
-//! the command's own: there a pseudo-console takes the keyboard's Ctrl-C from the shell, which
-//! ADR 0016 weighs. With `--mcp`, the host's messages reach the command through
-//! [`Rewrite::to_server`].
+//! so the command still sees a terminal: colours, progress bars, its size, the modes a full-screen
+//! program sets. A Windows console stays the command's own: there a pseudo-console takes the
+//! keyboard's Ctrl-C from the shell, which ADR 0016 weighs. With `--mcp`, the host's messages reach
+//! the command through [`super::to_server`].
 use super::{FORWARD, Rewrite, Stream};
 use crate::config::RunArgs;
 use std::io::{BufRead, IsTerminal, Read, Write};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 /// How long the start of a URL at the end of what the command wrote waits for the rest before it
 /// goes out as it is, so that a prompt ending there still shows.
 const HOLD: Duration = Duration::from_millis(20);
-/// Once the command has exited, how long its output may pause before ssoxy stops reading: a
-/// process it left running may hold the pipe open, and ssoxy must not wait for that one.
+/// Once the command has exited, how long ssoxy waits for more of its output: a process it left
+/// running may hold the pipe open, and ssoxy must not wait for that one.
 const QUIET: Duration = Duration::from_millis(100);
-/// Once the command has exited, the longest ssoxy goes on reading what such a process writes.
+/// Once the command has exited, the longest ssoxy goes on taking what such a process writes. Time
+/// spent writing to ssoxy's own output doesn't count: however slowly that is read, all the command
+/// wrote reaches it.
 const DRAIN: Duration = Duration::from_millis(500);
 
 /// The copies from the command's output to ssoxy's, until [`Relay::finish`].
@@ -30,35 +32,56 @@ pub(crate) struct Relay {
 }
 
 impl Relay {
-    /// The command exited: copy what it wrote before, and what what it left running writes until
-    /// that pauses, then stop.
+    /// The command exited: copy what it wrote, and what what it left running writes until that
+    /// pauses, then stop.
     pub(crate) async fn finish(mut self) {
         self.exited.send_replace(true);
-        let all = async { while self.copies.join_next().await.is_some() {} };
-        let _ = tokio::time::timeout(DRAIN, all).await;
+        while self.copies.join_next().await.is_some() {}
     }
 }
 
-/// Where one of the command's output streams goes.
+/// How one of the command's output streams reaches ssoxy's.
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
-    /// ssoxy's own, untouched.
-    Inherit,
     Pipe,
     #[cfg(unix)]
     Pty,
 }
 
 impl Way {
-    fn of(terminal: bool) -> Self {
+    /// `None` leaves the stream the command's own: a Windows console.
+    fn of(terminal: bool) -> Option<Self> {
         match terminal {
-            false => Self::Pipe,
+            false => Some(Self::Pipe),
             #[cfg(unix)]
-            true => Self::Pty,
+            true => Some(Self::Pty),
             #[cfg(windows)]
-            true => Self::Inherit,
+            true => None,
         }
     }
+}
+
+/// ssoxy's own stdout or stderr.
+#[derive(Clone, Copy)]
+enum Std {
+    Out,
+    Err,
+}
+
+/// The command's end of a stream, which a second stream may share.
+#[cfg(unix)]
+type End = std::os::fd::OwnedFd;
+#[cfg(windows)]
+type End = std::io::PipeWriter;
+
+/// Called after each chunk the command wrote, and once at the end.
+type Hook = Box<dyn FnMut() + Send>;
+
+/// One output stream's ends: what ssoxy reads, and what the command writes to.
+struct Opened {
+    from: Box<dyn Read + Send>,
+    to: End,
+    after: Option<Hook>,
 }
 
 /// Sets up `cmd`'s stdio for the relay and starts it. Call before the spawn, and drop `cmd` right
@@ -78,10 +101,10 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
     let out = Way::of(std::io::stdout().is_terminal());
     let err = Way::of(std::io::stderr().is_terminal());
     // `2>&1`: one pipe for both keeps their lines in the order the command wrote them.
-    let shared = out != Way::Inherit && out == err && same_target();
-    if out != Way::Inherit {
-        match open(out, Fd::Out) {
-            Ok(Opened { from, to, resize }) => {
+    let shared = out.is_some() && out == err && same_target();
+    if let Some(way) = out {
+        match open(way, Std::Out) {
+            Ok(Opened { from, to, after }) => {
                 if shared {
                     match to.try_clone() {
                         Ok(again) => {
@@ -91,16 +114,16 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
                     }
                 }
                 cmd.stdout(to);
-                relay.copy(from, tokio::io::stdout(), &rewrite, resize);
+                relay.copy(from, tokio::io::stdout(), &rewrite, after);
             }
             Err(e) => untouched("stdout", &e),
         }
     }
-    if err != Way::Inherit && !shared {
-        match open(err, Fd::Err) {
-            Ok(Opened { from, to, resize }) => {
+    if let Some(way) = err.filter(|_| !shared) {
+        match open(way, Std::Err) {
+            Ok(Opened { from, to, after }) => {
                 cmd.stderr(to);
-                relay.copy(from, tokio::io::stderr(), &rewrite, resize);
+                relay.copy(from, tokio::io::stderr(), &rewrite, after);
             }
             Err(e) => untouched("stderr", &e),
         }
@@ -128,73 +151,38 @@ fn untouched(stream: &str, e: &std::io::Error) {
     crate::eprintln!("ssoxy: the command's {stream} goes through unchanged: {e}");
 }
 
-/// ssoxy's own stdout or stderr.
-#[derive(Clone, Copy)]
-enum Fd {
-    Out,
-    Err,
-}
-
-/// One output stream's two ends: what ssoxy reads, and what the command writes to.
-struct Opened {
-    from: Box<dyn Read + Send>,
-    to: Out,
-    /// For a pseudo-terminal, what keeps its size that of ssoxy's terminal.
-    resize: Option<Resizer>,
-}
-
-#[cfg(unix)]
-type Resizer = pty::Resize;
-#[cfg(windows)]
-type Resizer = std::convert::Infallible;
-
-/// The command's end, which a second stream may share.
-enum Out {
-    Pipe(std::io::PipeWriter),
-    #[cfg(unix)]
-    Pty(std::os::fd::OwnedFd),
-}
-
-impl Out {
-    fn try_clone(&self) -> std::io::Result<Stdio> {
-        Ok(match self {
-            Self::Pipe(w) => w.try_clone()?.into(),
-            #[cfg(unix)]
-            Self::Pty(fd) => fd.try_clone()?.into(),
-        })
-    }
-}
-
-impl From<Out> for Stdio {
-    fn from(out: Out) -> Self {
-        match out {
-            Out::Pipe(w) => w.into(),
-            #[cfg(unix)]
-            Out::Pty(fd) => fd.into(),
-        }
-    }
-}
-
-fn open(way: Way, _fd: Fd) -> std::io::Result<Opened> {
+fn open(way: Way, _std: Std) -> std::io::Result<Opened> {
     match way {
         Way::Pipe => {
             let (from, to) = std::io::pipe()?;
             Ok(Opened {
                 from: Box::new(from),
-                to: Out::Pipe(to),
-                resize: None,
+                #[cfg(unix)]
+                to: to.into(),
+                #[cfg(windows)]
+                to,
+                after: None,
             })
         }
         #[cfg(unix)]
         Way::Pty => {
-            let (from, to, resize) = pty::open(_fd)?;
+            let terminal = match _std {
+                Std::Out => libc::STDOUT_FILENO,
+                Std::Err => libc::STDERR_FILENO,
+            };
+            let pty::Pty {
+                master,
+                slave,
+                mut modes,
+                size,
+            } = pty::open(terminal)?;
+            size.follow();
             Ok(Opened {
-                from: Box::new(from),
-                to: Out::Pty(to),
-                resize: Some(resize),
+                from: Box::new(master),
+                to: slave,
+                after: Some(Box::new(move || modes.follow())),
             })
         }
-        Way::Inherit => unreachable!("an inherited stream is not opened"),
     }
 }
 
@@ -205,21 +193,15 @@ impl Relay {
         from: Box<dyn Read + Send>,
         to: W,
         rewrite: &Arc<Rewrite>,
-        resize: Option<Resizer>,
+        after: Option<Hook>,
     ) where
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        #[cfg(unix)]
-        if let Some(resize) = resize {
-            resize.follow();
-        }
-        #[cfg(windows)]
-        let _ = resize;
         let chunks = read(from);
         let exited = self.exited.subscribe();
         let rewrite = rewrite.clone();
         self.copies
-            .spawn(async move { copy(chunks, to, &rewrite, exited).await });
+            .spawn(async move { copy(chunks, to, &rewrite, exited, after).await });
     }
 }
 
@@ -252,30 +234,53 @@ async fn copy<W: AsyncWrite + Unpin>(
     mut to: W,
     rewrite: &Rewrite,
     mut exited: watch::Receiver<bool>,
+    mut after: Option<Hook>,
 ) {
     let mut stream = Stream::new(rewrite);
     let mut out = Vec::new();
+    // Once the command has exited: when to stop waiting for more.
+    let mut deadline = None;
     loop {
-        let done = *exited.borrow_and_update();
-        let wait = if stream.holding() { HOLD } else { QUIET };
+        if deadline.is_none() && *exited.borrow_and_update() {
+            deadline = Some(Instant::now() + DRAIN);
+        }
+        let wait = match stream.holding() {
+            true => Some(Instant::now() + HOLD),
+            false => deadline.map(|d: Instant| d.min(Instant::now() + QUIET)),
+        };
         tokio::select! {
+            // What the command wrote is copied before a timer can end the copy.
+            biased;
             chunk = chunks.recv() => match chunk {
-                Some(chunk) => stream.push(&chunk, &mut out),
+                Some(chunk) => {
+                    if let Some(after) = &mut after {
+                        after();
+                    }
+                    stream.push(&chunk, &mut out);
+                }
                 None => break,
             },
-            () = tokio::time::sleep(wait), if done || stream.holding() => {
+            Ok(()) = exited.changed(), if deadline.is_none() => continue,
+            () = tokio::time::sleep_until(wait.unwrap_or_else(Instant::now)), if wait.is_some() => {
                 if !stream.holding() {
                     break;
                 }
                 stream.flush(&mut out);
             }
-            Ok(()) = exited.changed(), if !done => continue,
         }
+        let writing = Instant::now();
         // Whoever reads ssoxy's output stopped (`| head`). Dropping `chunks` closes the pipe, so the
         // command's next write fails as it would have without ssoxy.
         if write(&mut to, &mut out).await.is_err() {
             return;
         }
+        if let Some(deadline) = &mut deadline {
+            *deadline += writing.elapsed();
+        }
+    }
+    // A full-screen program gives the terminal back its modes as it exits, after its last output.
+    if let Some(after) = &mut after {
+        after();
     }
     stream.flush(&mut out);
     let _ = write(&mut to, &mut out).await;
@@ -290,7 +295,7 @@ async fn write<W: AsyncWrite + Unpin>(to: &mut W, out: &mut Vec<u8>) -> std::io:
     to.flush().await
 }
 
-/// The host's messages to the command, a line each, through [`Rewrite::to_server`]. A thread of its
+/// The host's messages to the command, a line each, through [`super::to_server`]. A thread of its
 /// own: tokio reads stdin on a thread it can't stop, which would keep ssoxy from exiting until the
 /// host writes again.
 fn to_server(mut to: std::io::PipeWriter, local: &str, site: &url::Url) {
@@ -302,10 +307,7 @@ fn to_server(mut to: std::io::PipeWriter, local: &str, site: &url::Url) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        if to
-            .write_all(&Rewrite::to_server(&line, local, site))
-            .is_err()
-        {
+        if to.write_all(&super::to_server(&line, local, site)).is_err() {
             break;
         }
     }
@@ -340,18 +342,11 @@ fn same_target() -> bool {
 mod pty {
     //! A pseudo-terminal for an output stream that goes to ssoxy's terminal. Only the command's
     //! stdout and stderr are on it: its stdin, its controlling terminal and its process group stay
-    //! the real terminal's, so the keyboard, Ctrl-C and job control reach it as before.
-    use super::Fd;
+    //! the real terminal's, so the keyboard, Ctrl-C and job control reach it as before. What the
+    //! command sets on the pseudo-terminal, ssoxy sets on the real one, as if the command had.
     use std::fs::File;
+    use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-
-    /// ssoxy's own stdout or stderr, open for as long as it runs.
-    fn terminal(fd: Fd) -> RawFd {
-        match fd {
-            Fd::Out => libc::STDOUT_FILENO,
-            Fd::Err => libc::STDERR_FILENO,
-        }
-    }
 
     fn check(ret: libc::c_int) -> std::io::Result<libc::c_int> {
         if ret < 0 {
@@ -360,16 +355,36 @@ mod pty {
         Ok(ret)
     }
 
-    /// A new pseudo-terminal the size of ssoxy's `fd`: its master to read, its slave for the
-    /// command. Output processing is off on the slave, so the command's bytes reach the real
-    /// terminal as written, and the real terminal's own settings apply to them, as before.
-    pub(super) fn open(fd: Fd) -> std::io::Result<(File, OwnedFd, Resize)> {
-        // SAFETY: each fd is checked before it is used and owned right away; ptsname's buffer is
-        // read before anything else in ssoxy could call it again (nothing else does), and the
-        // termios is read only once tcgetattr filled it.
+    fn modes(fd: RawFd) -> std::io::Result<libc::termios> {
+        let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: tcgetattr fills `t` when it succeeds, and `t` is read only then.
         unsafe {
-            let master =
-                OwnedFd::from_raw_fd(check(libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY))?);
+            check(libc::tcgetattr(fd, t.as_mut_ptr()))?;
+            Ok(t.assume_init())
+        }
+    }
+
+    pub(super) struct Pty {
+        pub(super) master: Master,
+        /// The command's end.
+        pub(super) slave: OwnedFd,
+        pub(super) modes: Modes,
+        pub(super) size: Size,
+    }
+
+    /// A new pseudo-terminal for what the command writes to `terminal`, ssoxy's stdout or stderr,
+    /// of its size. Output processing is off on it, so the command's bytes reach the real terminal
+    /// as written, and the real terminal's own processing applies to them, as before.
+    pub(super) fn open(terminal: RawFd) -> std::io::Result<Pty> {
+        // Linux takes O_CLOEXEC here, so that no process ssoxy starts meanwhile inherits the master.
+        #[cfg(target_os = "linux")]
+        let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+        #[cfg(not(target_os = "linux"))]
+        let flags = libc::O_RDWR | libc::O_NOCTTY;
+        // SAFETY: each fd is checked before it is used and owned right away; ptsname's buffer is
+        // read before anything else in ssoxy could call it again (nothing else does).
+        let (master, slave) = unsafe {
+            let master = OwnedFd::from_raw_fd(check(libc::posix_openpt(flags))?);
             let m = master.as_raw_fd();
             check(libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC))?;
             check(libc::grantpt(m))?;
@@ -379,42 +394,127 @@ mod pty {
                 return Err(std::io::Error::last_os_error());
             }
             let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
-            let slave = OwnedFd::from_raw_fd(check(libc::open(name, flags))?);
-            let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
-            check(libc::tcgetattr(slave.as_raw_fd(), t.as_mut_ptr()))?;
-            let mut t = t.assume_init();
-            t.c_oflag &= !libc::OPOST;
-            check(libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &t))?;
-            let resize = Resize {
-                terminal: terminal(fd),
-                master: master.try_clone()?,
+            (
+                master,
+                OwnedFd::from_raw_fd(check(libc::open(name, flags))?),
+            )
+        };
+        let mut t = modes(slave.as_raw_fd())?;
+        t.c_oflag &= !libc::OPOST;
+        // SAFETY: `t` is a termios that tcgetattr filled.
+        check(unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &t) })?;
+        let size = Size {
+            terminal,
+            master: master.try_clone()?,
+        };
+        size.copy();
+        Ok(Pty {
+            modes: Modes {
+                terminal,
+                last: modes(slave.as_raw_fd())?,
+                pty: master.try_clone()?,
+            },
+            master: Master {
+                #[cfg(not(target_os = "linux"))]
+                _slave: slave.try_clone()?,
+                file: File::from(master),
+            },
+            slave,
+            size,
+        })
+    }
+
+    /// The pseudo-terminal's end ssoxy reads.
+    pub(super) struct Master {
+        file: File,
+        /// macOS throws away what the command wrote and ssoxy hasn't read yet once the last slave
+        /// fd closes. Holding one keeps it, and ssoxy stops reading once the command has exited and
+        /// gone quiet, as with a pipe that a process the command left running holds open.
+        #[cfg(not(target_os = "linux"))]
+        _slave: OwnedFd,
+    }
+
+    impl Read for Master {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.file.read(buf)
+        }
+    }
+
+    /// The modes the command sets on its terminal: a full-screen program turns off echo and line
+    /// editing on its output, which is the pseudo-terminal, but reads the keyboard from the real
+    /// terminal, which has to get them.
+    pub(super) struct Modes {
+        terminal: RawFd,
+        pty: OwnedFd,
+        last: libc::termios,
+    }
+
+    impl Modes {
+        /// Sets on the real terminal what the command changed on the pseudo-terminal since the last
+        /// call, and nothing else: what the command set on the real terminal itself, through its
+        /// stdin, stays.
+        pub(super) fn follow(&mut self) {
+            let Ok(now) = modes(self.pty.as_raw_fd()) else {
+                return;
             };
-            resize.now();
-            Ok((File::from(master), slave, resize))
+            let last = &self.last;
+            if (now.c_iflag, now.c_oflag, now.c_lflag, now.c_cc)
+                == (last.c_iflag, last.c_oflag, last.c_lflag, last.c_cc)
+            {
+                return;
+            }
+            if let Ok(mut real) = modes(self.terminal) {
+                let mix = |real: libc::tcflag_t, last: libc::tcflag_t, now: libc::tcflag_t| {
+                    let changed = last ^ now;
+                    real & !changed | now & changed
+                };
+                real.c_iflag = mix(real.c_iflag, last.c_iflag, now.c_iflag);
+                real.c_oflag = mix(real.c_oflag, last.c_oflag, now.c_oflag);
+                real.c_lflag = mix(real.c_lflag, last.c_lflag, now.c_lflag);
+                for (i, (was, is)) in last.c_cc.iter().zip(now.c_cc).enumerate() {
+                    if *was != is {
+                        real.c_cc[i] = is;
+                    }
+                }
+                // SAFETY: `real` is a termios that tcgetattr filled.
+                unsafe { libc::tcsetattr(self.terminal, libc::TCSANOW, &real) };
+            }
+            self.last = now;
         }
     }
 
     /// Keeps a pseudo-terminal the size of ssoxy's terminal.
-    pub(crate) struct Resize {
+    pub(super) struct Size {
         terminal: RawFd,
         master: OwnedFd,
     }
 
-    impl Resize {
-        fn now(&self) {
-            let mut size = std::mem::MaybeUninit::<libc::winsize>::zeroed();
-            // SAFETY: both fds are open, and `size` is what TIOCGWINSZ fills and TIOCSWINSZ reads.
-            unsafe {
-                if libc::ioctl(self.terminal, libc::TIOCGWINSZ, size.as_mut_ptr()) == 0 {
-                    libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, size.as_ptr());
+    impl Size {
+        /// Gives the pseudo-terminal the real one's size, and says whether that changed it.
+        fn copy(&self) -> bool {
+            let get = |fd: RawFd| {
+                let mut size = std::mem::MaybeUninit::<libc::winsize>::zeroed();
+                // SAFETY: TIOCGWINSZ fills `size` when it succeeds, and `size` is read only then.
+                unsafe {
+                    (libc::ioctl(fd, libc::TIOCGWINSZ, size.as_mut_ptr()) == 0)
+                        .then(|| size.assume_init())
                 }
+            };
+            let (Some(real), Some(pty)) = (get(self.terminal), get(self.master.as_raw_fd())) else {
+                return false;
+            };
+            if (real.ws_row, real.ws_col) == (pty.ws_row, pty.ws_col) {
+                return false;
             }
+            // SAFETY: `real` is a winsize that TIOCGWINSZ filled.
+            unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &real) == 0 }
         }
 
-        /// Resize on every SIGWINCH from now on. The command gets the terminal's SIGWINCH too, and
-        /// may ask for the size before ssoxy has passed it on.
-        /// shortcut: that race shows as one frame drawn at the old width; hand the command its own
-        /// SIGWINCH after the resize if a tool redraws wrong.
+        /// Resize on every SIGWINCH from now on. The command gets the terminal's SIGWINCH as ssoxy
+        /// does, and may ask for the size before ssoxy has passed it on. No session has the
+        /// pseudo-terminal as its own, so the kernel sends no SIGWINCH for the new size: ssoxy sends
+        /// its process group, the command's job, another one. Its own copy then finds nothing
+        /// changed, and sends none.
         pub(super) fn follow(self) {
             use tokio::signal::unix::{SignalKind, signal};
             let Ok(mut winch) = signal(SignalKind::window_change()) else {
@@ -422,7 +522,10 @@ mod pty {
             };
             tokio::spawn(async move {
                 while winch.recv().await.is_some() {
-                    self.now();
+                    if self.copy() {
+                        // SAFETY: a plain call with no pointers.
+                        unsafe { libc::kill(0, libc::SIGWINCH) };
+                    }
                 }
             });
         }
@@ -431,21 +534,62 @@ mod pty {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{Fd, pty};
+    use super::pty;
     use std::io::{IsTerminal, Read, Write};
+    use std::os::fd::{AsRawFd, RawFd};
+
+    fn modes(fd: RawFd) -> libc::termios {
+        let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: tcgetattr fills `t`, checked before it is read.
+        unsafe {
+            assert_eq!(libc::tcgetattr(fd, t.as_mut_ptr()), 0);
+            t.assume_init()
+        }
+    }
+
+    fn set(fd: RawFd, t: &libc::termios) {
+        // SAFETY: `t` is a termios that tcgetattr filled.
+        assert_eq!(unsafe { libc::tcsetattr(fd, libc::TCSANOW, t) }, 0);
+    }
 
     /// The command sees a terminal, and its bytes come out as it wrote them: no `\r` added before
     /// `\n`, which the real terminal adds itself.
     #[test]
     fn a_pseudo_terminal_passes_bytes_as_written() {
-        let (mut master, slave, _resize) = pty::open(Fd::Out).unwrap();
-        let mut command = std::fs::File::from(slave);
+        let mut pty = pty::open(-1).unwrap();
+        let mut command = std::fs::File::from(pty.slave);
         assert!(command.is_terminal());
-        command.write_all(b"a\nb\r\nhttp://127.0.0.1:1\n").unwrap();
-        drop(command);
-        let mut got = Vec::new();
-        // Linux ends it with EIO once the last slave is closed.
-        let _ = master.read_to_end(&mut got);
-        assert_eq!(got, b"a\nb\r\nhttp://127.0.0.1:1\n");
+        let written = b"a\nb\r\nhttp://127.0.0.1:1\n";
+        command.write_all(written).unwrap();
+        let mut got = vec![0; written.len()];
+        pty.master.read_exact(&mut got).unwrap();
+        assert_eq!(got, written);
+    }
+
+    /// A full-screen program turns off echo and line editing on its output, the pseudo-terminal, and
+    /// the user's terminal, from which it reads the keyboard, gets the same; and gets them back
+    /// when the program restores them. What else the user's terminal has stays.
+    #[test]
+    fn the_real_terminal_gets_the_modes_the_command_sets() {
+        // The user's terminal: another pseudo-terminal.
+        let user = pty::open(-1).unwrap();
+        let user = user.slave.as_raw_fd();
+        let mut pty = pty::open(user).unwrap();
+        let command = pty.slave.as_raw_fd();
+        let before = modes(user);
+        let mut t = modes(command);
+        t.c_lflag &= !(libc::ICANON | libc::ECHO);
+        t.c_cc[libc::VMIN] = 1;
+        set(command, &t);
+        pty.modes.follow();
+        let raw = modes(user);
+        assert_eq!(raw.c_lflag & (libc::ICANON | libc::ECHO), 0);
+        assert_eq!(raw.c_cc[libc::VMIN], 1);
+        assert_eq!(raw.c_oflag, before.c_oflag);
+        t.c_lflag |= libc::ICANON | libc::ECHO;
+        set(command, &t);
+        pty.modes.follow();
+        let back = modes(user);
+        assert_eq!(back.c_lflag, before.c_lflag);
     }
 }

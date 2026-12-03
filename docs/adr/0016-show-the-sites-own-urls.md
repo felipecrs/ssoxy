@@ -37,12 +37,13 @@ stdio MCP server, `--mcp` also maps resource URIs from the host back to their lo
 | `http://127.0.0.1:<port>` | `https://app.example.org` |
 | `http:\/\/127.0.0.1:<port>` (JSON) | `https:\/\/app.example.org` |
 | `http%3A%2F%2F127.0.0.1%3A<port>`, either hex case (a `?redirect=` value) | `https%3A%2F%2Fapp.example.org` |
-| `http://ssoxy.invalid`, in the same three forms | the same |
+| `http%3A//127.0.0.1%3A<port>`, either hex case (Python's `urllib.parse.quote`) | `https%3A//app.example.org` |
+| `http://ssoxy.invalid`, in the same four forms | the same |
 
 A site on another port keeps it (`https://app.example.org:8443`). A match ends where the URL's host
-and port end: a digit after the port is another port, and a letter, digit, `-` or `_` after
-`ssoxy.invalid`, or `.` or `:` followed by one, is another host or an explicit port, which stays as
-printed. Nothing else changes:
+and port end. A digit after the port is another port. A letter, digit, `-` or `_` after
+`ssoxy.invalid` is another host. After either, `.` or `:` (`%3A` in the encoded forms) followed by a
+letter or digit is another host or an explicit port. Those stay as printed. Nothing else changes:
 
 - `{proxy}`'s own value, `http://ssoxy:<token>@127.0.0.1:<port>`, has its credentials before the
   host, so it matches no form and stays as it is. ssoxy never puts the token into a URL that names
@@ -63,9 +64,27 @@ printed. Nothing else changes:
 The pseudo-terminal covers only stdout and stderr. The command's stdin, controlling terminal and
 process group stay the real terminal's, so the keyboard, Ctrl-C and job control reach the command
 as before. Output processing is off on the pseudo-terminal, so `\n` reaches the real terminal as
-written and gets its `\r` there once. ssoxy copies the real terminal's size to it at start and on
-every `SIGWINCH`. It uses `posix_openpt`, which every libc has, rather than `openpty`, which glibc
-2.28 (the release builds' floor) keeps in `libutil`.
+written and gets its `\r` there once. ssoxy uses `posix_openpt`, which every libc has, rather than
+`openpty`, which glibc 2.28 (the release builds' floor) keeps in `libutil`.
+
+What the command sets on its terminal has to reach the real one. A full-screen program built on
+ncurses (tig, htop, Python's `curses`) turns off echo and line editing on its output, now the
+pseudo-terminal, while it reads the keyboard from the real terminal. Measured in WSL, that left the
+real terminal with `ECHO` and `ICANON` on: keys echoed, and came a line at a time. So after each
+chunk of output, and once when the command has exited, ssoxy reads the pseudo-terminal's modes, and
+sets on the real terminal the flags and control characters that changed since the last read. What
+the command set on the real terminal through its stdin stays.
+
+ssoxy copies the real terminal's size to the pseudo-terminal at start and on every `SIGWINCH`. The
+command gets the terminal's `SIGWINCH` at the same moment, and may ask for the size before ssoxy has
+copied it. No session has the pseudo-terminal as its controlling terminal, so the kernel sends no
+`SIGWINCH` when ssoxy sets its size. ssoxy sends one to its process group, the command's job, once
+the size has changed; its own handler then finds nothing to change.
+
+macOS throws away what the command wrote to a pseudo-terminal and ssoxy hasn't read yet when the
+last fd of the command's end closes, so a command's last line could go missing as it exits. There
+ssoxy keeps that end open itself, and stops reading once the command has exited and nothing has
+come for 100 ms. Linux keeps the data, and ends the stream when the command's end closes.
 
 When stdout and stderr are the same file, pipe or terminal (`2>&1`), the command gets one pipe or
 pseudo-terminal for both, so their lines keep the order the command wrote them in. ssoxy compares
@@ -79,10 +98,11 @@ ssoxy reads, but:
   the scripts that run the command directly
   ([#78](https://github.com/felipecrs/ssoxy/pull/78)).
 - std can't start a process with one. `CreateProcess` needs the
-  `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` attribute, which `CommandExt::raw_attribute` gives only on
-  nightly ([rust-lang/rust#114854](https://github.com/rust-lang/rust/issues/114854)), and std sets
-  `STARTF_USESTDHANDLES` whenever one handle is redirected, which detaches the others from the
-  pseudo-console. ssoxy would have to call `CreateProcessW` itself, job object and all.
+  `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` attribute, which `CommandExt::spawn_with_attributes` takes
+  only on nightly ([rust-lang/rust#114854](https://github.com/rust-lang/rust/issues/114854)). And
+  when one handle is redirected, std sets `STARTF_USESTDHANDLES` with ssoxy's own handles for the
+  others, which then write to the real console instead of the pseudo-console. ssoxy would have to
+  call `CreateProcessW` itself, job object and all.
 
 So a command that prints to a Windows console still shows local URLs there. Its output to a pipe,
 which is how an MCP host or a script reads it, is rewritten on every OS.
@@ -94,9 +114,10 @@ which is how an MCP host or a script reads it, is rewritten on every OS.
   goes out as is, so a prompt that ends in `h` still shows. A URL that the command writes in two
   parts more than 20 ms apart stays local: in the measurement below, a 5 ms gap was rewritten and a
   200 ms gap was not.
-- When the command exits, ssoxy copies what is left and returns the command's exit code, as
-  before. A process the command left running may hold the pipe open: ssoxy stops reading once it
-  has been quiet for 100 ms, or after 500 ms in all, and exits.
+- When the command exits, ssoxy copies all it wrote, however slowly ssoxy's own output is read
+  (`| less`), and returns the command's exit code, as before. A process the command left running
+  may hold the pipe open: ssoxy stops once nothing has come for 100 ms, or after 500 ms in all,
+  not counting the time it spends writing, and exits.
 - When whoever reads ssoxy's output stops (`| head`), ssoxy stops reading the command's pipe, so
   the command's next write fails as it would have without ssoxy. On Linux, `yes` exits with 141
   (`SIGPIPE`).
@@ -150,7 +171,8 @@ them goes around ssoxy; none of the tools measured does.
   made to trust it at all. The CA's key would also be a new secret to guard. Rejected for this; it
   may come later for `kubectl` and `gh` alone, with this rewrite still covering everything else.
 - Leaving terminals alone and rewriting only pipes. The user at a terminal is the one who clicks a
-  printed link, and on Linux and macOS a pseudo-terminal keeps everything the command sees.
+  printed link, and on Linux and macOS a pseudo-terminal, with its modes and size kept in step
+  with the real terminal, gives the command what it saw before.
 - Rewriting by line. A prompt or a progress bar redrawn with `\r` has no line end, and would wait.
   Holding back only what may start a URL delays nothing else.
 - Parsing the server's JSON-RPC messages to rewrite their strings. The byte rewrite already covers
@@ -172,12 +194,17 @@ them goes around ssoxy; none of the tools measured does.
   or stderr. Before, it wrote to the terminal or file directly.
 - A URL written in two parts more than 20 ms apart stays local.
 - A user who prints `{url}` to see the proxy's address sees the site's.
-- Output takes longer to get through. On Windows 11 (16 threads, release builds, median of 5 runs), 256 MiB of
-  output into a file took 0.39 s through ssoxy, against 0.17 s when the command wrote the file
-  itself; 64 MiB of nothing but local URLs took 0.19 s against 0.12 s.
+- Output takes longer to get through. On Windows 11 (16 threads, release builds, medians of 5 to 7
+  runs in three rounds), 256 MiB of output into a file took 0.39 to 0.46 s through ssoxy, against
+  0.14 to 0.20 s when the command wrote the file itself; 64 MiB of nothing but local URLs took 0.19
+  to 0.25 s against 0.08 to 0.12 s. A prompt reached a reader 47 to 68 ms after ssoxy started,
+  against 54 to 74 ms before, so the relay adds no delay that shows next to startup.
 - ssoxy's own messages on stderr and the command's, which ssoxy now copies, may come out in a
   slightly different order.
 - The TeamCity CLI's `--web` opens the local URL in the browser, which ssoxy refuses, as it refuses
   every request from a browser. The CLI doesn't print that URL, so there is nothing to rewrite.
-- On a resize, the command gets the terminal's `SIGWINCH` at the same time as ssoxy, and may read
-  the old size if it asks before ssoxy has copied the new one.
+- On a resize, a command that asks for the size at once may draw one frame at the old size, then
+  redraws on the second `SIGWINCH` ssoxy sends. Other processes in the job get that one too.
+- A command that changes its terminal's modes without printing anything after gets the real
+  terminal changed only at its next output, or when it exits.
+- In a macOS terminal, ssoxy exits 100 ms after the command, once nothing more has come.

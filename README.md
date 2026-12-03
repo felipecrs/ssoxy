@@ -39,7 +39,8 @@ When it starts, ssoxy:
    command's arguments and `--env` values;
 3. puts a random token in `APP_TOKEN`, in place of `{token}`, and starts the command.
 
-ssoxy changes nothing else in the command, so the site's own URL there would bypass the proxy.
+ssoxy changes nothing else in the command's arguments and environment, so the site's own URL there
+would bypass the proxy.
 `{url}` is the proxy's origin, with no path and no trailing slash: a site at
 `https://example.org/grafana` is `'{url}/grafana'`. The placeholders need ssoxy 0.5.0 or later.
 

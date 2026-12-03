@@ -17,14 +17,15 @@ pub(crate) use relay::relay;
 const FORWARD: &str = "http://ssoxy.invalid";
 
 /// Bytes past a match that decide whether it ends there: `http://ssoxy.invalid.example` names
-/// another host.
-const LOOKAHEAD: usize = 2;
+/// another host, and so does `http%3A%2F%2Fssoxy.invalid%3A8080` (`%3A` is a `:`).
+const LOOKAHEAD: usize = 4;
 
 /// Every form of ssoxy's local origins that a command may print, each with the site's origin in the
-/// same form: as is, JSON-escaped (`http:\/\/`), and percent-encoded, as in `?redirect=`. Nothing
-/// else changes: a URL that carries credentials (`http://ssoxy:<token>@127.0.0.1:<port>`, what
-/// {proxy} becomes) has them before the host and stays as it is, token included.
-pub struct Rewrite {
+/// same form: as is, JSON-escaped (`http:\/\/`), and percent-encoded, as in `?redirect=`, with or
+/// without its `/` encoded. Nothing else changes: a URL that carries credentials
+/// (`http://ssoxy:<token>@127.0.0.1:<port>`, what {proxy} becomes) has them before the host and
+/// stays as it is, token included.
+pub(crate) struct Rewrite {
     needles: Vec<Needle>,
 }
 
@@ -43,23 +44,24 @@ const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
+/// As [`COMPONENT`], but `/` stays: Python's `urllib.parse.quote`.
+const PATH: &AsciiSet = &COMPONENT.remove(b'/');
 
 impl Rewrite {
     /// `local` is ssoxy's `http://127.0.0.1:<port>`; `site` the target.
-    pub fn new(local: &str, site: &Url) -> Self {
+    pub(crate) fn new(local: &str, site: &Url) -> Self {
         let site = site.origin().ascii_serialization();
         let mut needles = Vec::new();
         for (from, host) in [(local, false), (FORWARD, true)] {
             let json = |s: &str| s.replace('/', "\\/");
-            let percent = |s: &str| utf8_percent_encode(s, COMPONENT).to_string();
-            let (upper, upper_to) = (percent(from), percent(&site));
-            let forms = [
-                (from.to_owned(), site.clone()),
-                (json(from), json(&site)),
+            let mut forms = vec![(from.to_owned(), site.clone()), (json(from), json(&site))];
+            for set in [COMPONENT, PATH] {
+                let percent = |s: &str| utf8_percent_encode(s, set).to_string();
+                let (upper, upper_to) = (percent(from), percent(&site));
                 // Hosts are lowercase already, so only the hex digits change case.
-                (upper.to_ascii_lowercase(), upper_to.to_ascii_lowercase()),
-                (upper, upper_to),
-            ];
+                forms.push((upper.to_ascii_lowercase(), upper_to.to_ascii_lowercase()));
+                forms.push((upper, upper_to));
+            }
             for (from, to) in forms {
                 if needles.iter().all(|n: &Needle| n.from != from.as_bytes()) {
                     let (from, to) = (from.into_bytes(), to.into_bytes());
@@ -108,61 +110,67 @@ impl Rewrite {
         out.extend_from_slice(&data[copied..]);
         data.len()
     }
+}
 
-    /// The host's message for a stdio MCP server (`run --mcp`). A resource URI is the server's own
-    /// name for something it listed, so one that went out as the site's ([`Rewrite`]) comes back
-    /// to the server as the address it knows, `local`. Nothing else the host sends changes: a site
-    /// URL in a tool's arguments may be data the tool stores, such as a link in a dashboard, where
-    /// the local address would be wrong for everyone.
-    pub fn to_server<'a>(line: &'a [u8], local: &str, site: &Url) -> Cow<'a, [u8]> {
-        const URI: [(&str, &str); 4] = [
-            ("resources/read", "/params/uri"),
-            ("resources/subscribe", "/params/uri"),
-            ("resources/unsubscribe", "/params/uri"),
-            ("completion/complete", "/params/ref/uri"),
-        ];
-        // Most messages are neither: skip parsing them.
-        if memchr::memmem::find(line, b"uri").is_none() {
-            return Cow::Borrowed(line);
-        }
-        let Ok(mut msg) = serde_json::from_slice::<serde_json::Value>(line) else {
-            return Cow::Borrowed(line);
-        };
-        let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
-        let Some((_, path)) = URI.iter().find(|(m, _)| *m == method) else {
-            return Cow::Borrowed(line);
-        };
-        let site = site.origin().ascii_serialization();
-        let Some(uri) = msg.pointer_mut(path) else {
-            return Cow::Borrowed(line);
-        };
-        let Some(rest) = uri.as_str().and_then(|u| u.strip_prefix(site.as_str())) else {
-            return Cow::Borrowed(line);
-        };
-        if !(rest.is_empty() || rest.starts_with(['/', '?', '#'])) {
-            return Cow::Borrowed(line);
-        }
-        *uri = format!("{local}{rest}").into();
-        let mut out = serde_json::to_vec(&msg).unwrap_or_else(|_| line.to_vec());
-        if line.ends_with(b"\n") {
-            out.push(b'\n');
-        }
-        Cow::Owned(out)
+/// The host's message for a stdio MCP server (`run --mcp`). A resource URI is the server's own
+/// name for something it listed, so one that went out as the site's ([`Rewrite`]) comes back
+/// to the server as the address it knows, `local`. Nothing else the host sends changes: a site
+/// URL in a tool's arguments may be data the tool stores, such as a link in a dashboard, where
+/// the local address would be wrong for everyone.
+pub(crate) fn to_server<'a>(line: &'a [u8], local: &str, site: &Url) -> Cow<'a, [u8]> {
+    const URI: [(&str, &str); 4] = [
+        ("resources/read", "/params/uri"),
+        ("resources/subscribe", "/params/uri"),
+        ("resources/unsubscribe", "/params/uri"),
+        ("completion/complete", "/params/ref/uri"),
+    ];
+    // Most messages are neither: skip parsing them.
+    if memchr::memmem::find(line, b"uri").is_none() {
+        return Cow::Borrowed(line);
     }
+    let Ok(mut msg) = serde_json::from_slice::<serde_json::Value>(line) else {
+        return Cow::Borrowed(line);
+    };
+    let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let Some((_, path)) = URI.iter().find(|(m, _)| *m == method) else {
+        return Cow::Borrowed(line);
+    };
+    let site = site.origin().ascii_serialization();
+    let Some(uri) = msg.pointer_mut(path) else {
+        return Cow::Borrowed(line);
+    };
+    let Some(rest) = uri.as_str().and_then(|u| u.strip_prefix(site.as_str())) else {
+        return Cow::Borrowed(line);
+    };
+    if !(rest.is_empty() || rest.starts_with(['/', '?', '#'])) {
+        return Cow::Borrowed(line);
+    }
+    *uri = format!("{local}{rest}").into();
+    let mut out = serde_json::to_vec(&msg).unwrap_or_else(|_| line.to_vec());
+    if line.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    Cow::Owned(out)
 }
 
 impl Needle {
-    /// Whether a match ends before `after`, or `None` until enough of it has come.
+    /// Whether a match ends before `after`, or `None` until enough of it has come. It doesn't when
+    /// a digit continues the port, or when a letter, digit, `-` or `_` continues the host name, or
+    /// `.` or `:` (`%3A` encoded) followed by a letter or digit: another host, or a port given.
     fn ends(&self, after: &[u8], end: bool) -> Option<bool> {
         if after.len() < LOOKAHEAD && !end {
             return None;
         }
-        let word = |b: &u8| b.is_ascii_alphanumeric();
-        Some(match after {
-            [] => true,
-            [b, ..] if !self.host => !b.is_ascii_digit(),
-            [b, ..] if word(b) || *b == b'-' || *b == b'_' => false,
-            [b'.' | b':', b, ..] => !word(b),
+        let word = |b: u8| b.is_ascii_alphanumeric();
+        let (first, second) = match after {
+            [b'%', b'3', b'A' | b'a', rest @ ..] => (Some(b':'), rest.first().copied()),
+            _ => (after.first().copied(), after.get(1).copied()),
+        };
+        Some(match (first, second) {
+            (None, _) => true,
+            (Some(b), _) if !self.host && b.is_ascii_digit() => false,
+            (Some(b), _) if self.host && (word(b) || b == b'-' || b == b'_') => false,
+            (Some(b'.' | b':'), Some(b)) => !word(b),
             _ => true,
         })
     }
@@ -170,13 +178,13 @@ impl Needle {
 
 /// A stream through a [`Rewrite`]: the start of a match at the end of one chunk waits for the
 /// next.
-pub struct Stream<'a> {
+pub(crate) struct Stream<'a> {
     rewrite: &'a Rewrite,
     held: Vec<u8>,
 }
 
 impl<'a> Stream<'a> {
-    pub fn new(rewrite: &'a Rewrite) -> Self {
+    pub(crate) fn new(rewrite: &'a Rewrite) -> Self {
         Self {
             rewrite,
             held: Vec::new(),
@@ -184,7 +192,7 @@ impl<'a> Stream<'a> {
     }
 
     /// Rewrites `chunk` into `out`, but for what may be the start of a match.
-    pub fn push(&mut self, chunk: &[u8], out: &mut Vec<u8>) {
+    pub(crate) fn push(&mut self, chunk: &[u8], out: &mut Vec<u8>) {
         let data = if self.held.is_empty() {
             Cow::Borrowed(chunk)
         } else {
@@ -197,13 +205,13 @@ impl<'a> Stream<'a> {
     }
 
     /// Whether bytes wait for the next chunk.
-    pub fn holding(&self) -> bool {
+    pub(crate) fn holding(&self) -> bool {
         !self.held.is_empty()
     }
 
     /// The bytes held back, as if the stream ended there: at its end, or when nothing more came
     /// for a moment, so that a prompt is never kept from the user.
-    pub fn flush(&mut self, out: &mut Vec<u8>) {
+    pub(crate) fn flush(&mut self, out: &mut Vec<u8>) {
         let held = std::mem::take(&mut self.held);
         self.rewrite.feed(&held, true, out);
     }
@@ -271,6 +279,15 @@ mod tests {
                 "at http://ssoxy.invalid: refused",
                 "at https://grafana.example.org: refused",
             ),
+            // Python's `urllib.parse.quote(url)`, which leaves `/` as it is.
+            (
+                "next=http%3A//127.0.0.1%3A5555/d",
+                "next=https%3A//grafana.example.org/d",
+            ),
+            (
+                "next=http%3A//ssoxy.invalid%3F",
+                "next=https%3A//grafana.example.org%3F",
+            ),
         ];
         for (input, want) in cases {
             assert_eq!(streamed(&r, input, 4096), want, "{input}");
@@ -302,6 +319,9 @@ mod tests {
             "http://ssoxy.invalidx/x",
             "http://ssoxy.invalid-x/x",
             "http://ssoxy.invalid:8080/x",
+            "u=http%3A%2F%2Fssoxy.invalid%3A8080%2Fx",
+            "u=http%3a%2f%2fssoxy.invalid%3a8080",
+            "http://127.0.0.1:5555.evil.test/x",
             "connected to 127.0.0.1 port 5555",
             "hhhhttp:/ http:// h",
             "binary \u{0}\u{ff} http:/\\/127.0.0.1:5555",
@@ -394,8 +414,7 @@ mod tests {
     fn maps_resource_uris_back_and_nothing_else() {
         let site = Url::parse("https://grafana.example.org").unwrap();
         let to_server = |line: &str| {
-            String::from_utf8(Rewrite::to_server(line.as_bytes(), LOCAL, &site).into_owned())
-                .unwrap()
+            String::from_utf8(to_server(line.as_bytes(), LOCAL, &site).into_owned()).unwrap()
         };
         let read = r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"https://grafana.example.org/d/abc"}}"#;
         let back: serde_json::Value = serde_json::from_str(&to_server(read)).unwrap();
