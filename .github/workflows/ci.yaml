@@ -229,8 +229,8 @@ jobs:
           py=python3
           if [ "$RUNNER_OS" = Windows ]; then py=python; fi
           cd "$RUNNER_TEMP"
-          # TCPServer, not HTTPServer, which looks up the host's name between bind and listen: macOS
-          # drops a connection to a port in that state, so a probe then times out instead of failing.
+          # TCPServer, not HTTPServer, which looks up the host's name between bind and listen. That took
+          # over 8 seconds on a macOS runner, and macOS drops connections to a port in that state.
           "$py" -c '
           import http.server, socketserver, threading
           class Proxy(http.server.BaseHTTPRequestHandler):
