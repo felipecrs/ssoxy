@@ -400,6 +400,7 @@ impl Front {
     /// stops. Attach mode does not check that the window it started with is the browser (see
     /// [`ScreenOptions::browser`]).
     pub fn ensure(self) -> Result<()> {
+        super::hands::check()?;
         if is_foreground(self.hwnd) {
             return Ok(());
         }
@@ -491,7 +492,7 @@ pub fn forget_in_history(texts: &[String], since: std::time::SystemTime, what: &
         Ok(Err(e)) => e.message().to_string(),
         Err(_) => "clipboard history did not answer".to_owned(),
     };
-    eprintln!(
+    ssoxy_core::eprintln!(
         "ssoxy: warning: Windows clipboard history (Win+V) may still hold {what} ({problem}); \
          delete it there by hand"
     );

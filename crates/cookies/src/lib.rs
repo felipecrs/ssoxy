@@ -56,6 +56,22 @@ impl CookieSource for RookieSource {
     fn open_login(&self, login_url: &Url) {
         ssoxy_core::browser::open(self.src.browser, login_url, None);
     }
+
+    fn sign_in(&self) -> ssoxy_core::expiry::login::SignIn {
+        let name = self.src.browser.name();
+        ssoxy_core::expiry::login::SignIn {
+            browser: name.to_owned(),
+            // The browser holds its cookie database locked while it runs (see load_for).
+            then: cfg!(windows).then(|| format!("quit {name}")),
+            // Chromium saves new cookies to its database about every 30 seconds: the fixes
+            // session measured a sign-in reaching it 24.7 to 30.8 seconds later in 5 runs.
+            after: Some(format!(
+                "{name} can take half a minute to save the sign-in where ssoxy reads it."
+            )),
+            settles: std::time::Duration::from_secs(35),
+            ..Default::default()
+        }
+    }
 }
 
 /// Reads the cookie store of the browser named in `src` and returns exactly the cookies it would

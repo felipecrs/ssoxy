@@ -2902,6 +2902,8 @@ dependencies = [
 name = "ssoxy-e2e"
 version = "0.0.0-development"
 dependencies = [
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "ssoxy-core",
  "ssoxy-ui",
  "tempfile",
@@ -2942,8 +2944,10 @@ dependencies = [
  "libc",
  "objc2-application-services",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "serde_json",
  "ssoxy-core",
+ "tempfile",
  "tokio",
  "url",
  "windows 0.101.0",

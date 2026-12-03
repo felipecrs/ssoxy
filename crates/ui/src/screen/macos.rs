@@ -359,6 +359,7 @@ impl Front {
     /// Make sure the browser is still frontmost before a keystroke burst, so the keys cannot land in
     /// another app. Launch mode reclaims the front once before giving up; attach mode just stops.
     fn ensure(self) -> Result<()> {
+        super::hands::check()?;
         if is_frontmost(self.pid) {
             return Ok(());
         }

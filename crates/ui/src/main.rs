@@ -85,7 +85,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 );
             }
             if s.attach {
-                eprintln!(
+                ssoxy_core::eprintln!(
                     "ssoxy-ui: WARNING: --attach types Ctrl+L (Cmd+L on macOS), the URL and Enter \
                      into whatever window is focused. If that is your terminal or chat app, the URL \
                      runs as a command or is sent as a message (macOS refuses unless the --browser \
@@ -99,7 +99,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 launch: s.launch,
                 user_data_dir: s.user_data_dir,
             };
-            let upstream = ScreenUpstream::new(&cmd.run.target, opts);
+            let upstream = ScreenUpstream::new(&cmd.run.target, opts, cmd.run.state_dir.clone());
             runtime()?.block_on(ssoxy_core::run::run(cmd.run, upstream))
         }
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),

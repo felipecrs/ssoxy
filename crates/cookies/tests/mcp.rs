@@ -31,6 +31,7 @@ impl Host {
             .args(["mcp", url, "--browser", "chrome", "--no-open"])
             .args(["--seed-cookie", cookie])
             .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+            .env("SSOXY_ASK", "never") // nor dialogs
             .env("SSOXY_STATE_DIR", state.path())
             .envs(env.iter().copied())
             .stdin(Stdio::piped())

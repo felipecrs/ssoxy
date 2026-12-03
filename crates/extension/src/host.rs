@@ -31,7 +31,7 @@ const ALREADY_SERVED: &str = "another browser or browser profile is already serv
 pub fn main() -> ! {
     let result = ssoxy_core::run::runtime().and_then(|rt| rt.block_on(serve()));
     if let Err(e) = &result {
-        eprintln!("ssoxy native host: {e:#}");
+        ssoxy_core::eprintln!("ssoxy native host: {e:#}");
     }
     // Exit without waiting for the runtime: its stdin reader can still be blocked in a read.
     std::process::exit(i32::from(result.is_err()))

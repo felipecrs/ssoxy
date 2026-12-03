@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use ssoxy_cdp as cdp;
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::{Cookie, CookieSource, Found, NoCookies, select_cookies};
+use ssoxy_core::expiry::login::SignIn;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -63,6 +64,25 @@ impl CookieSource for DevtoolsSource {
             DevtoolsMode::Dedicated => open_dedicated(self.browser, login_url),
             // The running browser holds the session, whichever one is the system default.
             DevtoolsMode::Running => cdp::open_login(self.browser, login_url),
+        }
+    }
+
+    fn sign_in(&self) -> SignIn {
+        let name = self.browser.name();
+        match self.mode {
+            // The read starts the browser on that profile, which a window still open would hold.
+            DevtoolsMode::Dedicated => SignIn {
+                browser: format!("the {name} window ssoxy opened"),
+                then: Some("close that window".to_owned()),
+                ..SignIn::default()
+            },
+            DevtoolsMode::Running => SignIn {
+                browser: name.to_owned(),
+                after: Some(format!(
+                    "{name} then asks whether to allow remote debugging: click Allow."
+                )),
+                ..SignIn::default()
+            },
         }
     }
 }
@@ -121,7 +141,7 @@ pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    eprintln!(
+    ssoxy_core::eprintln!(
         "ssoxy: opening {url} in the ssoxy {name} profile ({}). Log in, then close the window.",
         dir.display()
     );
@@ -129,7 +149,7 @@ pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
     if !status.success() {
         bail!("{name} exited with {status}");
     }
-    eprintln!(
+    ssoxy_core::eprintln!(
         "ssoxy: done. Pass `--browser {} --devtools dedicated` to `ssoxy-devtools run` to use this session.",
         browser.id()
     );

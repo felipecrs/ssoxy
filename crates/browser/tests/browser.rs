@@ -35,6 +35,7 @@ fn ssoxy(exe: &Path, dir: &Path, args: &[&str]) -> Output {
     Command::new(BIN)
         .args(args)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+        .env("SSOXY_ASK", "never") // nor dialogs
         .env(cdp::BROWSER_PATH_ENV, exe)
         .env("SSOXY_USER_DATA_DIR", dir)
         .env("SSOXY_STATE_DIR", state.path())
@@ -345,6 +346,7 @@ fn a_browser_that_quits_is_reported_once() {
     let mut ssoxy = Command::new(BIN)
         .args(args)
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+        .env("SSOXY_ASK", "never") // nor dialogs
         .env(cdp::BROWSER_PATH_ENV, &exe)
         .env("SSOXY_USER_DATA_DIR", dir.path())
         .env("SSOXY_STATE_DIR", state.path())

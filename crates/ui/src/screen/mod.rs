@@ -24,6 +24,9 @@ use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use url::Url;
 
+/// Stops a takeover when the user types or clicks. Public because `ssoxy-capture` drives the
+/// browser the same way.
+pub mod hands;
 /// The Linux driver, for Wayland desktops: the RemoteDesktop portal types, AT-SPI reads.
 #[cfg(target_os = "linux")]
 pub mod linux;

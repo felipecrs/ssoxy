@@ -23,8 +23,12 @@ use hyper::{
     Method, StatusCode,
     header::{self, HeaderMap, HeaderValue},
 };
+use screen::hands;
+use ssoxy_core::expiry::login::{self, SignIn};
 use ssoxy_core::notify;
+use ssoxy_core::takeover::{self, Declined, Interrupted};
 use ssoxy_core::upstream::{BoxErr, RespBody, Upstream, UpstreamRequest, UpstreamResponse};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
@@ -44,20 +48,61 @@ pub struct ScreenUpstream {
     /// so two in flight would interleave keystrokes and read each other's page. It also holds the
     /// tally a done report needs after the reads stop.
     gate: Arc<tokio::sync::Mutex<Takeover>>,
+    /// Where the sign-in lock is: `--state-dir`, or the cache dir.
+    state_dir: Option<PathBuf>,
 }
 
 impl ScreenUpstream {
-    pub fn new(target: &Url, opts: ScreenOptions) -> Self {
+    pub fn new(target: &Url, opts: ScreenOptions, state_dir: Option<PathBuf>) -> Self {
         Self {
             target_origin: target.origin().ascii_serialization(),
             opts,
             gate: Arc::default(),
+            state_dir,
         }
     }
 
     /// What the heads-up and the done report name: the target and the browser.
     fn site(&self) -> String {
         format!("{} in {}", self.target_origin, self.opts.browser.name())
+    }
+
+    /// What the question before a run of reads says ssoxy-ui does with the screen.
+    fn takeover(&self) -> String {
+        let (site, browser) = (&self.target_origin, self.opts.browser.name());
+        if self.opts.launch {
+            format!(
+                "To read {site}, ssoxy-ui will open a {browser} window and type into it, a few \
+                 seconds per page. Don't type or click until it says it's done."
+            )
+        } else {
+            format!(
+                "To read {site}, ssoxy-ui will type into the {browser} window in front, a few \
+                 seconds per page. After you click Use the screen, click into a {browser} window \
+                 within {} seconds, then don't type or click until it says it's done.",
+                notify::COUNTDOWN.as_secs()
+            )
+        }
+    }
+
+    /// What the question after the user typed or clicked during a read says Try again does.
+    fn again(&self) -> String {
+        let (site, browser) = (&self.target_origin, self.opts.browser.name());
+        let first = format!(
+            "ssoxy-ui stopped typing into {browser} as soon as you used the keyboard or mouse, so \
+             its keys would not land in what you were doing."
+        );
+        if self.opts.launch {
+            format!(
+                "{first} Try again to read {site}, and don't type or click until it says it's done."
+            )
+        } else {
+            format!(
+                "{first} To read {site}, click Try again, click into a {browser} window within {} \
+                 seconds, then don't type or click until it says it's done.",
+                notify::COUNTDOWN.as_secs()
+            )
+        }
     }
 }
 
@@ -73,6 +118,9 @@ struct Takeover {
     last_error: Option<String>,
     /// Bumped by every read, so the done report a read schedules stands down when another follows.
     seq: u64,
+    /// The next read asks for the screen again: the user typed or clicked during a read and did not
+    /// choose Try again, or a read landed on the login page, where the user may now be signing in.
+    ask_again: bool,
 }
 
 impl Takeover {
@@ -81,7 +129,10 @@ impl Takeover {
         self.reads += 1;
         match fetched {
             Ok(screen::Fetched::Body(_)) => self.pages += 1,
-            Ok(screen::Fetched::LoggedOut) => self.logged_out += 1,
+            Ok(screen::Fetched::LoggedOut) => {
+                self.logged_out += 1;
+                self.ask_again = true;
+            }
             Err(e) => {
                 self.failed += 1;
                 self.last_error = Some(notify::first_line(e));
@@ -139,22 +190,58 @@ impl Upstream for ScreenUpstream {
         // request is cancelled meanwhile (hyper drops the handler when the client hangs up): the
         // gate stays shut until the browser is free, and a heads-up always gets its report.
         let mut takeover = Arc::clone(&self.gate).lock_owned().await;
+        // The user is signing in through an ssoxy dialog, in the browser the reads type into: there
+        // is nothing to read until they click Continue.
+        if login::signing_in(&url, self.state_dir.as_deref()) {
+            return Ok(logged_out());
+        }
         let (opts, site, path) = (self.opts.clone(), self.site(), req.path_and_query);
+        let (what, question, again) = (
+            format!("read {}", self.target_origin),
+            self.takeover(),
+            self.again(),
+        );
         let (gate, runtime) = (Arc::clone(&self.gate), tokio::runtime::Handle::current());
         // fetch drives the browser and reads the body back; both block, so run it off the async
         // runtime. A logged-out read becomes a 401 so the proxy runs its expiry path (refresh, then
         // open the login page); an unreadable one propagates as an error, which the proxy answers
         // 502 with the message, rather than inventing a body.
         let fetched = tokio::task::spawn_blocking(move || {
-            if takeover.reads == 0 {
-                notify::heads_up(&format!(
+            // One ssoxy process on the screen at a time, and a run of reads only once the user
+            // agreed: a declined one reads nothing and leaves the tally at zero, so it asks again.
+            let _screen = takeover::lock()?;
+            if takeover.reads == 0 || takeover.ask_again {
+                let heads_up = format!(
                     "about to type into the browser to read {site}; leave the keyboard and mouse \
                      alone until ssoxy says it is done"
-                ));
+                );
+                // In attach mode the user brings the browser to the front once they answered.
+                if takeover::consent(&what, &question, &heads_up)? && !opts.launch {
+                    std::thread::sleep(notify::COUNTDOWN);
+                }
+                takeover.ask_again = false;
             }
-            let fetched = screen::fetch(&url, &opts);
+            // Until the user lets the read finish: Try again counts as their consent.
+            let fetched = loop {
+                let watch = hands::watch();
+                let fetched = screen::fetch(&url, &opts);
+                drop(watch);
+                match &fetched {
+                    Err(e) if e.is::<Interrupted>() => {
+                        ssoxy_core::eprintln!("ssoxy: could not read {path}: {e:#}");
+                    }
+                    _ => break fetched,
+                }
+                if let Err(declined) = takeover::try_again(&what, &again) {
+                    takeover.ask_again = true;
+                    return Err(declined.into());
+                }
+                if !opts.launch {
+                    std::thread::sleep(notify::COUNTDOWN);
+                }
+            };
             if let Err(e) = &fetched {
-                eprintln!("ssoxy: could not read {path}: {e:#}");
+                ssoxy_core::eprintln!("ssoxy: could not read {path}: {e:#}");
             }
             let seq = takeover.record(&fetched);
             // Held, not sent: it goes out once the screen has been quiet a while, or at exit if
@@ -171,6 +258,15 @@ impl Upstream for ScreenUpstream {
         })
         .await
         .map_err(|e| anyhow!("the screen read task panicked: {e}"))?;
+        // Not now: a 503 that says so, rather than the 502 of a read that failed.
+        if let Err(e) = &fetched
+            && e.is::<Declined>()
+        {
+            return Ok(text(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &format!("ssoxy: {e}"),
+            ));
+        }
         Ok(match fetched? {
             screen::Fetched::Body(body) => json_ok(body),
             screen::Fetched::LoggedOut => logged_out(),
@@ -182,6 +278,14 @@ impl Upstream for ScreenUpstream {
     fn open_login(&self, login_url: &Url) {
         let profile = self.opts.user_data_dir.as_deref();
         ssoxy_core::browser::open(self.opts.browser, login_url, profile);
+    }
+
+    /// Continue only closes the dialog: the next read asks for the screen as every run does.
+    fn sign_in(&self) -> SignIn {
+        SignIn {
+            browser: self.opts.browser.name().to_owned(),
+            ..SignIn::default()
+        }
     }
 }
 
@@ -264,5 +368,53 @@ mod tests {
             "the keyboard and mouse are yours again; read 1 page of S"
         );
         assert!(t.settle(fourth));
+    }
+
+    #[test]
+    fn a_read_of_the_login_page_asks_before_the_next() {
+        let mut t = Takeover::default();
+        t.record(&Ok(screen::Fetched::Body("{}".into())));
+        assert!(!t.ask_again);
+        // The proxy now opens the login page, and the user may sign in in the tab ssoxy types into.
+        t.record(&Ok(screen::Fetched::LoggedOut));
+        assert!(t.ask_again);
+    }
+
+    #[test]
+    fn reads_nothing_while_the_user_signs_in_through_a_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = Url::parse("http://app.test/").unwrap();
+        let login::Start::Here(_dialog) = login::start(&target, Some(dir.path())) else {
+            panic!("nothing else signs in to the site");
+        };
+        // Were the read to go ahead anyway, it would wait here for the screen instead of taking it.
+        let screen = takeover::lock().unwrap();
+        let opts = ScreenOptions {
+            browser: ssoxy_core::config::BrowserKind::Chrome,
+            timeout: 1,
+            launch: true,
+            user_data_dir: None,
+        };
+        let upstream = ScreenUpstream::new(&target, opts, Some(dir.path().to_owned()));
+        let req = UpstreamRequest {
+            method: Method::GET,
+            path_and_query: "/data".into(),
+            headers: HeaderMap::new(),
+            body: Bytes::new(),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let sent = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), upstream.send(req)).await
+        });
+        let Ok(Ok(resp)) = sent else {
+            // Leave the read waiting for the screen until the tests exit.
+            std::mem::forget(screen);
+            rt.shutdown_background();
+            panic!("the read went for the screen");
+        };
+        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
     }
 }

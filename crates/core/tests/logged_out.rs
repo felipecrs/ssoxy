@@ -3,10 +3,10 @@
 use anyhow::Result;
 use clap::Parser;
 use ssoxy_core::config::RunArgs;
-use ssoxy_core::cookie::{CookieSource, Found, NoCookies};
+use ssoxy_core::cookie::{CookieSource, Found, NoCookies, NotReady};
 use ssoxy_core::testkit::{Login, SESSION_VALUE};
-use ssoxy_core::upstream::CookieReplayUpstream;
-use std::sync::atomic::Ordering;
+use ssoxy_core::upstream::{CookieReplayUpstream, Upstream, UpstreamRequest, UpstreamResponse};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
@@ -29,6 +29,8 @@ fn args(target: &str, state: &std::path::Path, command: &[&str]) -> RunArgs {
         &env,
         "--no-open",
         "--notify",
+        "never",
+        "--ask",
         "never",
         "--state-dir",
         state,
@@ -116,6 +118,19 @@ async fn starts_the_command_when_logged_out_and_stops_on_other_errors() {
             false
         }
     }
+    /// A source that asks before it reads, so it reads on the first request only.
+    struct Asks;
+    impl CookieSource for Asks {
+        fn load(&self, _: &Url) -> Result<Found> {
+            unreachable!("read before the first request")
+        }
+        fn start_logged_out(&self) -> bool {
+            false
+        }
+        fn read_at_start(&self) -> bool {
+            false
+        }
+    }
     let state = tempfile::tempdir().unwrap();
     // This test binary as the command, running no test: it exits 0 at once on every platform.
     let me = std::env::current_exe().unwrap();
@@ -133,4 +148,82 @@ async fn starts_the_command_when_logged_out_and_stops_on_other_errors() {
     assert!(err.to_string().contains("locked"), "{err:#}");
     let err = run(Arc::new(Stops)).await.unwrap_err();
     assert!(err.is::<NoCookies>(), "{err:#}");
+    assert_eq!(run(Arc::new(Asks)).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn starts_the_command_before_the_browser() {
+    /// A source whose browser is not running.
+    struct Closed;
+    impl CookieSource for Closed {
+        fn load(&self, _: &Url) -> Result<Found> {
+            Err(NotReady("could not reach the browser: start it".into()).into())
+        }
+    }
+    let state = tempfile::tempdir().unwrap();
+    let me = std::env::current_exe().unwrap();
+    let command = [
+        me.to_str().unwrap(),
+        "--exact",
+        "request_through_ssoxy",
+        "--ignored",
+    ];
+    let code = ssoxy_core::run::run_with_cookie_source(
+        args("https://app.test", state.path(), &command),
+        Arc::new(Closed),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0, "the command's request got another answer");
+}
+
+#[tokio::test]
+async fn an_mcp_server_started_signed_out_opens_the_login_page() {
+    /// A method the user is signed out of, which counts the login pages it opened.
+    struct SignedOut(Arc<AtomicUsize>);
+    impl Upstream for SignedOut {
+        async fn send(&self, _: UpstreamRequest) -> Result<UpstreamResponse> {
+            unreachable!("the command sends no request")
+        }
+        fn open_login(&self, _: &Url) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let state = tempfile::tempdir().unwrap();
+    let me = std::env::current_exe().unwrap();
+    let command = [me.to_str().unwrap(), "--exact", "no such test"];
+    let mut args = args("https://app.test", state.path(), &command);
+    (args.bridge, args.no_open) = (true, false);
+    let opened = Arc::new(AtomicUsize::new(0));
+    let why = NoCookies("Log in to https://app.test".into()).into();
+    let code = ssoxy_core::run::run_signed_out(args, SignedOut(opened.clone()), why)
+        .await
+        .unwrap();
+    assert_eq!(code, 0);
+    // With no dialog to guide the user, as for every other method.
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+}
+
+/// The command `starts_the_command_before_the_browser` runs: a request through ssoxy, whose 401
+/// says to start the browser, not to log in. With no `Retry-After`, so the mcp bridge does not wait
+/// to ask again: the browser takes longer to start than the bridge would wait.
+#[tokio::test]
+#[ignore = "runs as the command of starts_the_command_before_the_browser"]
+async fn request_through_ssoxy() {
+    let (Ok(site), Ok(token)) = (std::env::var("SITE"), std::env::var("SSOXY_TOKEN")) else {
+        return;
+    };
+    let resp = ssoxy_core::upstream::http_client()
+        .build()
+        .unwrap()
+        .get(format!("{site}/api"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+    assert!(resp.headers().get("retry-after").is_none());
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("start it"), "{body}");
+    assert!(!body.contains("log in"), "{body}");
 }

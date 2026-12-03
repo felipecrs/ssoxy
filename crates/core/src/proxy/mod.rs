@@ -6,6 +6,7 @@
 //! SSE / streamable-HTTP work. The cookie-replay backend lives behind the seam, so a method that
 //! proxies through the browser plugs in without touching this loop.
 use crate::{
+    ask,
     config::RunArgs,
     expiry::{
         detect::{self, Observed, Verdict},
@@ -55,12 +56,23 @@ struct State<U> {
     rotation: tokio::sync::Mutex<Option<(Instant, bool)>>,
     /// What the proxy knows of the site's session-bound CSRF token.
     csrf: std::sync::Mutex<csrf::Known>,
+    /// Whether a request has gone through. Until one has, an MCP host that fails the bridge's
+    /// `initialize` stops ssoxy, and a dialog with it.
+    served: std::sync::atomic::AtomicBool,
 }
 
 pub struct Proxy {
     pub port: u16,
     pub secret: String,
     _task: tokio::task::JoinHandle<()>,
+    sign_in: Box<dyn Fn(String) -> bool + Send + Sync>,
+}
+
+impl Proxy {
+    /// Guides the user through signing in, as an expired session does: see [`guide`].
+    pub fn sign_in(&self, fallback: String) -> bool {
+        (self.sign_in)(fallback)
+    }
 }
 
 /// Bind 127.0.0.1:args.port, spawn the accept loop, return once listening.
@@ -93,8 +105,10 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         direct,
         rotation: Default::default(),
         csrf: Default::default(),
+        served: Default::default(),
     });
 
+    let guided = Arc::clone(&state);
     let task = tokio::spawn(async move {
         loop {
             let (stream, _peer) = match listener.accept().await {
@@ -122,7 +136,46 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         port,
         secret,
         _task: task,
+        sign_in: Box::new(move |fallback| guide(&guided, fallback)),
     })
+}
+
+/// When dialogs are on, opens the login page and guides the user through signing in, on a thread
+/// of its own ([`login::guide`]), and returns true, as it does while another wrapper's dialog is
+/// open. When they are off, for an `mcp` bridge no request has gone through yet, or when a dialog
+/// closed within the cooldown, it returns false, and the caller tells the user as before.
+/// `fallback` is that notice, for a dialog that could not show.
+fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
+    let unserved_bridge =
+        state.args.bridge && !state.served.load(std::sync::atomic::Ordering::Relaxed);
+    if !ask::available() || unserved_bridge {
+        return false;
+    }
+    let held = match login::start(&state.target, state.args.state_dir.as_deref()) {
+        login::Start::Here(held) => held,
+        login::Start::Elsewhere => return true,
+        login::Start::Skip => return false,
+    };
+    let state = Arc::clone(state);
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let args = &state.args;
+        let login_url = args.login_url.as_ref().unwrap_or(&state.target);
+        let guided = login::guide(
+            held,
+            &state.target,
+            login_url,
+            args.state_dir.as_deref(),
+            args.no_open,
+            &state.upstream.sign_in(),
+            || state.upstream.open_login(login_url),
+            || runtime.block_on(state.upstream.reread()),
+        );
+        if guided == login::Guide::Unshown {
+            notify::tell("needs you to log in", &fallback);
+        }
+    });
+    true
 }
 
 /// How long to wait after a failed accept. A connection reset or aborted before it was accepted is
@@ -445,6 +498,13 @@ async fn handle<U: Upstream>(
             }
         }
         if verdict == Verdict::Fine {
+            state
+                .served
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            if retried {
+                // The session read again works: whoever was signing in is done, Continue or not.
+                login::renewed();
+            }
             return Ok(build_response(&state, &method, resp));
         }
 
@@ -488,7 +548,21 @@ async fn handle<U: Upstream>(
                 }
                 Refresh::LoggedOut => (None, None),
                 Refresh::Stale(left) => (None, Some(left)),
+                // The sign-in this process guides is under way: Chrome on Windows keeps its
+                // cookies locked until the user quits it, as the dialog asks.
+                Refresh::Failed(_) if login::guiding() => (None, None),
+                // No `Retry-After`: the fix (a browser to start, a keychain to unlock) is the
+                // user's, and a retry within seconds would only fail the same way.
                 Refresh::Failed(why) => (Some(why), None),
+                // The user said no to the screen just now: nothing to notify or open.
+                Refresh::Declined(why) => {
+                    return Ok(answer(
+                        json,
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "screen_declined",
+                        &format!("ssoxy: {why}"),
+                    ));
+                }
             },
         };
         let dir = state.args.state_dir.as_deref();
@@ -534,13 +608,41 @@ async fn handle<U: Upstream>(
                 json,
                 StatusCode::UNAUTHORIZED,
                 "session_unreadable",
-                &format!("ssoxy: the upstream session expired, and ssoxy {msg}"),
+                // Not "expired": with the browser not running, ssoxy may never have read one.
+                &format!("ssoxy {msg}"),
             ));
         }
-        // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies. By a
-        // read older than the request, the answer says when the next read is, in whole seconds, in
-        // words and in `Retry-After`: a login since then works from then on. The mcp bridge waits
-        // for a short one.
+        // Confirmed expired: answer 401 and keep running, so the next call re-reads cookies.
+        let notice = |opened: bool| {
+            format!(
+                "session for {} expired: log in in your browser{}, then retry",
+                state.target_origin,
+                if opened {
+                    " (ssoxy is opening the login page)"
+                } else {
+                    ""
+                }
+            )
+        };
+        if guide(&state, notice(!state.args.no_open)) {
+            eprintln!(
+                "ssoxy: session for {} expired: sign in as ssoxy's dialog asks, then retry",
+                state.target_origin
+            );
+            return Ok(answer(
+                json,
+                StatusCode::UNAUTHORIZED,
+                "session_expired",
+                &format!(
+                    "ssoxy: the session for {} expired; sign in at {login_url} as ssoxy's dialog \
+                     asks, then retry",
+                    state.target_origin
+                ),
+            ));
+        }
+        // By a read older than the request, the answer says when the next read is, in whole
+        // seconds, in words and in `Retry-After`: a login since then works from then on. The mcp
+        // bridge waits for a short one.
         let after = next_read.map(|left| left.as_millis().div_ceil(1000) as u64);
         let expired = format!(
             "ssoxy: the session for {} expired; log in at {login_url} in your browser, then retry{}",
@@ -553,15 +655,7 @@ async fn handle<U: Upstream>(
             let state = Arc::clone(&state);
             tokio::task::spawn_blocking(move || state.upstream.open_login(&login_url));
         });
-        let msg = format!(
-            "session for {} expired: log in in your browser{}, then retry",
-            state.target_origin,
-            if opened {
-                " (ssoxy is opening the login page)"
-            } else {
-                ""
-            }
-        );
+        let msg = notice(opened);
         // Only the wrapper that won the login dedupe notifies, so one expiry is one
         // notification however many requests and wrappers hit it.
         if opened {
@@ -942,6 +1036,97 @@ mod tests {
         assert_eq!(status, 401);
         assert!(body.contains("log in"), "{body}");
         logins_reach(&seen, 1).await;
+    }
+
+    /// A site that answers 401 until the proxy reads the session again, then 200.
+    #[derive(Default)]
+    struct Relogged(std::sync::atomic::AtomicBool);
+
+    impl Upstream for Relogged {
+        async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
+            let status = if self.0.load(SeqCst) { 200 } else { 401 };
+            Fake::new(status).send(req).await
+        }
+
+        async fn refresh(&self, _: Instant) -> Refresh {
+            self.0.store(true, SeqCst);
+            Refresh::Renewed
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_that_works_on_a_session_read_again_closes_the_sign_in() {
+        let (proxy, _dir) = serve_at("http://app.test", Relogged::default()).await;
+        let resp = client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert!(login::was_renewed());
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_while_this_process_guides_a_sign_in_is_that_sign_in() {
+        crate::ask::tests::answering(&[]);
+        login::set_guiding(true);
+        let mut locked = Fake::new(401);
+        locked.refresh = Refresh::Failed("quit Chrome first".into());
+        let (proxy, dir) = serve(locked).await;
+        let resp = client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .unwrap();
+        login::set_guiding(false);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("as ssoxy's dialog asks"), "{body}");
+        let failed = std::fs::read_dir(dir.path()).unwrap().any(|f| {
+            f.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".failed")
+        });
+        assert!(!failed, "no failure notice over the dialog");
+    }
+
+    #[tokio::test]
+    async fn an_mcp_bridge_is_guided_only_once_a_request_went_through() {
+        crate::ask::tests::answering(&[]);
+        let mut site = Fake::new(401);
+        // Jenkins' token issuer answers 200: a request that goes through.
+        site.issuers = Some((200, "{}"));
+        let mut args = {
+            use clap::Parser;
+            #[derive(Parser)]
+            struct Cli {
+                #[command(flatten)]
+                run: RunArgs,
+            }
+            Cli::parse_from(["t", "http://app.test", "--env", "T={token}", "--", "x"]).run
+        };
+        let dir = tempfile::tempdir().unwrap();
+        args.state_dir = Some(dir.path().to_owned());
+        args.bridge = true;
+        let proxy = start(&args, site, "s3cret".into()).await.unwrap();
+        let get = |path: &str| {
+            client()
+                .get(format!("http://127.0.0.1:{}{path}", proxy.port))
+                .bearer_auth("s3cret")
+                .header(header::ACCEPT, "application/json")
+                .send()
+        };
+        let body = get("/data").await.unwrap().text().await.unwrap();
+        assert!(body.contains("in your browser"), "{body}");
+        assert_eq!(get("/crumbIssuer/api/json").await.unwrap().status(), 200);
+        // Past the cooldown the first answer's login page started.
+        std::fs::remove_dir_all(dir.path()).unwrap();
+        std::fs::create_dir(dir.path()).unwrap();
+        let body = get("/data").await.unwrap().text().await.unwrap();
+        assert!(body.contains("as ssoxy's dialog asks"), "{body}");
     }
 
     #[tokio::test]
@@ -1417,6 +1602,7 @@ mod tests {
             url: target.join("/mcp").unwrap(),
             login_url: None,
             notify: crate::notify::Notify::Never,
+            ask: crate::ask::Ask::Never,
             seed_cookie: vec![],
             no_open: true,
             state_dir: Some(dir.path().into()),

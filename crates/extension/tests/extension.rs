@@ -72,6 +72,7 @@ fn spawn_run(target: &str, endpoint: &str, state: &tempfile::TempDir) -> Child {
     Command::new(BIN)
         .args(["run", target, "--no-open"])
         .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+        .env("SSOXY_ASK", "never") // nor dialogs
         .args(["--env", "SSOXY_TOKEN={token}"])
         .args(["--env", "SSOXY_PROBE_URL={url}"])
         .args([
@@ -176,14 +177,21 @@ fn run_fails_fast_when_no_host_is_listening() {
     let out = spawn_run(&up.origin(), &endpoint(&dir), &dir)
         .wait_with_output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(70));
-    assert!(
-        stderr(&out).contains("ssoxy native messaging host is not installed")
-            || stderr(&out).contains("which no longer exists")
-            || stderr(&out).contains("could not reach the ssoxy browser extension"),
-        "stderr: {}",
-        stderr(&out)
-    );
+    let err = stderr(&out);
+    if err.contains("could not reach the ssoxy browser extension") {
+        // A working host is registered, as on a developer's machine: the browser is just closed,
+        // so the command runs, and its request gets a 401 that says to start it.
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.starts_with("STATUS 401"), "stdout: {stdout}");
+        assert!(stdout.contains("Start the browser"), "stdout: {stdout}");
+    } else {
+        assert_eq!(out.status.code(), Some(70));
+        assert!(
+            err.contains("ssoxy native messaging host is not installed")
+                || err.contains("which no longer exists"),
+            "stderr: {err}"
+        );
+    }
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
@@ -222,6 +230,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
             .env("SSOXY_ENDPOINT", home.join("host.sock"))
             .env("SSOXY_STATE_DIR", home)
             .env("SSOXY_NOTIFY", "never")
+            .env("SSOXY_ASK", "never") // nor dialogs
             .stdin(Stdio::null())
             .output()
             .unwrap()
@@ -238,8 +247,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
             "true",
             "{url}",
         ]);
-        assert_eq!(out.status.code(), Some(70), "{}", stderr(&out));
-        stderr(&out)
+        (out.status.code(), stderr(&out))
     };
     #[cfg(target_os = "linux")]
     let (chrome, chromium, extension) = {
@@ -268,20 +276,24 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
         std::fs::write(&manifest, m.to_string()).unwrap();
     };
 
-    assert!(run().contains("host is not installed"));
+    let (code, said) = run();
+    assert_eq!(code, Some(70), "{said}");
+    assert!(said.contains("host is not installed"), "{said}");
     for browser in ["chrome", "chromium"] {
         let out = cli(&["install", "--browser", browser]);
         assert!(out.status.success(), "{}", stderr(&out));
     }
     let gone = "registered for chromium starts";
     break_host(&chromium);
-    let said = run();
+    let (code, said) = run();
+    assert_eq!(code, Some(0), "the command runs meanwhile: {said}");
     assert!(
         said.contains("could not reach") && said.contains(gone),
         "Chrome's host is fine, so its browser may just be closed: {said}"
     );
     break_host(&chrome);
-    let said = run();
+    let (code, said) = run();
+    assert_eq!(code, Some(70), "{said}");
     assert!(
         !said.contains("could not reach") && said.contains(gone) && said.contains("for chrome"),
         "every host is gone: {said}"

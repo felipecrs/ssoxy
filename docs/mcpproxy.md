@@ -29,11 +29,11 @@ written need ssoxy 0.5.0 or later.
    mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-extension
    ```
 
-   The extension method needs the browser running when mcpproxy starts the server. The tray
-   starts mcpproxy when you sign in to Windows, usually before your browser, so the server fails
-   with `could not reach the ssoxy browser extension`, and mcpproxy retries it at intervals of up
-   to about 5 minutes. Once the browser is up, restart the server from the tray, or with
-   `mcpproxy upstream restart <name>`, instead of waiting.
+   The tray starts mcpproxy when you sign in to Windows, usually before your browser. The server
+   starts anyway, and its tool calls fail with `could not reach the ssoxy browser extension` until
+   you start the browser. The next call after that works, with no restart. An `mcp` server fails
+   to start instead, as when it starts logged out, and connects at mcpproxy's next retry once the
+   browser is up (see [Logging in and expiry](#logging-in-and-expiry)).
 
 2. Check that mcpproxy can find the command, as described in
    [Finding the command](#finding-the-command).
@@ -175,9 +175,13 @@ What you see depends on how ssoxy runs the server. Times are from the lab, on Li
 | | `run` (ssoxy in front of a local server) | `mcp` (ssoxy in front of a remote server) |
 | --- | --- | --- |
 | Start, logged in | Ready about 1 second after mcpproxy starts. | Ready in under a second, with its tools listed by 3 seconds. |
-| Start, logged out | Ready, with all its tools. ssoxy opens the login page and notifies you. Calls answer that you must log in. | mcpproxy marks it failed, with ssoxy's "log in" message as the error, and retries 30 seconds later, then at growing waits up to about 5 minutes apart. ssoxy opens the login page and notifies you, at most once a minute. |
+| Start, logged out | Ready, with all its tools. ssoxy opens the login page and a dialog that asks you to sign in, then click Continue, or notifies you where no dialog can show. Calls answer that you must log in. | mcpproxy marks it failed, with ssoxy's "log in" message as the error, and retries 30 seconds later, then at growing waits up to about 5 minutes apart. ssoxy opens the login page and notifies you, at most once a minute. |
 | Session expires while running | Stays ready. Calls answer, within 0.05 seconds, that the session expired and where to log in. | Stays ready. Calls fail with the same message. |
 | After you log in | The next call works, with no restart. | Once started, the next call works. If it started logged out, it connects at mcpproxy's next retry. |
+
+Where ssoxy can show a dialog, it asks you to sign in there, and Continue reads your session at
+once. An `mcp` server that starts logged out notifies you instead: mcpproxy stops it as soon as its
+start fails, which would close the dialog as it opens.
 
 With `ssoxy-cookies`, Chrome writes a new cookie to disk about 30 seconds after you log in, and
 ssoxy reads it from disk, so calls keep answering "log in" for those 30 seconds (see
@@ -220,7 +224,7 @@ that explains it, such as `command not found`, so read the log too.
 | `exec ssoxy-cookies failed: No such file or directory`, or the same for `ssoxy-extension` | Add `"isolation": { "mode": "none" }`. |
 | `mise ERROR No version is set for shim`, or `is not provided by the active` | Install with `mise use -g`, and pass your `MISE_*` variables in `env`. |
 | `Failed to resolve secret reference` (in mcpproxy's own log, `main.log`) | A variable named in the server's `env` isn't set where mcpproxy runs. Remove it from `env`. |
-| `could not reach the ssoxy browser extension` | Start the browser that has the extension, then restart the server. |
+| `could not reach the ssoxy browser extension` | Start the browser that has the extension, then retry. |
 | `ssoxy: the session for … expired; log in at …` | Log in at that address in the browser ssoxy reads, then wait about 30 seconds with `ssoxy-cookies`. |
 
 Restart a server from the tray or the Web UI, or with `mcpproxy upstream restart grafana`. mcpproxy

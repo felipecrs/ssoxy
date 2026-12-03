@@ -18,6 +18,7 @@ use hyper::{
 };
 use ssoxy_cdp as cdp;
 use ssoxy_core::cookie::NoCookies;
+use ssoxy_core::expiry::login::SignIn;
 use ssoxy_core::notify;
 use ssoxy_core::upstream::{BoxErr, RespBody, Upstream, UpstreamRequest, UpstreamResponse};
 use std::sync::Arc;
@@ -72,7 +73,7 @@ impl Upstream for BrowserUpstream {
             Ok(f) => f,
             // The tab is not logged in. Core's 401 path opens the login page and keeps running.
             Err(e) if e.is::<NoCookies>() => {
-                eprintln!("ssoxy: {e}");
+                ssoxy_core::eprintln!("ssoxy: {e}");
                 return Ok(status_only(StatusCode::UNAUTHORIZED));
             }
             // Anything else (a closed connection, a fetch exception) is an upstream failure, which
@@ -113,6 +114,13 @@ impl Upstream for BrowserUpstream {
     fn open_login(&self, login_url: &Url) {
         // In the browser ssoxy drives, not the system default: this method's session lives there.
         cdp::open_login(self.relay.browser(), login_url);
+    }
+
+    fn sign_in(&self) -> SignIn {
+        SignIn {
+            browser: self.relay.browser().name().to_owned(),
+            ..SignIn::default()
+        }
     }
 }
 

@@ -11,7 +11,7 @@
 //! host and the server negotiate the protocol between themselves. It speaks both shapes of the
 //! transport: the 2025-03-26 to 2025-11-25 one (sessions, the GET stream, resumable streams,
 //! DELETE) and the 2026-07-28 one (request metadata headers, closing the stream to cancel).
-use crate::{config::RunArgs, cookie::REREAD_AFTER, notify::Notify};
+use crate::{ask::Ask, config::RunArgs, cookie::REREAD_AFTER, notify::Notify};
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use clap::Args;
@@ -73,6 +73,10 @@ pub struct McpArgs {
     /// off when `CI` is set. stderr gets every message either way.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     pub notify: Notify,
+    /// Native dialogs that guide you through signing in. `auto` turns them off when `CI` is set or
+    /// no dialog can show; then ssoxy notifies instead.
+    #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]
+    pub ask: Ask,
     /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable. Hidden.
     #[arg(long = "seed-cookie", value_name = "NAME=VALUE", hide = true)]
     pub seed_cookie: Vec<String>,
@@ -115,6 +119,7 @@ impl McpArgs {
             bridge: true,
             port: 0,
             notify: self.notify,
+            ask: self.ask,
             seed_cookie: self.seed_cookie,
             no_open: self.no_open,
             state_dir: self.state_dir,
@@ -1124,6 +1129,7 @@ mod tests {
             url: Url::parse(url).unwrap(),
             login_url: None,
             notify: Notify::Never,
+            ask: Ask::Never,
             seed_cookie: vec![],
             no_open: true,
             state_dir: Some(state.path().to_owned()),

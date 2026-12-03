@@ -20,7 +20,7 @@ pub use install::{HostArgs, install, uninstall};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use ssoxy_core::cookie::{Cookie, CookieSource, Found, NoCookies, select_cookies};
+use ssoxy_core::cookie::{Cookie, CookieSource, Found, NoCookies, NotReady, select_cookies};
 use std::io::{self, Read, Write};
 use url::Url;
 
@@ -216,12 +216,13 @@ fn not_connected(e: io::Error) -> anyhow::Error {
     }
     let at = endpoint().map_or_else(|_| String::new(), |p| format!(" at {}", p.display()));
     let gone = gone.iter().map(|g| format!(". Also, {g}"));
-    anyhow::anyhow!(
+    NotReady(format!(
         "could not reach the ssoxy browser extension{at} ({e}). Start the browser that has the \
          ssoxy extension. If it is already running, click the extension's icon: it reconnects and \
          shows what went wrong{}",
         gone.collect::<String>()
-    )
+    ))
+    .into()
 }
 
 /// Where the host listens: the first of [`endpoints`].
