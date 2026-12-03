@@ -2,11 +2,12 @@
 //! program of that name through ssoxy. The "real program" is another copy of the binary that runs
 //! the hidden `probe` client against core's fake upstream.
 use ssoxy_core::testkit;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-cookies");
+const EXE: &str = std::env::consts::EXE_SUFFIX;
 
 /// A user with their own ssoxy home and a directory of programs on PATH behind the shims.
 struct User {
@@ -48,6 +49,7 @@ impl User {
             .env("SSOXY_NOTIFY", "never")
             .env("SSOXY_STATE_DIR", self.state.path())
             .env_remove("SSOXY_SHIM")
+            .env_remove("SSOXY_QUIET")
             .stdin(Stdio::null());
         cmd
     }
@@ -58,12 +60,23 @@ impl User {
 
     /// `shim add <name> <site> <the flags a test run needs> <extra>`
     fn add(&self, name: &str, up: &testkit::FakeUpstream, extra: &[&str]) -> Output {
+        self.add_from(Path::new(BIN), name, up, extra)
+    }
+
+    /// [`Self::add`] with the ssoxy-cookies at `bin`.
+    fn add_from(
+        &self,
+        bin: &Path,
+        name: &str,
+        up: &testkit::FakeUpstream,
+        extra: &[&str],
+    ) -> Output {
         let site = up.origin();
         let mut args = vec!["shim", "add", name, &site, "--browser", "chrome"];
         args.extend(["--env", "T={token}", "--no-open", "--seed-cookie", "s=1"]);
         args.extend(["--env", "SSOXY_PROBE_URL={url}"]);
         args.extend_from_slice(extra);
-        self.ssoxy(&args)
+        self.cmd(bin).args(&args).output().unwrap()
     }
 }
 
@@ -126,6 +139,25 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
     );
     assert!(stdout.contains("s=1"), "through ssoxy: {stdout}");
 
+    // Quiet unless SSOXY_QUIET says otherwise: the notice of a CSRF retry is one of the lines it
+    // leaves out.
+    for (quiet, shown) in [(None, false), (Some("0"), true)] {
+        let mut cmd = user.cmd("tool");
+        if let Some(q) = quiet {
+            cmd.env("SSOXY_QUIET", q);
+        }
+        let build = ["--path", "/jenkins/job/x/build", "--data", "{}"];
+        let out = cmd.args(["probe", "--bearer-env", "T"]).args(build);
+        let out = out.output().unwrap();
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        assert!(
+            stdout.lines().any(|l| l == "STATUS 200"),
+            "{stdout}{stderr}"
+        );
+        let notice = stderr.contains("wants a CSRF token");
+        assert_eq!(notice, shown, "SSOXY_QUIET={quiet:?}: {stderr}");
+    }
+
     // What the user types goes as typed: this URL reaches the site itself, without the session,
     // and the placeholders stay the user's.
     let typed = user
@@ -177,7 +209,7 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
     let synced = user.ssoxy(&["shim", "sync"]);
     assert!(synced.status.success(), "{}", text(&synced.stderr));
     assert!(
-        text(&synced.stderr).contains("is now a"),
+        text(&synced.stderr).contains("already runs"),
         "{}",
         text(&synced.stderr)
     );
@@ -189,6 +221,90 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
         .join(format!("tool{}", std::env::consts::EXE_SUFFIX));
     assert!(!shim.exists());
     assert!(text(&user.ssoxy(&["shim", "list"]).stdout).starts_with("no shims"));
+}
+
+#[test]
+fn a_copy_left_by_an_upgrade_hands_the_call_to_its_source() {
+    let up = testkit::start();
+    let user = User::new();
+    user.install("realprobe");
+    // A source of the test's own, whose file can change.
+    user.install("ssoxy-cookies");
+    let source = user.bin.path().join(format!("ssoxy-cookies{EXE}"));
+    let added = user.add_from(&source, "tool", &up, &["--", "realprobe"]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    // The shim made as a copy, then the source upgraded. Removed first: a copy onto the link would
+    // write over the source.
+    let shim = user.shims().join(format!("tool{EXE}"));
+    std::fs::remove_file(&shim).unwrap();
+    std::fs::copy(&source, &shim).unwrap();
+    let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let file = std::fs::File::options().write(true).open(&source).unwrap();
+    file.set_modified(hour_ago).unwrap();
+    drop(file);
+    let listed = text(&user.ssoxy(&["shim", "list"]).stdout);
+    assert!(listed.contains("is a copy of an older"), "{listed}");
+
+    // The source takes the call, by the shim's name, and makes the run.
+    let out = user
+        .cmd("tool")
+        .args(["probe", "--bearer-env", "T", "--path", "/echo"])
+        .output()
+        .unwrap();
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", text(&out.stderr));
+    assert!(stdout.contains("s=1"), "through ssoxy: {stdout}");
+    // What it gets is the name and the arguments as typed.
+    #[cfg(unix)]
+    {
+        let echo = "#!/bin/sh\nprintf '%s|' \"$SSOXY_SHIM_NAME\" \"$@\"\n";
+        std::fs::write(&source, echo).unwrap();
+        let out = user.cmd("tool").args(["a b", "{url}"]).output().unwrap();
+        assert_eq!(
+            text(&out.stdout),
+            "tool|a b|{url}|",
+            "{}",
+            text(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn shim_add_refuses_what_would_break_every_call() {
+    let up = testkit::start();
+    let user = User::new();
+    let out = user.add("tool", &up, &["--verbatim-args", "1"]);
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("--verbatim-args is for the shim"),
+        "{stderr}"
+    );
+    let help = user.add("tool", &up, &["--help"]);
+    assert!(help.status.success(), "{}", text(&help.stderr));
+    assert!(
+        text(&help.stdout).contains("Usage:"),
+        "{}",
+        text(&help.stdout)
+    );
+
+    // A command with a directory is saved in full, so it is one program wherever the shim runs.
+    let added = user.add("tool", &up, &["--", "bin/tool"]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let full = std::path::absolute("bin/tool").unwrap();
+    let listed = text(&user.ssoxy(&["shim", "list"]).stdout);
+    assert!(listed.contains(full.to_str().unwrap()), "{listed}");
+
+    // One file where the filesystem ignores case.
+    let out = user.add("Tool", &up, &[]);
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("a shim named tool exists"), "{stderr}");
+
+    // A shim whose profile is gone says so, instead of running as ssoxy under the tool's name.
+    std::fs::write(user.home.path().join("shims.json"), "{}").unwrap();
+    let out = user.cmd("tool").arg("list").output().unwrap();
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(70), "{stderr}");
+    assert!(stderr.contains("no shim named tool is saved"), "{stderr}");
 }
 
 #[test]

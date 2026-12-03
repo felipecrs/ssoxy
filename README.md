@@ -237,7 +237,7 @@ while the browser is closed, and on macOS only with Always Allow, see
 you or take the keyboard on every run, so they can't make shims.
 
 - `shim list` shows what each shim runs and what stops it from working; `shim remove <name>`
-  removes one, and `shim sync` makes them all again, for instance after moving ssoxy.
+  removes one, and `shim sync` points them all at ssoxy again, for instance after moving it.
 - `SSOXY_SHIM_BYPASS=1 teamcity ...` runs the real tool without ssoxy, for another server or your own
   token.
 - A shim prints only errors and what needs you; `SSOXY_QUIET=0` shows which cookies it sends.

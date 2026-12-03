@@ -19,6 +19,10 @@ const GUARD: &str = "SSOXY_SHIM";
 /// token, or a command that must not see ssoxy's URL, such as `teamcity auth login`.
 const BYPASS: &str = "SSOXY_SHIM_BYPASS";
 
+/// Set by a shim that an upgrade left behind (a Windows hard link or copy) when it hands its call to
+/// the build it came from: the name of the shim to run as. Old copies set it, so it stays as it is.
+const HANDED: &str = "SSOXY_SHIM_NAME";
+
 /// `shim`: manage the shims of this method.
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
@@ -27,8 +31,8 @@ pub enum Cmd {
     Add(AddArgs),
     /// List the shims, with what stops any of them from working.
     List,
-    /// Make every shim again from its saved profile, pointing this method's shims at this binary:
-    /// after moving ssoxy, or for a Windows shim that is a copy of an older ssoxy.
+    /// Point every shim at the binary its profile names, this binary for this method's shims: after
+    /// moving ssoxy, or for a Windows shim that is a copy of an older ssoxy.
     Sync,
     /// Remove a shim and its saved profile.
     Remove {
@@ -41,9 +45,9 @@ pub enum Cmd {
 pub struct AddArgs {
     /// The name to answer to, usually the tool's own, such as `teamcity`.
     pub name: String,
-    /// The site and `run`'s options, then `--` and the command when it is not NAME. Leave them out
-    /// to make the shim again from its saved profile.
+    /// The site and `run`'s options, then `--` and the command when it is not NAME.
     #[arg(
+        required = true,
         trailing_var_arg = true,
         allow_hyphen_values = true,
         value_name = "SITE [OPTIONS] [-- COMMAND...]"
@@ -101,8 +105,26 @@ impl Home {
         let dir = self.profiles.parent().context("no directory")?;
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let json = serde_json::to_string_pretty(profiles)? + "\n";
-        std::fs::write(&self.profiles, json)
+        // Every shim reads the file on every call: renamed into place, it is never half written.
+        let tmp = self
+            .profiles
+            .with_extension(format!("json.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, json)
+            .and_then(|()| std::fs::rename(&tmp, &self.profiles))
+            .inspect_err(|_| _ = std::fs::remove_file(&tmp))
             .with_context(|| format!("writing {}", self.profiles.display()))
+    }
+
+    /// Hold this while changing the profiles, so that two `shim` commands at once keep both
+    /// changes. Released when dropped.
+    fn lock(&self) -> Result<std::fs::File> {
+        let dir = self.profiles.parent().context("no directory")?;
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let path = self.profiles.with_extension("json.lock");
+        let file = std::fs::File::create(&path)
+            .and_then(|f| f.lock().map(|()| f))
+            .with_context(|| format!("locking {}", path.display()))?;
+        Ok(file)
     }
 
     fn shim(&self, name: &str) -> PathBuf {
@@ -140,16 +162,23 @@ fn same_name(a: &str, b: &str) -> bool {
 /// `run` that shim stands for. `own` is the binary's own name (`env!("CARGO_BIN_NAME")`). A binary
 /// renamed to something that is no shim carries on as itself. A shim that runs another program
 /// instead (the real one when bypassed, or a newer ssoxy) exits with its code. Exits with an error
-/// when the shim cannot run.
+/// when the shim cannot run. Call it first in `main`, before any thread starts.
 pub fn argv(own: &str) -> Vec<OsString> {
     let args: Vec<OsString> = std::env::args_os().collect();
-    let Some(name) = args.first().and_then(|a| invoked_name(Path::new(a))) else {
+    let handed = std::env::var_os(HANDED);
+    if handed.is_some() {
+        // SAFETY: no other thread runs yet (see above). The tool must not see it, or an ssoxy it
+        // starts would take itself for this shim.
+        unsafe { std::env::remove_var(HANDED) };
+    }
+    let name = handed.and_then(|n| n.into_string().ok());
+    let Some(name) = name.or_else(|| args.first().and_then(|a| invoked_name(Path::new(a)))) else {
         return args;
     };
     if same_name(&name, own) {
         return args;
     }
-    match shim_argv(&name, &args) {
+    match shim_argv(&name, own, &args) {
         Ok(Some(run)) => run,
         Ok(None) => args,
         Err(e) => {
@@ -159,7 +188,7 @@ pub fn argv(own: &str) -> Vec<OsString> {
     }
 }
 
-fn shim_argv(name: &str, args: &[OsString]) -> Result<Option<Vec<OsString>>> {
+fn shim_argv(name: &str, own: &str, args: &[OsString]) -> Result<Option<Vec<OsString>>> {
     let home = Home::get()?;
     let profiles = home.load()?;
     let Some(profile) = profiles
@@ -167,8 +196,25 @@ fn shim_argv(name: &str, args: &[OsString]) -> Result<Option<Vec<OsString>>> {
         .find(|(n, _)| same_name(n, name))
         .map(|(_, p)| p)
     else {
+        let shim = home.shim(name);
+        if shim.symlink_metadata().is_ok() {
+            bail!(
+                "{} is a shim, but no shim named {name} is saved in {}: add it again with `{own} \
+                 shim add {name} <site> ...`, or delete it with `{own} shim remove {name}`",
+                shim.display(),
+                home.profiles.display()
+            );
+        }
         return Ok(None);
     };
+    // A hard link or copy that an upgrade left behind on Windows: the build it came from takes the
+    // call as typed and makes the run line, whose hidden options may have changed since.
+    let exe = std::env::current_exe().context("finding the ssoxy executable")?;
+    if older(&exe, &profile.source) {
+        let mut cmd = Command::new(&profile.source);
+        cmd.args(&args[1..]).env(HANDED, name);
+        match run_instead(cmd)? {}
+    }
     let guard = std::env::var_os(GUARD).unwrap_or_default();
     let guard = guard.to_string_lossy();
     // A program the shim ran directly carries `!<name>`: met again, it was another copy of the shim.
@@ -181,7 +227,7 @@ fn shim_argv(name: &str, args: &[OsString]) -> Result<Option<Vec<OsString>>> {
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let child_path = without(&path, &home.shims);
-    let real = real_program(name, profile, &home.shims, &child_path)?;
+    let real = real_program(name, profile, &home.shims, &child_path, &home.shim(name))?;
     // Bypassed, or started again by its own run's child, which has the run's environment already.
     if same_name(&guard, name)
         || std::env::var_os(BYPASS).is_some_and(|v| !v.is_empty() && v != "0")
@@ -196,27 +242,21 @@ fn shim_argv(name: &str, args: &[OsString]) -> Result<Option<Vec<OsString>>> {
     // `--env` takes text; a PATH that isn't stays as it is.
     let changed = child_path.to_str().filter(|_| child_path != path);
     let quiet = std::env::var_os("SSOXY_QUIET").is_none();
-    let run = run_argv(name, profile, args, real, changed, quiet);
-    // A hard link or copy that an upgrade left behind on Windows: the build it came from runs it.
-    let exe = std::env::current_exe().context("finding the ssoxy executable")?;
-    if older(&exe, &profile.source) {
-        let mut cmd = Command::new(&profile.source);
-        cmd.args(&run[1..]);
-        match run_instead(cmd)? {}
-    }
-    Ok(Some(run))
+    Ok(Some(run_argv(name, profile, args, real, changed, quiet)))
 }
 
 /// The real program the shim `name` runs: its command's program on `child_path`, which is `PATH`
-/// without the shim directory.
+/// without the shim directory, skipping the `shim` file and the ssoxy it runs, which a link to the
+/// shim directory under other names would still find.
 fn real_program(
     name: &str,
     profile: &Profile,
     shims: &Path,
     child_path: &OsStr,
+    shim: &Path,
 ) -> Result<PathBuf> {
     let program = &profile.command[0];
-    find_program(program, child_path).with_context(|| {
+    find_real(program, child_path, &[shim, &profile.source]).with_context(|| {
         format!(
             "could not find {program} on PATH outside {}: install it, or give its path with \
              `shim add {name} ... -- <path>`",
@@ -298,6 +338,15 @@ fn older(exe: &Path, source: &Path) -> bool {
     matches!((id(exe), id(source)), (Some(a), Some(b)) if a != b)
 }
 
+/// Whether `shim` runs `source` already: a symlink to it, or a hard link or copy of that build.
+fn current(shim: &Path, source: &Path) -> bool {
+    source.is_file()
+        && match std::fs::read_link(shim) {
+            Ok(to) => to == source,
+            Err(_) => shim.is_file() && !older(shim, source),
+        }
+}
+
 /// `path` without the directory `dir`, however it is spelled. Only entries that end in the same two
 /// names as `dir` (`ssoxy/shims`) are resolved: WSL puts dozens of `/mnt/c` directories on `PATH`,
 /// mise's `shims` among them, and resolving them all took 0.4 s.
@@ -315,20 +364,35 @@ fn without(path: &OsStr, dir: &Path) -> OsString {
     std::env::join_paths(kept).unwrap_or_else(|_| path.to_owned())
 }
 
-/// The first `program` on `path`. A program given with a directory is taken as it is. Empty and
-/// relative entries are skipped, as Go's `exec.LookPath` does: they name the current directory,
-/// whatever that holds. On Windows, a name without an extension is tried with `PATHEXT`'s extensions that a process can start: `.com`,
-/// `.exe`, and `.bat` and `.cmd` through `cmd.exe`, which Rust's `Command` quotes safely or refuses.
-fn find_program(program: &str, path: &OsStr) -> Option<PathBuf> {
+/// Every `program` on `path`, in order. A program given with a directory is taken as it is. Empty
+/// and relative entries are skipped, as Go's `exec.LookPath` does: they name the current directory,
+/// whatever that holds. On Windows, a name without an extension is tried with `PATHEXT`'s
+/// extensions that a process can start: `.com`, `.exe`, and `.bat` and `.cmd` through `cmd.exe`,
+/// which Rust's `Command` quotes safely or refuses.
+fn programs<'a>(program: &str, path: &'a OsStr) -> Box<dyn Iterator<Item = PathBuf> + 'a> {
     let p = Path::new(program);
     if p.components().count() > 1 {
-        return Some(p.to_owned());
+        return Box::new(std::iter::once(p.to_owned()));
     }
     let names = candidate_names(program);
-    std::env::split_paths(path)
-        .filter(|dir| dir.is_absolute())
-        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
-        .find(|c| is_program(c))
+    let dirs = std::env::split_paths(path).filter(|dir| dir.is_absolute());
+    let found = dirs.flat_map(move |dir| names.clone().into_iter().map(move |n| dir.join(n)));
+    Box::new(found.filter(|c| is_program(c)))
+}
+
+/// The first `program` on `path`.
+fn find_program(program: &str, path: &OsStr) -> Option<PathBuf> {
+    programs(program, path).next()
+}
+
+/// The first `program` on `path` that is not one of `selves` once links are resolved: the shim and
+/// the ssoxy it runs, under whatever names a link or junction gives the shim directory.
+fn find_real(program: &str, path: &OsStr, selves: &[&Path]) -> Option<PathBuf> {
+    let selves: Vec<PathBuf> = selves
+        .iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .collect();
+    programs(program, path).find(|p| !p.canonicalize().is_ok_and(|p| selves.contains(&p)))
 }
 
 #[cfg(windows)]
@@ -393,34 +457,43 @@ fn add(
         bail!("give the site first: `{own} shim add {name} <site> [options]`");
     }
     let exe = std::env::current_exe().context("finding the ssoxy executable")?;
-    let source = stable_exe(&exe);
-    let mut profiles = home.load()?;
-    let profile = if args.run.is_empty() {
-        let saved = profiles
-            .get(&name)
-            .with_context(|| format!("no shim named {name}: give its site, as for `run`"))?;
-        if saved.method != own {
-            bail!(
-                "{} made the {name} shim: run `{} shim add {name}`",
-                saved.method,
-                saved.method
-            );
-        }
-        Profile {
-            source,
-            ..saved.clone()
-        }
-    } else {
-        profile(own, &name, source, args.run)
-    };
+    let mut profile = profile(own, &name, stable_exe(&exe), args.run);
     if let Some(why) = refused(own, &profile.run) {
         bail!("{own} cannot back a shim: {why}");
+    }
+    if profile
+        .run
+        .iter()
+        .any(|a| a.split('=').next() == Some("--verbatim-args"))
+    {
+        bail!("--verbatim-args is for the shim to set on each call: leave it out");
     }
     let mut probe: Vec<OsString> = vec![own.into(), "run".into()];
     probe.extend(profile.run.iter().map(Into::into));
     probe.extend(["--".into(), profile.command[0].clone().into()]);
-    check(probe).map_err(|e| anyhow::anyhow!("{}", e.render()))?;
+    check(probe).map_err(|e| match e.kind() {
+        clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion => e.exit(),
+        _ => anyhow!("{}", e.render()),
+    })?;
+    // A path like `bin/tool` would name another program in every directory the shim runs from.
+    let program = Path::new(&profile.command[0]);
+    if program.components().count() > 1 && !program.is_absolute() {
+        let full = std::path::absolute(program).context("finding the command's full path")?;
+        profile.command[0] = full
+            .into_os_string()
+            .into_string()
+            .map_err(|p| anyhow!("{} is not UTF-8", p.display()))?;
+    }
 
+    let _lock = home.lock()?;
+    let mut profiles = home.load()?;
+    // One file on a filesystem that ignores case, such as Windows' and macOS's.
+    if let Some(other) = profiles
+        .keys()
+        .find(|n| **n != name && n.eq_ignore_ascii_case(&name))
+    {
+        bail!("a shim named {other} exists: use that name, or remove it first");
+    }
     let shim = home.shim(&name);
     let how = link(&profile.source, &shim)?;
     profiles.insert(name.clone(), profile);
@@ -494,13 +567,18 @@ fn profile(own: &str, name: &str, source: PathBuf, mut run: Vec<String>) -> Prof
 fn link(target: &Path, shim: &Path) -> Result<&'static str> {
     let dir = shim.parent().context("no directory")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    match std::fs::remove_file(shim) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(e)
-                .with_context(|| format!("replacing {} (is it running?)", shim.display()));
-        }
-        _ => {}
-    }
+    // Made beside the shim and renamed over it, so a call never finds the shim missing.
+    let file = shim.file_name().context("no file name")?.to_string_lossy();
+    let tmp = dir.join(format!(".{file}.{}.tmp", std::process::id()));
+    _ = std::fs::remove_file(&tmp);
+    let how = make_link(target, &tmp)?;
+    std::fs::rename(&tmp, shim)
+        .inspect_err(|_| _ = std::fs::remove_file(&tmp))
+        .with_context(|| format!("replacing {} (is it running?)", shim.display()))?;
+    Ok(how)
+}
+
+fn make_link(target: &Path, shim: &Path) -> Result<&'static str> {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(target, shim)
@@ -604,7 +682,12 @@ fn problems(shim: &Path, name: &str, profile: &Profile, shims: &Path, path: &OsS
             shims.display()
         ));
     }
-    if find_program(&profile.command[0], &without(path, shims)).is_none() {
+    let real = find_real(
+        &profile.command[0],
+        &without(path, shims),
+        &[shim, &profile.source],
+    );
+    if real.is_none() {
         out.push(format!(
             "{} is not on PATH outside the shim directory",
             profile.command[0]
@@ -638,9 +721,10 @@ fn path_hint(dir: &Path) -> String {
     }
 }
 
-/// Make every shim again from its profile. This method's now point at this binary; another's at the
-/// binary that made it, which `<method> shim sync` moves.
+/// Point every shim at the binary its profile names: this binary for this method's, the binary that
+/// made it for another's, which `<method> shim sync` moves. A shim that runs it already stays.
 fn sync(home: &Home, own: &str) -> Result<u8> {
+    let _lock = home.lock()?;
     let mut profiles = home.load()?;
     let exe = stable_exe(&std::env::current_exe().context("finding the ssoxy executable")?);
     let mut failed = false;
@@ -649,7 +733,14 @@ fn sync(home: &Home, own: &str) -> Result<u8> {
             p.source.clone_from(&exe);
         }
         let shim = home.shim(name);
-        let made = if p.source.is_file() {
+        let made = if current(&shim, &p.source) {
+            eprintln!(
+                "ssoxy: {} already runs {}",
+                shim.display(),
+                p.source.display()
+            );
+            continue;
+        } else if p.source.is_file() {
             link(&p.source, &shim)
         } else {
             Err(anyhow!(
@@ -676,8 +767,10 @@ fn sync(home: &Home, own: &str) -> Result<u8> {
 
 fn remove(home: &Home, name: &str) -> Result<u8> {
     check_name(name)?;
+    let _lock = home.lock()?;
     let mut profiles = home.load()?;
-    let removed = profiles.remove(name).is_some();
+    let saved = profiles.keys().find(|n| same_name(n, name)).cloned();
+    let removed = saved.and_then(|n| profiles.remove(&n)).is_some();
     let shim = home.shim(name);
     let linked = match std::fs::remove_file(&shim) {
         Ok(()) => true,
@@ -768,7 +861,7 @@ mod tests {
     fn the_real_program_runs_with_path_past_the_shim_directory() {
         let shims = tempfile::tempdir().unwrap();
         let bin = tempfile::tempdir().unwrap();
-        program(shims.path(), "tool");
+        let shim = program(shims.path(), "tool");
         let real = program(bin.path(), "tool");
         let path = std::env::join_paths([shims.path(), bin.path()]).unwrap();
         assert_eq!(
@@ -784,8 +877,28 @@ mod tests {
         };
         let child_path = without(&path, shims.path());
         assert_eq!(child_path, bin.path().as_os_str());
-        let found = real_program("tool", &profile, shims.path(), &child_path).unwrap();
+        let found = real_program("tool", &profile, shims.path(), &child_path, &shim).unwrap();
         assert_eq!(found, real);
+
+        // The shim directory under other names, through a link, stays on the child's PATH, and the
+        // lookup still steps over the shim. Windows needs Developer Mode or an administrator.
+        let links = tempfile::tempdir().unwrap();
+        let alias = links.path().join("alias");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(shims.path(), &alias);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(shims.path(), &alias);
+        match linked {
+            Ok(()) => {
+                let path = std::env::join_paths([alias.as_path(), bin.path()]).unwrap();
+                let kept = without(&path, shims.path());
+                assert_eq!(find_program("tool", &kept).unwrap().parent(), Some(&*alias));
+                let found = real_program("tool", &profile, shims.path(), &kept, &shim).unwrap();
+                assert_eq!(found, real);
+            }
+            Err(e) if cfg!(windows) => eprintln!("no directory link here: {e}"),
+            Err(e) => panic!("{e}"),
+        }
         let args: Vec<OsString> = vec!["tool".into(), "--flag".into(), "https://a.test/x".into()];
         let argv = run_argv("tool", &profile, &args, found, child_path.to_str(), true);
         let child_path = format!("PATH={}", bin.path().to_str().unwrap());
@@ -815,7 +928,7 @@ mod tests {
 
         let only_shims = std::env::join_paths([shims.path()]).unwrap();
         let none = without(&only_shims, shims.path());
-        let err = real_program("tool", &profile, shims.path(), &none).unwrap_err();
+        let err = real_program("tool", &profile, shims.path(), &none, &shim).unwrap_err();
         assert!(
             err.to_string().contains("could not find tool on PATH"),
             "{err}"

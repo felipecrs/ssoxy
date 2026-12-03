@@ -84,11 +84,15 @@ Every method binary has the same four commands:
 
 - `shim add <name> <site> [run options] [-- <command>...]`. The run options are `run`'s (`--browser`,
   `--env`, `--login-url`, …), checked by the method's own parser when the shim is added. The command
-  defaults to `<name>`. Running `shim add` again replaces the shim.
+  defaults to `<name>`; one given with a directory, such as `bin/tool`, is saved with its full path,
+  or it would name another program in every directory the tool runs from. Running `shim add` again
+  replaces the shim. Two names that differ only in letter case are refused: on Windows and macOS
+  they are one file.
 - `shim list`: each shim with its method, site and command, and what stops it from working: the shim
   directory is not on `PATH`, another `<name>` comes first on `PATH`, the binary it runs is gone, or
   a Windows copy is older than that binary.
-- `shim sync`: make every shim again from `shims.json`, pointing this method's shims at this binary.
+- `shim sync`: point every shim at the binary `shims.json` names for it, this binary for this
+  method's shims. A shim that runs that binary already stays as it is.
 - `shim remove <name>`.
 
 Since a shim is a `run`, anything `run` wraps can be one, including an MCP server, whose host config
@@ -96,7 +100,8 @@ then names the shim alone. Logging out, expiry, exit codes and signals behave as
 
 ### What the shim changes in the `run`
 
-- The arguments typed after the shim's name reach the tool as typed. `run` replaces `{url}` in the
+- The arguments typed after the shim's name reach the tool as typed, as long as they are text: on
+  Unix, `run` refuses an argument that is not UTF-8, with or without a shim. `run` replaces `{url}` in the
   command's arguments, which suits a line written for ssoxy, but a person typing a Mustache
   template with `{{url}}` means it literally. So the shim tells `run`, with the hidden
   `--verbatim-args N`, that the last N arguments are the user's, and `run` neither fills those in
@@ -168,11 +173,20 @@ install the tool per user.
 - Windows: `<name>.exe` as a symlink to `source` where Developer Mode or administrator rights allow
   it, otherwise a hard link, otherwise a copy. A hard link or copy keeps the build it was made from,
   and mise, not ssoxy, does the upgrades, so the shim checks: when its size or modification time
-  differs from `source`'s, it hands the `run` to `source` and waits for it. A hard link shares both
-  with its source and `std::fs::copy` keeps them (a unit test checks both), so a current shim pays
-  two `stat` calls. `shim list` reports the older copy, and `shim sync` makes it again.
+  differs from `source`'s, it starts `source` with the arguments as typed and the shim's name in
+  `SSOXY_SHIM_NAME`, and waits for it. `source` makes the run line, so a newer build may change
+  `run`'s hidden options, and the old copy never passes a long `PATH` on a command line that Windows
+  caps at 32,767 characters. A hard link shares both with its source and `std::fs::copy` keeps them
+  (a unit test checks both), so a current shim pays two `stat` calls. `shim list` reports the older
+  copy, and `shim sync` makes it again.
+- `shim add`, `shim sync` and `shim remove` hold a lock on `shims.json.lock` while they change the
+  profiles, and write `shims.json` and each shim under a temporary name that they rename into
+  place. A call running at the same time never finds either missing or half written, and two of
+  them at once keep both changes.
 - The real program is the first `<name>` on `PATH` outside the shim directory, skipping empty and
   relative entries as Go's `exec.LookPath` does, since they name whatever directory the user is in.
+  It also skips a `<name>` that resolves to the shim or to the binary it runs, which is the shim
+  directory reached through a link or junction under other names.
   On Windows it tries the extensions in `PATHEXT` that a process can start: `.com`, `.exe`, and
   `.bat` and `.cmd`, which Rust's `Command` runs through `cmd.exe` with safe quoting or refuses.
   Others in `PATHEXT`, such as `.js` or `.ps1`, need their interpreter, so a tool installed as an npm
@@ -180,9 +194,11 @@ install the tool per user.
 - The child gets `PATH` without the shim directory, as mise does for its own shims. Otherwise a tool
   that runs its own name again finds the shim: mise's shim for a tool with no version set runs "the
   next executable with the same name on `PATH`", and `mise x <tool> -- <tool>` resolves `<tool>` on
-  the `PATH` it was given. Both came up with `teamcity` on Linux. The shim directory is recognised
-  under any spelling (a symlinked home, letter case) by resolving the `PATH` entries that end in the
-  same two names as the shim directory.
+  the `PATH` it was given. Both came up with `teamcity` on Linux. Only the entries that end in the
+  same two names as the shim directory are resolved, which catches a symlinked home and other
+  letter case. An entry that reaches the directory through a link under other names stays, and a
+  tool that runs its own name again through it gets the shim back, which runs the real program as
+  the next point says.
 - A shim passes `SSOXY_SHIM=<name>` to the child. A shim started again with its own name there, by a
   tool that put the shim directory back on `PATH`, runs the real program directly, as Volta does
   with `_VOLTA_TOOL_RECURSION`: the run's environment is already in place. It marks that program
