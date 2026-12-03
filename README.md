@@ -83,15 +83,17 @@ ssoxy stops before it starts the command, with an error that says what to do, wh
 - no `--env` value has `{token}`, so the command could not send the token, or an argument has
   it, where other users could read the token;
 - the browser's cookie store cannot be read, or more than one of its profiles has cookies for
-  the site (choose one with `--profile`). The error lists every profile it checked.
+  the site (choose one with `--profile`). The error lists every profile it checked. A
+  [shim](#use-it-with-a-cli) reads at its first request instead, which gets the error as a `401`.
 
 When the browser has no session for the site yet, ssoxy opens the login page, asks you in a
-[dialog](#dialogs) to sign in and click Continue, and starts the command anyway. Until it has read
-your session, ssoxy answers the command's requests with `401` instead of sending them without your
-cookies. Continue reads it right away, with no restart, and the dialog comes back if the session is
-still missing. An MCP host then lists the server as connected instead of failed: hosts give a server
-little time to start (Claude Code 30 seconds), often less than a login through SSO takes. Some
-methods need one more step after the login, which the dialog names:
+[dialog](#dialogs) to sign in and click Continue, and starts the command anyway. An MCP host then
+lists the server as connected instead of failed: hosts give a server little time to start (Claude
+Code 30 seconds), often less than a login through SSO takes. Until it has read your session, ssoxy
+answers the command's requests with `401` instead of sending them without your cookies; in a
+terminal, a request waits for the dialog instead. Continue reads your session right away, with no
+restart, and the dialog comes back if the session is still missing. Some methods need one more step
+after the login, which the dialog names:
 
 - `ssoxy-cookies` on Windows with a Chromium-based browser: quit the browser, since ssoxy can read
   its cookies only while it is closed (see [Supported browsers](#supported-browsers)). Firefox can
@@ -218,9 +220,11 @@ sign in:
 - When you must sign in, at start or when your session expired, it opens the login page and asks
   you to sign in there, with your method's extra step, then click Continue. Continue reads your
   session at once; for `ssoxy-capture` it also lets the capture take the screen, which the dialog
-  says. One dialog per site, however many ssoxy processes need it. An [`mcp`](#remote-mcp-servers)
-  server that starts signed out notifies you instead: an MCP host stops a server whose start fails,
-  which would close the dialog as it opens.
+  says. One dialog per site, however many ssoxy processes need it. In a terminal, the requests of
+  the process that shows the dialog wait for it and go on once Continue finds your session, so the
+  command carries on. Under an MCP host, or in another ssoxy process, a request gets a `401` at once
+  that says to sign in as the dialog asks. An [`mcp`](#remote-mcp-servers) server that starts signed out notifies you instead: an MCP
+  host stops a server whose start fails, which would close the dialog as it opens.
 
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
 to run a screen method unattended. They are off when `CI` is set, unless you pass `--ask always`, and
@@ -269,17 +273,21 @@ puts a `teamcity` that starts `ssoxy-extension` in ssoxy's shim directory. Add t
 what you type after `teamcity` as you typed it. After `--`, give the command when it is not the
 name, such as `-- mise x github:JetBrains/teamcity-cli -- teamcity` to have mise fetch it.
 
-Every call of a shimmed tool reads your session again, so the method must read it without asking
-you: `ssoxy-extension`, or `ssoxy-cookies` where it can read the browser's store (always with
-Firefox; with a Chromium-based browser, on Windows only while it is closed and on macOS only with
-Always Allow, see [Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`. The others ask
-you or take the keyboard on every run, so they can't make shims.
+Every call of a shimmed tool reads your session again at its first request, so a call that sends
+none, such as `teamcity --help`, reads nothing and shows no dialog. When you are signed out, a
+call in a terminal waits while ssoxy's [dialog](#dialogs) guides you, then carries on, unless the
+tool gives up first (Vault after 60 seconds). The method must read your session without asking you:
+`ssoxy-extension`, or `ssoxy-cookies` where it can read the browser's store (always with Firefox;
+with a Chromium-based browser, on Windows only while it is closed and on macOS only with Always
+Allow, see [Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`.
+The others ask you or take the keyboard on every run, so they can't make shims.
 
 - `shim list` shows what each shim runs and what stops it from working; `shim remove <name>`
   removes one, and `shim sync` points them all at ssoxy again, for instance after moving it.
 - `SSOXY_SHIM_BYPASS=1 teamcity ...` runs the real tool without ssoxy, for another server or your own
   token.
-- A shim prints only errors and what needs you; `SSOXY_QUIET=0` shows which cookies it sends.
+- A shim prints only errors and what needs you; `SSOXY_QUIET=0` shows when it reads your session
+  and how many cookies it sends.
 
 Tested lines: [TeamCity](docs/cli/teamcity.md), [Grafana](docs/cli/grafanactl.md) and
 [Vault](docs/cli/vault.md). See [ADR 0012](docs/adr/0012-cli-shims.md).
