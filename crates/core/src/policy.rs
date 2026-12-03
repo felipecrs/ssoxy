@@ -314,7 +314,7 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use serde_json::{Map, Value};
+    use serde_json::Map;
 
     pub(super) const VARIABLES: [&str; 4] = ["users", "documents", "user_name", "machine_name"];
 
@@ -382,7 +382,6 @@ mod platform {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-    use serde_json::{Map, Value};
 
     pub(super) const VARIABLES: [&str; 0] = [];
 
