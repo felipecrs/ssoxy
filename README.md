@@ -252,7 +252,7 @@ in. When the session ends at the site, the host asks you to sign in again. `serv
 stop it, and only programs running as you can connect to it ([SECURITY.md](SECURITY.md#serve)).
 
 `ssoxy-cookies` and `ssoxy-devtools` have `serve`. Sign-ins live in memory, so restarting `serve`
-signs every host out. See [ADR 0014](docs/adr/0014-serve-over-http.md).
+makes every host ask you to sign in again. See [ADR 0014](docs/adr/0014-serve-over-http.md).
 
 ### Dialogs
 

@@ -316,3 +316,50 @@ async fn a_host_signs_in_through_ssoxy_and_is_sent_back_when_the_session_ends() 
     assert_eq!(resp.status(), 400);
     assert_eq!(json(resp).await["error"], "invalid_grant");
 }
+
+#[tokio::test]
+async fn a_client_registered_before_a_restart_still_signs_in() {
+    let site = site(Arc::new(AtomicBool::new(false))).await;
+    let state = tempfile::tempdir().unwrap();
+    let serve = || {
+        let args = ServeArgs {
+            url: format!("{site}/mcp").parse().unwrap(),
+            port: 0,
+            login_url: None,
+            state_dir: Some(state.path().to_owned()),
+        };
+        start(args, Arc::new(Firefox::default()))
+    };
+    // Two instances with nothing in common stand in for one before and after a restart.
+    let (before, after) = (serve().await.unwrap(), serve().await.unwrap());
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let resp = http
+        .post(format!("http://127.0.0.1:{before}/register"))
+        .header("content-type", "application/json")
+        .body(format!(
+            r#"{{"client_name":"Test host","redirect_uris":["{REDIRECT}"]}}"#
+        ))
+        .send()
+        .await
+        .unwrap();
+    let client_id = json(resp).await["client_id"].as_str().unwrap().to_owned();
+    let page = |client_id: &str, redirect: &str| {
+        let base = format!("http://127.0.0.1:{after}");
+        let query = form(&[
+            ("response_type", "code"),
+            ("client_id", client_id),
+            ("redirect_uri", redirect),
+            ("code_challenge", CHALLENGE),
+            ("code_challenge_method", "S256"),
+            ("resource", &format!("{base}/mcp")),
+        ]);
+        http.get(format!("{base}/authorize?{query}")).send()
+    };
+    let resp = page(&client_id, REDIRECT).await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(resp.text().await.unwrap().contains("<b>Test host</b>"));
+    // Only the redirect it registered.
+    let other = "http://127.0.0.1:9/elsewhere";
+    assert_eq!(page(&client_id, other).await.unwrap().status(), 400);
+    assert_eq!(page("made-up", REDIRECT).await.unwrap().status(), 400);
+}

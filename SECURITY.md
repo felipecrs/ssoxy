@@ -475,7 +475,9 @@ stops web pages, and a local program sets the header it likes. That gives it not
 take from the browser's cookie store directly.
 
 Codes are single-use, live 60 seconds and need PKCE with `S256`. Access tokens are 256 random bits
-and live an hour. All of it is kept in memory, so restarting `serve` signs every host out. While the
+and live an hour. Codes and tokens are kept in memory, so restarting `serve` signs every host out.
+Registering is open to any program that may connect, and the `client_id` it returns is the
+registration itself (the client's name and redirect URIs), so nothing is stored for it. While the
 session is out at the site, refresh tokens are refused, so the host sends the user to sign in again.
 For a host that names itself with a client metadata document, ssoxy fetches that `https` URL, with no
 redirects, a 10 second limit and 64 KiB at most.

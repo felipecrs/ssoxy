@@ -48,6 +48,9 @@ const ACCESS_TTL: Duration = Duration::from_secs(3600);
 const CODE_TTL: Duration = Duration::from_secs(60);
 /// How long the sign-in page may stay open.
 const PAGE_TTL: Duration = Duration::from_secs(30 * 60);
+/// How a `client_id` from `/register` starts: the rest is its registration, in JSON, base64url.
+const REGISTERED: &str = "ssoxy-registered.";
+const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 /// Cap on a buffered MCP request body, as the proxy's.
 const MAX_BODY: usize = 16 * 1024 * 1024;
 
@@ -170,7 +173,7 @@ struct Front {
 /// The authorization server's state. In memory: a restart of ssoxy signs every host out.
 #[derive(Default)]
 struct Grants {
-    /// Clients by `client_id`: registered ones, and metadata documents already fetched.
+    /// Metadata documents already fetched, by their URL, the `client_id`.
     clients: HashMap<String, Client>,
     /// Open sign-in pages by their id.
     pages: HashMap<String, Page>,
@@ -297,19 +300,20 @@ impl Front {
             );
         }
         let name = client_name(&meta);
-        let id = random();
-        let mut grants = self.grants.lock().unwrap();
-        // shortcut: forget every registration past 256, which only a misbehaving host reaches.
-        if grants.clients.len() >= 256 {
-            grants.clients.clear();
-        }
-        grants.clients.insert(
-            id.clone(),
-            Client {
-                name: name.clone(),
-                redirect_uris: uris.clone(),
-            },
+        // The registration is the client_id, so it outlasts a restart of ssoxy with nothing
+        // stored: hosts such as mcpproxy keep the client_id they got. Registering is open to any
+        // program that may connect, so a client_id made up the same way gets it nothing more.
+        let id = format!(
+            "{REGISTERED}{}",
+            B64.encode(json!({ "name": name, "redirect_uris": uris }).to_string())
         );
+        if id.len() > 4096 {
+            return oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_client_metadata",
+                "too many redirect_uris",
+            );
+        }
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
@@ -330,11 +334,35 @@ impl Front {
 
     /// A registered client, or one whose `client_id` is the URL of its metadata document.
     async fn client(&self, id: &str) -> Result<Client, String> {
+        if let Some(registered) = id.strip_prefix(REGISTERED) {
+            let meta: Value = B64
+                .decode(registered)
+                .ok()
+                .and_then(|json| serde_json::from_slice(&json).ok())
+                .unwrap_or_default();
+            let redirect_uris: Vec<String> = meta["redirect_uris"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|u| u.as_str().map(str::to_owned))
+                .filter(|u| allowed_redirect(u))
+                .collect();
+            if redirect_uris.is_empty() {
+                return Err("this client_id is damaged; remove the server from your MCP host                             and add it again"
+                    .into());
+            }
+            let name = meta["name"].as_str().unwrap_or("An MCP client");
+            return Ok(Client {
+                name: name.chars().take(80).collect(),
+                redirect_uris,
+            });
+        }
         if let Some(c) = self.grants.lock().unwrap().clients.get(id) {
             return Ok(c.clone());
         }
         if !id.starts_with("https://") {
-            return Err("ssoxy does not know this client_id; register it first".into());
+            return Err("ssoxy does not know this client_id; remove the server from your MCP                         host and add it again"
+                .into());
         }
         let doc = async {
             let resp = http_client()
@@ -959,14 +987,14 @@ fn client_name(meta: &Value) -> String {
 /// PKCE's S256: BASE64URL(SHA256(verifier)).
 fn s256(verifier: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+    B64.encode(digest)
 }
 
 /// 256 random bits, URL-safe.
 fn random() -> String {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).expect("OS RNG");
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+    B64.encode(b)
 }
 
 /// Constant-time comparison, as the proxy's for its secret.

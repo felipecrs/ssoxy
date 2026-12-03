@@ -102,6 +102,11 @@ non-elevated user could read the command lines of 5 of 183 other users' processe
 
 Tokens are 256 random bits, kept in memory. Codes are single-use and live 60 seconds; access
 tokens live an hour; refresh tokens rotate. There are no scopes: a token reaches the one server.
+A client_id from `/register` is the registration itself, its name and redirect URIs in base64url
+JSON, so it outlasts a restart with nothing stored. mcpproxy keeps the client_id it registered,
+and with a random one kept in memory it could not sign in at all after `serve` restarted ("ssoxy
+does not know this client_id"). Registering is open to any program that may connect, so a
+client_id made up the same way gets nothing a registration wouldn't.
 
 ### The sign-in page replaces the dialogs
 
@@ -192,13 +197,11 @@ themselves was not measured.
 
 - A host that runs as another user, or that ssoxy cannot open on Windows, is refused. That
   includes, untested, an elevated host when `serve` is not elevated.
-- Grants live in memory: after a restart every host has to sign in again.
+- Tokens live in memory: after a restart every host has to sign in again.
 - On Windows, `ssoxy-cookies` can't read Chrome or Edge, and reads the other Chromium browsers only
   while they're closed. If the sign-in page is in that browser, quitting it closes the page, and the
   user opens it again from its copied address. `ssoxy-devtools` and, once it has `serve`,
   `ssoxy-extension` read the running browser.
-- While a sign-in page is open and the user is signed out, the method's "could not re-read the
-  session" line is printed at each re-read, every 3 seconds with `ssoxy-cookies`.
 - A host that runs in a web page sends `Origin` and is refused. None of the hosts above does.
 - Hosts that only take stdio servers, or that connect from the cloud, keep using `mcp`.
 
@@ -210,7 +213,7 @@ The work lands as one pull request, in steps:
 |---|---|---|
 | 1 | Hidden prototype for `ssoxy-cookies`, the flow test, this ADR | `crates/core/src/serve.rs`, `crates/core/src/lib.rs`, `crates/core/Cargo.toml`, `crates/cookies/src/main.rs`, `crates/core/tests/serve.rs` |
 | 2 | The owner check on each connection, and its section in SECURITY.md | `crates/core/src/serve/peer.rs`, `crates/core/src/browser.rs`, `crates/core/Cargo.toml`, `SECURITY.md` |
-| 3 | Texts and logging for `serve`: an expiry message that says to sign in through the MCP host, and one stderr line per expiry instead of one per request | `crates/core/src/proxy/mod.rs`, `crates/core/src/serve.rs` |
+| 3 | Texts and logging for `serve`: an expiry message that says to sign in through the MCP host, and one stderr line per sign-out instead of one per request; a re-read that fails as the last one did prints nothing, for every method | `crates/core/src/proxy/mod.rs`, `crates/core/src/serve.rs`, `crates/core/src/upstream.rs` |
 | 4 | Show it: `serve` in `ssoxy-cookies` and `ssoxy-devtools`, the page opening the login in the method's browser with its steps, a section in the README and in docs/mcpproxy.md, this ADR accepted | `crates/cookies/src/main.rs`, `crates/devtools/src/main.rs`, `crates/core/src/serve.rs`, `README.md`, `docs/mcpproxy.md` |
 
 Later, each on its own:
@@ -221,8 +224,8 @@ Later, each on its own:
 - Not `ssoxy-capture`: each read takes the screen, and the page re-reads once a minute while it is
   open, without the question `serve` turns off with the other dialogs.
 
-- Keep grants across restarts: the registered clients and the refresh tokens' SHA-256 in the state
-  directory, about 100 lines in `serve.rs`.
+- Keep sign-ins across restarts: the refresh tokens' SHA-256 and their clients in the state
+  directory, about 50 lines in `serve.rs`.
 - How to keep `serve` running at login (a Task Scheduler task, a launchd agent, a systemd user
   unit), as documentation, so ssoxy itself still registers no service (ADR 0001).
 
@@ -236,13 +239,21 @@ refresh token refused, with "sign in again from your MCP host" in `error_descrip
 names the method's browser and its step after signing in, its button opens the login page through
 the method, and the button and the form refuse a POST without the page's `Origin`. A call to `/mcp`
 with another site's `Origin` gets 403. With the session out, the page's checks print nothing; one
-line is logged per sign-out.
+line is logged per sign-out. A client registered with one `serve` signs in with another, as after
+a restart.
 
 `src/serve/peer.rs` tests that a connection from the test's own process passes the owner check, on
 every OS in CI, and reads the uid from `/proc/net/tcp` lines captured in WSL. In WSL (Ubuntu 26.04),
 the Linux build of the lab answered the user's `curl` (401 on `/mcp`, 200 on the metadata), and
 `curl` run as `nobody` got "Connection reset by peer" on both, with "refused a connection" on
 ssoxy's stderr.
+
+After steps 3 and 4, again on Windows against the lab: Claude Code went from "! Needs
+authentication" to "✔ Connected" and back after a logout at the site. The TypeScript SDK's call
+after the logout failed with `OAuthError ssoxy: the session for … expired; sign in again from your
+MCP host`. mcpproxy signed in, and after a restart of `serve` signed in again with the client_id it
+had kept and called a tool. With the sign-in page open and signed out for 60 seconds, the log got 17
+"could not re-read the session" lines before and one after.
 
 The hosts above ran against the lab on Windows. Not tested: a real site with a real browser, macOS
 (beyond CI), a connection from another user on Windows (no second account to test with), an
