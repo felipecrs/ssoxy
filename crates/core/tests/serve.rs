@@ -235,6 +235,10 @@ async fn a_host_signs_in_through_ssoxy_and_is_sent_back_when_the_session_ends() 
     let meta = json(http.get(&prm).send().await.unwrap()).await;
     assert_eq!(meta["resource"], format!("{base}/mcp"));
     assert_eq!(meta["authorization_servers"][0], base.as_str());
+    // The root's names the server's root (RFC 9728 §3.3).
+    let root = format!("{base}/.well-known/oauth-protected-resource");
+    let root = json(http.get(root).send().await.unwrap()).await;
+    assert_eq!(root["resource"], base.as_str());
     let meta = json(
         http.get(format!("{base}/.well-known/oauth-authorization-server"))
             .send()
@@ -244,15 +248,17 @@ async fn a_host_signs_in_through_ssoxy_and_is_sent_back_when_the_session_ends() 
     .await;
     assert_eq!(meta["code_challenge_methods_supported"][0], "S256");
     assert_eq!(meta["client_id_metadata_document_supported"], true);
-    // A web page cannot call the MCP endpoint.
-    let resp = http
-        .post(format!("{base}/mcp"))
-        .header("origin", "https://evil.example")
-        .body(CALL)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 403);
+    // A web page cannot call the MCP endpoint, register or redeem.
+    for path in ["/mcp", "/register", "/token"] {
+        let resp = http
+            .post(format!("{base}{path}"))
+            .header("origin", "https://evil.example")
+            .body(CALL)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403, "{path}");
+    }
 
     // Register, then open the sign-in page.
     let client_id = s.register().await;
@@ -261,7 +267,11 @@ async fn a_host_signs_in_through_ssoxy_and_is_sent_back_when_the_session_ends() 
     // Same-origin, so Chromium sends the page's Origin with the form instead of `null`.
     assert_eq!(resp.headers()["referrer-policy"], "same-origin");
     let html = resp.text().await.unwrap();
-    assert!(html.contains("<b>Test host</b>"), "{html}");
+    // The name is the client's own word, and the page says so.
+    assert!(
+        html.contains("<b>Test host</b> (a name it gave itself, which ssoxy can&#39;t check)"),
+        "{html}"
+    );
     assert!(
         html.contains("takes you back to http://127.0.0.1:9."),
         "{html}"
@@ -285,6 +295,14 @@ async fn a_host_signs_in_through_ssoxy_and_is_sent_back_when_the_session_ends() 
         let resp = req.send().await.unwrap();
         assert_eq!(resp.status(), 404, "only ssoxy's page opens the login page");
     }
+    // Only for a page that is open.
+    let resp = http
+        .post(format!("{base}/authorize/login?id=made-up"))
+        .header("origin", base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
     let resp = http
         .post(&opener)
         .header("origin", base)
@@ -491,29 +509,116 @@ async fn a_code_is_only_for_its_verifier_client_and_redirect() {
     assert_eq!(s.token(&pairs(&f)).await.status(), 200);
 }
 
+/// Errors are shown, never sent to the redirect: anyone can make up a registered client_id with any
+/// redirect, so that would redirect anywhere without the user's click.
 #[tokio::test]
-async fn a_bad_request_goes_back_to_the_host_once_the_redirect_is_known() {
+async fn a_bad_request_shows_an_error_and_never_redirects() {
+    use base64::Engine;
     let s = Serve::start().await;
-    let client_id = s.register().await;
-    for (change, error) in [
-        (("response_type", "token"), "unsupported_response_type"),
-        (("code_challenge_method", "plain"), "invalid_request"),
-        (("code_challenge", ""), "invalid_request"),
-        (("resource", "http://127.0.0.1:1/mcp"), "invalid_target"),
+    let made_up = |redirect: &str| {
+        let registration = json!({ "name": "Made up", "redirect_uris": [redirect] });
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        format!("ssoxy-registered.{}", b64.encode(registration.to_string()))
+    };
+    let (evil, app) = ("https://evil.example/cb", "vscode://x/cb");
+    let clients = [
+        (s.register().await, REDIRECT),
+        (made_up(evil), evil),
+        (made_up(app), app),
+    ];
+    for (change, why) in [
+        (("response_type", "token"), "response_type must be code"),
+        (("code_challenge_method", "plain"), "PKCE with S256"),
+        (("code_challenge", ""), "PKCE with S256"),
+        (("resource", "http://127.0.0.1:1/mcp"), "another server"),
     ] {
-        let resp = s.authorize(&s.query(&client_id, &[change])).await;
-        assert_eq!(resp.status(), 303, "{change:?}");
-        let (to, q) = location(&resp);
-        assert_eq!(to, REDIRECT);
-        assert_eq!(
-            (q["error"].as_str(), q["state"].as_str(), q["iss"].as_str()),
-            (error, "st-1", s.base.as_str()),
-            "{change:?}"
-        );
+        for (client_id, redirect) in &clients {
+            let query = s.query(client_id, &[change, ("redirect_uri", redirect)]);
+            let resp = s.authorize(&query).await;
+            assert_eq!(resp.status(), 400, "{change:?} {redirect}");
+            assert!(resp.headers().get("location").is_none());
+            assert!(resp.text().await.unwrap().contains(why), "{change:?}");
+        }
     }
     // A redirect the client did not register is never followed.
-    let other = s.query(&client_id, &[("redirect_uri", "http://127.0.0.1:9/other")]);
+    let other = s.query(
+        &clients[0].0,
+        &[("redirect_uri", "http://127.0.0.1:9/other")],
+    );
     assert_eq!(s.authorize(&other).await.status(), 400);
+}
+
+/// A browser that sends no `Origin`, as Firefox and Safari may not on a same-origin request, is
+/// known by `Sec-Fetch-Site`, which no page can set.
+#[tokio::test]
+async fn a_browser_without_origin_is_known_by_sec_fetch_site() {
+    let s = Serve::start().await;
+    let client_id = s.register().await;
+    let html = s.authorize(&s.query(&client_id, &[])).await;
+    let html = html.text().await.unwrap();
+    let id = hidden(&html, "id").to_owned();
+    let opener = format!("{}/authorize/login?id={id}", s.base);
+    let open = |site| s.http.post(&opener).header("sec-fetch-site", site).send();
+    assert_eq!(open("cross-site").await.unwrap().status(), 404);
+    assert_eq!(open("same-origin").await.unwrap().status(), 204);
+    let deny = form(&[("id", &id), ("action", "deny")]);
+    let post = |site| {
+        let req = s.post("/authorize", deny.clone());
+        req.header("sec-fetch-site", site).send()
+    };
+    assert_eq!(post("same-site").await.unwrap().status(), 403);
+    let resp = post("same-origin").await.unwrap();
+    assert_eq!(resp.status(), 303);
+    assert_eq!(location(&resp).1["error"], "access_denied");
+}
+
+/// A host's GET for the server's event stream takes only `text/event-stream`. Once the session
+/// ends, it too gets the 401 that sends the host to sign in, so the refresh is refused; once the
+/// user has signed in again, the refresh goes through without the page.
+#[tokio::test]
+async fn a_stream_s_get_also_sends_the_host_to_sign_in() {
+    let s = Serve::start().await;
+    s.sign_in_at_the_site(true);
+    let client_id = s.register().await;
+    let code = s.code(&client_id).await;
+    let exchange = [
+        ("grant_type", "authorization_code"),
+        ("code", &code),
+        ("client_id", &client_id),
+        ("code_verifier", VERIFIER),
+    ];
+    let tokens = json(s.token(&exchange).await).await;
+    let access = tokens["access_token"].as_str().unwrap().to_owned();
+    let refresh = tokens["refresh_token"].as_str().unwrap().to_owned();
+
+    s.sign_in_at_the_site(false);
+    let resp = s
+        .http
+        .get(format!("{}/mcp", s.base))
+        .header("accept", "text/event-stream")
+        // The scheme in any case.
+        .header("authorization", format!("bearer {access}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+    let challenge = resp.headers()["www-authenticate"].to_str().unwrap();
+    assert!(
+        challenge.contains(r#"error="invalid_token""#),
+        "{challenge}"
+    );
+    let renew = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", &refresh),
+        ("client_id", &client_id),
+    ];
+    let resp = s.token(&renew).await;
+    assert_eq!(resp.status(), 400);
+    assert_eq!(json(resp).await["error"], "invalid_grant");
+
+    s.sign_in_at_the_site(true);
+    let resp = s.token(&renew).await;
+    assert_eq!(resp.status(), 200);
 }
 
 #[tokio::test]
@@ -548,10 +653,10 @@ async fn only_this_endpoint_s_host_is_answered() {
     );
 }
 
-/// A client named by its metadata document's URL: only an https URL with a path is fetched, and a
-/// document that could not be fetched is not fetched again for a while.
+/// A client named by its metadata document's URL: only an https URL with a path, on a public
+/// address, is fetched.
 #[tokio::test]
-async fn a_metadata_document_client_must_be_https_and_a_failed_fetch_is_kept() {
+async fn a_metadata_document_client_must_be_a_public_https_url() {
     let s = Serve::start().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -559,18 +664,12 @@ async fn a_metadata_document_client_must_be_https_and_a_failed_fetch_is_kept() {
     let counted = fetches.clone();
     tokio::spawn(async move {
         loop {
-            // Not TLS, so every fetch fails.
             let (conn, _) = listener.accept().await.unwrap();
             counted.fetch_add(1, Ordering::SeqCst);
             drop(conn);
         }
     });
-    let s = &s;
-    let page = |client_id: String| async move {
-        let resp = s.authorize(&s.query(&client_id, &[])).await;
-        assert_eq!(resp.status(), 400, "{client_id}");
-        resp.text().await.unwrap()
-    };
+    let local = "on a local or private address";
     for (id, why) in [
         (
             format!("http://127.0.0.1:{port}/client.json"),
@@ -596,16 +695,16 @@ async fn a_metadata_document_client_must_be_https_and_a_failed_fetch_is_kept() {
             format!("https://127.0.0.1:{port}/{}", "a".repeat(4096)),
             "too long",
         ),
+        (format!("https://127.0.0.1:{port}/client.json"), local),
+        (format!("https://localhost:{port}/client.json"), local),
+        (format!("https://[::ffff:7f00:1]:{port}/client.json"), local),
     ] {
-        let html = page(id.clone()).await;
+        let resp = s.authorize(&s.query(&id, &[])).await;
+        assert_eq!(resp.status(), 400, "{id}");
+        let html = resp.text().await.unwrap();
         assert!(html.contains(why), "{id}: {html}");
     }
     assert_eq!(fetches.load(Ordering::SeqCst), 0);
-    let id = format!("https://127.0.0.1:{port}/client.json");
-    let html = page(id.clone()).await;
-    assert!(html.contains("could not fetch the client"), "{html}");
-    assert!(page(id).await.contains("could not fetch the client"));
-    assert_eq!(fetches.load(Ordering::SeqCst), 1, "fetched once, kept");
 }
 
 #[tokio::test]
@@ -678,7 +777,7 @@ async fn a_client_registered_before_a_restart_still_signs_in() {
     };
     let resp = page(&client_id, REDIRECT).await.unwrap();
     assert_eq!(resp.status(), 200);
-    assert!(resp.text().await.unwrap().contains("<b>Test host</b>"));
+    assert!(resp.text().await.unwrap().contains("<b>Test host</b> ("));
     // Only the redirect it registered.
     let other = "http://127.0.0.1:9/elsewhere";
     assert_eq!(page(&client_id, other).await.unwrap().status(), 400);

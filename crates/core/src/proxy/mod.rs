@@ -449,8 +449,10 @@ async fn handle<U: Upstream>(
         .headers()
         .get("x-vault-request")
         .is_some_and(|v| v == "true");
-    // ssoxy's own answers are JSON for every client that takes it.
+    // ssoxy's own answers are JSON for every client that takes it, and always for `serve`, which
+    // reads them to send the host to sign in, also for a GET that takes only an event stream.
     let json = match accept {
+        _ if state.serve => Json::Yes,
         Accept::Other => Json::No,
         _ if vault => Json::WithErrors,
         _ => Json::Yes,

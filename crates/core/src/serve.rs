@@ -63,6 +63,11 @@ const DOC_TTL: Duration = Duration::from_secs(3600);
 const DOC_TTL_MAX: Duration = Duration::from_secs(24 * 3600);
 /// How long a metadata document that could not be fetched or used stays refused.
 const DOC_FAILED_TTL: Duration = Duration::from_secs(60);
+/// Cap on a metadata document, as the CIMD draft recommends (§10.11). Claude Code's, VS Code's and
+/// Cursor's are 317 to 642 bytes.
+const MAX_DOC: usize = 5 * 1024;
+/// How many clients' metadata documents are kept; past it, the one due to expire first goes.
+const MAX_DOCS: usize = 64;
 /// How a `client_id` from `/register` starts: the rest is its registration, in JSON, base64url.
 const REGISTERED: &str = "ssoxy-registered.";
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -279,9 +284,7 @@ struct Front {
 /// starts again.
 #[derive(Default)]
 struct Grants {
-    /// Metadata documents fetched, by their URL, the `client_id`: the client, or why it is
-    /// refused, until when.
-    clients: HashMap<String, (Result<Client, String>, Instant)>,
+    clients: Docs,
     /// Open sign-in pages by their id.
     pages: HashMap<String, Page>,
     codes: HashMap<String, Code>,
@@ -360,10 +363,37 @@ fn now() -> u64 {
         .as_secs()
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Client {
     name: String,
     redirect_uris: Vec<String>,
+    /// The host of its metadata document, which vouches for the name; none for a registered
+    /// client, which named itself.
+    from: Option<String>,
+}
+
+/// Clients' metadata documents by their URL, the `client_id`: the client, or why it is refused,
+/// until when.
+#[derive(Default)]
+struct Docs(HashMap<String, (Result<Client, String>, Instant)>);
+
+impl Docs {
+    fn get(&self, id: &str) -> Option<Result<Client, String>> {
+        let (known, until) = self.0.get(id)?;
+        (*until > Instant::now()).then(|| known.clone())
+    }
+
+    /// Keeps `known` for `keep`. Past [`MAX_DOCS`], the one due to expire first goes.
+    fn put(&mut self, id: &str, known: Result<Client, String>, keep: Duration) {
+        let now = Instant::now();
+        self.0.retain(|_, (_, until)| *until > now);
+        if self.0.len() >= MAX_DOCS {
+            let first = self.0.iter().min_by_key(|(_, (_, until))| *until);
+            let first = first.map(|(id, _)| id.clone()).unwrap_or_default();
+            self.0.remove(&first);
+        }
+        self.0.insert(id.to_owned(), (known, now + keep));
+    }
 }
 
 struct Page {
@@ -393,19 +423,27 @@ impl Front {
         let browser = req.headers().contains_key(header::ORIGIN);
         let path = req.uri().path().to_owned();
         Ok(match (req.method().clone(), path.as_str()) {
+            // Each names the resource its address was made from (RFC 9728 §3.3): the endpoint,
+            // or the server's root. Both name this one server.
             (
                 Method::GET,
                 "/.well-known/oauth-protected-resource"
                 | "/.well-known/oauth-protected-resource/mcp",
-            ) => json_reply(
-                StatusCode::OK,
-                json!({
-                    "resource": format!("{base}/mcp"),
-                    "authorization_servers": [base],
-                    "bearer_methods_supported": ["header"],
-                    "resource_name": format!("{} through ssoxy", self.site),
-                }),
-            ),
+            ) => {
+                let resource = match path.strip_prefix("/.well-known/oauth-protected-resource") {
+                    Some("/mcp") => format!("{base}/mcp"),
+                    _ => base.clone(),
+                };
+                json_reply(
+                    StatusCode::OK,
+                    json!({
+                        "resource": resource,
+                        "authorization_servers": [base],
+                        "bearer_methods_supported": ["header"],
+                        "resource_name": format!("{} through ssoxy", self.site),
+                    }),
+                )
+            }
             (Method::GET, "/.well-known/oauth-authorization-server") => json_reply(
                 StatusCode::OK,
                 json!({
@@ -524,6 +562,7 @@ impl Front {
             return Ok(Client {
                 name: name.chars().take(80).collect(),
                 redirect_uris,
+                from: None,
             });
         }
         if !id.starts_with("https://") {
@@ -531,21 +570,15 @@ impl Front {
                        and add it again";
             return Err(why.into());
         }
-        if let Some((known, until)) = self.grants.lock().unwrap().clients.get(id)
-            && *until > Instant::now()
-        {
-            return known.clone();
+        if let Some(known) = self.grants.lock().unwrap().clients.get(id) {
+            return known;
         }
         let (known, keep) = match fetch_client(id).await {
             Ok((client, keep)) => (Ok(client), keep),
             Err(why) => (Err(why), DOC_FAILED_TTL),
         };
         let mut grants = self.grants.lock().unwrap();
-        let now = Instant::now();
-        grants.clients.retain(|_, (_, until)| *until > now);
-        grants
-            .clients
-            .insert(id.to_owned(), (known.clone(), now + keep));
+        grants.clients.put(id, known.clone(), keep);
         known
     }
 
@@ -556,6 +589,18 @@ impl Front {
             .into_owned()
             .collect();
         let param = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+        // Shown here, never sent to the redirect: anyone can make up a registered client_id with
+        // any redirect_uri, so a redirect without the user's click would be an open redirector
+        // (RFC 9700 §4.11.2). First, so a bad request fetches no metadata document.
+        if param("response_type") != "code" {
+            return error_page("response_type must be code");
+        }
+        if param("code_challenge").is_empty() || param("code_challenge_method") != "S256" {
+            return error_page("the request needs PKCE with S256");
+        }
+        if q.get("resource").is_some_and(|r| !same_resource(r, base)) {
+            return error_page("resource names another server");
+        }
         let client_id = param("client_id").to_owned();
         let client = match self.client(&client_id).await {
             Ok(c) => c,
@@ -573,28 +618,13 @@ impl Front {
         {
             return error_page("redirect_uri is not one the client registered");
         }
-        // With the client and redirect known, the host hears of the rest (RFC 6749 §4.1.2.1).
-        let state = q.get("state").cloned();
-        let refuse = |error: &str, why: &str| {
-            let answer = [("error", error), ("error_description", why)];
-            send_back(base, &redirect_uri, state.as_deref(), &answer)
-        };
-        if param("response_type") != "code" {
-            return refuse("unsupported_response_type", "response_type must be code");
-        }
-        if param("code_challenge").is_empty() || param("code_challenge_method") != "S256" {
-            return refuse("invalid_request", "the request needs PKCE with S256");
-        }
-        if q.get("resource").is_some_and(|r| !same_resource(r, base)) {
-            return refuse("invalid_target", "resource names another server");
-        }
         let id = random_secret();
         let page = Page {
             client_id,
             client,
             challenge: param("code_challenge").to_owned(),
             redirect_uri,
-            state,
+            state: q.get("state").cloned(),
             query: query.to_owned(),
             opened: Instant::now(),
         };
@@ -743,8 +773,10 @@ impl Front {
                 code.client_id
             }
             "refresh_token" => {
-                // With the session out, the host must go through the sign-in page again.
-                if let Some(why) = self.signed_out.lock().unwrap().clone() {
+                // With the session out, the host must go through the sign-in page again, unless
+                // the user has signed in again since.
+                let out = self.signed_out.lock().unwrap().is_some();
+                if out && let Some((_, why)) = self.probe().await {
                     return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", &why);
                 }
                 let owner = self
@@ -794,8 +826,10 @@ impl Front {
             .headers()
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim);
+            .and_then(|v| v.split_once(' '))
+            // The scheme in any case (RFC 9110 §11.1).
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token.trim());
         let valid = token.is_some_and(|t| self.grants.lock().unwrap().tokens.valid(t));
         if !valid {
             let why = token.map(|_| "the token is unknown or expired; sign in again");
@@ -966,6 +1000,7 @@ impl Front {
         );
         let html = PAGE
             .replace("{client}", &esc(&page.client.name))
+            .replace("{named_by}", &esc(&named_by(&page.client)))
             .replace("{browser}", &esc(browser))
             .replace("{guide}", &esc(guide.trim_end()))
             .replace("{site}", &esc(&self.site))
@@ -998,7 +1033,7 @@ const PAGE: &str = r#"<!doctype html>
 button{font:inherit;padding:.5em 1.2em;margin-right:.5em;border-radius:6px;border:1px solid #888;background:#fff;color:#222;cursor:pointer}
 button.primary{background:#1a5fb4;border-color:#1a5fb4;color:#fff}.small{color:#555;font-size:.9em}</style></head>
 <body><h1>Sign in to {site}</h1>
-<p><b>{client}</b> wants to use the MCP server at {site} through ssoxy, with the session your browser has there.</p>
+<p><b>{client}</b> ({named_by}) wants to use the MCP server at {site} through ssoxy, with the session your browser has there.</p>
 <div id="checking"><p>Checking your session…</p></div>
 <div id="out" hidden><p>You are not signed in to {site} where ssoxy reads your session.</p>
 <p class="small" id="why"></p>
@@ -1152,9 +1187,25 @@ fn same_redirect(registered: &str, given: &str) -> bool {
     }
 }
 
-/// Whether `resource` names this endpoint, with or without a trailing slash.
+/// Whether `resource` names this server: its endpoint, or its root as the root metadata names it
+/// (RFC 9728 §3.3), with or without a trailing slash, its scheme and host in any case.
 fn same_resource(resource: &str, base: &str) -> bool {
-    resource.trim_end_matches('/') == format!("{base}/mcp")
+    let (Ok(r), Ok(b)) = (Url::parse(resource), Url::parse(base)) else {
+        return false;
+    };
+    r.origin() == b.origin()
+        && r.query().is_none()
+        && r.fragment().is_none()
+        && matches!(r.path().trim_end_matches('/'), "" | "/mcp")
+}
+
+/// Who vouches for the client's name, as the page shows it (CIMD §10.10): the host its metadata
+/// document is on, or no one.
+fn named_by(client: &Client) -> String {
+    match &client.from {
+        Some(host) => format!("as {host} describes it"),
+        None => "a name it gave itself, which ssoxy can't check".into(),
+    }
 }
 
 fn client_name(meta: &Value) -> String {
@@ -1181,35 +1232,126 @@ async fn fetch_client(id: &str) -> Result<(Client, Duration), String> {
             && u.password().is_none()
     });
     let url = url.ok_or("the client_id must be an https URL with a path")?;
+    let addrs = public_addrs(&url).await?;
+    let mut client = http_client()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10));
+    // The name goes to the addresses just checked, so it can't resolve elsewhere for the fetch.
+    // Not on the client's resolver, which a proxy's name goes through too: that one may well be
+    // on a private address. Through a proxy, the proxy resolves the name.
+    if let Some(Host::Domain(name)) = url.host() {
+        client = client.resolve_to_addrs(name, &addrs);
+    }
+    let failed = |e: reqwest::Error| format!("could not fetch the client's metadata document: {e}");
     let resp = async {
-        http_client()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .build()?
-            .get(url)
-            .header(header::ACCEPT, "application/json")
+        let req = client.build()?.get(url.as_str());
+        req.header(header::ACCEPT, "application/json")
             .send()
             .await?
             .error_for_status()
     }
     .await
-    .map_err(|e| format!("could not fetch the client's metadata document: {e}"))?;
+    .map_err(failed)?;
     let keep = max_age(resp.headers());
-    // shortcut: reads the whole document before checking its size; stream it if a host ever
-    // serves a large one.
-    let doc = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("could not fetch the client's metadata document: {e}"))?;
+    let doc = capped(resp, MAX_DOC).await?;
     Ok((described(id, &doc)?, keep))
+}
+
+/// The addresses `url`'s host has here, refused if any is not public: a metadata document is never
+/// fetched from loopback, a private network or another special-use address (CIMD §10.7). None is
+/// fine: only a proxy can reach such a host then, and it resolves the name itself.
+async fn public_addrs(url: &Url) -> Result<Vec<SocketAddr>, String> {
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<SocketAddr> = match url.host() {
+        Some(Host::Domain(name)) => tokio::net::lookup_host((name, port))
+            .await
+            .map(Iterator::collect)
+            .unwrap_or_default(),
+        Some(Host::Ipv4(ip)) => vec![(ip, port).into()],
+        Some(Host::Ipv6(ip)) => vec![(ip, port).into()],
+        None => Vec::new(),
+    };
+    if addrs.iter().any(|a| !public(a.ip())) {
+        let why = "the client's metadata document is on a local or private address, which ssoxy \
+                   does not fetch from";
+        return Err(why.into());
+    }
+    Ok(addrs)
+}
+
+/// Whether `ip` is a public unicast address: none of RFC 6890's special-use ranges, nor one that
+/// stands for such an IPv4 address.
+fn public(ip: std::net::IpAddr) -> bool {
+    use std::net::{IpAddr, Ipv4Addr};
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_multicast()
+                || a == 0
+                || a == 100 && b & 0xc0 == 64 // shared address space, 100.64.0.0/10
+                || a == 192 && b == 0 && c == 0 // IETF protocol assignments, 192.0.0.0/24
+                || a == 198 && b & 0xfe == 18 // benchmarking, 198.18.0.0/15
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            let v4 =
+                |hi: u16, lo: u16| IpAddr::V4(Ipv4Addr::from(u32::from(hi) << 16 | u32::from(lo)));
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return public(mapped.into());
+            }
+            // NAT64's well-known prefix (DNS64 answers with it) and 6to4 carry an IPv4 address.
+            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                return public(v4(s[6], s[7]));
+            }
+            if s[0] == 0x2002 {
+                return public(v4(s[1], s[2]));
+            }
+            !(v6.is_unspecified()
+                || v6.is_loopback()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || s[0] & 0xffc0 == 0xfec0 // site-local, deprecated
+                || s[0] == 0x2001 && s[1] < 0x200 // IETF protocol assignments, 2001::/23
+                || s[0] == 0x2001 && s[1] == 0xdb8 // documentation
+                || s[0] == 0x64 && s[1] == 0xff9b // NAT64 for local use, 64:ff9b:1::/48
+                || s[0] == 0x100 && s[1..4] == [0, 0, 0] // discard-only, 100::/64
+                || s[..6] == [0; 6]) // IPv4-compatible, deprecated
+        }
+    }
+}
+
+/// The body of `resp`, refused once it passes `cap` bytes, without reading further.
+async fn capped(mut resp: reqwest::Response, cap: usize) -> Result<Vec<u8>, String> {
+    let mut doc = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("could not fetch the client's metadata document: {e}"))?
+    {
+        if doc.len() + chunk.len() > cap {
+            return Err(format!(
+                "the client's metadata document is over {} KB",
+                cap / 1024
+            ));
+        }
+        doc.extend_from_slice(&chunk);
+    }
+    Ok(doc)
 }
 
 /// The client that the metadata document `doc` at `id` describes. It must name `id`, and have
 /// `client_name` and `redirect_uris`.
 fn described(id: &str, doc: &[u8]) -> Result<Client, String> {
-    let meta: Value = (doc.len() <= 64 * 1024)
-        .then(|| serde_json::from_slice(doc).ok())
-        .flatten()
+    let meta: Value = serde_json::from_slice(doc)
+        .ok()
         .filter(Value::is_object)
         .ok_or("the client's metadata document is not JSON")?;
     if meta["client_id"] != id {
@@ -1228,6 +1370,9 @@ fn described(id: &str, doc: &[u8]) -> Result<Client, String> {
             .into_iter()
             .filter(|u| allowed_redirect(u))
             .collect(),
+        from: Url::parse(id)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned)),
     })
 }
 
@@ -1283,10 +1428,15 @@ fn page_id(req: &Request<Incoming>) -> String {
         .unwrap_or_default()
 }
 
-/// Whether ssoxy's own page sent `req`: its Origin is this endpoint's, never `null`.
+/// Whether ssoxy's own page sent `req`: its Origin is this endpoint's, never `null`. A browser
+/// that sends no Origin must say the request is same-origin in `Sec-Fetch-Site`, which a page
+/// can't set; other programs are this user's, as the owner check made sure.
 fn from_page(base: &str, req: &Request<Incoming>) -> bool {
-    let origin = req.headers().get(header::ORIGIN);
-    origin.is_some_and(|o| o.as_bytes() == base.as_bytes())
+    let h = req.headers();
+    match h.get(header::ORIGIN) {
+        Some(origin) => origin.as_bytes() == base.as_bytes(),
+        None => h.get("sec-fetch-site").is_some_and(|v| v == "same-origin"),
+    }
 }
 
 /// PKCE's S256: BASE64URL(SHA256(verifier)).
@@ -1451,6 +1601,13 @@ mod tests {
             (c.name.as_str(), c.redirect_uris.as_slice()),
             ("App", ["https://app.example/cb".to_owned()].as_slice())
         );
+        // The page names who vouches for the name.
+        assert_eq!(named_by(&c), "as app.example describes it");
+        let registered = Client { from: None, ..c };
+        assert_eq!(
+            named_by(&registered),
+            "a name it gave itself, which ssoxy can't check"
+        );
         for (bad, why) in [
             (
                 json!({"client_id": "https://other.example/c.json", "client_name": "App", "redirect_uris": ["https://app.example/cb"]}),
@@ -1490,6 +1647,128 @@ mod tests {
         assert_eq!(kept(&["max-age=600", "no-cache"]), 0);
         assert_eq!(kept(&["no-store"]), 0);
         assert_eq!(kept(&["max-age=soon"]), 3600);
+    }
+
+    #[test]
+    fn metadata_documents_come_only_from_public_addresses() {
+        for ok in [
+            "93.184.215.14",
+            "8.8.8.8",
+            "2606:4700::1111",
+            "::ffff:8.8.8.8",
+            "64:ff9b::808:808",
+            "2002:808:808::1",
+        ] {
+            assert!(public(ok.parse().unwrap()), "{ok}");
+        }
+        for bad in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "192.0.0.8",
+            "192.0.2.1",
+            "198.18.0.1",
+            "255.255.255.255",
+            "240.0.0.1",
+            "224.0.0.1",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::1",
+            "2002:7f00:1::1",
+            "fd00::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "2001:db8::1",
+            "2001::1",
+            "100::1",
+            "::127.0.0.1",
+        ] {
+            assert!(!public(bad.parse().unwrap()), "{bad}");
+        }
+    }
+
+    /// A server that never ends its body: reading stops at the cap instead of waiting for it.
+    #[tokio::test]
+    async fn a_metadata_document_over_the_cap_is_cut_off() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/c.json", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let _ = conn.read(&mut [0; 4096]).await;
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                        transfer-encoding: chunked\r\n\r\n";
+            conn.write_all(head.as_bytes()).await.unwrap();
+            let chunk = format!("400\r\n{}\r\n", " ".repeat(0x400));
+            while conn.write_all(chunk.as_bytes()).await.is_ok() {}
+        });
+        let resp = http_client().no_proxy().build().unwrap();
+        let resp = resp.get(&url).send().await.unwrap();
+        let read = tokio::time::timeout(Duration::from_secs(10), capped(resp, MAX_DOC));
+        let err = read.await.expect("still reading").unwrap_err();
+        assert_eq!(err, "the client's metadata document is over 5 KB");
+    }
+
+    #[test]
+    fn the_metadata_documents_kept_stay_under_the_cap() {
+        let client = Client {
+            name: "App".into(),
+            redirect_uris: vec!["https://app.example/cb".into()],
+            from: Some("app.example".into()),
+        };
+        let mut docs = Docs::default();
+        docs.put("first", Ok(client.clone()), Duration::from_secs(10));
+        for i in 0..MAX_DOCS {
+            docs.put(
+                &format!("{i}"),
+                Ok(client.clone()),
+                Duration::from_secs(3600),
+            );
+        }
+        assert_eq!(docs.0.len(), MAX_DOCS);
+        assert!(docs.get("first").is_none(), "the one due first went");
+        assert!(docs.get("0").is_some_and(|c| c.is_ok()));
+        // A refusal is kept too, and an expired entry is gone.
+        docs.put("bad", Err("no".into()), Duration::from_secs(60));
+        assert_eq!(docs.get("bad"), Some(Err("no".into())));
+        docs.put("gone", Ok(client), Duration::ZERO);
+        assert!(docs.get("gone").is_none());
+        assert_eq!(docs.0.len(), MAX_DOCS);
+    }
+
+    #[test]
+    fn a_resource_names_the_endpoint_or_the_root() {
+        let base = "http://127.0.0.1:8931";
+        for ok in [
+            "http://127.0.0.1:8931/mcp",
+            "http://127.0.0.1:8931/mcp/",
+            "HTTP://127.0.0.1:8931/mcp",
+            "http://127.0.0.1:8931",
+            "http://127.0.0.1:8931/",
+        ] {
+            assert!(same_resource(ok, base), "{ok}");
+        }
+        for bad in [
+            "http://127.0.0.1:8932/mcp",
+            "http://localhost:8931/mcp",
+            "https://127.0.0.1:8931/mcp",
+            "http://127.0.0.1:8931/other",
+            "http://127.0.0.1:8931/mcp?x=1",
+            "http://127.0.0.1:8931/MCP",
+            "/mcp",
+        ] {
+            assert!(!same_resource(bad, base), "{bad}");
+        }
+        let base = "http://localhost:8931";
+        assert!(same_resource("http://LOCALHOST:8931/mcp", base));
     }
 
     #[test]

@@ -330,3 +330,55 @@ fn sends_what_a_normal_firefox_tab_sends_while_firefox_runs() {
     eprintln!("after Firefox quit ({quit}): {after:?}");
     assert!(after.unwrap().contains(&"keep".to_owned()));
 }
+
+/// `serve`'s sign-in page in Firefox, signed in: Allow sends the host its code. The browser crate
+/// has the same test for Chrome; the form's POST must pass the page's Origin check in both.
+#[test]
+#[ignore = "needs Firefox; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn serve_s_allow_button_sends_the_host_its_code_from_firefox() {
+    let Some(exe) = firefox() else { return };
+    let up = common::start();
+    let (redirect, arrived) = common::redirect_listener();
+    let state = tempfile::tempdir().unwrap();
+    let sign_in = common::serve_sign_in_page(&up.origin(), state.path(), &redirect);
+    let home = tempfile::tempdir().unwrap();
+    let profile = home.path().join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let firefox = at_home(&mut Command::new(&exe), home.path())
+        .args(["--headless", "--no-remote", "--remote-debugging-port", "0"])
+        .arg("--profile")
+        .arg(&profile)
+        .env("MOZ_CRASHREPORTER_DISABLE", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start Firefox");
+    let _firefox = DropGuard::new(firefox, |mut f| {
+        let _ = f.kill();
+        let _ = f.wait();
+    });
+    let mut bidi = Bidi::connect(&profile);
+    let tree = bidi.call("browsingContext.getTree", json!({}));
+    let tab = tree["contexts"][0]["context"].clone();
+    bidi.navigate(&tab, &sign_in);
+    let mut eval = |js: &str| {
+        let params = json!({"expression": js, "target": {"context": &tab}, "awaitPromise": false});
+        bidi.call("script.evaluate", params)["result"]["value"].clone()
+    };
+    // The page shows Allow once its check finds the session.
+    until("the page to show Allow", || {
+        (eval(r#"document.getElementById("in").hidden"#) == json!(false)).then_some(())
+    });
+    eval(r#"document.querySelector("button[value=allow]").click()"#);
+    let line = arrived
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|_| {
+            let body = eval("document.body.innerText");
+            panic!("Allow never reached the host; the page says: {body}")
+        });
+    assert!(
+        line.starts_with("GET /callback?code=") && line.contains("state=st-1"),
+        "{line}"
+    );
+}
