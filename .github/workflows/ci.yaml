@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
@@ -391,6 +391,8 @@ jobs:
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: macos-latest, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          # Built natively: ring needs clang for this target, which the image's LLVM provides.
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
@@ -415,6 +417,11 @@ jobs:
       - if: runner.os != 'Linux'
         shell: bash
         run: mise exec -- cargo build --release --locked --target ${{ matrix.target }}
+      # Fail if a Windows binary does not start. Each runner builds for its own architecture, so this
+      # runs natively.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: for bin in $METHODS; do "target/${{ matrix.target }}/release/$bin.exe" --version; done
       # Link the Linux binaries against glibc 2.28 (Debian 10, RHEL 8, Ubuntu 20.04 and later) instead of
       # the runner's 2.39 (see the build:linux task). The binaries still land in target/<triple>/release.
       - if: runner.os == 'Linux'

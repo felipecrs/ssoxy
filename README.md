@@ -557,7 +557,8 @@ If you installed an earlier release through mise's github backend, remove that e
 tools don't provide the same command, for example
 `mise unuse -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'`.
 
-The Linux builds (x86_64 and aarch64) need glibc 2.28 or later: Debian 10, RHEL 8, Ubuntu 20.04 and
+Each release has builds for Linux (x86_64 and aarch64), macOS (Apple silicon and Intel) and Windows
+(x86_64 and ARM64). The Linux builds need glibc 2.28 or later: Debian 10, RHEL 8, Ubuntu 20.04 and
 newer.
 
 The macOS builds aren't notarized, so Gatekeeper blocks them when they come from a browser
