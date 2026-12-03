@@ -8,13 +8,13 @@ permissions:
   contents: read
 jobs:
   probe:
-    if: false
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
-        shard: [1, 2, 3, 4, 5]
+        os: [windows-latest]
+        tmp: [c, d] # where the tests' throwaway browser profiles live
+        shard: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: never
@@ -35,6 +35,11 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then diag=diag.ps1; else diag=diag.sh; fi
           echo "SSOXY_PROBE_DIAG=$GITHUB_WORKSPACE/.github/probe/$diag" >> "$GITHUB_ENV"
           nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "$NUMBER_OF_PROCESSORS"
+          if [ "${{ matrix.tmp }}" = d ]; then
+            mkdir -p "$RUNNER_TEMP/tmp"
+            echo "TMP=$RUNNER_TEMP\tmp" >> "$GITHUB_ENV"
+            echo "TEMP=$RUNNER_TEMP\tmp" >> "$GITHUB_ENV"
+          fi
       - name: State before
         shell: bash
         run: bash .github/probe/state.sh 2>&1 | tee "$SSOXY_PROBE_DIR/state-before.txt"
@@ -43,6 +48,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
             pwsh -NoProfile -Command "Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile','-File','.github/probe/monitor.ps1'"
+            pwsh -NoProfile -Command "Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile','-File','.github/probe/perf.ps1'"
           else
             nohup bash .github/probe/monitor.sh > "$SSOXY_PROBE_DIR/ps.log" 2>&1 &
           fi
@@ -91,13 +97,14 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: probe-${{ matrix.os }}-${{ matrix.shard }}
+          name: probe-${{ matrix.os }}-${{ matrix.tmp }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/probe
           retention-days: 7
 
   # Policy checks back to back across a fresh runner's first minutes, with Google's updater free to
   # update Chrome or told never to (https://support.google.com/chrome/a/answer/7591084).
   storm:
+    if: false
     timeout-minutes: 30
     strategy:
       fail-fast: false

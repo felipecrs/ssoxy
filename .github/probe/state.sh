@@ -23,6 +23,9 @@ case "$RUNNER_OS" in
       Get-ScheduledTask | Where-Object TaskName -match "Google" | Format-Table TaskName, State -AutoSize
       Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled
       Test-Path "C:/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
+      Get-PhysicalDisk | Format-Table DeviceId, FriendlyName, MediaType, BusType, Size -AutoSize
+      Get-Partition | Where-Object DriveLetter | Format-Table DiskNumber, DriveLetter, Size -AutoSize
+      [System.IO.Path]::GetTempPath()
       Get-ChildItem "$env:ProgramData/Google/GoogleUpdater", "$env:LOCALAPPDATA/Google/GoogleUpdater" -ErrorAction SilentlyContinue | Format-Table -AutoSize
       foreach ($f in "$env:ProgramData/Google/GoogleUpdater/updater.log", "$env:LOCALAPPDATA/Google/GoogleUpdater/updater.log") { "--- $f"; Get-Content $f -Tail 60 -ErrorAction SilentlyContinue }
       Get-WinEvent -FilterHashtable @{LogName="System"; ProviderName="Service Control Manager"; StartTime=(Get-Date).AddMinutes(-40)} -ErrorAction SilentlyContinue | Where-Object Message -match "Google|elevation" | Format-Table TimeCreated, Message -AutoSize -Wrap | Out-String -Width 300'
