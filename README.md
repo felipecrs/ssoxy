@@ -404,7 +404,7 @@ Chromium-based browsers only. ssoxy reads cookies with
 
 | Browser  | Linux | macOS | Windows |
 |----------|:-----:|:-----:|:-------:|
-| Chrome   | yes   | yes¹  | only closed, `app-bound` build, elevated²³ |
+| Chrome   | yes   | yes¹  | only closed, `app-bound` build²³ |
 | Edge     | yes   | yes¹  | no³     |
 | Brave    | yes   | yes¹  | only closed² |
 | Chromium | yes   | yes¹  | only closed² |
