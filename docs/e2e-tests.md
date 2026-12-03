@@ -368,6 +368,11 @@ change and Firefox, for a session-only cookie, within 15. Then it starts `mcp-gr
   browser is still logged in. The second keeps the browser on a Grafana dashboard while ssoxy calls
   every 20 seconds, so both rotate, each turning the other's token into the previous one. Both must
   keep working, and it counts each one's rotations.
+- `sso-own-token` gives `mcp-grafana` a service account token of its own, from the `grafana`
+  service's API, and ssoxy's token in `Proxy-Authorization` through `GRAFANA_EXTRA_HEADERS`. The
+  annotation it creates must name the service account, not the lab user whose session ssoxy sends,
+  and a search must work. Started without ssoxy's token, the same search must get a 403, which
+  `mcp-grafana` shows without ssoxy's message.
 
 A scenario still running after 5 minutes (15 for the slow ones) fails and ends the run, so a hang
 still leaves the lab's logs.
@@ -408,6 +413,16 @@ The default scenarios:
   revokes the token: like `iap` and `sso`, the next call's answer must carry ssoxy's log-in
   message, and the same ssoxy must work again after a new login.
 - `argocd-iap` logs in as the local `admin` behind the IAP stand-in.
+- `argocd-iap-own-token` signs in to the IAP stand-in only, and the tools bring the local `admin`'s
+  API token. A loopback listener stands in for an `http_proxy` from the user's shell: it records
+  what reaches it and answers 502. `argocd-mcp`, set up as `docs/mcp-servers/argocd.md` says, with
+  ssoxy as its HTTP proxy through `{proxy}` and `http://ssoxy.invalid` as Argo CD's URL, must sync
+  as `admin` while the listener gets nothing, and so must a call with `HTTP_PROXY` alone, `NO_PROXY`
+  left as it is; without `NODE_USE_ENV_PROXY`, the call must fail at the DNS lookup of
+  `ssoxy.invalid`. Then curl, with ssoxy's token in `Proxy-Authorization` and the admin's in
+  `Authorization`, must read `admin`'s user info, get ssoxy's refusal without ssoxy's token, read it
+  through `{proxy}` too, get Argo CD's JSON 401 as sent for a token Argo CD refuses, and exit 6
+  ("Could not resolve host") with `--noproxy '*'`.
 - `argocd-split-token` logs in through SSO against Dex as `long@lab.test`, whose ID token is over
   4 KB, so Argo CD splits it into `argocd.token` and `argocd.token-1`.
 
