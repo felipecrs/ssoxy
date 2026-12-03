@@ -17,6 +17,7 @@ on:
       - e2e/**
       - '!e2e/sso/**'
       - Cargo.lock
+      - .cargo/config.toml
       - xtask/**
       - .github/workflows/e2e-windows-vm.yml
   workflow_dispatch:

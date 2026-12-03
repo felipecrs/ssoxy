@@ -34,13 +34,17 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       # mr-boxington's cache of the target directory and registry: restored on every run, saved
-      # only by pushes to master.
-      - uses: jdx/mr-boxington-action@v1
+      # only by pushes to master. Not on windows-11-arm: the repository's 10 GB cache can't hold one
+      # more target directory (x64 Windows' alone is 6 GiB), so that job builds cold.
+      - if: matrix.os != 'windows-11-arm'
+        uses: jdx/mr-boxington-action@v1
       # Chrome is preinstalled on all four runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
       - if: runner.os == 'macOS'
         run: brew install --cask google-chrome
-      - run: mise run fmt
+      # Formatting is the same on every OS, so the ARM64 Windows job skips it.
+      - if: matrix.os != 'windows-11-arm'
+        run: mise run fmt
       - run: mise run lint
       # A fresh runner's first Chrome start reads Chrome from a cold disk: 1 to 11.4 s to answer
       # DevTools on probed runners and over 30 s in a failed run, against under a second for every
@@ -82,8 +86,9 @@ jobs:
       # On windows-11-arm the `outlives_the_job` tests are skipped: they start a browser through
       # Explorer, and that image's session is still on Windows setup's "Choose privacy settings"
       # screen, where Explorer accepts the ShellExecute and starts nothing.
-      # TODO: run them there once the windows-11-arm image finishes Windows setup before a job
-      # starts; an actions/runner-images issue is drafted for the owner to file.
+      # TODO: run them there once https://github.com/actions/runner-images/pull/15364 (for
+      # https://github.com/actions/runner-images/issues/14069) ships in the windows-11-arm image and
+      # Explorer's launch works there.
       - if: runner.os != 'Linux'
         env:
           TMP: ${{ runner.temp }}
@@ -338,10 +343,10 @@ jobs:
       # keystrokes into a launched Chrome window, which the runner will not deliver even once the
       # window is foregrounded. It runs instead inside a real Windows VM, on an Ubuntu runner with
       # KVM (.github/workflows/e2e-windows-vm.yml) and locally with `mise run e2e`. See
-      # docs/e2e-tests.md.
-      - if: runner.os == 'Windows'
+      # docs/e2e-tests.md. Only on x64: nothing in these crates differs on ARM64.
+      - if: matrix.os == 'windows-latest'
         run: mise exec -- cargo clippy --locked -p ssoxy-e2e -p xtask --all-targets
-      - if: runner.os == 'Windows'
+      - if: matrix.os == 'windows-latest'
         run: mise exec -- cargo test --locked -p xtask
 
   # cargo-deny checks the dependency tree against deny.toml: vulnerabilities and yanked crates
@@ -398,7 +403,7 @@ jobs:
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: macos-latest, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
-          # Built natively: ring needs clang for this target, which the image's LLVM provides.
+          # Built natively so `--version` runs below; ring's clang comes from the image's LLVM.
           - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     env:
