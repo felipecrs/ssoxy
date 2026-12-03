@@ -1,0 +1,30 @@
+# Temporary, removed before review: how a failing advisories check shows on a commit with
+# continue-on-error on the job (the action's README) versus on the step.
+name: deny-probe
+on:
+  push:
+    branches: [development/cargo-deny-fc2d1e]
+permissions:
+  contents: read
+jobs:
+  job-level:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - run: sed -i 's/"RUSTSEC-2026-0459"/"RUSTSEC-0000-0000"/' deny.toml
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+  step-level:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sed -i 's/"RUSTSEC-2026-0459"/"RUSTSEC-0000-0000"/' deny.toml
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        id: deny
+        continue-on-error: true
+        with:
+          command: check advisories
+      - if: steps.deny.outcome == 'failure'
+        run: echo "::warning title=cargo-deny::probe warning"
