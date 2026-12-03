@@ -381,9 +381,9 @@ mod tests {
 
     #[test]
     fn expands_the_first_of_each_variable_inside_quotes() {
-        let lookup = |name: &str| (name == platform::VARIABLES[0]).then(|| "X".to_owned());
-        let var = platform::VARIABLES.first().map(|v| format!("${{{v}}}"));
-        let Some(var) = var else {
+        let first = platform::VARIABLES.first().copied();
+        let lookup = |name: &str| (Some(name) == first).then(|| "X".to_owned());
+        let Some(var) = first.map(|v| format!("${{{v}}}")) else {
             assert_eq!(expand("'/a/${user_name}'", lookup), "/a/${user_name}");
             return;
         };
