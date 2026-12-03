@@ -636,12 +636,14 @@ Edge, once per browser profile:
    ssoxy-extension install --browser chrome
    ```
 
-   On Windows the browser adds the extension within a minute; elsewhere, the next time it starts.
-   On Windows and macOS it adds it turned off and asks first: open the browser's menu, find "New
-   extension added (ssoxy)" and click "Enable extension". On Windows, Chrome, Brave and Chromium
-   read the same entry, so each of them that is installed offers the extension. Google Chrome on Linux adds extensions
-   only from folders root owns, so there `install` prints the extension's store page instead, where
-   you click "Add to Chrome". A snap or Flatpak browser starts the host in its sandbox: `install`
+   On Windows the browser adds the extension within a minute, and elsewhere the next time it
+   starts. On Windows and macOS it adds the extension turned off and asks first: open the browser's
+   menu, click "New extension added (ssoxy)" and enable it. On Windows, Chrome, Brave and Chromium
+   read the same entry, so each of them that is installed offers the extension.
+
+   Google Chrome on Linux adds extensions only from folders root owns, so there `install` prints
+   the extension's store page instead, where you click "Add to Chrome". A snap or Flatpak browser
+   starts the host in its sandbox: `install`
    registers it for Chromium's Flatpak too, and Ubuntu's Chromium snap needs a few more steps, in
    [Company machines](docs/company-machines.md#snap-and-flatpak-browsers).
 3. Open the site in that browser, click the ssoxy icon in the toolbar (it starts under the puzzle

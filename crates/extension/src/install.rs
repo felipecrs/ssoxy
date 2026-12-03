@@ -390,13 +390,20 @@ pub fn install(args: InstallArgs) -> Result<u8> {
             let ask = if cfg!(target_os = "linux") {
                 ""
             } else {
-                ", and asks you to enable it: click Enable extension"
+                ", and asks you to enable it: open its menu and click \"New extension added \
+                 (ssoxy)\""
             };
             println!(
                 "Asked {name} to add the ssoxy extension from {store} ({}).\n\n{when}{ask}. If it \
                  doesn't, for example because you removed the extension before, add it from {page}",
                 entries.join(", ")
             );
+            if cfg!(windows) && args.browser != HostBrowser::Edge {
+                println!(
+                    "Chrome, Brave and Chromium all read that key, so each of them that is \
+                     installed offers the extension."
+                );
+            }
         }
         println!(
             "\nThen open the site you use with ssoxy, click the ssoxy icon in the toolbar (under \
