@@ -435,19 +435,24 @@ and `ssoxy-cookies` start no browser with those switches.
 
 ## Proxies and TLS inspection
 
-ssoxy's own requests to the site go through a proxy from these places, the variables winning:
+ssoxy's own requests to the site go through a proxy from these places. Once any proxy variable is
+set, ssoxy ignores the system's proxy:
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, upper or lower case ([reqwest](https://docs.rs/reqwest/0.13.5/reqwest/#proxies)) | Yes | Yes | Yes |
 | The system's proxy | The manual proxy in Settings: `ProxyEnable`, `ProxyServer` and `ProxyOverride` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` | The HTTP and HTTPS proxies in System Settings > Network > Details > Proxies, with **Bypass proxy settings for these hosts & domains** and **Exclude simple hostnames** | None: ssoxy doesn't read GNOME's or KDE's proxy settings, only the variables, which IT often sets in `/etc/environment` |
-| Not read | A `ProxyServer` with one proxy per protocol (`http=…;https=…`), and the `<local>` bypass entry | The SOCKS proxy | |
+| Not read | A SOCKS proxy, and bypass entries with a wildcard other than `*.example.com` or `10.*` (such as `ms*` or `*int*`) | The SOCKS proxy | |
 
-Loopback addresses always go direct. On macOS, a `NO_PROXY` variable replaces the bypass list, and
-ssoxy reads that list the way `NO_PROXY` works: `example.com` there also covers its subdomains,
-which macOS itself sends to the proxy, and an entry with a port matches nothing, on macOS too
-(checked on macOS 26.7). CI sets a proxy with a bypass list in Windows' and macOS' settings and
-checks that a site goes through it, one on the list doesn't, and on macOS that `NO_PROXY` wins.
+Loopback addresses always go direct. Windows' `ProxyServer` can name one proxy for every protocol or
+one per protocol (`http=…;https=…`), and `<local>` on its bypass list sends names without a dot
+direct, as in WinINet
+([Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/wininet/enabling-internet-functionality)).
+A `NO_PROXY` variable replaces the bypass list, and ssoxy reads that list the way `NO_PROXY` works:
+`example.com` there also covers its subdomains, which macOS itself sends to the proxy, and an entry
+with a port matches nothing, on macOS too (checked on macOS 26.7). CI sets a proxy with a bypass list
+in Windows' and macOS' settings and checks that a site goes through it, while loopback and a site on
+the list don't, that `ALL_PROXY` and `NO_PROXY` win, and on Windows that `<local>` works.
 
 What ssoxy doesn't do:
 
@@ -459,9 +464,6 @@ What ssoxy doesn't do:
   `Basic` takes them in the variable (`http://user:password@proxy:8080`). For Windows sign-in, run a
   local proxy that does it, such as [Px](https://github.com/genotrance/px), and point
   `HTTPS_PROXY` at it.
-- Windows' `<local>` bypass entry, which skips single-label names and the machine itself. Set
-  `NO_PROXY=localhost,127.0.0.1,::1` and list such hosts in it, or set `HTTPS_PROXY`.
-  <!-- TODO: drop the <local> advice once https://github.com/hyperium/hyper-util/pull/280 is merged and released (https://github.com/seanmonstar/reqwest/issues/2873). -->
 
 TLS inspection works when the company's CA is where the operating system keeps trusted
 certificates:

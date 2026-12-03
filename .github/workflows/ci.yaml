@@ -196,15 +196,17 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then py=python; fi
           cd "$RUNNER_TEMP"
           "$py" -c '
-          import http.server
+          import http.server, threading
           class Proxy(http.server.BaseHTTPRequestHandler):
               def do_GET(self):
-                  body = ("proxied " + self.requestline).encode()
+                  body = f"proxied {self.requestline} by {self.server.server_port}".encode()
                   self.send_response(200)
                   self.send_header("Content-Length", str(len(body)))
                   self.end_headers()
                   self.wfile.write(body)
-          http.server.HTTPServer(("127.0.0.1", 18710), Proxy).serve_forever()
+          for port in (18710, 18712):
+              server = http.server.HTTPServer(("127.0.0.1", port), Proxy)
+              threading.Thread(target=server.serve_forever).start()
           ' &
           probe() { local s=0; "$bin" probe --url "$1" --path / > probe.out 2>&1 || s=$?; cat probe.out; return $s; }
           proxied='proxied GET http://ssoxy-proxy.test/ HTTP/1.1'
@@ -250,40 +252,41 @@ jobs:
             }
             case "$RUNNER_OS" in
               Windows)
-                reg add "$key" /v ProxyServer /d 127.0.0.1:18710 /f
+                reg add "$key" /v ProxyServer /d 'http=127.0.0.1:18710;https=127.0.0.1:18710' /f
                 reg add "$key" /v ProxyOverride /d '*.bypass.test;<local>' /f
                 reg add "$key" /v ProxyEnable /t REG_DWORD /d 1 /f ;;
               macOS)
                 each_service -setwebproxy 127.0.0.1 18710
                 each_service -setsecurewebproxy 127.0.0.1 18710
                 each_service -setproxybypassdomains '*.bypass.test'
-                scutil --proxy
-                # Loopback goes direct, so the TLS site still answers.
-                probe https://localhost:18711/ || true
-                cp probe.out loopback.out ;;
+                scutil --proxy ;;
             esac
-            probe http://ssoxy-proxy.test/ || true
-            cp probe.out system.out
-            probe http://site.bypass.test/ || true
-            cp probe.out bypass.out
-            if [ "$RUNNER_OS" = macOS ]; then
-              # A NO_PROXY the user sets replaces the bypass list, as in hyper-util#349.
-              NO_PROXY=ssoxy-proxy.test probe http://ssoxy-proxy.test/ || true
-              cp probe.out env-no.out
-              NO_PROXY=other.test probe http://site.bypass.test/ || true
-              cp probe.out env-bypass.out
-            fi
+            # Each result is checked once the system proxy is off again.
+            save() { local out=$1 url=$2; shift 2; env "$@" "$bin" probe --url "$url" --path / > "$out" 2>&1 || true; cat "$out"; }
+            save loopback.out https://localhost:18711/
+            save system.out http://ssoxy-proxy.test/
+            save bypass.out http://site.bypass.test/
+            save env.out http://ssoxy-proxy.test/ ALL_PROXY=http://127.0.0.1:18712
+            save env-no.out http://ssoxy-proxy.test/ NO_PROXY=ssoxy-proxy.test
+            save env-bypass.out http://site.bypass.test/ NO_PROXY=other.test
+            if [ "$RUNNER_OS" = Windows ]; then save local.out http://intranet/; fi
             case "$RUNNER_OS" in
               Windows) reg add "$key" /v ProxyEnable /t REG_DWORD /d 0 /f ;;
               macOS)
                 each_service -setwebproxystate off
-                each_service -setsecurewebproxystate off
-                grep '^STATUS 200' loopback.out
-                if grep -F proxied env-no.out; then echo 'sent a host on NO_PROXY to the proxy'; exit 1; fi
-                grep -F 'proxied GET http://site.bypass.test/' env-bypass.out ;;
+                each_service -setsecurewebproxystate off ;;
             esac
-            if grep -F proxied bypass.out; then echo 'sent a host on the bypass list to the proxy'; exit 1; fi
+            # Loopback goes direct, so the TLS site answers.
+            grep '^STATUS 200' loopback.out
             grep -F "$proxied" system.out
+            if grep -F proxied bypass.out; then echo 'sent a host on the bypass list to the proxy'; exit 1; fi
+            # A proxy variable wins over the system proxy.
+            grep -F "$proxied by 18712" env.out
+            # A NO_PROXY the user sets replaces the bypass list, as hyper-util does.
+            if grep -F proxied env-no.out; then echo 'sent a host on NO_PROXY to the proxy'; exit 1; fi
+            grep -F 'proxied GET http://site.bypass.test/' env-bypass.out
+            # Windows' <local>: a name without a dot goes direct.
+            if [ -f local.out ] && grep -F proxied local.out; then echo 'sent a simple name to the proxy'; exit 1; fi
           fi
       # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`), which the default-members run
       # above skips, so a build break or warning in it still fails CI. The live screen read itself is
