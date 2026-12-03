@@ -18,6 +18,15 @@ hosted runner ([below](#macos)), or a Wayland desktop in a container on Linux
 ([below](#linux-wayland)). The tests refuse to run unless `CI` is set, so a stray
 `cargo test -p ssoxy-e2e` on your desktop cannot hijack your keyboard.
 
+Each task pulls the images it needs before it builds or starts anything: those its Dockerfiles name
+in `FROM` and `COPY --from` for the stage it builds, the SSO lab's services and dockur's. It skips
+an image Docker already has. It also tags each image pinned as `name:tag@digest` with `name:tag`, so
+the build finds it without asking the registry; that moves a local `name:tag` you had, in a Docker
+you share with other work too, to the pinned digest. A pull that fails on a registry's 429, a 5xx,
+an EOF, a dropped connection or a timeout runs again after 10, 20 and 40 seconds, and says why each
+time (in CI, also as a warning on the run). Any other failure stops the task, and a failed build or
+test never runs again.
+
 ## How it works
 
 - [dockur/windows](https://github.com/dockur/windows) runs Windows in a container, in a real console
@@ -276,12 +285,13 @@ builds and runs them directly. CI runs both desktops in the e2e-wayland workflow
 
 `e2e/sso` checks the case ssoxy exists for: an MCP server reaching an app behind single sign-on with
 the browser's session. It is a Docker Compose lab of real apps behind a realistic login, and a client
-container that logs in through it in Chromium and runs the official Grafana MCP server through
-`ssoxy-cookies` built from the checkout.
+container that logs in through it in Chromium, or in Firefox with `SSOXY_LAB_BROWSER=firefox`, and
+runs the official Grafana MCP server through `ssoxy-cookies` built from the checkout.
 
 ```sh
 mise run e2e:sso                                   # the default scenarios
 mise run e2e:sso -- sso-rotation-browser-closed    # only the named scenarios, slow ones included
+SSOXY_LAB_BROWSER=firefox mise run e2e:sso         # logged in with Firefox, read with --browser firefox
 ```
 
 On Windows the task builds `ssoxy-cookies` for Linux in WSL, with the same target directory as
@@ -292,12 +302,12 @@ afterwards, even when a scenario fails. Runs share the lab, so a second run refu
 one is running. When one fails, it first saves every container's log to
 `target/e2e-sso-logs/lab.log`, which CI uploads. CI runs the default scenarios in the e2e-sso
 workflow on an Ubuntu runner for pull requests that touch core, `ssoxy-cookies`, the lab or the
-xtask.
+xtask, and the Grafanas' again with Firefox.
 
 Nothing is published on the host. Every `*.lab.test` name resolves only inside the lab's network, to
 Caddy, which serves TLS from its internal CA. The client trusts that CA the way a user's machine
-trusts a corporate CA: in the system store, which ssoxy reads, and in the user's NSS database, which
-Chromium reads. Every service has a memory and CPU cap; together they stay under 2.3 GB and 2 cores.
+trusts a corporate CA: in the system store, which ssoxy reads, in the user's NSS database, which
+Chromium reads, and in the certificate database of Firefox's profile. Every service has a memory and CPU cap; together they stay under 2.3 GB and 2 cores.
 
 | Service | What it is |
 | --- | --- |
@@ -307,7 +317,7 @@ Chromium reads. Every service has a memory and CPU cap; together they stay under
 | `grafana-iap` | Grafana behind the IAP stand-in, signing users in from the IAP's JWT header (`auth.jwt`) |
 | `grafana` | Grafana with its own SSO login, under the sub path `/grafana`: generic OAuth against Dex, so the session is `grafana_session` |
 | `prometheus` | A datasource with real data for both Grafanas, which also have a TestData datasource and an "SSO lab" dashboard |
-| `client` | Chromium, `ssoxy-cookies`, `mcp-grafana` 2.4.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), the `vault` CLI 2.2.2 and `vault-mcp-server` 0.2.0 in [Vault's](#vault), and `client/lab.mjs`, which drives Chromium over CDP and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
+| `client` | Chromium, Firefox ESR, `ssoxy-cookies`, `mcp-grafana` 2.4.0, `argocd-mcp` 0.9.0 for [Argo CD's lab](#argo-cd), the `vault` CLI 2.2.2 and `vault-mcp-server` 0.2.0 in [Vault's](#vault), and `client/lab.mjs`, which drives Chromium over CDP (Firefox over WebDriver BiDi) and is the MCP host, with the official TypeScript SDK's client (`@modelcontextprotocol/client`) |
 
 ### The IAP stand-in
 
@@ -329,9 +339,10 @@ no IAP re-authentication policy.
 
 ### The scenarios
 
-Each starts from a logged-out Chromium on an ordinary profile with "Continue where you left off" on,
-logs in through Dex's login form, and waits for the session cookie to reach Chromium's cookie
-database, which Chromium writes about 30 seconds after a change. Then it starts `mcp-grafana` through
+Each starts from a logged-out Chromium on an ordinary profile with "Continue where you left off" on
+(Firefox's "Open previous windows and tabs"), logs in through Dex's login form, and waits for the
+session cookie to reach the browser's store on disk, which Chromium writes about 30 seconds after a
+change and Firefox, for a session-only cookie, within 15. Then it starts `mcp-grafana` through
 `ssoxy-cookies run`, over stdio, as an MCP host would.
 
 - `iap` and `sso` list the tools and call the read ones on lab data (`search_dashboards`,

@@ -35,7 +35,15 @@ pub type RespBody = BoxBody<Bytes, BoxErr>;
 pub fn http_client() -> reqwest::ClientBuilder {
     // Fails only if a provider is installed already, which can only be this one.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder();
+    // The Windows and macOS system proxy, with the bypass rules reqwest's `system-proxy` skips.
+    // TODO: remove once the hyper-util that reqwest uses has https://github.com/hyperium/hyper-util/pull/349 (macOS bypass list), https://github.com/hyperium/hyper-util/pull/280 (Windows `<local>` and loopback, keeping 0.1.21's `10.*` wildcards), macOS simple host names and loopback, Windows' per-protocol `ProxyServer` (one upstream issue drafted for these three), and `ALL_PROXY` over the system proxy (another upstream issue drafted); the owner files both.
+    #[cfg(any(target_os = "macos", windows))]
+    let builder = match crate::sysproxy::system() {
+        Some(proxy) => builder.proxy(proxy),
+        None => builder,
+    };
+    builder
 }
 
 /// One request to fulfill upstream. Headers are already sanitized by core (hop-by-hop, `Host`, the
@@ -126,6 +134,8 @@ pub struct CookieReplayUpstream {
     seen: Arc<Mutex<Vec<Cookie>>>,
     /// Where the sign-in lock is: `--state-dir`, or the cache dir.
     state_dir: Option<PathBuf>,
+    /// `--quiet`: a read that works prints nothing.
+    quiet: bool,
 }
 
 impl CookieReplayUpstream {
@@ -152,12 +162,19 @@ impl CookieReplayUpstream {
             source,
             last_refresh: Arc::new(tokio::sync::Mutex::new(Some((Instant::now(), startup)))),
             state_dir: None,
+            quiet: false,
         })
     }
 
     /// Looks for the sign-in lock in `dir` (`--state-dir`) instead of the cache dir.
     pub fn in_state_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.state_dir = dir;
+        self
+    }
+
+    /// Prints nothing when a read works, as `--quiet` asks: a shim reads on every call.
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
         self
     }
 
@@ -304,9 +321,9 @@ impl CookieReplayUpstream {
         // reuses its real outcome instead of starting a second browser read and Allow dialog.
         let (source, target) = (self.source.clone(), self.target.clone());
         let (jar, origin) = (self.jar.clone(), self.target_origin.clone());
-        let seen = self.seen.clone();
+        let (seen, quiet) = (self.seen.clone(), self.quiet);
         let read = tokio::spawn(async move {
-            let outcome = read_session(source, target, &jar, &seen, new_only, &origin).await;
+            let outcome = read_session(source, target, &jar, &seen, new_only, &origin, quiet).await;
             *last = Some((Instant::now(), outcome.clone()));
             outcome
         });
@@ -331,7 +348,8 @@ pub(crate) fn streamed(resp: reqwest::Response) -> UpstreamResponse {
 }
 
 /// Reads the session from `source` again and reseeds `jar` with it. `seen` holds what the source
-/// gave last; with `new_only`, getting the same again counts as logged out.
+/// gave last; with `new_only`, getting the same again counts as logged out. `quiet` says nothing
+/// when it works.
 async fn read_session(
     source: Arc<dyn CookieSource>,
     target: Url,
@@ -339,6 +357,7 @@ async fn read_session(
     seen: &Mutex<Vec<Cookie>>,
     new_only: bool,
     origin: &str,
+    quiet: bool,
 ) -> Refresh {
     match tokio::task::spawn_blocking(move || source.load(&target)).await {
         Ok(Ok(found)) => {
@@ -351,7 +370,12 @@ async fn read_session(
             drop(seen);
             let n = found.cookies.len();
             jar.lock().unwrap().reseed(found.cookies);
-            eprintln!("ssoxy: re-read the session for {origin} ({n} cookies), retrying");
+            if !quiet {
+                let from = found.profile;
+                eprintln!(
+                    "ssoxy: re-read the session for {origin} from {from} ({n} cookies), retrying"
+                );
+            }
             Refresh::Renewed
         }
         Ok(Err(e)) => {

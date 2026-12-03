@@ -194,6 +194,7 @@ impl Browser {
                 "--remote-debugging-pipe",
                 "--no-first-run",
                 "--no-default-browser-check",
+                UPDATER_OFF,
             ])
             .args(extra)
             .stdin(Stdio::null())

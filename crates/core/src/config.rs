@@ -40,6 +40,57 @@ impl BrowserKind {
     }
 }
 
+/// A browser whose cookie store `ssoxy-cookies` reads: a Chromium one, or Firefox. The methods that
+/// drive the browser (DevTools, its window, the screen) take [`BrowserKind`] instead, which has no
+/// Firefox, so clap refuses `--browser firefox` there before anything runs.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Browser {
+    Chromium(BrowserKind),
+    Firefox,
+}
+
+impl Browser {
+    /// The browser's name as the user knows it, for messages: Chrome, Firefox, ...
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Chromium(b) => b.name(),
+            Self::Firefox => "Firefox",
+        }
+    }
+
+    /// The browser's id, as `--browser` takes it: chrome, firefox, ...
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Chromium(b) => b.id(),
+            Self::Firefox => "firefox",
+        }
+    }
+}
+
+impl From<BrowserKind> for Browser {
+    fn from(b: BrowserKind) -> Self {
+        Self::Chromium(b)
+    }
+}
+
+/// `--browser` takes every [`BrowserKind`], then `firefox`.
+impl ValueEnum for Browser {
+    fn value_variants<'a>() -> &'a [Self] {
+        static ALL: std::sync::LazyLock<Vec<Browser>> = std::sync::LazyLock::new(|| {
+            let chromium = BrowserKind::value_variants().iter().map(|&b| b.into());
+            chromium.chain([Browser::Firefox]).collect()
+        });
+        &ALL
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        match self {
+            Self::Chromium(b) => b.to_possible_value(),
+            Self::Firefox => Some(clap::builder::PossibleValue::new(self.id())),
+        }
+    }
+}
+
 /// The method-independent `run` arguments: the target, how the child is wired to the proxy, and the
 /// hidden test hooks. A binary flattens this and adds its own method flags (which browser, which
 /// mode, ...) alongside it.
@@ -97,6 +148,15 @@ pub struct RunArgs {
     /// it as typed, `{url}` and `{token}` included. Hidden.
     #[arg(long, hide = true, default_value_t = 0)]
     pub verbatim_args: usize,
+    /// Set by shims: read the session on the first request that needs it, not before the command
+    /// starts, so `tool --help` reads nothing and asks nothing. Hidden.
+    #[arg(long, hide = true)]
+    pub read_on_request: bool,
+    /// Set by `run`, not a flag: whether ssoxy's input and stderr are a terminal, where a person
+    /// waits for the command. There a request that finds the session expired waits for the sign-in
+    /// dialog.
+    #[arg(skip)]
+    pub terminal: bool,
     /// Native dialogs: ask before ssoxy takes the keyboard and mouse, and guide you through signing
     /// in. `auto` turns them off when `CI` is set or no dialog can show; then ssoxy notifies instead.
     #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]
@@ -188,7 +248,7 @@ fn token_env_removed(var: &str) -> Result<std::convert::Infallible, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowserKind, RunArgs, parse_target};
+    use super::{Browser, BrowserKind, RunArgs, parse_target};
     use clap::{Parser, ValueEnum};
 
     #[test]
@@ -208,6 +268,17 @@ mod tests {
         for b in BrowserKind::value_variants() {
             assert_eq!(b.id(), b.to_possible_value().unwrap().get_name());
         }
+        for b in Browser::value_variants() {
+            assert_eq!(b.id(), b.to_possible_value().unwrap().get_name());
+        }
+    }
+
+    #[test]
+    fn only_the_cookie_store_takes_firefox() {
+        assert!(BrowserKind::from_str("firefox", false).is_err());
+        assert_eq!(Browser::from_str("firefox", false), Ok(Browser::Firefox));
+        let edge = Browser::Chromium(BrowserKind::Edge);
+        assert_eq!(Browser::from_str("edge", false), Ok(edge));
     }
 
     #[test]

@@ -1,5 +1,6 @@
-// The SSO lab's runner: logs in to the lab's sites in a real Chromium over CDP, the way a user would,
-// then runs the official MCP servers through ssoxy-cookies and checks what comes back. SSOXY_LAB
+// The SSO lab's runner: logs in to the lab's sites in a real Chromium over CDP (or Firefox over
+// WebDriver BiDi, with SSOXY_LAB_BROWSER=firefox), the way a user would, then runs the official MCP
+// servers through ssoxy-cookies and checks what comes back. SSOXY_LAB
 // names the lab that is up (`argocd` or `vault`, from compose.<lab>.yaml; the Grafanas' without it). Arguments
 // name the scenarios to run; with none, it runs that lab's scenarios not marked slow. See SCENARIOS
 // below and docs/e2e-tests.md#the-sso-lab.
@@ -9,7 +10,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
-const PROFILE = `${process.env.HOME}/.config/chromium`;
+// The browser the lab logs in with, as `ssoxy-cookies --browser` names it: chromium or firefox.
+const BROWSER = process.env.SSOXY_LAB_BROWSER ?? 'chromium';
+const FIREFOX_PROFILES = `${process.env.HOME}/.mozilla/firefox`;
+const PROFILE = BROWSER === 'firefox' ? `${FIREFOX_PROFILES}/lab` : `${process.env.HOME}/.config/chromium`;
 const USER = { login: 'lab@lab.test', password: 'password' }; // dex/config.yaml
 // Its ID token is over 4 KB, so Argo CD splits it into argocd.token and argocd.token-1.
 const LONG_USER = { login: 'long@lab.test', password: 'password' };
@@ -70,7 +74,7 @@ const VAULT = {
 const VAULT_MCP = {
   ...VAULT,
   loggedIn: async (page, site) => (await page.status(`${site.url}/health`)) === 200,
-  ssoxy: (site) => ['mcp', `${site.url}/mcp`, '--browser', 'chromium'],
+  ssoxy: (site) => ['mcp', `${site.url}/mcp`, '--browser', BROWSER],
 };
 
 /**
@@ -136,39 +140,26 @@ function check(ok, what) {
   if (!ok) throw new Failed(what);
 }
 
-// --- Chromium over CDP ---------------------------------------------------------------------------
+// --- A browser driven over a WebSocket: Chromium over CDP, Firefox over WebDriver BiDi ------------
 
-class Browser {
-  static async start() {
-    const proc = spawn(
-      'chromium',
-      [
-        '--headless',
-        '--no-sandbox',
-        '--password-store=basic',
-        `--user-data-dir=${PROFILE}`,
-        '--remote-debugging-port=9222',
-        '--no-first-run',
-        '--no-default-browser-check',
-        'about:blank',
-      ],
-      { stdio: ['ignore', 'ignore', 'pipe'] },
-    );
+class RemoteBrowser {
+  /** Starts the browser and connects to the address `endpoint` finds, once the browser is up. */
+  static async launch(cmd, args, endpoint) {
+    const proc = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     proc.stderr.on('data', (d) => (stderr += d));
     const exited = new Promise((resolve) => proc.on('exit', resolve));
-    for (let i = 0; i < 100; i++) {
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; await sleep(100)) {
       try {
-        const version = await (await fetch('http://127.0.0.1:9222/json/version')).json();
-        const browser = new Browser(proc, exited, version.webSocketDebuggerUrl);
+        const browser = new this(proc, exited, await endpoint());
         await browser.opened;
         return browser;
       } catch {
         if (proc.exitCode !== null) break;
-        await sleep(100);
       }
     }
-    throw new Error(`Chromium did not start:\n${stderr}`);
+    proc.kill('SIGKILL');
+    throw new Error(`${this.name} did not start:\n${stderr}`);
   }
 
   constructor(proc, exited, url) {
@@ -183,22 +174,23 @@ class Browser {
     });
     this.ws.onmessage = (event) => {
       const msg = JSON.parse(event.data);
-      if (msg.id) this.settle(msg.id, msg.error?.message, msg.result);
+      // CDP's errors are objects; WebDriver BiDi's a code, with the message beside it.
+      if (msg.id) this.settle(msg.id, msg.error && (msg.error.message ?? `${msg.error}: ${msg.message}`), msg.result);
     };
     // A dropped connection fails the calls still waiting, rather than leaving them to hang the run.
     this.ws.onclose = () => {
-      for (const id of [...this.pending.keys()]) this.settle(id, 'the connection to Chromium closed');
+      for (const id of [...this.pending.keys()]) this.settle(id, `the connection to ${this.constructor.name} closed`);
     };
   }
 
-  /** One CDP call. Chromium must answer within a minute, or the call fails. */
+  /** One call. The browser must answer within a minute, or the call fails. */
   send(method, params = {}, sessionId) {
     const id = this.next++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.settle(id, 'no answer within 60s'), 60_000);
       this.pending.set(id, { resolve, reject, method, timer });
       if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ id, method, params, sessionId }));
-      else this.settle(id, 'the connection to Chromium is closed');
+      else this.settle(id, `the connection to ${this.constructor.name} is closed`);
     });
   }
 
@@ -211,6 +203,36 @@ class Browser {
     else call.resolve(result);
   }
 
+  /** Quits the way a user does, so the browser writes its cookie store and exits cleanly; kills it if it hangs. */
+  async close(command) {
+    await this.send(command).catch(() => {});
+    if (!(await Promise.race([this.exited.then(() => true), sleep(30_000, false)]))) {
+      this.proc.kill('SIGKILL');
+      await this.exited;
+    }
+  }
+}
+
+// --- Chromium over CDP ---------------------------------------------------------------------------
+
+class Chromium extends RemoteBrowser {
+  static start() {
+    const args = [
+      '--headless',
+      '--no-sandbox',
+      '--password-store=basic',
+      `--user-data-dir=${PROFILE}`,
+      '--remote-debugging-port=9222',
+      '--no-first-run',
+      '--no-default-browser-check',
+      'about:blank',
+    ];
+    return this.launch('chromium', args, async () => {
+      const version = await (await fetch('http://127.0.0.1:9222/json/version')).json();
+      return version.webSocketDebuggerUrl;
+    });
+  }
+
   async page() {
     const { targetId } = await this.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
@@ -220,17 +242,11 @@ class Browser {
   /** Every cookie the browser holds for `url`, with its attributes (values stay here). */
   async cookies(url) {
     const { cookies } = await this.send('Storage.getCookies');
-    const host = new URL(url).hostname;
-    return cookies.filter((c) => host === c.domain.replace(/^\./, '') || host.endsWith(c.domain));
+    return onHost(url, cookies);
   }
 
-  /** Quits the way a user does, so Chromium writes its cookie store and exits cleanly; kills it if it hangs. */
-  async close() {
-    await this.send('Browser.close').catch(() => {});
-    if (!(await Promise.race([this.exited.then(() => true), sleep(30_000, false)]))) {
-      this.proc.kill('SIGKILL');
-      await this.exited;
-    }
+  close() {
+    return super.close('Browser.close');
   }
 }
 
@@ -272,6 +288,91 @@ class Page {
     ).catch(() => 0);
   }
 }
+
+const onHost = (url, cookies) => {
+  const host = new URL(url).hostname;
+  return cookies.filter((c) => host === c.domain.replace(/^\./, '') || host.endsWith(c.domain));
+};
+
+// --- Firefox over WebDriver BiDi ------------------------------------------------------------------
+
+class Firefox extends RemoteBrowser {
+  static async start() {
+    await mkdir(PROFILE, { recursive: true });
+    // Firefox trusts the certificates in its profile, not the user's NSS database Chromium reads.
+    const db = `sql:${PROFILE}`;
+    if ((await run('certutil', ['-d', db, '-L', '-n', 'ssoxy-lab'])).code !== 0) {
+      await run('certutil', ['-d', db, '-N', '--empty-password']);
+      const ca = '/usr/local/share/ca-certificates/ssoxy-lab.crt'; // entrypoint.sh
+      await run('certutil', ['-d', db, '-A', '-t', 'C,,', '-n', 'ssoxy-lab', '-i', ca]);
+    }
+    // Firefox's list of profiles. With no [Install...] section, ssoxy-cookies reads every profile in
+    // it, here just the lab's.
+    const ini = '[Profile0]\nName=lab\nIsRelative=1\nPath=lab\nDefault=1\n\n[General]\nStartWithLastProfile=1\nVersion=2\n';
+    await writeFile(`${FIREFOX_PROFILES}/profiles.ini`, ini);
+    // Firefox names the port it picked here.
+    const server = `${PROFILE}/WebDriverBiDiServer.json`;
+    await rm(server, { force: true });
+    const args = ['--headless', '--no-remote', '--remote-debugging-port', '0', '--profile', PROFILE];
+    const browser = await this.launch('firefox-esr', args, async () => {
+      const { ws_host, ws_port } = JSON.parse(await readFile(server, 'utf8'));
+      return `ws://${ws_host}:${ws_port}/session`;
+    });
+    await browser.send('session.new', { capabilities: {} });
+    return browser;
+  }
+
+  async page() {
+    const { context } = await this.send('browsingContext.create', { type: 'tab' });
+    return new FirefoxPage(this, context);
+  }
+
+  async cookies(url) {
+    const { cookies } = await this.send('storage.getCookies', {});
+    const plain = cookies.map((c) => ({ ...c, value: c.value.value, session: c.expiry === undefined, expires: c.expiry }));
+    return onHost(url, plain);
+  }
+
+  close() {
+    return super.close('browser.close');
+  }
+}
+
+/** A Firefox tab. Its browsing context's ID stands where a Chromium page has its session's. */
+class FirefoxPage extends Page {
+  async eval(expression) {
+    // As JSON, which comes back as a plain string.
+    const { result, exceptionDetails } = await this.browser.send('script.evaluate', {
+      expression: `Promise.resolve(${expression}).then(JSON.stringify)`,
+      target: { context: this.sessionId },
+      awaitPromise: true,
+    });
+    if (exceptionDetails) throw new Error(exceptionDetails.text);
+    return result.type === 'string' ? JSON.parse(result.value) : undefined;
+  }
+
+  async goto(url) {
+    const go = () => this.browser.send('browsingContext.navigate', { context: this.sessionId, url, wait: 'none' });
+    // A navigation the page starts itself aborts ours: Grafana reloads with `?chunkNotFound=true`
+    // when, after a logout, a script chunk gets a 401. Chromium's Page.navigate reports that only in
+    // its result, so go again once that navigation has started.
+    await go().catch(async (e) => {
+      if (!e.message.includes('NS_BINDING_ABORTED')) throw e;
+      await sleep(500);
+      await go();
+    });
+    await sleep(300);
+  }
+
+  async type(selector, text) {
+    await this.eval(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+    const keys = [...text].flatMap((value) => [{ type: 'keyDown', value }, { type: 'keyUp', value }]);
+    const actions = [{ type: 'key', id: 'keyboard', actions: keys }];
+    await this.browser.send('input.performActions', { context: this.sessionId, actions });
+  }
+}
+
+const Browser = BROWSER === 'firefox' ? Firefox : Chromium;
 
 /**
  * Goes to the site and logs in the way a user does: fills in Dex's form if the site sends us there,
@@ -336,11 +437,11 @@ function run(cmd, args, env = {}) {
 
 /** The cookie names `ssoxy-cookies cookies` reads from the browser's store, or null with its error. */
 async function onDisk(site) {
-  const r = await run('ssoxy-cookies', ['cookies', site.url, '--browser', 'chromium']);
+  const r = await run('ssoxy-cookies', ['cookies', site.url, '--browser', BROWSER]);
   return r.code === 0 ? { names: r.stdout.split('\n').filter(Boolean) } : { error: r.stderr.trim() };
 }
 
-/** Waits until the site's session cookie is in Chromium's store on disk. Returns the seconds it took. */
+/** Waits until the site's session cookie is in the browser's store on disk. Returns the seconds it took. */
 async function waitOnDisk(site, timeout = 90_000) {
   const start = Date.now();
   let last;
@@ -359,7 +460,7 @@ async function waitOnDisk(site, timeout = 90_000) {
 async function appMcp(site, env = {}) {
   const transport = new StdioClientTransport({
     command: 'ssoxy-cookies',
-    args: site.app.ssoxy?.(site) ?? ['run', site.url, '--browser', 'chromium', ...site.app.mcp(site.url)],
+    args: site.app.ssoxy?.(site) ?? ['run', site.url, '--browser', BROWSER, ...site.app.mcp(site.url)],
     env: { ...process.env, ...env },
     stderr: 'pipe',
   });
@@ -529,15 +630,23 @@ async function untilWorks(mcp, timeout) {
 let browser;
 async function freshBrowser({ restoreSession }) {
   await browser?.close();
-  // Chromium's helper processes can outlive it for a moment and still write into the profile.
+  // The browser's helper processes can outlive it for a moment and still write into the profile.
   await rm(PROFILE, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   if (restoreSession) await setRestoreSession();
   browser = await Browser.start();
   return browser;
 }
 
-/** Chrome's "On startup: Continue where you left off" (session.restore_on_startup = 1). */
+/**
+ * Chrome's "On startup: Continue where you left off" (session.restore_on_startup = 1), or Firefox's
+ * "Open previous windows and tabs" (browser.startup.page = 3).
+ */
 async function setRestoreSession() {
+  if (BROWSER === 'firefox') {
+    await mkdir(PROFILE, { recursive: true });
+    await writeFile(`${PROFILE}/user.js`, 'user_pref("browser.startup.page", 3);\n');
+    return;
+  }
   const file = `${PROFILE}/Default/Preferences`;
   await mkdir(`${PROFILE}/Default`, { recursive: true });
   const prefs = await readFile(file, 'utf8').then(JSON.parse).catch(() => ({}));
@@ -560,7 +669,7 @@ async function describeSession(site) {
 }
 
 /**
- * Logs in through the site, waits for Chromium to write the session to disk, and runs the app's
+ * Logs in through the site, waits for the browser to write the session to disk, and runs the app's
  * tools through ssoxy. Returns the page and the MCP server, still running.
  */
 async function loginAndTools(site, user) {
@@ -651,7 +760,7 @@ async function sessionCookies(site) {
       restartedBrowserLoggedIn: !asked,
     };
     log(`  ${key}: ${JSON.stringify(out[key])}`);
-    check(out[key].afterQuit === 'on disk', `${key}: ${site.session} is not on disk after quitting Chromium`);
+    check(out[key].afterQuit === 'on disk', `${key}: ${site.session} is not on disk after quitting ${Browser.name}`);
   }
   const restored = out.continueWhereYouLeftOff;
   check(
@@ -811,7 +920,7 @@ const outcome = (r) =>
  * and waits for it to end.
  */
 const ssoxyRun = (site, ssoxyArgs, command, env) =>
-  run('ssoxy-cookies', ['run', site.url, '--browser', 'chromium', ...ssoxyArgs, '--', ...command], env);
+  run('ssoxy-cookies', ['run', site.url, '--browser', BROWSER, ...ssoxyArgs, '--', ...command], env);
 
 /**
  * The vault CLI through `ssoxy-cookies run`, with ssoxy's token in VAULT_HEADERS: a read, a write, a list,
@@ -847,7 +956,7 @@ async function vaultCli(site) {
   const loginArgs = ['vault', 'login', '-method=oidc', '-token-only', 'skip_browser=true'];
   const cli = spawn(
     'ssoxy-cookies',
-    ['run', site.url, '--browser', 'chromium', '--env', `VAULT_ADDR=${proxied(site.url)}`, '--env', VAULT_HEADERS, '--', ...loginArgs],
+    ['run', site.url, '--browser', BROWSER, '--env', `VAULT_ADDR=${proxied(site.url)}`, '--env', VAULT_HEADERS, '--', ...loginArgs],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   );
   let stdout = '';

@@ -121,7 +121,8 @@ before anything reaches the site.
 ### Leaking cookie values
 
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the
-  `Cookie` type leaves the value out, and logs name cookies only.
+  `Cookie` type leaves the value out, and logs name cookies only. The one copy on disk is the
+  moment a Firefox read copies Firefox's own database (see [Firefox](#firefox)).
 - The cookie jar lives in memory for one run. Apart from the extension method's setup
   ([below](#the-extension-method)), the only files ssoxy writes are in the OS cache directory: a
   timestamp per site, used to open the login page once, and empty lock files, one per site for its
@@ -191,18 +192,26 @@ What can still see the copy during the moment it sits on the clipboard:
 ssoxy has the operating system check the site's TLS certificate (rustls with
 [rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier): the Windows and
 macOS certificate APIs, or the system CA bundle on Linux), so a corporate TLS-inspection proxy
-that installs its own CA keeps working. It honours `HTTPS_PROXY` and `NO_PROXY`.
+that installs its own CA keeps working. It honours `HTTPS_PROXY` and `NO_PROXY`, and the proxy set
+in Windows Settings or macOS System Settings;
+[company machines](docs/company-machines.md#proxies-and-tls-inspection) lists what it doesn't
+support.
 
 ## Windows App-Bound Encryption
 
-Chrome 127 and later encrypt cookies on Windows with a key that only Chrome's elevation
-service can unwrap. `rookie-cookies` gets that key by enabling `SeDebugPrivilege` and
-impersonating SYSTEM with a token taken from `lsass.exe` or `winlogon.exe`. That needs an
-elevated process, and endpoint security products flag it.
+Chrome 127 and later, and Edge, encrypt cookies on Windows with a key that only the browser's
+elevation service unwraps
+([Google](https://security.googleblog.com/2024/07/improving-security-of-chrome-cookies-on.html)).
+`rookie-cookies` gets that key by starting a browser of its own and injecting code into it that
+calls the elevation service. That runs as the user, without elevation, but infostealers do the
+same and security products flag it: Microsoft Defender has quarantined the library's Python module
+([rookie-cookies#82](https://github.com/teng-lin/rookie-cookies/pull/82)).
 
-ssoxy builds `rookie-cookies` without its `appbound` feature, so the default binary does not
-contain that code at all. To opt in, build ssoxy with its `app-bound` feature
-(`cargo install ... --features app-bound`) and run it from an elevated terminal.
+ssoxy builds `rookie-cookies` without its `appbound` feature, so the release binaries do not
+contain that code at all. To opt in, build `ssoxy-cookies` with its `app-bound` feature
+(`cargo install ... --features app-bound`). ssoxy never asks `rookie-cookies` for its elevated
+fallback, which impersonates SYSTEM. What Microsoft Defender did with both builds is in
+[company machines](docs/company-machines.md#app-bound-encryption).
 
 ## The extension method
 
@@ -217,11 +226,27 @@ other methods:
   `%LOCALAPPDATA%\ssoxy\<browser>` with an `HKCU\Software\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy`
   key that points to it. `ssoxy-extension uninstall` removes them, and the folders `install`
   made for them once they are empty. It leaves the empty `ssoxy` folder, and on macOS and Linux
-  a browser vendor's folder such as `BraveSoftware` when `install` had to create it.
+  a browser vendor's folder such as `BraveSoftware` when `install` had to create it. On Linux, when
+  a browser's Flathub Flatpak is installed, `install` also writes the manifest to its
+  `~/.var/app/<app ID>/config/<profile>/NativeMessagingHosts`.
+- `ssoxy-extension install --system`, run as an administrator, registers the host for every user:
+  the manifest goes to `C:\Program Files\ssoxy\<browser>\NativeMessagingHosts` with an
+  `HKLM\SOFTWARE\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy` key on Windows, to
+  `/Library/Google/Chrome`, `/Library/Microsoft/Edge` or `/Library/Application Support/Chromium`
+  on macOS, and to `/etc/opt/chrome`, `/etc/opt/edge` or `/etc/chromium` on Linux, the last two
+  shared by Brave and Chromium. On macOS and Linux the manifest is 0644 and the folders `install`
+  creates are 0755. Every user's browser then starts the program the manifest names, so that
+  program has to be somewhere only administrators can change; `install --system` warns when it
+  isn't ([company machines](docs/company-machines.md#a-machine-wide-native-messaging-host)).
 - While the browser runs with the extension, the host listens on a Unix socket in a 0700
   `ssoxy-extension` directory under `/run/user/<uid>` or the cache directory, or on a named pipe
   whose ACL names only the current user. Before it sends anything, `run` checks that the host on
-  the socket runs as the current user, or that the pipe belongs to them.
+  the socket runs as the current user, or that the pipe belongs to them. A snap browser's host
+  listens in the snap's runtime folder, `/run/user/<uid>/snap.<snap>`, and a Flatpak browser's in
+  `/run/user/<uid>/.flatpak/<app ID>/xdg-run`. `run` looks only in those of the browsers ssoxy
+  supports (the `chromium` and `brave` snaps, and the `com.google.Chrome`, `com.microsoft.Edge`,
+  `com.brave.Browser` and `org.chromium.Chromium` Flatpaks): any other snap or Flatpak app runs as
+  the same user, so it could listen in its own folder and pass the same-user check.
 - The host gives the cookies of the sites allowed in the extension's popup to any process of the
   same user that connects. On Windows that goes around App-Bound Encryption
   ([above](#windows-app-bound-encryption)) for those sites. On Linux and macOS such a process can
@@ -241,6 +266,28 @@ other methods:
   software commonly used it to load extensions
   ([announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY/m/S0ET5wPjCAAJ)).
   A store listing would close this gap.
+
+## Firefox
+
+Firefox keeps its cookies unencrypted in the profile: the persistent ones in `cookies.sqlite`, the
+session-only ones in its session store (`sessionstore-backups/recovery.jsonlz4`, compressed JSON).
+Any program running as you can read both, with no key, no prompt and no elevation, on every OS,
+whether ssoxy is installed or not. So `ssoxy-cookies --browser firefox` unlocks nothing: no
+Keychain prompt on macOS, no secret service on Linux, no App-Bound Encryption on Windows. What
+protects these cookies at rest is your OS account and disk encryption. Firefox's Primary Password
+protects saved logins, not cookies.
+
+The session store also outlives the session. After Firefox quits, it still holds the session-only
+cookies, which Firefox drops at its next start unless it restores the previous session, and ssoxy
+keeps sending them until Firefox rewrites the store.
+
+To read the database while Firefox writes to it, `rookie-cookies` copies `cookies.sqlite` and its
+write-ahead log into a new directory in the OS temp directory, reads the copy and deletes it
+([source](https://github.com/teng-lin/rookie-cookies/blob/v0.6.0/rookie-rs/src/common/sqlite.rs#L156-L174)).
+The directory is private to you: mode `0700` on Linux and macOS
+([source](https://github.com/teng-lin/rookie-cookies/blob/v0.6.0/rookie-rs/src/utils.rs#L51-L59)),
+and inside your own temp folder on Windows. If ssoxy is killed during the read, the copy stays
+there until the temp directory is cleaned.
 
 ## macOS Keychain prompts
 

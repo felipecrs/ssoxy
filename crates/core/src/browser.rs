@@ -1,7 +1,7 @@
-//! Where each Chromium browser lives (its executable, user data directory and internal-page
-//! scheme), and opening a page in it. In core, because every method that names a browser with
-//! `--browser` opens its login page there, including the ones that never talk DevTools.
-use crate::config::BrowserKind;
+//! Where each browser lives (its executable, and for the Chromium ones their user data directory and
+//! internal-page scheme), and opening a page in it. In core, because every method that names a
+//! browser with `--browser` opens its login page there, including the ones that never talk DevTools.
+use crate::config::{Browser, BrowserKind};
 use anyhow::{Context, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,8 @@ use url::Url;
 pub const BROWSER_PATH_ENV: &str = "SSOXY_BROWSER_PATH";
 
 /// The browser's executable: `SSOXY_BROWSER_PATH`, else the [`installed`] one.
-pub fn executable(browser: BrowserKind) -> Result<PathBuf> {
+pub fn executable(browser: impl Into<Browser>) -> Result<PathBuf> {
+    let browser = browser.into();
     if let Some(p) = std::env::var_os(BROWSER_PATH_ENV) {
         return Ok(p.into());
     }
@@ -27,13 +28,14 @@ pub fn executable(browser: BrowserKind) -> Result<PathBuf> {
 
 /// The executable of a standard install of the browser: the first of its install locations that
 /// holds one.
-pub fn installed(browser: BrowserKind) -> Option<PathBuf> {
+pub fn installed(browser: impl Into<Browser>) -> Option<PathBuf> {
     install_locations(browser).into_iter().find(|p| p.is_file())
 }
 
 /// Where a standard install of the browser puts its executable on this platform, in the order to
 /// try them.
-fn install_locations(browser: BrowserKind) -> Vec<PathBuf> {
+fn install_locations(browser: impl Into<Browser>) -> Vec<PathBuf> {
+    let browser = browser.into();
     if cfg!(windows) {
         let [program_files, program_files_x86] = program_files();
         // dirs reads LocalAppData as a known folder too.
@@ -44,7 +46,12 @@ fn install_locations(browser: BrowserKind) -> Vec<PathBuf> {
             .collect()
     } else if cfg!(target_os = "macos") {
         let app = mac_app(browser);
-        let rel = format!("{app}.app/Contents/MacOS/{app}");
+        let exe = if browser == Browser::Firefox {
+            "firefox"
+        } else {
+            app
+        };
+        let rel = format!("{app}.app/Contents/MacOS/{exe}");
         [
             Some(PathBuf::from("/Applications")),
             dirs::home_dir().map(|h| h.join("Applications")),
@@ -65,31 +72,37 @@ fn install_locations(browser: BrowserKind) -> Vec<PathBuf> {
 /// an MCP host may pass on only part of the environment, and mcpproxy drops `ProgramFiles(x86)`,
 /// where Edge installs.
 #[cfg(windows)]
-fn program_files() -> [Option<PathBuf>; 2] {
+pub fn program_files() -> [Option<PathBuf>; 2] {
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86};
+    [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86].map(|id| known_folder(&id))
+}
+
+/// A Windows known folder, such as `FOLDERID_ProgramFiles`.
+#[cfg(windows)]
+pub(crate) fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{
-        FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
-    };
-    [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86].map(|id| {
-        // SAFETY: on success Windows hands over a NUL-terminated string, copied once and then
-        // freed the way it was allocated.
-        unsafe {
-            let path = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None).ok()?;
-            let dir = OsString::from_wide(path.as_wide());
-            CoTaskMemFree(Some(path.0.cast()));
-            Some(dir.into())
-        }
-    })
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    // SAFETY: on success Windows hands over a NUL-terminated string, copied once and then freed the
+    // way it was allocated.
+    unsafe {
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let dir = OsString::from_wide(path.as_wide());
+        CoTaskMemFree(Some(path.0.cast()));
+        Some(dir.into())
+    }
 }
 
 #[cfg(not(windows))]
-fn program_files() -> [Option<PathBuf>; 2] {
+pub fn program_files() -> [Option<PathBuf>; 2] {
     [None, None]
 }
 
 /// The browser's executable on Windows, under Program Files or `%LOCALAPPDATA%`.
-pub fn windows_exe(browser: BrowserKind) -> &'static str {
+pub fn windows_exe(browser: impl Into<Browser>) -> &'static str {
+    let Browser::Chromium(browser) = browser.into() else {
+        return r"Mozilla Firefox\firefox.exe";
+    };
     match browser {
         BrowserKind::Chrome => r"Google\Chrome\Application\chrome.exe",
         BrowserKind::Edge => r"Microsoft\Edge\Application\msedge.exe",
@@ -100,7 +113,10 @@ pub fn windows_exe(browser: BrowserKind) -> &'static str {
 }
 
 /// The browser's app bundle name on macOS, as installed in `/Applications`.
-pub fn mac_app(browser: BrowserKind) -> &'static str {
+pub fn mac_app(browser: impl Into<Browser>) -> &'static str {
+    let Browser::Chromium(browser) = browser.into() else {
+        return "Firefox";
+    };
     match browser {
         BrowserKind::Chrome => "Google Chrome",
         BrowserKind::Edge => "Microsoft Edge",
@@ -112,7 +128,10 @@ pub fn mac_app(browser: BrowserKind) -> &'static str {
 
 /// The browser's launchers on `PATH` on Linux. Each is a script that `exec`s the browser, so the
 /// PID of a child started through one is the browser's.
-pub fn linux_launchers(browser: BrowserKind) -> &'static [&'static str] {
+pub fn linux_launchers(browser: impl Into<Browser>) -> &'static [&'static str] {
+    let Browser::Chromium(browser) = browser.into() else {
+        return &["firefox", "firefox-esr"];
+    };
     match browser {
         BrowserKind::Chrome => &["google-chrome", "google-chrome-stable"],
         BrowserKind::Edge => &["microsoft-edge", "microsoft-edge-stable"],
@@ -122,8 +141,14 @@ pub fn linux_launchers(browser: BrowserKind) -> &'static [&'static str] {
     }
 }
 
-/// The browser's default user data directory, or `None` when this user has no data directory.
+/// The browser's user data directory: the one its `UserDataDir` policy sets, else the default.
+/// `None` when this user has no data directory.
 pub fn default_user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
+    crate::policy::user_data_dir(browser).or_else(|| vendor_user_data_dir(browser))
+}
+
+/// Where the browser keeps its profiles when no policy moves them.
+fn vendor_user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
     use BrowserKind::*;
     let (base, rel) = if cfg!(windows) {
         let rel = match browser {
@@ -172,7 +197,7 @@ pub fn scheme(browser: BrowserKind) -> &'static str {
 /// running opens a tab in its window. Falls back to the default browser when `browser` is not where
 /// ssoxy looks for it or does not start (a stale `SSOXY_BROWSER_PATH`), and says so on stderr when
 /// that fails too.
-pub fn open(browser: BrowserKind, url: &Url, profile: Option<&Path>) {
+pub fn open(browser: impl Into<Browser>, url: &Url, profile: Option<&Path>) {
     let mut args = Vec::new();
     if let Some(dir) = profile {
         let mut arg = OsString::from("--user-data-dir=");

@@ -10,6 +10,7 @@ use crate::{
     upstream::{CookieReplayUpstream, Refresh, Upstream},
 };
 use anyhow::{Context, Result, bail};
+use std::io::IsTerminal;
 use std::process::{ExitCode, ExitStatus};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -135,11 +136,15 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     // does not bring, so it stops ssoxy here.
     // With dialogs on, the proxy guides a signed-out user once it runs; this is the notice for a
     // dialog that could not show. A source whose browser is not running yet starts the jar empty
-    // as well, and so does one that reads on the first request instead.
-    if !seeded && !source.read_at_start() {
-        eprintln!("ssoxy: reads the session for {origin} on the first request that needs it");
+    // as well, and so does one that reads on the first request instead, as every shim does: a
+    // `tool --help` through one should read nothing and ask nothing.
+    if !seeded && (args.read_on_request || !source.read_at_start()) {
+        if !args.quiet {
+            eprintln!("ssoxy: reads the session for {origin} on the first request that needs it");
+        }
         let upstream = CookieReplayUpstream::new(target, Vec::new(), source)?
-            .in_state_dir(args.state_dir.clone());
+            .in_state_dir(args.state_dir.clone())
+            .quiet(args.quiet);
         return serve(args, upstream.started(None).await, None).await;
     }
     let mut sign_in = None;
@@ -212,8 +217,9 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
         }
     };
 
-    let mut upstream =
-        CookieReplayUpstream::new(target, seed, source)?.in_state_dir(args.state_dir.clone());
+    let mut upstream = CookieReplayUpstream::new(target, seed, source)?
+        .in_state_dir(args.state_dir.clone())
+        .quiet(args.quiet);
     if let Some(outcome) = startup {
         upstream = upstream.started(Some(outcome)).await;
     }
@@ -223,8 +229,11 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
 /// Start the proxy, spawn the child pointed at it, and wait for it to exit or for a shutdown signal.
 /// With `sign_in`, the user is signed out: the proxy guides them, with that notice for a dialog that
 /// could not show.
-async fn serve<U: Upstream>(args: RunArgs, upstream: U, sign_in: Option<String>) -> Result<u8> {
+async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<String>) -> Result<u8> {
     let _dialogs = ask::CloseOnDrop;
+    // An MCP host talks to its server over a pipe; a person types into a terminal and reads why the
+    // command waits on stderr. A shell completion keeps the terminal as input but hides stderr.
+    args.terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let secret = random_secret();
     let proxy = proxy::start(&args, upstream, secret.clone()).await?;
     if let Some(fallback) = sign_in {
