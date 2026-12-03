@@ -585,7 +585,10 @@ mod tests {
         .unwrap();
         ssoxy.stdin.take().unwrap().write_all(b"\n").unwrap();
         let diag_out = ssoxy.wait_with_output().unwrap();
-        eprintln!("DIAG child stderr: {}", String::from_utf8_lossy(&diag_out.stderr));
+        eprintln!(
+            "DIAG child stderr: {}",
+            String::from_utf8_lossy(&diag_out.stderr)
+        );
         assert_ran(&diag_out);
 
         // The browser may also open a spare connection that never carries a request, and close
