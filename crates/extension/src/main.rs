@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{ProbeArgs, RunArgs};
 use ssoxy_core::run::runtime;
-use ssoxy_extension::{ExtensionSource, HostArgs, install, uninstall};
+use ssoxy_extension::{ExtensionSource, HostArgs, InstallArgs, install, uninstall};
 use std::sync::Arc;
 use url::Url;
 
@@ -30,7 +30,7 @@ enum Command {
     /// Write the ssoxy extension for a browser to load, and register the native messaging host that
     /// browser starts. Run once per browser, and again after an upgrade to update the extension.
     #[command(alias = "install-native-host")]
-    Install(HostArgs),
+    Install(InstallArgs),
     /// Remove a browser's native messaging host registration, and the extension's files once no
     /// browser is registered.
     #[command(alias = "uninstall-native-host")]

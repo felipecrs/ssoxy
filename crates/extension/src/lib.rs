@@ -14,10 +14,12 @@
 pub mod host;
 mod install;
 mod policy;
+#[doc(hidden)]
+pub mod store;
 #[cfg(windows)]
 mod win;
 
-pub use install::{HostArgs, install, uninstall};
+pub use install::{HostArgs, HostBrowser, InstallArgs, install, uninstall};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -27,8 +29,15 @@ use url::Url;
 
 /// The native messaging host name the extension connects to.
 pub const HOST_NAME: &str = "io.github.felipecrs.ssoxy";
-/// Derived from the `key` in `extension/manifest.json`, so it is the same wherever it is loaded.
+/// The ID of the extension loaded unpacked, derived from the `key` in `extension/manifest.json`.
 pub const EXTENSION_ID: &str = "mgdfnbnppokoknjioeopghebffgomfjk";
+/// The extension's ID in the Chrome Web Store, which Chrome, Brave and Chromium add it from.
+// TODO: set to the item's ID once the Chrome Web Store publishes it (docs/web-store.md). Until
+// then `install` writes the extension for the user to load unpacked.
+pub const CHROME_WEB_STORE_ID: Option<&str> = None;
+/// The extension's ID in Edge Add-ons, which Edge adds it from.
+// TODO: set to the product's extension ID once Edge Add-ons publishes it (docs/web-store.md).
+pub const EDGE_ADD_ONS_ID: Option<&str> = None;
 /// Largest message accepted in either direction (what Chrome allows towards a host).
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 
@@ -217,19 +226,21 @@ fn policy_blocks(host: &str) -> Option<Blocked> {
         .iter()
         .map(|b| {
             let p = ssoxy_core::policy::Policies::read(b.kind());
-            (b.kind().name(), policy::blocked_host(&p, host))
+            let id = b.extension_id(false);
+            (b.kind().name(), id, policy::blocked_host(&p, host, id))
         })
         .collect();
     blocked(host, &rules)
 }
 
-/// [`policy_blocks`] from each registered browser's name and the rule that blocks `host` there.
-fn blocked(host: &str, rules: &[(&str, Option<String>)]) -> Option<Blocked> {
+/// [`policy_blocks`] from each registered browser's name, the extension's ID there, and the rule
+/// that blocks `host` there.
+fn blocked(host: &str, rules: &[(&str, &str, Option<String>)]) -> Option<Blocked> {
     let blocking: Vec<_> = rules
         .iter()
-        .filter_map(|(name, why)| Some((name, why.as_ref()?)))
+        .filter_map(|(name, id, why)| Some((name, id, why.as_ref()?)))
         .collect();
-    let (name, why) = blocking.first()?;
+    let (name, id, why) = blocking.first()?;
     let everywhere = blocking.len() == rules.len();
     let lead = if everywhere {
         "your organization".to_owned()
@@ -240,8 +251,8 @@ fn blocked(host: &str, rules: &[(&str, Option<String>)]) -> Option<Blocked> {
         everywhere,
         why: format!(
             "{lead} keeps browser extensions away from {host}: {name}'s {why}. IT can exempt the \
-             ssoxy extension by adding {host} to runtime_allowed_hosts, or by giving \
-             {EXTENSION_ID} an ExtensionSettings entry of its own. See {}",
+             ssoxy extension by adding {host} to runtime_allowed_hosts, or by giving {id} an \
+             ExtensionSettings entry of its own. See {}",
             policy::DOC
         ),
     })
@@ -258,8 +269,8 @@ fn not_connected(e: io::Error) -> anyhow::Error {
             .collect();
         return anyhow::anyhow!(
             "the ssoxy native messaging host is not installed. Run `ssoxy-extension install \
-             --browser <{}>` once, load the extension it writes into the browser as it says, then \
-             try again ({e})",
+             --browser <{}>` once, add the extension to the browser as it says, then try again \
+             ({e})",
             browsers.join("|")
         );
     }
@@ -290,7 +301,10 @@ fn not_connected(e: io::Error) -> anyhow::Error {
         .iter()
         .map(|&b| (b, ssoxy_core::policy::Policies::read(b.kind())))
         .collect();
-    let problems: Vec<_> = read.iter().map(|(b, p)| b.policy_problems(p)).collect();
+    let problems: Vec<_> = read
+        .iter()
+        .map(|(b, p)| b.policy_problems(p, false))
+        .collect();
     let blocked = match policy_verdict(&unreachable, &problems) {
         Ok(blocked) => blocked,
         Err(cause) => return anyhow::anyhow!("{cause}"),
@@ -625,10 +639,22 @@ mod tests {
     #[test]
     fn blames_a_blocking_policy_alone_only_when_every_browser_has_it() {
         let rule = || Some("runtime_blocked_hosts lists *.example.com".to_owned());
-        let all = blocked("ci.example.com", &[("Chrome", rule()), ("Edge", rule())]).unwrap();
+        let all = blocked(
+            "ci.example.com",
+            &[
+                ("Chrome", EXTENSION_ID, rule()),
+                ("Edge", EXTENSION_ID, rule()),
+            ],
+        )
+        .unwrap();
         assert!(all.everywhere);
         assert!(all.why.starts_with("your organization keeps browser extensions away from ci.example.com: Chrome's runtime_blocked_hosts"), "{}", all.why);
-        let some = blocked("ci.example.com", &[("Chrome", None), ("Edge", rule())]).unwrap();
+        let some = blocked(
+            "ci.example.com",
+            &[("Chrome", EXTENSION_ID, None), ("Edge", "edgeid", rule())],
+        )
+        .unwrap();
+        assert!(some.why.contains("by giving edgeid an"), "{}", some.why);
         assert!(!some.everywhere);
         assert!(
             some.why
@@ -636,7 +662,10 @@ mod tests {
             "{}",
             some.why
         );
-        assert_eq!(blocked("ci.example.com", &[("Chrome", None)]), None);
+        assert_eq!(
+            blocked("ci.example.com", &[("Chrome", EXTENSION_ID, None)]),
+            None
+        );
         assert_eq!(blocked("ci.example.com", &[]), None);
     }
 

@@ -4,7 +4,6 @@ use std::{
     ffi::{OsStr, c_void},
     io,
     os::windows::{ffi::OsStrExt, io::AsRawHandle},
-    path::Path,
     ptr,
 };
 use windows_sys::Win32::{
@@ -159,16 +158,22 @@ fn hive(machine: bool) -> HKEY {
     }
 }
 
-/// Sets `HKCU\<subkey>`, or `HKLM\<subkey>` for the whole machine (created if needed), to the
-/// manifest path, as the browser expects.
-pub fn set_registry(machine: bool, subkey: &str, manifest: &Path) -> io::Result<()> {
-    let value = wide(manifest);
-    // SAFETY: both strings are NUL-terminated; the size is in bytes, terminator included.
+/// Sets the value `name` (the default value if `None`) of `HKCU\<subkey>`, or of `HKLM\<subkey>`
+/// for the whole machine, creating the key if needed.
+pub fn set_registry(
+    machine: bool,
+    subkey: &str,
+    name: Option<&str>,
+    value: impl AsRef<OsStr>,
+) -> io::Result<()> {
+    let value = wide(value);
+    let name = name.map(wide);
+    // SAFETY: the strings are NUL-terminated; the size is in bytes, terminator included.
     check(unsafe {
         RegSetKeyValueW(
             hive(machine),
             wide(subkey).as_ptr(),
-            ptr::null(),
+            name.as_ref().map_or(ptr::null(), |n| n.as_ptr()),
             REG_SZ,
             value.as_ptr().cast(),
             (value.len() * 2) as u32,

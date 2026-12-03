@@ -1,7 +1,7 @@
 //! What a browser's enterprise policies block for the ssoxy extension, and the change that would
 //! allow it, following Chromium's own rules, which Edge and Brave share. The policies are defined in
 //! <https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/>.
-use crate::{EXTENSION_ID, HOST_NAME};
+use crate::HOST_NAME;
 use serde_json::{Map, Value};
 use ssoxy_core::policy::Policies;
 
@@ -32,13 +32,13 @@ enum Mode {
 
 type Entry = Option<Map<String, Value>>;
 
-/// The `ExtensionSettings` entries that apply: the one naming the ID (keys can list several IDs,
+/// The `ExtensionSettings` entries that apply: the one naming `id` (keys can list several IDs,
 /// comma-separated) and the default, `*`.
-fn settings(p: &Policies) -> (Entry, Entry) {
+fn settings(p: &Policies, id: &str) -> (Entry, Entry) {
     let all = p.dict("ExtensionSettings").unwrap_or_default();
     let ours = all
         .iter()
-        .find(|(k, _)| k.split(',').any(|id| id.trim() == EXTENSION_ID))
+        .find(|(k, _)| k.split(',').any(|k| k.trim() == id))
         .and_then(|(_, v)| v.as_object().cloned());
     (ours, all.get("*").and_then(Value::as_object).cloned())
 }
@@ -67,26 +67,23 @@ fn default_block(p: &Policies, star: Option<&Map<String, Value>>) -> Option<Stri
 
 /// The ID's own installation mode, `None` when no policy names it. Chromium applies the allowlist,
 /// then the blocklist, then the forcelist, then `ExtensionSettings`.
-fn own_mode(p: &Policies, ours: Option<&Map<String, Value>>) -> Option<Mode> {
+fn own_mode(p: &Policies, ours: Option<&Map<String, Value>>, id: &str) -> Option<Mode> {
     let mut mode = None;
-    if p.list("ExtensionInstallAllowlist").contains(&EXTENSION_ID) {
+    if p.list("ExtensionInstallAllowlist").contains(&id) {
         mode = Some(Mode::Allowed);
     }
-    if p.list("ExtensionInstallBlocklist").contains(&EXTENSION_ID) {
+    if p.list("ExtensionInstallBlocklist").contains(&id) {
         mode = Some(Mode::Blocked(format!(
-            "ExtensionInstallBlocklist contains {EXTENSION_ID}"
+            "ExtensionInstallBlocklist contains {id}"
         )));
     }
     let forced = p.list("ExtensionInstallForcelist");
-    if forced
-        .iter()
-        .any(|e| e.split(';').next() == Some(EXTENSION_ID))
-    {
+    if forced.iter().any(|e| e.split(';').next() == Some(id)) {
         mode = Some(Mode::Forced);
     }
     match installation_mode(ours) {
         Some(m @ ("blocked" | "removed")) => Some(Mode::Blocked(format!(
-            "ExtensionSettings sets \"installation_mode\": \"{m}\" for {EXTENSION_ID}"
+            "ExtensionSettings sets \"installation_mode\": \"{m}\" for {id}"
         ))),
         Some("force_installed" | "normal_installed") => Some(Mode::Forced),
         Some(_) => Some(Mode::Allowed),
@@ -96,18 +93,19 @@ fn own_mode(p: &Policies, ours: Option<&Map<String, Value>>) -> Option<Mode> {
 
 /// Whether any policy names the ID. If one does, the ID inherits only `installation_mode` from
 /// `ExtensionSettings`' `*` entry, not its hosts or permissions (the policy's description).
-fn named(p: &Policies, ours: Option<&Map<String, Value>>) -> bool {
-    ours.is_some() || own_mode(p, None).is_some()
+fn named(p: &Policies, ours: Option<&Map<String, Value>>, id: &str) -> bool {
+    ours.is_some() || own_mode(p, None, id).is_some()
 }
 
-/// A field of the `ExtensionSettings` entry that applies to the extension.
+/// A field of the `ExtensionSettings` entry that applies to the extension `id`.
 fn field<'a>(
     p: &Policies,
     ours: Option<&'a Map<String, Value>>,
     star: Option<&'a Map<String, Value>>,
+    id: &str,
     name: &str,
 ) -> Vec<&'a str> {
-    let entry = if named(p, ours) { ours } else { star };
+    let entry = if named(p, ours, id) { ours } else { star };
     entry
         .and_then(|e| e.get(name)?.as_array())
         .into_iter()
@@ -116,28 +114,56 @@ fn field<'a>(
         .collect()
 }
 
-/// What `browser`'s policies block for the extension, one sentence each, naming the policy and the
-/// change that would allow it. `system_host` says whether a machine-wide host is registered.
-pub(crate) fn problems(p: &Policies, browser: &str, system_host: bool) -> Vec<String> {
+/// What `browser`'s policies block for the extension `id`, one sentence each, naming the policy and
+/// the change that would allow it. `store` is the extension's page in the store `install` has the
+/// browser add it from, `None` when it is loaded unpacked. `system_host` says whether a
+/// machine-wide host is registered.
+pub(crate) fn problems(
+    p: &Policies,
+    browser: &str,
+    system_host: bool,
+    id: &str,
+    store: Option<&str>,
+) -> Vec<String> {
     let mut out = Vec::new();
-    let (ours, star) = settings(p);
-    let mode = own_mode(p, ours.as_ref());
+    let (ours, star) = settings(p, id);
+    let mode = own_mode(p, ours.as_ref(), id);
     if let Some(Mode::Blocked(why)) = &mode {
         out.push(format!(
             "{browser}'s policy blocks the ssoxy extension ({why}). IT can allow it by putting \
-             {EXTENSION_ID} on ExtensionInstallAllowlist and off ExtensionInstallBlocklist, or \
-             setting its \"installation_mode\" to \"allowed\" in ExtensionSettings."
+             {id} on ExtensionInstallAllowlist and off ExtensionInstallBlocklist, or setting its \
+             \"installation_mode\" to \"allowed\" in ExtensionSettings."
         ));
     }
     let forced = mode == Some(Mode::Forced);
-    // Chromium refuses every unpacked load when extensions are blocked by default, allowlisted
-    // or not: it cannot know the ID before loading
-    // (https://chromium.googlesource.com/chromium/src/+/main/extensions/browser/unpacked_installer.cc).
-    if !forced && let Some(why) = default_block(p, star.as_ref()) {
-        out.push(format!(
+    let blocked_by_default = default_block(p, star.as_ref()).filter(|_| !forced);
+    match (blocked_by_default, store) {
+        // Chromium refuses every unpacked load when extensions are blocked by default, allowlisted
+        // or not: it cannot know the ID before loading
+        // (https://chromium.googlesource.com/chromium/src/+/main/extensions/browser/unpacked_installer.cc).
+        (Some(why), None) => out.push(format!(
             "{browser}'s policy blocks extensions by default ({why}), and then {browser} loads no \
              unpacked extension, even one on ExtensionInstallAllowlist. Only a packed copy that IT \
              force-installs would load; see {DOC}."
+        )),
+        (Some(why), Some(_)) if mode.is_none() => out.push(format!(
+            "{browser}'s policy blocks extensions by default ({why}). IT can allow the ssoxy \
+             extension by putting {id} on ExtensionInstallAllowlist, or setting its \
+             \"installation_mode\" to \"allowed\" in ExtensionSettings."
+        )),
+        _ => {}
+    }
+    // The browser reads no registry key or External Extensions folder under this policy
+    // (`ExternalProviderImpl::CreateExternalProviders` in
+    // https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/external_provider_impl.cc).
+    if let Some(page) = store
+        && !forced
+        && p.bool("BlockExternalExtensions") == Some(true)
+    {
+        out.push(format!(
+            "{browser}'s policy keeps other programs from adding extensions \
+             (BlockExternalExtensions), so ssoxy can't have {browser} add its extension. Add it \
+             from {page} instead."
         ));
     }
     // `ExtensionSettings`' `*` entry wins over the legacy policy, as in `default_block`.
@@ -159,19 +185,22 @@ pub(crate) fn problems(p: &Policies, browser: &str, system_host: bool) -> Vec<St
             types.join(", ")
         ));
     }
-    let blocked: Vec<_> = field(p, ours.as_ref(), star.as_ref(), "blocked_permissions")
+    let blocked: Vec<_> = field(p, ours.as_ref(), star.as_ref(), id, "blocked_permissions")
         .into_iter()
         .filter(|b| permissions().iter().any(|p| p == b))
         .collect();
     if !blocked.is_empty() {
         out.push(format!(
             "{browser}'s policy blocks the {} permission the ssoxy extension needs \
-             (blocked_permissions in ExtensionSettings). IT can give {EXTENSION_ID} an \
-             ExtensionSettings entry of its own without them.",
+             (blocked_permissions in ExtensionSettings). IT can give {id} an ExtensionSettings \
+             entry of its own without them.",
             blocked.join(" and ")
         ));
     }
-    if !forced && let Some(why) = developer_mode_off(p) {
+    if !forced
+        && store.is_none()
+        && let Some(why) = developer_mode_off(p)
+    {
         out.push(format!(
             "{browser}'s policy turns off Developer mode ({why}), which loading the extension \
              unpacked needs, and {browser} disables an unpacked extension already loaded. IT can \
@@ -218,10 +247,10 @@ fn developer_mode_off(p: &Policies) -> Option<String> {
 
 /// The policy that keeps the extension from `host`'s cookies, if one does: `runtime_blocked_hosts`
 /// without a `runtime_allowed_hosts` exception.
-pub(crate) fn blocked_host(p: &Policies, host: &str) -> Option<String> {
-    let (ours, star) = settings(p);
+pub(crate) fn blocked_host(p: &Policies, host: &str, id: &str) -> Option<String> {
+    let (ours, star) = settings(p, id);
     let matches = |name| {
-        field(p, ours.as_ref(), star.as_ref(), name)
+        field(p, ours.as_ref(), star.as_ref(), id, name)
             .into_iter()
             .find(|pattern| host_matches(pattern, host))
     };
@@ -229,8 +258,8 @@ pub(crate) fn blocked_host(p: &Policies, host: &str) -> Option<String> {
     if matches("runtime_allowed_hosts").is_some() {
         return None;
     }
-    let scope = if named(p, ours.as_ref()) {
-        EXTENSION_ID
+    let scope = if named(p, ours.as_ref(), id) {
+        id
     } else {
         "\"*\""
     };
@@ -274,21 +303,30 @@ fn host_matches(pattern: &str, host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EXTENSION_ID;
     use serde_json::json;
+
+    fn unpacked(p: &Policies, system_host: bool) -> Vec<String> {
+        problems(p, "Chrome", system_host, EXTENSION_ID, None)
+    }
+
+    fn blocked_host_of(p: &Policies, host: &str) -> Option<String> {
+        blocked_host(p, host, EXTENSION_ID)
+    }
 
     fn policies(v: Value) -> Policies {
         Policies::from(v.as_object().unwrap().clone())
     }
 
     fn says(p: Value, needle: &str) -> bool {
-        problems(&policies(p), "Chrome", false)
+        unpacked(&policies(p), false)
             .iter()
             .any(|m| m.contains(needle))
     }
 
     #[test]
     fn no_policies_block_nothing() {
-        assert!(problems(&policies(json!({})), "Chrome", false).is_empty());
+        assert!(unpacked(&policies(json!({})), false).is_empty());
     }
 
     #[test]
@@ -307,20 +345,47 @@ mod tests {
             "ExtensionInstallBlocklist": ["*"],
             "ExtensionSettings": {"*": {"installation_mode": "allowed"}},
         });
-        assert!(problems(&policies(lifted), "Chrome", false).is_empty());
+        assert!(unpacked(&policies(lifted), false).is_empty());
         let forced = json!({
             "ExtensionInstallBlocklist": ["*"],
             "ExtensionDeveloperModeSettings": 1,
             "ExtensionInstallForcelist": [format!("{EXTENSION_ID};https://example.com/u.xml")],
         });
-        assert!(problems(&policies(forced), "Chrome", false).is_empty());
+        assert!(unpacked(&policies(forced), false).is_empty());
         let requests = json!({"CloudExtensionRequestEnabled": true});
         assert!(says(requests, "CloudExtensionRequestEnabled is true"));
         let lifted = json!({
             "CloudExtensionRequestEnabled": true,
             "ExtensionSettings": {"*": {"installation_mode": "allowed"}},
         });
-        assert!(problems(&policies(lifted), "Chrome", false).is_empty());
+        assert!(unpacked(&policies(lifted), false).is_empty());
+    }
+
+    #[test]
+    fn from_the_store_the_allowlist_gets_past_a_default_block() {
+        let store = |p: Value| {
+            let page = Some("https://store.example/x");
+            problems(&policies(p), "Chrome", false, "storeid", page)
+        };
+        let blocked = store(json!({"ExtensionInstallBlocklist": ["*"]}));
+        assert!(
+            blocked[0].contains("putting storeid on ExtensionInstallAllowlist"),
+            "{blocked:?}"
+        );
+        let allowed = json!({
+            "ExtensionInstallBlocklist": ["*"],
+            "ExtensionInstallAllowlist": ["storeid"],
+        });
+        assert!(store(allowed).is_empty());
+        assert!(store(json!({"ExtensionDeveloperModeSettings": 1})).is_empty());
+        let external = store(json!({"BlockExternalExtensions": true}));
+        assert!(
+            external[0].contains("Add it from https://store.example/x instead"),
+            "{external:?}"
+        );
+        // A policy naming the unpacked ID says nothing about the store's.
+        assert!(store(json!({"ExtensionInstallBlocklist": [EXTENSION_ID]})).is_empty());
+        assert!(unpacked(&policies(json!({"BlockExternalExtensions": true})), false).is_empty());
     }
 
     #[test]
@@ -334,7 +399,7 @@ mod tests {
             "ExtensionInstallBlocklist": [EXTENSION_ID],
             "ExtensionSettings": {format!("abc,{EXTENSION_ID}"): {"installation_mode": "allowed"}},
         });
-        assert!(problems(&policies(settings), "Chrome", false).is_empty());
+        assert!(unpacked(&policies(settings), false).is_empty());
     }
 
     #[test]
@@ -348,7 +413,7 @@ mod tests {
             "DeveloperToolsAvailability is 2"
         ));
         let allowed = json!({"DeveloperToolsAvailability": 2, "ExtensionDeveloperModeSettings": 0});
-        assert!(problems(&policies(allowed), "Chrome", false).is_empty());
+        assert!(unpacked(&policies(allowed), false).is_empty());
     }
 
     #[test]
@@ -361,10 +426,10 @@ mod tests {
             "NativeMessagingBlocklist": ["*"],
             "NativeMessagingAllowlist": [HOST_NAME],
         });
-        assert!(problems(&policies(allowed), "Chrome", false).is_empty());
+        assert!(unpacked(&policies(allowed), false).is_empty());
         let user = json!({"NativeMessagingUserLevelHosts": 0});
         assert!(says(user.clone(), "--browser chrome --system"));
-        assert!(problems(&policies(user), "Chrome", true).is_empty());
+        assert!(unpacked(&policies(user), true).is_empty());
     }
 
     #[test]
@@ -378,7 +443,7 @@ mod tests {
             "ExtensionAllowedTypes": ["theme"],
             "ExtensionSettings": {"*": {"allowed_types": ["extension"]}},
         });
-        assert!(problems(&policies(star_allows), "Chrome", false).is_empty());
+        assert!(unpacked(&policies(star_allows), false).is_empty());
         let star_blocks = json!({
             "ExtensionAllowedTypes": ["extension"],
             "ExtensionSettings": {"*": {"allowed_types": ["theme"]}},
@@ -395,7 +460,7 @@ mod tests {
             "ExtensionInstallAllowlist": [EXTENSION_ID],
             "ExtensionSettings": {"*": {"blocked_permissions": ["cookies"]}},
         });
-        assert!(problems(&policies(named), "Chrome", false).is_empty());
+        assert!(unpacked(&policies(named), false).is_empty());
     }
 
     #[test]
@@ -405,18 +470,18 @@ mod tests {
             "runtime_allowed_hosts": ["*://wiki.corp.example"],
         }}}));
         assert!(
-            blocked_host(&p, "ci.corp.example")
+            blocked_host_of(&p, "ci.corp.example")
                 .unwrap()
                 .contains("*://*.corp.example")
         );
-        assert!(blocked_host(&p, "corp.example").is_some());
-        assert!(blocked_host(&p, "wiki.corp.example").is_none());
-        assert!(blocked_host(&p, "notcorp.example").is_none());
+        assert!(blocked_host_of(&p, "corp.example").is_some());
+        assert!(blocked_host_of(&p, "wiki.corp.example").is_none());
+        assert!(blocked_host_of(&p, "notcorp.example").is_none());
         let exempt = policies(json!({
             "ExtensionInstallAllowlist": [EXTENSION_ID],
             "ExtensionSettings": {"*": {"runtime_blocked_hosts": ["<all_urls>"]}},
         }));
-        assert!(blocked_host(&exempt, "ci.corp.example").is_none());
+        assert!(blocked_host_of(&exempt, "ci.corp.example").is_none());
     }
 
     #[test]

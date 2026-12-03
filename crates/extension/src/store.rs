@@ -1,0 +1,153 @@
+//! Adding the extension from its store. `install` writes an external extension entry for the
+//! browser, which names the extension's ID and the store's update URL: a key under `HKCU` on
+//! Windows, a JSON file in the browser's user data folder on macOS and Linux. The browser then
+//! downloads the extension from the store. On Windows and macOS it adds it disabled and asks the
+//! user to enable it; on Linux it enables it without asking
+//! ([Chrome](https://developer.chrome.com/docs/extensions/how-to/distribute/install-extensions),
+//! [Edge](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/alternate-distribution-options)).
+//! When the entry goes away, the browser removes the extension the next time it starts. When the
+//! user removes the extension, the browser ignores the entry from then on, until the user adds the
+//! extension from the store themselves.
+use crate::install::HostBrowser;
+use crate::{CHROME_WEB_STORE_ID, EDGE_ADD_ONS_ID};
+use anyhow::Result;
+#[cfg(unix)]
+use std::path::PathBuf;
+
+const CHROME_WEB_STORE: &str = "https://clients2.google.com/service/update2/crx";
+const EDGE_ADD_ONS: &str = "https://edge.microsoft.com/extensionwebstorebase/v1/crx";
+
+impl HostBrowser {
+    /// The extension's ID in the store this browser adds it from, once it is listed there.
+    pub fn store_id(self) -> Option<&'static str> {
+        match self {
+            Self::Edge => EDGE_ADD_ONS_ID,
+            Self::Chrome | Self::Brave | Self::Chromium => CHROME_WEB_STORE_ID,
+        }
+    }
+
+    pub(crate) fn store_name(self) -> &'static str {
+        match self {
+            Self::Edge => "Edge Add-ons",
+            Self::Chrome | Self::Brave | Self::Chromium => "the Chrome Web Store",
+        }
+    }
+
+    /// The extension's page in the store, where the user can add it by hand.
+    pub(crate) fn store_page(self, id: &str) -> String {
+        match self {
+            Self::Edge => format!("https://microsoftedge.microsoft.com/addons/detail/{id}"),
+            Self::Chrome | Self::Brave | Self::Chromium => {
+                format!("https://chromewebstore.google.com/detail/{id}")
+            }
+        }
+    }
+
+    fn update_url(self) -> &'static str {
+        match self {
+            Self::Edge => EDGE_ADD_ONS,
+            Self::Chrome | Self::Brave | Self::Chromium => CHROME_WEB_STORE,
+        }
+    }
+
+    /// The registry key of the entry for `id`, under `HKCU`. Chrome, Brave and Chromium all read
+    /// Google's: Chromium names it in `external_registry_loader_win.cc`.
+    #[cfg(windows)]
+    pub(crate) fn entry_key(self, id: &str) -> String {
+        let vendor = match self {
+            Self::Edge => r"Microsoft\Edge",
+            Self::Chrome | Self::Brave | Self::Chromium => r"Google\Chrome",
+        };
+        format!(r"Software\{vendor}\Extensions\{id}")
+    }
+
+    /// The entry files for `id`, in the browser's user data folder and its Flatpak's. Google Chrome
+    /// on Linux reads entries only from folders root owns, so it has none.
+    #[cfg(unix)]
+    fn entry_files(self, id: &str) -> Vec<PathBuf> {
+        if cfg!(target_os = "linux") && self == Self::Chrome {
+            return Vec::new();
+        }
+        let dirs = ssoxy_core::browser::default_user_data_dir(self.kind()).into_iter();
+        #[cfg(target_os = "linux")]
+        let dirs = dirs.chain(self.flatpak_profile());
+        dirs.map(|d| d.join("External Extensions").join(format!("{id}.json")))
+            .collect()
+    }
+}
+
+/// Writes the entry that has `browser` add the extension `id` from its store, and says where.
+/// Empty when the browser takes no entry from this user.
+pub fn add(browser: HostBrowser, id: &str) -> Result<Vec<String>> {
+    #[cfg(windows)]
+    {
+        use anyhow::Context;
+        let key = browser.entry_key(id);
+        crate::win::set_registry(false, &key, Some("update_url"), browser.update_url())
+            .with_context(|| format!(r"setting HKCU\{key}"))?;
+        Ok(vec![format!(r"HKCU\{key}")])
+    }
+    #[cfg(unix)]
+    {
+        let entry = serde_json::json!({ "external_update_url": browser.update_url() });
+        let files = browser.entry_files(id);
+        for f in &files {
+            crate::install::write(f, format!("{entry:#}\n"), false)?;
+        }
+        Ok(files.iter().map(|f| f.display().to_string()).collect())
+    }
+}
+
+/// Removes the entry [`add`] wrote, if there is one.
+pub fn remove(browser: HostBrowser, id: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use anyhow::Context;
+        let key = browser.entry_key(id);
+        crate::win::delete_registry(false, &key).with_context(|| format!(r"removing HKCU\{key}"))
+    }
+    #[cfg(unix)]
+    {
+        for f in browser.entry_files(id) {
+            crate::install::remove(&f)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_browser_adds_the_extension_from_its_own_store() {
+        assert_eq!(HostBrowser::Edge.update_url(), EDGE_ADD_ONS);
+        for b in [
+            HostBrowser::Chrome,
+            HostBrowser::Brave,
+            HostBrowser::Chromium,
+        ] {
+            assert_eq!(b.update_url(), CHROME_WEB_STORE);
+            assert_eq!(b.store_id(), CHROME_WEB_STORE_ID);
+        }
+        #[cfg(windows)]
+        {
+            let id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+            assert_eq!(
+                HostBrowser::Brave.entry_key(id),
+                format!(r"Software\Google\Chrome\Extensions\{id}")
+            );
+            assert_eq!(
+                HostBrowser::Edge.entry_key(id),
+                format!(r"Software\Microsoft\Edge\Extensions\{id}")
+            );
+        }
+        #[cfg(target_os = "linux")]
+        assert!(HostBrowser::Chrome.entry_files("x").is_empty());
+        #[cfg(target_os = "macos")]
+        assert!(
+            HostBrowser::Chrome.entry_files("x")[0]
+                .ends_with("Google/Chrome/External Extensions/x.json")
+        );
+    }
+}
