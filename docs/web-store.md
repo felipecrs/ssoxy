@@ -5,17 +5,17 @@ the Chrome Web Store and Edge Add-ons as described here.
 
 ## The package
 
-Each tagged release attaches `ssoxy-extension-store.zip`: the extension folder with the `key` field
+Each tagged release attaches `ssoxy-web-store.zip`: the extension folder with the `key` field
 taken out of `manifest.json`, which the stores refuse in a new item's package
 ([Chrome Web Store](https://github.com/clerk/javascript/issues/5532),
 [Edge Add-ons](https://github.com/microsoft/MicrosoftEdge-Extensions/issues/41)). The `extension`
-job in `.github/workflows/ci.yaml` builds it, and attests it like the other archives. Run the
-workflow by hand (Actions, CI, Run workflow) to get the zip as a workflow artifact without a
-release.
+job in `.github/workflows/ci.yaml` builds it. Run the workflow by hand (Actions, CI, Run workflow)
+to get the zip as the `web-store` workflow artifact without a release. Its name contains no
+method's name, since mise's `matching` option looks for a substring of the asset names (ADR 0007).
 
 The stores refuse a version they already have, so bump `version` in `manifest.json` whenever the
-extension's files change. A release publishes the extension only when that version differs from the
-previous release's.
+extension's files change: a release that changes them without a new version fails. A release
+publishes the extension only when its version differs from the previous release's.
 
 ## Extension IDs
 
@@ -36,21 +36,30 @@ store gives its item an ID of its own, unless the first upload says otherwise:
   `allowed_origins`
   ([Edge docs](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
 
-## The first upload, by hand
+The native messaging host answers only the IDs in its `allowed_origins`, so a store's copy of the
+extension reaches ssoxy only from a release that lists that store's ID.
+
+## The first version, by hand
 
 Neither store's API can create an item
 ([Chrome](https://developer.chrome.com/docs/webstore/using-api),
 [Edge](https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api)),
-so each store's first version goes up through its dashboard, with
-`ssoxy-extension-store.zip` from a release or a manual run:
+so each store's first version goes up through its dashboard. The reviewers test it against a
+release of ssoxy, which has to accept the item's ID first:
 
-- Chrome Web Store: [Developer Dashboard](https://chrome.google.com/webstore/devconsole), Add new
-  item ([steps](https://developer.chrome.com/docs/webstore/publish)). The account needs 2-Step
-  Verification.
-- Edge Add-ons: [Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/overview),
-  Create new extension ([steps](https://learn.microsoft.com/en-us/microsoft-edge/extensions/publish/publish-extension)).
-
-Fill in each store's tabs from the sections below. Later versions go up from CI.
+1. Upload `ssoxy-web-store.zip`, from a release or a manual run, as a new item, and fill in its
+   tabs from the sections below. Don't submit it yet.
+   - Chrome Web Store: [Developer Dashboard](https://chrome.google.com/webstore/devconsole), Add
+     new item ([steps](https://developer.chrome.com/docs/webstore/publish)). The account needs
+     2-Step Verification. The item's ID is on its Package tab once the upload is in.
+   - Edge Add-ons: [Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/overview),
+     Create new extension ([steps](https://learn.microsoft.com/en-us/microsoft-edge/extensions/publish/publish-extension)).
+     The extension's Extension identity page lists its ID (the CRX ID) next to its product ID
+     ([microsoft/MicrosoftEdge-Extensions#696](https://github.com/microsoft/MicrosoftEdge-Extensions/issues/696)).
+     Nobody here has checked yet whether it shows the CRX ID before the first publish. If it
+     doesn't, Edge's reviewers can't test the first version against ssoxy.
+2. Release a version of ssoxy that accepts those IDs.
+3. Submit each item, with the test instructions below naming that release.
 
 ## Listing
 
@@ -85,7 +94,9 @@ Source code, documentation and the security model: https://github.com/felipecrs/
 
 Both stores' privacy pages ask for a single purpose, permission justifications, remote code, data
 usage and a privacy policy. The extension uses no remote code, and its privacy policy is
-https://github.com/felipecrs/ssoxy/blob/master/PRIVACY.md.
+https://github.com/felipecrs/ssoxy/blob/master/PRIVACY.md, which carries the Limited Use statement
+the Chrome Web Store asks for
+([policy](https://developer.chrome.com/docs/webstore/program-policies/limited-use)).
 
 Single purpose:
 
@@ -103,29 +114,31 @@ Permission justifications:
 | `alarms` | Reconnects to the ssoxy program once a minute when it isn't connected, for example after the user installs or restarts it. |
 | Host permission `*://*/*` (optional) | Never granted at install. The popup asks for one site at a time (that site or a parent domain) when the user clicks Allow, and the user can remove it again. Cookies can only be read for sites granted this way. |
 
-Data usage, in the Chrome Web Store: tick Authentication information. The extension reads the
-cookies of the sites the user allows, which include session cookies, and hands them to the ssoxy
-program on the same computer. Leave the other types unticked: it reads the current tab's address
-only to label the popup's buttons, and keeps nothing. Tick all three certifications: it doesn't
-sell or transfer the data to third parties, use it for anything but its single purpose, or use it
-for creditworthiness or lending.
+Data usage, in the Chrome Web Store: tick Authentication information and Web history. The
+extension reads the cookies of the sites the user allows, which include session cookies, and hands
+them to the ssoxy program on the same computer. It also handles addresses: the current tab's, to
+label the popup's buttons, and the site the ssoxy program asks about. Chrome's user data FAQ counts
+authentication cookies as user data, and "the domains or URLs the browser interacts with" as web
+browsing activity. It says the disclosure applies even when the data never leaves the device, and
+doesn't require encryption between an extension and a native program on the same computer
+([FAQ](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq)). Leave the other
+types unticked. Tick all three certifications: the extension doesn't sell or transfer the data to
+third parties, use it for anything but its single purpose, or use it for creditworthiness or
+lending.
 
-Chrome's user data FAQ says this disclosure applies even when the data never leaves the device,
-lists authentication cookies as user data, and doesn't require encryption between an extension and
-a native program on the same computer
-([FAQ](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq)).
-
-Test instructions, an optional tab in the Chrome Web Store:
+Test instructions, in the Chrome Web Store's Test instructions tab and in Edge Add-ons' notes for
+certification. Replace `vX.Y.Z` with the release from step 2 above, and `chrome` with `edge` for
+Edge. From the second version on, CI sends them to Edge Add-ons with each version; the Chrome Web
+Store keeps what the tab holds.
 
 ```text
-The extension needs the ssoxy-extension program (https://github.com/felipecrs/ssoxy#install). Run `ssoxy-extension install --browser chrome`. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy-extension run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent.
+The extension needs the ssoxy-extension program, vX.Y.Z or later (https://github.com/felipecrs/ssoxy#install). Run `ssoxy-extension install --browser chrome`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy-extension run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user "ssoxy:{{TOKEN}}" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent.
 ```
 
 ## Images
 
-`mise run store:images` renders the images from the pages in `docs/web-store/` with headless Chrome,
-and the toolbar icons from `docs/web-store/icon.svg`. Edit those and run it again. The screenshots
-show the real popup, with its `chrome.*` calls stubbed.
+The images are committed. The toolbar icons and the logo are drawn from `docs/web-store/icon.svg`,
+and the screenshots show the real popup. Redo them by hand when the icon or the popup changes.
 
 | File | Chrome Web Store | Edge Add-ons |
 | --- | --- | --- |
@@ -137,41 +150,81 @@ show the real popup, with its `chrome.*` calls stubbed.
 ## Publishing from CI
 
 When a release changes the extension's version, the `chrome-web-store` and `edge-add-ons` jobs
-upload `ssoxy-extension-store.zip` and submit it for review. Each job reads its credentials from a
-GitHub environment of the same name (Settings, Environments), so no other job sees them. A job
-whose environment lacks them says so in a notice and succeeds. Neither job can change the
-repository or the release, and neither can sign.
+upload `ssoxy-web-store.zip` and submit it for review. Neither job can change the repository or the
+release. To retry a failed submission, re-run the failed job from the release's workflow run.
 
-To retry a failed submission, re-run the failed job from the release's workflow run.
+Each job runs only once the repository variable of its name is `true` (Settings, Secrets and
+variables, Actions, Variables: `CHROME_WEB_STORE`, `EDGE_ADD_ONS`). It then reads its settings from
+the GitHub environment of the same name (Settings, Environments), and fails if one is missing.
+
+An environment admits every branch and tag until you restrict it, and a workflow run that names an
+environment that doesn't exist creates it with no rules
+([GitHub docs](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)).
+So before you add anything to them:
+
+1. In each of the two environments, set Deployment branches and tags to Selected branches and tags,
+   and add the tag rule `v*.*.*`
+   ([GitHub docs](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)).
+2. Add a tag ruleset (Settings, Rules, Rulesets, New tag ruleset) for the tags `v*`, with Restrict
+   creations, Restrict updates and Restrict deletions, and Repository admin as the only bypass, so
+   only you can push a release tag
+   ([GitHub docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)).
 
 ### Chrome Web Store
 
 The job uses the [Chrome Web Store API v2](https://developer.chrome.com/docs/webstore/using-api)
-with a [service account](https://developer.chrome.com/docs/webstore/service-accounts).
+as a [service account](https://developer.chrome.com/docs/webstore/service-accounts), with no key
+to store. It trades GitHub's OIDC token for the service account's through Workload Identity
+Federation ([google-github-actions/auth](https://github.com/google-github-actions/auth)), which
+admits only this repository's `v*` tags in the `chrome-web-store` environment. Google advises
+against key files where they can be avoided
+([Google Cloud](https://cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys)).
 
-1. In the [Google Cloud console](https://console.cloud.google.com/), create or pick a project and
-   enable the Chrome Web Store API.
-2. Create a service account in that project, with no roles.
-3. In the Developer Dashboard's Account section, add the service account's email. A publisher can
-   have one.
-4. Create a JSON key for the service account (Keys, Add key, JSON). Google
-   [warns](https://cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys) that
-   key files need care: keep it only in the environment below, and delete the downloaded copy.
+1. Set up the service account and the federation once, in
+   [Cloud Shell](https://shell.cloud.google.com/) or anywhere `gcloud` is signed in. Set
+   `PROJECT_ID` to a Google Cloud project of yours; `1475058242` is this repository's ID
+   (`gh api repos/felipecrs/ssoxy --jq .id`).
 
-Secrets in the `chrome-web-store` environment:
+   ```sh
+   PROJECT_ID=your-project
+   gcloud services enable chromewebstore.googleapis.com iamcredentials.googleapis.com sts.googleapis.com --project="$PROJECT_ID"
+   gcloud iam service-accounts create ssoxy-publisher --project="$PROJECT_ID" --display-name="ssoxy Chrome Web Store publisher"
+   gcloud iam workload-identity-pools create github --project="$PROJECT_ID" --location=global --display-name="GitHub Actions"
+   gcloud iam workload-identity-pools providers create-oidc ssoxy --project="$PROJECT_ID" --location=global \
+     --workload-identity-pool=github --display-name="ssoxy releases" \
+     --issuer-uri=https://token.actions.githubusercontent.com \
+     --attribute-mapping=google.subject=assertion.sub \
+     --attribute-condition="assertion.repository_id == '1475058242' && assertion.ref.startsWith('refs/tags/v') && assertion.environment == 'chrome-web-store'"
+   POOL=$(gcloud iam workload-identity-pools describe github --project="$PROJECT_ID" --location=global --format='value(name)')
+   gcloud iam service-accounts add-iam-policy-binding "ssoxy-publisher@$PROJECT_ID.iam.gserviceaccount.com" \
+     --project="$PROJECT_ID" --role=roles/iam.workloadIdentityUser \
+     --member="principal://iam.googleapis.com/$POOL/subject/repo:felipecrs/ssoxy:environment:chrome-web-store"
+   gcloud iam workload-identity-pools providers describe ssoxy --project="$PROJECT_ID" --location=global \
+     --workload-identity-pool=github --format='value(name)'
+   ```
 
-| Secret | Value |
+   The last command prints the provider's name for `CWS_WORKLOAD_IDENTITY_PROVIDER`. Google can
+   take five minutes to apply the binding.
+2. In the Developer Dashboard's Account section, add the service account's email,
+   `ssoxy-publisher@PROJECT_ID.iam.gserviceaccount.com`. A publisher can have one.
+
+Variables in the `chrome-web-store` environment. None of them is a secret: only a run that
+Google admits can use them.
+
+| Variable | Value |
 | --- | --- |
 | `CWS_PUBLISHER_ID` | The publisher ID, in the Developer Dashboard under Publisher, Settings |
 | `CWS_ITEM_ID` | The item's 32-character ID, on its Package tab |
-| `CWS_SERVICE_ACCOUNT_KEY` | The service account's JSON key, the whole file |
+| `CWS_WORKLOAD_IDENTITY_PROVIDER` | `projects/<number>/locations/global/workloadIdentityPools/github/providers/ssoxy`, from step 1 |
+| `CWS_SERVICE_ACCOUNT` | `ssoxy-publisher@<project>.iam.gserviceaccount.com` |
 
 ### Edge Add-ons
 
 The job uses the
 [Edge Add-ons API v1.1](https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api),
-which takes an API key. Version 1, with client secrets and access tokens, ended on 31 December
-2024.
+which takes only an API key. Version 1, with client secrets and access tokens, ended on 31 December
+2024. With each version it sends the test instructions above, for Edge and that release, as the
+notes for certification.
 
 1. In Partner Center, under Microsoft Edge, open Publish API and click Create API credentials.
 2. Copy the Client ID and the API key. The page shows each key's expiry date; create a new key and

@@ -64,7 +64,10 @@ picks it by installing it, and ssoxy never falls back from one source to another
   When the registered program is gone anyway, `run` says so and prints the `install` command that
   repairs it.
 - The manifest has a fixed `key`, so the extension has the same ID wherever it is loaded and
-  the host manifest can name it in `allowed_origins`.
+  the host manifest can name it in `allowed_origins`. (2026-12-03: that holds for the unpacked
+  extension only. Edge Add-ons assigns its own ID, and so does the Chrome Web Store unless the
+  first upload carries the private key, so the host has to list each store's ID too. See
+  docs/web-store.md.)
 
 ## Reasons
 
@@ -132,7 +135,10 @@ impersonation.
 
 - A zip of the extension as a separate release asset. It would break ADR 0005's one asset per
   method, and the user would have to unpack it somewhere stable by hand. Embedding lets one
-  command put it next to the registration.
+  command put it next to the registration. (2026-12-03: releases now attach
+  `ssoxy-web-store.zip`, but only for the stores to take; `install` still writes the embedded copy.
+  Its name contains no method's name, so each method's mise install still matches one archive per
+  platform.)
 - Registering mise's shim instead of a link. The shim starts mise first and resolves the version
   from mise's global configuration, which may not name `ssoxy-extension` at all. When it does, the
   `global` link already points at that version, with no mise in between.
