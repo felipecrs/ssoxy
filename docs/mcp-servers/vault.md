@@ -6,10 +6,10 @@ behind an identity-aware proxy such as Google IAP, every request also needs the 
 which lives in your browser. ssoxy adds that session. You still bring the Vault token, from
 `vault login` or the Vault web UI.
 
-ssoxy refuses any request that doesn't carry its per-run token in `Authorization`, and Vault's
-clients never send that header on their own. They do send the headers in `VAULT_HEADERS`, a JSON
-object that Vault's Go client adds to every request, so the configurations below put ssoxy's token
-there with `{token}`. Vault's own token stays in `VAULT_TOKEN`: the client refuses keys starting
+ssoxy refuses any request that doesn't carry its per-run token in `Authorization` or
+`Proxy-Authorization`, and Vault's clients send neither on their own. They do send the headers in
+`VAULT_HEADERS`, a JSON object that Vault's Go client adds to every request, so the configurations
+below put ssoxy's token there with `{token}`. Vault's own token stays in `VAULT_TOKEN`: the client refuses keys starting
 with `X-Vault-` in `VAULT_HEADERS`, and the CLI and `vault-mcp-server` then fail at startup
 ([`NewClient`](https://github.com/hashicorp/vault/blob/api/v1.23.0/api/client.go#L673-L695);
 `vault-mcp-server` 0.2.0 links api v1.21.0, with the same code).

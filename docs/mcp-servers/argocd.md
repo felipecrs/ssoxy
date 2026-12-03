@@ -29,10 +29,9 @@ tools that change things (sync, create, update, delete, resource actions).
 
 ## With an API token of your own
 
-Behind an identity-aware proxy such as Google IAP, you may have an Argo CD API token as well: your
-browser's session gets you past the proxy, and Argo CD wants the token. `argocd-mcp` can't add a
-header for ssoxy's token, so it takes ssoxy as its HTTP proxy instead, and its own token stays in
-the host's `env`:
+Behind an identity-aware proxy, you may have an Argo CD API token as well: your browser's session
+gets you past the proxy, and Argo CD wants the token. `argocd-mcp` can't add a header for ssoxy's
+token, so it takes ssoxy as its HTTP proxy instead, and its own token stays in the host's `env`:
 
 ```json
 {
@@ -41,8 +40,8 @@ the host's `env`:
       "command": "ssoxy-cookies",
       "args": [
         "run", "https://argocd.example.com", "--browser", "chrome",
-        "--env", "HTTP_PROXY={proxy}", "--env", "http_proxy={proxy}",
-        "--env", "NO_PROXY=", "--env", "no_proxy=", "--env", "NODE_USE_ENV_PROXY=1",
+        "--env", "HTTP_PROXY={proxy}", "--env", "NO_PROXY=", "--env", "no_proxy=",
+        "--env", "NODE_USE_ENV_PROXY=1",
         "--env", "ARGOCD_BASE_URL=http://ssoxy.invalid", "--",
         "mise", "x", "npm:argocd-mcp", "--", "argocd-mcp", "stdio"
       ],
@@ -52,13 +51,20 @@ the host's `env`:
 }
 ```
 
-`{proxy}` becomes ssoxy's address with its token as the password. Node.js sends requests through
-`HTTP_PROXY` only with `NODE_USE_ENV_PROXY=1`, from Node.js 24 on, and prefers `http_proxy` when
-both are set, so the recipe sets both: an `http_proxy` from your shell would otherwise get
-`argocd-mcp`'s token in plain text. `ARGOCD_BASE_URL` is `http://ssoxy.invalid`, a name that never
-resolves: ssoxy sends the request on to Argo CD over HTTPS, with your session for the proxy and
-`argocd-mcp`'s token for Argo CD, and an `argocd-mcp` that skipped the proxy would fail at the DNS
-lookup. See [ADR 0013](../adr/0013-proxy-authorization.md).
+`{proxy}` becomes ssoxy's address with its token as the password. Node.js's `fetch` sends requests
+through `HTTP_PROXY` only with `NODE_USE_ENV_PROXY=1`, from v22.21.0 and v24.0.0 on, and prefers
+`http_proxy` when both are set; ssoxy sets `http_proxy` to the same value, so one from your shell
+can't get `argocd-mcp`'s token. `ARGOCD_BASE_URL` is `http://ssoxy.invalid`, a name that doesn't
+resolve: ssoxy sends the request on to Argo CD over HTTPS, with your session for the proxy and
+`argocd-mcp`'s token for Argo CD, and an `argocd-mcp` that skipped the proxy, such as one on an
+older Node.js, fails at the DNS lookup. See [ADR 0013](../adr/0013-proxy-authorization.md).
+
+This was tested with oauth2-proxy standing in for the identity-aware proxy, not with Google IAP.
+Google's documentation says that IAP, when it finds no valid credential in `Proxy-Authorization`,
+["continues to process the Authorization header"](https://docs.cloud.google.com/iap/docs/authentication-howto#authenticate-proxy-header),
+and ssoxy sends it none, so IAP may read `argocd-mcp`'s token as its own. When the proxy's session
+expires, `argocd-mcp` gets the proxy's 401 and ssoxy says where to log in, without opening the
+login page: with the command's own token on the request, the 401 may be Argo CD's.
 
 ## What was tested
 

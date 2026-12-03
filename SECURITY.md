@@ -39,8 +39,10 @@ times out or you revoke it there (in Grafana, under Profile > Sessions). See
 A page you visit could send requests to the proxy port and ride your session (CSRF), or
 point its own domain at `127.0.0.1` (DNS rebinding).
 
-- Every request must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`. A rebinding
-  attack still sends the attacker's host name, so ssoxy rejects it.
+- Every request must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`, or, made to ssoxy
+  as the command's HTTP proxy, `ssoxy.invalid` on port 80. A request line with an absolute URL
+  wins over `Host`, as RFC 9112 says. A rebinding attack still sends the attacker's host name,
+  and nobody can point `ssoxy.invalid` anywhere, so ssoxy rejects it.
 - ssoxy rejects any request that carries an `Origin` or `Sec-Fetch-Site` header. Browsers
   send these on cross-origin requests and on most same-origin ones, and the tools ssoxy
   runs do not.
@@ -65,21 +67,27 @@ credentials for the site, and goes on ([ADR 0013](docs/adr/0013-proxy-authorizat
 
 As the command's HTTP proxy, ssoxy answers only for `http://ssoxy.invalid`, which stands for the
 site, and refuses any other host without naming the site, so it can't be used to reach other sites.
-`.invalid` names never resolve (RFC 6761), so a command that skips its proxy, because it ignores
-the proxy variables or a `NO_PROXY` entry matches, fails at the DNS lookup and sends nothing. An
-`http_proxy` the command inherits still gets its requests in plain text, its own credentials
-included, when only `HTTP_PROXY` is set, since curl, Python and Node.js prefer the lowercase name:
-the recipes set both. ssoxy refuses `CONNECT`: it couldn't add your session to a tunnel.
+`.invalid` names don't resolve (RFC 6761), so a command that skips its proxy, because it ignores
+the proxy variables or a `NO_PROXY` entry matches, fails at the DNS lookup and sends nothing. That
+holds while the resolver answers `.invalid` names with NXDOMAIN: a search domain with a wildcard
+record, or a resolver that rewrites NXDOMAIN answers, could give `ssoxy.invalid` an address. When
+`--env` puts `{proxy}` in one of `HTTP_PROXY` and `http_proxy`, ssoxy sets the other spelling too,
+unless `--env` sets it: curl, Python and Node.js prefer the lowercase name and Go the uppercase
+one, so an `http_proxy` the command inherits would otherwise get its requests, its own credentials
+included, in plain text. ssoxy refuses `CONNECT`: it couldn't add your session to a tunnel.
 
 ### Calls without the token
 
 Some tools call a public endpoint without the token: SonarSource's SonarQube MCP server checks
 SonarQube's version that way when it starts. With `--allow-anonymous`, ssoxy passes on a request
-that carries no `Authorization` or `Proxy-Authorization` header at all, without your session. No cookie goes with it, it
-gets none of the CSRF tokens below, and ssoxy drops the `Set-Cookie` headers of the answer, so a
-caller cannot plant a cookie in the session ssoxy replays. The checks against web pages above run
-first, and a request with a wrong token is still refused. The site's answer comes back as it was
-sent: a `401` there is not your session expiring, so ssoxy reads nothing and opens no login page.
+that carries no `Authorization` or `Proxy-Authorization` header at all, without your session. No
+cookie goes with it, it gets none of the CSRF tokens below, and ssoxy drops the `Set-Cookie`
+headers of the answer, so a caller cannot plant a cookie in the session ssoxy replays. The checks
+against web pages above run first, and a request with a wrong token is still refused. A request to
+ssoxy as the command's HTTP proxy is never anonymous: `{proxy}` gives the command the token, so one
+without it gets the 407 that .NET waits for before it sends the token. The site's answer comes
+back as it was sent: a `401` there is not your session expiring, so ssoxy reads nothing and opens
+no login page.
 
 Any local user can then make such calls through the port, and gets what calling the site from
 your machine would give them. The calls go out through the `HTTPS_PROXY` ssoxy was started with,
