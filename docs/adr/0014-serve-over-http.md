@@ -206,23 +206,10 @@ there the host sees ssoxy's name, version and capabilities instead of the server
 instructions, prompts or resources. Only the tool list is announced again once it is back. Host
 notifications sent before then are dropped, since the server has no session to send them to.
 
-### `run`: not now, and `mcp -- <command>` later
+### `run`
 
-`run` could do the same for a local server: sit between the host and the server's stdio, and turn a
-tool call that failed on the proxy's sign-in 401 into `-32042`. The servers do report it: in the
-recipes, mcp-grafana, Vault's and Argo CD's servers hand ssoxy's 401 to the model as a tool error
-with ssoxy's message (docs/mcp-servers/). But the bridge only refuses requests the site never saw,
-so the host's automatic retry (Claude Code retries up to 3 times) repeats nothing. A local server
-may make several calls to the site for one tool, and the call that gets the 401 may come after one
-that changed something. ssoxy can only tell the two apart when every request to the site during
-the tool call got the sign-in 401 and no other call ran at the same time. Converting only those
-cases is safe, and the rest keep today's tool error.
-
-That is worth doing as a mode of `mcp`: `mcp -- <command>` would run a local
-server with the same page, local `initialize` and completion as for a remote one, and the MCP
-recipes would move to it from `run`, which stays for commands that aren't MCP servers. Before 1.0
-that change needs no compatibility. It needs `run.rs`, which other work holds now, and is its own
-pull request.
+`run` gets its sign-in signal from the MCP-aware wrapper of ADR 0016, which reads the stdio stream
+between the host and a local server. This ADR covers `serve` and the `mcp` bridge only.
 
 ## Hosts, measured
 
@@ -346,8 +333,6 @@ Later, each on its own:
 
 - Keep sign-ins across restarts: the refresh tokens' SHA-256 and their clients in the state
   directory, about 50 lines in `serve.rs`.
-- `mcp -- <command>` for local MCP servers, with the MCP recipes moving to it from `run` (see
-  "`run`: not now").
 - How to keep `serve` running at login (a Task Scheduler task, a launchd agent, a systemd user
   unit), as documentation, so ssoxy itself still registers no service (ADR 0001).
 
