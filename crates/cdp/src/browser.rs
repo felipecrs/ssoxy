@@ -22,6 +22,13 @@ pub use ssoxy_core::browser::{BROWSER_PATH_ENV, executable};
 pub const REMOTE_DEBUGGING: &str = "RemoteDebuggingAllowed";
 pub const DEVTOOLS: &str = "DeveloperToolsAvailability";
 
+/// For every browser ssoxy (or a test) starts in the background. Google Chrome otherwise installs
+/// and wakes Google's updater 19 s after it starts (chrome/browser/updater/scheduler.cc), and on a
+/// Mac with no updater yet that updater soon rewrites the Chrome app in place while further
+/// browsers start from it. Chromium's own browser tests pass it for the same reason
+/// (chrome/test/base/in_process_browser_test.cc).
+pub const UPDATER_OFF: &str = "--disable-updater-scheduler";
+
 /// The running browser's debugging server, from the `DevToolsActivePort` file Chromium writes
 /// while it listens (chrome/browser/devtools/remote_debugging_server.cc). The file can outlive
 /// the server, so a refused connection means the same as a missing file.
