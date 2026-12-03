@@ -222,11 +222,12 @@ struct Blocked {
 fn policy_blocks(host: &str) -> Option<Blocked> {
     let mut browsers: Vec<_> = install::registered().iter().map(|r| r.browser).collect();
     browsers.dedup();
+    let unpacked = install::wrote_unpacked();
     let rules: Vec<_> = browsers
         .iter()
         .map(|b| {
             let p = ssoxy_core::policy::Policies::read(b.kind());
-            let id = b.extension_id(false);
+            let id = b.extension_id(unpacked);
             (b.kind().name(), id, policy::blocked_host(&p, host, id))
         })
         .collect();
@@ -303,7 +304,7 @@ fn not_connected(e: io::Error) -> anyhow::Error {
         .collect();
     let problems: Vec<_> = read
         .iter()
-        .map(|(b, p)| b.policy_problems(p, false))
+        .map(|(b, p)| b.policy_problems(p, install::wrote_unpacked()))
         .collect();
     let blocked = match policy_verdict(&unreachable, &problems) {
         Ok(blocked) => blocked,

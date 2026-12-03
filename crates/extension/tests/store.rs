@@ -62,39 +62,45 @@ fn browsers_add_the_extension_from_its_store_and_remove_it_with_the_entry() {
         let exe = cdp::executable(kind).unwrap_or_else(|e| panic!("{e:#}"));
         let installed = profile.join("Default").join("Extensions").join(id);
 
-        let mut b = cdp::Browser::launch(&exe, &profile, &["--headless"]).unwrap();
-        let took = wait_until(|| installed.is_dir());
-        // The folder appears before the browser records the extension in its preferences.
-        std::thread::sleep(Duration::from_secs(5));
-        b.close();
-        let took = took.unwrap_or_else(|| panic!("{name} added nothing: {}", b.stderr_tail()));
-        let settings = settings(&profile, id).expect("the browser records the extension");
-        eprintln!("{name}: added in {took:?}: {settings}");
-        let reasons = settings["disable_reasons"].as_array().cloned();
-        let asks = reasons.unwrap_or_default().contains(&EXTERNAL.into());
+        let took = run(&exe, &profile, || installed.is_dir())
+            .unwrap_or_else(|e| panic!("{name} added nothing: {e}"));
+        let s = settings(&profile, id).expect("the browser records the extension");
+        let reasons = s["disable_reasons"].as_array().cloned().unwrap_or_default();
+        eprintln!(
+            "{name}: added in {took:?}, location {}, disable_reasons {reasons:?}",
+            s["location"]
+        );
         // Chromium prompts for external extensions only on Windows and macOS
         // (`external_install_manager.cc`, `IsPromptingEnabled`).
+        let asks = reasons.contains(&EXTERNAL.into());
         assert_eq!(asks, !cfg!(target_os = "linux"), "{name} asks to enable it");
 
         store::remove(browser, id).unwrap();
-        let mut b = cdp::Browser::launch(&exe, &profile, &["--headless"]).unwrap();
-        let took = wait_until(|| !installed.exists());
-        b.close();
-        let took = took.unwrap_or_else(|| panic!("{name} kept the extension"));
-        eprintln!("{name}: removed in {took:?} once the entry was gone");
+        let took = run(&exe, &profile, || !installed.exists());
+        let gone = !installed.exists() && settings(&profile, id).is_none();
+        assert!(gone, "{name} kept the extension: {took:?}");
+        eprintln!("{name}: removed in {took:?} at the next start without the entry");
     }
 }
 
-/// How long `done` took to hold, checked every second for up to two minutes.
-fn wait_until(done: impl Fn() -> bool) -> Option<Duration> {
+/// Runs the browser headless on `profile` until `done` holds, for up to two minutes, then quits
+/// it: how long `done` took, or the browser's last lines of output.
+fn run(exe: &Path, profile: &Path, done: impl Fn() -> bool) -> Result<Duration, String> {
+    let mut b = cdp::Browser::launch(exe, profile, &["--headless"]).unwrap();
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(120) {
-        if done() {
-            return Some(start.elapsed());
-        }
+    while !done() && start.elapsed() < Duration::from_secs(120) {
         std::thread::sleep(Duration::from_secs(1));
     }
-    None
+    let took = start.elapsed();
+    let done = done();
+    // The extension's folder appears before the browser records it in its preferences.
+    std::thread::sleep(Duration::from_secs(5));
+    b.close();
+    let out = b.stderr_tail();
+    // Dropping `b` kills the browser if it is still running, so the next start is a new one
+    // rather than a window of this one.
+    drop(b);
+    if done { Ok(took) } else { Err(out) }
 }
 
 /// What the profile's preferences record about the extension `id`.

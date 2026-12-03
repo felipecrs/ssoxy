@@ -184,9 +184,10 @@ impl HostBrowser {
     /// extension added from the store, or loaded unpacked.
     pub(crate) fn policy_problems(self, policies: &Policies, unpacked: bool) -> Vec<String> {
         let system = self.manifest_path(true).is_ok_and(|p| p.exists());
-        let id = self.extension_id(unpacked);
-        let store = (id != EXTENSION_ID).then(|| self.store_page(id));
-        policy::problems(policies, self.kind().name(), system, id, store.as_deref())
+        let store = self.store_id().filter(|_| !unpacked);
+        let page = store.map(|id| self.store_page(id));
+        let id = store.unwrap_or(EXTENSION_ID);
+        policy::problems(policies, self.kind().name(), system, id, page.as_deref())
     }
 
     /// The browser's policy files ssoxy found but couldn't read, said as a sentence.
@@ -233,6 +234,11 @@ pub(crate) fn registered() -> Vec<Registration> {
 fn extension_dir() -> Result<PathBuf> {
     let dir = dirs::data_local_dir().context("could not find this user's home directory")?;
     Ok(dir.join("ssoxy").join("extension"))
+}
+
+/// Whether `install --unpacked` wrote the extension, so the user loads it unpacked.
+pub(crate) fn wrote_unpacked() -> bool {
+    extension_dir().is_ok_and(|d| d.exists())
 }
 
 /// Writes `path`, creating its folders. A `shared` file is for every user to read whatever the
@@ -396,10 +402,11 @@ pub fn install(args: InstallArgs) -> Result<u8> {
             "\nThen open the site you use with ssoxy, click the ssoxy icon in the toolbar (under \
              the puzzle piece) and allow the site."
         );
-        if extension_dir()?.exists() {
+        if wrote_unpacked() {
             println!(
                 "\nIf you loaded the ssoxy extension unpacked before (ID {EXTENSION_ID}), remove \
-                 that copy on {page}."
+                 that copy on {}.",
+                args.browser.extensions_page()
             );
         }
     } else {
