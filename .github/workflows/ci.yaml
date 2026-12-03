@@ -23,13 +23,15 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
-    # windows-11-arm restores caches but never saves them: the repository's 10 GB cache can't hold
-    # one more target directory (x64 Windows' alone is 6 GiB), so that job builds cold.
-    # https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#controlling-cache-access-with-cache-mode
-    cache-mode: ${{ matrix.os == 'windows-11-arm' && 'read' || 'write' }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
+      # The mbx settings mr-boxington-action sets for its target cache, here so windows-11-arm, which
+      # skips the action, builds the same way: with mbx's defaults (target under %LOCALAPPDATA%) its
+      # cold lint took 6.6 min, against 3.5 to 4.7 min in six runs with these.
+      MBX_TARGET_VIEWS: "0"
+      MBX_SHARE_OUT_DIR: "0"
+      MBX_CACHE_LINKS: "0"
       # The DevTools and browser-backend e2e tests drive a real browser on throwaway profiles
       # against the fake upstream. Without this they skip, so a developer's `mise run check` never
       # launches a browser; CI sets it so those methods are actually exercised.
@@ -38,9 +40,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       # mr-boxington's cache of the target directory and registry: restored on every run, saved
-      # only by pushes to master. On windows-11-arm it finds nothing to restore, but its mbx
-      # settings still keep cold builds there about 2 min faster than mbx's defaults.
-      - uses: jdx/mr-boxington-action@v1
+      # only by pushes to master. Not on windows-11-arm: the repository's 10 GB cache can't hold one
+      # more target directory (x64 Windows' alone is 6 GiB), so that job builds cold.
+      - if: matrix.os != 'windows-11-arm'
+        uses: jdx/mr-boxington-action@v1
       # Chrome is preinstalled on all four runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
       - if: runner.os == 'macOS'
