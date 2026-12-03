@@ -217,7 +217,7 @@ time:
 | `ssoxy-devtools --devtools dedicated` | starts the dedicated profile without a window: 0.9 s warm, 1.8 s cold on Windows (ADR 0003) | yes, at that cost per command |
 | `ssoxy-devtools --devtools running` | the user clicks Allow on every read (ADR 0003) | refused |
 | `ssoxy-browser` | the user clicks Allow once per run (ADR 0004), which is every command | refused |
-| `ssoxy-ui`, `ssoxy-capture` | take the keyboard on every read (ADRs 0006, 0007) | refused |
+| `ssoxy-ui`, `ssoxy-capture` | ask for the screen in a dialog (ADR 0011) and take the keyboard on every read (ADRs 0006, 0007) | refused |
 
 Every method binary has the `shim` commands; on the refused ones `shim add` stops with one line
 saying why.
@@ -309,15 +309,23 @@ reuse it, would save the read but cost:
 
 It is worth revisiting if someone calls a tool through a shim in a tight loop.
 
-## Decided, built after the consent dialogs land
+## Decided, not built yet
 
-These change the startup of `run_with_cookie_source`, which the consent-dialogs work is rewriting
-(start logged out, a dialog while the browser is not ready), so they wait for it to reach master:
+Both change the startup of `run_with_cookie_source` and waited for the consent dialogs (ADR 0011),
+which rewrote it and are on master now. Neither is built yet:
 
 - Read the session on the first proxied request, not at start, so a `--help` or a shell completion
-  through a shim reads no cookies and opens no login page.
-- In a terminal, when the session expires, wait for the user to log in and carry on, instead of
-  failing the command. An MCP host keeps today's behaviour.
+  through a shim reads no cookies, opens no login page and shows no dialog. ADR 0011 built the
+  path: a `CookieSource` whose `read_at_start` is false starts the command with no session and
+  reads on the first request, as `ssoxy-capture` does with dialogs on. A shim would take that path
+  for every method. It matters more since ADR 0011: a shim started logged out now shows the
+  sign-in dialog at once, before its tool has sent anything.
+- In a terminal, when the session expires, wait for the user to sign in and carry on, instead of
+  failing the command. ADR 0011's sign-in dialog does the guiding, and its Continue reads the
+  session again, but the request that failed still gets a 401 that says to sign in, then retry.
+  What is left is to hold that request while this process's dialog is open and send it once a read
+  works. Without a dialog (`--ask never`, `CI` set, no desktop) and under an MCP host, the 401
+  stays.
 
 ## Left out
 
