@@ -1049,7 +1049,8 @@ impl SignInPage<'_> {
             .replace("{who}", self.who)
             .replace("{done}", self.done);
         let csp = format!(
-            "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline';              connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+            "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; \
+             connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
         );
         Response::builder()
             .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
