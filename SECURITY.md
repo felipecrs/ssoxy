@@ -245,6 +245,10 @@ Keychain prompt on macOS, no secret service on Linux, no App-Bound Encryption on
 protects these cookies at rest is your OS account and disk encryption. Firefox's Primary Password
 protects saved logins, not cookies.
 
+The session store also outlives the session. After Firefox quits, it still holds the session-only
+cookies, which Firefox drops at its next start unless it restores the previous session, and ssoxy
+keeps sending them until Firefox rewrites the store.
+
 To read the database while Firefox writes to it, `rookie-cookies` copies `cookies.sqlite` and its
 write-ahead log into a new directory in the OS temp directory, reads the copy and deletes it
 ([source](https://github.com/teng-lin/rookie-cookies/blob/v0.6.0/rookie-rs/src/common/sqlite.rs#L156-L174)).

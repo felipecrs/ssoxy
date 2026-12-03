@@ -4,7 +4,8 @@
 //! only what the normal tab would: the persistent cookie from `cookies.sqlite` and the session-only
 //! one from the session store, read while Firefox runs. It needs Firefox, and runs only when
 //! `SSOXY_REQUIRE_BROWSER` is set (as it is in CI), so a routine `mise run check` never launches a
-//! browser on the developer's machine.
+//! browser on the developer's machine. Which profile ssoxy reads is also tested without Firefox,
+//! on cookie databases written here.
 use serde_json::{Value, json};
 use ssoxy_core::config::Browser;
 use ssoxy_core::testkit as common;
@@ -142,6 +143,46 @@ fn stored(profile: &Path, name: &str) -> Vec<String> {
     attrs.map(|a| format!("{name} [{a}]")).collect()
 }
 
+/// A `cookies.sqlite` in `profile` with one persistent cookie `name` for `host`, in the columns
+/// rookie reads (schema 15: expiry in seconds).
+fn seed(profile: &Path, host: &str, name: &str) {
+    std::fs::create_dir_all(profile).unwrap();
+    let db = rusqlite::Connection::open(profile.join("cookies.sqlite")).unwrap();
+    db.execute_batch(&format!(
+        "PRAGMA user_version = 15;
+         CREATE TABLE moz_cookies (host TEXT, path TEXT, isSecure INTEGER, expiry INTEGER,
+           name TEXT, value TEXT, isHttpOnly INTEGER, sameSite INTEGER);
+         INSERT INTO moz_cookies VALUES ('{host}', '/', 0, 4102444800, '{name}', 'v', 0, 0);"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn with_two_firefox_installs_reads_the_one_profile_with_cookies() {
+    let home = tempfile::tempdir().unwrap();
+    let root = profiles_root(home.path());
+    std::fs::create_dir_all(root.join("Profiles/dev")).unwrap();
+    // Firefox and Developer Edition share profiles.ini, each opening its own profile. rookie takes
+    // the first [Install...] section's profile as the default, which says nothing about which
+    // Firefox you use.
+    std::fs::write(
+        root.join("profiles.ini"),
+        "[Install1111111111111111]\nDefault=Profiles/dev\nLocked=1\n\n\
+         [Install2222222222222222]\nDefault=Profiles/release\nLocked=1\n\n\
+         [Profile1]\nName=dev-edition-default\nIsRelative=1\nPath=Profiles/dev\n\n\
+         [Profile0]\nName=default-release\nIsRelative=1\nPath=Profiles/release\n\n\
+         [General]\nStartWithLastProfile=1\nVersion=2\n",
+    )
+    .unwrap();
+    let target = "https://app.example.org";
+    seed(&root.join("Profiles/release"), "app.example.org", "release");
+    assert_eq!(names(home.path(), target).unwrap(), ["release"]);
+
+    seed(&root.join("Profiles/dev"), "app.example.org", "dev");
+    let err = names(home.path(), target).unwrap_err();
+    assert!(err.contains("Pick one with --profile"), "{err}");
+}
+
 #[test]
 #[ignore = "needs Firefox; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 fn sends_what_a_normal_firefox_tab_sends_while_firefox_runs() {
@@ -152,8 +193,9 @@ fn sends_what_a_normal_firefox_tab_sends_while_firefox_runs() {
     let root = profiles_root(home.path());
     let profile = root.join("Profiles/ssoxy-test");
     std::fs::create_dir_all(&profile).unwrap();
-    // A profile left behind by an older install, still marked Default=1, and the one Firefox opens,
-    // which the [Install...] section names: ssoxy must read the second, as Firefox would.
+    // A profile left behind by an older install, still marked Default=1 and logged in, and the one
+    // Firefox opens, which the [Install...] section names: ssoxy must read only the second, as
+    // Firefox would, or it finds two profiles logged in and stops.
     std::fs::write(
         root.join("profiles.ini"),
         "[Install4F96D1932A9F858E]\nDefault=Profiles/ssoxy-test\nLocked=1\n\n\
@@ -162,7 +204,12 @@ fn sends_what_a_normal_firefox_tab_sends_while_firefox_runs() {
          [General]\nStartWithLastProfile=1\nVersion=2\n",
     )
     .unwrap();
-    std::fs::create_dir_all(root.join("Profiles/old")).unwrap();
+    let host = url::Url::parse(&target)
+        .unwrap()
+        .host_str()
+        .unwrap()
+        .to_owned();
+    seed(&root.join("Profiles/old"), &host, "keep");
 
     let firefox = at_home(&mut Command::new(&exe), home.path())
         .args(["--headless", "--no-remote", "--remote-debugging-port", "0"])

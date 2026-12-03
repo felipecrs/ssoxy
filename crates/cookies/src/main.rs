@@ -40,8 +40,8 @@ struct Store {
     #[arg(long, value_enum)]
     browser: Browser,
     /// Profile to read, by directory name ("Default", "Profile 2"), profile name or full path.
-    /// Without it, ssoxy reads the profile Firefox opens, or every profile of another browser,
-    /// which then needs exactly one with cookies for the target.
+    /// Without it, ssoxy reads every profile and needs exactly one with cookies for the target,
+    /// except with one Firefox installed: then it reads the profile that Firefox opens.
     #[arg(long)]
     profile: Option<String>,
 }

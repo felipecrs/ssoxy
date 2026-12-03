@@ -31,8 +31,8 @@ pub struct SourceArgs {
     #[arg(long, value_enum)]
     pub browser: Browser,
     /// Profile to read, by directory name ("Default", "Profile 2"), profile name or full path.
-    /// Without it, ssoxy reads the profile Firefox opens, or every profile of another browser,
-    /// which then needs exactly one with cookies for the target.
+    /// Without it, ssoxy reads every profile and needs exactly one with cookies for the target,
+    /// except with one Firefox installed: then it reads the profile that Firefox opens.
     #[arg(long)]
     pub profile: Option<String>,
 }
@@ -157,7 +157,7 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
     }
     if issues(&report).any(|i| i.code.as_str() == "decrypt_failed" || i.stage.as_str() == "decrypt")
     {
-        bail!("{}\n{checked}", cannot_decrypt(browser, &host));
+        bail!("{}\n{checked}", cannot_decrypt(src.browser.name(), &host));
     }
     if issues(&report).any(|i| i.severity.as_str() == "error") {
         bail!("could not read the {browser} cookies for {host}.\n{checked}");
@@ -339,7 +339,7 @@ fn domain_hints(host: &str) -> Vec<String> {
 mod tests {
     #[test]
     fn only_windows_blames_app_bound() {
-        let message = super::cannot_decrypt("chrome", "app.example.org");
+        let message = super::cannot_decrypt("Chrome", "app.example.org");
         assert_eq!(message.contains("App-Bound"), cfg!(windows), "{message}");
         if cfg!(target_os = "macos") {
             assert!(message.contains("Keychain"), "{message}");

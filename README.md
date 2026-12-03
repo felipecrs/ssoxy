@@ -327,8 +327,9 @@ where a Chromium-based browser writes a change
 (at once only when 512 changes are waiting): in [the SSO lab](docs/e2e-tests.md#the-sso-lab), the
 first call that worked came 24 to 30 seconds after the login. Firefox writes a persistent cookie at
 once, and a session-only one with its session store, at most
-[every 15 seconds](https://github.com/mozilla-firefox/firefox/blob/ee23a38e85184f2c37c9f1ee1e2372f8221ba565/modules/libpref/init/StaticPrefList.yaml#L2090-L2092):
-in ssoxy's tests, that cookie was readable 13 to 15 seconds after the login. ssoxy-devtools and ssoxy-capture see
+[every 15 seconds](https://github.com/mozilla-firefox/firefox/blob/ee23a38e85184f2c37c9f1ee1e2372f8221ba565/modules/libpref/init/StaticPrefList.yaml#L2090-L2092)
+while you use it (see ⁴ under [Supported browsers](#supported-browsers)): in ssoxy's tests, that
+cookie was readable 13 to 15 seconds after the login. ssoxy-devtools and ssoxy-capture see
 it at their next read, up to a minute after the last one. The [`mcp`](#remote-mcp-servers) bridge
 waits for the next read and sends the call again when that read is 3 seconds away or less, so with
 ssoxy-extension a login that finishes in those seconds works on the same call.
@@ -442,13 +443,26 @@ cannot be read even with that build.
 
 ⁴ Firefox keeps its cookies unencrypted, so ssoxy reads them with no key and no prompt, while
 Firefox runs, on every OS (see [SECURITY.md](SECURITY.md#firefox)). It reads the profile Firefox
-opens, unless `--profile` names another, and the cookies a normal window sends: not those of
-containers or private windows, and a partitioned cookie only for the site it was set under.
-Session-only cookies reach the disk up to 15 seconds after they change. On Linux, ssoxy finds
-profiles in `~/.mozilla/firefox` (and Snap's and Flatpak's), but not yet in
-`~/.config/mozilla/firefox`, where Firefox 147 and later
-[create new ones](https://bugzilla.mozilla.org/show_bug.cgi?id=259356) when `~/.mozilla` doesn't
-exist.
+opens, unless `--profile` names another. With more than one Firefox installed (release, ESR, Beta,
+Developer Edition or Nightly), which share their list of profiles, it reads them all and needs
+exactly one logged in to the site. It sends the cookies a normal window sends: not those of
+containers or private windows, and a partitioned cookie only to the site it was set under.
+
+- Session-only cookies reach the disk up to 15 seconds after they change while you use Firefox,
+  and after
+  [3 minutes idle](https://github.com/mozilla-firefox/firefox/blob/ee23a38e85184f2c37c9f1ee1e2372f8221ba565/browser/app/profile/firefox.js#L1594-L1598),
+  up to an hour.
+- After Firefox quits, its session store still holds them, so ssoxy keeps sending them, though
+  Firefox drops them at its next start unless it restores the previous session.
+- If the session store can't be read, ssoxy sends only the persistent cookies, with no warning:
+  `rookie-cookies` 0.6 skips that file silently.
+- With "Never remember history", Firefox keeps cookies only in memory, so ssoxy finds none, and its
+  error says so.
+- On Linux, ssoxy finds profiles in `~/.mozilla/firefox` (and Snap's and Flatpak's), but not yet in
+  `~/.config/mozilla/firefox`, where Firefox 147 and later
+  [create new ones](https://bugzilla.mozilla.org/show_bug.cgi?id=259356) when `~/.mozilla` doesn't
+  exist. <!-- TODO: link the rookie-cookies issue for ~/.config/mozilla/firefox and remove this
+  limit once it is fixed and released. The issue is drafted, to be filed by the owner. -->
 
 The table is about reading the cookie store. The screen method (`ssoxy-ui`) never reads cookies. It
 runs on Windows, macOS and Linux (Wayland), and can drive any of the Chromium-based ones, though its

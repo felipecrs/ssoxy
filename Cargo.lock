@@ -2846,6 +2846,7 @@ dependencies = [
  "clap",
  "libc",
  "rookie-cookies",
+ "rusqlite",
  "serde_json",
  "ssoxy-core",
  "tempfile",

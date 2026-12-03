@@ -5,12 +5,14 @@
 use anyhow::{Context, Result, bail};
 use rookie_cookies::{ReadRequest, enums::CookieContext};
 use ssoxy_core::cookie::{Cookie, Found, NoCookies, select_cookies};
+use std::path::{Path, PathBuf};
 use url::Url;
 
 /// The cookies a normal tab of Firefox's default profile, or of the one `--profile` names, would
-/// send to `target`. The default profile is the one Firefox itself opens, as its `profiles.ini`
-/// names it for each installation: Firefox leaves the profiles of older installs behind, and their
-/// stale cookies must not count.
+/// send to `target`. The default profile is the one Firefox opens, which `profiles.ini` names per
+/// installation (release, ESR, Beta, Developer Edition, Nightly) in its `[Install...]` sections.
+/// rookie picks one of those, which is Firefox's own pick only when there is one installation:
+/// with more, ssoxy reads every profile and needs exactly one with cookies for the target.
 pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<Found> {
     let profiles =
         rookie_cookies::browser_profiles("firefox").context("finding Firefox's profiles")?;
@@ -18,18 +20,25 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
         let names = profiles.iter().map(|p| crate::path(&p.profile));
         names.collect::<Vec<_>>().join(", ")
     };
+    let roots = roots();
+    let one_install = installs(&roots) == 1;
     let chosen: Vec<_> = profiles
         .iter()
-        .filter(|p| {
-            want.map_or(p.is_default, |want| {
-                crate::profile_matches(&p.profile, want)
-            })
+        .filter(|p| match want {
+            Some(want) => crate::profile_matches(&p.profile, want),
+            None => !one_install || p.is_default,
         })
         .collect();
     if chosen.is_empty() {
         match want {
             Some(want) => bail!("no Firefox profile matches {want:?}; available: {}", all()),
-            None if profiles.is_empty() => bail!("no Firefox profile was found"),
+            None if profiles.is_empty() => {
+                let looked: Vec<_> = roots.iter().map(|r| r.display().to_string()).collect();
+                bail!(
+                    "no Firefox profile was found. ssoxy looked in: {}",
+                    looked.join(", ")
+                )
+            }
             None => bail!(
                 "Firefox has no default profile. Pick one with --profile: {}",
                 all()
@@ -37,7 +46,7 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
         }
     }
     let (mut found, mut checked, mut failed) = (Vec::new(), Vec::new(), false);
-    for p in chosen {
+    for p in &chosen {
         let label = crate::label(&p.profile);
         let request = ReadRequest::browser("firefox")
             .profile(p.profile.profile_id.as_str())
@@ -47,17 +56,19 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
             Err(e) => {
                 failed = true;
                 checked.push(format!("  {label}: {e}"));
+                checked.extend(never_remembers(p));
                 continue;
             }
         };
         let cookies: Vec<_> = snapshot
             .detailed_cookies()
             .iter()
-            .filter_map(|c| first_party(&c.cookie, &c.context))
+            .filter_map(|c| first_party(&c.cookie, &c.context, target.scheme()))
             .collect();
         let cookies = select_cookies(target, cookies);
         if cookies.is_empty() {
             checked.push(format!("  {label}: no cookies for this site"));
+            checked.extend(never_remembers(p));
             checked.extend(snapshot.warnings().iter().map(|w| format!("    {w}")));
         } else {
             found.push(Found {
@@ -73,7 +84,7 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
     if failed {
         bail!("could not read the Firefox cookies for {host}.\nChecked:\n{checked}");
     }
-    let other = if want.is_none() && profiles.len() > 1 {
+    let other = if chosen.len() < profiles.len() {
         format!(" (or pick another profile with --profile: {})", all())
     } else {
         String::new()
@@ -85,24 +96,95 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
     .into())
 }
 
-/// The cookie as a normal Firefox tab sends it, or `None` when such a tab never would: Firefox keeps
-/// the cookies of each container and of private windows apart from the normal tabs'. A partitioned
-/// cookie (Total Cookie Protection, or CHIPS) keeps its partition, the site of the top-level page it
-/// was set under, so that [`select_cookies`] sends it only to that site.
+/// Where rookie-cookies 0.6 looks for Firefox's profiles on this OS, from its
+/// `browser_registry.json` and the same variables.
+// TODO: add `$XDG_CONFIG_HOME/mozilla/firefox` (Firefox 147+ creates new Linux profiles there)
+// once rookie-cookies looks there too. The upstream issue is drafted, to be filed by the owner.
+fn roots() -> Vec<PathBuf> {
+    let var = |name| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if cfg!(windows) {
+        let dirs = [var("APPDATA"), var("LOCALAPPDATA")];
+        return dirs
+            .into_iter()
+            .flatten()
+            .map(|d| d.join(r"Mozilla\Firefox"))
+            .collect();
+    }
+    let subdirs: &[&str] = if cfg!(target_os = "macos") {
+        &["Library/Application Support/Firefox"]
+    } else {
+        &[
+            "snap/firefox/common/.mozilla/firefox",
+            ".mozilla/firefox",
+            ".var/app/org.mozilla.firefox/.mozilla/firefox",
+        ]
+    };
+    let home = var("HOME");
+    home.iter()
+        .flat_map(|h| subdirs.iter().map(|s| h.join(s)))
+        .collect()
+}
+
+/// How many Firefox installations `profiles.ini` names a default profile for, across `roots`:
+/// one `[Install...]` section each, kept after the installation is removed.
+fn installs(roots: &[PathBuf]) -> usize {
+    let ini = roots
+        .iter()
+        .filter_map(|r| std::fs::read_to_string(r.join("profiles.ini")).ok());
+    let sections = |ini: String| {
+        let lines = ini
+            .lines()
+            .filter(|l| l.trim_start().starts_with("[Install"));
+        lines.count()
+    };
+    ini.map(sections).sum()
+}
+
+/// A note when the profile is set to "Never remember history", which is private browsing from
+/// start to end: Firefox then writes no cookies to disk.
+fn never_remembers(p: &rookie_cookies::report::ProfileDescriptor) -> Option<String> {
+    let prefs = Path::new(crate::path(&p.profile)).join("prefs.js");
+    let prefs = std::fs::read_to_string(prefs).unwrap_or_default();
+    let on = prefs.contains(r#"user_pref("browser.privatebrowsing.autostart", true);"#);
+    on.then(|| {
+        "    Firefox is set to never remember history, so it keeps cookies only in memory, where \
+         ssoxy can't read them"
+            .to_owned()
+    })
+}
+
+/// The cookie as a normal Firefox tab of a `scheme` page sends it, or `None` when such a tab never
+/// would: Firefox keeps the cookies of each container and of private windows apart from the
+/// normal tabs'. A partitioned cookie (Total Cookie Protection, or CHIPS) keeps its partition, the
+/// site of the top-level page it was set under, so that [`select_cookies`] sends it only to that
+/// site.
 ///
 /// shortcut: a profile with `privacy.firstparty.isolate` (an about:config-only setting) tags every
 /// cookie with the site it was set on, and those are all sent here; filter on `firstPartyDomain` if
 /// anyone runs ssoxy with it.
-fn first_party(cookie: &rookie_cookies::enums::Cookie, ctx: &CookieContext) -> Option<Cookie> {
+fn first_party(
+    cookie: &rookie_cookies::enums::Cookie,
+    ctx: &CookieContext,
+    scheme: &str,
+) -> Option<Cookie> {
     if ctx.user_context_id.unwrap_or(0) != 0 || ctx.private_browsing_id.unwrap_or(0) != 0 {
         return None;
     }
     let partition_key = match ctx.partition_key.as_deref() {
         None | Some("") => None,
         Some(key) => {
-            // The scheme and the site, as in "(https,example.com)".
+            // "(<scheme>,<site>[,<port>][,f])", where `f` marks a frame with a cross-site frame
+            // above it (A in B in A), which a top-level page of the site never sees.
             let inner = key.strip_prefix('(')?.strip_suffix(')')?;
-            let site = inner.split(',').nth(1)?;
+            let mut fields = inner.split(',');
+            let (key_scheme, site) = (fields.next()?, fields.next()?);
+            if key_scheme != scheme || fields.any(|f| f == "f") {
+                return None;
+            }
             Some(format!(".{site}"))
         }
     };
@@ -129,7 +211,7 @@ mod tests {
         };
         let mut context = CookieContext::default();
         ctx(&mut context);
-        first_party(&cookie, &context)
+        first_party(&cookie, &context, "https")
     }
 
     #[test]
@@ -143,16 +225,19 @@ mod tests {
     #[test]
     fn a_partitioned_cookie_keeps_its_site() {
         let key = |k: &str| keep(|c| c.partition_key = Some(k.into())).map(|c| c.partition_key);
-        assert_eq!(
-            key("(https,example.org)"),
-            Some(Some(".example.org".into()))
-        );
-        assert_eq!(
-            key("(http,localhost,8080)"),
-            Some(Some(".localhost".into()))
-        );
+        let site = Some(Some(".example.org".to_owned()));
+        assert_eq!(key("(https,example.org)"), site);
+        assert_eq!(key("(https,example.org,8443)"), site);
         assert_eq!(key(""), Some(None));
         // Never sent rather than sent everywhere.
         assert_eq!(key("example.org"), None);
+    }
+
+    #[test]
+    fn a_top_level_page_never_sees_another_schemes_partition_or_a_cross_site_frames() {
+        let key = |k: &str| keep(|c| c.partition_key = Some(k.into()));
+        assert!(key("(http,example.org)").is_none());
+        assert!(key("(https,example.org,f)").is_none());
+        assert!(key("(https,example.org,8443,f)").is_none());
     }
 }
