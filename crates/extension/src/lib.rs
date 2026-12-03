@@ -304,7 +304,16 @@ fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
         let cache = dirs::home_dir().map(|h| h.join("Library/Caches"));
         #[cfg(not(target_os = "macos"))]
         let cache = dirs::home_dir().map(|h| h.join(".cache"));
-        let bases = socket_dirs(format!("/run/user/{uid}").into(), uid, cache);
+        let run = std::path::PathBuf::from(format!("/run/user/{uid}"));
+        // A snap's browser starts the host inside the snap, which may only write to the snap's own
+        // runtime directory, /run/user/<uid>/snap.<instance name>
+        // (https://snapcraft.io/docs/explanation/how-snaps-work/parallel-installs/).
+        let snap = std::env::var_os("SNAP_INSTANCE_NAME")
+            .map(|name| run.join(format!("snap.{}", name.to_string_lossy())));
+        let bases: Vec<_> = snap
+            .into_iter()
+            .chain(socket_dirs(run, uid, cache))
+            .collect();
         if bases.is_empty() {
             return Err(io::Error::other(
                 "no runtime or home directory for this user",
@@ -342,10 +351,34 @@ fn socket_dirs(
     ours.then_some(run).into_iter().chain(cache).collect()
 }
 
+/// Where hosts that sandboxed browsers started listen, seen from outside: a snap's runtime
+/// directory, and a Flatpak app's, which the app sees as `run` itself.
+#[cfg(unix)]
+fn sandboxed(run: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let entries = |dir: std::path::PathBuf| {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries.map(|e| e.path())
+    };
+    let snaps = entries(run.to_owned()).filter(|p| {
+        p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("snap."))
+    });
+    let flatpaks = entries(run.join(".flatpak")).map(|app| app.join("xdg-run"));
+    snaps
+        .chain(flatpaks)
+        .map(|d| d.join("ssoxy-extension").join("host.sock"))
+        .collect()
+}
+
 #[cfg(unix)]
 fn connect() -> io::Result<std::os::unix::net::UnixStream> {
     // SAFETY: getuid has no preconditions and cannot fail.
-    let conn = connect_any(endpoints()?, unsafe { libc::getuid() })?;
+    let uid = unsafe { libc::getuid() };
+    let mut paths = endpoints()?;
+    if std::env::var_os("SSOXY_ENDPOINT").is_none() {
+        paths.extend(sandboxed(format!("/run/user/{uid}").as_ref()));
+    }
+    let conn = connect_any(paths, uid)?;
     conn.set_read_timeout(Some(ANSWER_TIMEOUT))?;
     Ok(conn)
 }
@@ -527,6 +560,29 @@ mod tests {
         assert!(map("ci.example.com", pk("https://other.test", false)).is_none());
         assert!(map("ci.example.com", pk("https://example.com", true)).is_none());
         assert!(map("ci.example.com", pk("https://ample.com", false)).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_the_sockets_of_hosts_in_snaps_and_flatpaks() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path();
+        for d in [
+            "snap.chromium",
+            ".flatpak/org.chromium.Chromium/xdg-run",
+            "dconf",
+        ] {
+            std::fs::create_dir_all(run.join(d)).unwrap();
+        }
+        let sock = |d: &str| run.join(d).join("ssoxy-extension/host.sock");
+        assert_eq!(
+            sandboxed(run),
+            [
+                sock("snap.chromium"),
+                sock(".flatpak/org.chromium.Chromium/xdg-run")
+            ]
+        );
+        assert!(sandboxed(&run.join("none")).is_empty());
     }
 
     #[cfg(unix)]

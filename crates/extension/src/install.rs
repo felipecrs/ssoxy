@@ -79,6 +79,25 @@ impl HostBrowser {
         Ok(dir.join("NativeMessagingHosts").join(file))
     }
 
+    /// The user manifest for the browser's Flathub Flatpak, if that is installed: the app sees
+    /// `~/.var/app/<id>/config` as `~/.config`, and looks for hosts only in there (checked with
+    /// Chromium 158 from Flathub).
+    #[cfg(target_os = "linux")]
+    fn flatpak_manifest(self) -> Option<PathBuf> {
+        let (id, profile) = match self {
+            Self::Chrome => ("com.google.Chrome", "google-chrome"),
+            Self::Edge => ("com.microsoft.Edge", "microsoft-edge"),
+            Self::Brave => ("com.brave.Browser", "BraveSoftware/Brave-Browser"),
+            Self::Chromium => ("org.chromium.Chromium", "chromium"),
+        };
+        let app = dirs::home_dir()?.join(".var/app").join(id);
+        let dir = app
+            .join("config")
+            .join(profile)
+            .join("NativeMessagingHosts");
+        app.is_dir().then(|| dir.join(format!("{HOST_NAME}.json")))
+    }
+
     /// Where the browser looks for hosts installed for every user. Brave shares Chromium's: Brave
     /// does not override Chromium's `DIR_NATIVE_MESSAGING`
     /// ([brave-core](https://github.com/brave/brave-core/blob/master/chromium_src/chrome/common/chrome_paths.cc)),
@@ -175,7 +194,16 @@ pub fn install(args: HostArgs) -> Result<u8> {
         "type": "stdio",
         "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
     });
-    write(&path, &format!("{manifest:#}\n")).map_err(|e| needs_admin(e, args.system))?;
+    let manifest = format!("{manifest:#}\n");
+    write(&path, &manifest).map_err(|e| needs_admin(e, args.system))?;
+    #[cfg(target_os = "linux")]
+    let flatpak = (!args.system)
+        .then(|| args.browser.flatpak_manifest())
+        .flatten();
+    #[cfg(target_os = "linux")]
+    if let Some(p) = &flatpak {
+        write(p, &manifest)?;
+    }
     #[cfg(windows)]
     crate::win::set_registry(args.system, &args.browser.registry_key(), &path)
         .with_context(|| format!("setting {}", hive_key(args.system, args.browser)))
@@ -226,6 +254,13 @@ pub fn install(args: HostArgs) -> Result<u8> {
              puzzle piece) and allow the site.",
             host.display()
         );
+        #[cfg(target_os = "linux")]
+        if let Some(p) = &flatpak {
+            println!(
+                "Also registered it for {browser}'s Flatpak, in {}.",
+                p.display()
+            );
+        }
     }
     let problems = args.browser.policy_problems();
     if !problems.is_empty() {
@@ -289,6 +324,10 @@ fn remove(path: &Path) -> Result<()> {
 pub fn uninstall(args: HostArgs) -> Result<u8> {
     let path = args.browser.manifest_path(args.system)?;
     remove(&path).map_err(|e| needs_admin(e, args.system))?;
+    #[cfg(target_os = "linux")]
+    if let Some(p) = args.browser.flatpak_manifest().filter(|_| !args.system) {
+        remove(&p)?;
+    }
     // The directories `install` made for the manifest; a browser's own are never empty.
     for dir in path.ancestors().skip(1).take(2) {
         let _ = std::fs::remove_dir(dir);
