@@ -3,7 +3,9 @@
 //! with `--seed-cookie`.
 use ssoxy_core::testkit as common;
 
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-cookies");
 
@@ -325,44 +327,77 @@ fn propagates_child_exit_code() {
     assert_eq!(out.status.code(), Some(42));
 }
 
-/// Starts `command` under ssoxy, waits for it to print SLEEPING, sends ssoxy SIGTERM, and returns
-/// how ssoxy exited and how long that took.
+/// Starts `command` under ssoxy, waits for it to print SLEEPING, sends ssoxy `signal`, and returns
+/// how ssoxy exited and how long that took. ssoxy runs in a process group of its own, as under an
+/// MCP host, so it is in no terminal's foreground even when the tests run in one.
 #[cfg(unix)]
-fn sigterm_ssoxy(command: &[&str]) -> (std::process::ExitStatus, std::time::Duration) {
-    use std::io::{BufRead, BufReader};
-    use std::time::{Duration, Instant};
+fn signal_ssoxy(signal: libc::c_int, command: &[&str]) -> (std::process::ExitStatus, Duration) {
+    use std::os::unix::process::CommandExt;
     let up = common::start();
-    let mut child = run_command(&up, command)
+    let mut ssoxy = run_command(&up, command)
+        .process_group(0)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     // ssoxy listens for signals before it spawns the child, so once the child runs it forwards.
-    // Read on a thread so a ssoxy that hangs before the spawn fails the test instead of hanging it.
-    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let lines = lines_of(&mut ssoxy);
+    wait_for(&lines, "SLEEPING", &mut ssoxy);
+    unsafe { libc::kill(ssoxy.id() as i32, signal) };
+    exits_within_10s(&mut ssoxy, &format!("signal {signal}"))
+}
+
+/// What ssoxy's piped stdout prints, line by line, read on a thread so that a test waits for a line
+/// with a timeout instead of hanging.
+fn lines_of(ssoxy: &mut Child) -> Receiver<String> {
+    use std::io::{BufRead, BufReader};
+    let stdout = BufReader::new(ssoxy.stdout.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(stdout.lines().any(|l| l.is_ok_and(|l| l == "SLEEPING")));
-    });
-    let ready = rx.recv_timeout(Duration::from_secs(10));
-    if ready != Ok(true) {
-        let _ = child.kill();
-        let status = child.wait().unwrap();
-        assert!(
-            ready.is_err(),
-            "ssoxy closed its output before the child printed SLEEPING: {status}"
-        );
-        panic!("the child did not print SLEEPING within 10 s");
-    }
-    let signaled = Instant::now();
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return (status, signaled.elapsed());
+        for line in stdout.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
         }
-        if signaled.elapsed() > Duration::from_secs(10) {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("ssoxy did not exit within 10 s of SIGTERM");
+    });
+    rx
+}
+
+/// Waits up to 10 s for the line `want` among `lines`; past that, or if ssoxy's output ends first,
+/// kills ssoxy and fails the test.
+fn wait_for(lines: &Receiver<String>, want: &str, ssoxy: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) if line == want => return,
+            Ok(_) => {}
+            Err(e) => {
+                let _ = ssoxy.kill();
+                let status = ssoxy.wait().unwrap();
+                panic!("no {want} line from ssoxy ({e}; ssoxy: {status})");
+            }
+        }
+    }
+}
+
+/// The rest of `lines`, once ssoxy and what shares its stdout are gone.
+fn rest(lines: Receiver<String>) -> String {
+    std::iter::from_fn(|| lines.recv_timeout(Duration::from_secs(5)).ok())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// How ssoxy exited, and how long that took from now. Past 10 s, kills it and fails the test, so a
+/// ssoxy that `what` should have stopped does not hang the tests.
+fn exits_within_10s(ssoxy: &mut Child, what: &str) -> (std::process::ExitStatus, Duration) {
+    let since = Instant::now();
+    loop {
+        if let Some(status) = ssoxy.try_wait().unwrap() {
+            return (status, since.elapsed());
+        }
+        if since.elapsed() > Duration::from_secs(10) {
+            let _ = ssoxy.kill();
+            let _ = ssoxy.wait();
+            panic!("ssoxy did not exit within 10 s of {what}");
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -371,22 +406,258 @@ fn sigterm_ssoxy(command: &[&str]) -> (std::process::ExitStatus, std::time::Dura
 #[cfg(unix)]
 #[test]
 fn forwards_shutdown_signal_to_child() {
-    let (status, _) = sigterm_ssoxy(&[BIN, "probe", "--sleep-secs", "30"]);
-    // ssoxy caught SIGTERM and passed it on, the child died of it, and ssoxy exited 128+SIGTERM.
-    assert_eq!(status.code(), Some(128 + libc::SIGTERM));
+    // A SIGINT that no terminal sent, such as a `kill -INT`, never reached the child either.
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let (status, _) = signal_ssoxy(signal, &[BIN, "probe", "--sleep-secs", "30"]);
+        // ssoxy caught the signal and passed it on, the child died of it, and ssoxy exited
+        // 128+signal.
+        assert_eq!(status.code(), Some(128 + signal), "signal {signal}");
+    }
 }
 
 #[cfg(unix)]
 #[test]
-fn kills_a_command_that_ignores_sigterm() {
-    let (status, took) = sigterm_ssoxy(&["sh", "-c", "trap '' TERM; echo SLEEPING; exec sleep 30"]);
-    assert_eq!(status.code(), Some(128 + libc::SIGKILL));
-    // The grace is 0.9 s, short of the 1 s the TypeScript MCP SDK's probe gives ssoxy before it
-    // kills it.
+fn kills_a_command_that_ignores_the_signal() {
+    // A SIGINT that no terminal sent gets the same grace as SIGTERM.
+    let ignores = ["sh", "-c", "trap '' TERM INT; echo SLEEPING; exec sleep 30"];
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let (status, took) = signal_ssoxy(signal, &ignores);
+        assert_eq!(status.code(), Some(128 + libc::SIGKILL), "signal {signal}");
+        // The grace is 0.9 s, short of the 1 s the TypeScript MCP SDK's probe gives ssoxy before
+        // it kills it.
+        assert!(
+            took > std::time::Duration::from_millis(800)
+                && took < std::time::Duration::from_secs(5),
+            "signal {signal}: ssoxy took {took:?} to kill the command"
+        );
+    }
+}
+
+/// Ctrl-C in ssoxy's terminal reaches the command too, and ssoxy waits for it to finish, however
+/// long it takes to clean up.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_in_a_terminal_lets_the_command_clean_up() {
+    use std::io::Write;
+    let up = common::start();
+    let (mut ssoxy, mut terminal, lines) =
+        in_a_terminal(&up, "trap 'sleep 2; echo CLEANED UP; exit 3' INT");
+    // Ctrl-C, typed: the terminal sends SIGINT to its foreground, ssoxy and the command.
+    terminal.write_all(b"\x03").unwrap();
+    let (status, _) = exits_within_10s(&mut ssoxy, "Ctrl-C");
+    let rest = rest(lines);
     assert!(
-        took > std::time::Duration::from_millis(800) && took < std::time::Duration::from_secs(5),
+        rest.contains("CLEANED UP"),
+        "the command was cut off: {rest:?}"
+    );
+    assert_eq!(status.code(), Some(3));
+}
+
+/// A SIGTERM still stops ssoxy while it waits for the command after a Ctrl-C, as an MCP host that
+/// sends one expects: ssoxy passes it on and kills the command 0.9 s later.
+#[cfg(unix)]
+#[test]
+fn sigterm_after_ctrl_c_still_stops_the_command() {
+    use std::io::Write;
+    let up = common::start();
+    let (mut ssoxy, mut terminal, lines) =
+        in_a_terminal(&up, "trap 'echo GOT INT' INT; trap 'echo GOT TERM' TERM");
+    terminal.write_all(b"\x03").unwrap();
+    wait_for(&lines, "GOT INT", &mut ssoxy);
+    // The command carries on. Give ssoxy, which got the Ctrl-C at the same moment, time to take it
+    // as one, so that the SIGTERM lands while it waits.
+    std::thread::sleep(Duration::from_millis(300));
+    unsafe { libc::kill(ssoxy.id() as i32, libc::SIGTERM) };
+    let (status, took) = exits_within_10s(&mut ssoxy, "SIGTERM");
+    assert_eq!(status.code(), Some(128 + libc::SIGKILL));
+    assert!(
+        took > Duration::from_millis(800) && took < Duration::from_secs(5),
         "ssoxy took {took:?} to kill the command"
     );
+    let rest = rest(lines);
+    assert!(
+        rest.contains("GOT TERM"),
+        "the SIGTERM was not passed on: {rest:?}"
+    );
+}
+
+/// ssoxy running a `sh` command that runs `traps`, prints SLEEPING and sleeps for 30 s, in a
+/// terminal of the test's own: ssoxy leads a new session with it as its controlling terminal, so
+/// ssoxy and the command are in its foreground. Returns once the command printed SLEEPING, with
+/// the terminal's other end, to type into, and the command's output.
+#[cfg(unix)]
+fn in_a_terminal(
+    up: &common::FakeUpstream,
+    traps: &str,
+) -> (Child, std::fs::File, Receiver<String>) {
+    use std::ffi::CStr;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::process::CommandExt;
+    // ptsname returns a static buffer, which tests on other threads would share.
+    static PTSNAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // std opens files close-on-exec, so the commands other tests start meanwhile don't hold them.
+    let open = |path: &str| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(path)
+            .unwrap()
+    };
+    let terminal = open("/dev/ptmx");
+    let path = {
+        let _one = PTSNAME.lock().unwrap_or_else(|e| e.into_inner());
+        let fd = terminal.as_raw_fd();
+        // SAFETY: plain libc calls on an open descriptor, and the buffer ptsname returns is copied
+        // while the lock is held.
+        unsafe {
+            assert_eq!(libc::grantpt(fd), 0);
+            assert_eq!(libc::unlockpt(fd), 0);
+            CStr::from_ptr(libc::ptsname(fd))
+                .to_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    // Short sleeps: the shell runs a trap only once the command in front of it ends, and a Ctrl-C
+    // can land before it starts `sleep`.
+    let script = format!(
+        "{traps}; echo SLEEPING; n=0; while [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done"
+    );
+    let mut cmd = run_command(up, &["sh", "-c", &script]);
+    // The terminal is the command's stdin, so that it stays open: macOS fails writes to a terminal
+    // that no process has open with EIO.
+    cmd.stdin(open(&path)).stdout(Stdio::piped());
+    // SAFETY: setsid and ioctl are async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut ssoxy = cmd.spawn().unwrap();
+    drop(cmd);
+    // Read what the terminal shows, such as the ^C it echoes, as a terminal emulator would: on
+    // macOS the last process to close a terminal waits for that to be read, so it can't exit.
+    let mut shown = terminal.try_clone().unwrap();
+    std::thread::spawn(move || std::io::copy(&mut shown, &mut std::io::sink()));
+    let lines = lines_of(&mut ssoxy);
+    wait_for(&lines, "SLEEPING", &mut ssoxy);
+    (ssoxy, terminal, lines)
+}
+
+/// Ctrl-C in ssoxy's console reaches the command too, and ssoxy waits for it to clean up, through
+/// a second Ctrl-C.
+#[cfg(windows)]
+#[test]
+fn ctrl_c_in_a_console_lets_the_command_clean_up() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let up = common::start();
+    let me = std::env::current_exe().unwrap();
+    let me = me.to_str().unwrap();
+    // A process ignores Ctrl-C when its parent did, or when it starts a process group, as a test
+    // runner may start this one. One started from a terminal does not, so neither does ssoxy.
+    // SAFETY: a plain call with no pointers.
+    unsafe { windows::Win32::System::Console::SetConsoleCtrlHandler(None, false) }.unwrap();
+    // A console of ssoxy's own, without a window, which the command shares.
+    let command = [
+        me,
+        "--exact",
+        "cleans_up_after_ctrl_c",
+        "--ignored",
+        "--nocapture",
+    ];
+    let mut ssoxy = run_command(&up, &command)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = lines_of(&mut ssoxy);
+    wait_for(&lines, "SLEEPING", &mut ssoxy);
+    let pid = ssoxy.id().to_string();
+    let type_ctrl_c = || {
+        let typed = Command::new(me)
+            .args(["--exact", "types_ctrl_c", "--ignored"])
+            .env("SSOXY_TEST_CONSOLE_OF", &pid)
+            .creation_flags(DETACHED_PROCESS)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(typed.success(), "could not type Ctrl-C: {typed}");
+    };
+    type_ctrl_c();
+    wait_for(&lines, "CLEANING UP", &mut ssoxy);
+    // Give ssoxy, which got the Ctrl-C at the same moment, time to take it as one, so that the
+    // second lands while it waits.
+    std::thread::sleep(Duration::from_millis(300));
+    type_ctrl_c();
+    let (status, _) = exits_within_10s(&mut ssoxy, "Ctrl-C");
+    let rest = rest(lines);
+    assert!(
+        rest.contains("CLEANED UP"),
+        "the command was cut off: {rest:?}"
+    );
+    assert_eq!(status.code(), Some(3));
+}
+
+/// The command `ctrl_c_in_a_console_lets_the_command_clean_up` runs: after a Ctrl-C it cleans up
+/// for 2 s, through more of them, and exits 3.
+#[cfg(windows)]
+#[test]
+#[ignore = "runs as the command of ctrl_c_in_a_console_lets_the_command_clean_up"]
+fn cleans_up_after_ctrl_c() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::System::Console::SetConsoleCtrlHandler;
+    static GOT: AtomicBool = AtomicBool::new(false);
+    unsafe extern "system" fn on_ctrl_c(_: u32) -> windows::core::BOOL {
+        GOT.store(true, Ordering::SeqCst);
+        true.into()
+    }
+    // Set only under ssoxy.
+    if std::env::var_os("SSOXY_PROBE_URL").is_none() {
+        return;
+    }
+    // SAFETY: `on_ctrl_c` only stores to an atomic.
+    unsafe { SetConsoleCtrlHandler(Some(on_ctrl_c), true) }.unwrap();
+    println!("SLEEPING");
+    let started = Instant::now();
+    while !GOT.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    println!("CLEANING UP");
+    std::thread::sleep(Duration::from_secs(2));
+    println!("CLEANED UP");
+    std::process::exit(3);
+}
+
+/// Types Ctrl-C into the console of the process `SSOXY_TEST_CONSOLE_OF` names, for
+/// `ctrl_c_in_a_console_lets_the_command_clean_up`. It starts with no console, to attach to that
+/// one.
+#[cfg(windows)]
+#[test]
+#[ignore = "runs as a helper of ctrl_c_in_a_console_lets_the_command_clean_up"]
+fn types_ctrl_c() {
+    use windows::Win32::System::Console::{
+        AttachConsole, CTRL_C_EVENT, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
+    };
+    let Some(pid) = std::env::var("SSOXY_TEST_CONSOLE_OF")
+        .ok()
+        .and_then(|p| p.parse().ok())
+    else {
+        return;
+    };
+    // SAFETY: plain calls with no pointers.
+    unsafe {
+        AttachConsole(pid).unwrap();
+        // Every process on the console gets the Ctrl-C, this one too.
+        SetConsoleCtrlHandler(None, true).unwrap();
+        GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0).unwrap();
+    }
 }
 
 /// `ssoxy run <up> --env SSOXY_PROBE_URL={url} <REQUIRED> -- <command>`
@@ -423,16 +694,41 @@ fn killing_ssoxy_kills_the_command() {
     use std::io::{BufRead, BufReader, Read};
     use std::time::Duration;
     let up = common::start();
-    let mut ssoxy = run_command(&up, &[BIN, "probe", "--sleep-secs", "60"])
+    // On Windows with what it started too: cmd starts a second probe in the background.
+    #[cfg(windows)]
+    let (command, probes) = (
+        &[
+            "cmd",
+            "/d",
+            "/c",
+            "start",
+            "/b",
+            BIN,
+            "probe",
+            "--sleep-secs",
+            "60",
+            "&",
+            BIN,
+            "probe",
+            "--sleep-secs",
+            "60",
+        ][..],
+        2,
+    );
+    #[cfg(not(windows))]
+    let (command, probes) = (&[BIN, "probe", "--sleep-secs", "60"][..], 1);
+    let mut ssoxy = run_command(&up, command)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let mut stdout = BufReader::new(ssoxy.stdout.take().unwrap());
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    assert_eq!(line.trim(), "SLEEPING");
-    // TerminateProcess or SIGKILL, as an MCP host stops a server. The child shares ssoxy's stdout, so the pipe
-    // reaches its end only once the child is gone too.
+    for _ in 0..probes {
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "SLEEPING");
+    }
+    // TerminateProcess or SIGKILL, as an MCP host stops a server. The probes share ssoxy's stdout, so
+    // the pipe reaches its end only once they are gone too.
     ssoxy.kill().unwrap();
     ssoxy.wait().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -442,4 +738,42 @@ fn killing_ssoxy_kills_the_command() {
         Ok(true),
         "the command outlived ssoxy"
     );
+}
+
+/// What the command starts and leaves running when it exits on its own outlives ssoxy, as it
+/// outlives the command without ssoxy: a browser that a CLI starts to log in keeps its windows.
+#[cfg(windows)]
+#[test]
+fn what_the_command_leaves_running_outlives_ssoxy() {
+    use std::io::Read;
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
+    let up = common::start();
+    // cmd starts the probe in the background and exits at once. The probe shares ssoxy's stdout,
+    // so the pipe stays open until the probe ends, 5 s on.
+    let leftover = [
+        "cmd",
+        "/d",
+        "/c",
+        "start",
+        "/b",
+        BIN,
+        "probe",
+        "--sleep-secs",
+        "5",
+    ];
+    let mut ssoxy = run_command(&up, &leftover)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = ssoxy.stdout.take().unwrap();
+    assert!(ssoxy.wait().unwrap().success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(stdout.read_to_end(&mut Vec::new()).is_ok()));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)),
+        Err(RecvTimeoutError::Timeout),
+        "the probe the command left running ended with ssoxy"
+    );
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
 }

@@ -512,9 +512,12 @@ without starting anything.
 
 To stop, ssoxy passes `SIGTERM` on to the command, as MCP hosts send it, and kills the command if
 it is still running 0.9 seconds later, before the host's own kill 1 or 2 seconds after its
-`SIGTERM`. On Ctrl-C the terminal has already signalled the command too. If ssoxy itself is killed,
-the command ends with it on Windows (with anything it started) and on Linux; on macOS it keeps
-running.
+`SIGTERM`. Ctrl-C in a terminal reaches the command too, and ssoxy waits for it to finish, however
+long its cleanup takes. A `SIGINT` from elsewhere it passes on as it does `SIGTERM` when it is not
+in a terminal's foreground, as under an MCP host; in the foreground ssoxy can't tell one from a
+Ctrl-C, so it waits. If ssoxy itself is killed, the command ends with it on Windows (with anything
+it started) and on Linux; on macOS it keeps running. What the command leaves running when it ends
+on its own, such as a browser it opened to log in, keeps running, as it would without ssoxy.
 
 ## Install
 

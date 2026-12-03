@@ -243,36 +243,46 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
 
     // Listen before the child exists: a signal that lands right after the spawn would otherwise
     // kill ssoxy with its default action and leave the child running.
-    let shutdown = shutdown_signal()?;
+    let mut shutdown = Shutdown::listen()?;
     let mut child = build_child(&args, &local_url, &secret)
         .spawn()
         .map_err(|e| spawn_error(&args.command[0], e))?;
     #[cfg(windows)]
-    kill_on_exit(&child);
+    let job = kill_on_exit(&child);
 
     // Wait for the child to exit, or for Ctrl-C/SIGTERM to stop it.
     let status = tokio::select! {
         status = child.wait() => status.context("waiting on child")?,
-        signal = shutdown => stop(&mut child, signal).await?,
+        signal = shutdown.recv() => stop(&mut child, signal, &mut shutdown).await?,
     };
+    // The child exited on its own: on Windows ssoxy only ever waits for it (see `stop`).
+    #[cfg(windows)]
+    job.release();
     Ok(exit_code(status))
 }
 
-/// Stop the child after ssoxy got `signal`: pass a SIGTERM on, give the child [`STOP_GRACE`] to
-/// exit, then kill it. A SIGINT is not passed on: Ctrl-C in a terminal already reached the child,
-/// which is in the same process group (on Windows, every process on the console gets it), and a
-/// second one makes some programs quit at once. MCP hosts stop a stdio server with SIGTERM.
-async fn stop(child: &mut tokio::process::Child, signal: Signal) -> Result<ExitStatus> {
+/// Stop the child after ssoxy got `signal`. A Ctrl-C from the terminal reached the child too
+/// ([`from_terminal`]), so ssoxy waits for it, however long its cleanup takes, as the terminal
+/// would without ssoxy, through more Ctrl-Cs. Any other signal, then or now, such as the SIGTERM
+/// MCP hosts stop a stdio server with, ssoxy passes on, gives the child [`STOP_GRACE`] to exit,
+/// then kills it.
+async fn stop(
+    child: &mut tokio::process::Child,
+    mut signal: Signal,
+    shutdown: &mut Shutdown,
+) -> Result<ExitStatus> {
+    while from_terminal(signal) {
+        tokio::select! {
+            status = child.wait() => return status.context("waiting on child after Ctrl-C"),
+            next = shutdown.recv() => signal = next,
+        }
+    }
     #[cfg(unix)]
-    if signal == libc::SIGTERM
-        && let Some(pid) = child.id()
-    {
+    if let Some(pid) = child.id() {
         // SAFETY: kill(2) takes no pointers. The pid is our own child, not reaped yet (id() is
         // Some until wait() reaps it), so it cannot name another process.
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        unsafe { libc::kill(pid as libc::pid_t, signal) };
     }
-    #[cfg(windows)]
-    let () = signal;
     if let Ok(status) = tokio::time::timeout(STOP_GRACE, child.wait()).await {
         return status.context("waiting on child after signal");
     }
@@ -283,40 +293,111 @@ async fn stop(child: &mut tokio::process::Child, signal: Signal) -> Result<ExitS
         .context("waiting on child after killing it")
 }
 
+/// Whether `signal` is a Ctrl-C the terminal sent to its whole foreground process group, the child
+/// included: a SIGINT while ssoxy is in the foreground of a terminal that turns Ctrl-C into one.
+/// ssoxy does not pass that on, since a second SIGINT makes some programs quit at once.
+/// shortcut: a `kill -INT` from elsewhere at that moment looks the same, and ssoxy then waits for a
+/// child that never got it, until the child exits or a SIGTERM comes; tell them apart if a
+/// supervisor does that.
+#[cfg(unix)]
+fn from_terminal(signal: Signal) -> bool {
+    use std::os::fd::AsRawFd;
+    if signal != libc::SIGINT {
+        return false;
+    }
+    let Ok(tty) = std::fs::File::open("/dev/tty") else {
+        return false;
+    };
+    let fd = tty.as_raw_fd();
+    let mut term = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: `fd` stays open for these calls, and `term` is read only once tcgetattr filled it.
+    unsafe {
+        libc::tcgetpgrp(fd) == libc::getpgrp()
+            && libc::tcgetattr(fd, term.as_mut_ptr()) == 0
+            && term.assume_init().c_lflag & libc::ISIG != 0
+    }
+}
+
+/// On Windows only the console's Ctrl-C stops ssoxy, and every process on the console gets it.
+#[cfg(windows)]
+fn from_terminal((): Signal) -> bool {
+    true
+}
+
 /// Put the child in a job object that Windows kills when ssoxy exits, however it exits: an MCP host
 /// that stops ssoxy with TerminateProcess would otherwise leave the child, and everything it
 /// started, running. Best effort: without the job the run goes on as before.
 /// shortcut: the child joins the job just after it starts, so a grandchild it spawns in that first
 /// moment stays outside; spawn suspended if that ever matters.
 #[cfg(windows)]
-pub(crate) fn kill_on_exit(child: &tokio::process::Child) {
+pub(crate) fn kill_on_exit(child: &tokio::process::Child) -> Job {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
     };
     let Some(process) = child.raw_handle() else {
-        return;
+        return Job(None);
     };
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: `limits` outlives the call that reads it, with its size passed alongside, and
-    // `process` is the live child's handle, which `child` keeps open. The job handle is never
-    // closed: Windows closes it when ssoxy exits, which is what kills the job.
+    // SAFETY: the new handle goes straight to an OwnedHandle, and `process` is the live child's
+    // handle, which `child` keeps open.
     let joined = unsafe {
         CreateJobObjectW(None, windows::core::PCWSTR::null()).and_then(|job| {
+            let job = OwnedHandle::from_raw_handle(job.0);
+            Job::limit(&job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+            AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(process))?;
+            Ok(job)
+        })
+    };
+    match joined {
+        Ok(job) => Job(Some(job)),
+        Err(e) => {
+            eprintln!("ssoxy: could not tie the command to ssoxy's lifetime: {e}");
+            Job(None)
+        }
+    }
+}
+
+/// The job [`kill_on_exit`] put the child in. Closing it, when it drops or when ssoxy exits, kills
+/// everything still in it, unless [`Job::release`] ran first.
+#[cfg(windows)]
+pub(crate) struct Job(Option<std::os::windows::io::OwnedHandle>);
+
+#[cfg(windows)]
+impl Job {
+    /// The child exited on its own: what it started and left running, such as a browser a CLI
+    /// opened to log in, outlives ssoxy, as it outlives the child without ssoxy.
+    pub(crate) fn release(&self) {
+        use windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT;
+        if let Some(job) = &self.0
+            && let Err(e) = Self::limit(job, JOB_OBJECT_LIMIT(0))
+        {
+            eprintln!("ssoxy: could not leave what the command started running: {e}");
+        }
+    }
+
+    fn limit(
+        job: &std::os::windows::io::OwnedHandle,
+        flags: windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT,
+    ) -> windows::core::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::{
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = flags;
+        // SAFETY: `limits` outlives the call that reads it, with its size passed alongside, and
+        // `job` is open.
+        unsafe {
             SetInformationJobObject(
-                job,
+                HANDLE(job.as_raw_handle()),
                 JobObjectExtendedLimitInformation,
                 (&raw const limits).cast(),
                 size_of_val(&limits) as u32,
-            )?;
-            AssignProcessToJobObject(job, HANDLE(process))
-        })
-    };
-    if let Err(e) = joined {
-        eprintln!("ssoxy: could not tie the command to ssoxy's lifetime: {e}");
+            )
+        }
     }
 }
 
@@ -540,27 +621,49 @@ type Signal = libc::c_int;
 #[cfg(windows)]
 type Signal = ();
 
-/// Registers the Ctrl-C/SIGTERM handlers now (tokio's `ctrl_c()` would wait for its first poll)
-/// and returns a future that resolves on the first of them.
-fn shutdown_signal() -> Result<impl Future<Output = Signal>> {
+/// ssoxy's listeners for the signals that stop it, registered at once (tokio's `ctrl_c()` would
+/// wait for its first poll) and kept until ssoxy exits. Without one, a console's Ctrl-C would run
+/// Windows' default handler, which ends ssoxy and, through the job, the command mid-cleanup; and
+/// a SIGTERM would be lost to tokio's handler, which stays installed.
+struct Shutdown {
     #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut int = signal(SignalKind::interrupt()).context("listening for SIGINT")?;
-        let mut term = signal(SignalKind::terminate()).context("listening for SIGTERM")?;
-        Ok(async move {
-            tokio::select! {
-                _ = int.recv() => libc::SIGINT,
-                _ = term.recv() => libc::SIGTERM,
-            }
-        })
-    }
+    int: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    term: tokio::signal::unix::Signal,
     #[cfg(windows)]
-    {
-        let mut ctrl_c = tokio::signal::windows::ctrl_c().context("listening for Ctrl-C")?;
-        Ok(async move {
-            ctrl_c.recv().await;
-        })
+    ctrl_c: tokio::signal::windows::CtrlC,
+}
+
+impl Shutdown {
+    fn listen() -> Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            Ok(Self {
+                int: signal(SignalKind::interrupt()).context("listening for SIGINT")?,
+                term: signal(SignalKind::terminate()).context("listening for SIGTERM")?,
+            })
+        }
+        #[cfg(windows)]
+        {
+            let ctrl_c = tokio::signal::windows::ctrl_c().context("listening for Ctrl-C")?;
+            Ok(Self { ctrl_c })
+        }
+    }
+
+    /// The next signal.
+    async fn recv(&mut self) -> Signal {
+        #[cfg(unix)]
+        {
+            tokio::select! {
+                _ = self.int.recv() => libc::SIGINT,
+                _ = self.term.recv() => libc::SIGTERM,
+            }
+        }
+        #[cfg(windows)]
+        {
+            self.ctrl_c.recv().await;
+        }
     }
 }
 
