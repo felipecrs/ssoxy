@@ -54,8 +54,8 @@ jobs:
             macOS) chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
             Windows) chrome="C:/Program Files/Google/Chrome/Application/chrome.exe" ;;
           esac
-          time "$chrome" --headless --no-first-run --user-data-dir="$RUNNER_TEMP/chrome-once" \
-            --dump-dom about:blank > /dev/null
+          time "$chrome" --headless --no-first-run --disable-updater-scheduler \
+            --user-data-dir="$RUNNER_TEMP/chrome-once" --dump-dom about:blank > /dev/null
       # One run: the normal suite plus the #[ignore] browser e2e (a real browser on throwaway
       # profiles against the fake upstream), minus the policy tests, which need an enterprise policy
       # set and run in the next step. Linux needs a virtual display for the test that opens a
