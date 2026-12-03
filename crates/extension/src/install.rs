@@ -231,7 +231,8 @@ fn write(path: &Path, contents: &str, shared: bool) -> Result<()> {
 /// Whether someone other than an administrator may be able to change the program at `host`, which
 /// a machine-wide host starts for every user. On Unix, when root doesn't own it or a folder on the
 /// way, or others may write to one (a sticky folder such as /tmp aside). On Windows, when it is
-/// outside Program Files and the Windows folder, which only administrators can change by default.
+/// outside Program Files, which only administrators can change by default. Not the Windows folder:
+/// users can create files in some of its folders, such as Temp and Tasks.
 fn changeable(host: &Path) -> bool {
     let real = std::fs::canonicalize(host).unwrap_or_else(|_| host.to_owned());
     #[cfg(unix)]
@@ -249,12 +250,7 @@ fn changeable(host: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        let safe = [
-            "ProgramFiles",
-            "ProgramFiles(x86)",
-            "ProgramW6432",
-            "SystemRoot",
-        ];
+        let safe = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"];
         !safe
             .iter()
             .filter_map(std::env::var_os)
@@ -524,12 +520,19 @@ mod tests {
     #[test]
     fn a_machine_wide_host_should_be_where_only_administrators_change_it() {
         let system = if cfg!(windows) {
-            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
-                .join(r"System32\cmd.exe")
+            PathBuf::from(std::env::var_os("ProgramFiles").unwrap())
         } else {
             "/bin/sh".into()
         };
         assert!(!changeable(&system));
+        #[cfg(windows)]
+        {
+            let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+            assert!(
+                changeable(&windows.join("Temp")),
+                "users create files there"
+            );
+        }
         let dir = tempfile::tempdir().unwrap();
         let mine = dir.path().join("ssoxy-extension");
         std::fs::write(&mine, "").unwrap();

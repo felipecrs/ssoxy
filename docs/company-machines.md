@@ -160,7 +160,8 @@ Install `ssoxy-extension` itself somewhere every user can read and no user can w
 `C:\Program Files\ssoxy`, `/usr/local/bin` or `/opt/ssoxy`: the manifest starts whatever file it
 names. `install --system` warns when someone other than an administrator could change that file: on
 macOS and Linux when root doesn't own it or a folder above it, or others can write to one, and on
-Windows when it is outside Program Files and the Windows folder. Each user still loads the
+Windows when it is outside Program Files. The Windows folder doesn't count, because users can
+create files in some of its folders, such as `C:\Windows\Temp`. Each user still loads the
 extension and runs `ssoxy-extension install --browser chrome` for the extension's files.
 `ssoxy-extension uninstall --browser chrome --system` removes the registration.
 
