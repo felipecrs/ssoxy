@@ -33,49 +33,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - name: Explorer launch probe (temporary)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          "EnableLUA: $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA)"
-          whoami /groups | Select-String 'Mandatory Label'
-          "Smart App Control: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState)"
-          $events = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
-          Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace -SourceIdentifier pstart -MessageData $events -Action { $e = $event.SourceEventArgs.NewEvent; $event.MessageData.Enqueue("$(Get-Date -Format HH:mm:ss.fff) start $($e.ProcessName) pid $($e.ProcessID) parent $($e.ParentProcessID)") } | Out-Null
-          Register-CimIndicationEvent -ClassName Win32_ProcessStopTrace -SourceIdentifier pstop -MessageData $events -Action { $e = $event.SourceEventArgs.NewEvent; $event.MessageData.Enqueue("$(Get-Date -Format HH:mm:ss.fff) stop $($e.ProcessName) pid $($e.ProcessID) exit $('0x{0:X8}' -f $e.ExitStatus)") } | Out-Null
-          $explorer = (Get-Process explorer).Id
-          "explorer pid $explorer"
-          $sw = (New-Object -ComObject Shell.Application).Windows()
-          $hwnd = 0
-          $desk = $sw.FindWindowSW(0, $null, 8, [ref]$hwnd, 1)
-          "desktop hwnd $hwnd"
-          $shell = $desk.Document.Application
-          $chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
-          $tries = @(
-            @('cmd.exe', "/c echo ran > `"$env:RUNNER_TEMP\cmd-ran.txt`""),
-            @($chrome, "--headless --dump-dom --timeout=15000 --enable-logging --v=1 --user-data-dir=`"$env:RUNNER_TEMP\p1`" about:blank"),
-            @($chrome, "--headless --dump-dom --timeout=15000 --enable-logging --v=1 --user-data-dir=`"$env:LOCALAPPDATA\Temp\p2`" about:blank")
-          )
-          foreach ($t in $tries) {
-            "== ShellExecute $($t[0]) $($t[1])"
-            try { $shell.ShellExecute($t[0], $t[1]) ; 'returned' } catch { "threw: $_" }
-            Start-Sleep 8
-            $line = $null; while ($events.TryDequeue([ref]$line)) { $line }
-          }
-          "cmd-ran.txt exists: $(Test-Path "$env:RUNNER_TEMP\cmd-ran.txt")"
-          foreach ($d in "$env:RUNNER_TEMP\p1", "$env:LOCALAPPDATA\Temp\p2") { "== $d"; Get-Content "$d\chrome_debug.log" -ErrorAction SilentlyContinue | Select-Object -First 25 }
-          "== Direct start, as control"
-          $p = Start-Process -PassThru $chrome -ArgumentList '--headless','--dump-dom','--timeout=15000',"--user-data-dir=$env:RUNNER_TEMP\p3",'about:blank'
-          Start-Sleep 8
-          $line = $null; while ($events.TryDequeue([ref]$line)) { $line }
-          "== Windows that Explorer shows"
-          Add-Type -Namespace W -Name E -MemberDefinition '[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l); public delegate bool EnumProc(IntPtr h, IntPtr l); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);'
-          [W.E]::EnumWindows({ param($h, $l) $id = 0; [void][W.E]::GetWindowThreadProcessId($h, [ref]$id); if ([W.E]::IsWindowVisible($h)) { $sb = [Text.StringBuilder]::new(256); [void][W.E]::GetWindowTextW($h, $sb, 256); $n = (Get-Process -Id $id -ErrorAction SilentlyContinue).Name; "visible window pid $id ${n}: '$sb'" }; $true }, [IntPtr]::Zero) | Out-Host
-          Get-WinEvent -LogName 'Microsoft-Windows-AppLocker/EXE and DLL', 'Microsoft-Windows-CodeIntegrity/Operational', 'Microsoft-Windows-SmartScreen/Debug' -MaxEvents 10 -ErrorAction SilentlyContinue | Format-Table TimeCreated, Id, Message -Wrap | Out-String -Width 250
-          exit 0
-      - if: runner.os == 'Windows'
-        run: exit 1 # TEMPORARY: stop after the probe
       # mr-boxington's cache of the target directory and registry: restored on every run, saved
       # only by pushes to master.
       - uses: jdx/mr-boxington-action@v1
@@ -130,37 +87,45 @@ jobs:
           TEMP: ${{ runner.temp }}
         run: |
           $ErrorActionPreference = 'Continue'
-          Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetShellWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);'
-          $pid0 = 0; $hwnd = [W.U]::GetShellWindow(); [void][W.U]::GetWindowThreadProcessId($hwnd, [ref]$pid0)
-          "Shell window $hwnd, owner pid $pid0; this pwsh $PID in session $((Get-Process -Id $PID).SessionId) as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
-          Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | ForEach-Object { "explorer $($_.ProcessId) session $($_.SessionId) owner $((Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User) started $($_.CreationDate)" }
-          Add-Type -Namespace W -Name H -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);'
-          $r = [IntPtr]::Zero
-          "IsHungAppWindow: $([W.H]::IsHungAppWindow($hwnd)); WM_NULL answered: $([W.H]::SendMessageTimeoutW($hwnd, 0, 0, 0, 2, 3000, [ref]$r) -ne 0)"
-          qwinsta
-          function Test-Jobs($tag) {
-          $log = "$env:RUNNER_TEMP/jobtests-$tag.log"
-          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err" mise -ArgumentList 'exec','--','cargo','test','--locked','-p','ssoxy-core','--lib','--','--include-ignored','outlives_the_job','--nocapture','--test-threads=1'
-          $seen = @{}
-          while (-not $p.HasExited) {
-            Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' -and -not $seen[$_.ProcessId] } | ForEach-Object {
-              $seen[$_.ProcessId] = 1
-              $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.ParentProcessId)"
-              "$(Get-Date -Format HH:mm:ss.fff) chrome $($_.ProcessId) session $($_.SessionId) parent $($_.ParentProcessId) $($parent.Name): $($_.CommandLine)"
+          mise exec -- cargo test --locked -p ssoxy-core --lib --no-run 2>&1 | Select-Object -Last 2
+          $events = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
+          Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace -SourceIdentifier pstart -MessageData $events -Action { $e = $event.SourceEventArgs.NewEvent; $event.MessageData.Enqueue("$(Get-Date -Format HH:mm:ss.fff) start $($e.ProcessName) pid $($e.ProcessID) parent $($e.ParentProcessID)") } | Out-Null
+          Register-CimIndicationEvent -ClassName Win32_ProcessStopTrace -SourceIdentifier pstop -MessageData $events -Action { $e = $event.SourceEventArgs.NewEvent; $event.MessageData.Enqueue("$(Get-Date -Format HH:mm:ss.fff) stop $($e.ProcessName) pid $($e.ProcessID) exit $('0x{0:X8}' -f $e.ExitStatus)") } | Out-Null
+          "explorer: $((Get-Process explorer).Id -join ',')"
+          "$(Get-Date -Format HH:mm:ss.fff) tests start"
+          mise exec -- cargo test --locked -p ssoxy-core --lib -- --include-ignored a_browser_it_starts_outlives_the_job --nocapture 2>&1 | Select-String 'DIAG|test result|panicked'
+          "$(Get-Date -Format HH:mm:ss.fff) tests end"
+          $line = $null; while ($events.TryDequeue([ref]$line)) { if ($line -notmatch ' (mise|cargo|rustc|conhost|WmiPrvSE|svchost|node|Runner\.Worker|ssoxy_core-\w+|mbx|rustup)(\.exe)? ') { $line } }
+          Add-Type -TypeDefinition @'
+          using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+          public static class Wins {
+            delegate bool EnumProc(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+            public static List<string> Visible() {
+              var list = new List<string>();
+              EnumWindows((h, l) => { if (IsWindowVisible(h)) { uint pid; GetWindowThreadProcessId(h, out pid); var t = new StringBuilder(256); GetWindowTextW(h, t, 256); var c = new StringBuilder(256); GetClassNameW(h, c, 256); list.Add(pid + " [" + c + "] '" + t + "'"); } return true; }, IntPtr.Zero);
+              return list;
             }
-            Start-Sleep -Milliseconds 300
           }
-          Get-Content "$log.err" | Select-Object -Last 15
-          Get-Content $log | Select-String -NotMatch '^\s*$'
-          }
-          Test-Jobs before
-          "== Restarting Explorer"
-          Stop-Process -Name explorer -Force
-          Start-Sleep 5
-          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 5 }
-          Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | ForEach-Object { "explorer $($_.ProcessId) session $($_.SessionId) started $($_.CreationDate)" }
-          Test-Jobs after
+          '@
+          [Wins]::Visible() | ForEach-Object { $id = [int]($_ -split ' ')[0]; "$((Get-Process -Id $id -ErrorAction SilentlyContinue).Name) $_" }
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = [System.Drawing.Bitmap]::new($b.Width, $b.Height)
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$env:RUNNER_TEMP/desktop-${{ matrix.os }}.png")
           exit 0
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.os }}
+          path: ${{ runner.temp }}/desktop-${{ matrix.os }}.png
+      - if: runner.os == 'Windows'
+        run: exit 1 # TEMPORARY: stop after the diagnosis
       - if: runner.os != 'Linux'
         continue-on-error: true # TEMPORARY
         env:
