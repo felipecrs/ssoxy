@@ -410,7 +410,7 @@ browser, through DevTools, an extension or its window, and take only the Chromiu
 
 | Browser  | Linux | macOS | Windows |
 |----------|:-----:|:-----:|:-------:|
-| Chrome   | yes   | yes¹  | only closed, `app-bound` build, elevated²³ |
+| Chrome   | yes   | yes¹  | only closed, `app-bound` build²³ |
 | Edge     | yes   | yes¹  | no³     |
 | Brave    | yes   | yes¹  | only closed² |
 | Chromium | yes   | yes¹  | only closed² |
@@ -429,17 +429,18 @@ browser also deletes session-only cookies unless it is set to continue where you
 so use the site's "remember me" option if it has one.
 
 ³ Chrome 127 and later, and Edge, encrypt cookies on Windows with App-Bound Encryption
-("v20"). Decrypting them means impersonating SYSTEM through `lsass.exe`, which endpoint
-security products flag, so the default build cannot do it. For Chrome you can opt in: build
-with the `app-bound` feature and run ssoxy from an elevated terminal. The feature lives only
-in `ssoxy-cookies`, so no other method's binary carries that code.
+("v20"). Reading them means injecting code into a browser to ask its elevation service for the
+key, which is what infostealers do, so the default build leaves that code out. For Chrome you can
+opt in with the `app-bound` feature. It needs no elevated terminal, but security software may flag
+it ([Company machines](docs/company-machines.md#app-bound-encryption) has what Microsoft Defender
+did with it). The feature lives only in `ssoxy-cookies`, so no other method's binary carries that
+code.
 
 ```sh
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies --features app-bound
 ```
 
-`rookie-cookies` holds the App-Bound keys for Google Chrome only, so Edge cookies on Windows
-cannot be read even with that build.
+Only Chrome has been tested with that build.
 
 ⁴ Firefox keeps its cookies unencrypted, so ssoxy reads them with no key and no prompt, while
 Firefox runs, on every OS (see [SECURITY.md](SECURITY.md#firefox)). It reads the profile Firefox
@@ -559,11 +560,18 @@ tools don't provide the same command, for example
 The Linux builds (x86_64 and aarch64) need glibc 2.28 or later: Debian 10, RHEL 8, Ubuntu 20.04 and
 newer.
 
+The macOS builds aren't notarized, so Gatekeeper blocks them when they come from a browser
+download. mise's downloads don't carry that quarantine flag; for a browser download, see
+[Company machines](docs/company-machines.md#downloads-and-gatekeeper).
+
 With Cargo, from source, name the method's crate:
 
 ```sh
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
+
+On a company machine (no administrator rights, managed browsers, security software, a proxy), see
+[Company machines](docs/company-machines.md).
 
 Each release asset also ships a build-provenance attestation and a `SHA256SUMS` file; see
 [SECURITY.md](SECURITY.md#release-integrity) to verify a download by hand.
@@ -627,10 +635,10 @@ per browser profile:
 
    It writes the extension to `%LOCALAPPDATA%\ssoxy\extension` on Windows,
    `~/Library/Application Support/ssoxy/extension` on macOS and `~/.local/share/ssoxy/extension` on
-   Linux, and prints the steps below with the exact folder. A browser installed as a snap or a
-   Flatpak, like Ubuntu's Chromium, can't start a native messaging host outside its sandbox
-   ([LP: #2052343](https://bugs.launchpad.net/ubuntu/+source/chromium-browser/+bug/2052343)), so
-   this method doesn't work with one. ssoxy hasn't been tested with them.
+   Linux, and prints the steps below with the exact folder. A snap or Flatpak browser starts the
+   host in its sandbox: `install` registers it for Chromium's Flatpak too, and Ubuntu's Chromium
+   snap needs a few more steps, in
+   [Company machines](docs/company-machines.md#snap-and-flatpak-browsers).
 3. Open `chrome://extensions` (`edge://extensions` in Edge, `brave://extensions` in Brave), turn on
    Developer mode, click "Load unpacked" and choose that folder. The folder picker may hide it:
    paste the path into its address bar (Cmd+Shift+G on macOS). The extension shows up as ssoxy, ID
@@ -664,8 +672,11 @@ Companies can turn this method off by policy: Developer mode on the extensions p
 ([`ExtensionDeveloperModeSettings`](https://chromeenterprise.google/policies/#ExtensionDeveloperModeSettings)),
 user-level native messaging hosts
 ([`NativeMessagingUserLevelHosts`](https://chromeenterprise.google/policies/#NativeMessagingUserLevelHosts)),
-or this one host (`NativeMessagingBlocklist`). See
-[ADR 0002](docs/adr/0002-browser-extension.md) for the design.
+or this one host (`NativeMessagingBlocklist`). `ssoxy-extension install` names each policy in force
+that stops it, and what IT would change. Where only machine-wide hosts are allowed, an administrator
+registers the host with `ssoxy-extension install --browser <browser> --system`.
+[Company machines](docs/company-machines.md) has the details, and
+[ADR 0002](docs/adr/0002-browser-extension.md) the design.
 
 ## Development
 

@@ -75,26 +75,6 @@ jobs:
       - name: Read a running Firefox
         timeout-minutes: 5
         run: mise exec -- cargo test --locked -p ssoxy-cookies --test firefox -- --include-ignored --nocapture
-      # The policy tests, one policy at a time, so the run above and each test see only their own.
-      # Google Chrome reads machine policies from this directory at every start
-      # (https://www.chromium.org/administrators/linux-quick-start/). `--tests` builds what the run
-      # above built, minus the doctests.
-      - name: Test the enterprise policies
-        if: runner.os == 'Linux'
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          dir=/etc/opt/chrome/policies/managed
-          sudo mkdir -p "$dir"
-          with_policy() {
-            echo "$1" | sudo tee "$dir/ssoxy-test.json"
-            mise exec -- cargo test --locked --tests -- --include-ignored "$2" | tee "$RUNNER_TEMP/policy.out"
-            sudo rm "$dir/ssoxy-test.json"
-            # One test each in ssoxy-devtools and ssoxy-browser: a renamed test must not pass unrun.
-            test "$(grep -c "^test $2.* ok$" "$RUNNER_TEMP/policy.out")" -eq 2
-          }
-          with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging
-          with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools
       # The browsers' throwaway profiles go to TEMP, which Windows keeps on C:, the runner's slow OS
       # disk (actions/runner-images#8755). There a new profile's first cookie read took up to 8.2 s
       # on probed runners, and over 60 s in the failed runs; in the job's temp directory, on the
@@ -104,6 +84,244 @@ jobs:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
         run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
+      # The policy tests, one policy at a time, so the run above and each test see only their own.
+      # Google Chrome reads machine policies at every start from this directory on Linux
+      # (https://www.chromium.org/administrators/linux-quick-start/) and from managed preferences on
+      # macOS (https://www.chromium.org/administrators/mac-quick-start/), for the machine or for one
+      # user. `--tests` builds what the run above built, minus the doctests.
+      - name: Test the enterprise policies
+        if: runner.os != 'Windows'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          bin=target/debug/ssoxy-extension
+          if [ "$RUNNER_OS" = Linux ]; then
+            dir=/etc/opt/chrome/policies/managed
+            system=/etc/opt/chrome/native-messaging-hosts
+            enrollment=/etc/opt/chrome/policies/enrollment/CloudManagementEnrollmentToken
+            sudo mkdir -p "$dir"
+            set_policy() { echo "$1" | sudo tee "$dir/ssoxy-test.json"; }
+            clear_policy() { sudo rm "$dir/ssoxy-test.json"; }
+          else
+            prefs='/Library/Managed Preferences'
+            system=/Library/Google/Chrome/NativeMessagingHosts
+            enrollment=/Library/Google/Chrome/CloudManagementEnrollmentToken
+            sudo mkdir -p "$prefs/$USER"
+            # $2 picks the machine's file or the user's (a folder named after them). cfprefsd caches
+            # managed preferences, so restart it after each change.
+            set_policy() {
+              echo "$1" > "$RUNNER_TEMP/policy.json"
+              sudo plutil -convert binary1 -o "$prefs/${2:+$2/}com.google.Chrome.plist" "$RUNNER_TEMP/policy.json"
+              sudo killall cfprefsd || true
+              plutil -p "$prefs/${2:+$2/}com.google.Chrome.plist"
+            }
+            clear_policy() { sudo rm -f "$prefs/com.google.Chrome.plist" "$prefs/$USER/com.google.Chrome.plist"; sudo killall cfprefsd || true; }
+          fi
+          with_policy() {
+            set_policy "$1" "$4"
+            mise exec -- cargo test --locked --tests -- --include-ignored "$2" | tee "$RUNNER_TEMP/policy.out"
+            clear_policy
+            # The number of tests of that name ($3): a renamed test must not pass unrun.
+            test "$(grep -c "^test $2.* ok$" "$RUNNER_TEMP/policy.out")" -eq "$3"
+          }
+          # One test each in ssoxy-devtools and ssoxy-browser.
+          with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging 2
+          with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools 2
+          # The extension's, in ssoxy-extension. Chrome must refuse the unpacked extension even
+          # though the allowlist names it. On macOS this one comes from the user's managed
+          # preferences, which ssoxy reads as well.
+          with_policy '{"ExtensionInstallBlocklist": ["*"], "ExtensionInstallAllowlist": ["mgdfnbnppokoknjioeopghebffgomfjk"]}' \
+            policy_disallowing_unpacked_extensions 1 "${prefs:+$USER}"
+          # With only machine-wide hosts allowed, `install` asks for one; once root registers it,
+          # the extension reaches ssoxy through it.
+          set_policy '{"NativeMessagingUserLevelHosts": false}'
+          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" install --browser chrome | tee "$RUNNER_TEMP/install.out"
+          grep -F -- '--browser chrome --system' "$RUNNER_TEMP/install.out"
+          clear_policy
+          # Under a strict umask too, the browser, running as the user, must read the manifest. The
+          # host is in the runner's home, which install says others than root can change.
+          sudo sh -c 'umask 027 && exec "$0" install --browser chrome --system' "$bin" | tee "$RUNNER_TEMP/system.out"
+          grep -F 'Someone other than an administrator can change' "$RUNNER_TEMP/system.out"
+          with_policy '{"NativeMessagingUserLevelHosts": false}' policy_disallowing_user_level_hosts 1
+          sudo "$bin" uninstall --browser chrome --system
+          test ! -e "$system/io.github.felipecrs.ssoxy.json"
+          # A Chrome enrolled in Chrome Enterprise Core also takes policies ssoxy can't read, and
+          # `install` says so. No Chrome starts while this made-up token is in place.
+          sudo mkdir -p "$(dirname "$enrollment")"
+          echo ssoxy-ci-not-a-token | sudo tee "$enrollment"
+          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" install --browser chrome | tee "$RUNNER_TEMP/install.out"
+          sudo rm "$enrollment"
+          grep -F 'enrolled in Chrome Enterprise Core' "$RUNNER_TEMP/install.out"
+      # ssoxy-extension reads the policies Group Policy writes to the registry and an MDM profile
+      # writes to /Library/Managed Preferences. Set some for Edge (machine-wide on Windows, for this
+      # user on macOS), and `install` must name each. On macOS, Chrome's UserDataDir policy must
+      # move the host manifest with the profiles. After the test run, which refuses to replace an
+      # existing setup.
+      - name: Test reading enterprise policies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+          New-Item -Force "$key\NativeMessagingBlocklist" | Out-Null
+          Set-ItemProperty $key ExtensionDeveloperModeSettings 1 -Type DWord
+          Set-ItemProperty $key ExtensionSettings '{"*": {"installation_mode": "blocked"}}'
+          Set-ItemProperty "$key\NativeMessagingBlocklist" 1 '*'
+          $out = ./target/debug/ssoxy-extension.exe install --browser edge | Out-String
+          $out
+          ./target/debug/ssoxy-extension.exe uninstall --browser edge
+          Remove-Item -Recurse $key
+          foreach ($want in 'ExtensionDeveloperModeSettings is 1', 'NativeMessagingBlocklist contains "*"', '"installation_mode": "blocked" for "*"') {
+            if (-not $out.Contains($want)) { throw "install did not say: $want" }
+          }
+          # A machine-wide host: a manifest in Program Files that the HKLM key points Edge at.
+          $out = ./target/debug/ssoxy-extension.exe install --browser edge --system | Out-String
+          $out
+          $reg = 'HKLM:\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\io.github.felipecrs.ssoxy'
+          $manifest = (Get-ItemProperty $reg).'(default)'
+          Get-Content $manifest
+          if (-not $manifest.StartsWith($env:ProgramFiles)) { throw "the manifest is outside Program Files: $manifest" }
+          if (-not $out.Contains('Someone other than an administrator can change')) { throw 'install --system did not warn about a host outside Program Files' }
+          ./target/debug/ssoxy-extension.exe uninstall --browser edge --system
+          if (Test-Path $reg) { throw 'uninstall --system left the HKLM key' }
+          if (Test-Path $manifest) { throw "uninstall --system left $manifest" }
+      - name: Test reading enterprise policies (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          prefs='/Library/Managed Preferences'
+          sudo mkdir -p "$prefs/$USER"
+          echo '{"ExtensionDeveloperModeSettings": 1, "NativeMessagingBlocklist": ["*"], "ExtensionSettings": {"*": {"installation_mode": "blocked"}}}' > "$RUNNER_TEMP/edge.json"
+          sudo plutil -convert binary1 -o "$prefs/$USER/com.microsoft.Edge.plist" "$RUNNER_TEMP/edge.json"
+          # The machine's value loses to the user's, as CFPreferences, and so Edge, has it.
+          echo '{"ExtensionDeveloperModeSettings": 0}' > "$RUNNER_TEMP/edge-machine.json"
+          sudo plutil -convert binary1 -o "$prefs/com.microsoft.Edge.plist" "$RUNNER_TEMP/edge-machine.json"
+          bin=target/debug/ssoxy-extension
+          "$bin" install --browser edge | tee "$RUNNER_TEMP/install.out"
+          "$bin" uninstall --browser edge
+          sudo rm "$prefs/$USER/com.microsoft.Edge.plist" "$prefs/com.microsoft.Edge.plist"
+          grep -F 'ExtensionDeveloperModeSettings is 1' "$RUNNER_TEMP/install.out"
+          grep -F 'NativeMessagingBlocklist contains "*"' "$RUNNER_TEMP/install.out"
+          grep -F '"installation_mode": "blocked" for "*"' "$RUNNER_TEMP/install.out"
+          echo '{"UserDataDir": "${users}/${user_name}/ssoxy-moved-profile"}' > "$RUNNER_TEMP/chrome.json"
+          sudo plutil -convert binary1 -o "$prefs/com.google.Chrome.plist" "$RUNNER_TEMP/chrome.json"
+          "$bin" install --browser chrome
+          test -f "/Users/$USER/ssoxy-moved-profile/NativeMessagingHosts/io.github.felipecrs.ssoxy.json"
+          "$bin" uninstall --browser chrome
+          sudo rm "$prefs/com.google.Chrome.plist"
+          # plutil writes no JSON for a plist with a date in it, which ssoxy must say it couldn't read.
+          printf '%s' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Since</key><date>2026-01-01T00:00:00Z</date></dict></plist>' > "$RUNNER_TEMP/brave.plist"
+          sudo cp "$RUNNER_TEMP/brave.plist" "$prefs/com.brave.Browser.plist"
+          "$bin" install --browser brave | tee "$RUNNER_TEMP/brave.out"
+          "$bin" uninstall --browser brave
+          sudo rm "$prefs/com.brave.Browser.plist"
+          grep -F "couldn't read Brave's policies in $prefs/com.brave.Browser.plist" "$RUNNER_TEMP/brave.out"
+      # The corporate network, on this throwaway runner. A fake proxy answers each request with its
+      # request line. The upstream client must use HTTP_PROXY everywhere and, on Windows and macOS,
+      # the system proxy and its bypass list (https://docs.rs/reqwest/0.13.5/reqwest/#proxies). It must trust a
+      # private CA, like the one a TLS-inspecting proxy signs with, once the OS trusts it: Linux's CA
+      # bundle, Windows' machine Root store, the macOS System keychain.
+      - name: Test proxies and a private CA
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          export MSYS_NO_PATHCONV=1
+          bin=$PWD/target/debug/ssoxy-extension
+          py=python3
+          if [ "$RUNNER_OS" = Windows ]; then py=python; fi
+          cd "$RUNNER_TEMP"
+          "$py" -c '
+          import http.server, threading
+          class Proxy(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body = f"proxied {self.requestline} by {self.server.server_port}".encode()
+                  self.send_response(200)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+          for port in (18710, 18712):
+              server = http.server.HTTPServer(("127.0.0.1", port), Proxy)
+              threading.Thread(target=server.serve_forever).start()
+          ' &
+          probe() { local s=0; "$bin" probe --url "$1" --path / > probe.out 2>&1 || s=$?; cat probe.out; return $s; }
+          proxied='proxied GET http://ssoxy-proxy.test/ HTTP/1.1'
+          sleep 2
+          HTTP_PROXY=http://127.0.0.1:18710 probe http://ssoxy-proxy.test/
+          grep -F "$proxied" probe.out
+
+          cat > ca.cnf <<'EOF'
+          [req]
+          distinguished_name = dn
+          [dn]
+          [ca]
+          basicConstraints = critical, CA:TRUE
+          keyUsage = critical, keyCertSign, cRLSign
+          [site]
+          subjectAltName = DNS:localhost
+          extendedKeyUsage = serverAuth
+          EOF
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=ssoxy test CA' -config ca.cnf \
+            -extensions ca -keyout ca.key -out ca.pem
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -config ca.cnf \
+            -keyout site.key -out site.csr
+          openssl x509 -req -days 2 -in site.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+            -extfile ca.cnf -extensions site -out site.pem
+          openssl s_server -accept 18711 -cert site.pem -key site.key -www -quiet &
+          sleep 2
+          if probe https://localhost:18711/; then echo 'trusted the site before the OS trusted its CA'; exit 1; fi
+          grep -F 'invalid peer certificate' probe.out
+          case "$RUNNER_OS" in
+            Linux) sudo cp ca.pem /usr/local/share/ca-certificates/ssoxy-test.crt && sudo update-ca-certificates ;;
+            Windows) certutil -addstore -f Root ca.pem ;;
+            macOS) sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem ;;
+          esac
+          probe https://localhost:18711/
+          grep '^STATUS 200' probe.out
+
+          # The system proxy, with *.bypass.test on its bypass list. Linux has none.
+          if [ "$RUNNER_OS" != Linux ]; then
+            key='HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+            each_service() {
+              networksetup -listallnetworkservices | tail -n +2 | tr -d '*' |
+                while IFS= read -r s; do sudo networksetup "$1" "$s" "${@:2}"; done
+            }
+            case "$RUNNER_OS" in
+              Windows)
+                reg add "$key" /v ProxyServer /d 'http=127.0.0.1:18710;https=127.0.0.1:18710' /f
+                reg add "$key" /v ProxyOverride /d '*.bypass.test;<local>' /f
+                reg add "$key" /v ProxyEnable /t REG_DWORD /d 1 /f ;;
+              macOS)
+                each_service -setwebproxy 127.0.0.1 18710
+                each_service -setsecurewebproxy 127.0.0.1 18710
+                each_service -setproxybypassdomains '*.bypass.test'
+                scutil --proxy ;;
+            esac
+            # Each result is checked once the system proxy is off again.
+            save() { local out=$1 url=$2; shift 2; env "$@" "$bin" probe --url "$url" --path / > "$out" 2>&1 || true; cat "$out"; }
+            save loopback.out https://localhost:18711/
+            save system.out http://ssoxy-proxy.test/
+            save bypass.out http://site.bypass.test/
+            save env.out http://ssoxy-proxy.test/ ALL_PROXY=http://127.0.0.1:18712
+            save env-no.out http://ssoxy-proxy.test/ NO_PROXY=ssoxy-proxy.test
+            save env-bypass.out http://site.bypass.test/ NO_PROXY=other.test
+            if [ "$RUNNER_OS" = Windows ]; then save local.out http://intranet/; fi
+            case "$RUNNER_OS" in
+              Windows) reg add "$key" /v ProxyEnable /t REG_DWORD /d 0 /f ;;
+              macOS)
+                each_service -setwebproxystate off
+                each_service -setsecurewebproxystate off ;;
+            esac
+            # Loopback goes direct, so the TLS site answers.
+            grep '^STATUS 200' loopback.out
+            grep -F "$proxied" system.out
+            if grep -F proxied bypass.out; then echo 'sent a host on the bypass list to the proxy'; exit 1; fi
+            # A proxy variable wins over the system proxy.
+            grep -F "$proxied by 18712" env.out
+            # A NO_PROXY the user sets replaces the bypass list, as hyper-util does.
+            if grep -F proxied env-no.out; then echo 'sent a host on NO_PROXY to the proxy'; exit 1; fi
+            grep -F 'proxied GET http://site.bypass.test/' env-bypass.out
+            # Windows' <local>: a name without a dot goes direct.
+            if [ -f local.out ] && grep -F proxied local.out; then echo 'sent a simple name to the proxy'; exit 1; fi
+          fi
       # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`) and unit-test `xtask`, which the
       # default-members run above skips, so a build break, warning or failing test in them still
       # fails CI. The live screen read itself is NOT run on this hosted Windows runner: it injects

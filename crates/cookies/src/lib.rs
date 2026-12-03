@@ -7,8 +7,10 @@
 //! [`CookieSource`] so core can replay the cookies and re-read them after an auth failure.
 //!
 //! This is the only crate that links `rookie-cookies`, and the only one with the `app-bound`
-//! feature: its Windows v20 path decrypts cookies by impersonating SYSTEM through `lsass.exe`, and
-//! keeping it here keeps that code and its dependencies out of every other method binary.
+//! feature: its Windows v20 path injects code into a browser it starts to ask the browser's
+//! elevation service for the key, as infostealers do, and keeping it here keeps that code and its
+//! dependencies out of every other method binary. It runs as the user: `browser_report` uses
+//! rookie's default `AppBoundPolicy::InjectionOnly`, never the elevated SYSTEM fallback.
 //! Cookie values must never reach logs/Debug output/errors/disk.
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -180,18 +182,20 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
 /// place, and App-Bound (v20) encryption exists only on Windows.
 fn cannot_decrypt(browser: &str, host: &str) -> String {
     if cfg!(windows) {
-        // Chrome 127+ App-Bound (v20). Decrypting it impersonates SYSTEM, so it is a build-time
-        // opt-in.
+        // Chrome 127+ App-Bound (v20). Decrypting it injects code into the browser, so it is a
+        // build-time opt-in.
         if cfg!(feature = "app-bound") {
             return format!(
-                "could not decrypt the cookies for {host}. App-Bound (v20) cookies need an \
-                 elevated terminal; or pick another browser with --browser."
+                "could not decrypt the cookies for {host}: ssoxy could not get the App-Bound (v20) \
+                 key from a browser it started, which security software can block. The details \
+                 below may say why. Or pick another browser with --browser."
             );
         }
         return format!(
             "could not decrypt the cookies for {host}, likely Chrome 127+ App-Bound (v20) \
              encryption, which this build cannot read. Pick another browser with --browser, or \
-             build ssoxy with `--features app-bound` and run it from an elevated terminal."
+             build ssoxy with `--features app-bound`, which reads it without an elevated terminal \
+             (see the README's supported browsers)."
         );
     }
     if cfg!(target_os = "macos") {

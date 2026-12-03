@@ -18,7 +18,9 @@ use windows_sys::Win32::{
         SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     System::{
-        Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyW, RegSetKeyValueW},
+        Registry::{
+            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RegDeleteKeyW, RegSetKeyValueW,
+        },
         Threading::{GetCurrentProcess, OpenProcessToken},
     },
 };
@@ -149,13 +151,22 @@ pub fn check_owner(pipe: &std::fs::File) -> io::Result<()> {
     Ok(())
 }
 
-/// Sets `HKCU\<subkey>` (created if needed) to the manifest path, as the browser expects.
-pub fn set_registry(subkey: &str, manifest: &Path) -> io::Result<()> {
+fn hive(machine: bool) -> HKEY {
+    if machine {
+        HKEY_LOCAL_MACHINE
+    } else {
+        HKEY_CURRENT_USER
+    }
+}
+
+/// Sets `HKCU\<subkey>`, or `HKLM\<subkey>` for the whole machine (created if needed), to the
+/// manifest path, as the browser expects.
+pub fn set_registry(machine: bool, subkey: &str, manifest: &Path) -> io::Result<()> {
     let value = wide(manifest);
     // SAFETY: both strings are NUL-terminated; the size is in bytes, terminator included.
     check(unsafe {
         RegSetKeyValueW(
-            HKEY_CURRENT_USER,
+            hive(machine),
             wide(subkey).as_ptr(),
             ptr::null(),
             REG_SZ,
@@ -165,9 +176,9 @@ pub fn set_registry(subkey: &str, manifest: &Path) -> io::Result<()> {
     })
 }
 
-pub fn delete_registry(subkey: &str) -> io::Result<()> {
+pub fn delete_registry(machine: bool, subkey: &str) -> io::Result<()> {
     // SAFETY: the key name is NUL-terminated.
-    match unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, wide(subkey).as_ptr()) } {
+    match unsafe { RegDeleteKeyW(hive(machine), wide(subkey).as_ptr()) } {
         ERROR_FILE_NOT_FOUND => Ok(()),
         rc => check(rc),
     }

@@ -17,7 +17,7 @@ hyper-util = { version = "0.1.21", features = ["tokio", "server-auto"] }
 http-body-util = "0.1.5"
 bytes = "1.12.2"
 # Upstream client: rustls with the OS certificate verifier (survives corporate TLS inspection),
-# HTTP/1+2, env proxy (HTTPS_PROXY/NO_PROXY), and streaming bodies. `query` is for the probe client.
+# HTTP/1+2, env proxy (HTTPS_PROXY/NO_PROXY; src/sysproxy.rs adds the Windows and macOS system proxy), and streaming bodies. `query` is for the probe client.
 # Redirects disabled so we can see 3xx. Build every client through `upstream::http_client`.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "query", "stream", "http2"] }
 # rustls' crypto provider: ring, not reqwest's default aws-lc-rs. Under cargo-zigbuild, aws-lc-sys
@@ -53,6 +53,16 @@ flate2 = "1.1.11"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Security", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.101.0"
+
+# The macOS system proxy settings (src/sysproxy.rs), read as reqwest's `system-proxy` reads them.
+[target.'cfg(target_os = "macos")'.dependencies]
+system-configuration = "0.8.0"
+
+# The Windows and macOS system proxy's bypass list (src/sysproxy.rs), matched with hyper-util's
+# NO_PROXY rules. Windows reads its settings with windows-registry, above.
+# TODO: drop this and system-configuration for reqwest's `system-proxy` once the hyper-util that reqwest uses has https://github.com/hyperium/hyper-util/pull/349 (macOS bypass list), https://github.com/hyperium/hyper-util/pull/280 (Windows `<local>` and loopback, keeping 0.1.21's `10.*` wildcards), macOS simple host names and loopback, Windows' per-protocol `ProxyServer` (one upstream issue drafted for these three), and `ALL_PROXY` over the system proxy (another upstream issue drafted); the owner files both.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+hyper-util = { version = "0.1.21", features = ["client-proxy"] }
 
 # Passing SIGTERM on to the child (src/run.rs).
 [target.'cfg(unix)'.dependencies]

@@ -72,26 +72,29 @@ fn install_locations(browser: impl Into<Browser>) -> Vec<PathBuf> {
 /// an MCP host may pass on only part of the environment, and mcpproxy drops `ProgramFiles(x86)`,
 /// where Edge installs.
 #[cfg(windows)]
-fn program_files() -> [Option<PathBuf>; 2] {
+pub fn program_files() -> [Option<PathBuf>; 2] {
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86};
+    [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86].map(|id| known_folder(&id))
+}
+
+/// A Windows known folder, such as `FOLDERID_ProgramFiles`.
+#[cfg(windows)]
+pub(crate) fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{
-        FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
-    };
-    [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86].map(|id| {
-        // SAFETY: on success Windows hands over a NUL-terminated string, copied once and then
-        // freed the way it was allocated.
-        unsafe {
-            let path = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None).ok()?;
-            let dir = OsString::from_wide(path.as_wide());
-            CoTaskMemFree(Some(path.0.cast()));
-            Some(dir.into())
-        }
-    })
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    // SAFETY: on success Windows hands over a NUL-terminated string, copied once and then freed the
+    // way it was allocated.
+    unsafe {
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let dir = OsString::from_wide(path.as_wide());
+        CoTaskMemFree(Some(path.0.cast()));
+        Some(dir.into())
+    }
 }
 
 #[cfg(not(windows))]
-fn program_files() -> [Option<PathBuf>; 2] {
+pub fn program_files() -> [Option<PathBuf>; 2] {
     [None, None]
 }
 
@@ -138,8 +141,14 @@ pub fn linux_launchers(browser: impl Into<Browser>) -> &'static [&'static str] {
     }
 }
 
-/// The browser's default user data directory, or `None` when this user has no data directory.
+/// The browser's user data directory: the one its `UserDataDir` policy sets, else the default.
+/// `None` when this user has no data directory.
 pub fn default_user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
+    crate::policy::user_data_dir(browser).or_else(|| vendor_user_data_dir(browser))
+}
+
+/// Where the browser keeps its profiles when no policy moves them.
+fn vendor_user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
     use BrowserKind::*;
     let (base, rel) = if cfg!(windows) {
         let rel = match browser {
