@@ -30,6 +30,10 @@ const BOOT_ATTEMPTS: u32 = 3;
 const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
 const TEST_TIMEOUT: Duration = Duration::from_secs(1200);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const PULL_ATTEMPTS: u32 = 4;
+/// The wait before the second pull, doubled before each one after: 10, 20 and 40 seconds, which
+/// outlast the per-minute window GHCR names in its 429s ("allowed: 44000/minute").
+const PULL_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// Runs logon.ps1 from the shared folder at every logon, once the folder is reachable.
 /// UAC is off in dockur's Windows, so it runs elevated.
 const REGISTER_LOGON_SCRIPT: &str = r#"reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v SsoxyE2E /t REG_SZ /f /d "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command while (-not (Test-Path \\host.lan\Data\logon.ps1)) { Start-Sleep 2 }; & \\host.lan\Data\logon.ps1""#;
@@ -70,6 +74,10 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
         "screen",
     )?;
 
+    let dockerfile = fs::read_to_string(root.join(format!("e2e/linux/{desktop}.Dockerfile")))?;
+    for base in dockerfile_images(&dockerfile) {
+        pull_image(&linux, &base)?;
+    }
     let image = format!("ssoxy-e2e-{desktop}");
     let context = format!("{repo}/e2e/linux");
     // An Ubuntu mirror for the GNOME image, if the default archive is slow or unreachable here.
@@ -201,6 +209,24 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
     let _down = DropGuard::new(&lab, Lab::down);
     // Clears stopped containers an interrupted run left (the guard above refuses a running lab).
     lab.down();
+    let client = fs::read_to_string(root.join("e2e/sso/client/Dockerfile"))?;
+    for image in dockerfile_images(&client) {
+        pull_image(&linux, &image)?;
+    }
+    // The images of the services the client depends on, which are the chosen lab's.
+    pull("the lab's images", || {
+        lab.compose().args([
+            "--profile",
+            "client",
+            "pull",
+            "--quiet",
+            "--policy",
+            "missing",
+            "--include-deps",
+            "--ignore-buildable",
+            "client",
+        ])
+    })?;
     // Starts the services the client depends on, which are the chosen lab's, then the client.
     let run = lab
         .compose()
@@ -354,6 +380,7 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         )
         .into());
     }
+    pull_image(&linux, consts::DOCKUR_IMAGE)?;
     // CI points this at a roomy scratch mount; local runs use the home cache.
     let cache =
         env::var("SSOXY_E2E_CACHE").unwrap_or_else(|_| format!("{}/.cache/ssoxy-e2e", linux.home));
@@ -488,6 +515,121 @@ fn sha256(linux: &Linux, path: &str) -> Result<String> {
         .next()
         .map(str::to_owned)
         .ok_or_else(|| format!("sha256sum printed nothing for {path}").into())
+}
+
+/// The images a Dockerfile builds from, in its `FROM` lines and `COPY --from`, but not its own stages.
+/// shortcut: an image it misses (`RUN --mount=from=`, a name built from an `ARG`) is still pulled by
+/// the build, only without [`pull`]'s retries; parse those too if a Dockerfile starts using them.
+fn dockerfile_images(dockerfile: &str) -> Vec<String> {
+    let (mut stages, mut images) = (Vec::new(), Vec::<String>::new());
+    for line in dockerfile.lines() {
+        let mut words = line.split_whitespace();
+        let image = match words.next() {
+            Some(word) if word.eq_ignore_ascii_case("FROM") => {
+                let mut words = words.filter(|w| !w.starts_with("--"));
+                let image = words.next();
+                // FROM <image> AS <stage>
+                if let Some(stage) = words.nth(1) {
+                    stages.push(stage.to_ascii_lowercase());
+                }
+                image
+            }
+            Some(word) if word.eq_ignore_ascii_case("COPY") => {
+                words.find_map(|w| w.strip_prefix("--from="))
+            }
+            _ => None,
+        };
+        if let Some(image) = image
+            && image != "scratch"
+            && !image.contains('$')
+            // COPY --from=<stage index>
+            && !image.bytes().all(|b| b.is_ascii_digit())
+            && !stages.contains(&image.to_ascii_lowercase())
+            && !images.iter().any(|i| i == image)
+        {
+            images.push(image.to_owned());
+        }
+    }
+    images
+}
+
+/// Pulls `image` with [`pull`] unless Docker has it already, since `docker build` and `docker run`
+/// then use the local one.
+fn pull_image(linux: &Linux, image: &str) -> Result {
+    let inspect = linux.cmd("docker").args(["image", "inspect", image]);
+    if inspect
+        .quiet()
+        .ignore_stdout()
+        .ignore_stderr()
+        .run()
+        .is_ok()
+    {
+        return Ok(());
+    }
+    pull(image, || linux.cmd("docker").args(["pull", image]))
+}
+
+/// Runs a pull, and runs it again after a pause when it fails on a transient registry error. Docker's
+/// own retries miss the failures CI met: `max-download-attempts` covers only the legacy image
+/// store's layer downloads (moby's daemon/images/service.go), and BuildKit's retry handler skips 429s
+/// (moby/buildkit's util/resolver/retryhandler/retry.go). So the e2e tasks pull what they need before
+/// they build or start anything, and never retry a failed build or test.
+fn pull<'a>(what: &str, cmd: impl Fn() -> Cmd<'a>) -> Result {
+    let (mut attempt, mut delay) = (1, PULL_RETRY_DELAY);
+    loop {
+        // Progress goes to stdout as usual; errors are kept to tell a transient one from the rest.
+        let out = Command::from(cmd()).stdout(Stdio::inherit()).output()?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        eprint!("{stderr}");
+        if out.status.success() {
+            return Ok(());
+        }
+        let reason = match transient_error(&stderr) {
+            Some(reason) if attempt < PULL_ATTEMPTS => reason,
+            Some(_) => {
+                return Err(format!(
+                    "pulling {what} failed {PULL_ATTEMPTS} times on transient registry errors"
+                )
+                .into());
+            }
+            None => return Err(format!("pulling {what} failed").into()),
+        };
+        attempt += 1;
+        // GitHub Actions shows a ::warning:: line as an annotation on the run, so a retry stays visible.
+        let warning = if env::var_os("GITHUB_ACTIONS").is_some() {
+            "::warning::"
+        } else {
+            ""
+        };
+        println!(
+            "{warning}Pulling {what} failed on a transient registry error, trying again in {}s (attempt {attempt} of {PULL_ATTEMPTS}): {reason}",
+            delay.as_secs()
+        );
+        thread::sleep(delay);
+        delay *= 2;
+    }
+}
+
+/// The line of a pull's errors that names a transient failure: a registry's 429, or one BuildKit's
+/// retry handler retries (a 5xx, an EOF, a reset or closed connection, a timeout).
+fn transient_error(stderr: &str) -> Option<&str> {
+    const TRANSIENT: &[&str] = &[
+        "too many requests",
+        "toomanyrequests",
+        "internal server error",
+        "bad gateway",
+        "service unavailable",
+        "gateway timeout",
+        "eof",
+        "connection reset",
+        "broken pipe",
+        "closed network connection",
+        "timeout",
+    ];
+    stderr.lines().map(str::trim).find(|line| {
+        let line = line.to_ascii_lowercase();
+        TRANSIENT.iter().any(|t| line.contains(t))
+    })
 }
 
 /// Polls `done` until it returns true.
@@ -710,5 +852,48 @@ impl Drop for Vm<'_> {
             .args(["-rf", self.shared])
             .quiet()
             .run();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_the_images_a_dockerfile_builds_from() {
+        let dockerfile = "\
+FROM --platform=$BUILDPLATFORM node:26@sha256:aa AS lab
+COPY --from=grafana/mcp-grafana:2.5.0 /app/mcp-grafana /usr/local/bin/
+from lab as vault
+COPY --from=LAB /a /b
+COPY --from=0 /a /b
+COPY --from=hashicorp/vault:2.2.2 /bin/vault /usr/local/bin/vault
+FROM scratch
+FROM ${BASE}
+FROM node:26@sha256:aa
+";
+        assert_eq!(
+            dockerfile_images(dockerfile),
+            [
+                "node:26@sha256:aa",
+                "grafana/mcp-grafana:2.5.0",
+                "hashicorp/vault:2.2.2"
+            ]
+        );
+    }
+
+    #[test]
+    fn tells_transient_registry_errors_from_the_rest() {
+        // What CI met: a 429 from GHCR and an EOF from GHCR.
+        let throttled = "failed to copy: httpReadSeeker: failed open: unexpected status from GET request to https://ghcr.io/v2/linuxserver/webtop/blobs/sha256:7da3: 429 Too Many Requests\ntoomanyrequests: retry-after: 278.174µs, allowed: 44000/minute";
+        assert!(
+            transient_error(throttled)
+                .unwrap()
+                .ends_with("429 Too Many Requests")
+        );
+        let dropped = "failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://ghcr.io/v2/dexidp/dex/manifests/sha256:79f5\": EOF";
+        assert_eq!(transient_error(dropped), Some(dropped));
+        let missing = "Error response from daemon: failed to resolve reference \"ghcr.io/dexidp/dex:v9\": ghcr.io/dexidp/dex:v9: not found";
+        assert_eq!(transient_error(missing), None);
     }
 }
