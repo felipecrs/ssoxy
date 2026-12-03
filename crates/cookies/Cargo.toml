@@ -36,6 +36,8 @@ app-bound = ["rookie-cookies/appbound"]
 ssoxy-core = { path = "../core", features = ["testkit"] }
 tempfile = "3.27.0"
 serde_json = "1.0.154"
+# Drives Firefox over WebDriver BiDi in tests/firefox.rs, as ssoxy-cdp drives Chromium.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"

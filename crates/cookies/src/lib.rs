@@ -12,11 +12,14 @@
 //! Cookie values must never reach logs/Debug output/errors/disk.
 use anyhow::{Context, Result, bail};
 use clap::Args;
+use rookie_cookies::report::ProfileIdentity;
 use ssoxy_core::{
-    config::BrowserKind,
+    config::Browser,
     cookie::{Cookie, CookieSource, Found, NoCookies, select_cookies},
 };
 use url::{Host, Url};
+
+mod firefox;
 
 /// Which browser and profile to read. The `cookies` subcommand parses this directly; `run` builds
 /// it from its own flags.
@@ -26,7 +29,7 @@ pub struct SourceArgs {
     pub target: Url,
     /// Browser to read cookies from. ssoxy reads only this browser.
     #[arg(long, value_enum)]
-    pub browser: BrowserKind,
+    pub browser: Browser,
     /// Profile to read, by directory name ("Default", "Profile 2") or full path. Needed when
     /// more than one profile of the browser has cookies for the target.
     #[arg(long)]
@@ -59,6 +62,16 @@ impl CookieSource for RookieSource {
 
     fn sign_in(&self) -> ssoxy_core::expiry::login::SignIn {
         let name = self.src.browser.name();
+        if self.src.browser == Browser::Firefox {
+            return ssoxy_core::expiry::login::SignIn {
+                browser: name.to_owned(),
+                // Firefox saves a session-only cookie with the rest of its session state, at most
+                // every 15 seconds (browser.sessionstore.interval).
+                after: Some("Firefox can take 15 seconds to save the sign-in.".to_owned()),
+                settles: std::time::Duration::from_secs(20),
+                ..Default::default()
+            };
+        }
         ssoxy_core::expiry::login::SignIn {
             browser: name.to_owned(),
             // The browser holds its cookie database locked while it runs (see load_for).
@@ -86,6 +99,9 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
         Some(h) => h.to_string(), // IP literal: exact host only
         None => bail!("target URL has no host"),
     };
+    if src.browser == Browser::Firefox {
+        return firefox::load_for(target, &host, src.profile.as_deref());
+    }
     let hints = domain_hints(&host);
     let browser = src.browser.id();
     // The report groups cookies per profile (every installation of the browser, such as Beta and
@@ -97,7 +113,7 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
     let mut found: Vec<Found> = Vec::new();
     for profile in &report.profiles {
         if let Some(want) = &src.profile
-            && !profile_matches(profile, want)
+            && !profile_matches(&profile.profile, want)
         {
             continue;
         }
@@ -110,7 +126,7 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
         let cookies = select_cookies(target, mapped);
         if !cookies.is_empty() {
             found.push(Found {
-                profile: label(profile),
+                profile: label(&profile.profile),
                 cookies,
             });
         }
@@ -124,17 +140,8 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
             profile_names(&report).join(", ")
         );
     }
-    match found.len() {
-        0 => {}
-        1 => return Ok(found.remove(0)),
-        _ => bail!(
-            "more than one {browser} profile has cookies for {host}. Pick one with --profile:\n{}",
-            found
-                .iter()
-                .map(|f| format!("  {}", f.profile))
-                .collect::<Vec<_>>()
-                .join("\n")
-        ),
+    if let Some(found) = only(found, browser, &host)? {
+        return Ok(found);
     }
     // Never carry on without a session: requests would go out anonymously, and a site that
     // answers anonymous API calls with 200 (ci.jenkins.io returns `{}`) gives no sign of it.
@@ -197,7 +204,7 @@ fn diagnose(report: &rookie_cookies::report::ExtractionReport, browser: &str) ->
         } else {
             format!("{found} cookie(s) for this domain, none of them sent to this URL")
         };
-        lines.push(format!("  {}: {note}", label(p)));
+        lines.push(format!("  {}: {note}", label(&p.profile)));
         let nested = p
             .issues
             .iter()
@@ -211,10 +218,26 @@ fn diagnose(report: &rookie_cookies::report::ExtractionReport, browser: &str) ->
     format!("Checked:\n{}", lines.join("\n"))
 }
 
-/// `<browser> <profile path>`, without Windows' `\\?\` prefix.
-fn label(p: &rookie_cookies::report::ProfileExtraction) -> String {
-    let path = p.profile.path.trim_start_matches(r"\\?\");
-    format!("{} {path}", p.profile.browser_id.as_str())
+/// The one profile that has cookies for `host`, if any. ssoxy never guesses which you meant.
+fn only(mut found: Vec<Found>, browser: &str, host: &str) -> Result<Option<Found>> {
+    if found.len() > 1 {
+        let profiles: Vec<_> = found.iter().map(|f| format!("  {}", f.profile)).collect();
+        bail!(
+            "more than one {browser} profile has cookies for {host}. Pick one with --profile:\n{}",
+            profiles.join("\n")
+        );
+    }
+    Ok(found.pop())
+}
+
+/// `<browser> <profile path>`.
+fn label(p: &ProfileIdentity) -> String {
+    format!("{} {}", p.browser_id.as_str(), path(p))
+}
+
+/// The profile's path, without Windows' `\\?\` prefix.
+fn path(p: &ProfileIdentity) -> &str {
+    p.path.trim_start_matches(r"\\?\")
 }
 
 /// Leaves out rookie's note that it skipped a reserved directory such as "Guest Profile": it is
@@ -245,9 +268,8 @@ fn map_rookie(c: &rookie_cookies::enums::Cookie) -> Cookie {
 
 /// Matches a requested `--profile` against a profile's full path, directory name, display name,
 /// or opaque id. The full path tells apart the same directory in the browser's Beta or Dev channel.
-fn profile_matches(profile: &rookie_cookies::report::ProfileExtraction, want: &str) -> bool {
-    let p = &profile.profile;
-    let path = p.path.trim_start_matches(r"\\?\");
+fn profile_matches(p: &ProfileIdentity, want: &str) -> bool {
+    let path = path(p);
     let dir = path.rsplit(['/', '\\']).next().unwrap_or(path);
     path.eq_ignore_ascii_case(want.trim_end_matches(['/', '\\']))
         || dir.eq_ignore_ascii_case(want)

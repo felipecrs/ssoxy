@@ -1,0 +1,266 @@
+//! `ssoxy-cookies --browser firefox` against a real headless Firefox on a throwaway profile, driven
+//! over WebDriver BiDi, against the fake upstream from core's test harness. Firefox logs in to the
+//! upstream in a normal tab, in a container tab, and in a frame under another site; ssoxy must send
+//! only what the normal tab would: the persistent cookie from `cookies.sqlite` and the session-only
+//! one from the session store, read while Firefox runs. It needs Firefox, and runs only when
+//! `SSOXY_REQUIRE_BROWSER` is set (as it is in CI), so a routine `mise run check` never launches a
+//! browser on the developer's machine.
+use serde_json::{Value, json};
+use ssoxy_core::config::Browser;
+use ssoxy_core::testkit as common;
+use std::mem::DropGuard;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant, SystemTime};
+
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-cookies");
+
+fn firefox() -> Option<PathBuf> {
+    if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+        eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+        return None;
+    }
+    let exe = ssoxy_core::browser::executable(Browser::Firefox);
+    Some(exe.unwrap_or_else(|e| panic!("{e:#}")))
+}
+
+/// Points `cmd` at the home directory `home`, where Firefox's profiles are on this OS: rookie finds
+/// them from `HOME`, or `APPDATA` on Windows.
+fn at_home<'a>(cmd: &'a mut Command, home: &Path) -> &'a mut Command {
+    if cfg!(windows) {
+        cmd.env("APPDATA", home.join(r"AppData\Roaming"))
+            .env("LOCALAPPDATA", home.join(r"AppData\Local"))
+    } else {
+        cmd.env("HOME", home)
+    }
+}
+
+/// Firefox's profile root in `home`.
+fn profiles_root(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        home.join(r"AppData\Roaming\Mozilla\Firefox")
+    } else if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Firefox")
+    } else {
+        home.join(".mozilla/firefox")
+    }
+}
+
+/// `ssoxy-cookies <args>` with its own state, reading the profiles in `home`.
+fn ssoxy(home: &Path, args: &[&str]) -> Output {
+    let state = tempfile::tempdir().unwrap();
+    at_home(&mut Command::new(BIN), home)
+        .args(args)
+        .env("SSOXY_NOTIFY", "never") // no notifications on the developer's desktop
+        .env("SSOXY_ASK", "never") // nor dialogs
+        .env("SSOXY_STATE_DIR", state.path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn ssoxy-cookies")
+}
+
+/// The cookie names `ssoxy-cookies cookies` reads for `target`, sorted, or its error.
+fn names(home: &Path, target: &str) -> Result<Vec<String>, String> {
+    let out = ssoxy(home, &["cookies", target, "--browser", "firefox"]);
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    if !out.status.success() {
+        return Err(text(&out.stderr));
+    }
+    let mut names: Vec<_> = text(&out.stdout).lines().map(str::to_owned).collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Calls `f` every half second until it returns `Some`, for up to a minute.
+fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// A WebDriver BiDi session with Firefox.
+struct Bidi {
+    ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    next: u64,
+}
+
+impl Bidi {
+    /// Connects to the BiDi server Firefox started for `profile`, and opens a session.
+    fn connect(profile: &Path) -> Self {
+        // Firefox names the port it picked here.
+        let server = until("Firefox's BiDi server", || {
+            let file = std::fs::read(profile.join("WebDriverBiDiServer.json")).ok()?;
+            serde_json::from_slice::<Value>(&file).ok()
+        });
+        let url = format!("ws://{}:{}/session", server["ws_host"], server["ws_port"]);
+        let url = url.replace('"', "");
+        let (ws, _) = tungstenite::connect(url).expect("connect to Firefox's BiDi server");
+        let mut bidi = Self { ws, next: 0 };
+        bidi.call("session.new", json!({"capabilities": {}}));
+        bidi
+    }
+
+    /// One command; returns its result, skipping the events in between.
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        let command = json!({"id": id, "method": method, "params": params});
+        self.ws.send(command.to_string().into()).unwrap();
+        loop {
+            let msg = self.ws.read().unwrap();
+            let Ok(v) = serde_json::from_str::<Value>(msg.to_text().unwrap_or_default()) else {
+                continue;
+            };
+            if v["id"] == id {
+                assert_ne!(v["type"], "error", "{method}: {v}");
+                return v["result"].clone();
+            }
+        }
+    }
+
+    fn navigate(&mut self, context: &Value, url: &str) {
+        let params = json!({"context": context, "url": url, "wait": "complete"});
+        self.call("browsingContext.navigate", params);
+    }
+}
+
+/// The cookies in `profile`'s `cookies.sqlite` named `name`, as `<name> [originAttributes]`: what
+/// Firefox stored, read straight from the file, isolation and all.
+fn stored(profile: &Path, name: &str) -> Vec<String> {
+    let request = rookie_cookies::FromPathRequest::new(profile.join("cookies.sqlite"));
+    let Ok(snapshot) = rookie_cookies::from_path(request) else {
+        return Vec::new();
+    };
+    let cookies = snapshot.detailed_cookies().iter();
+    let ours = cookies.filter(|c| c.cookie.name == name);
+    let attrs = ours.map(|c| c.context.origin_attributes.clone().unwrap_or_default());
+    attrs.map(|a| format!("{name} [{a}]")).collect()
+}
+
+#[test]
+#[ignore = "needs Firefox; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn sends_what_a_normal_firefox_tab_sends_while_firefox_runs() {
+    let Some(exe) = firefox() else { return };
+    let up = common::start();
+    let target = up.origin();
+    let home = tempfile::tempdir().unwrap();
+    let root = profiles_root(home.path());
+    let profile = root.join("Profiles/ssoxy-test");
+    std::fs::create_dir_all(&profile).unwrap();
+    // A profile left behind by an older install, still marked Default=1, and the one Firefox opens,
+    // which the [Install...] section names: ssoxy must read the second, as Firefox would.
+    std::fs::write(
+        root.join("profiles.ini"),
+        "[Install4F96D1932A9F858E]\nDefault=Profiles/ssoxy-test\nLocked=1\n\n\
+         [Profile1]\nName=old\nIsRelative=1\nPath=Profiles/old\nDefault=1\n\n\
+         [Profile0]\nName=ssoxy-test\nIsRelative=1\nPath=Profiles/ssoxy-test\n\n\
+         [General]\nStartWithLastProfile=1\nVersion=2\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("Profiles/old")).unwrap();
+
+    let firefox = at_home(&mut Command::new(&exe), home.path())
+        .args(["--headless", "--no-remote", "--remote-debugging-port", "0"])
+        .arg("--profile")
+        .arg(&profile)
+        .env("MOZ_CRASHREPORTER_DISABLE", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start Firefox");
+    let mut firefox = DropGuard::new(firefox, |mut f| {
+        let _ = f.kill();
+        let _ = f.wait();
+    });
+    let mut bidi = Bidi::connect(&profile);
+    let tree = bidi.call("browsingContext.getTree", json!({}));
+    let tab = tree["contexts"][0]["context"].clone();
+
+    // Signs in in a normal tab: `sid` is session-only, `keep` persistent.
+    bidi.navigate(&tab, &format!("{target}/login"));
+    let signed_in = Instant::now();
+    let (mut keep, mut sid) = (None, None);
+    until("both cookies to reach the disk", || {
+        let names = names(home.path(), &target).unwrap_or_default();
+        let at = signed_in.elapsed().as_secs_f32();
+        let has = |n: &str| names.iter().any(|x| x == n);
+        keep = keep.or(has("keep").then_some(at));
+        sid = sid.or(has("sid").then_some(at));
+        (keep.is_some() && sid.is_some()).then_some(())
+    });
+    let (keep, sid) = (keep.unwrap(), sid.unwrap());
+    eprintln!("while Firefox runs: keep readable after {keep:.1}s, sid after {sid:.1}s");
+
+    // The same sign-in in a container tab, and in a frame under another site (localhost against
+    // 127.0.0.1), which Firefox keeps in that site's partition.
+    let user_context = bidi.call("browser.createUserContext", json!({}))["userContext"].clone();
+    let params = json!({"type": "tab", "userContext": user_context});
+    let container = bidi.call("browsingContext.create", params)["context"].clone();
+    bidi.navigate(&container, &format!("{target}/login"));
+    bidi.navigate(&tab, &format!("http://localhost:{}/setcookie", up.port));
+    let frame = format!(
+        "new Promise(done => {{ const f = document.createElement('iframe'); f.onload = done; \
+         f.src = '{target}/login'; document.body.append(f); }})"
+    );
+    let params = json!({"expression": frame, "target": {"context": tab}, "awaitPromise": true});
+    bidi.call("script.evaluate", params);
+    let isolated = until(
+        "the container's and the frame's keep in cookies.sqlite",
+        || {
+            let keeps = stored(&profile, "keep");
+            (keeps.len() == 3).then_some(keeps)
+        },
+    );
+    eprintln!("stored by Firefox: {isolated:?}");
+    // A change after now has Firefox write its session store again, with the isolated `sid`s.
+    let changed = SystemTime::now();
+    bidi.navigate(&container, &format!("{target}/echo"));
+    let store = profile.join("sessionstore-backups/recovery.jsonlz4");
+    until("Firefox to write its session store", || {
+        let written = std::fs::metadata(&store).and_then(|m| m.modified()).ok()?;
+        (written > changed).then_some(())
+    });
+    let sent = names(home.path(), &target).unwrap();
+    assert_eq!(sent, ["keep", "sid"], "only the normal tab's cookies");
+
+    // And through the proxy, while Firefox still runs.
+    let env = "SSOXY_PROBE_URL={url}";
+    #[rustfmt::skip]
+    let run = [
+        "run", &target, "--browser", "firefox", "--env", "SSOXY_TOKEN={token}", "--no-open",
+        "--env", env, "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN", "--path", "/echo",
+    ];
+    let out = ssoxy(home.path(), &run);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "stderr: {stderr}");
+    let body = stdout.split_once("\n\n").map_or("", |(_, b)| b);
+    let echoed: Value = serde_json::from_str(body.trim()).expect(&stdout);
+    let cookie = echoed["cookie"].as_str().unwrap_or_default();
+    for (name, value) in [
+        ("sid", common::SESSION_VALUE),
+        ("keep", common::PERSISTENT_VALUE),
+    ] {
+        let sent = cookie
+            .split("; ")
+            .filter(|c| c.starts_with(&format!("{name}=")));
+        assert_eq!(sent.collect::<Vec<_>>(), [format!("{name}={value}")]);
+        assert!(!stderr.contains(value), "a cookie value reached stderr");
+    }
+
+    // After Firefox quits the way a user quits it. It may close the connection before it answers.
+    let close = json!({"id": 0, "method": "browser.close", "params": {}});
+    bidi.ws.send(close.to_string().into()).unwrap();
+    let quit = until("Firefox to quit", || firefox.try_wait().unwrap());
+    let after = names(home.path(), &target);
+    eprintln!("after Firefox quit ({quit}): {after:?}");
+    assert!(after.unwrap().contains(&"keep".to_owned()));
+}
