@@ -110,6 +110,10 @@ pub fn remove(browser: HostBrowser, id: &str) -> Result<()> {
     {
         for f in browser.entry_files(id) {
             crate::install::remove(&f)?;
+            // The folders `add` made for it; a browser's own are never empty.
+            for dir in f.ancestors().skip(1).take(2) {
+                let _ = std::fs::remove_dir(dir);
+            }
         }
         Ok(())
     }

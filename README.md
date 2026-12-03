@@ -638,7 +638,8 @@ Edge, once per browser profile:
 
    On Windows the browser adds the extension within a minute; elsewhere, the next time it starts.
    On Windows and macOS it adds it turned off and asks first: open the browser's menu, find "New
-   extension added (ssoxy)" and click "Enable extension". Google Chrome on Linux adds extensions
+   extension added (ssoxy)" and click "Enable extension". On Windows, Chrome, Brave and Chromium
+   read the same entry, so each of them that is installed offers the extension. Google Chrome on Linux adds extensions
    only from folders root owns, so there `install` prints the extension's store page instead, where
    you click "Add to Chrome". A snap or Flatpak browser starts the host in its sandbox: `install`
    registers it for Chromium's Flatpak too, and Ubuntu's Chromium snap needs a few more steps, in
