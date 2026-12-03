@@ -543,9 +543,16 @@ fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process:
     }
     cmd.args(typed);
     let proxy = local_url.replacen("://", &format!("://ssoxy:{secret}@"), 1);
+    let fill = |v: &str| {
+        v.replace(PROXY, &proxy)
+            .replace(URL, local_url)
+            .replace(TOKEN, secret)
+    };
     for (k, v) in &args.env {
-        let v = v.replace(PROXY, &proxy);
-        cmd.env(k, v.replace(URL, local_url).replace(TOKEN, secret));
+        cmd.env(k, fill(v));
+    }
+    for (k, v) in mirrored_http_proxy(&args.env) {
+        cmd.env(k, fill(v));
     }
     for (k, v) in loopback_no_proxy(|name| child_var(args, name)) {
         cmd.env(k, v);
@@ -572,6 +579,27 @@ fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process:
         }
     }
     cmd
+}
+
+/// `HTTP_PROXY` and `http_proxy`, for each spelling no --env sets, when an --env `http_proxy` in
+/// any case has {proxy}. curl, Python and Node.js prefer the lowercase name and Go the uppercase
+/// one, so a {proxy} in one spelling would hand the command's requests, its own credentials
+/// included, to a proxy it inherits in the other. Nothing on Windows, which has one variable
+/// whatever the case.
+fn mirrored_http_proxy(env: &[(String, String)]) -> Vec<(&'static str, &str)> {
+    let same = |k: &str, name: &str| k == name || (cfg!(windows) && k.eq_ignore_ascii_case(name));
+    let Some((_, value)) = env
+        .iter()
+        .rev()
+        .find(|(k, v)| k.eq_ignore_ascii_case("http_proxy") && v.contains(PROXY))
+    else {
+        return Vec::new();
+    };
+    ["HTTP_PROXY", "http_proxy"]
+        .into_iter()
+        .filter(|&name| !env.iter().any(|(k, _)| same(k, name)))
+        .map(|name| (name, value.as_str()))
+        .collect()
 }
 
 /// The value the child gets for `name`: the last `--env` that sets it, else ssoxy's own.
@@ -821,6 +849,55 @@ mod tests {
         ] {
             let argv = [&["http://app.test"][..], ok].concat();
             assert!(ensure_target_reachable(&run_args(&argv)).is_ok(), "{ok:?}");
+        }
+    }
+
+    #[test]
+    fn a_proxy_in_one_http_proxy_spelling_goes_in_both() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: crate::config::RunArgs,
+        }
+        let child = |env: &[&str]| -> Vec<(String, String)> {
+            let flags = env.iter().flat_map(|e| ["--env", e]);
+            let argv = ["t", "http://app.test"]
+                .into_iter()
+                .chain(flags)
+                .chain(["--", "x"]);
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s");
+            let envs = cmd.as_std().get_envs();
+            envs.filter_map(|(k, v)| Some((k.to_str()?.into(), v?.to_str()?.into())))
+                .collect()
+        };
+        // Windows keeps one variable whatever the case, so look it up the way it does.
+        let get = |envs: &[(String, String)], name: &str| {
+            let same = |k: &String| k == name || (cfg!(windows) && k.eq_ignore_ascii_case(name));
+            envs.iter()
+                .rev()
+                .find(|(k, _)| same(k))
+                .map(|(_, v)| v.clone())
+        };
+        let proxy = "http://ssoxy:s@127.0.0.1:1";
+        for given in ["HTTP_PROXY", "http_proxy"] {
+            let envs = child(&[&format!("{given}={{proxy}}")]);
+            for name in ["HTTP_PROXY", "http_proxy"] {
+                assert_eq!(get(&envs, name).as_deref(), Some(proxy), "{given}: {name}");
+            }
+        }
+        if cfg!(not(windows)) {
+            // The other spelling set by --env too stays as given.
+            let envs = child(&["HTTP_PROXY={proxy}", "http_proxy=http://corp:3128"]);
+            assert_eq!(get(&envs, "HTTP_PROXY").as_deref(), Some(proxy));
+            assert_eq!(
+                get(&envs, "http_proxy").as_deref(),
+                Some("http://corp:3128")
+            );
+            // Another proxy is the user's business.
+            let envs = child(&["T={token}", "HTTP_PROXY=http://corp:3128"]);
+            assert_eq!(get(&envs, "http_proxy"), None);
         }
     }
 
