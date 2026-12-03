@@ -131,6 +131,23 @@ jobs:
           echo "read with the login keychain locked:"
           perl -e 'alarm 40; exec @ARGV' plain/ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
 
+  macos-size:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@v5
+      - name: Release size with and without the macOS system proxy reader
+        run: |
+          for c in 4a9d388 d4c0112; do
+            git checkout -q "$c"
+            mise exec -- cargo build --release --locked -p ssoxy-extension -p ssoxy-cookies 2>&1 | tail -1
+            stat -f "$c %z %N" target/release/ssoxy-extension target/release/ssoxy-cookies
+          done
+          mise exec -- rustc --version
+
   linux:
     if: false
     runs-on: ubuntu-latest
@@ -266,6 +283,7 @@ jobs:
           sudo journalctl -k --since "-3min" | grep 'apparmor="DENIED"' | grep -v vulkan | tail -10
 
   flatpak:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
