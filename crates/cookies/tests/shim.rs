@@ -312,6 +312,75 @@ fn a_copy_left_by_an_upgrade_hands_the_call_to_its_source() {
     }
 }
 
+/// On Windows a bypassed shim waits for the real program: what that starts and leaves running, such
+/// as a browser it opens to log in, outlives the shim as it outlives the program.
+#[cfg(windows)]
+#[test]
+fn what_a_bypassed_program_leaves_running_outlives_the_shim() {
+    use std::io::Read;
+    use std::sync::mpsc::RecvTimeoutError;
+    let up = testkit::start();
+    let user = User::new();
+    // cmd starts the probe in the background and exits at once. The probe shares the shim's
+    // stdout, so the pipe stays open until the probe ends, 5 s on. Bypassed, it gets no
+    // SSOXY_PROBE_URL, so its URL goes in the command.
+    let site = up.origin();
+    let probe = [BIN, "probe", "--url", &site, "--sleep-secs", "5"];
+    let leftover = [&["--", "cmd", "/d", "/c", "start", "/b"][..], &probe].concat();
+    let added = user.add("tool", &up, &leftover);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let mut shim = user
+        .cmd("tool")
+        .env("SSOXY_SHIM_BYPASS", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = shim.stdout.take().unwrap();
+    assert!(shim.wait().unwrap().success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(stdout.read_to_end(&mut Vec::new()).is_ok()));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)),
+        Err(RecvTimeoutError::Timeout),
+        "the probe the program left running ended with the shim"
+    );
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
+
+    // Killed, as an MCP host stops a server, the shim still takes the program and what it started
+    // with it: cmd starts one probe in the background and waits for another.
+    let long = [BIN, "probe", "--url", &site, "--sleep-secs", "60"];
+    let held = [
+        &["--", "cmd", "/d", "/c", "start", "/b"][..],
+        &long,
+        &["&"],
+        &long,
+    ]
+    .concat();
+    let added = user.add("held", &up, &held);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let mut shim = user
+        .cmd("held")
+        .env("SSOXY_SHIM_BYPASS", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = std::io::BufReader::new(shim.stdout.take().unwrap());
+    for _ in 0..2 {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
+        assert_eq!(line.trim(), "SLEEPING");
+    }
+    shim.kill().unwrap();
+    shim.wait().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(stdout.read_to_end(&mut Vec::new()).is_ok()));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)),
+        Ok(true),
+        "the program or what it started outlived the shim"
+    );
+}
+
 #[test]
 fn shim_add_refuses_what_would_break_every_call() {
     let up = testkit::start();
