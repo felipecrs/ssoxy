@@ -65,14 +65,17 @@ jobs:
           timeout 60 "$c" --headless --no-first-run --user-data-dir="$udd" --dump-dom http://127.0.0.1:18733/ > /dev/null 2>&1
           nm=/etc/chromium/native-messaging-hosts; sudo mkdir -p "$nm"
           manifest() { echo '{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'"$1"'", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}' | sudo tee "$nm/io.github.felipecrs.ssoxy.json" > /dev/null; }
+          since=$(date '+%Y-%m-%d %H:%M:%S')
           for h in "$HOME/.local/bin/h.sh" /usr/local/bin/h.sh /opt/ssoxy/h.sh "$HOME/snap/chromium/common/h.sh" "$HOME/ssoxy/h.sh"; do
             marker=$HOME/nm-ran-$(echo "$h" | tr / _)
-            sudo mkdir -p "$(dirname "$h")"
-            { echo '#!/bin/sh'; echo "id -un > $marker"; echo 'sleep 5'; } | sudo tee "$h" > /dev/null; sudo chmod 755 "$h"
+            case "$h" in "$HOME"/*) sudo= ;; *) sudo=sudo ;; esac
+            $sudo mkdir -p "$(dirname "$h")"
+            { echo '#!/bin/sh'; echo "id -un > $marker"; echo 'sleep 5'; } | $sudo tee "$h" > /dev/null; $sudo chmod 755 "$h"
             manifest "$h"
             timeout 25 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$HOME/labext" about:blank > /dev/null 2>&1
             echo "RESULT snap host at $h -> ran: $(cat "$marker" 2>/dev/null || echo no)"
           done
+          sudo journalctl -k --since "$since" | grep 'apparmor="DENIED"' | grep -E 'h\.sh|ssoxy' | sed 's/.*apparmor=/apparmor=/' | sort | uniq | head -10
           rm -f "$HOME"/nm-ran-*
           manifest "$HOME/ssoxy/h.sh"
           timeout 25 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$HOME/.local/share/ssoxy/labext" about:blank > /dev/null 2>&1
