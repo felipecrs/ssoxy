@@ -97,8 +97,12 @@ written need ssoxy 0.5.0 or later.
 
    For a [remote MCP server](../README.md#remote-mcp-servers), the arguments are
    `["mcp", "https://app.example.org/mcp", "--browser", "chrome"]`; leave out `--browser chrome`
-   for `ssoxy-extension`. Add `"client_features": ["elicitation"]` to its entry, so that mcpproxy
-   shows ssoxy's sign-in page itself (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)).
+   for `ssoxy-extension`. Once mcpproxy handles sign-in requests
+   ([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)),
+   add `"client_features": ["elicitation"]` to its entry, so that mcpproxy shows ssoxy's sign-in
+   page itself (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)).
+
+   <!-- TODO: drop "Once mcpproxy handles sign-in requests" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134 is merged and released, and name that version. -->
 
 4. Approve the server. mcpproxy quarantines a server it first finds in the config file
    ([Security quarantine](https://docs.mcpproxy.app/features/security-quarantine/)).
@@ -176,13 +180,13 @@ What you see depends on how ssoxy runs the server. Times are from the lab, on Li
 | | `run` (ssoxy in front of a local server) | `mcp` (ssoxy in front of a remote server) |
 | --- | --- | --- |
 | Start, logged in | Ready about 1 second after mcpproxy starts. | Ready in under a second, with its tools listed by 3 seconds. |
-| Start, logged out | Ready, with all its tools. ssoxy opens the login page and a dialog that asks you to sign in, then click Continue, or notifies you where no dialog can show. Calls answer that you must log in. | Ready, with no tools until you sign in. ssoxy opens the login page and notifies you, then asks in a dialog when mcpproxy lists the tools again. |
+| Start, logged out | Ready, with all its tools. ssoxy opens the login page and a dialog that asks you to sign in, then click Continue, or notifies you where no dialog can show. Calls answer that you must log in. | Ready, with no tools until you sign in. ssoxy opens the login page and notifies you, unless mcpproxy shows its sign-in page (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)). |
 | Session expires while running | Stays ready. Calls answer, within 0.05 seconds, that the session expired and where to log in. | Stays ready. Calls fail with a message that says where to sign in. |
 | After you log in | The next call works, with no restart. | The next call works. If it started logged out, its tools are listed within a few seconds: ssoxy tells mcpproxy that they changed. |
 
 Where ssoxy can show a dialog, it asks you to sign in there, and Continue reads your session at
-once. An `mcp` server that starts logged out notifies you first, since mcpproxy may still be
-waiting for it to start.
+once. An `mcp` server that starts logged out shows no dialog until a call has gone through: it
+can't tell at start whether mcpproxy shows its sign-in page.
 
 With `ssoxy-cookies`, Chrome writes a new cookie to disk about 30 seconds after you log in, and
 ssoxy reads it from disk, so calls keep answering "log in" for those 30 seconds (see
@@ -197,8 +201,8 @@ logged in.
   lab, and up to about 5 minutes.
 - mcpproxy pings each server every 30 seconds. The `mcp` server answers the ping itself, so a
   server nobody uses doesn't read your session or open the login page. mcpproxy also retries a
-  failed tool listing every 30 seconds: if you're logged out before it has listed a server's tools,
-  ssoxy reopens the login page and notifies you about once a minute until you log in.
+  failed tool listing every 30 seconds. An `mcp` server that started logged out answers those
+  itself until you've signed in, so they don't reopen the login page.
 - On macOS, `ssoxy-cookies` reads the browser's cookie key from the Keychain, and macOS asks you
   to allow it ([macOS Keychain prompts](../SECURITY.md#macos-keychain-prompts)). The prompt also
   comes up when mcpproxy starts the server in the background, as it does to list the tools of a

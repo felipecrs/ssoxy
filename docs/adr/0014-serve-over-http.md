@@ -214,7 +214,7 @@ and the page is `serve`'s, served by the proxy:
 
 | The host speaks | Request | The bridge answers |
 |---|---|---|
-| 2025-11-25 or older | `initialize` | Itself, with `tools.listChanged` and instructions that say where to sign in. The server's own `initialize` waits until the session is there. |
+| 2025-11-25 or older | `initialize` | Itself, with `tools.listChanged`, the host's protocol version if the bridge knows it (2025-03-26 to 2025-11-25) or else 2025-11-25, and no instructions, which hosts keep (Claude Code puts them in the model's prompt). The server's own `initialize` waits until the session is there. |
 | 2025-11-25 or older | Anything else | `-32042` with one URL elicitation: the page, a message naming the site, and one `elicitationId` per sign-in |
 | 2026-07-28, with `elicitation.url` in the request's client capabilities | `tools/call`, `prompts/get`, `resources/read` | `input_required` with a URL-mode `elicitation/create` for the page, and `requestState` |
 | 2026-07-28 | Anything else, or from a host without `elicitation.url` | `-32000`, with the page's address in the message. The spec allows `input_required` only on those three, and only for a client that declares the mode. |
@@ -225,13 +225,25 @@ page's own `Origin`, and its check refuses other sites' pages. It gives the meth
 opens the login page in the method's browser, as `serve`'s does. Once the session is there it says
 to go back to the host. It has no Allow step, since the host gets nothing from the page.
 
-Once the bridge has refused a request, it checks the session every 3 seconds, as the page does, for
-up to 10 minutes. When the site answers, it initializes the server for real if it hadn't yet, then
-sends `notifications/elicitation/complete` with the elicitation's id and, if the host's tool list
-was refused, `notifications/tools/list_changed`. A 2026-07-28 retry that echoes the `requestState`
-waits for that check before it goes on, which the spec allows ("It may need to block until the
-request is fulfilled"), so a host that retries as soon as the user accepts doesn't get refused
-again. The `requestState` is a fixed string and only makes the request wait for the session: a
+The bridge takes a sign-in page only on the proxy's own address, so a server's error can't send the
+host elsewhere.
+
+Once the bridge has refused a request, it checks the session every 3 seconds at first, backing off
+to every 30, for as long as the host is connected (the page checks every 2 seconds). When the site
+answers, it initializes the server for real if it hadn't yet, then sends
+`notifications/elicitation/complete` with the elicitation's id and, if the host's tool list was
+refused, `notifications/tools/list_changed`. If that `initialize` fails, it tries again on the same
+schedule. Meanwhile a request after a signed-out `initialize` gets one check of the session, which
+the proxy answers from its last read: still out, the bridge answers at once, without the server's
+handshake; back, it starts the server's session, and a failure there that isn't a sign-in, such as
+a server that is down, is the answer.
+
+A 2026-07-28 retry that echoes the `requestState` and accepted the sign-in waits up to 15 seconds
+for the session before it goes on, which the spec allows ("It may need to block until the request
+is fulfilled"): well under the 60 seconds the TypeScript SDK gives a request
+(`DEFAULT_REQUEST_TIMEOUT_MSEC`), which the call itself needs too. Without the session by then it
+gets `input_required` again. A retry that declined or cancelled gets an error naming the page at
+once. The `requestState` is a fixed string and only makes the request wait for the session: a
 forged one can delay a request and do nothing else, so it needs no integrity protection (the spec
 requires it unless "tampering can cause nothing worse than request failure").
 
@@ -248,20 +260,34 @@ capabilities, and mcpproxy shows the page either way (measured below).
 `elicitation.url` decides who guides the user instead. A host that declares it shows the page
 itself, so ssoxy opens no dialog (ADR 0011), login page or notification (ADR 0008) for it: the
 bridge marks its requests with a header, `ssoxy-sign-in`, which the proxy strips before the site.
-A host that doesn't declare it keeps all three, as before, and gets the page in the error as well.
+A host that doesn't declare it keeps the login page and the notification, and gets the page in the
+error as well. Only its `initialize` says which kind of host it is, so on a signed-out start ssoxy
+opens nothing before that `initialize`, and shows no dialog until a request has gone through.
 
 #### What a signed-out start costs
 
 Until this change, a signed-out `initialize` failed and the host dropped the server, or, as
-mcpproxy does, retried it at waits of up to 5 minutes. Answering it locally keeps the server, but until the session is
-there the host sees ssoxy's name, version and capabilities instead of the server's, and none of its
-instructions, prompts or resources. Only the tool list is announced again once it is back. Host
-notifications sent before then are dropped, since the server has no session to send them to.
+mcpproxy does, retried it at waits of up to 5 minutes. Answering it locally keeps the server, but
+until the session is there the host sees ssoxy's name, version and capabilities instead of the
+server's, and none of its instructions, prompts or resources. Only the tool list is announced again
+once it is back. Host notifications sent before then are dropped, since the server has no session
+to send them to. The server's own `initialize` may settle on another protocol version than the one
+the bridge answered with; the host keeps speaking the bridge's, and the bridge sends the server's
+in `MCP-Protocol-Version`. Within 2025-03-26 to 2025-11-25 the transport is the same.
+
+A host that speaks both 2025 and 2026-07-28 probes a stdio server with `server/discover`, falls back
+to `initialize` on an error, and keeps that choice for the life of the process. Signed out, the
+probe gets the bridge's `-32000`, so the host falls back to 2025. The bridge doesn't answer the
+probe itself, as it does `initialize`: `supportedVersions` must be the server's, which the bridge
+can't ask while signed out, and the bridge forwards each era as it is without translating. Naming
+2026-07-28 would break a 2025-only server, which is what most remote servers are today; naming only
+2025 versions is what the fallback already gets. So a dual-era host that starts signed out stays on
+2025 until it restarts, and a server that speaks only 2026-07-28 then fails until it does.
 
 ### `run`
 
-`run` gets its sign-in signal from the MCP-aware wrapper of ADR 0016, which reads the stdio stream
-between the host and a local server. This ADR covers `serve` and the `mcp` bridge only.
+This ADR covers `serve` and the `mcp` bridge only. Doing the same for `run` needs a wrapper that
+reads the stdio stream between the host and a local server, which is left for a follow-up.
 
 ## Hosts, measured
 
@@ -316,7 +342,8 @@ seconds from the login to the tools that way.
 A client of mcpproxy's own endpoint, declaring URL elicitation or not, got a tool error with "URL
 elicitation required: 1 elicitation(s) needed" and no page: mcpproxy keeps the sign-in in its own
 UI. Each tool listing from a host without `elicitation.url` took about 3 seconds while signed out,
-the wait for the proxy's `Retry-After` that the bridge already did.
+the wait for the proxy's `Retry-After` before the bridge started the server's session. The bridge now
+answers it from one check of the session, in under a second in its tests.
 
 ## Alternatives considered
 
@@ -358,8 +385,8 @@ the wait for the proxy's `Retry-After` that the bridge already did.
 - A host that declares `elicitation.url` but can't show the page right now, as `claude -p`
   without a hook, gets no dialog or notification from ssoxy either. Its user sees what the host
   shows, which in Claude Code's case doesn't include the page.
-- `mcp`'s startup still opens the login page and notifies on a signed-out start, before the host's
-  `initialize` says whether it shows pages: the start is `run`'s code.
+- A host that doesn't show pages learns of a signed-out start from the proxy at its `initialize`,
+  in the words for an expired session, without the method's own steps that `run` gives at start.
 - Until a signed-out `mcp` has the session, the host doesn't see the server's own capabilities,
   instructions, prompts or resources.
 
@@ -425,9 +452,12 @@ port line and exited 70. Ctrl-Break in a console with no window, and SIGTERM in 
 For step 6, `src/bridge.rs` tests a host that opens URLs through the whole sign-in: the local
 `initialize`, `-32042` with the page, the page and its check, the button refused without the
 page's `Origin`, then the completion with the same `elicitationId` and `list_changed` once the
-session is there, and the tools. A host that doesn't open URLs gets the instructions and the page
-too. A 2026-07-28 host gets `-32000` naming the page for `tools/list`, `input_required` for
-`tools/call`, and its retry waits for the session. The lab results are in "`mcp`'s URL sign-in"
+session is there, and the tools. A host that doesn't open URLs gets the page too, and neither gets
+instructions. A second `initialize` after the site ended the session gets a new server session once
+signed in, and a server that fails its `initialize` after the sign-in is reported as such. A
+2026-07-28 host gets `-32000` naming the page for `tools/list` and `input_required` for
+`tools/call`; an accepted retry waits for the session, or asks again after 15 seconds, and a
+declined one fails at once naming the page. The lab results are in "`mcp`'s URL sign-in"
 above. The 2026-07-28 path ran only in tests: the hosts measured negotiated 2025-11-25.
 
 The hosts above ran against the lab on Windows. Not tested: a real site with a real browser, macOS

@@ -282,8 +282,9 @@ sign in:
   says. One dialog per site, however many ssoxy processes need it. In a terminal, the requests of
   the process that shows the dialog wait for it and go on once Continue finds your session, so the
   command carries on. Under an MCP host, or in another ssoxy process, a request gets a `401` at once
-  that says to sign in as the dialog asks. An [`mcp`](#remote-mcp-servers) server that starts signed out notifies you instead: an MCP
-  host stops a server whose start fails, which would close the dialog as it opens.
+  that says to sign in as the dialog asks. An [`mcp`](#remote-mcp-servers) server that starts
+  signed out shows none until a request has gone through, since it can't tell at start whether the
+  MCP host shows ssoxy's sign-in page itself; for a host that doesn't, it notifies you.
 
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
 to run a screen method unattended. They are off when `CI` is set, unless you pass `--ask always`, and

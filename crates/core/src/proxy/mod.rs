@@ -62,8 +62,8 @@ struct State<U> {
     rotation: tokio::sync::Mutex<Option<(Instant, bool)>>,
     /// What the proxy knows of the site's session-bound CSRF token.
     csrf: std::sync::Mutex<csrf::Known>,
-    /// Whether a request has gone through. Until one has, an MCP host that fails the bridge's
-    /// `initialize` stops ssoxy, and a dialog with it.
+    /// Whether a request has gone through. Until one has, the `mcp` bridge shows no dialog: it
+    /// started signed out, and a host that opens ssoxy's sign-in page guides the sign-in there.
     served: std::sync::atomic::AtomicBool,
     /// Whether this process's sign-in dialog is open, from the moment it is claimed: requests
     /// that wait for it ([`hold`]) watch it close.
@@ -768,7 +768,7 @@ async fn handle<U: Upstream>(
                      {login_url}, then retry",
                     state.target_origin
                 );
-                if login::claim(&state.target, dir, "forbidden") {
+                if !host_signs_in && login::claim(&state.target, dir, "forbidden") {
                     notify::tell(&format!("got a {status}"), &msg);
                 } else {
                     eprintln!("ssoxy: {msg}");

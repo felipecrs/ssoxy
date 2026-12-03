@@ -487,6 +487,8 @@ struct McpState {
     /// How many new sessions to refuse, and whether the next one is slow (`forget`).
     refuse: u64,
     slow: bool,
+    /// Every request gets a 401, as from a site that ended the browser's session.
+    out: bool,
 }
 
 impl FakeMcp {
@@ -496,6 +498,16 @@ impl FakeMcp {
 
     pub fn log(&self) -> Vec<String> {
         self.state.lock().unwrap().log.clone()
+    }
+
+    /// Refuse the next `n` new sessions with a 503.
+    pub fn refuse(&self, n: u64) {
+        self.state.lock().unwrap().refuse = n;
+    }
+
+    /// Answer every request 401 while `out` is set, as a site that ended the session does.
+    pub fn sign_out(&self, out: bool) {
+        self.state.lock().unwrap().out = out;
     }
 }
 
@@ -618,7 +630,9 @@ async fn mcp(
     if path == "/flaky/mcp" && !std::mem::replace(&mut state.lock().unwrap().flaky, true) {
         return Ok(reply(401, "text/plain", "log in"));
     }
-    if !h(&req, header::COOKIE).contains(&format!("sid={SESSION_VALUE}")) {
+    if state.lock().unwrap().out
+        || !h(&req, header::COOKIE).contains(&format!("sid={SESSION_VALUE}"))
+    {
         return Ok(reply(401, "text/plain", "log in"));
     }
     let headers = req.headers().clone();

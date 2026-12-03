@@ -61,6 +61,15 @@ pub(super) async fn answer<U: Upstream>(
     if authority.and_then(|a| base_of(state, a)).as_ref() != Some(&state.local_url) {
         return Some(serve::text(StatusCode::FORBIDDEN, "ssoxy: bad Host header"));
     }
+    let id = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+        .find(|(k, _)| k == "id")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    let not_found = || Some(serve::text(StatusCode::NOT_FOUND, "not found"));
+    // Before the owner check, which runs `lsof` on macOS.
+    if !same(&id, &page.id) {
+        return not_found();
+    }
     let port = state.local_url.rsplit(':').next()?.parse().ok()?;
     if !tokio::task::spawn_blocking(move || peer::same_user(peer, port))
         .await
@@ -71,14 +80,6 @@ pub(super) async fn answer<U: Upstream>(
             StatusCode::FORBIDDEN,
             "ssoxy: not your program",
         ));
-    }
-    let id = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
-        .find(|(k, _)| k == "id")
-        .map(|(_, v)| v.into_owned())
-        .unwrap_or_default();
-    let not_found = || Some(serve::text(StatusCode::NOT_FOUND, "not found"));
-    if !same(&id, &page.id) {
-        return not_found();
     }
     let login = state.args.login_url.as_ref().unwrap_or(&state.target);
     match (req.method(), part) {

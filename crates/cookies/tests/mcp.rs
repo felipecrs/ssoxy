@@ -314,9 +314,9 @@ fn retries_after_the_session_is_renewed() {
     assert!(host.close().success());
 }
 
-/// No session at all: `initialize` is answered by ssoxy with its words to log in, every other
-/// request gets `-32042` with ssoxy's sign-in page, and the bridge keeps running so the next
-/// request can succeed once the user has.
+/// No session at all: ssoxy answers `initialize` itself, every other request gets `-32042` with
+/// ssoxy's sign-in page, and the bridge keeps running so the next request can succeed once the
+/// user has.
 #[test]
 fn says_to_log_in_when_logged_out() {
     let mcp = common::start_mcp();
@@ -324,9 +324,8 @@ fn says_to_log_in_when_logged_out() {
     let params = json!({"protocolVersion": LEGACY, "capabilities": {},
         "clientInfo": {"name": "test", "version": "1"}});
     let (init, _) = host.call(1, "initialize", params);
-    let instructions = init["result"]["instructions"].as_str().unwrap_or_default();
-    let want = format!("ssoxy: the session for {} expired; log in at", mcp.origin());
-    assert!(instructions.starts_with(&want), "{init}");
+    assert_eq!(init["result"]["serverInfo"]["name"], "ssoxy", "{init}");
+    assert_eq!(init["result"]["protocolVersion"], LEGACY, "{init}");
     for id in [2, 3] {
         let (list, _) = host.call(id, "tools/list", json!({}));
         // ssoxy's own words, whether the proxy answered in text or JSON, not the server's.
