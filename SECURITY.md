@@ -217,11 +217,27 @@ other methods:
   `%LOCALAPPDATA%\ssoxy\<browser>` with an `HKCU\Software\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy`
   key that points to it. `ssoxy-extension uninstall` removes them, and the folders `install`
   made for them once they are empty. It leaves the empty `ssoxy` folder, and on macOS and Linux
-  a browser vendor's folder such as `BraveSoftware` when `install` had to create it.
+  a browser vendor's folder such as `BraveSoftware` when `install` had to create it. On Linux, when
+  a browser's Flathub Flatpak is installed, `install` also writes the manifest to its
+  `~/.var/app/<app ID>/config/<profile>/NativeMessagingHosts`.
+- `ssoxy-extension install --system`, run as an administrator, registers the host for every user:
+  the manifest goes to `C:\Program Files\ssoxy\<browser>\NativeMessagingHosts` with an
+  `HKLM\SOFTWARE\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy` key on Windows, to
+  `/Library/Google/Chrome`, `/Library/Microsoft/Edge` or `/Library/Application Support/Chromium`
+  on macOS, and to `/etc/opt/chrome`, `/etc/opt/edge` or `/etc/chromium` on Linux, the last two
+  shared by Brave and Chromium. On macOS and Linux the manifest is 0644 and the folders `install`
+  creates are 0755. Every user's browser then starts the program the manifest names, so that
+  program has to be somewhere only administrators can change; `install --system` warns when it
+  isn't ([company machines](docs/company-machines.md#a-machine-wide-native-messaging-host)).
 - While the browser runs with the extension, the host listens on a Unix socket in a 0700
   `ssoxy-extension` directory under `/run/user/<uid>` or the cache directory, or on a named pipe
   whose ACL names only the current user. Before it sends anything, `run` checks that the host on
-  the socket runs as the current user, or that the pipe belongs to them.
+  the socket runs as the current user, or that the pipe belongs to them. A snap browser's host
+  listens in the snap's runtime folder, `/run/user/<uid>/snap.<snap>`, and a Flatpak browser's in
+  `/run/user/<uid>/.flatpak/<app ID>/xdg-run`. `run` looks only in those of the browsers ssoxy
+  supports (the `chromium` and `brave` snaps, and the `com.google.Chrome`, `com.microsoft.Edge`,
+  `com.brave.Browser` and `org.chromium.Chromium` Flatpaks): any other snap or Flatpak app runs as
+  the same user, so it could listen in its own folder and pass the same-user check.
 - The host gives the cookies of the sites allowed in the extension's popup to any process of the
   same user that connects. On Windows that goes around App-Bound Encryption
   ([above](#windows-app-bound-encryption)) for those sites. On Linux and macOS such a process can

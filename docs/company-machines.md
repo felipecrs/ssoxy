@@ -73,8 +73,10 @@ Chrome's [policy list](https://chromeenterprise.google/policies/) and
 
 | Policy | Effect | What IT changes |
 |---|---|---|
-| `ExtensionInstallBlocklist` contains `*`, or `ExtensionSettings` blocks `*` | No unpacked extension loads, even one on the allowlist | See [When extensions are blocked by default](#when-extensions-are-blocked-by-default) |
+| `ExtensionInstallBlocklist` contains `*`, `ExtensionSettings` blocks `*`, or `CloudExtensionRequestEnabled` is `true` | No unpacked extension loads, even one on the allowlist | See [When extensions are blocked by default](#when-extensions-are-blocked-by-default) |
 | `ExtensionInstallBlocklist` contains `mgdfnbnppokoknjioeopghebffgomfjk` | The extension can't load | Remove it |
+| `ExtensionAllowedTypes`, or `allowed_types` in the `*` entry of `ExtensionSettings`, which wins over it, leaves out `extension` | No extension loads | Add `extension` |
+| `blocked_permissions` in the `ExtensionSettings` entry for the extension, or for `*`, has `cookies`, `nativeMessaging`, `activeTab` or `alarms` | The extension can't load | Give the extension an entry of its own without them |
 | `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so no unpacked extension | `ExtensionDeveloperModeSettings` = `0` |
 | `NativeMessagingBlocklist` contains `*` or `io.github.felipecrs.ssoxy` | The extension can't reach ssoxy | Add `io.github.felipecrs.ssoxy` to `NativeMessagingAllowlist` |
 | `NativeMessagingUserLevelHosts` is `false` | Your own registration is ignored | Register the host machine-wide ([below](#a-machine-wide-native-messaging-host)) |
@@ -156,7 +158,9 @@ It writes the host manifest here:
 
 Install `ssoxy-extension` itself somewhere every user can read and no user can write, such as
 `C:\Program Files\ssoxy`, `/usr/local/bin` or `/opt/ssoxy`: the manifest starts whatever file it
-names, and `install --system` warns when that file is in a home folder. Each user still loads the
+names. `install --system` warns when someone other than an administrator could change that file: on
+macOS and Linux when root doesn't own it or a folder above it, or others can write to one, and on
+Windows when it is outside Program Files and the Windows folder. Each user still loads the
 extension and runs `ssoxy-extension install --browser chrome` for the extension's files.
 `ssoxy-extension uninstall --browser chrome --system` removes the registration.
 
@@ -165,6 +169,9 @@ extension and runs `ssoxy-extension install --browser chrome` for the extension'
 With `*` on `ExtensionInstallBlocklist`, or `"installation_mode": "blocked"` for `*` in
 `ExtensionSettings`, Chrome and Edge refuse every unpacked extension, the allowlist notwithstanding
 ([source](https://chromium.googlesource.com/chromium/src/+/main/extensions/browser/unpacked_installer.cc)).
+Chrome's `CloudExtensionRequestEnabled`, which has users request each extension from IT, blocks
+them the same way unless the `*` entry of `ExtensionSettings` allows them
+([source](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/extension_management.cc)).
 Only a packed extension IT force-installs with `ExtensionInstallForcelist` gets in. Today that
 doesn't work for ssoxy:
 
@@ -206,7 +213,7 @@ running browser's DevTools port and, on macOS, to place the extension's host man
 Two things don't follow it yet:
 
 - `ssoxy-cookies`: its cookie library looks only in the default folders.
-  <!-- TODO: link the rookie-cookies issue once it is filed (draft in upstream-rookie-userdatadir.md). -->
+  <!-- TODO: link the rookie-cookies issue once it is filed (upstream issue drafted, to be filed by the owner). -->
 - The policy beats `--user-data-dir`, so the headless browser `ssoxy-devtools` and `ssoxy-browser`
   start to check the policies, and the profile of `ssoxy-devtools --devtools dedicated`, open the
   managed profile instead of a throwaway one, as Chrome 158 did on a macOS 26.7 runner.
@@ -371,8 +378,11 @@ cp -r ~/.local/share/ssoxy/extension ~/ssoxy/
 sudo ~/ssoxy/ssoxy-extension install --system --browser chromium
 ```
 
-Do it again after each ssoxy update. Since the snap runs only files the user owns, that host serves
-only you. Flathub's Chrome, Edge and Brave weren't tested.
+Do it again after each ssoxy update. The snap runs only files that the user starting it owns, so
+other users' Chromium snaps can't start your copy. A Brave or Chromium installed from a package
+reads the same `/etc/chromium/native-messaging-hosts` and would start it for any user who can open
+your home folder, which is why `install --system` warns. Flathub's Chrome, Edge and Brave weren't
+tested.
 
 ### The keyring
 
