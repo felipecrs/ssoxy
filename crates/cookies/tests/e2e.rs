@@ -3,12 +3,8 @@
 //! with `--seed-cookie`.
 use ssoxy_core::testkit as common;
 
-#[cfg(unix)]
-use std::process::Child;
-use std::process::{Command, Output, Stdio};
-#[cfg(unix)]
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::Receiver;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-cookies");
@@ -352,7 +348,6 @@ fn signal_ssoxy(signal: libc::c_int, command: &[&str]) -> (std::process::ExitSta
 
 /// What ssoxy's piped stdout prints, line by line, read on a thread so that a test waits for a line
 /// with a timeout instead of hanging.
-#[cfg(unix)]
 fn lines_of(ssoxy: &mut Child) -> Receiver<String> {
     use std::io::{BufRead, BufReader};
     let stdout = BufReader::new(ssoxy.stdout.take().unwrap());
@@ -369,7 +364,6 @@ fn lines_of(ssoxy: &mut Child) -> Receiver<String> {
 
 /// Waits up to 10 s for the line `want` among `lines`; past that, or if ssoxy's output ends first,
 /// kills ssoxy and fails the test.
-#[cfg(unix)]
 fn wait_for(lines: &Receiver<String>, want: &str, ssoxy: &mut Child) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -386,7 +380,6 @@ fn wait_for(lines: &Receiver<String>, want: &str, ssoxy: &mut Child) {
 }
 
 /// The rest of `lines`, once ssoxy and what shares its stdout are gone.
-#[cfg(unix)]
 fn rest(lines: Receiver<String>) -> String {
     std::iter::from_fn(|| lines.recv_timeout(Duration::from_secs(5)).ok())
         .collect::<Vec<_>>()
@@ -395,7 +388,6 @@ fn rest(lines: Receiver<String>) -> String {
 
 /// How ssoxy exited, and how long that took from now. Past 10 s, kills it and fails the test, so a
 /// ssoxy that `what` should have stopped does not hang the tests.
-#[cfg(unix)]
 fn exits_within_10s(ssoxy: &mut Child, what: &str) -> (std::process::ExitStatus, Duration) {
     let since = Instant::now();
     loop {
@@ -461,6 +453,34 @@ fn ctrl_c_in_a_terminal_lets_the_command_clean_up() {
     assert_eq!(status.code(), Some(3));
 }
 
+/// A SIGTERM still stops ssoxy while it waits for the command after a Ctrl-C, as an MCP host that
+/// sends one expects: ssoxy passes it on and kills the command 0.9 s later.
+#[cfg(unix)]
+#[test]
+fn sigterm_after_ctrl_c_still_stops_the_command() {
+    use std::io::Write;
+    let up = common::start();
+    let (mut ssoxy, mut terminal, lines) =
+        in_a_terminal(&up, "trap 'echo GOT INT' INT; trap 'echo GOT TERM' TERM");
+    terminal.write_all(b"\x03").unwrap();
+    wait_for(&lines, "GOT INT", &mut ssoxy);
+    // The command carries on. Give ssoxy, which got the Ctrl-C at the same moment, time to take it
+    // as one, so that the SIGTERM lands while it waits.
+    std::thread::sleep(Duration::from_millis(300));
+    unsafe { libc::kill(ssoxy.id() as i32, libc::SIGTERM) };
+    let (status, took) = exits_within_10s(&mut ssoxy, "SIGTERM");
+    assert_eq!(status.code(), Some(128 + libc::SIGKILL));
+    assert!(
+        took > Duration::from_millis(800) && took < Duration::from_secs(5),
+        "ssoxy took {took:?} to kill the command"
+    );
+    let rest = rest(lines);
+    assert!(
+        rest.contains("GOT TERM"),
+        "the SIGTERM was not passed on: {rest:?}"
+    );
+}
+
 /// ssoxy running a `sh` command that runs `traps`, prints SLEEPING and sleeps for 30 s, in a
 /// terminal of the test's own: ssoxy leads a new session with it as its controlling terminal, so
 /// ssoxy and the command are in its foreground. Returns once the command printed SLEEPING, with
@@ -523,6 +543,117 @@ fn in_a_terminal(
     let lines = lines_of(&mut ssoxy);
     wait_for(&lines, "SLEEPING", &mut ssoxy);
     (ssoxy, terminal, lines)
+}
+
+/// Ctrl-C in ssoxy's console reaches the command too, and ssoxy waits for it to clean up, through
+/// a second Ctrl-C.
+#[cfg(windows)]
+#[test]
+fn ctrl_c_in_a_console_lets_the_command_clean_up() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let up = common::start();
+    let me = std::env::current_exe().unwrap();
+    let me = me.to_str().unwrap();
+    // A process ignores Ctrl-C when its parent did, or when it starts a process group, as a test
+    // runner may start this one. One started from a terminal does not, so neither does ssoxy.
+    // SAFETY: a plain call with no pointers.
+    unsafe { windows::Win32::System::Console::SetConsoleCtrlHandler(None, false) }.unwrap();
+    // A console of ssoxy's own, without a window, which the command shares.
+    let command = [
+        me,
+        "--exact",
+        "cleans_up_after_ctrl_c",
+        "--ignored",
+        "--nocapture",
+    ];
+    let mut ssoxy = run_command(&up, &command)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = lines_of(&mut ssoxy);
+    wait_for(&lines, "SLEEPING", &mut ssoxy);
+    let pid = ssoxy.id().to_string();
+    let type_ctrl_c = || {
+        let typed = Command::new(me)
+            .args(["--exact", "types_ctrl_c", "--ignored"])
+            .env("SSOXY_TEST_CONSOLE_OF", &pid)
+            .creation_flags(DETACHED_PROCESS)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(typed.success(), "could not type Ctrl-C: {typed}");
+    };
+    type_ctrl_c();
+    wait_for(&lines, "CLEANING UP", &mut ssoxy);
+    // Give ssoxy, which got the Ctrl-C at the same moment, time to take it as one, so that the
+    // second lands while it waits.
+    std::thread::sleep(Duration::from_millis(300));
+    type_ctrl_c();
+    let (status, _) = exits_within_10s(&mut ssoxy, "Ctrl-C");
+    let rest = rest(lines);
+    assert!(
+        rest.contains("CLEANED UP"),
+        "the command was cut off: {rest:?}"
+    );
+    assert_eq!(status.code(), Some(3));
+}
+
+/// The command `ctrl_c_in_a_console_lets_the_command_clean_up` runs: after a Ctrl-C it cleans up
+/// for 2 s, through more of them, and exits 3.
+#[cfg(windows)]
+#[test]
+#[ignore = "runs as the command of ctrl_c_in_a_console_lets_the_command_clean_up"]
+fn cleans_up_after_ctrl_c() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::System::Console::SetConsoleCtrlHandler;
+    static GOT: AtomicBool = AtomicBool::new(false);
+    unsafe extern "system" fn on_ctrl_c(_: u32) -> windows::core::BOOL {
+        GOT.store(true, Ordering::SeqCst);
+        true.into()
+    }
+    // Set only under ssoxy.
+    if std::env::var_os("SSOXY_PROBE_URL").is_none() {
+        return;
+    }
+    // SAFETY: `on_ctrl_c` only stores to an atomic.
+    unsafe { SetConsoleCtrlHandler(Some(on_ctrl_c), true) }.unwrap();
+    println!("SLEEPING");
+    let started = Instant::now();
+    while !GOT.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    println!("CLEANING UP");
+    std::thread::sleep(Duration::from_secs(2));
+    println!("CLEANED UP");
+    std::process::exit(3);
+}
+
+/// Types Ctrl-C into the console of the process `SSOXY_TEST_CONSOLE_OF` names, for
+/// `ctrl_c_in_a_console_lets_the_command_clean_up`. It starts with no console, to attach to that
+/// one.
+#[cfg(windows)]
+#[test]
+#[ignore = "runs as a helper of ctrl_c_in_a_console_lets_the_command_clean_up"]
+fn types_ctrl_c() {
+    use windows::Win32::System::Console::{
+        AttachConsole, CTRL_C_EVENT, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
+    };
+    let Some(pid) = std::env::var("SSOXY_TEST_CONSOLE_OF")
+        .ok()
+        .and_then(|p| p.parse().ok())
+    else {
+        return;
+    };
+    // SAFETY: plain calls with no pointers.
+    unsafe {
+        AttachConsole(pid).unwrap();
+        // Every process on the console gets the Ctrl-C, this one too.
+        SetConsoleCtrlHandler(None, true).unwrap();
+        GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0).unwrap();
+    }
 }
 
 /// `ssoxy run <up> --env SSOXY_PROBE_URL={url} <REQUIRED> -- <command>`

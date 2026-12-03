@@ -243,7 +243,7 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
 
     // Listen before the child exists: a signal that lands right after the spawn would otherwise
     // kill ssoxy with its default action and leave the child running.
-    let shutdown = shutdown_signal()?;
+    let mut shutdown = Shutdown::listen()?;
     let mut child = build_child(&args, &local_url, &secret)
         .spawn()
         .map_err(|e| spawn_error(&args.command[0], e))?;
@@ -253,7 +253,7 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     // Wait for the child to exit, or for Ctrl-C/SIGTERM to stop it.
     let status = tokio::select! {
         status = child.wait() => status.context("waiting on child")?,
-        signal = shutdown => stop(&mut child, signal).await?,
+        signal = shutdown.recv() => stop(&mut child, signal, &mut shutdown).await?,
     };
     // The child exited on its own: on Windows ssoxy only ever waits for it (see `stop`).
     #[cfg(windows)]
@@ -263,11 +263,19 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
 
 /// Stop the child after ssoxy got `signal`. A Ctrl-C from the terminal reached the child too
 /// ([`from_terminal`]), so ssoxy waits for it, however long its cleanup takes, as the terminal
-/// would without ssoxy. Any other signal, such as the SIGTERM MCP hosts stop a stdio server with,
-/// ssoxy passes on, gives the child [`STOP_GRACE`] to exit, then kills it.
-async fn stop(child: &mut tokio::process::Child, signal: Signal) -> Result<ExitStatus> {
-    if from_terminal(signal) {
-        return child.wait().await.context("waiting on child after Ctrl-C");
+/// would without ssoxy, through more Ctrl-Cs. Any other signal, then or now, such as the SIGTERM
+/// MCP hosts stop a stdio server with, ssoxy passes on, gives the child [`STOP_GRACE`] to exit,
+/// then kills it.
+async fn stop(
+    child: &mut tokio::process::Child,
+    mut signal: Signal,
+    shutdown: &mut Shutdown,
+) -> Result<ExitStatus> {
+    while from_terminal(signal) {
+        tokio::select! {
+            status = child.wait() => return status.context("waiting on child after Ctrl-C"),
+            next = shutdown.recv() => signal = next,
+        }
     }
     #[cfg(unix)]
     if let Some(pid) = child.id() {
@@ -612,27 +620,49 @@ type Signal = libc::c_int;
 #[cfg(windows)]
 type Signal = ();
 
-/// Registers the Ctrl-C/SIGTERM handlers now (tokio's `ctrl_c()` would wait for its first poll)
-/// and returns a future that resolves on the first of them.
-fn shutdown_signal() -> Result<impl Future<Output = Signal>> {
+/// ssoxy's listeners for the signals that stop it, registered at once (tokio's `ctrl_c()` would
+/// wait for its first poll) and kept until ssoxy exits. Without one, a console's Ctrl-C would run
+/// Windows' default handler, which ends ssoxy and, through the job, the command mid-cleanup; and
+/// a SIGTERM would be lost to tokio's handler, which stays installed.
+struct Shutdown {
     #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut int = signal(SignalKind::interrupt()).context("listening for SIGINT")?;
-        let mut term = signal(SignalKind::terminate()).context("listening for SIGTERM")?;
-        Ok(async move {
-            tokio::select! {
-                _ = int.recv() => libc::SIGINT,
-                _ = term.recv() => libc::SIGTERM,
-            }
-        })
-    }
+    int: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    term: tokio::signal::unix::Signal,
     #[cfg(windows)]
-    {
-        let mut ctrl_c = tokio::signal::windows::ctrl_c().context("listening for Ctrl-C")?;
-        Ok(async move {
-            ctrl_c.recv().await;
-        })
+    ctrl_c: tokio::signal::windows::CtrlC,
+}
+
+impl Shutdown {
+    fn listen() -> Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            Ok(Self {
+                int: signal(SignalKind::interrupt()).context("listening for SIGINT")?,
+                term: signal(SignalKind::terminate()).context("listening for SIGTERM")?,
+            })
+        }
+        #[cfg(windows)]
+        {
+            let ctrl_c = tokio::signal::windows::ctrl_c().context("listening for Ctrl-C")?;
+            Ok(Self { ctrl_c })
+        }
+    }
+
+    /// The next signal.
+    async fn recv(&mut self) -> Signal {
+        #[cfg(unix)]
+        {
+            tokio::select! {
+                _ = self.int.recv() => libc::SIGINT,
+                _ = self.term.recv() => libc::SIGTERM,
+            }
+        }
+        #[cfg(windows)]
+        {
+            self.ctrl_c.recv().await;
+        }
     }
 }
 
