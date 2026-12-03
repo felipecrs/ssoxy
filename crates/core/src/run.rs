@@ -297,7 +297,8 @@ async fn stop(
 /// included: a SIGINT while ssoxy is in the foreground of a terminal that turns Ctrl-C into one.
 /// ssoxy does not pass that on, since a second SIGINT makes some programs quit at once.
 /// shortcut: a `kill -INT` from elsewhere at that moment looks the same, and ssoxy then waits for a
-/// child that never got it, until a Ctrl-C reaches both; tell them apart if a supervisor does that.
+/// child that never got it, until the child exits or a SIGTERM comes; tell them apart if a
+/// supervisor does that.
 #[cfg(unix)]
 fn from_terminal(signal: Signal) -> bool {
     use std::os::fd::AsRawFd;
