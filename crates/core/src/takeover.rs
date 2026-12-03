@@ -26,7 +26,7 @@ static DECLINED: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 static GRANTED: AtomicBool = AtomicBool::new(false);
 
 /// The screen, held: no other ssoxy process takes it until this drops.
-pub struct Screen(#[allow(dead_code)] Option<File>);
+pub struct Screen(#[cfg_attr(not(test), expect(dead_code))] Option<File>);
 
 /// Waits for any other ssoxy process to finish with the screen, and holds it. Without a cache
 /// directory to lock in, it goes ahead unlocked, as ssoxy did before it locked.

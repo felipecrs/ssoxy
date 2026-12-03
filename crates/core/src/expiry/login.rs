@@ -164,7 +164,7 @@ pub(crate) fn set_guiding(on: bool) {
 /// Continue. Continue re-reads the session with `reread`: until it is renewed, the dialog shows
 /// again with what went wrong. `held` is this wrapper's claim from [`start`], and the cooldown
 /// starts again when the dialog closes, so a closed dialog does not come back at once. Blocking.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn guide(
     held: File,
     target: &Url,

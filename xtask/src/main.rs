@@ -11,6 +11,7 @@
 //! servers through `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers.
 //! See docs/e2e-tests.md.
 
+use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -197,7 +198,7 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
         )
         .into());
     }
-    let _down = TakeDown(&lab);
+    let _down = DropGuard::new(&lab, Lab::down);
     // Clears stopped containers an interrupted run left (the guard above refuses a running lab).
     lab.down();
     // Starts the services the client depends on, which are the chosen lab's, then the client.
@@ -262,15 +263,6 @@ impl Lab<'_> {
             .ignore_stdout()
             .ignore_stderr()
             .run();
-    }
-}
-
-/// Takes the lab down with its volumes on drop.
-struct TakeDown<'a>(&'a Lab<'a>);
-
-impl Drop for TakeDown<'_> {
-    fn drop(&mut self) {
-        self.0.down();
     }
 }
 

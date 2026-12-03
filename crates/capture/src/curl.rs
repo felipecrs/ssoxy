@@ -58,12 +58,11 @@ pub fn parse(text: &str) -> Result<CopiedRequest> {
             match word.as_str() {
                 "--url" => url = Some(value),
                 "-b" | "--cookie" => cookie = Some(value),
-                "-H" | "--header" => {
+                "-H" | "--header"
                     if let Some((name, v)) = value.split_once(':')
-                        && name.trim().eq_ignore_ascii_case("cookie")
-                    {
-                        cookie = Some(v.trim().to_owned());
-                    }
+                        && name.trim().eq_ignore_ascii_case("cookie") =>
+                {
+                    cookie = Some(v.trim().to_owned());
                 }
                 _ => {}
             }

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use ssoxy_cdp as cdp;
 use ssoxy_core::{config::BrowserKind, testkit as common};
 use ssoxy_extension::EXTENSION_ID;
+use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -66,20 +67,6 @@ fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
     (profile, manifest, extension)
 }
 
-/// Undoes `install` when the test ends, also when it fails: first the host manifest the test hid
-/// at `hidden`, then the rest.
-struct Uninstall<'a> {
-    home: &'a Path,
-    hidden: PathBuf,
-}
-
-impl Drop for Uninstall<'_> {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.hidden);
-        ssoxy(self.home, &["uninstall", "--browser", "chrome"]);
-    }
-}
-
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
@@ -107,10 +94,12 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let (profile, host_manifest, extension) = paths(home.path());
     let hidden = host_manifest.with_extension("hidden");
     let out = ssoxy(home.path(), &["install", "--browser", "chrome"]);
-    let _uninstall = Uninstall {
-        home: home.path(),
-        hidden: hidden.clone(),
-    };
+    // Undoes `install` when the test ends, also when it fails: first the host manifest the test
+    // hides at `hidden`, then the rest.
+    let _uninstall = DropGuard::new((), |()| {
+        let _ = std::fs::remove_file(&hidden);
+        ssoxy(home.path(), &["uninstall", "--browser", "chrome"]);
+    });
     assert!(out.status.success(), "install: {}", text(&out.stderr));
     // A user allows the site from the extension's popup, behind a browser prompt this test cannot
     // click. An unpacked extension gets the host permissions its manifest requires without one.

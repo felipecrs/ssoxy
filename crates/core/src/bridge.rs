@@ -98,7 +98,6 @@ impl McpArgs {
         let origin = Url::parse(&self.url.origin().ascii_serialization())?;
         let exe = std::env::current_exe()
             .context("finding ssoxy's own path")?
-            .into_os_string()
             .into_string()
             .map_err(|p| anyhow!("ssoxy's own path is not valid Unicode: {p:?}"))?;
         Ok(RunArgs {
@@ -1092,7 +1091,7 @@ impl Sse {
             return Some(data);
         }
         let (field, value) = match line.split_once(':') {
-            Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
+            Some((f, v)) => (f, v.trim_prefix(' ')),
             None => (line, ""),
         };
         match field {
