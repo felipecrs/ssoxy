@@ -23,6 +23,7 @@ jobs:
           install: false
           cache: false
       - name: System
+        continue-on-error: true
         run: |
           cd "$RUNNER_TEMP"
           sw_vers; uname -m; spctl --status; csrutil status
@@ -31,6 +32,7 @@ jobs:
           security list-keychains; security default-keychain
           security show-keychain-info ~/Library/Keychains/login.keychain-db
       - name: Downloads and quarantine
+        continue-on-error: true
         run: |
           cd "$RUNNER_TEMP"
           set -x
@@ -61,6 +63,7 @@ jobs:
           echo "after xattr -d:"; perl -e 'alarm 30; exec @ARGV' q/ssoxy-cookies --version; echo "exit $?"
           echo "plain, gatekeeper on:"; perl -e 'alarm 30; exec @ARGV' plain/ssoxy-cookies --version; echo "exit $?"
       - name: mise install
+        continue-on-error: true
         run: |
           cd "$RUNNER_TEMP"
           set -x
@@ -71,6 +74,7 @@ jobs:
           spctl --assess --type execute -vv "$p"
           perl -e 'alarm 30; exec @ARGV' "$p" --version; echo "exit $?"
       - name: Managed preferences precedence
+        continue-on-error: true
         run: |
           cd "$RUNNER_TEMP"
           set -x
@@ -95,8 +99,8 @@ jobs:
           echo "after rewrite, no killall:"; ./cf
           sudo killall cfprefsd; sleep 1
           echo "after killall cfprefsd:"; ./cf
-          defaults read com.ssoxy.lab
       - name: Chrome keychain item
+        continue-on-error: true
         run: |
           cd "$RUNNER_TEMP"
           set -x
@@ -130,6 +134,7 @@ jobs:
         shell: bash {0}
     steps:
       - name: Release binaries and a cookie site
+        continue-on-error: true
         run: |
           cd "$RUNNER_TEMP"
           set -x
@@ -139,8 +144,9 @@ jobs:
           ldd ./ssoxy-cookies ./ssoxy-extension
           sysctl kernel.apparmor_restrict_unprivileged_userns; sudo aa-status | head -5
           ls /etc/apparmor.d | grep -i -E 'chrom|edge|brave'
-          mount | grep -E ' /tmp | /home '
+          findmnt /tmp; findmnt /home; true
       - name: Keyring
+        continue-on-error: true
         run: |
           cd "$RUNNER_TEMP"
           set -x
@@ -176,6 +182,7 @@ jobs:
             perl -e "alarm 40; exec @ARGV" ./ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
           '
       - name: noexec
+        continue-on-error: true
         run: |
           cd "$RUNNER_TEMP"
           set -x
@@ -183,7 +190,29 @@ jobs:
           cp ssoxy-cookies /mnt/nx/ && /mnt/nx/ssoxy-cookies --version; echo "exit $?"
           TMPDIR=/mnt/nx ./ssoxy-cookies --version; echo "exit $?"
           MISE_DATA_DIR=/mnt/nx/mise true
+      - name: CA bundles on RHEL-family systems
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP"
+          set -x
+          for l in '[req]' 'distinguished_name = dn' '[dn]' '[ca]' 'basicConstraints = critical, CA:TRUE' 'keyUsage = critical, keyCertSign, cRLSign' '[site]' 'subjectAltName = DNS:localhost' 'extendedKeyUsage = serverAuth'; do echo "$l"; done > ca.cnf
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=ssoxy lab CA' -config ca.cnf -extensions ca -keyout ca.key -out ca.pem
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -config ca.cnf -keyout site.key -out site.csr
+          openssl x509 -req -days 2 -in site.csr -CA ca.pem -CAkey ca.key -CAcreateserial -extfile ca.cnf -extensions site -out site.pem
+          openssl s_server -accept 18740 -cert site.pem -key site.key -www -quiet &
+          sleep 2
+          for img in fedora:latest registry.access.redhat.com/ubi9/ubi:latest opensuse/tumbleweed:latest; do
+            docker run --rm --network host -v "$PWD:/lab:ro" "$img" bash -c '
+              cat /etc/os-release | head -2
+              /lab/ssoxy-extension probe --url https://localhost:18740/ --path / 2>&1 | head -3
+              if command -v update-ca-trust; then cp /lab/ca.pem /etc/pki/ca-trust/source/anchors/ssoxy-lab.pem && update-ca-trust
+              else cp /lab/ca.pem /etc/pki/trust/anchors/ssoxy-lab.pem && update-ca-certificates; fi
+              /lab/ssoxy-extension probe --url https://localhost:18740/ --path / 2>&1 | head -3
+              echo "SSL_CERT_FILE only:"; SSL_CERT_FILE=/lab/ca.pem /lab/ssoxy-extension probe --url https://localhost:18740/ --path / 2>&1 | head -1
+            '
+          done
       - name: Snap Chromium
+        continue-on-error: true
         run: |
           cd "$RUNNER_TEMP"
           set -x
@@ -235,6 +264,7 @@ jobs:
         shell: bash {0}
     steps:
       - name: Flatpak Chromium
+        continue-on-error: true
         run: |
           cd "$RUNNER_TEMP"
           set -x
@@ -258,7 +288,8 @@ jobs:
           ' &
           sleep 2
           f="flatpak run --user org.chromium.Chromium"
-          timeout 90 $f --headless --no-first-run --dump-dom http://127.0.0.1:18732/ > /dev/null 2>&1; echo "exit $?"
+          timeout 90 $f --headless --no-first-run --dump-dom http://127.0.0.1:18732/ 2>&1 | tail -20; echo "exit ${PIPESTATUS[0]}"
+          timeout 90 xvfb-run -a $f --headless --no-first-run --dump-dom http://127.0.0.1:18732/ 2>&1 | tail -20; echo "xvfb exit ${PIPESTATUS[0]}"
           ls ~/.var/app/org.chromium.Chromium/config/chromium/Default | head
           ./ssoxy-cookies cookies http://127.0.0.1:18732/ --browser chromium 2>&1; echo "exit $?"
           ./ssoxy-extension install --browser chromium
@@ -269,7 +300,7 @@ jobs:
             chmod +x ~/.var/app/org.chromium.Chromium/nmhost.sh
             mkdir -p "$loc"; rm -f ~/.config/chromium/NativeMessagingHosts/*.json
             echo '{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'$HOME'/.var/app/org.chromium.Chromium/nmhost.sh", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}' > "$loc/io.github.felipecrs.ssoxy.json"
-            timeout 40 $f --headless --no-first-run --load-extension="$ext" about:blank > fp.log 2>&1
+            timeout 40 xvfb-run -a $f --headless --no-first-run --load-extension="$ext" about:blank > fp.log 2>&1
             echo "host manifest in $loc -> marker: $(cat "$marker" 2>&1)"; grep -i -E 'native|host' fp.log | head -5
             rm "$loc/io.github.felipecrs.ssoxy.json"
           done
