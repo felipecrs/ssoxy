@@ -10,10 +10,12 @@ name.
 - The cookies of the sites you allow. The extension has no access to any site until you open it,
   click the ssoxy icon and allow it; the browser asks you to confirm. When the `ssoxy-extension`
   program on your computer asks for one of those sites, the extension reads the cookies the browser
-  would send to it, including session cookies, and passes them to that program. For a site you
-  haven't allowed it answers with an error instead.
-- The current tab's address, when you click the ssoxy icon, to show the buttons that allow or
-  remove that site.
+  would send to it, including session cookies, and passes them to that program. They come with
+  the site's partitioned cookies, the ones it set while embedded in other sites; the program drops
+  all of those but the ones a direct visit to the site would send. For a site you haven't allowed
+  the extension answers with an error instead.
+- Addresses: the current tab's, when you click the ssoxy icon, to show the buttons that allow or
+  remove that site, and the address of each site the program asks about.
 
 The extension keeps none of this. It has no storage of its own; the browser remembers which sites
 you allowed, and you can remove them from the same popup or from the browser's extension settings.
@@ -25,8 +27,10 @@ The extension sends cookies only through the browser's native messaging to the `
 program installed on the same computer. That program:
 
 - passes them over a local channel only your user account can open (a Unix socket in a private
-  folder, or a Windows named pipe restricted to your account) to the `ssoxy-extension run` command
-  you started;
+  folder, or a Windows named pipe restricted to your account) to the `ssoxy-extension` command that
+  asked: `run`, `mcp` or a shim, which attach them to requests, or `cookies`, which prints only
+  their names. Any program that runs as your user can open that channel and ask for an allowed
+  site's cookies;
 - keeps them in memory for that run, and attaches them only to requests for the site you named,
   sent directly or through the proxy server your system is configured with;
 - never writes cookie values to disk, logs or error messages. It prints the names of the cookies
@@ -34,6 +38,12 @@ program installed on the same computer. That program:
 
 Nothing is sold, shared with third parties, or used for advertising, analytics or any purpose but
 letting your own local tools use your own session.
+
+The use of information received from Google APIs will adhere to the
+[Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/),
+including the
+[Limited Use](https://developer.chrome.com/docs/webstore/program-policies/limited-use)
+requirements.
 
 ## Contact
 
