@@ -39,6 +39,7 @@ fn no_proxy<'a>(entries: impl IntoIterator<Item = &'a str>) -> String {
 pub(crate) fn macos() -> Option<reqwest::Proxy> {
     use hyper_util::client::proxy::matcher::Matcher;
     use system_configuration::core_foundation::array::CFArray;
+    use system_configuration::core_foundation::base::{CFType, TCFType};
     use system_configuration::core_foundation::number::CFNumber;
     use system_configuration::core_foundation::string::{CFString, CFStringRef};
     use system_configuration::dynamic_store::SCDynamicStoreBuilder;
@@ -96,8 +97,14 @@ pub(crate) fn macos() -> Option<reqwest::Proxy> {
     }
     let exceptions: Vec<String> = settings
         .find(exceptions_key)
-        .and_then(|v| v.downcast::<CFArray<CFString>>())
-        .map(|list| list.iter().map(|e| e.to_string()).collect())
+        .and_then(|v| v.downcast::<CFArray>())
+        .map(|list| {
+            list.iter()
+                // SAFETY: the items of a CFArray are CF objects.
+                .filter_map(|e| unsafe { CFType::wrap_under_get_rule(*e) }.downcast::<CFString>())
+                .map(|s| s.to_string())
+                .collect()
+        })
         .unwrap_or_default();
     let simple = int(simple_key) == Some(1);
     // Matches nothing but the bypass list: `intercept` is `None` for a host on it.
