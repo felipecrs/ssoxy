@@ -363,19 +363,20 @@ fn socket_dirs(
     ours.then_some(run).into_iter().chain(cache).collect()
 }
 
-/// Where hosts that sandboxed browsers started listen, seen from outside: a snap's runtime
-/// directory, and a Flatpak app's, which the app sees as `run` itself.
+/// Where hosts that sandboxed browsers started listen, seen from outside: a browser snap's runtime
+/// directory, and a browser Flatpak's, which the app sees as `run` itself. Only browsers': any other
+/// snap or Flatpak app of this user could listen in its own and pose as the host.
+// shortcut: a parallel snap instance (snap.chromium_<key>) isn't looked in; list `run` if one shows up.
 #[cfg(unix)]
 fn sandboxed(run: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let entries = |dir: std::path::PathBuf| {
-        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-        entries.map(|e| e.path())
-    };
-    let snaps = entries(run.to_owned()).filter(|p| {
-        p.file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with("snap."))
-    });
-    let flatpaks = entries(run.join(".flatpak")).map(|app| app.join("xdg-run"));
+    use clap::ValueEnum;
+    let browsers = install::HostBrowser::value_variants();
+    let snaps = browsers
+        .iter()
+        .filter_map(|b| Some(run.join(format!("snap.{}", b.snap()?))));
+    let flatpaks = browsers
+        .iter()
+        .map(|b| run.join(".flatpak").join(b.flatpak().0).join("xdg-run"));
     snaps
         .chain(flatpaks)
         .map(|d| d.join("ssoxy-extension").join("host.sock"))
@@ -576,25 +577,15 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn finds_the_sockets_of_hosts_in_snaps_and_flatpaks() {
-        let dir = tempfile::tempdir().unwrap();
-        let run = dir.path();
-        for d in [
-            "snap.chromium",
-            ".flatpak/org.chromium.Chromium/xdg-run",
-            "dconf",
-        ] {
-            std::fs::create_dir_all(run.join(d)).unwrap();
-        }
+    fn looks_for_hosts_only_in_browser_snaps_and_flatpaks() {
+        let run = std::path::Path::new("/run/user/1000");
         let sock = |d: &str| run.join(d).join("ssoxy-extension/host.sock");
-        assert_eq!(
-            sandboxed(run),
-            [
-                sock("snap.chromium"),
-                sock(".flatpak/org.chromium.Chromium/xdg-run")
-            ]
-        );
-        assert!(sandboxed(&run.join("none")).is_empty());
+        let found = sandboxed(run);
+        assert!(found.contains(&sock("snap.chromium")));
+        assert!(found.contains(&sock("snap.brave")));
+        assert!(found.contains(&sock(".flatpak/org.chromium.Chromium/xdg-run")));
+        assert!(found.contains(&sock(".flatpak/com.google.Chrome/xdg-run")));
+        assert_eq!(found.len(), 6, "two snaps and four Flatpaks: {found:?}");
     }
 
     #[cfg(unix)]

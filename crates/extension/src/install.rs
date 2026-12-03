@@ -79,17 +79,33 @@ impl HostBrowser {
         Ok(dir.join("NativeMessagingHosts").join(file))
     }
 
+    /// The browser's Flathub app ID, and its profile folder in the app's config.
+    #[cfg(unix)]
+    pub(crate) fn flatpak(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Chrome => ("com.google.Chrome", "google-chrome"),
+            Self::Edge => ("com.microsoft.Edge", "microsoft-edge"),
+            Self::Brave => ("com.brave.Browser", "BraveSoftware/Brave-Browser"),
+            Self::Chromium => ("org.chromium.Chromium", "chromium"),
+        }
+    }
+
+    /// The browser's snap, for those that have one.
+    #[cfg(unix)]
+    pub(crate) fn snap(self) -> Option<&'static str> {
+        match self {
+            Self::Chromium => Some("chromium"),
+            Self::Brave => Some("brave"),
+            Self::Chrome | Self::Edge => None,
+        }
+    }
+
     /// The user manifest for the browser's Flathub Flatpak, if that is installed: the app sees
     /// `~/.var/app/<id>/config` as `~/.config`, and looks for hosts only in there (checked with
     /// Chromium 158 from Flathub).
     #[cfg(target_os = "linux")]
     fn flatpak_manifest(self) -> Option<PathBuf> {
-        let (id, profile) = match self {
-            Self::Chrome => ("com.google.Chrome", "google-chrome"),
-            Self::Edge => ("com.microsoft.Edge", "microsoft-edge"),
-            Self::Brave => ("com.brave.Browser", "BraveSoftware/Brave-Browser"),
-            Self::Chromium => ("org.chromium.Chromium", "chromium"),
-        };
+        let (id, profile) = self.flatpak();
         let app = dirs::home_dir()?.join(".var/app").join(id);
         let dir = app
             .join("config")
@@ -189,10 +205,63 @@ fn extension_dir() -> Result<PathBuf> {
     Ok(dir.join("ssoxy").join("extension"))
 }
 
-fn write(path: &Path, contents: &str) -> Result<()> {
+/// Writes `path`, creating its folders. A `shared` file is for every user to read whatever the
+/// umask: 0644, in folders this creates with 0755.
+fn write(path: &Path, contents: &str, shared: bool) -> Result<()> {
     let dir = path.parent().context("the path has no directory")?;
+    let created: Vec<_> = dir.ancestors().take_while(|d| !d.exists()).collect();
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    std::fs::write(path, contents).with_context(|| format!("writing {}", path.display()))
+    std::fs::write(path, contents).with_context(|| format!("writing {}", path.display()))?;
+    #[cfg(unix)]
+    if shared {
+        use std::os::unix::fs::PermissionsExt;
+        let set = |p: &Path, mode| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode))
+                .with_context(|| format!("setting the permissions of {}", p.display()))
+        };
+        for d in created {
+            set(d, 0o755)?;
+        }
+        set(path, 0o644)?;
+    }
+    #[cfg(windows)]
+    let _ = (shared, created);
+    Ok(())
+}
+
+/// Whether someone other than an administrator may be able to change the program at `host`, which
+/// a machine-wide host starts for every user. On Unix, when root doesn't own it or a folder on the
+/// way, or others may write to one (a sticky folder such as /tmp aside). On Windows, when it is
+/// outside Program Files and the Windows folder, which only administrators can change by default.
+fn changeable(host: &Path) -> bool {
+    let real = std::fs::canonicalize(host).unwrap_or_else(|_| host.to_owned());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        [host, real.as_path()]
+            .into_iter()
+            .flat_map(Path::ancestors)
+            .any(|p| {
+                std::fs::symlink_metadata(p).is_ok_and(|m| {
+                    let others = !m.is_symlink() && m.mode() & 0o1002 == 0o002;
+                    m.uid() != 0 || others
+                })
+            })
+    }
+    #[cfg(windows)]
+    {
+        let safe = [
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "SystemRoot",
+        ];
+        !safe
+            .iter()
+            .filter_map(std::env::var_os)
+            .filter_map(|d| std::fs::canonicalize(d).ok())
+            .any(|d| real.starts_with(d))
+    }
 }
 
 pub fn install(args: HostArgs) -> Result<u8> {
@@ -208,14 +277,14 @@ pub fn install(args: HostArgs) -> Result<u8> {
         "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
     });
     let manifest = format!("{manifest:#}\n");
-    write(&path, &manifest).map_err(|e| needs_admin(e, args.system))?;
+    write(&path, &manifest, args.system).map_err(|e| needs_admin(e, args.system))?;
     #[cfg(target_os = "linux")]
     let flatpak = (!args.system)
         .then(|| args.browser.flatpak_manifest())
         .flatten();
     #[cfg(target_os = "linux")]
     if let Some(p) = &flatpak {
-        write(p, &manifest)?;
+        write(p, &manifest, false)?;
     }
     #[cfg(windows)]
     crate::win::set_registry(args.system, &args.browser.registry_key(), &path)
@@ -227,19 +296,22 @@ pub fn install(args: HostArgs) -> Result<u8> {
         ", a link that follows upgrades"
     };
     if args.system {
-        let theirs = dirs::home_dir().is_some_and(|home| host.starts_with(home));
         println!(
             "Registered the ssoxy native messaging host for {browser}, for every user of this \
              machine: it starts {}{moves}.",
             host.display()
         );
-        if theirs {
-            // A host in a user's folder runs for whoever's browser starts it.
+        if changeable(&host) {
+            let safe = if cfg!(windows) {
+                "Program Files"
+            } else {
+                "/usr/local/bin"
+            };
             println!(
-                "That program is in your home folder, which other users cannot run it from, and \
-                 which anything running as you can change. On a machine others use, put \
-                 ssoxy-extension in a folder only administrators can change, such as Program \
-                 Files, and run this command from there."
+                "Someone other than an administrator can change that program or a folder it is \
+                 in, and every user's browser would run what they put there. On a machine others \
+                 use, put ssoxy-extension in a folder only administrators can change, such as \
+                 {safe}, and run this command from there."
             );
         }
         println!(
@@ -249,7 +321,7 @@ pub fn install(args: HostArgs) -> Result<u8> {
     } else {
         let ext = extension_dir()?;
         for (name, contents) in EXTENSION_FILES {
-            write(&ext.join(name), contents)?;
+            write(&ext.join(name), contents, false)?;
         }
         let ext = ext.display();
         println!(
@@ -381,9 +453,23 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
         "Removed the ssoxy native messaging host for {}{whose}.",
         args.browser.name()
     );
+    let shares = match args.browser {
+        HostBrowser::Brave => Some(HostBrowser::Chromium),
+        HostBrowser::Chromium => Some(HostBrowser::Brave),
+        _ => None,
+    };
+    if let Some(other) = shares.filter(|_| args.system && !cfg!(windows)) {
+        println!(
+            "{0} reads that same file, so {0} no longer finds the host either. If {0} still needs \
+             it, run `sudo ssoxy-extension install --system --browser {1}`.",
+            other.kind().name(),
+            other.name()
+        );
+    }
     let ext = extension_dir()?;
-    // The extension's files are the user's: `--system` runs as an administrator.
-    if !args.system && registered().iter().all(|r| r.system) && ext.exists() {
+    // The extension's files are the user's: `--system` runs as an administrator. A machine-wide
+    // host still serves this user, who still loads the extension from there.
+    if !args.system && registered().is_empty() && ext.exists() {
         // Only the files `install` wrote, in case the user keeps something of theirs there.
         for (name, _) in EXTENSION_FILES {
             remove(&ext.join(name))?;
@@ -433,5 +519,44 @@ mod tests {
             );
             assert_eq!(path(HostBrowser::Brave), path(HostBrowser::Chromium));
         }
+    }
+
+    #[test]
+    fn a_machine_wide_host_should_be_where_only_administrators_change_it() {
+        let system = if cfg!(windows) {
+            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join(r"System32\cmd.exe")
+        } else {
+            "/bin/sh".into()
+        };
+        assert!(!changeable(&system));
+        let dir = tempfile::tempdir().unwrap();
+        let mine = dir.path().join("ssoxy-extension");
+        std::fs::write(&mine, "").unwrap();
+        #[cfg(unix)]
+        let root = unsafe { libc::getuid() } == 0;
+        #[cfg(windows)]
+        let root = false;
+        // Root owns a file root writes, in a sticky /tmp.
+        if !root {
+            assert!(changeable(&mine));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_file_is_readable_by_everyone_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a/b/host.json");
+        // SAFETY: umask has no preconditions; the test restores it.
+        let old = unsafe { libc::umask(0o077) };
+        let wrote = write(&file, "{}", true);
+        unsafe { libc::umask(old) };
+        wrote.unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o644);
+        assert_eq!(mode(&dir.path().join("a/b")), 0o755);
+        assert_eq!(mode(&dir.path().join("a")), 0o755);
     }
 }
