@@ -138,7 +138,7 @@ fn escape_markup(text: &str) -> String {
 }
 
 #[cfg(windows)]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, expect(dead_code))]
 fn desktop_can_show() -> bool {
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -149,7 +149,7 @@ fn desktop_can_show() -> bool {
 }
 
 #[cfg(windows)]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, expect(dead_code))]
 fn show_on_desktop(q: &Question) -> Option<Answer> {
     use windows::Win32::Foundation::{HWND, LPARAM, S_OK, WPARAM};
     use windows::Win32::System::ApplicationInstallationAndServicing::{
@@ -336,14 +336,14 @@ fn show_on_desktop(q: &Question) -> Option<Answer> {
 }
 
 #[cfg(target_os = "macos")]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, expect(dead_code))]
 fn desktop_can_show() -> bool {
     // osascript fails at once when no one is logged in to the screen, and ssoxy falls back then.
     true
 }
 
 #[cfg(target_os = "macos")]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, expect(dead_code))]
 fn show_on_desktop(q: &Question) -> Option<Answer> {
     use std::process::{Command, Stdio};
     // The text goes in as arguments, never into the script, so no message can break out of it.
@@ -431,7 +431,7 @@ fn tool_answer(code: Option<i32>, swapped: bool, stderr: &str) -> Option<Answer>
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, expect(dead_code))]
 fn desktop_can_show() -> bool {
     let display = ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()
@@ -440,14 +440,14 @@ fn desktop_can_show() -> bool {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, expect(dead_code))]
 fn on_path(program: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, expect(dead_code))]
 fn show_on_desktop(q: &Question) -> Option<Answer> {
     use std::process::{Command, Stdio};
     use std::time::Instant;

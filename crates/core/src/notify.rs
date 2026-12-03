@@ -217,7 +217,7 @@ fn show(title: &str, body: &str) -> anyhow::Result<Shown> {
 use tests::fake_show as show;
 
 #[cfg(windows)]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, expect(dead_code))]
 fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{
@@ -265,7 +265,7 @@ fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
 }
 
 #[cfg(target_os = "macos")]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, expect(dead_code))]
 fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
     use std::process::{Command, Stdio};
     // The text goes in as arguments, never into the script, so no message can break out of it.
@@ -292,7 +292,7 @@ fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, expect(dead_code))]
 fn show_on_desktop(title: &str, body: &str) -> anyhow::Result<Shown> {
     let handle = notify_rust::Notification::new()
         .appname("ssoxy")

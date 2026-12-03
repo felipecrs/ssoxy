@@ -546,16 +546,8 @@ fn stream(
     events: tokio::sync::mpsc::Receiver<String>,
     on_close: impl FnOnce() + Send + Sync + 'static,
 ) -> Response<McpBody> {
-    struct Closed<F: FnOnce()>(Option<F>);
-    impl<F: FnOnce()> Drop for Closed<F> {
-        fn drop(&mut self) {
-            if let Some(f) = self.0.take() {
-                f();
-            }
-        }
-    }
     let body = futures_util::stream::unfold(
-        (events, Closed(Some(on_close))),
+        (events, std::mem::DropGuard::new(on_close, |f| f())),
         |(mut events, closed)| async move {
             let event = events.recv().await?;
             Some((

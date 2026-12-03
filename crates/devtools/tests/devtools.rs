@@ -13,8 +13,9 @@ use ssoxy_cdp as cdp;
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::testkit as common;
 use ssoxy_devtools as devtools;
+use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-devtools");
@@ -136,22 +137,13 @@ fn dedicated_profile_session_reaches_upstream() {
     assert_session_reached_upstream(&run_probe(&up, &exe, dir.path(), "dedicated"));
 }
 
-struct KillOnDrop(Child);
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 #[test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 fn running_browser_session_reaches_upstream() {
     let Some(exe) = browser() else { return };
     let up = common::start();
     let dir = tempfile::tempdir().unwrap();
-    let _browser = KillOnDrop(
+    let _browser = DropGuard::new(
         Command::new(&exe)
             .arg(format!("--user-data-dir={}", dir.path().display()))
             .args([
@@ -165,6 +157,10 @@ fn running_browser_session_reaches_upstream() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
+        |mut b| {
+            let _ = b.kill();
+            let _ = b.wait();
+        },
     );
     let deadline = Instant::now() + Duration::from_secs(30);
     let port_file = dir.path().join("DevToolsActivePort");

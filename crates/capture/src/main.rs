@@ -18,7 +18,6 @@ struct Cli {
 }
 
 #[derive(Subcommand, Debug)]
-#[allow(clippy::large_enum_variant, reason = "parsed once at startup")]
 enum Command {
     /// Run a command with a loopback proxy that replays your browser session for TARGET, copied
     /// once on screen through the browser's DevTools. Experimental, Windows, macOS and Linux

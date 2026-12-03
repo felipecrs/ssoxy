@@ -24,7 +24,7 @@ enum State {
     /// A takeover began, but ssoxy has sent no key yet.
     Ready,
     /// Watching since the first [`check`]; `None` where the platform can't.
-    On(#[allow(dead_code)] Option<imp::Hooks>),
+    On(#[expect(dead_code)] Option<imp::Hooks>),
 }
 
 /// A takeover in progress: [`check`] watches the keyboard and mouse from its first call until this
@@ -70,7 +70,7 @@ pub fn check() -> Result<()> {
 
 /// An input event, in the terms [`Judge`] needs on every platform.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(test, windows, target_os = "macos")), expect(dead_code))]
 enum Input {
     /// A key went down, or a modifier did.
     Press,
@@ -121,7 +121,7 @@ thread_local! {
 }
 
 /// Called by the platform's watcher for every event it sees.
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), expect(dead_code))]
 fn saw(input: Input, own: bool) {
     if JUDGE.with_borrow_mut(|j| j.users(input, own)) {
         TOUCHED.store(true, Ordering::Relaxed);

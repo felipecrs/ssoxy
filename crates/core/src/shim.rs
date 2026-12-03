@@ -482,7 +482,6 @@ fn add(
     if program.components().count() > 1 && !program.is_absolute() {
         let full = std::path::absolute(program).context("finding the command's full path")?;
         profile.command[0] = full
-            .into_os_string()
             .into_string()
             .map_err(|p| anyhow!("{} is not UTF-8", p.display()))?;
     }
