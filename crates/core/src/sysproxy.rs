@@ -1,21 +1,19 @@
 //! The Windows and macOS system proxy for upstream requests, with its bypass list. reqwest's
-//! `system-proxy` reads both through hyper-util, which skips the macOS bypass list
-//! ([hyper-util#349](https://github.com/hyperium/hyper-util/pull/349)), on Windows sends loopback
-//! and `<local>` names to the proxy and reads a per-protocol `ProxyServer` as one URL
-//! ([hyper-util#280](https://github.com/hyperium/hyper-util/pull/280)), and on both lets the system
-//! proxy win over `ALL_PROXY`.
-// TODO: remove the macOS reader once https://github.com/hyperium/hyper-util/pull/349 is merged and released in the hyper-util that reqwest uses.
-// TODO: remove the Windows reader once https://github.com/hyperium/hyper-util/pull/280 is merged and released in the hyper-util that reqwest uses.
-// Both also wait on hyper-util letting `ALL_PROXY` win over the system proxy (upstream issue
-// drafted, to be filed by the owner). With only `http_proxy` set, ssoxy drops the system HTTPS
-// proxy, which hyper-util keeps; that changes once its matcher takes over.
+//! `system-proxy` reads both through hyper-util 0.1.21, which on macOS skips the bypass list
+//! ([hyper-util#349](https://github.com/hyperium/hyper-util/pull/349)), "Exclude simple
+//! hostnames" and the loopback default; on Windows skips `<local>` and the loopback default
+//! ([hyper-util#280](https://github.com/hyperium/hyper-util/pull/280)) and reads a per-protocol
+//! `ProxyServer` as one URL; and on both lets the system proxy win over `ALL_PROXY`.
+// TODO: replace this module with reqwest's `system-proxy` once the hyper-util that reqwest uses has https://github.com/hyperium/hyper-util/pull/349 (macOS bypass list), https://github.com/hyperium/hyper-util/pull/280 (Windows `<local>` and loopback, keeping 0.1.21's `10.*` wildcards), macOS simple host names and loopback with Windows' per-protocol `ProxyServer`, and `ALL_PROXY` over the system proxy (those last two: upstream issues drafted, to be filed by the owner).
+// With only `http_proxy` set, ssoxy drops the system HTTPS proxy, which hyper-util keeps; that
+// changes once its matcher takes over.
 
-/// Bypass entries in the `NO_PROXY` form hyper-util matches, as hyper-util#349 and #280 write
-/// them: `*.example.com` covers the domain and its subdomains, as `example.com` does there, and a
-/// partial network gets its missing octets, from macOS's `169.254/16` or Windows' `10.*` and
-/// `192.168.*.*`. Measured on macOS 26.7 with `CFNetworkCopyProxiesForURL`, macOS itself bypasses
-/// only the host for a plain `example.com`, and nothing for an entry with a port, which stays as it
-/// is here and so matches nothing either.
+/// Bypass entries in the `NO_PROXY` form hyper-util matches, as hyper-util 0.1.21 writes Windows'
+/// and #349 writes macOS': `*.example.com` covers the domain and its subdomains, as `example.com`
+/// does there, and a partial network gets its missing octets, from macOS's `169.254/16` or
+/// Windows' `10.*` and `192.168.*.*`. Measured on macOS 26.7 with `CFNetworkCopyProxiesForURL`,
+/// macOS itself bypasses only the host for a plain `example.com`, and nothing for an entry with a
+/// port, which stays as it is here and so matches nothing either.
 // shortcut: other Windows wildcards (`ms*`, `*int*`) match nothing; match them ourselves if users ask.
 #[cfg(any(target_os = "macos", windows, test))]
 fn no_proxy<'a>(entries: impl IntoIterator<Item = &'a str>) -> String {

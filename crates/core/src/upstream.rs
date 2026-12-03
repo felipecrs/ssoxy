@@ -37,7 +37,7 @@ pub fn http_client() -> reqwest::ClientBuilder {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let builder = reqwest::Client::builder();
     // The Windows and macOS system proxy, with the bypass rules reqwest's `system-proxy` skips.
-    // TODO: remove once https://github.com/hyperium/hyper-util/pull/349 and https://github.com/hyperium/hyper-util/pull/280 are merged and released in the hyper-util that reqwest uses.
+    // TODO: remove once the hyper-util that reqwest uses has https://github.com/hyperium/hyper-util/pull/349 (macOS bypass list), https://github.com/hyperium/hyper-util/pull/280 (Windows `<local>` and loopback, keeping 0.1.21's `10.*` wildcards), macOS simple host names and loopback with Windows' per-protocol `ProxyServer`, and `ALL_PROXY` over the system proxy (those last two: upstream issues drafted, to be filed by the owner).
     #[cfg(any(target_os = "macos", windows))]
     let builder = match crate::sysproxy::system() {
         Some(proxy) => builder.proxy(proxy),
