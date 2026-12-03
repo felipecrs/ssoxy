@@ -87,6 +87,14 @@ pub struct RunArgs {
     /// stderr gets every message either way.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     pub notify: Notify,
+    /// Print only errors and what needs you, not which cookies ssoxy sends. Shims run quiet unless
+    /// `SSOXY_QUIET` is set; `SSOXY_QUIET=0` shows those lines again.
+    #[arg(long, env = "SSOXY_QUIET", value_parser = clap::builder::FalseyValueParser::new())]
+    pub quiet: bool,
+    /// Set by shims: the last N arguments of the command are what the shim's user typed, and go to
+    /// it as typed, `{url}` and `{token}` included. Hidden.
+    #[arg(long, hide = true, default_value_t = 0)]
+    pub verbatim_args: usize,
     /// Native dialogs: ask before ssoxy takes the keyboard and mouse, and guide you through signing
     /// in. `auto` turns them off when `CI` is set or no dialog can show; then ssoxy notifies instead.
     #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]

@@ -152,7 +152,7 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
             .context("cookie read task panicked")?;
         match loaded {
             Ok(found) => {
-                if !seeded {
+                if !seeded && !args.quiet {
                     let names: Vec<_> = found.cookies.iter().map(|c| c.name.as_str()).collect();
                     eprintln!(
                         "ssoxy: sending {} cookie(s) from {} to {origin}: {}",
@@ -280,7 +280,7 @@ async fn stop(child: &mut tokio::process::Child, signal: Signal) -> Result<ExitS
 /// shortcut: the child joins the job just after it starts, so a grandchild it spawns in that first
 /// moment stays outside; spawn suspended if that ever matters.
 #[cfg(windows)]
-fn kill_on_exit(child: &tokio::process::Child) {
+pub(crate) fn kill_on_exit(child: &tokio::process::Child) {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -330,13 +330,12 @@ fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
 
 /// Fail before starting the command if it could never use the proxy: [`URL`] appears in neither the
 /// command's arguments nor any --env value, or no --env value has [`TOKEN`] to give the command the
-/// per-run secret, or an argument has it. Public so a method that must touch the browser before
-/// [`run`] (the browser backend opens a consented connection first) can bail on a misconfigured
-/// command before prompting the user.
+/// per-run secret, or an argument has it. A shim's typed arguments don't count. Public so a method
+/// that must touch the browser before [`run`] (the browser backend opens a consented connection
+/// first) can bail on a misconfigured command before prompting the user.
 pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
-    let mut values = args.command[1..]
-        .iter()
-        .chain(args.env.iter().map(|(_, v)| v));
+    let (own, _) = split_typed(args);
+    let mut values = own.iter().chain(args.env.iter().map(|(_, v)| v));
     if !values.any(|s| s.contains(URL)) {
         // The fix first: a notification shows only the first line.
         bail!(
@@ -353,7 +352,7 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
              no --env value has {{token}}, which ssoxy replaces with it"
         );
     }
-    if args.command[1..].iter().any(|a| a.contains(TOKEN)) {
+    if own.iter().any(|a| a.contains(TOKEN)) {
         bail!(
             "{{token}} can't go in the command's arguments: pass it through --env, or rename the \
              command's own variable if it's template syntax, such as curl's {{{{token}}}}\nother \
@@ -362,6 +361,13 @@ pub fn ensure_target_reachable(args: &RunArgs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The command's arguments, split into those `run` fills in and the last `--verbatim-args`, which a
+/// shim's user typed and which go as typed: a Mustache `{{url}}` there is the user's.
+fn split_typed(args: &RunArgs) -> (&[String], &[String]) {
+    let typed = args.command.len().saturating_sub(args.verbatim_args).max(1);
+    (&args.command[1..typed], &args.command[typed..])
 }
 
 /// The placeholder for the per-run secret in --env values. Only there: the command's arguments are
@@ -406,9 +412,11 @@ fn parse_seed_cookies(specs: &[String], target: &Url) -> Vec<Cookie> {
 
 fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(&args.command[0]);
-    for arg in &args.command[1..] {
+    let (own, typed) = split_typed(args);
+    for arg in own {
         cmd.arg(arg.replace(URL, local_url));
     }
+    cmd.args(typed);
     for (k, v) in &args.env {
         cmd.env(k, v.replace(URL, local_url).replace(TOKEN, secret));
     }

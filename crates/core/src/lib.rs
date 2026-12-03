@@ -27,6 +27,7 @@ pub mod notify;
 pub mod probe;
 pub mod proxy;
 pub mod run;
+pub mod shim;
 pub mod takeover;
 pub mod upstream;
 

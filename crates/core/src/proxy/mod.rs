@@ -693,7 +693,7 @@ fn remember<U>(
         csrf::Fetched::Unknown => return None,
     };
     let retry = request.headers.get(&t.name) != Some(&t.value);
-    if retry && known.token.is_none() {
+    if retry && known.token.is_none() && !state.args.quiet {
         eprintln!(
             "ssoxy: {} wants a CSRF token on writes; sending its {}, retrying",
             state.target_origin, t.name
@@ -735,10 +735,12 @@ async fn rotate<U: Upstream>(
         }
         let ok = match state.upstream.send(post).await {
             Ok(resp) if resp.status.is_success() => {
-                eprintln!(
-                    "ssoxy: rotated Grafana's session token for {}, retrying",
-                    state.target_origin
-                );
+                if !state.args.quiet {
+                    eprintln!(
+                        "ssoxy: rotated Grafana's session token for {}, retrying",
+                        state.target_origin
+                    );
+                }
                 true
             }
             Ok(resp) => {

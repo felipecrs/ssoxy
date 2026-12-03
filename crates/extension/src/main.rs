@@ -35,6 +35,10 @@ enum Command {
     /// browser is registered.
     #[command(alias = "uninstall-native-host")]
     Uninstall(HostArgs),
+    /// Answer to another name, such as `teamcity`, and run that command through ssoxy when started
+    /// under it. See `shim add --help`.
+    #[command(subcommand)]
+    Shim(ssoxy_core::shim::Cmd),
     /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
     #[command(hide = true)]
     Probe(ProbeArgs),
@@ -55,7 +59,8 @@ fn main() -> std::process::ExitCode {
         ssoxy_extension::host::main();
     }
     ssoxy_core::bridge::serve_if_child();
-    ssoxy_core::run::exit(dispatch(Cli::parse()))
+    let args = ssoxy_core::shim::argv(env!("CARGO_BIN_NAME"));
+    ssoxy_core::run::exit(dispatch(Cli::parse_from(args)))
 }
 
 /// Returns the process exit code.
@@ -74,6 +79,9 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }),
         Command::Install(args) => install(args),
         Command::Uninstall(args) => uninstall(args),
+        Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), |args| {
+            Cli::try_parse_from(args).map(drop)
+        }),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }

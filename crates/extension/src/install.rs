@@ -96,30 +96,6 @@ fn extension_dir() -> Result<PathBuf> {
     Ok(dir.join("ssoxy").join("extension"))
 }
 
-/// The program the browser should start: `exe`, or a link that resolves to it in the
-/// `installs/<tool>/` directory of mise that holds `exe`'s version. mise removes a version some
-/// time after upgrading from it, so a link keeps the registration working where `exe`'s own path
-/// would break. `global` follows the version `mise use -g` selects, the one `ssoxy-extension run`
-/// gets in a terminal; `latest` is the newest installed. A link anywhere else is ignored: whoever
-/// can write next to it could later point it at another program.
-fn host_path(exe: &Path) -> PathBuf {
-    let Ok(real) = exe.canonicalize() else {
-        return exe.to_owned();
-    };
-    exe.ancestors()
-        .skip(1)
-        .filter_map(|version| {
-            let tool = version.parent()?;
-            if tool.parent()?.file_name()? != "installs" {
-                return None;
-            }
-            Some((tool, exe.strip_prefix(version).ok()?))
-        })
-        .flat_map(|(tool, rest)| ["global", "latest"].map(|link| tool.join(link).join(rest)))
-        .find(|link| link.canonicalize().is_ok_and(|l| l == real))
-        .unwrap_or_else(|| exe.to_owned())
-}
-
 fn write(path: &Path, contents: &str) -> Result<()> {
     let dir = path.parent().context("the path has no directory")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -129,7 +105,7 @@ fn write(path: &Path, contents: &str) -> Result<()> {
 pub fn install(args: HostArgs) -> Result<u8> {
     let (browser, page) = (args.browser.name(), args.browser.extensions_page());
     let exe = std::env::current_exe().context("finding the ssoxy executable")?;
-    let host = host_path(&exe);
+    let host = ssoxy_core::shim::stable_exe(&exe);
     let path = args.browser.manifest_path()?;
     let manifest = serde_json::json!({
         "name": HOST_NAME,
@@ -223,59 +199,6 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A link at `link` to the directory `to`, as mise makes them.
-    fn link(to: &Path, link: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(to, link).unwrap();
-        // A junction, as mise makes on Windows; unlike a symlink it needs no privilege.
-        #[cfg(windows)]
-        assert!(
-            std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .args([link, to])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-    }
-
-    #[test]
-    fn registers_a_mise_link_that_resolves_to_this_binary() {
-        let root = tempfile::tempdir().unwrap();
-        let tool = root.path().join("installs").join("ssoxy-extension");
-        let version = tool.join("1.2.3");
-        std::fs::create_dir_all(&version).unwrap();
-        let exe = version.join("ssoxy-extension");
-        std::fs::write(&exe, "").unwrap();
-        assert_eq!(host_path(&exe), exe, "no link: the binary itself");
-
-        link(&version, &tool.join("latest"));
-        assert_eq!(host_path(&exe), tool.join("latest").join("ssoxy-extension"));
-        link(&version, &tool.join("global"));
-        let global = tool.join("global").join("ssoxy-extension");
-        assert_eq!(host_path(&exe), global, "`mise use -g` comes first");
-        assert_eq!(host_path(&global), global, "also when run through it");
-
-        let older = tool.join("1.2.2");
-        std::fs::create_dir_all(&older).unwrap();
-        let older = older.join("ssoxy-extension");
-        std::fs::write(&older, "").unwrap();
-        assert_eq!(
-            host_path(&older),
-            older,
-            "a link to another version is not this binary"
-        );
-
-        // Not mise's: another user could plant /tmp/global next to /tmp/x/ssoxy-extension.
-        let loose = root.path().join("x");
-        std::fs::create_dir_all(&loose).unwrap();
-        std::fs::write(loose.join("ssoxy-extension"), "").unwrap();
-        link(&loose, &root.path().join("global"));
-        let exe = loose.join("ssoxy-extension");
-        assert_eq!(host_path(&exe), exe, "a link outside an installs directory");
-    }
 
     #[test]
     fn embeds_an_extension_whose_manifest_names_its_files() {
