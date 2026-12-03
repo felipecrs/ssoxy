@@ -12,16 +12,13 @@ all-features = true
 # A yanked crate fails too: its author pulled it, often for a bug, and the fix is a lock-only
 # `cargo update -p <crate>`.
 yanked = "deny"
-# Fail on an unmaintained crate we depend on directly, which we can replace. Deeper ones are for the
-# crate that pulls them in to replace, so they are not reported: today zbus 5's zvariant,
-# zvariant_derive and zbus_names (rookie-cookies) and chrono (libesedb-sys's build).
-unmaintained = "workspace"
 # An ignore that no longer matches fails, so it is removed once the fix lands.
 unused-ignored-advisory = "deny"
 ignore = [
-  # TODO: remove once rookie-cookies releases with rusqlite >= 0.41 / libsqlite3-sys >= 0.39.1
-  # (no upstream issue yet): https://rustsec.org/advisories/RUSTSEC-2026-0459
-  { id = "RUSTSEC-2026-0459", reason = "rookie-cookies 0.6.0, the latest, pins libsqlite3-sys =0.38.2. It opens only the user's own Chromium Cookies database and -wal, or a private temp copy of them, so a crafted -wal needs code already running as that user" },
+  # TODO: remove once rookie-cookies depends on libsqlite3-sys >= 0.39.0 (upstream issue drafted,
+  # to be filed in https://github.com/teng-lin/rookie-cookies): https://rustsec.org/advisories/RUSTSEC-2026-0459
+  # `allow` limits the ignore to the crates that depend on libsqlite3-sys today; a new one fails.
+  { id = "RUSTSEC-2026-0459", allow = ["rookie-cookies", "rusqlite"], reason = "rookie-cookies 0.6.0, the latest, pins libsqlite3-sys =0.38.2. It opens only the user's own Chromium Cookies database and -wal, or a private temp copy of them, so a crafted -wal needs code already running as that user" },
 ]
 
 [licenses]
@@ -50,9 +47,12 @@ exceptions = [
   { crate = "libesedb-sys", allow = ["LGPL-3.0-or-later"] },
 ]
 
-[bans]
-# Duplicates (several windows-rs generations, mostly) only add build time and size.
-multiple-versions = "warn"
+# rookie-cookies sets only `license-file`, with no SPDX `license` field. Its LICENSE.md is MIT.
+# The hash ties this to that file's text: if a release changes it, the warning comes back.
+[[licenses.clarify]]
+crate = "rookie-cookies"
+expression = "MIT"
+license-files = [{ path = "LICENSE.md", hash = 0x18b0fee6 }]
 
 [sources]
 # crates.io only. No git dependencies today; one would need adding to `allow-git`.
