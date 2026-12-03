@@ -18,6 +18,12 @@ hosted runner ([below](#macos)), or a Wayland desktop in a container on Linux
 ([below](#linux-wayland)). The tests refuse to run unless `CI` is set, so a stray
 `cargo test -p ssoxy-e2e` on your desktop cannot hijack your keyboard.
 
+Each task pulls the images it needs before it builds or starts anything: those its Dockerfiles name
+in `FROM` and `COPY --from`, the SSO lab's services and dockur's. It skips an image Docker already
+has. A pull that fails on a registry's 429, a 5xx, an EOF or a dropped connection runs again after
+10, 20 and 40 seconds, and says why each time (in CI, also as a warning on the run). Any other
+failure stops the task, and a failed build or test never runs again.
+
 ## How it works
 
 - [dockur/windows](https://github.com/dockur/windows) runs Windows in a container, in a real console
