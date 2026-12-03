@@ -278,7 +278,7 @@ jobs:
           export SSOXY_NOTIFY=never SSOXY_ASK=never
           for m in cookies extension; do gh release download "$V" -R felipecrs/ssoxy -p "ssoxy-$m-x86_64-unknown-linux-gnu.tar.gz"; done
           for f in *.tar.gz; do tar -xzf "$f"; done
-          sudo apt-get update -qq && sudo apt-get install -y -qq flatpak > /dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq flatpak dbus-x11 > /dev/null
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           time flatpak install --user -y --noninteractive flathub org.chromium.Chromium > /dev/null
           flatpak info --user org.chromium.Chromium | head -8
@@ -295,24 +295,34 @@ jobs:
           ' &
           sleep 2
           f="flatpak run --user org.chromium.Chromium"
-          timeout 90 $f --headless --no-first-run --user-data-dir="$HOME/.var/app/org.chromium.Chromium/config/chromium" --dump-dom http://127.0.0.1:18732/ 2>&1 | tail -20; echo "exit ${PIPESTATUS[0]}"
-          timeout 90 xvfb-run -a $f --headless --no-first-run --dump-dom http://127.0.0.1:18732/ 2>&1 | tail -20; echo "xvfb exit ${PIPESTATUS[0]}"
-          ls ~/.var/app/org.chromium.Chromium/config/chromium/Default | head
+          fp() { timeout 60 dbus-run-session -- xvfb-run -a $f --headless --no-first-run "$@"; }
+          udd=$HOME/.var/app/org.chromium.Chromium/config/chromium
+          shown() { fp --user-data-dir="$udd" --dump-dom http://127.0.0.1:18732/ 2>/dev/null | grep -c ok; }
+          echo "no policy -> cookie page shown: $(shown)"
+          ls "$udd/Default" | head -5
           ./ssoxy-cookies cookies http://127.0.0.1:18732/ --browser chromium 2>&1; echo "exit $?"
           ./ssoxy-extension install --browser chromium
           ext=~/.var/app/org.chromium.Chromium/labext; cp -r ~/.local/share/ssoxy/extension "$ext"
-          for loc in "$HOME/.var/app/org.chromium.Chromium/config/chromium/NativeMessagingHosts" "$HOME/.config/chromium/NativeMessagingHosts"; do
+          xp=/var/lib/flatpak/extension/org.chromium.Chromium.Extension.system-policies/x86_64
+          sudo mkdir -p "$xp" /etc/chromium-browser/policies/managed /etc/chromium-browser/native-messaging-hosts && sudo ln -sfn /etc/chromium-browser "$xp/1"
+          host=~/.var/app/org.chromium.Chromium/nmhost.sh
+          for loc in "$udd/NativeMessagingHosts" "$HOME/.config/chromium/NativeMessagingHosts" /etc/chromium-browser/native-messaging-hosts; do
             marker=$HOME/.var/app/org.chromium.Chromium/nm-ran-$(echo "$loc" | tr / _)
-            printf '#!/bin/sh\necho "$(id -un) inside=$(test -e /.flatpak-info && echo yes)" > %s\nsleep 5\n' "$marker" > ~/.var/app/org.chromium.Chromium/nmhost.sh
-            chmod +x ~/.var/app/org.chromium.Chromium/nmhost.sh
-            mkdir -p "$loc"; rm -f ~/.config/chromium/NativeMessagingHosts/*.json
-            echo '{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'$HOME'/.var/app/org.chromium.Chromium/nmhost.sh", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}' > "$loc/io.github.felipecrs.ssoxy.json"
-            timeout 40 xvfb-run -a $f --headless --no-first-run --load-extension="$ext" about:blank > fp.log 2>&1
-            echo "host manifest in $loc -> marker: $(cat "$marker" 2>&1)"; grep -i -E 'native|host' fp.log | head -5
-            rm "$loc/io.github.felipecrs.ssoxy.json"
+            {
+              echo '#!/bin/sh'
+              echo "{ id -un; test -e /.flatpak-info && echo in-sandbox; echo \"XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR\"; ls -a \"\$XDG_RUNTIME_DIR\"; } > $marker 2>&1"
+              echo 'sleep 5'
+            } > "$host"
+            chmod +x "$host"
+            sudo mkdir -p "$loc"; rm -f ~/.config/chromium/NativeMessagingHosts/*.json
+            echo '{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'"$host"'", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}' | sudo tee "$loc/io.github.felipecrs.ssoxy.json" > /dev/null
+            fp --user-data-dir="$HOME/.var/app/org.chromium.Chromium/p-$RANDOM" --load-extension="$ext" about:blank > fp.log 2>&1
+            echo "host manifest in $loc -> marker:"; cat "$marker" 2>&1; grep -i -E 'native|host' fp.log | head -5
+            sudo rm "$loc/io.github.felipecrs.ssoxy.json"
           done
+          echo "host's own runtime dir: $XDG_RUNTIME_DIR"; ls -a "$XDG_RUNTIME_DIR"
           for d in /etc/chromium/policies/managed /etc/chromium-browser/policies/managed; do
             sudo mkdir -p "$d"; echo '{"URLBlocklist": ["http://127.0.0.1:18732/*"]}' | sudo tee "$d/lab.json" > /dev/null
-            echo "URLBlocklist in $d -> cookie page shown: $(timeout 60 $f --headless --no-first-run --dump-dom http://127.0.0.1:18732/ 2>/dev/null | grep -c ok)"
+            echo "URLBlocklist in $d -> cookie page shown: $(shown)"
             sudo rm "$d/lab.json"
           done
