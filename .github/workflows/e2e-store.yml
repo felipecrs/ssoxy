@@ -49,11 +49,11 @@ jobs:
               sudo curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
               sudo apt-get update -q
               sudo apt-get install -yq brave-browser
-              # Edge aborts at start: "The SUID sandbox helper binary was found, but is not
-              # configured correctly ... owned by root and has mode 4755".
-              # TODO: report to actions/runner-images, link the issue, and remove once fixed.
-              ls -l /opt/microsoft/msedge/msedge-sandbox
-              sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
+              # Ubuntu 24.04 lets only programs with an AppArmor profile create user namespaces,
+              # and Edge and the runner's Chromium have none, so their sandbox aborts them. On
+              # this throwaway runner, turn the restriction off, Chromium's "Option 1":
+              # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
               ;;
             macOS) brew install --cask brave-browser ;;
             Windows) choco install brave -y --no-progress ;;

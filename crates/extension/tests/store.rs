@@ -89,10 +89,7 @@ fn check(name: &str, scratch: &Path) -> Result<(), String> {
 
     store::remove(browser, id).map_err(|e| format!("{name}: {e:#}"))?;
     let took = run(&exe, &profile, || !installed.exists());
-    let left = settings(&profile, id).map(|mut s| {
-        s.as_object_mut().unwrap().remove("manifest");
-        s
-    });
+    let left = settings(&profile, id).map(|s| s["location"].clone());
     if installed.exists() || left.is_some() {
         return Err(format!("{name} kept the extension ({took:?}): {left:?}"));
     }
@@ -120,7 +117,8 @@ fn run(exe: &Path, profile: &Path, done: impl Fn() -> bool) -> Result<Duration, 
     if done { Ok(took) } else { Err(out) }
 }
 
-/// What the profile's preferences record about the extension `id`.
+/// What the profile's preferences record about the extension `id`, if it is installed. Once it
+/// is removed, Edge and Brave on Linux keep an entry for it without an install `location`.
 fn settings(profile: &Path, id: &str) -> Option<Value> {
     ["Secure Preferences", "Preferences"]
         .into_iter()
@@ -128,4 +126,5 @@ fn settings(profile: &Path, id: &str) -> Option<Value> {
         .filter_map(|f| std::fs::read(f).ok())
         .filter_map(|b| serde_json::from_slice::<Value>(&b).ok())
         .find_map(|p| p["extensions"]["settings"].get(id).cloned())
+        .filter(|s| s.get("location").is_some())
 }
