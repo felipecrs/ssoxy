@@ -31,13 +31,21 @@ use url::Url;
 pub const HOST_NAME: &str = "io.github.felipecrs.ssoxy";
 /// The ID of the extension loaded unpacked, derived from the `key` in `extension/manifest.json`.
 pub const EXTENSION_ID: &str = "mgdfnbnppokoknjioeopghebffgomfjk";
-/// The extension's ID in the Chrome Web Store, which Chrome, Brave and Chromium add it from.
-// TODO: set to the item's ID once the Chrome Web Store publishes it (docs/web-store.md). Until
-// then `install` writes the extension for the user to load unpacked.
+/// The extension's ID in the Chrome Web Store, which Chrome, Brave and Chromium add it from. The
+/// host accepts it as soon as it is set, before the listing is public, so the store's reviewers can
+/// test the extension against a release.
+// TODO: set to the item's ID once the store assigns it:
+// https://github.com/felipecrs/ssoxy/blob/master/docs/web-store.md#extension-ids
 pub const CHROME_WEB_STORE_ID: Option<&str> = None;
-/// The extension's ID in Edge Add-ons, which Edge adds it from.
-// TODO: set to the product's extension ID once Edge Add-ons publishes it (docs/web-store.md).
+/// The extension's ID in Edge Add-ons, which Edge adds it from. The host accepts it once set.
+// TODO: set to the extension's ID (its CRX ID) once Edge Add-ons assigns it:
+// https://github.com/felipecrs/ssoxy/blob/master/docs/web-store.md#extension-ids
 pub const EDGE_ADD_ONS_ID: Option<&str> = None;
+/// Whether `install` has the browser add the extension from its store, rather than writing it for
+/// the user to load unpacked.
+// TODO: turn on once both stores list the extension publicly:
+// https://github.com/felipecrs/ssoxy/blob/master/docs/web-store.md#extension-ids
+pub const INSTALL_FROM_STORE: bool = false;
 /// Largest message accepted in either direction (what Chrome allows towards a host).
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 
@@ -222,12 +230,11 @@ struct Blocked {
 fn policy_blocks(host: &str) -> Option<Blocked> {
     let mut browsers: Vec<_> = install::registered().iter().map(|r| r.browser).collect();
     browsers.dedup();
-    let unpacked = install::wrote_unpacked();
     let rules: Vec<_> = browsers
         .iter()
         .map(|b| {
             let p = ssoxy_core::policy::Policies::read(b.kind());
-            let id = b.extension_id(unpacked);
+            let id = b.extension_in_use();
             (b.kind().name(), id, policy::blocked_host(&p, host, id))
         })
         .collect();
@@ -304,13 +311,20 @@ fn not_connected(e: io::Error) -> anyhow::Error {
         .collect();
     let problems: Vec<_> = read
         .iter()
-        .map(|(b, p)| b.policy_problems(p, install::wrote_unpacked()))
+        .map(|(b, p)| b.policy_problems(p, b.extension_in_use()))
         .collect();
     let blocked = match policy_verdict(&unreachable, &problems) {
         Ok(blocked) => blocked,
         Err(cause) => return anyhow::anyhow!("{cause}"),
     };
-    let gone = gone.iter().map(|g| format!(". Also, {g}"));
+    let stale = registered
+        .iter()
+        .filter_map(|r| r.rejects(r.browser.extension_in_use()));
+    let gone = gone
+        .iter()
+        .cloned()
+        .chain(stale)
+        .map(|g| format!(". Also, {g}"));
     let cloud = read
         .iter()
         .any(|(b, p)| ssoxy_core::policy::cloud_enrolled(b.kind(), p))

@@ -87,7 +87,9 @@ fn check(name: &str, scratch: &Path) -> Result<(), String> {
         return Err(format!("{name} asks to enable it: {asks}"));
     }
 
-    store::remove(browser, id).map_err(|e| format!("{name}: {e:#}"))?;
+    if !store::remove(browser, id).map_err(|e| format!("{name}: {e:#}"))? {
+        return Err(format!("{name}: store::remove found no entry"));
+    }
     let took = run(&exe, &profile, || !installed.exists());
     let left = settings(&profile, id).map(|s| s["location"].clone());
     if installed.exists() || left.is_some() {

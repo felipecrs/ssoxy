@@ -1,10 +1,15 @@
 //! Adding the extension from its store. `install` writes an external extension entry for the
 //! browser, which names the extension's ID and the store's update URL: a key under `HKCU` on
-//! Windows, a JSON file in the browser's user data folder on macOS and Linux. The browser then
-//! downloads the extension from the store. On Windows and macOS it adds it disabled and asks the
-//! user to enable it; on Linux it enables it without asking
+//! Windows, a JSON file in the browser's user data folder on macOS and Linux. Chrome's and Edge's
+//! docs describe the entries and the machine-wide places for them
 //! ([Chrome](https://developer.chrome.com/docs/extensions/how-to/distribute/install-extensions),
-//! [Edge](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/alternate-distribution-options)).
+//! [Edge](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/alternate-distribution-options));
+//! the per-user places are in Chromium's source: `HKCU` in
+//! [`external_registry_loader_win.cc`](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95), the user data folder in
+//! [`chrome_paths.cc`](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445), on Linux only for builds without Google's branding. The browser
+//! then downloads the extension from the store. On Windows and macOS it adds it disabled and asks
+//! the user to enable it; on Linux it enables it without asking (checked on GitHub's runners with
+//! Chrome, Edge, Brave and Chromium 158).
 //! When the entry goes away, the browser removes the extension the next time it starts. When the
 //! user removes the extension, the browser ignores the entry from then on, until the user adds the
 //! extension from the store themselves.
@@ -51,7 +56,7 @@ impl HostBrowser {
     }
 
     /// The registry key of the entry for `id`, under `HKCU`. Chrome, Brave and Chromium all read
-    /// Google's: Chromium names it in `external_registry_loader_win.cc`.
+    /// Google's, which Chromium names in [`external_registry_loader_win.cc`](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95).
     #[cfg(windows)]
     pub(crate) fn entry_key(self, id: &str) -> String {
         let vendor = match self {
@@ -62,7 +67,8 @@ impl HostBrowser {
     }
 
     /// The entry files for `id`, in the browser's user data folder and its Flatpak's. Google Chrome
-    /// on Linux reads entries only from folders root owns, so it has none.
+    /// on Linux reads entries only from folders root owns ([`chrome_paths.cc`](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445)), so it
+    /// has none.
     #[cfg(unix)]
     fn entry_files(self, id: &str) -> Vec<PathBuf> {
         if cfg!(target_os = "linux") && self == Self::Chrome {
@@ -98,8 +104,8 @@ pub fn add(browser: HostBrowser, id: &str) -> Result<Vec<String>> {
     }
 }
 
-/// Removes the entry [`add`] wrote, if there is one.
-pub fn remove(browser: HostBrowser, id: &str) -> Result<()> {
+/// Removes the entry [`add`] wrote, if there is one: whether there was.
+pub fn remove(browser: HostBrowser, id: &str) -> Result<bool> {
     #[cfg(windows)]
     {
         use anyhow::Context;
@@ -108,14 +114,16 @@ pub fn remove(browser: HostBrowser, id: &str) -> Result<()> {
     }
     #[cfg(unix)]
     {
+        let mut removed = false;
         for f in browser.entry_files(id) {
+            removed |= f.exists();
             crate::install::remove(&f)?;
             // The folders `add` made for it; a browser's own are never empty.
             for dir in f.ancestors().skip(1).take(2) {
                 let _ = std::fs::remove_dir(dir);
             }
         }
-        Ok(())
+        Ok(removed)
     }
 }
 

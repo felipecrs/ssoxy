@@ -181,10 +181,11 @@ pub fn set_registry(
     })
 }
 
-pub fn delete_registry(machine: bool, subkey: &str) -> io::Result<()> {
+/// Deletes `subkey`, if it is there: whether it was.
+pub fn delete_registry(machine: bool, subkey: &str) -> io::Result<bool> {
     // SAFETY: the key name is NUL-terminated.
     match unsafe { RegDeleteKeyW(hive(machine), wide(subkey).as_ptr()) } {
-        ERROR_FILE_NOT_FOUND => Ok(()),
-        rc => check(rc),
+        ERROR_FILE_NOT_FOUND => Ok(false),
+        rc => check(rc).map(|()| true),
     }
 }
