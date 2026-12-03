@@ -56,7 +56,7 @@ windows-registry = "0.101.0"
 
 # The macOS system proxy settings (src/sysproxy.rs), read as reqwest's `system-proxy` reads them.
 [target.'cfg(target_os = "macos")'.dependencies]
-system-configuration = "0.7.0"
+system-configuration = "0.8.0"
 
 # The Windows and macOS system proxy's bypass list (src/sysproxy.rs), matched with hyper-util's
 # NO_PROXY rules. Windows reads its settings with windows-registry, above.
