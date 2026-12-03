@@ -145,7 +145,8 @@ const SNAP_CHROMIUM: [&str; 2] = [
 /// `CloudManagementEnrollmentToken` policy or, on macOS and Linux, in a file
 /// ([Google](https://support.google.com/chrome/a/answer/9301891)). The Edge management service
 /// needs no token, only a work account signed in to Edge, so ssoxy can't tell for Edge.
-pub fn cloud_enrolled(browser: BrowserKind) -> bool {
+/// `policies` are `browser`'s, as [`Policies::read`] gives them.
+pub fn cloud_enrolled(browser: BrowserKind, policies: &Policies) -> bool {
     if browser != BrowserKind::Chrome {
         return false;
     }
@@ -154,9 +155,7 @@ pub fn cloud_enrolled(browser: BrowserKind) -> bool {
     } else {
         "/etc/opt/chrome/policies/enrollment/CloudManagementEnrollmentToken"
     };
-    Policies::read(browser)
-        .get("CloudManagementEnrollmentToken")
-        .is_some()
+    policies.get("CloudManagementEnrollmentToken").is_some()
         || (!cfg!(windows) && std::path::Path::new(file).exists())
 }
 

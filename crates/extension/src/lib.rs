@@ -111,10 +111,16 @@ pub fn load_for(target: &Url) -> Result<Found> {
     let host = target.host_str().context("target URL has no host")?;
     let reply = ask(target)?;
     if let Some(e) = reply.error {
-        if let Some(why) = policy_blocks(host) {
-            bail!("{why}");
+        match policy_blocks(host) {
+            Some(Blocked {
+                everywhere: true,
+                why,
+            }) => bail!("{why}."),
+            Some(Blocked { why, .. }) => {
+                bail!("the ssoxy browser extension could not read the cookies: {e}. {why}.")
+            }
+            None => bail!("the ssoxy browser extension could not read the cookies: {e}"),
         }
-        bail!("the ssoxy browser extension could not read the cookies: {e}");
     }
     let mapped = reply
         .cookies
@@ -123,13 +129,18 @@ pub fn load_for(target: &Url) -> Result<Found> {
         .collect();
     let selected = select_cookies(target, mapped);
     if selected.is_empty() {
-        if let Some(why) = policy_blocks(host) {
-            bail!("{why}");
-        }
+        let also = match policy_blocks(host) {
+            Some(Blocked {
+                everywhere: true,
+                why,
+            }) => bail!("{why}."),
+            Some(Blocked { why, .. }) => format!(" {why}."),
+            None => String::new(),
+        };
         return Err(NoCookies(format!(
             "the browser has no cookies for {host}. Log in to {target} in the browser that runs \
              the ssoxy extension, then try again. If the site keeps its session cookie on a \
-             parent domain, allow that domain in the extension too."
+             parent domain, allow that domain in the extension too.{also}"
         ))
         .into());
     }
@@ -187,31 +198,53 @@ fn read_answer(conn: std::fs::File) -> Result<Vec<u8>> {
     }
 }
 
-/// The policy of a registered browser that keeps the extension from `host`'s cookies, said as the
-/// error `run` gives. The extension's answer cannot tell that apart from a site the user has not
-/// allowed, or one without cookies, nor say which browser it came from.
-fn policy_blocks(host: &str) -> Option<String> {
+/// A policy that keeps the extension away from a site.
+#[derive(Debug, PartialEq)]
+struct Blocked {
+    /// In every browser the host is registered for, so it is surely why the cookies didn't come.
+    everywhere: bool,
+    /// Which policy, said as a sentence without its final period.
+    why: String,
+}
+
+/// The policy of a registered browser that keeps the extension from `host`'s cookies. The
+/// extension's answer cannot tell that apart from a site the user has not allowed, or one without
+/// cookies, nor say which browser it came from.
+fn policy_blocks(host: &str) -> Option<Blocked> {
     let mut browsers: Vec<_> = install::registered().iter().map(|r| r.browser).collect();
     browsers.dedup();
-    let blocking: Vec<_> = browsers
+    let rules: Vec<_> = browsers
         .iter()
-        .filter_map(|b| {
+        .map(|b| {
             let p = ssoxy_core::policy::Policies::read(b.kind());
-            Some((b.kind().name(), policy::blocked_host(&p, host)?))
+            (b.kind().name(), policy::blocked_host(&p, host))
         })
         .collect();
+    blocked(host, &rules)
+}
+
+/// [`policy_blocks`] from each registered browser's name and the rule that blocks `host` there.
+fn blocked(host: &str, rules: &[(&str, Option<String>)]) -> Option<Blocked> {
+    let blocking: Vec<_> = rules
+        .iter()
+        .filter_map(|(name, why)| Some((name, why.as_ref()?)))
+        .collect();
     let (name, why) = blocking.first()?;
-    let lead = if blocking.len() == browsers.len() {
-        String::new()
+    let everywhere = blocking.len() == rules.len();
+    let lead = if everywhere {
+        "your organization".to_owned()
     } else {
-        format!("if the ssoxy extension runs in {name}, ")
+        format!("If the ssoxy extension runs in {name}, your organization")
     };
-    Some(format!(
-        "{lead}your organization keeps browser extensions away from {host}: {name}'s {why}. IT can exempt \
-         the ssoxy extension by adding {host} to runtime_allowed_hosts, or by giving \
-         {EXTENSION_ID} an ExtensionSettings entry of its own. See {}.",
-        policy::DOC
-    ))
+    Some(Blocked {
+        everywhere,
+        why: format!(
+            "{lead} keeps browser extensions away from {host}: {name}'s {why}. IT can exempt the \
+             ssoxy extension by adding {host} to runtime_allowed_hosts, or by giving \
+             {EXTENSION_ID} an ExtensionSettings entry of its own. See {}",
+            policy::DOC
+        ),
+    })
 }
 
 /// Why nothing is listening, as precisely as ssoxy can tell from outside the browser.
@@ -250,44 +283,58 @@ fn not_connected(e: io::Error) -> anyhow::Error {
         return anyhow::anyhow!("{}", gone.join(". "));
     }
     let at = endpoint().map_or_else(|_| String::new(), |p| format!(" at {}", p.display()));
+    let unreachable = format!("could not reach the ssoxy browser extension{at} ({e})");
     let mut browsers: Vec<_> = registered.iter().map(|r| r.browser).collect();
     browsers.dedup();
-    // With a policy blocking the extension or its host in every browser it is registered for, that
-    // is the cause, not a closed browser. Otherwise one that works may just not be running.
-    let problems: Vec<_> = browsers.iter().map(|b| b.policy_problems()).collect();
-    let blocked = problems.concat().join("\n- ");
-    if problems.iter().all(|p| !p.is_empty()) {
-        return anyhow::anyhow!(
-            "could not reach the ssoxy browser extension{at} ({e}), and your organization's \
-             browser policies stop it from working:\n- {blocked}\nSee {}.",
-            policy::DOC
-        );
-    }
-    let blocked = (!blocked.is_empty()).then(|| {
-        format!(
-            ". Your organization's browser policies stop it in some of them:\n- {blocked}\nSee {}",
-            policy::DOC
-        )
-    });
-    let gone = gone.iter().map(|g| format!(". Also, {g}"));
-    let cloud = registered
+    let read: Vec<_> = browsers
         .iter()
-        .any(|r| ssoxy_core::policy::cloud_enrolled(r.browser.kind()))
+        .map(|&b| (b, ssoxy_core::policy::Policies::read(b.kind())))
+        .collect();
+    let problems: Vec<_> = read.iter().map(|(b, p)| b.policy_problems(p)).collect();
+    let blocked = match policy_verdict(&unreachable, &problems) {
+        Ok(blocked) => blocked,
+        Err(cause) => return anyhow::anyhow!("{cause}"),
+    };
+    let gone = gone.iter().map(|g| format!(". Also, {g}"));
+    let cloud = read
+        .iter()
+        .any(|(b, p)| ssoxy_core::policy::cloud_enrolled(b.kind(), p))
         .then_some(
             ". Chrome is enrolled in Chrome Enterprise Core, whose policies ssoxy can't read: \
              chrome://policy lists them",
         );
-    let unread = browsers.iter().filter_map(|b| b.unread_policies());
+    let unread = read.iter().filter_map(|(b, p)| b.unread_policies(p));
     NotReady(format!(
-        "could not reach the ssoxy browser extension{at} ({e}). Start the browser that has the \
-         ssoxy extension. If it is already running, click the extension's icon: it reconnects and \
-         shows what went wrong{}{}{}{}",
+        "{unreachable}. Start the browser that has the ssoxy extension. If it is already running, \
+         click the extension's icon: it reconnects and shows what went wrong{}{}{}{blocked}",
         gone.collect::<String>(),
         cloud.unwrap_or_default(),
         unread.map(|u| format!(". {u}")).collect::<String>(),
-        blocked.unwrap_or_default()
     ))
     .into()
+}
+
+/// What the policies of the browsers the host is registered for, one list of problems per
+/// browser, say about an extension ssoxy couldn't reach. When they block it in every one, they are
+/// the cause: `Err` with the whole message. Otherwise a browser that works may just not be
+/// running: what to add to that message, if they block it in some.
+fn policy_verdict(unreachable: &str, problems: &[Vec<String>]) -> Result<String, String> {
+    let list = problems.concat().join("\n- ");
+    if !problems.is_empty() && problems.iter().all(|p| !p.is_empty()) {
+        return Err(format!(
+            "{unreachable}, and your organization's browser policies stop it from working:\n- \
+             {list}\nSee {}.",
+            policy::DOC
+        ));
+    }
+    Ok(if list.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ". Your organization's browser policies stop it in some of them:\n- {list}\nSee {}",
+            policy::DOC
+        )
+    })
 }
 
 /// Where the host listens: the first of [`endpoints`].
@@ -573,6 +620,53 @@ mod tests {
         assert!(map("ci.example.com", pk("https://other.test", false)).is_none());
         assert!(map("ci.example.com", pk("https://example.com", true)).is_none());
         assert!(map("ci.example.com", pk("https://ample.com", false)).is_none());
+    }
+
+    #[test]
+    fn blames_a_blocking_policy_alone_only_when_every_browser_has_it() {
+        let rule = || Some("runtime_blocked_hosts lists *.example.com".to_owned());
+        let all = blocked("ci.example.com", &[("Chrome", rule()), ("Edge", rule())]).unwrap();
+        assert!(all.everywhere);
+        assert!(all.why.starts_with("your organization keeps browser extensions away from ci.example.com: Chrome's runtime_blocked_hosts"), "{}", all.why);
+        let some = blocked("ci.example.com", &[("Chrome", None), ("Edge", rule())]).unwrap();
+        assert!(!some.everywhere);
+        assert!(
+            some.why
+                .starts_with("If the ssoxy extension runs in Edge, your organization"),
+            "{}",
+            some.why
+        );
+        assert_eq!(blocked("ci.example.com", &[("Chrome", None)]), None);
+        assert_eq!(blocked("ci.example.com", &[]), None);
+    }
+
+    #[test]
+    fn blames_policies_alone_for_an_unreachable_extension_only_when_every_browser_has_one() {
+        let problems = |p: &[&[&str]]| -> Vec<Vec<String>> {
+            p.iter()
+                .map(|b| b.iter().map(|s| (*s).to_owned()).collect())
+                .collect()
+        };
+        let all = policy_verdict(
+            "down",
+            &problems(&[&["blocked in Chrome"], &["blocked in Edge"]]),
+        );
+        let all = all.unwrap_err();
+        assert!(
+            all.starts_with("down, and your organization's browser policies stop it"),
+            "{all}"
+        );
+        assert!(
+            all.contains("- blocked in Chrome\n- blocked in Edge"),
+            "{all}"
+        );
+        let some = policy_verdict("down", &problems(&[&["blocked in Chrome"], &[]])).unwrap();
+        assert!(some.starts_with(". Your organization's browser policies stop it in some of them:\n- blocked in Chrome"), "{some}");
+        assert_eq!(
+            policy_verdict("down", &problems(&[&[], &[]])),
+            Ok(String::new())
+        );
+        assert_eq!(policy_verdict("down", &[]), Ok(String::new()));
     }
 
     #[cfg(unix)]

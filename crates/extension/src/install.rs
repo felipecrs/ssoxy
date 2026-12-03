@@ -153,15 +153,14 @@ impl HostBrowser {
     }
 
     /// The browser's policies that stop the extension from working, one sentence each.
-    pub(crate) fn policy_problems(self) -> Vec<String> {
+    pub(crate) fn policy_problems(self, policies: &Policies) -> Vec<String> {
         let system = self.manifest_path(true).is_ok_and(|p| p.exists());
-        let policies = Policies::read(self.kind());
-        policy::problems(&policies, self.kind().name(), system)
+        policy::problems(policies, self.kind().name(), system)
     }
 
     /// The browser's policy files ssoxy found but couldn't read, said as a sentence.
-    pub(crate) fn unread_policies(self) -> Option<String> {
-        let unread = Policies::read(self.kind()).unread().join(" and ");
+    pub(crate) fn unread_policies(self, policies: &Policies) -> Option<String> {
+        let unread = policies.unread().join(" and ");
         (!unread.is_empty()).then(|| {
             format!(
                 "ssoxy couldn't read {}'s policies in {unread}, so it can't tell whether they stop \
@@ -359,7 +358,8 @@ pub fn install(args: HostArgs) -> Result<u8> {
             policy::DOC
         );
     }
-    let problems = args.browser.policy_problems();
+    let policies = Policies::read(args.browser.kind());
+    let problems = args.browser.policy_problems(&policies);
     if !problems.is_empty() {
         println!(
             "\nYour organization's policies for {} stop this from working:",
@@ -375,10 +375,10 @@ pub fn install(args: HostArgs) -> Result<u8> {
             scheme(args.browser.kind())
         );
     }
-    if let Some(unread) = args.browser.unread_policies() {
+    if let Some(unread) = args.browser.unread_policies(&policies) {
         println!("\n{unread}.");
     }
-    if ssoxy_core::policy::cloud_enrolled(args.browser.kind()) {
+    if ssoxy_core::policy::cloud_enrolled(args.browser.kind(), &policies) {
         println!(
             "\nChrome is enrolled in Chrome Enterprise Core, so policies from Google's Admin \
              console apply too, and ssoxy can't read those. If the extension doesn't load or \
