@@ -128,26 +128,9 @@ function check(ok, what) {
   if (!ok) throw new Failed(what);
 }
 
-// --- Chromium over CDP ---------------------------------------------------------------------------
+// --- A browser driven over a WebSocket: Chromium over CDP, Firefox over WebDriver BiDi ------------
 
-class Chromium {
-  static start() {
-    const args = [
-      '--headless',
-      '--no-sandbox',
-      '--password-store=basic',
-      `--user-data-dir=${PROFILE}`,
-      '--remote-debugging-port=9222',
-      '--no-first-run',
-      '--no-default-browser-check',
-      'about:blank',
-    ];
-    return this.launch('chromium', args, async () => {
-      const version = await (await fetch('http://127.0.0.1:9222/json/version')).json();
-      return version.webSocketDebuggerUrl;
-    });
-  }
-
+class RemoteBrowser {
   /** Starts the browser and connects to the address `endpoint` finds, once the browser is up. */
   static async launch(cmd, args, endpoint) {
     const proc = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -208,6 +191,36 @@ class Chromium {
     else call.resolve(result);
   }
 
+  /** Quits the way a user does, so the browser writes its cookie store and exits cleanly; kills it if it hangs. */
+  async close(command) {
+    await this.send(command).catch(() => {});
+    if (!(await Promise.race([this.exited.then(() => true), sleep(30_000, false)]))) {
+      this.proc.kill('SIGKILL');
+      await this.exited;
+    }
+  }
+}
+
+// --- Chromium over CDP ---------------------------------------------------------------------------
+
+class Chromium extends RemoteBrowser {
+  static start() {
+    const args = [
+      '--headless',
+      '--no-sandbox',
+      '--password-store=basic',
+      `--user-data-dir=${PROFILE}`,
+      '--remote-debugging-port=9222',
+      '--no-first-run',
+      '--no-default-browser-check',
+      'about:blank',
+    ];
+    return this.launch('chromium', args, async () => {
+      const version = await (await fetch('http://127.0.0.1:9222/json/version')).json();
+      return version.webSocketDebuggerUrl;
+    });
+  }
+
   async page() {
     const { targetId } = await this.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
@@ -220,13 +233,8 @@ class Chromium {
     return onHost(url, cookies);
   }
 
-  /** Quits the way a user does, so the browser writes its cookie store and exits cleanly; kills it if it hangs. */
-  async close(command = 'Browser.close') {
-    await this.send(command).catch(() => {});
-    if (!(await Promise.race([this.exited.then(() => true), sleep(30_000, false)]))) {
-      this.proc.kill('SIGKILL');
-      await this.exited;
-    }
+  close() {
+    return super.close('Browser.close');
   }
 }
 
@@ -276,7 +284,7 @@ const onHost = (url, cookies) => {
 
 // --- Firefox over WebDriver BiDi ------------------------------------------------------------------
 
-class Firefox extends Chromium {
+class Firefox extends RemoteBrowser {
   static async start() {
     await mkdir(PROFILE, { recursive: true });
     // Firefox trusts the certificates in its profile, not the user's NSS database Chromium reads.
