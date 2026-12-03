@@ -183,19 +183,17 @@ pub fn scheme(browser: BrowserKind) -> &'static str {
 }
 
 /// Opens `url` in `browser` rather than the system's default browser: the session ssoxy reads lives
-/// in that browser, so logging in anywhere else would not fix it. `profile` is the Chromium user
-/// data directory to open it on, if not the browser's default. A browser that is already running
-/// opens a tab in its window. Falls back to the default browser when
-/// `browser` is not where ssoxy looks for it or does not start (a stale `SSOXY_BROWSER_PATH`), and
-/// says so on stderr when that fails too.
+/// in that browser, so logging in anywhere else would not fix it. `profile` is the
+/// `--user-data-dir` to open it on, if not the browser's default. A browser that is already
+/// running opens a tab in its window. Falls back to the default browser when `browser` is not where
+/// ssoxy looks for it or does not start (a stale `SSOXY_BROWSER_PATH`), and says so on stderr when
+/// that fails too.
 pub fn open(browser: impl Into<Browser>, url: &Url, profile: Option<&Path>) {
-    let browser = browser.into();
     let mut args = Vec::new();
     if let Some(dir) = profile {
-        // Absolute: on Windows the browser starts in Explorer's working directory, not ssoxy's.
-        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_owned());
         let mut arg = OsString::from("--user-data-dir=");
-        arg.push(dir);
+        // Absolute: on Windows the browser starts in Explorer's working directory, not ssoxy's.
+        arg.push(std::path::absolute(dir).as_deref().unwrap_or(dir));
         args.push(arg);
     }
     args.push(url.as_str().into());
