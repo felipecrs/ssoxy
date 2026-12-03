@@ -157,19 +157,7 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
     }
     if issues(&report).any(|i| i.code.as_str() == "decrypt_failed" || i.stage.as_str() == "decrypt")
     {
-        // On Windows this is the Chrome 127+ App-Bound (v20) wall. Decrypting it impersonates
-        // SYSTEM, so it is a build-time opt-in.
-        if cfg!(feature = "app-bound") {
-            bail!(
-                "could not decrypt the cookies for {host}. App-Bound (v20) cookies need an \
-                 elevated terminal; or pick another browser with --browser.\n{checked}"
-            );
-        }
-        bail!(
-            "could not decrypt the cookies for {host}, likely Chrome 127+ App-Bound (v20) \
-             encryption, which this build cannot read. Pick another browser with --browser, or \
-             build ssoxy with `--features app-bound` and run it from an elevated terminal.\n{checked}"
-        );
+        bail!("{}\n{checked}", cannot_decrypt(browser, &host));
     }
     if issues(&report).any(|i| i.severity.as_str() == "error") {
         bail!("could not read the {browser} cookies for {host}.\n{checked}");
@@ -185,6 +173,38 @@ pub fn load_for(target: &Url, src: &SourceArgs) -> Result<Found> {
          then try again.\n{checked}"
     ))
     .into())
+}
+
+/// Why the browser's cookies for `host` stay encrypted: each OS keeps the browser's key in its own
+/// place, and App-Bound (v20) encryption exists only on Windows.
+fn cannot_decrypt(browser: &str, host: &str) -> String {
+    if cfg!(windows) {
+        // Chrome 127+ App-Bound (v20). Decrypting it impersonates SYSTEM, so it is a build-time
+        // opt-in.
+        if cfg!(feature = "app-bound") {
+            return format!(
+                "could not decrypt the cookies for {host}. App-Bound (v20) cookies need an \
+                 elevated terminal; or pick another browser with --browser."
+            );
+        }
+        return format!(
+            "could not decrypt the cookies for {host}, likely Chrome 127+ App-Bound (v20) \
+             encryption, which this build cannot read. Pick another browser with --browser, or \
+             build ssoxy with `--features app-bound` and run it from an elevated terminal."
+        );
+    }
+    if cfg!(target_os = "macos") {
+        return format!(
+            "could not decrypt the cookies for {host}: macOS did not let ssoxy use {browser}'s \
+             key in your login Keychain. Run ssoxy again where you are logged in to the desktop, \
+             and allow `security` when macOS asks."
+        );
+    }
+    format!(
+        "could not decrypt the cookies for {host}: {browser} keeps its key in your desktop's \
+         keyring (GNOME Keyring or KWallet), and ssoxy could not reach it. Run ssoxy in the \
+         desktop session that unlocked the keyring, not over SSH or from cron."
+    )
 }
 
 /// One line per profile rookie scanned, with the issues it reported (never cookie values).
@@ -313,4 +333,18 @@ fn domain_hints(host: &str) -> Vec<String> {
     (0..=labels.len() - 2)
         .map(|i| labels[i..].join("."))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_windows_blames_app_bound() {
+        let message = super::cannot_decrypt("chrome", "app.example.org");
+        assert_eq!(message.contains("App-Bound"), cfg!(windows), "{message}");
+        if cfg!(target_os = "macos") {
+            assert!(message.contains("Keychain"), "{message}");
+        } else if !cfg!(windows) {
+            assert!(message.contains("keyring"), "{message}");
+        }
+    }
 }
