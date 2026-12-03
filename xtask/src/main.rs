@@ -33,7 +33,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(1200);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const PULL_ATTEMPTS: u32 = 4;
 /// The wait before the second pull, doubled before each one after: 10, 20 and 40 seconds, which
-/// outlast the per-minute window GHCR names in its 429s ("allowed: 44000/minute").
+/// outlast a registry's per-minute 429 window (GHCR's say "allowed: 44000/minute").
 const PULL_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// Runs logon.ps1 from the shared folder at every logon, once the folder is reachable.
 /// UAC is off in dockur's Windows, so it runs elevated.
@@ -680,6 +680,8 @@ fn transient_error(stderr: &str) -> Option<&str> {
     const TRANSIENT: &[&str] = &[
         "Too Many Requests",
         "toomanyrequests",
+        // GHCR's 429 message alone, as `docker pull` prints it: "error from registry: retry-after: …".
+        "retry-after:",
         "Internal Server Error",
         "Bad Gateway",
         "Service Unavailable",
@@ -961,6 +963,9 @@ COPY --from=empty /a /b
                 .unwrap()
                 .ends_with("429 Too Many Requests")
         );
+        // The same 429 as `docker pull` reports it, with neither the status nor the error code.
+        let pulled = "error from registry: retry-after: 290.87µs, allowed: 44000/minute";
+        assert_eq!(transient_error(pulled), Some(pulled));
         let dropped = "failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://ghcr.io/v2/dexidp/dex/manifests/sha256:79f5\": EOF";
         assert_eq!(transient_error(dropped), Some(dropped));
         let missing = "Error response from daemon: failed to resolve reference \"ghcr.io/dexidp/dex:v9\": ghcr.io/dexidp/dex:v9: not found";

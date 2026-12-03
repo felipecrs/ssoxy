@@ -33,6 +33,36 @@ When Grafana lives under a sub path, give the URL you open it at as the site
 (`https://example.org/grafana`) and add the path after `{url}` (`GRAFANA_URL={url}/grafana`).
 mcp-grafana's tools are limited by your Grafana role, as in the browser.
 
+## With a service account token of your own
+
+To act as a service account instead of as you, while your session still gets you past the login in
+front of Grafana, give mcp-grafana the account's token as usual, and ssoxy's token in
+`Proxy-Authorization` through `GRAFANA_EXTRA_HEADERS`:
+
+```json
+{
+  "mcpServers": {
+    "grafana": {
+      "command": "ssoxy-cookies",
+      "args": [
+        "run", "https://grafana.example.org", "--browser", "chrome",
+        "--env", "GRAFANA_EXTRA_HEADERS={\"Proxy-Authorization\":\"Bearer {token}\"}",
+        "--env", "GRAFANA_URL={url}", "--",
+        "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
+      ],
+      "env": { "GRAFANA_SERVICE_ACCOUNT_TOKEN": "<the service account's token>" }
+    }
+  }
+}
+```
+
+ssoxy takes its token from `Proxy-Authorization` and passes mcp-grafana's `Authorization` on.
+Grafana checks a token before a session cookie, so the calls are the service account's. Behind
+Google IAP with Grafana's JWT login, Grafana takes IAP's JWT first and the token makes no
+difference. Tested in the SSO lab with Grafana's own SSO login and mcp-grafana 2.5.0 (scenario
+`sso-own-token`): the annotation mcp-grafana created names the service account, and without ssoxy's
+token ssoxy refuses the call. See [ADR 0013](../adr/0013-proxy-authorization.md).
+
 ## Which method
 
 `ssoxy-cookies` is the method the lab verified, on Linux. Where it cannot read your browser's cookies

@@ -11,8 +11,26 @@ fn verdict(status: u16, location: Option<&str>, content_type: Option<&str>, json
         location,
         content_type,
         client_accepts_json: json,
+        own_authorization: false,
         target: &Url::parse("https://app.example.com/").unwrap(),
     })
+}
+
+#[test]
+fn a_401_to_the_command_s_own_credentials_is_not_taken_for_an_expired_session() {
+    let target = Url::parse("https://app.example.com/").unwrap();
+    let judged = |own_authorization| {
+        judge(&Observed {
+            status: 401,
+            location: None,
+            content_type: Some("application/json"),
+            client_accepts_json: true,
+            own_authorization,
+            target: &target,
+        })
+    };
+    assert_eq!(judged(true), Verdict::Suspect);
+    assert_eq!(judged(false), Verdict::Expired);
 }
 
 #[test]

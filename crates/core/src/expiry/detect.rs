@@ -9,6 +9,9 @@ pub struct Observed<'a> {
     pub content_type: Option<&'a str>,
     /// Did the client send `Accept: application/json`?
     pub client_accepts_json: bool,
+    /// Did the command's own `Authorization` go to the site, beside ssoxy's token in
+    /// `Proxy-Authorization`?
+    pub own_authorization: bool,
     /// The target, to resolve `location` against and spot cross-host SSO redirects.
     pub target: &'a Url,
 }
@@ -21,8 +24,9 @@ pub enum Verdict {
     /// The session is gone: re-read it and retry once, then ask the user to log in.
     Expired,
     /// A non-JSON 403, which is a sign-in page (oauth2-proxy's, Jenkins') as often as a denied
-    /// permission: re-read the session and retry once, then pass the answer through. Never opens
-    /// the login page.
+    /// permission, or a 401 to the command's own credentials, which may be what the site refuses:
+    /// re-read the session and retry once, then pass the answer through. Never opens the login
+    /// page.
     Suspect,
 }
 
@@ -33,6 +37,8 @@ pub enum Verdict {
 ///   to XHR, oauth2-proxy sends it to clients that accept `application/json` (and on its API
 ///   routes), others redirect to their login host, and an app that redirects to its own `/login`
 ///   serves that page as 200.
+/// - A 401 to a request with the command's own `Authorization` is [`Verdict::Suspect`]: the site
+///   may be refusing those credentials, not the session.
 /// - A 403 that is not JSON is [`Verdict::Suspect`]. A 403 with a JSON body is the API's own
 ///   answer (a missing permission), and every other status (404, 5xx gateway pages) is too.
 pub fn judge(o: &Observed) -> Verdict {
@@ -43,6 +49,7 @@ pub fn judge(o: &Observed) -> Verdict {
         .as_deref()
         .is_some_and(|m| m == "application/json" || m.ends_with("+json"));
     match o.status {
+        401 if o.own_authorization => Verdict::Suspect,
         401 => Verdict::Expired,
         // Resolved against the target, so a relative `Location` is the same host and a
         // scheme-relative one (`//sso.example.com/login`) is not. Unparsable = same host.
