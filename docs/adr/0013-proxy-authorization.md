@@ -1,0 +1,188 @@
+# ADR 0013: A command keeps its own `Authorization` behind ssoxy
+
+Status: proposed (2026-12-03)
+
+## Context
+
+ssoxy's proxy wants its per-run token in `Authorization` on every request, and removes that header
+before the request goes to the site. A command that has to send its own credentials to the app
+behind the identity-aware proxy cannot do both in one header: a Kubernetes API token for `kubectl`,
+a Grafana service account token, an Argo CD API token, a GitHub Enterprise token for `gh`. The app
+accepts the browser's session for the identity-aware proxy, but its API wants its own token. ADR
+0012 left this out.
+
+### How identity-aware proxies treat the two headers
+
+| Proxy | Its own credential | The app's `Authorization` |
+|-------|--------------------|---------------------------|
+| [Google IAP](https://docs.cloud.google.com/iap/docs/authentication-howto#authenticate_from_proxy-authorization_header) | The browser's `GCP_IAP_AUTH_TOKEN` cookie; for programs, a Google ID token, access token or service account JWT in `Authorization` or `Proxy-Authorization` | With a valid credential in `Proxy-Authorization`, IAP passes `Authorization` to the app unread, and always strips `Proxy-Authorization`. What it does with an app's `Authorization` beside a session cookie is not documented, and not tested here |
+| [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/) | The `CF_Authorization` cookie; service tokens in `CF-Access-Client-Id` and `CF-Access-Client-Secret` | Passed on. Access reads `Authorization` only when an app sets `read_service_tokens_from_header` to it |
+| [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/) | Its session cookie; a JWT bearer token only with `--skip-jwt-bearer-tokens` | In auth-request mode (nginx `auth_request`, Caddy `forward_auth`), the app's request keeps it. As the reverse proxy itself, `--pass-basic-auth` (on by default) puts a Basic header of its own in its place, and `--skip-auth-strip-headers` (on by default) drops the client's |
+| [Pomerium](https://www.pomerium.com/docs/reference/bearer-token-format) | Its cookie; `Authorization: Pomerium <jwt>`, `Authorization: Bearer Pomerium-<jwt>` or `X-Pomerium-Authorization` | `bearer_token_format: default` passes a `Bearer` token on unchanged. With `jwt`, a cookie and a bearer token together are a 400 |
+
+So the identity-aware proxies let the app's own `Authorization` through beside their session, and
+Google IAP documents `Proxy-Authorization` for exactly this case. ssoxy was the hop that dropped it.
+
+### What the tools can do
+
+Two ways to carry ssoxy's token outside `Authorization`: (A) a header the tool adds, here
+`Proxy-Authorization`, or (B) ssoxy as the tool's HTTP proxy, with the token as the proxy URL's
+password, which the HTTP client sends as `Proxy-Authorization: Basic` by itself. B needs the tool to
+take an `http://` URL for the site, since ssoxy can't read an HTTPS tunnel (`CONNECT`).
+
+| Tool | (A) adds a header | (B) takes a proxy URL with credentials | `http://` site URL |
+|------|-------------------|----------------------------------------|--------------------|
+| `kubectl` | no: a kubeconfig has no header field | `HTTP_PROXY`, and the kubeconfig's [`proxy-url`](https://github.com/kubernetes/client-go/blob/master/tools/clientcmd/api/types.go) | `--server http://…`, but then it sends no credentials: client-go adds the kubeconfig's user only when the server is `https://` ([`IsConfigTransportTLS`](https://github.com/kubernetes/client-go/blob/master/rest/config.go)) |
+| [`gh`](https://cli.github.com/manual/gh_help_environment) | only `gh api -H`, in arguments | `HTTPS_PROXY` | no: it builds `https://<GH_HOST>/api/v3` itself |
+| [grafanactl](https://github.com/grafana/grafanactl/blob/main/internal/httputils/client.go) | no | `HTTP_PROXY` (`http.ProxyFromEnvironment`) | `GRAFANA_SERVER` |
+| [mcp-grafana](https://github.com/grafana/mcp-grafana/blob/main/docs/sources/configure/multi-organization-and-headers.md) | `GRAFANA_EXTRA_HEADERS`, a JSON object | `HTTP_PROXY` (`http.DefaultTransport`) | `GRAFANA_URL` |
+| [TeamCity CLI](https://github.com/JetBrains/teamcity-cli/blob/main/api/headers.go) | `TEAMCITY_HEADER_PROXY_AUTHORIZATION` (`_` becomes `-`) | `HTTP_PROXY` (Go) | `TEAMCITY_URL` |
+| argocd-mcp (Node.js) | no | `HTTP_PROXY` with `NODE_USE_ENV_PROXY=1` (Node.js 24 and later) | `ARGOCD_BASE_URL` |
+| curl | `--variable` and `--expand-header` | `http_proxy` (curl reads only the lowercase name for `http://`) | yes |
+| Jenkins CLI | no | not found among its options | `JENKINS_URL` |
+| Jenkins' MCP plugin | through `ssoxy-cookies mcp`, whose bridge sends no header of the user's | no | n/a |
+
+B reaches every tool A reaches, and grafanactl and argocd-mcp besides. `kubectl`, `gh` and the
+Jenkins tools get neither: `kubectl` and `gh` only send their token over HTTPS, which ssoxy can't
+read.
+
+### How HTTP clients behave
+
+Measured on Windows 11 against a local server that logs the request and answers with a chosen
+status: Go 1.27 `net/http`, Node.js 26.14 `fetch` (undici), curl 8.23 and Python 3.15 `urllib`.
+
+| | Go | Node.js `fetch` | curl | Python |
+|-|----|-----------------|------|--------|
+| A `Proxy-Authorization` set by hand on a direct request | sent | sent | sent | sent |
+| Credentials of an `HTTP_PROXY` URL, for an `http://` URL | `Proxy-Authorization: Basic`, absolute-form request line, `Host` of the site | the same, with `NODE_USE_ENV_PROXY=1` | the same (`-x`, `http_proxy`) | the same |
+| A 407 answer | returned to the caller | `fetch failed`, the body lost, direct or through the proxy | returned | `HTTPError` 407 |
+| A refused `CONNECT` | the error is the reason phrase alone | `fetch failed`, cause `Request was cancelled.` | `CONNECT tunnel failed, response 501` | status and reason phrase |
+| The proxy URL's password in a connection error | not printed | not printed | not printed | not printed |
+
+## Decision
+
+Both: ssoxy takes its token in `Proxy-Authorization` as well as in `Authorization` (A), and can be
+the command's HTTP proxy through a new placeholder, `{proxy}` (B). B's requests carry the token in
+`Proxy-Authorization`, so A is the rule B needs anyway, applied to requests made at `{url}` too.
+
+### The token in either header
+
+ssoxy accepts its token in `Authorization` or `Proxy-Authorization`, in the forms it took before:
+`Bearer <token>`, `<scheme> <token>`, or the password of `Basic` with any user name. Either one is
+enough, and a request that carries it in neither is refused as before. Then:
+
+- `Proxy-Authorization` never reaches the site: it is hop-by-hop, and ssoxy dropped it before too.
+- Every `Authorization` field that carries the token is removed, as before. Any other
+  `Authorization` field is the command's own and goes to the site as sent.
+- A wrong `Proxy-Authorization` beside the token in `Authorization` is dropped, as it was. Such a
+  command worked before (the header was another proxy's credentials, which never left ssoxy) and
+  keeps working.
+- With `--allow-anonymous`, a request is anonymous only when it has neither header. A request with
+  the token in `Proxy-Authorization` alone gets the session, and one with a wrong token in either
+  header is refused.
+
+Existing configurations send the token in `Authorization`, which ssoxy still removes, so the site
+sees what it saw before.
+
+### The refusal stays a 403
+
+A 407 is the status meant for proxy credentials, but Node.js's `fetch` turns it into a network
+error and drops the body that says what is wrong, so argocd-mcp and every other Node.js MCP server
+would report `fetch failed`. A 401 means a login to MCP hosts (mcp-remote starts its OAuth sign-in),
+to `kubectl` ("You must be logged in to the server"), and to ssoxy's own bridge. A 403 with ssoxy's
+`bad_token` message reaches every client with its body, as it did.
+
+### `{proxy}`: ssoxy as the command's HTTP proxy
+
+In an `--env` value, `{proxy}` becomes `http://ssoxy:<token>@127.0.0.1:<port>`. Like `{token}`,
+ssoxy refuses it in the command's arguments, which other users can read. It stands in for both
+`{url}` and `{token}` in the check that the command can reach the proxy.
+
+```sh
+ARGOCD_API_TOKEN=<its own token> ssoxy-cookies run https://argocd.example.org --browser chrome \
+  --env 'HTTP_PROXY={proxy}' --env NODE_USE_ENV_PROXY=1 \
+  --env ARGOCD_BASE_URL=http://argocd.example.org -- argocd-mcp stdio
+```
+
+The command addresses the site at its own URL with `http://` in place of `https://`, keeping a port
+the target names. Its HTTP client sends ssoxy the request with the full URL in the request line and
+the token in `Proxy-Authorization`. ssoxy answers for that host and port besides its own
+`127.0.0.1:<port>`, and for nothing else: another host gets the 403 `bad_host`, so ssoxy can't be
+used to reach other sites. It adds the session and sends the request to the site over HTTPS, as it
+does for requests at `{url}`. A redirect to the site comes back to its `http://` URL, so the command
+follows it through ssoxy again.
+
+`CONNECT` gets a 501 whose reason phrase says to use the site's `http://` URL, since Go and Python
+show nothing else of a refused tunnel (Node.js and curl show neither the phrase nor the body).
+`{proxy}` is meant for `HTTP_PROXY` only: with `HTTPS_PROXY` unset, the command's HTTPS requests to
+other hosts go out directly, as without ssoxy.
+
+The checks against web pages are unchanged: a request with `Origin` or `Sec-Fetch-Site` is refused
+before the token is looked at. A web page can't make a browser send a request in absolute form to
+`127.0.0.1`, and one that names the site's host in `Host` still needs the token.
+
+### Recipes
+
+The tool's own token stays where the tool reads it, never in ssoxy's `--env` or arguments: in its
+own config file, or in the MCP host's `env` block, which the command inherits through ssoxy. The
+Argo CD and Grafana recipes in `docs/mcp-servers/` show one configuration each.
+
+## Alternatives considered
+
+- A alone leaves out grafanactl and argocd-mcp, which can't add a header.
+- B alone would cost as much: its requests need the same rule. A also serves a tool that adds a
+  header but doesn't take a proxy from its environment.
+- Authenticating the connecting process instead of a token. ssoxy would map the TCP connection to
+  a PID (`/proc/net/tcp` and `/proc/*/fd` on Linux, `GetExtendedTcpTable` on Windows, nothing public
+  for TCP on macOS) and then check that the PID descends from the command. Parent links don't hold:
+  Linux reparents an orphan to init or a subreaper, Windows keeps a parent PID that may have been
+  reused, and a PID can be reused between the lookup and the request. That is three per-OS
+  implementations of a check weaker than a 256-bit token. Rejected.
+- Reading `CONNECT` tunnels by minting a local CA, the only way to reach `kubectl` and `gh`. Each
+  tool would have to trust it in its own way (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, a kubeconfig's
+  CA), and the CA's key would be a new secret to guard. Not now.
+- A 407 for a missing or wrong token in `Proxy-Authorization`: Node.js's `fetch`, above.
+
+## Consequences
+
+- The site now gets a command's own `Authorization` when the token comes in `Proxy-Authorization`.
+  It never gets the token, in either header.
+- With `HTTP_PROXY={proxy}`, every `http://` request of the command and its children goes to ssoxy,
+  which refuses any host but the site's.
+- A `NO_PROXY` that names the site, as some corporate setups set, sends the command past ssoxy; a
+  plain-HTTP request to the site then fails. `--env NO_PROXY=` clears it for the command, and ssoxy
+  puts back `127.0.0.1,localhost`.
+- The command sees the token in its `HTTP_PROXY`. A tool that prints its proxy URL prints the token,
+  which works only for this run, on this machine. The four clients above leave it out of their
+  errors.
+- `kubectl`, `gh` and the Jenkins tools still can't send their own credentials through ssoxy.
+  Jenkins' MCP plugin would need `ssoxy-cookies mcp` to send a header of the user's, a follow-up for
+  the bridge.
+- The `host:port` placeholder `argocd` needs (ADR 0012) is still left out.
+
+## Verification
+
+`crates/core/src/proxy/mod.rs` tests that the token works in either header, that the command's own
+`Authorization` reaches the site and the token never does, that requests without it are refused,
+`--allow-anonymous`, the forward-proxy requests and redirects, other hosts, and `CONNECT`.
+`crates/core/src/run.rs` tests `{proxy}`.
+
+The SSO lab (`e2e/sso`, [docs/e2e-tests.md](../e2e-tests.md#the-sso-lab)) runs the tools through
+`ssoxy-cookies run` with Chromium on Linux. Its IAP stand-in, oauth2-proxy in auth-request mode
+behind Caddy's `forward_auth`, passes the app's `Authorization` on beside the session cookie, as
+Google IAP does with a credential in `Proxy-Authorization`: Argo CD behind it took the admin's API
+token from requests whose only cookie was the stand-in's.
+
+| Scenario | Tool, and how it sends ssoxy's token | What ran | Result |
+|---|---|---|---|
+| `argocd-iap-own-token` | `argocd-mcp` 0.9.0 on Node.js 26, through `{proxy}` (B) | Signed in to the IAP stand-in only; `list_applications`, `get_application` and a sync of `guestbook`, with the local admin's API token in `ARGOCD_API_TOKEN` | Argo CD records the sync as `admin`'s |
+| `argocd-iap-own-token` | curl 8.14.1, in `Proxy-Authorization` (A) | `GET /api/v1/session/userinfo` with the admin's token in `Authorization` | `{"loggedIn":true,"username":"admin"}`. Without ssoxy's token, 403 with ssoxy's `bad_token` message |
+| `sso-own-token` | mcp-grafana 2.5.0, in `Proxy-Authorization` through `GRAFANA_EXTRA_HEADERS` (A) | Grafana's own SSO login; `create_annotation`, `get_annotations` and `search_dashboards` with an Editor service account's token | The annotation names the service account, not the lab user. Without ssoxy's token, the search gets a 403 |
+| `argocd-iap`, `iap`, `sso` | The tools' existing configurations, the token in `Authorization` | Unchanged scenarios, logout and new login included | Pass |
+
+`kubectl` was tried too, against k3s's API behind the stand-in with a static token, through
+`{proxy}` and `--server http://…`: k3s answered 401, since client-go sent no token to an `http://`
+server.
+
+Not tested: Google IAP itself, Cloudflare Access and Pomerium; grafanactl and the TeamCity CLI,
+which use Go's HTTP client as mcp-grafana does; Windows and macOS clients against the lab.

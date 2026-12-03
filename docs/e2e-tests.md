@@ -353,6 +353,11 @@ database, which Chromium writes about 30 seconds after a change. Then it starts 
   browser is still logged in. The second keeps the browser on a Grafana dashboard while ssoxy calls
   every 20 seconds, so both rotate, each turning the other's token into the previous one. Both must
   keep working, and it counts each one's rotations.
+- `sso-own-token` gives `mcp-grafana` a service account token of its own, from the `grafana`
+  service's API, and ssoxy's token in `Proxy-Authorization` through `GRAFANA_EXTRA_HEADERS`. The
+  annotation it creates must name the service account, not the lab user whose session ssoxy sends,
+  and a search must work. Started without ssoxy's token, the same search must get a 403, which
+  `mcp-grafana` shows without ssoxy's message.
 
 A scenario still running after 5 minutes (15 for the slow ones) fails and ends the run, so a hang
 still leaves the lab's logs.
@@ -393,6 +398,10 @@ The default scenarios:
   revokes the token: like `iap` and `sso`, the next call's answer must carry ssoxy's log-in
   message, and the same ssoxy must work again after a new login.
 - `argocd-iap` logs in as the local `admin` behind the IAP stand-in.
+- `argocd-iap-own-token` signs in to the IAP stand-in only, and the tools bring the local `admin`'s
+  API token. `argocd-mcp` takes ssoxy as its HTTP proxy through `{proxy}` and must sync as `admin`;
+  then curl, with ssoxy's token in `Proxy-Authorization` and the admin's in `Authorization`, must
+  read `admin`'s user info, and get ssoxy's refusal without ssoxy's token.
 - `argocd-split-token` logs in through SSO against Dex as `long@lab.test`, whose ID token is over
   4 KB, so Argo CD splits it into `argocd.token` and `argocd.token-1`.
 

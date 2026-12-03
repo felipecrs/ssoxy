@@ -27,13 +27,43 @@ accounts only, and API tokens belong to accounts an admin sets up
 ssoxy puts its local URL in `ARGOCD_BASE_URL`. Add `"env": {"MCP_READ_ONLY": "true"}` to hide the
 tools that change things (sync, create, update, delete, resource actions).
 
+## With an API token of your own
+
+Behind an identity-aware proxy such as Google IAP, you may have an Argo CD API token as well: your
+browser's session gets you past the proxy, and Argo CD wants the token. `argocd-mcp` can't add a
+header for ssoxy's token, so it takes ssoxy as its HTTP proxy instead, and its own token stays in
+the host's `env`:
+
+```json
+{
+  "mcpServers": {
+    "argocd": {
+      "command": "ssoxy-cookies",
+      "args": [
+        "run", "https://argocd.example.com", "--browser", "chrome",
+        "--env", "HTTP_PROXY={proxy}", "--env", "NODE_USE_ENV_PROXY=1",
+        "--env", "ARGOCD_BASE_URL=http://argocd.example.com", "--",
+        "mise", "x", "npm:argocd-mcp", "--", "argocd-mcp", "stdio"
+      ],
+      "env": { "ARGOCD_API_TOKEN": "<your Argo CD API token>" }
+    }
+  }
+}
+```
+
+`{proxy}` becomes ssoxy's address with its token as the password. Node.js sends requests through
+`HTTP_PROXY` only with `NODE_USE_ENV_PROXY=1`, from Node.js 24 on. `ARGOCD_BASE_URL` is Argo CD's
+own URL with `http://` in place of `https://`: ssoxy sends the request on over HTTPS, with your
+session for the proxy and `argocd-mcp`'s token for Argo CD. See
+[ADR 0013](../adr/0013-proxy-authorization.md).
+
 ## What was tested
 
 The scenarios below passed with Argo CD v3.6.4 and `argocd-mcp` 0.9.0, in the
 [SSO lab](../e2e-tests.md#argo-cd) with Chromium on Linux. The lab's
 [`compose.argocd.yaml`](../../e2e/sso/compose.argocd.yaml) and its client's
 [`package.json`](../../e2e/sso/client/package.json) pin the versions it runs now. Each scenario
-logs in through the Argo CD web UI and starts `argocd-mcp` through `ssoxy-cookies`. The first four
+logs in through the Argo CD web UI and starts `argocd-mcp` through `ssoxy-cookies`. The first five
 list and read an application, and sync it until Argo CD reports the sync as succeeded:
 
 | Scenario | Login | Result |
@@ -41,6 +71,7 @@ list and read an application, and sync it until Argo CD reports the sync as succ
 | `argocd` | local `admin` account, Argo CD's login form; then log out in the browser while `argocd-mcp` runs | works; after the logout, ssoxy reports the expired session and keeps running, and tools work again about 30 s after the next login |
 | `argocd-sso` | SSO, OIDC against Dex | works |
 | `argocd-iap` | Argo CD behind an identity-aware proxy (oauth2-proxy standing in for Google IAP), then Argo CD's own login | works: ssoxy sends both sessions' cookies |
+| `argocd-iap-own-token` | the identity-aware proxy only; `argocd-mcp` brings the local `admin`'s API token through `{proxy}`, as [above](#with-an-api-token-of-your-own) | works: Argo CD records the sync as `admin`'s. curl, sending ssoxy's token in `Proxy-Authorization` and the admin's in `Authorization`, reads `admin`'s user info; without ssoxy's token, ssoxy refuses it |
 | `argocd-split-token` | SSO user whose token is over 4 KB | works: Argo CD splits it into `argocd.token` and `argocd.token-1`, and ssoxy sends both |
 | `argocd-session-cookies` | restart the browser, with and without session restore | see [The session cookie](#the-session-cookie) |
 | `argocd-renewal` | local `admin` with 6-minute sessions, browser closed after login | works for the 8 minutes tested: Argo CD renews the token and ssoxy keeps the new one |

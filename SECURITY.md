@@ -51,19 +51,27 @@ Every local user can connect to `127.0.0.1`, so listening on loopback only is no
 a shared machine.
 
 ssoxy generates a 256-bit random secret at startup and puts it in place of `{token}` in
-`--env` values, and refuses to start when none has `{token}`. Only the command ssoxy starts
-gets the secret, and every request must send it in `Authorization`: as `Bearer <secret>`, as
-`<scheme> <secret>` with another scheme, or as the password of `Basic` with any user name,
-because API clients differ in which of these they can send. The secret goes through the
-environment, never the command line, since other users can read a process's command line on
-most systems: ssoxy refuses `{token}` in the command's arguments. ssoxy compares it in
-constant time and removes the header before forwarding, so the site sees only the cookies.
+`--env` values, and refuses to start when none has `{token}` or `{proxy}`. Only the command ssoxy
+starts gets the secret, and every request must send it in `Authorization` or
+`Proxy-Authorization`: as `Bearer <secret>`, as `<scheme> <secret>` with another scheme, or as the
+password of `Basic` with any user name, because API clients differ in which of these they can send.
+`{proxy}` puts it in an HTTP proxy URL, `http://ssoxy:<secret>@127.0.0.1:<port>`, whose password
+HTTP clients send in `Proxy-Authorization` themselves. The secret goes through the environment,
+never the command line, since other users can read a process's command line on most systems: ssoxy
+refuses `{token}` and `{proxy}` in the command's arguments. ssoxy compares it in constant time and
+never forwards it: it drops `Proxy-Authorization` and every `Authorization` field that carries the
+secret. Another `Authorization` field is the command's own credentials for the site, and goes on
+([ADR 0013](docs/adr/0013-proxy-authorization.md)).
+
+As the command's HTTP proxy, ssoxy answers only for the site's host and port, in `http://` URLs,
+and refuses any other host, so it can't be used to reach other sites. It refuses `CONNECT`: it
+couldn't add your session to a tunnel.
 
 ### Calls without the token
 
 Some tools call a public endpoint without the token: SonarSource's SonarQube MCP server checks
 SonarQube's version that way when it starts. With `--allow-anonymous`, ssoxy passes on a request
-that carries no `Authorization` header at all, without your session. No cookie goes with it, it
+that carries no `Authorization` or `Proxy-Authorization` header at all, without your session. No cookie goes with it, it
 gets none of the CSRF tokens below, and ssoxy drops the `Set-Cookie` headers of the answer, so a
 caller cannot plant a cookie in the session ssoxy replays. The checks against web pages above run
 first, and a request with a wrong token is still refused. The site's answer comes back as it was
