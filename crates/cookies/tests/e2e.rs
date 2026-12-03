@@ -540,6 +540,10 @@ fn in_a_terminal(
     }
     let mut ssoxy = cmd.spawn().unwrap();
     drop(cmd);
+    // Read what the terminal shows, such as the ^C it echoes, as a terminal emulator would: on
+    // macOS the last process to close a terminal waits for that to be read, so it can't exit.
+    let mut shown = terminal.try_clone().unwrap();
+    std::thread::spawn(move || std::io::copy(&mut shown, &mut std::io::sink()));
     let lines = lines_of(&mut ssoxy);
     wait_for(&lines, "SLEEPING", &mut ssoxy);
     (ssoxy, terminal, lines)
