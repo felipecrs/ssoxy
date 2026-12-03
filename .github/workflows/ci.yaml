@@ -125,7 +125,10 @@ jobs:
           HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" install --browser chrome | tee "$RUNNER_TEMP/install.out"
           grep -F -- '--browser chrome --system' "$RUNNER_TEMP/install.out"
           clear_policy
-          sudo "$bin" install --browser chrome --system
+          # Under a strict umask too, the browser, running as the user, must read the manifest. The
+          # host is in the runner's home, which install says others than root can change.
+          sudo sh -c 'umask 027 && exec "$0" install --browser chrome --system' "$bin" | tee "$RUNNER_TEMP/system.out"
+          grep -F 'Someone other than an administrator can change' "$RUNNER_TEMP/system.out"
           with_policy '{"NativeMessagingUserLevelHosts": false}' policy_disallowing_user_level_hosts 1
           sudo "$bin" uninstall --browser chrome --system
           test ! -e "$system/io.github.felipecrs.ssoxy.json"
