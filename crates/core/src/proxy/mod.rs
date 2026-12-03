@@ -647,7 +647,8 @@ async fn handle<U: Upstream>(
             if !held && hold(&state) {
                 held = true;
                 eprintln!(
-                    "ssoxy: session for {} expired: sign in as ssoxy's dialog asks, and the command                      carries on",
+                    "ssoxy: session for {} expired: sign in as ssoxy's dialog asks, and the \
+                     command carries on",
                     state.target_origin
                 );
                 let _ = state.signing.subscribe().wait_for(|open| !open).await;
