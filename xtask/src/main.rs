@@ -33,7 +33,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(1200);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const PULL_ATTEMPTS: u32 = 4;
 /// The wait before the second pull, doubled before each one after: 10, 20 and 40 seconds, which
-/// outlast the per-minute window GHCR names in its 429s ("allowed: 44000/minute").
+/// outlast a registry's per-minute 429 window (GHCR's say "allowed: 44000/minute").
 const PULL_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// Runs logon.ps1 from the shared folder at every logon, once the folder is reachable.
 /// UAC is off in dockur's Windows, so it runs elevated.
