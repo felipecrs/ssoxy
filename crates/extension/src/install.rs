@@ -262,6 +262,18 @@ pub fn install(args: HostArgs) -> Result<u8> {
             );
         }
     }
+    if cfg!(target_os = "linux")
+        && args.browser == HostBrowser::Chromium
+        && Path::new("/snap/bin/chromium").exists()
+    {
+        // Checked with Chromium 158 from the Snap Store: see the docs section.
+        println!(
+            "\nChromium here is a snap: it runs only a host registered for every user, from a \
+             folder in your home that isn't hidden, and loads the extension only from such a \
+             folder. {}#snap-and-flatpak-browsers says how.",
+            policy::DOC
+        );
+    }
     let problems = args.browser.policy_problems();
     if !problems.is_empty() {
         println!(
