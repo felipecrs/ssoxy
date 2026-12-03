@@ -2,6 +2,8 @@
 127.0.0.1:5001. It answers the first two manifest requests with GHCR's 429 and logs every request."""
 
 import http.server
+import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -58,4 +60,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         pass
 
 
-http.server.ThreadingHTTPServer(("", 5000), Proxy).serve_forever()
+server = http.server.ThreadingHTTPServer(("", 5000), Proxy)
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain(sys.argv[1], sys.argv[2])
+server.socket = tls.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
