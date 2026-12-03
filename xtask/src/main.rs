@@ -553,20 +553,29 @@ fn dockerfile_images(dockerfile: &str) -> Vec<String> {
     images
 }
 
-/// Pulls `image` with [`pull`] unless Docker has it already, since `docker build` and `docker run`
-/// then use the local one.
+/// Pulls `image` with [`pull`] unless Docker has it already, so `docker build` and `docker run` use
+/// the local one. A `name:tag@digest` is then also tagged `name:tag`: a pull by digest keeps no tag,
+/// and BuildKit looks a local image up by its tag before checking the digest (`getImageByRef` in
+/// moby/buildkit's util/resolver/pool.go), so without the tag the build asks the registry again.
 fn pull_image(linux: &Linux, image: &str) -> Result {
-    let inspect = linux.cmd("docker").args(["image", "inspect", image]);
+    let docker = || linux.cmd("docker");
+    let inspect = docker().args(["image", "inspect", image]);
     if inspect
         .quiet()
         .ignore_stdout()
         .ignore_stderr()
         .run()
-        .is_ok()
+        .is_err()
     {
-        return Ok(());
+        pull(image, || docker().args(["pull", image]))?;
     }
-    pull(image, || linux.cmd("docker").args(["pull", image]))
+    // The last path segment, so a registry's port isn't taken for a tag.
+    if let Some((tagged, _)) = image.split_once('@')
+        && tagged.rsplit('/').next().is_some_and(|n| n.contains(':'))
+    {
+        docker().args(["tag", image, tagged]).run()?;
+    }
+    Ok(())
 }
 
 /// Runs a pull, and runs it again after a pause when it fails on a transient registry error. Docker's
