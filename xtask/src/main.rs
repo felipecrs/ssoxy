@@ -11,6 +11,7 @@
 //! servers through `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers.
 //! See docs/e2e-tests.md.
 
+use std::io::{BufRead, BufReader};
 use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -75,7 +76,7 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
     )?;
 
     let dockerfile = fs::read_to_string(root.join(format!("e2e/linux/{desktop}.Dockerfile")))?;
-    for base in dockerfile_images(&dockerfile) {
+    for base in dockerfile_images(&dockerfile, None) {
         pull_image(&linux, &base)?;
     }
     let image = format!("ssoxy-e2e-{desktop}");
@@ -209,8 +210,15 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
     let _down = DropGuard::new(&lab, Lab::down);
     // Clears stopped containers an interrupted run left (the guard above refuses a running lab).
     lab.down();
+    // The client's stage, which is the chosen lab's.
+    let config = lab
+        .compose()
+        .args(["--profile", "client", "config", "--format", "json"])
+        .read()?;
+    let config: serde_json::Value = serde_json::from_str(&config)?;
+    let target = config["services"]["client"]["build"]["target"].as_str();
     let client = fs::read_to_string(root.join("e2e/sso/client/Dockerfile"))?;
-    for image in dockerfile_images(&client) {
+    for image in dockerfile_images(&client, target) {
         pull_image(&linux, &image)?;
     }
     // The images of the services the client depends on, which are the chosen lab's.
@@ -517,37 +525,64 @@ fn sha256(linux: &Linux, path: &str) -> Result<String> {
         .ok_or_else(|| format!("sha256sum printed nothing for {path}").into())
 }
 
-/// The images a Dockerfile builds from, in its `FROM` lines and `COPY --from`, but not its own stages.
+/// The images the `target` stage of a Dockerfile builds from (the last stage when `None`, as with
+/// `docker build`): those in the `FROM` lines and `COPY --from` of that stage and of the stages it uses.
 /// shortcut: an image it misses (`RUN --mount=from=`, a name built from an `ARG`) is still pulled by
 /// the build, only without [`pull`]'s retries; parse those too if a Dockerfile starts using them.
-fn dockerfile_images(dockerfile: &str) -> Vec<String> {
-    let (mut stages, mut images) = (Vec::new(), Vec::<String>::new());
+fn dockerfile_images(dockerfile: &str, target: Option<&str>) -> Vec<String> {
+    // Each stage's name and the images or stages it builds from.
+    let mut stages: Vec<(Option<String>, Vec<&str>)> = Vec::new();
     for line in dockerfile.lines() {
         let mut words = line.split_whitespace();
-        let image = match words.next() {
+        match words.next() {
             Some(word) if word.eq_ignore_ascii_case("FROM") => {
                 let mut words = words.filter(|w| !w.starts_with("--"));
-                let image = words.next();
+                let base = words.next();
                 // FROM <image> AS <stage>
-                if let Some(stage) = words.nth(1) {
-                    stages.push(stage.to_ascii_lowercase());
-                }
-                image
+                let name = words.nth(1).map(str::to_ascii_lowercase);
+                stages.push((name, base.into_iter().collect()));
             }
             Some(word) if word.eq_ignore_ascii_case("COPY") => {
-                words.find_map(|w| w.strip_prefix("--from="))
+                if let (Some(stage), Some(from)) = (
+                    stages.last_mut(),
+                    words.find_map(|w| w.strip_prefix("--from=")),
+                ) {
+                    stage.1.push(from);
+                }
             }
-            _ => None,
-        };
-        if let Some(image) = image
-            && image != "scratch"
-            && !image.contains('$')
-            // COPY --from=<stage index>
-            && !image.bytes().all(|b| b.is_ascii_digit())
-            && !stages.contains(&image.to_ascii_lowercase())
-            && !images.iter().any(|i| i == image)
-        {
-            images.push(image.to_owned());
+            _ => {}
+        }
+    }
+    // The stage `name` refers to, by name or index, among the first `before`.
+    let stage = |name: &str, before: usize| {
+        let name = name.to_ascii_lowercase();
+        name.parse().ok().filter(|&i| i < before).or_else(|| {
+            stages[..before]
+                .iter()
+                .position(|s| s.0.as_ref() == Some(&name))
+        })
+    };
+    // docker build reports an unknown target, so none needs reporting here.
+    let mut todo: Vec<usize> = match target {
+        Some(target) => stage(target, stages.len()).into_iter().collect(),
+        None => stages.len().checked_sub(1).into_iter().collect(),
+    };
+    let mut used = vec![false; stages.len()];
+    while let Some(i) = todo.pop() {
+        if !std::mem::replace(&mut used[i], true) {
+            todo.extend(stages[i].1.iter().filter_map(|from| stage(from, i)));
+        }
+    }
+    let mut images = Vec::<String>::new();
+    for (i, (_, froms)) in stages.iter().enumerate().filter(|(i, _)| used[*i]) {
+        for &from in froms {
+            if stage(from, i).is_none()
+                && from != "scratch"
+                && !from.contains('$')
+                && !images.iter().any(|image| image == from)
+            {
+                images.push(from.to_owned());
+            }
         }
     }
     images
@@ -569,6 +604,8 @@ fn pull_image(linux: &Linux, image: &str) -> Result {
     {
         pull(image, || docker().args(["pull", image]))?;
     }
+    // TODO: remove once BuildKit's prefer-local lookup finds an image pulled by digest (upstream
+    // issue drafted, to be filed by the owner).
     // The last path segment, so a registry's port isn't taken for a tag.
     if let Some((tagged, _)) = image.split_once('@')
         && tagged.rsplit('/').next().is_some_and(|n| n.contains(':'))
@@ -583,14 +620,22 @@ fn pull_image(linux: &Linux, image: &str) -> Result {
 /// store's layer downloads (moby's daemon/images/service.go), and BuildKit's retry handler skips 429s
 /// (moby/buildkit's util/resolver/retryhandler/retry.go). So the e2e tasks pull what they need before
 /// they build or start anything, and never retry a failed build or test.
+// TODO: remove, with the pulls ahead of the builds, once Docker retries transient pull errors itself:
+// `docker pull` and `docker run` (https://github.com/moby/moby/issues/49722), BuildKit on a
+// registry's 429 and compose (upstream issues drafted, to be filed by the owner).
 fn pull<'a>(what: &str, cmd: impl Fn() -> Cmd<'a>) -> Result {
     let (mut attempt, mut delay) = (1, PULL_RETRY_DELAY);
     loop {
-        // Progress goes to stdout as usual; errors are kept to tell a transient one from the rest.
-        let out = Command::from(cmd()).stdout(Stdio::inherit()).output()?;
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        eprint!("{stderr}");
-        if out.status.success() {
+        // Errors are shown as they come, and kept to tell a transient one from the rest.
+        let mut child = Command::from(cmd()).stderr(Stdio::piped()).spawn()?;
+        let mut stderr = String::new();
+        for line in BufReader::new(child.stderr.take().expect("stderr is piped")).lines() {
+            let line = line?;
+            eprintln!("{line}");
+            stderr.push_str(&line);
+            stderr.push('\n');
+        }
+        if child.wait()?.success() {
             return Ok(());
         }
         let reason = match transient_error(&stderr) {
@@ -620,24 +665,27 @@ fn pull<'a>(what: &str, cmd: impl Fn() -> Cmd<'a>) -> Result {
 }
 
 /// The line of a pull's errors that names a transient failure: a registry's 429, or one BuildKit's
-/// retry handler retries (a 5xx, an EOF, a reset or closed connection, a timeout).
+/// retry handler retries (a 5xx, an EOF, a reset or closed connection, a timeout). Matched as Go and
+/// the registries spell them, so an image or host name in a progress line doesn't match.
 fn transient_error(stderr: &str) -> Option<&str> {
     const TRANSIENT: &[&str] = &[
-        "too many requests",
+        "Too Many Requests",
         "toomanyrequests",
-        "internal server error",
-        "bad gateway",
-        "service unavailable",
-        "gateway timeout",
-        "eof",
-        "connection reset",
+        "Internal Server Error",
+        "Bad Gateway",
+        "Service Unavailable",
+        "Gateway Timeout",
+        "connection reset by peer",
         "broken pipe",
-        "closed network connection",
-        "timeout",
+        "use of closed network connection",
+        "i/o timeout",
+        "TLS handshake timeout",
+        "Client.Timeout exceeded",
     ];
     stderr.lines().map(str::trim).find(|line| {
-        let line = line.to_ascii_lowercase();
         TRANSIENT.iter().any(|t| line.contains(t))
+            // io.EOF and io.ErrUnexpectedEOF, as a word of its own.
+            || line.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "EOF")
     })
 }
 
@@ -869,26 +917,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_the_images_a_dockerfile_builds_from() {
+    fn lists_the_images_a_dockerfile_target_builds_from() {
         let dockerfile = "\
 FROM --platform=$BUILDPLATFORM node:26@sha256:aa AS lab
 COPY --from=grafana/mcp-grafana:2.5.0 /app/mcp-grafana /usr/local/bin/
+FROM busybox AS unused
 from lab as vault
 COPY --from=LAB /a /b
 COPY --from=0 /a /b
 COPY --from=hashicorp/vault:2.2.2 /bin/vault /usr/local/bin/vault
-FROM scratch
-FROM ${BASE}
-FROM node:26@sha256:aa
+FROM ${BASE} AS base
+FROM scratch AS empty
+FROM alpine AS alpine
+COPY --from=vault /a /b
+COPY --from=base /a /b
+COPY --from=empty /a /b
 ";
-        assert_eq!(
-            dockerfile_images(dockerfile),
-            [
-                "node:26@sha256:aa",
-                "grafana/mcp-grafana:2.5.0",
-                "hashicorp/vault:2.2.2"
-            ]
-        );
+        let lab = ["node:26@sha256:aa", "grafana/mcp-grafana:2.5.0"];
+        assert_eq!(dockerfile_images(dockerfile, Some("lab")), lab);
+        let vault = [&lab[..], &["hashicorp/vault:2.2.2"]].concat();
+        assert_eq!(dockerfile_images(dockerfile, Some("vault")), vault);
+        // The last stage: its own base, which is an image though it shares its name, and vault's.
+        let last = [&vault[..], &["alpine"]].concat();
+        assert_eq!(dockerfile_images(dockerfile, None), last);
+        assert!(dockerfile_images(dockerfile, Some("missing")).is_empty());
     }
 
     #[test]
@@ -904,5 +956,12 @@ FROM node:26@sha256:aa
         assert_eq!(transient_error(dropped), Some(dropped));
         let missing = "Error response from daemon: failed to resolve reference \"ghcr.io/dexidp/dex:v9\": ghcr.io/dexidp/dex:v9: not found";
         assert_eq!(transient_error(missing), None);
+        // A name with "eof" or "timeout" in it, in compose's progress lines.
+        let named = " geofence-timeout Pulling\n geofence-timeout Error manifest unknown";
+        assert_eq!(transient_error(named), None);
+        let cut = "failed to copy: unexpected EOF";
+        assert_eq!(transient_error(cut), Some(cut));
+        let slow = "Get \"https://registry-1.docker.io/v2/\": net/http: TLS handshake timeout";
+        assert_eq!(transient_error(slow), Some(slow));
     }
 }
