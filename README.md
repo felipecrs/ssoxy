@@ -219,10 +219,10 @@ sign in:
 - When you must sign in, at start or when your session expired, it opens the login page and asks
   you to sign in there, with your method's extra step, then click Continue. Continue reads your
   session at once; for `ssoxy-capture` it also lets the capture take the screen, which the dialog
-  says. One dialog per site, however many ssoxy processes need it. In a terminal, the request that
-  found you signed out waits for the dialog and goes on once Continue finds your session, so the
-  command carries on; under an MCP host it gets a `401` at once that says to sign in as the dialog
-  asks. An [`mcp`](#remote-mcp-servers) server that starts signed out notifies you instead: an MCP
+  says. One dialog per site, however many ssoxy processes need it. In a terminal, the requests of
+  the process that shows the dialog wait for it and go on once Continue finds your session, so the
+  command carries on. Under an MCP host, or in another ssoxy process, a request gets a `401` at once
+  that says to sign in as the dialog asks. An [`mcp`](#remote-mcp-servers) server that starts signed out notifies you instead: an MCP
   host stops a server whose start fails, which would close the dialog as it opens.
 
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
@@ -273,9 +273,9 @@ what you type after `teamcity` as you typed it. After `--`, give the command whe
 name, such as `-- mise x github:JetBrains/teamcity-cli -- teamcity` to have mise fetch it.
 
 Every call of a shimmed tool reads your session again at its first request, so a call that sends
-none, such as `teamcity --help`, reads nothing and shows no dialog. When you are signed out, the
-call waits while ssoxy's [dialog](#dialogs) guides you, then carries on, unless the tool gives up
-first (Vault after 60 seconds). The method must read your session without asking you:
+none, such as `teamcity --help`, reads nothing and shows no dialog. When you are signed out, a
+call in a terminal waits while ssoxy's [dialog](#dialogs) guides you, then carries on, unless the
+tool gives up first (Vault after 60 seconds). The method must read your session without asking you:
 `ssoxy-extension`, or `ssoxy-cookies` where it can read the browser's store (on Windows only while
 the browser is closed, and on macOS only with Always Allow, see
 [Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`. The others

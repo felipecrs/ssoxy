@@ -113,8 +113,8 @@ then names the shim alone. Logging out, expiry, exit codes and signals behave as
   `--quiet` works for `run` too.
 - The hidden `--read-on-request`: the session is read on the first request that needs it, not
   before the tool starts, as `ssoxy-capture` does with dialogs on (ADR 0011). A `--help`, a
-  `version` or a shell completion reads nothing, opens no login page and shows no dialog, where a
-  shim started signed out used to show the sign-in dialog at once. A store that can't be read (an
+  `version` or a shell completion that doesn't call the site reads nothing, opens no login page
+  and shows no dialog, where a shim started signed out used to show the sign-in dialog at once. A store that can't be read (an
   unknown profile, a locked keychain) no longer stops the call before the tool starts: the request
   gets a 401 that says why.
 - `SSOXY_SHIM_BYPASS=1` runs the real program without ssoxy: for a second server, the user's own
@@ -132,10 +132,12 @@ as before. Requests that arrive while the dialog is open wait with it.
 This is `run`'s behaviour, so it holds for a `run` typed in a terminal as well as for a shim. It
 holds only where a person waits for the command:
 
-- ssoxy's standard input is a terminal. An MCP host talks to its server over a pipe, and its call
-  times out before a sign-in with a second factor is done, so under a host the 401 stays and says to
-  sign in as the dialog asks, as ADR 0011 decided. A tool fed from a pipe (`echo … | tool`) gets the
-  401 too.
+- ssoxy's standard input and standard error are a terminal. An MCP host talks to its server over
+  a pipe, and its call times out before a sign-in with a second factor is done, so under a host the
+  401 stays and says to sign in as the dialog asks, as ADR 0011 decided. A tool fed from a pipe
+  (`echo … | tool`) gets the 401 too, and so does a shell completion that calls the site: Bash runs
+  it with the terminal as input but its standard error in `/dev/null`, where nobody would read why
+  the Tab key hangs.
 - not `mcp`: the bridge's host is an MCP host, even when someone starts it from a terminal.
 - this process's dialog: a request that finds another ssoxy process's dialog for the site open
   gets the 401, since that process reads the session, not this one.
@@ -263,7 +265,8 @@ saying why.
 
 ## Per-invocation cost
 
-Each call of a shimmed tool is a new `run`: read the session, start the proxy, start the tool.
+Each call of a shimmed tool is a new `run`: start the proxy, start the tool, and read the session
+at the tool's first request.
 
 Windows 11, Ryzen 7 5800X, `ssoxy-cookies` 0.4.1 release build started by its real path, Brave
 closed, median of 15 (`measure.ps1` below); the machine was busy with other builds, so medians
@@ -306,7 +309,9 @@ rounds (`measure-ext.ps1` below):
 | the same `run` through a shim | 42.8, 42.5 ms | 41.5, 40.9 ms |
 
 Reading the session from the running browser costs about 2 ms, and the shim 2 to 3 ms more, so a
-shimmed call with the extension costs about 5 ms more than a `run` with no read.
+shimmed call with the extension costs about 5 ms more than a `run` with no read. These shims still
+read before the tool started; since they read at the first request, a call like `cmd /c exit 0`
+that sends none skips the read.
 
 Linux: WSL2 (kernel 6.18) on the same machine, release build, seeded jar, child `true`, n=15
 (`measure-linux.sh` below). `true` alone took 3.4 ms and `ssoxy-cookies --version` 5.2 ms.
@@ -326,7 +331,7 @@ symlinked home or other letter case.
 
 macOS: not measured. There `ssoxy-cookies` reads the cookie key from the Keychain through
 `/usr/bin/security` on every read, and Allow covers one read: without Always Allow, every call of a
-shimmed tool asks for the login password. Always Allow stops the prompts, but lets any process
+shimmed tool that reaches the site asks for the login password. Always Allow stops the prompts, but lets any process
 running as the user read the key (see SECURITY.md, "macOS Keychain prompts").
 
 ### ADR 0001 still holds

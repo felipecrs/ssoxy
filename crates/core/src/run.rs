@@ -231,8 +231,9 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
 /// could not show.
 async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<String>) -> Result<u8> {
     let _dialogs = ask::CloseOnDrop;
-    // An MCP host talks to its server over a pipe; a person types into a terminal.
-    args.terminal = std::io::stdin().is_terminal();
+    // An MCP host talks to its server over a pipe; a person types into a terminal and reads why the
+    // command waits on stderr. A shell completion keeps the terminal as input but hides stderr.
+    args.terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let secret = random_secret();
     let proxy = proxy::start(&args, upstream, secret.clone()).await?;
     if let Some(fallback) = sign_in {
