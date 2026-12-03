@@ -1,0 +1,191 @@
+# ADR 0014: Serve remote MCP servers over HTTP, with ssoxy's own sign-in
+
+Status: proposed (2026-12-03).
+
+## Context
+
+ADR 0010 bridges a remote MCP server to stdio: the host starts `ssoxy-<method> mcp <url>`, and
+ssoxy sends each message through its proxy with the browser session. When the session is missing
+or expires, ssoxy opens the login page and asks in a dialog (ADR 0011) or a notification
+(ADR 0008), and the host only ever sees a JSON-RPC error that says to log in. A host that keeps
+servers running in the background treats a logged-out start as a crash: mcpproxy marks the server
+failed and retries at growing waits up to about 5 minutes ([docs/mcpproxy.md](../mcpproxy.md)).
+
+MCP hosts already have their own way to show that a server needs a sign-in. In the
+[2026-07-28 authorization spec](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization),
+an HTTP server answers 401 with `WWW-Authenticate: Bearer resource_metadata="…"`, the host
+discovers the authorization server from that metadata, marks the server as needing
+authentication, and runs OAuth in the browser when the user asks. A stdio server has no such
+signal.
+
+So the idea was to let ssoxy expose an HTTP MCP address, be its own OAuth authorization server,
+and use the authorization step as a page that guides the sign-in instead of dialogs. A further
+idea was one ssoxy service exposing many servers from a configuration file, so that one process
+replaces one per server.
+
+## Decision
+
+Method binaries get an experimental, hidden `serve <url> --port <port>` for remote MCP servers,
+the case `mcp` covers. ssoxy listens on `http://127.0.0.1:<port>/mcp`, acts as that endpoint's
+OAuth authorization server, and its authorization page is where the user signs in. The prototype
+is in `ssoxy-core` (`src/serve.rs`) and only `ssoxy-cookies` has the subcommand.
+
+ssoxy gets no aggregator and no configuration file of servers, and `run` gets no HTTP mode:
+mcpproxy already covers both (below). `mcp` stays, and stays the documented way: hosts that only
+start local stdio servers, Claude Desktop among them, cannot use `serve`.
+
+`serve` stays hidden until phases 2 to 4 below are done: as it is, any local user can get a token.
+
+### What `serve` does
+
+`serve` builds the `RunArgs` that `mcp` would, with `--no-open`, `--ask never` and
+`--notify never`, starts ssoxy's existing proxy with a random secret only `serve` knows, and listens on
+`127.0.0.1:<port>` in front of it. Each request with a valid access token goes to
+the proxy unchanged but for `Authorization` and the hop-by-hop headers, so everything the proxy
+does for `run` applies: the first read of the session, the 401 on expiry, the re-read at most
+every 3 seconds with `Retry-After`, the CSRF tokens. Request bodies are buffered up to 16 MiB, and
+answers, event streams included, stream back as they arrive. `Mcp-Session-Id`, `MCP-Protocol-Version`
+and the 2026-07-28 headers pass through, so the host does the session handling the bridge does for
+stdio hosts.
+
+The port is fixed, because the host stores the URL. A busy port fails at startup.
+
+`serve` runs until Ctrl-C: it is a long-running process, which ADR 0001 rules out for `run`. An
+HTTP host connects to a URL and starts no process, so something has to keep `serve` running. For
+now that is the user (phase 5).
+
+| Spec rule for a local HTTP server | What `serve` does |
+|---|---|
+| Servers MUST validate `Origin`, and SHOULD bind to localhost only ([transport security warning](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)) | Binds `127.0.0.1` only. Answers 403 to any request to `/mcp`, `/token` or `/register` that carries an `Origin`, as the proxy does ([SECURITY.md](../../SECURITY.md#web-pages-in-your-browser)). |
+| DNS rebinding | Answers 403 unless `Host` is `127.0.0.1:<port>` or `localhost:<port>`. |
+| Invalid or expired tokens MUST get 401 ([authorization, "Token Handling"](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)) | 401 with `resource_metadata`, and `error="invalid_token"` when a token was sent. |
+
+### ssoxy is the endpoint's authorization server
+
+| Spec requirement | What `serve` does | Source |
+|---|---|---|
+| Protected resource metadata, pointed at from the 401 | `/.well-known/oauth-protected-resource/mcp` (and without `/mcp`) names `http://127.0.0.1:<port>` as the authorization server | [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) |
+| Authorization server metadata | `/.well-known/oauth-authorization-server` | [RFC 8414](https://datatracker.ietf.org/doc/html/rfc8414) |
+| Client registration, in the spec's order: pre-registered, then Client ID Metadata Documents, then Dynamic Client Registration | Both. A `client_id` that is an `https` URL is fetched (10 seconds, 64 KiB, no redirects), must name itself as `client_id`, and its `redirect_uris` are checked. DCR at `/register`. | [Client registration](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration); the [2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog) deprecates DCR in favour of CIMD, but the TypeScript SDK, the Inspector, mcpproxy and Cursor still register |
+| PKCE with `S256` | Required; `plain` refused | [RFC 7636](https://datatracker.ietf.org/doc/html/rfc7636) |
+| Resource indicators in the authorization and token requests | Checked when sent: anything but `http://127.0.0.1:<port>/mcp` is refused | [RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707) |
+| `iss` in the authorization response | Sent, and advertised with `authorization_response_iss_parameter_supported` | [RFC 9207](https://datatracker.ietf.org/doc/html/rfc9207) |
+| Redirect URIs | Loopback `http` on any port ([RFC 8252 §7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)), `https`, and an app's own scheme (§7.1). `javascript:`, `data:`, `file:` and the like are refused. | |
+
+Tokens are 256 random bits, kept in memory. Codes are single-use and live 60 seconds; access
+tokens live an hour; refresh tokens rotate. There are no scopes: a token reaches the one server.
+
+### The sign-in page replaces the dialogs
+
+The authorization endpoint shows a page: "Sign in to `<site>`", which client asks, a link to the
+login page, and a note that the page goes on by itself. It asks ssoxy every 2 seconds whether the
+proxy has the session. Once it does, it shows Allow and Deny. Allow checks the session again
+before it sends the host its code; Deny sends `access_denied`. The page has a strict CSP with a
+nonce for its one script, cannot be framed, and its form only works with ssoxy's own `Origin`.
+
+When the session ends at the site, the proxy answers 401 `session_expired`. `serve` retries once a
+401 whose `Retry-After` is 3 seconds or less, as the bridge does, and otherwise answers the host
+401 `invalid_token` with the proxy's message in `error_description`. Until a call gets through
+again, it refuses refresh tokens with `invalid_grant`, so the host can't renew its token and shows
+that the server needs a sign-in, which leads back to the page.
+
+### No aggregator, no HTTP mode for `run`
+
+[mcpproxy](https://mcpproxy.app) already gives agents one endpoint for many servers, starts stdio
+servers itself, and signs in to HTTP servers with OAuth, measured below against `serve`: it showed
+"Sign-in required" with `auth login --server=ssoxylab`, and its tools once signed in. A
+configuration file of servers in ssoxy would duplicate that, and it cuts across ADR 0005: each
+method is its own binary, so one ssoxy process cannot serve one site through `ssoxy-cookies` and
+another through `ssoxy-extension`. What a user gets from mcpproxy today:
+
+- A local stdio server behind ssoxy (`run`): mcpproxy starts `ssoxy-<method> run …` and serves it
+  over HTTP. ssoxy has nothing to add there.
+- A remote server: mcpproxy starts `ssoxy-<method> mcp <url>` as it does now, or, with `serve`,
+  connects to `http://127.0.0.1:<port>/mcp` and shows the sign-in state in its UI.
+
+A process per site costs little: an idle `ssoxy-cookies serve` debug build on Windows 11 had a
+14 MB working set, 3 MB of it private. A single process would need routing per server, one
+resource per server in the authorization server, and a session store per site.
+
+## Hosts, measured
+
+A lab (`crates/core/examples/serve_lab.rs`) put core's fake MCP server behind a gate that answers
+401 while signed out, with `/login` and `/logout` standing in for the browser sign-in, and ran
+`serve` in front of it. A Python stand-in for the browser opened the authorization URL each host
+printed, polled the page, signed in and clicked Allow or Deny. Hosts ran with scratch config and
+home directories, headless, on Windows 11.
+
+| Host | Registration and redirect | Signed out | After Allow | After the session ended at the site |
+|---|---|---|---|---|
+| Claude Code 2.1.334 (`claude mcp add --transport http`, `mcp list`, `mcp login --no-browser`, in a hidden pseudo-console) | CIMD, `client_id=https://claude.ai/oauth/claude-code-client-metadata`, redirect `http://localhost:44304/callback`; sends `resource`, no `scope` | `mcp list`: "! Needs authentication", no browser opened. `mcp login` printed the URL 0.8 seconds in. | "Authenticated with "ssoxy-lab". Its tools are now available in Claude Code."; `mcp list`: "✔ Connected" | Next call 401 `invalid_token`, refresh refused, "! Needs authentication" again. Signing in again worked. Deny: "OAuth error: access_denied". After a `serve` restart: "! Needs authentication" (tokens are in memory). |
+| TypeScript SDK 2.4.0 (`@modelcontextprotocol/client`) | DCR, loopback redirect | `connect` threw `UnauthorizedError` and called `redirectToAuthorization` at 0.1 seconds | Tokens saved at 4.5 seconds, `tools/list` and `echo` worked | The call failed with `OAuthError` carrying ssoxy's message. The SDK did not start a new authorization by itself; that is up to the host's provider. |
+| MCP Inspector CLI 2.17.0 (`MCP_AUTO_OPEN_ENABLED=false`) | DCR, redirect `http://127.0.0.1:6276/…` | Printed "Please navigate to: …" at 2.6 seconds | "Authorization complete." at 4.8 seconds, tools listed | Not measured |
+| mcpproxy v0.74.0-dev, a private instance with its own config and data directory, `HEADLESS` | DCR | "Sign-in required", `auth login --server=ssoxylab`; `auth login` printed the URL | Online, 5 tools | The call failed with "no valid token available, authorization required", and the server showed "Sign-in required" again |
+
+From their documentation, not measured:
+
+| Host | What it does | Source |
+|---|---|---|
+| VS Code | CIMD (`https://vscode.dev/oauth/client-metadata.json`), with DCR as fallback; redirects `http://127.0.0.1:33418/` and `https://vscode.dev/redirect`; asks before it opens the browser | [MCP developer guide](https://code.visualstudio.com/api/extension-guides/ai/mcp), [Keycloak's MCP guide](https://github.com/keycloak/keycloak/blob/main/docs/guides/securing-apps/mcp-authz-server.adoc), [microsoft/vscode#257277](https://github.com/microsoft/vscode/issues/257277) |
+| Cursor | DCR; "Needs login" in Settings → Tools & MCP, then the browser; redirect `cursor://anysphere.cursor-mcp/oauth/callback` | [Zato's Cursor guide](https://zato.io/docs/ai/mcp/clients/cursor.html), [Cursor forum](https://forum.cursor.com/t/vercel-mcp-oauth-fails-app-configuration-error-redirect-url-is-invalid/159005) |
+| Claude Desktop and claude.ai | Custom connectors connect from Anthropic's cloud, so `127.0.0.1` is out of reach; local servers in `claude_desktop_config.json` are stdio only | [Custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), [anthropics/claude-ai-mcp#9](https://github.com/anthropics/claude-ai-mcp/issues/9) |
+
+Every host that connects to a local URL showed the sign-in state in its own UI, where `mcp`'s 401
+reaches the host as a tool error. Claude Code opened no browser until asked to sign in; the
+Inspector and mcpproxy ran with their browser opening turned off, so whether they open one by
+themselves was not measured.
+
+## Alternatives considered
+
+- Stay with `mcp` only. It works with every host, needs no long-running process, and the dialogs
+  of ADR 0011 already guide the sign-in. But the host never learns that a sign-in is pending, and
+  mcpproxy treats a logged-out start as a failure. `serve` would sit next to it.
+- A fixed secret in the host's configuration, sent as a static header, with no authorization
+  server. Claude Code, VS Code and mcpproxy can send static headers. It would be much smaller, but
+  the host would see an expired session as one more error and show no sign-in state.
+- An OAuth crate for the authorization server. ssoxy needs only public clients with PKCE, with no
+  scopes, users or stored consent, and that fits in `serve.rs` next to the front and the page. The
+  only new dependency is `ring` for SHA-256, already in every binary through rustls; `Cargo.lock`
+  gains one edge. [`rmcp`](https://docs.rs/rmcp/latest/rmcp/transport/auth/struct.AuthorizationManager.html)'s
+  `transport::auth` is the client side of the flow: it discovers and uses an authorization server
+  and is not one.
+- An aggregator with a configuration file. See above.
+
+## Consequences
+
+- Other local users can get a token. `run` and `mcp` keep them out with a per-run secret only the
+  command gets ([SECURITY.md](../../SECURITY.md#other-users-on-the-same-machine)). `serve` has no secret
+  before OAuth, and any local process can drive the whole flow, consent included: the form's
+  `Origin` check stops web pages, not a client that sets the header itself. A process of the same
+  user gains nothing it couldn't do by reading the cookie store, which is what `ssoxy-cookies`
+  does. A process of another user gets the session. Phase 2 fixes this; until then `serve` stays hidden.
+- Grants live in memory: after a restart every host has to sign in again (phase 3).
+- The proxy's texts assume a terminal or a dialog: the expiry message says "log in at … in your
+  browser, then retry", and its stderr line repeats on each of the page's checks, every 2 seconds
+  (phase 4).
+- A host that runs in a web page sends `Origin` and is refused. None of the hosts above does.
+- Hosts that only take stdio servers, or that connect from the cloud, keep using `mcp`.
+
+## Plan
+
+Each phase is one pull request.
+
+| Phase | What | Files | Size |
+|---|---|---|---|
+| 1 (this one) | Hidden prototype for `ssoxy-cookies`, the lab, the flow test, this ADR | `crates/core/src/serve.rs`, `crates/core/src/lib.rs`, `crates/core/Cargo.toml`, `crates/cookies/src/main.rs`, `crates/core/tests/serve.rs`, `crates/core/examples/serve_lab.rs`, `docs/adr/0014-serve-over-http.md` | `serve.rs` is about 1,000 lines with its page and unit tests; the flow test and the lab add 400 |
+| 2 | Keep other local users out. Preferred: check the peer's user on each connection (Windows: the owning PID from `GetExtendedTcpTable`, then its SID, as the extension's pipe check compares SIDs; Linux: the uid in `/proc/net/tcp`; macOS: needs research, a connection's peer has no `getpeereid` over TCP). Fallback: a secret path segment, `http://127.0.0.1:<port>/<secret>/mcp`, with `/register` and `/token` under it; the authorization page stays outside, since its URL goes through the browser's command line. Measure what Claude Code and VS Code do with an issuer that has a path. Add the section to SECURITY.md. | `crates/core/src/serve.rs`, a new `crates/core/src/serve/peer.rs`, `SECURITY.md` | 200 to 300 lines |
+| 3 | Keep grants across restarts: store refresh tokens' SHA-256 and the registered clients in the state directory | `crates/core/src/serve.rs` | About 100 lines |
+| 4 | Texts and logging for `serve`: an expiry message that says to sign in through the MCP host, one stderr line per expiry instead of per request | `crates/core/src/proxy/mod.rs`, `crates/core/src/serve.rs` | About 50 lines, once the open pull requests on `proxy/mod.rs` have merged |
+| 5 | Show it: `serve` in every binary that has `mcp`, the README, a "Serve over HTTP" section in docs/mcpproxy.md, and how to keep it running at login (a Task Scheduler task, a launchd agent, a systemd user unit) as documentation, so ssoxy itself still registers no service (ADR 0001) | each method's `src/main.rs`, `README.md`, `docs/mcpproxy.md` | About 150 lines |
+
+## Verification
+
+`crates/core/tests/serve.rs` drives the flow a host does against a site that answers only with
+the session: the 401 and its metadata, registration, the page while signed out (Allow shows the
+page again), the sign-in noticed by the page, the code (refused the second time), a call that
+reaches the site with the session, and, once the session ends there, 401 `invalid_token` with the
+refresh token refused. A POST to the page's form without its `Origin` and a call to `/mcp` with
+another site's `Origin` get 403.
+
+The hosts above ran against the lab. Not tested: a real site with a real browser, Linux and macOS,
+VS Code and Cursor (documentation only), and the other method binaries.

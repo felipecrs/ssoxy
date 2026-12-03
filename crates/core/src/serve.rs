@@ -1,0 +1,1031 @@
+//! `serve` (experimental, ADR 0014): a remote MCP server as a Streamable HTTP endpoint on loopback,
+//! for hosts that connect to a URL instead of starting a stdio server.
+//!
+//! ssoxy is the endpoint's OAuth authorization server. A host without a token gets a 401 that
+//! points at ssoxy's metadata, so it shows the server as needing sign-in. The host's sign-in opens
+//! ssoxy's page in the browser, which guides the browser sign-in and lets the host in once ssoxy
+//! reads the session. With a token, requests go through ssoxy's proxy as `mcp`'s do. When the
+//! session expires, the host gets a 401 again and a refresh is refused, so it signs in again.
+use crate::{
+    ask::{self, Ask},
+    bridge::McpArgs,
+    cookie::CookieSource,
+    notify::{self, Notify},
+    proxy,
+    upstream::{BoxErr, CookieReplayUpstream, RespBody, http_client},
+};
+use anyhow::{Context, Result};
+use base64::Engine;
+use bytes::Bytes;
+use clap::Args;
+use futures_util::TryStreamExt;
+use http_body_util::{BodyExt, Full, Limited, StreamBody};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Frame, Incoming},
+    header::{self, HeaderMap},
+    service::service_fn,
+};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
+};
+use tokio::net::TcpListener;
+use url::{Host, Url};
+
+/// How long an access token lasts. The host refreshes it after that, which ssoxy refuses while the
+/// session is out, so the host signs in again.
+const ACCESS_TTL: Duration = Duration::from_secs(3600);
+/// How long an authorization code may wait for the host to redeem it.
+const CODE_TTL: Duration = Duration::from_secs(60);
+/// How long the sign-in page may stay open.
+const PAGE_TTL: Duration = Duration::from_secs(30 * 60);
+/// Cap on a buffered MCP request body, as the proxy's.
+const MAX_BODY: usize = 16 * 1024 * 1024;
+
+#[derive(Args, Debug)]
+pub struct ServeArgs {
+    /// The remote MCP server's endpoint, e.g. https://mcp.example.org/mcp
+    pub url: Url,
+    /// Port on 127.0.0.1 for the MCP endpoint, http://127.0.0.1:<PORT>/mcp. Fixed, so a host's
+    /// configuration can hold it.
+    #[arg(long)]
+    pub port: u16,
+    /// URL the sign-in page opens (default: the server's origin).
+    #[arg(long)]
+    pub login_url: Option<Url>,
+    /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
+    #[arg(long, hide = true, env = "SSOXY_STATE_DIR")]
+    pub state_dir: Option<PathBuf>,
+}
+
+/// Serve `args.url` on loopback until Ctrl-C, with the session `source` reads. Returns the exit
+/// code.
+pub async fn serve(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u8> {
+    let url = args.url.clone();
+    let port = start(args, source).await?;
+    crate::eprintln!(
+        "ssoxy: serving {url} at http://127.0.0.1:{port}/mcp (experimental); add that URL to your MCP \
+         host as a Streamable HTTP server"
+    );
+    tokio::signal::ctrl_c()
+        .await
+        .context("waiting for Ctrl-C")?;
+    Ok(0)
+}
+
+/// Start serving in the background and return the port: `args.port`, or a free one for 0.
+pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16> {
+    // The host's sign-in replaces the dialogs and notifications: ssoxy's page guides it.
+    notify::init(Notify::Never);
+    ask::init(Ask::Never);
+    let run = McpArgs {
+        url: args.url.clone(),
+        login_url: args.login_url,
+        notify: Notify::Never,
+        ask: Ask::Never,
+        seed_cookie: Vec::new(),
+        no_open: true,
+        state_dir: args.state_dir,
+    }
+    .into_run()?;
+    // Read on the first request that needs the session: a service may start before the browser.
+    let upstream = CookieReplayUpstream::new(run.target.clone(), Vec::new(), source)?
+        .in_state_dir(run.state_dir.clone())
+        .started(None)
+        .await;
+    let secret = random();
+    let proxy = proxy::start(&run, upstream, secret.clone()).await?;
+
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], args.port)))
+        .await
+        .with_context(|| format!("binding 127.0.0.1:{}", args.port))?;
+    let port = listener.local_addr()?.port();
+    let path = &args.url[url::Position::BeforePath..url::Position::AfterQuery];
+    let front = Arc::new(Front {
+        port,
+        site: args.url.origin().ascii_serialization(),
+        login_url: run.login_url.clone().unwrap_or_else(|| run.target.clone()),
+        proxy: format!("http://127.0.0.1:{}{path}", proxy.port),
+        secret,
+        // Loopback only, so no system proxy.
+        client: http_client()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .context("building the HTTP client for the proxy")?,
+        grants: Mutex::default(),
+        signed_out: Mutex::new(None),
+    });
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let front = front.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req| front.clone().handle(req));
+                let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    Ok(port)
+}
+
+struct Front {
+    port: u16,
+    /// The remote server's origin, for people.
+    site: String,
+    login_url: Url,
+    /// The remote endpoint on ssoxy's proxy.
+    proxy: String,
+    secret: String,
+    client: reqwest::Client,
+    grants: Mutex<Grants>,
+    /// Why the session is out, from the last answer that said so; `None` once one went through.
+    signed_out: Mutex<Option<String>>,
+}
+
+/// The authorization server's state. In memory: a restart of ssoxy signs every host out.
+#[derive(Default)]
+struct Grants {
+    /// Clients by `client_id`: registered ones, and metadata documents already fetched.
+    clients: HashMap<String, Client>,
+    /// Open sign-in pages by their id.
+    pages: HashMap<String, Page>,
+    codes: HashMap<String, Code>,
+    /// Access tokens and when they expire.
+    access: HashMap<String, Instant>,
+    /// Refresh tokens and the client they belong to.
+    refresh: HashMap<String, String>,
+}
+
+#[derive(Clone)]
+struct Client {
+    name: String,
+    redirect_uris: Vec<String>,
+}
+
+struct Page {
+    client_id: String,
+    client: Client,
+    redirect_uri: String,
+    challenge: String,
+    state: Option<String>,
+    nonce: String,
+    opened: Instant,
+}
+
+struct Code {
+    client_id: String,
+    redirect_uri: String,
+    challenge: String,
+    issued: Instant,
+}
+
+impl Front {
+    async fn handle(self: Arc<Self>, req: Request<Incoming>) -> Result<Response<RespBody>, BoxErr> {
+        // Against DNS rebinding: a page that points its own name at 127.0.0.1 still sends it.
+        let Some(base) = self.base(&req) else {
+            return Ok(text(StatusCode::FORBIDDEN, "ssoxy: bad Host header"));
+        };
+        let browser = req.headers().contains_key(header::ORIGIN);
+        let path = req.uri().path().to_owned();
+        Ok(match (req.method().clone(), path.as_str()) {
+            (
+                Method::GET,
+                "/.well-known/oauth-protected-resource"
+                | "/.well-known/oauth-protected-resource/mcp",
+            ) => json_reply(
+                StatusCode::OK,
+                json!({
+                    "resource": format!("{base}/mcp"),
+                    "authorization_servers": [base],
+                    "bearer_methods_supported": ["header"],
+                    "resource_name": format!("{} through ssoxy", self.site),
+                }),
+            ),
+            (Method::GET, "/.well-known/oauth-authorization-server") => json_reply(
+                StatusCode::OK,
+                json!({
+                    "issuer": base,
+                    "authorization_endpoint": format!("{base}/authorize"),
+                    "token_endpoint": format!("{base}/token"),
+                    "registration_endpoint": format!("{base}/register"),
+                    "response_types_supported": ["code"],
+                    "grant_types_supported": ["authorization_code", "refresh_token"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "token_endpoint_auth_methods_supported": ["none"],
+                    "client_id_metadata_document_supported": true,
+                    "authorization_response_iss_parameter_supported": true,
+                }),
+            ),
+            // Hosts call these from their own process, which sends no Origin; a page's fetch does.
+            (_, "/register" | "/token" | "/mcp") if browser => text(
+                StatusCode::FORBIDDEN,
+                "ssoxy: browser-originated requests are not allowed",
+            ),
+            (Method::POST, "/register") => self.register(req).await,
+            (Method::GET, "/authorize") => self.authorize(&base, req.uri().query()).await,
+            (Method::GET, "/authorize/session") => self.session(&req).await,
+            (Method::POST, "/authorize") => self.consent(&base, req).await,
+            (Method::POST, "/token") => self.token(&base, req).await,
+            (_, "/mcp") => self.mcp(&base, req).await,
+            _ => text(StatusCode::NOT_FOUND, "not found"),
+        })
+    }
+
+    /// `http://<Host>` when Host is this endpoint on loopback, by address or as `localhost`.
+    fn base(&self, req: &Request<Incoming>) -> Option<String> {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .or_else(|| req.uri().authority().map(|a| a.as_str()))?;
+        let ours = [
+            format!("127.0.0.1:{}", self.port),
+            format!("localhost:{}", self.port),
+        ];
+        ours.contains(&host.to_ascii_lowercase())
+            .then(|| format!("http://{}", host.to_ascii_lowercase()))
+    }
+
+    /// Dynamic Client Registration (RFC 7591), which the 2026-07-28 spec deprecates in favour of
+    /// metadata documents but most hosts still use.
+    async fn register(&self, req: Request<Incoming>) -> Response<RespBody> {
+        let Some(body) = read(req, 64 * 1024).await else {
+            return oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_client_metadata",
+                "bad body",
+            );
+        };
+        let meta: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let uris: Vec<String> = meta["redirect_uris"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|u| u.as_str().map(str::to_owned))
+            .collect();
+        if uris.is_empty() || !uris.iter().all(|u| allowed_redirect(u)) {
+            return oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_redirect_uri",
+                "redirect_uris must be loopback http, https or an app's own scheme",
+            );
+        }
+        let name = client_name(&meta);
+        let id = random();
+        let mut grants = self.grants.lock().unwrap();
+        // shortcut: forget every registration past 256, which only a misbehaving host reaches.
+        if grants.clients.len() >= 256 {
+            grants.clients.clear();
+        }
+        grants.clients.insert(
+            id.clone(),
+            Client {
+                name: name.clone(),
+                redirect_uris: uris.clone(),
+            },
+        );
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        json_reply(
+            StatusCode::CREATED,
+            json!({
+                "client_id": id,
+                "client_id_issued_at": now,
+                "client_name": name,
+                "redirect_uris": uris,
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+            }),
+        )
+    }
+
+    /// A registered client, or one whose `client_id` is the URL of its metadata document.
+    async fn client(&self, id: &str) -> Result<Client, String> {
+        if let Some(c) = self.grants.lock().unwrap().clients.get(id) {
+            return Ok(c.clone());
+        }
+        if !id.starts_with("https://") {
+            return Err("ssoxy does not know this client_id; register it first".into());
+        }
+        let doc = async {
+            let resp = http_client()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(10))
+                .build()?
+                .get(id)
+                .header(header::ACCEPT, "application/json")
+                .send()
+                .await?
+                .error_for_status()?;
+            // shortcut: reads the whole document before checking its size; stream it if a host
+            // ever serves a large one.
+            resp.bytes().await
+        }
+        .await
+        .map_err(|e| format!("could not fetch the client's metadata document: {e}"))?;
+        let meta: Value = (doc.len() <= 64 * 1024)
+            .then(|| serde_json::from_slice(&doc).ok())
+            .flatten()
+            .ok_or("the client's metadata document is not JSON")?;
+        if meta["client_id"] != id {
+            return Err("the client's metadata document names another client_id".into());
+        }
+        let client = Client {
+            name: client_name(&meta),
+            redirect_uris: meta["redirect_uris"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|u| u.as_str().map(str::to_owned))
+                .filter(|u| allowed_redirect(u))
+                .collect(),
+        };
+        self.grants
+            .lock()
+            .unwrap()
+            .clients
+            .insert(id.to_owned(), client.clone());
+        Ok(client)
+    }
+
+    /// The authorization request: check it, then show the sign-in page.
+    async fn authorize(&self, base: &str, query: Option<&str>) -> Response<RespBody> {
+        let q: HashMap<String, String> =
+            url::form_urlencoded::parse(query.unwrap_or("").as_bytes())
+                .into_owned()
+                .collect();
+        let param = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+        let client_id = param("client_id").to_owned();
+        let client = match self.client(&client_id).await {
+            Ok(c) => c,
+            Err(why) => return error_page(&why),
+        };
+        let redirect_uri = match q.get("redirect_uri") {
+            Some(u) => u.clone(),
+            None if client.redirect_uris.len() == 1 => client.redirect_uris[0].clone(),
+            None => return error_page("the request has no redirect_uri"),
+        };
+        if !client
+            .redirect_uris
+            .iter()
+            .any(|r| same_redirect(r, &redirect_uri))
+        {
+            return error_page("redirect_uri is not one the client registered");
+        }
+        if param("response_type") != "code" {
+            return error_page("response_type must be code");
+        }
+        if param("code_challenge").is_empty() || param("code_challenge_method") != "S256" {
+            return error_page("the request needs PKCE with S256");
+        }
+        if q.get("resource").is_some_and(|r| !same_resource(r, base)) {
+            return error_page("resource names another server");
+        }
+        let id = random();
+        let page = Page {
+            client_id,
+            client,
+            redirect_uri,
+            challenge: param("code_challenge").to_owned(),
+            state: q.get("state").cloned(),
+            nonce: random(),
+            opened: Instant::now(),
+        };
+        let html = self.page(&id, &page, None);
+        let mut grants = self.grants.lock().unwrap();
+        grants.pages.retain(|_, p| p.opened.elapsed() < PAGE_TTL);
+        grants.pages.insert(id, page);
+        html
+    }
+
+    /// Whether the session is there, for the sign-in page's script, which asks every 2 seconds.
+    async fn session(&self, req: &Request<Incoming>) -> Response<RespBody> {
+        let id = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+            .find(|(k, _)| k == "id")
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_default();
+        // Only ssoxy's own page reads it, so another site cannot make ssoxy read the session.
+        let cross_site = req
+            .headers()
+            .get("sec-fetch-site")
+            .is_some_and(|v| v != "same-origin");
+        if cross_site || !self.grants.lock().unwrap().pages.contains_key(&id) {
+            return text(StatusCode::NOT_FOUND, "not found");
+        }
+        let out = self.probe().await;
+        json_reply(
+            StatusCode::OK,
+            json!({ "signed_in": out.is_none(), "message": out.unwrap_or_default() }),
+        )
+    }
+
+    /// The user's answer on the sign-in page: on Allow with the session there, a code for the host.
+    async fn consent(&self, base: &str, req: Request<Incoming>) -> Response<RespBody> {
+        // The form on ssoxy's own page, and nothing another site posts.
+        let ours = req
+            .headers()
+            .get(header::ORIGIN)
+            .is_some_and(|o| o.as_bytes() == base.as_bytes());
+        if !ours {
+            return text(
+                StatusCode::FORBIDDEN,
+                "ssoxy: this form only works on ssoxy's page",
+            );
+        }
+        let Some(body) = read(req, 16 * 1024).await else {
+            return text(StatusCode::BAD_REQUEST, "ssoxy: bad form");
+        };
+        let form: HashMap<String, String> =
+            url::form_urlencoded::parse(&body).into_owned().collect();
+        let field = |k: &str| form.get(k).map(String::as_str).unwrap_or("");
+        let page = {
+            let mut grants = self.grants.lock().unwrap();
+            match grants.pages.remove(field("id")) {
+                Some(p) if p.nonce == field("nonce") && p.opened.elapsed() < PAGE_TTL => p,
+                _ => {
+                    return error_page(
+                        "this sign-in page has expired; sign in from your MCP host again",
+                    );
+                }
+            }
+        };
+        let mut to = match Url::parse(&page.redirect_uri) {
+            Ok(u) => u,
+            Err(_) => return error_page("bad redirect_uri"),
+        };
+        if field("action") == "allow" {
+            if let Some(why) = self.probe().await {
+                let html = self.page(field("id"), &page, Some(&why));
+                self.grants
+                    .lock()
+                    .unwrap()
+                    .pages
+                    .insert(field("id").to_owned(), page);
+                return html;
+            }
+            let code = random();
+            let mut grants = self.grants.lock().unwrap();
+            grants.codes.retain(|_, c| c.issued.elapsed() < CODE_TTL);
+            grants.codes.insert(
+                code.clone(),
+                Code {
+                    client_id: page.client_id,
+                    redirect_uri: page.redirect_uri,
+                    challenge: page.challenge,
+                    issued: Instant::now(),
+                },
+            );
+            to.query_pairs_mut().append_pair("code", &code);
+        } else {
+            to.query_pairs_mut().append_pair("error", "access_denied");
+        }
+        if let Some(state) = &page.state {
+            to.query_pairs_mut().append_pair("state", state);
+        }
+        to.query_pairs_mut().append_pair("iss", base);
+        Response::builder()
+            .status(StatusCode::SEE_OTHER)
+            .header(header::LOCATION, to.as_str())
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(empty())
+            .unwrap()
+    }
+
+    async fn token(&self, base: &str, req: Request<Incoming>) -> Response<RespBody> {
+        let Some(body) = read(req, 16 * 1024).await else {
+            return oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "bad body");
+        };
+        let form: HashMap<String, String> =
+            url::form_urlencoded::parse(&body).into_owned().collect();
+        let field = |k: &str| form.get(k).map(String::as_str).unwrap_or("");
+        if form
+            .get("resource")
+            .is_some_and(|r| !same_resource(r, base))
+        {
+            return oauth_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_target",
+                "resource names another server",
+            );
+        }
+        let client_id = match field("grant_type") {
+            "authorization_code" => {
+                let code = self.grants.lock().unwrap().codes.remove(field("code"));
+                let Some(code) = code.filter(|c| {
+                    c.issued.elapsed() < CODE_TTL
+                        && c.client_id == field("client_id")
+                        && form
+                            .get("redirect_uri")
+                            .is_none_or(|u| *u == c.redirect_uri)
+                        && same(&s256(field("code_verifier")), &c.challenge)
+                }) else {
+                    return oauth_error(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_grant",
+                        "bad or expired code",
+                    );
+                };
+                code.client_id
+            }
+            "refresh_token" => {
+                // With the session out, the host must go through the sign-in page again.
+                if let Some(why) = self.signed_out.lock().unwrap().clone() {
+                    return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", &why);
+                }
+                let owner = self
+                    .grants
+                    .lock()
+                    .unwrap()
+                    .refresh
+                    .remove(field("refresh_token"));
+                match owner {
+                    Some(id) if id == field("client_id") || field("client_id").is_empty() => id,
+                    _ => {
+                        return oauth_error(
+                            StatusCode::BAD_REQUEST,
+                            "invalid_grant",
+                            "unknown refresh token",
+                        );
+                    }
+                }
+            }
+            _ => {
+                return oauth_error(
+                    StatusCode::BAD_REQUEST,
+                    "unsupported_grant_type",
+                    "authorization_code or refresh_token",
+                );
+            }
+        };
+        let (access, refresh) = (random(), random());
+        let mut grants = self.grants.lock().unwrap();
+        grants.access.retain(|_, until| *until > Instant::now());
+        grants
+            .access
+            .insert(access.clone(), Instant::now() + ACCESS_TTL);
+        grants.refresh.insert(refresh.clone(), client_id);
+        json_reply(
+            StatusCode::OK,
+            json!({
+                "access_token": access,
+                "token_type": "Bearer",
+                "expires_in": ACCESS_TTL.as_secs(),
+                "refresh_token": refresh,
+            }),
+        )
+    }
+
+    /// The MCP endpoint: with a valid token, the request goes to the remote server through the
+    /// proxy; without one, or with the session out, a 401 that sends the host to sign in.
+    async fn mcp(&self, base: &str, req: Request<Incoming>) -> Response<RespBody> {
+        let token = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim);
+        let valid = token.is_some_and(|t| {
+            let grants = self.grants.lock().unwrap();
+            grants
+                .access
+                .iter()
+                .any(|(k, until)| same(k, t) && *until > Instant::now())
+        });
+        if !valid {
+            let why = token.map(|_| "the token expired or ssoxy restarted; sign in again");
+            return challenge(base, why, None);
+        }
+        let (parts, body) = req.into_parts();
+        let Ok(body) = Limited::new(body, MAX_BODY).collect().await else {
+            return text(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "ssoxy: request body too large",
+            );
+        };
+        let body = body.to_bytes();
+        let mut headers = parts.headers;
+        for h in [
+            header::HOST,
+            header::AUTHORIZATION,
+            header::CONTENT_LENGTH,
+            header::CONNECTION,
+            header::TRANSFER_ENCODING,
+            header::UPGRADE,
+        ] {
+            headers.remove(h);
+        }
+        let mut waited = false;
+        loop {
+            let sent = self
+                .client
+                .request(parts.method.clone(), &self.proxy)
+                .headers(headers.clone())
+                .bearer_auth(&self.secret)
+                .body(body.clone())
+                .send()
+                .await;
+            let resp = match sent {
+                Ok(r) => r,
+                Err(e) => {
+                    let msg = format!("ssoxy: its proxy did not answer: {e}");
+                    return text(StatusCode::BAD_GATEWAY, &msg);
+                }
+            };
+            if !matches!(resp.status().as_u16(), 401 | 503) {
+                *self.signed_out.lock().unwrap() = None;
+                return streamed(resp);
+            }
+            let (status, resp_headers) = (resp.status(), resp.headers().clone());
+            let bytes = resp.bytes().await.unwrap_or_default();
+            let Some(why) = sign_in_message(&bytes) else {
+                return buffered(status, &resp_headers, bytes);
+            };
+            // As the bridge does: a read of the session due within 3 seconds may find a login
+            // that finished meanwhile.
+            let soon = resp_headers
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+                .filter(|s| *s <= 3);
+            if let (Some(s), false) = (soon, waited) {
+                waited = true;
+                tokio::time::sleep(Duration::from_secs(s)).await;
+                continue;
+            }
+            *self.signed_out.lock().unwrap() = Some(why.clone());
+            return challenge(base, Some(&why), Some(bytes));
+        }
+    }
+
+    /// Reads the session through the proxy. `None` when it works, else what the proxy said.
+    async fn probe(&self) -> Option<String> {
+        let sent = self
+            .client
+            .get(&self.proxy)
+            .bearer_auth(&self.secret)
+            // So that a login page in its place counts as signed out, and the proxy answers JSON.
+            .header(header::ACCEPT, "application/json")
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await;
+        let out = match sent {
+            Err(e) => Some(format!("ssoxy could not check the session: {e}")),
+            Ok(r) if !matches!(r.status().as_u16(), 401 | 503) => None,
+            Ok(r) => sign_in_message(&r.bytes().await.unwrap_or_default()),
+        };
+        *self.signed_out.lock().unwrap() = out.clone();
+        out
+    }
+
+    /// The sign-in page. `still` says why Allow did not go through.
+    fn page(&self, id: &str, page: &Page, still: Option<&str>) -> Response<RespBody> {
+        let nonce = random();
+        let to = Url::parse(&page.redirect_uri)
+            .ok()
+            .and_then(|u| {
+                u.host_str()
+                    .map(str::to_owned)
+                    .or(Some(u.scheme().to_owned()))
+            })
+            .unwrap_or_default();
+        let html = PAGE
+            .replace("{client}", &esc(&page.client.name))
+            .replace("{site}", &esc(&self.site))
+            .replace("{login}", &esc(self.login_url.as_str()))
+            .replace("{to}", &esc(&to))
+            .replace("{id}", &esc(id))
+            .replace("{form_nonce}", &esc(&page.nonce))
+            .replace("{still}", &esc(still.unwrap_or("")))
+            .replace("{script_nonce}", &nonce);
+        let csp = format!(
+            "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; \
+             connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+        );
+        Response::builder()
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(header::CONTENT_SECURITY_POLICY, csp)
+            .header(header::X_FRAME_OPTIONS, "DENY")
+            .header(header::REFERRER_POLICY, "no-referrer")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(full(html))
+            .unwrap()
+    }
+}
+
+/// The sign-in page. `{…}` are filled in, escaped.
+const PAGE: &str = r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sign in to {site} - ssoxy</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font:16px system-ui,sans-serif;max-width:36em;margin:3em auto;padding:0 1em;color:#222}
+button,a.button{font:inherit;padding:.5em 1.2em;margin-right:.5em;border-radius:6px;border:1px solid #888;background:#fff;color:#222;text-decoration:none;cursor:pointer}
+button.primary{background:#1a5fb4;border-color:#1a5fb4;color:#fff}.why{color:#a51d2d}.small{color:#555;font-size:.9em}</style></head>
+<body><h1>Sign in to {site}</h1>
+<p><b>{client}</b> wants to use the MCP server at {site} through ssoxy, with the session your browser has there.</p>
+<p class="why">{still}</p>
+<div id="checking"><p>Checking your session…</p></div>
+<div id="out" hidden><p>You are not signed in to {site} where ssoxy reads your session.</p>
+<p class="small" id="why"></p>
+<p><a class="button" href="{login}" target="_blank" rel="noopener noreferrer">Open the sign-in page</a></p>
+<p class="small">Sign in there. This page goes on by itself once ssoxy finds your session; with some browsers that takes up to half a minute.</p></div>
+<form id="in" hidden method="post" action="/authorize">
+<p>You are signed in to {site}.</p>
+<input type="hidden" name="id" value="{id}"><input type="hidden" name="nonce" value="{form_nonce}">
+<button class="primary" name="action" value="allow">Allow</button><button name="action" value="deny">Deny</button>
+<p class="small">Allow lets {client} use your session for {site} until you sign out there, and takes you back to {to}.</p></form>
+<script nonce="{script_nonce}">
+async function check() {
+  try {
+    const r = await fetch("/authorize/session?id={id}", {cache: "no-store"});
+    if (r.status === 404) { document.getElementById("checking").textContent = "This sign-in page has expired. Sign in from your MCP host again."; return; }
+    const s = await r.json();
+    document.getElementById("checking").hidden = true;
+    document.getElementById("out").hidden = s.signed_in;
+    document.getElementById("in").hidden = !s.signed_in;
+    document.getElementById("why").textContent = s.message;
+    if (s.signed_in) return;
+  } catch (e) {}
+  setTimeout(check, 2000);
+}
+check();
+</script></body></html>
+"#;
+
+/// The message of ssoxy's own answer that asks for a sign-in, as the proxy sends it.
+fn sign_in_message(body: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let ours = ["session_expired", "session_unreadable", "screen_declined"];
+    ours.contains(&v["error"].as_str()?)
+        .then(|| v["message"].as_str().unwrap_or_default().to_owned())
+}
+
+/// The 401 that points the host at ssoxy's metadata (RFC 9728 §5.1). With `why`, the host had a
+/// token, which no longer works.
+fn challenge(base: &str, why: Option<&str>, body: Option<Bytes>) -> Response<RespBody> {
+    let mut value =
+        format!(r#"Bearer resource_metadata="{base}/.well-known/oauth-protected-resource/mcp""#);
+    if let Some(why) = why {
+        // A quoted-string of visible ASCII.
+        let why: String = why
+            .chars()
+            .map(|c| {
+                if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
+                    c
+                } else {
+                    '\''
+                }
+            })
+            .collect();
+        value.push_str(&format!(
+            r#", error="invalid_token", error_description="{why}""#
+        ));
+    }
+    let body = body.unwrap_or_else(|| {
+        let msg = why.unwrap_or("sign in through your MCP host");
+        Bytes::from(
+            json!({ "error": "unauthorized", "message": format!("ssoxy: {msg}") }).to_string(),
+        )
+    });
+    Response::builder()
+        .status(StatusCode::UNAUTHORIZED)
+        .header(header::WWW_AUTHENTICATE, value)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(full(body))
+        .unwrap()
+}
+
+fn streamed(resp: reqwest::Response) -> Response<RespBody> {
+    let mut out = Response::builder().status(resp.status());
+    for (k, v) in resp.headers() {
+        if !matches!(*k, header::CONNECTION | header::TRANSFER_ENCODING) {
+            out = out.header(k, v);
+        }
+    }
+    let body = resp
+        .bytes_stream()
+        .map_ok(Frame::data)
+        .map_err(|e| -> BoxErr { Box::new(e) });
+    out.body(BodyExt::boxed(StreamBody::new(body))).unwrap()
+}
+
+fn buffered(status: StatusCode, headers: &HeaderMap, body: Bytes) -> Response<RespBody> {
+    let mut out = Response::builder().status(status);
+    for (k, v) in headers {
+        if !matches!(
+            *k,
+            header::CONNECTION | header::TRANSFER_ENCODING | header::CONTENT_LENGTH
+        ) {
+            out = out.header(k, v);
+        }
+    }
+    out.body(full(body)).unwrap()
+}
+
+/// A redirect URI ssoxy hands a code to: loopback `http` (RFC 8252 §7.3), `https`, or an app's
+/// own scheme (§7.1), such as `cursor://`. PKCE keeps a code that lands elsewhere useless.
+fn allowed_redirect(uri: &str) -> bool {
+    let Ok(u) = Url::parse(uri) else {
+        return false;
+    };
+    let scheme_ok = match u.scheme() {
+        "http" => loopback(&u),
+        "javascript" | "data" | "file" | "blob" | "about" | "vbscript" | "ws" | "wss" => false,
+        _ => true,
+    };
+    scheme_ok && u.fragment().is_none()
+}
+
+fn loopback(u: &Url) -> bool {
+    match u.host() {
+        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// Exact, but for a loopback redirect's port, which a native app picks when it listens (RFC 8252
+/// §7.3).
+fn same_redirect(registered: &str, given: &str) -> bool {
+    if registered == given {
+        return true;
+    }
+    match (Url::parse(registered), Url::parse(given)) {
+        (Ok(mut a), Ok(mut b)) if a.scheme() == "http" && loopback(&a) && loopback(&b) => {
+            let _ = (a.set_port(None), b.set_port(None));
+            a == b
+        }
+        _ => false,
+    }
+}
+
+/// Whether `resource` names this endpoint, with or without a trailing slash.
+fn same_resource(resource: &str, base: &str) -> bool {
+    resource.trim_end_matches('/') == format!("{base}/mcp")
+}
+
+fn client_name(meta: &Value) -> String {
+    let name = meta["client_name"].as_str().unwrap_or("An MCP client");
+    name.chars().take(80).collect()
+}
+
+/// PKCE's S256: BASE64URL(SHA256(verifier)).
+fn s256(verifier: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+}
+
+/// 256 random bits, URL-safe.
+fn random() -> String {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).expect("OS RNG");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+}
+
+/// Constant-time comparison, as the proxy's for its secret.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+async fn read(req: Request<Incoming>, limit: usize) -> Option<Bytes> {
+    Some(
+        Limited::new(req.into_body(), limit)
+            .collect()
+            .await
+            .ok()?
+            .to_bytes(),
+    )
+}
+
+fn full(body: impl Into<Bytes>) -> RespBody {
+    Full::new(body.into()).map_err(|e| match e {}).boxed()
+}
+
+fn empty() -> RespBody {
+    full(Bytes::new())
+}
+
+fn text(status: StatusCode, msg: &str) -> Response<RespBody> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(full(format!("{msg}\n")))
+        .unwrap()
+}
+
+fn json_reply(status: StatusCode, v: Value) -> Response<RespBody> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(full(v.to_string()))
+        .unwrap()
+}
+
+fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response<RespBody> {
+    json_reply(
+        status,
+        json!({ "error": error, "error_description": description }),
+    )
+}
+
+fn error_page(why: &str) -> Response<RespBody> {
+    let html = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>ssoxy</title><h1>ssoxy can't sign in \
+         this client</h1><p>{}</p>",
+        esc(why)
+    );
+    Response::builder()
+        .status(StatusCode::BAD_REQUEST)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CONTENT_SECURITY_POLICY, "default-src 'none'")
+        .body(full(html))
+        .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn s256_matches_rfc_7636_appendix_b() {
+        assert_eq!(
+            s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn redirects_go_to_loopback_https_or_an_app() {
+        for ok in [
+            "http://127.0.0.1:33418/",
+            "http://localhost:5173/callback",
+            "http://[::1]:9/cb",
+            "https://vscode.dev/redirect",
+            "cursor://anysphere.cursor-mcp/oauth/callback",
+        ] {
+            assert!(allowed_redirect(ok), "{ok}");
+        }
+        for bad in [
+            "http://evil.example/cb",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "https://a.example/cb#frag",
+            "not a url",
+        ] {
+            assert!(!allowed_redirect(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_loopback_redirect_may_change_its_port_only() {
+        assert!(same_redirect(
+            "http://localhost:1/cb",
+            "http://localhost:2/cb"
+        ));
+        assert!(!same_redirect(
+            "http://localhost:1/cb",
+            "http://localhost:2/other"
+        ));
+        assert!(!same_redirect(
+            "https://a.example/cb",
+            "https://a.example:444/cb"
+        ));
+        assert!(!same_redirect(
+            "http://localhost:1/cb",
+            "http://127.0.0.1:1/cb"
+        ));
+    }
+
+    #[test]
+    fn only_ssoxy_s_own_sign_in_answers_send_the_host_to_sign_in() {
+        let expired = br#"{"error":"session_expired","message":"ssoxy: log in"}"#;
+        assert_eq!(sign_in_message(expired).as_deref(), Some("ssoxy: log in"));
+        assert_eq!(sign_in_message(br#"{"error":"invalid_token"}"#), None);
+        assert_eq!(sign_in_message(b"log in"), None);
+    }
+}

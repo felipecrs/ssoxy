@@ -22,6 +22,10 @@ enum Command {
     /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
     /// its site attached to every request.
     Mcp(McpCmd),
+    /// Experimental: serve the remote MCP server at URL over HTTP on 127.0.0.1, for MCP hosts that
+    /// connect to a URL. Hosts sign in through ssoxy's own OAuth page. See docs/adr/0014. Hidden.
+    #[command(hide = true)]
+    Serve(ServeCmd),
     /// Print the names (never values) of the cookies the browser would send to TARGET.
     Cookies(SourceArgs),
     /// Answer to another name, such as `teamcity`, and run that command through ssoxy when started
@@ -45,6 +49,15 @@ struct Store {
     /// one counts): then it reads that profile.
     #[arg(long)]
     profile: Option<String>,
+}
+
+/// `serve` plus the cookie-database method's own flags.
+#[derive(Args, Debug)]
+struct ServeCmd {
+    #[command(flatten)]
+    serve: ssoxy_core::serve::ServeArgs,
+    #[command(flatten)]
+    store: Store,
 }
 
 /// `run` plus the cookie-database method's own flags.
@@ -93,6 +106,14 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 store: cmd.store,
             }),
         }),
+        Command::Serve(cmd) => {
+            let source = Arc::new(RookieSource::new(SourceArgs {
+                target: cmd.serve.url.clone(),
+                browser: cmd.store.browser,
+                profile: cmd.store.profile,
+            }));
+            runtime()?.block_on(ssoxy_core::serve::serve(cmd.serve, source))
+        }
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), |args| {
             Cli::try_parse_from(args).map(drop)
         }),
