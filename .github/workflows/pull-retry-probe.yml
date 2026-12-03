@@ -22,7 +22,7 @@ jobs:
       - run: |
           sudo systemctl stop docker docker.socket
           config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
-          echo "$config" | jq '. + {"data-root": "/mnt/docker"}' | sudo tee /etc/docker/daemon.json
+          echo "$config" | jq '. + {"data-root": "/mnt/docker", "insecure-registries": ["localhost:5000"]}' | sudo tee /etc/docker/daemon.json
           sudo systemctl start docker
           docker version --format 'Docker {{.Server.Version}}'
           docker info --format '{{.Driver}} {{.DriverStatus}}'
