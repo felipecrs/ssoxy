@@ -183,9 +183,10 @@ What can still see the copy during the moment it sits on the clipboard:
 ssoxy has the operating system check the site's TLS certificate (rustls with
 [rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier): the Windows and
 macOS certificate APIs, or the system CA bundle on Linux), so a corporate TLS-inspection proxy
-that installs its own CA keeps working. It honours `HTTPS_PROXY` and `NO_PROXY`, and on Windows the
-proxy set in Settings; [company machines](docs/company-machines.md#proxies-and-tls-inspection) lists
-what it doesn't support.
+that installs its own CA keeps working. It honours `HTTPS_PROXY` and `NO_PROXY`, and the proxy set
+in Windows Settings or macOS System Settings;
+[company machines](docs/company-machines.md#proxies-and-tls-inspection) lists what it doesn't
+support.
 
 ## Windows App-Bound Encryption
 

@@ -6,22 +6,26 @@ method still works and what to ask IT for, with the setting ready to paste. When
 the problem, `ssoxy-extension install` and `ssoxy-extension run` also name the policy and the change
 IT would make.
 
-| Situation | Works without IT | Ask IT for |
-|---|---|---|
-| [No administrator rights](#no-administrator-rights) | Every method installs and runs per user | macOS: the Accessibility permission for `ssoxy-ui` and `ssoxy-capture` |
-| [Managed Chrome or Edge](#managed-chrome-and-edge) | Depends on the policies; `install` names them | The policy change it prints |
-| [Security software](#security-software) | `ssoxy-extension`, `ssoxy-cookies` (release build) | An exception, if it flags `ssoxy-devtools`, `ssoxy-browser` or the `app-bound` build |
-| [Application control](#applocker-and-app-control-for-business) | Nothing it blocks | ssoxy in Program Files, or a hash rule |
-| [Proxy and TLS inspection](#proxies-and-tls-inspection) | Windows' manual proxy, `HTTPS_PROXY` everywhere, the company CA | A local proxy for NTLM or Kerberos proxy sign-in |
-| [Firefox](#firefox) | Not supported yet | |
+| | [Windows](#windows) | [macOS](#macos) | [Linux](#linux) |
+|---|---|---|---|
+| Install and run without administrator rights | Yes | Yes | Yes, unless the home folder is mounted `noexec` |
+| [Browser policies](#managed-chrome-and-edge) ssoxy reads | The registry, machine and user | Configuration profiles, device and user | JSON files under `/etc`, the Chromium snap's included |
+| `ssoxy-cookies` with Chrome or Edge | Not the release build: [App-Bound Encryption](#app-bound-encryption) | After you allow it in a [Keychain](#keychain) dialog | In the desktop session that unlocked the [keyring](#the-keyring), or with no keyring at all |
+| What can stop ssoxy | [AppLocker or App Control](#applocker-and-app-control-for-business), [security software](#remote-debugging-and-security-software) | [Gatekeeper](#downloads-and-gatekeeper), for a download from a browser | [`noexec` mounts](#noexec-mounts), [the Chromium snap's sandbox](#snap-and-flatpak-browsers), [SELinux confined users](#apparmor-and-selinux) |
+| Ask IT for | The policy change `install` prints, ssoxy in Program Files or a hash rule | The policy change `install` prints, [Accessibility](#accessibility-and-other-privacy-permissions) for `ssoxy-ui` and `ssoxy-capture` | The policy change `install` prints, and root once for the [Chromium snap](#snap-and-flatpak-browsers) |
+| [Proxy](#proxies-and-tls-inspection) | The variables, or the manual proxy in Settings | The variables, or the proxy in System Settings | The variables |
+| Company CA for TLS inspection | The Windows certificate store | The System keychain | The CA bundle |
+
+ssoxy doesn't support [Firefox](#firefox) yet.
 
 ## No administrator rights
 
 mise installs ssoxy in your home folder, and a release archive can go there too. No method needs
 administrator rights to run.
 
-- `ssoxy-cookies` reads the cookie store of any supported browser on Linux and macOS. On Windows,
-  Chrome and Edge encrypt cookies with App-Bound Encryption, which the release build can't read
+- `ssoxy-cookies` reads the cookie store of any supported browser on Linux and macOS, with the key
+  in your [Keychain](#keychain) or [keyring](#the-keyring). On Windows, Chrome and Edge encrypt
+  cookies with App-Bound Encryption, which the release build can't read
   (see [App-Bound Encryption](#app-bound-encryption)), so use `ssoxy-extension` with them.
 - `ssoxy-extension install` registers its native messaging host for your user only (`HKCU` on
   Windows, the browser's data folder in your home on macOS and Linux). Loading the extension
@@ -30,19 +34,36 @@ administrator rights to run.
   which you turn on yourself at `chrome://inspect/#remote-debugging` unless a policy forbids it.
   `--devtools dedicated` starts a browser profile of its own.
 - `ssoxy-ui` and `ssoxy-capture` need the Accessibility permission on macOS for the app that runs
-  them. Granting it there takes an administrator. IT can grant it with a Privacy Preferences Policy
-  Control profile for that app's bundle ID and the `Accessibility` service
-  ([Apple](https://support.apple.com/guide/deployment/privacy-preferences-policy-control-payload-dep38df53c2a/web)).
+  them. Granting it there takes an administrator, or IT with a profile
+  ([below](#accessibility-and-other-privacy-permissions)).
 
 ## Managed Chrome and Edge
 
 `chrome://policy` (`edge://policy` in Edge) lists every policy in force. ssoxy reads the ones that
-matter from where IT puts them: `HKLM` and `HKCU\SOFTWARE\Policies\<vendor>` on Windows,
-`/Library/Managed Preferences` on macOS, and `/etc/opt/chrome/policies/managed`,
-`/etc/opt/edge/policies/managed`, `/etc/chromium/policies/managed` or
-`/etc/brave/policies/managed` on Linux. Policies the browser fetches from a cloud console (Chrome
-Enterprise Core, the Microsoft Edge management service) never reach those places. ssoxy can't see
-them, but `chrome://policy` can.
+matter from where IT puts them
+([Chrome](https://support.google.com/chrome/a/answer/9037717),
+[Edge](https://learn.microsoft.com/en-us/deployedge/configure-microsoft-edge)):
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| Where | `HKLM` and `HKCU\SOFTWARE\Policies\<vendor>`, from Group Policy or Intune | `/Library/Managed Preferences/<bundle ID>.plist` for the device and `/Library/Managed Preferences/<user>/<bundle ID>.plist` for one user, from the MDM's configuration profiles | `/etc/opt/chrome/policies/managed`, `/etc/opt/edge/policies/managed`, `/etc/brave/policies/managed` and `/etc/chromium/policies/managed`. The Chromium snap reads `/etc/chromium-browser/policies/managed` and `/var/snap/chromium/current/policies/managed` instead, and Flatpak browsers only [an extension point](#snap-and-flatpak-browsers) |
+| When both set a policy | The machine's wins | The user's wins: Chrome takes the value macOS gives it ([source](https://chromium.googlesource.com/chromium/src/+/main/components/policy/core/common/policy_loader_mac.mm)), which is the user's (checked on macOS 26) | The file whose name sorts last wins ([source](https://chromium.googlesource.com/chromium/src/+/main/components/policy/core/common/config_dir_policy_loader.cc)) |
+
+The bundle IDs are `com.google.Chrome`, `com.microsoft.Edge`, `com.brave.Browser` and
+`org.chromium.Chromium`. CI checks this on Linux and macOS: it sets the policies below as IT would,
+machine-wide and on macOS for one user too, then checks that ssoxy names each one and that Chrome
+does what ssoxy says.
+
+Policies the browser fetches from a cloud console never reach those places:
+
+- Chrome Enterprise Core: IT enrolls Chrome with a token, in the `CloudManagementEnrollmentToken`
+  policy or a `CloudManagementEnrollmentToken` file in `/Library/Google/Chrome` on macOS and
+  `/etc/opt/chrome/policies/enrollment` on Linux
+  ([Google](https://support.google.com/chrome/a/answer/9301891)). ssoxy finds the token and says
+  that `chrome://policy` has the rest.
+- The Microsoft Edge management service: Edge fetches its policies once a work account signs in
+  ([Microsoft](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-management-service)),
+  with nothing on disk for ssoxy to find. Check `edge://policy`.
 
 ### The extension method
 
@@ -125,10 +146,16 @@ An administrator registers ssoxy there:
 ssoxy-extension install --browser chrome --system
 ```
 
-It writes the host manifest to `C:\Program Files\ssoxy\<browser>\NativeMessagingHosts` with a key
-under `HKLM\SOFTWARE\<vendor>\NativeMessagingHosts` on Windows, and to the browser's folder under
-`/Library` on macOS or `/etc` on Linux. Install `ssoxy-extension` itself somewhere every user can
-read and no user can write, such as `C:\Program Files\ssoxy`: the manifest starts whatever file it
+It writes the host manifest here:
+
+| Browser | Windows | macOS | Linux |
+|---|---|---|---|
+| Chrome | `C:\Program Files\ssoxy\chrome\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts` | `/Library/Google/Chrome/NativeMessagingHosts` | `/etc/opt/chrome/native-messaging-hosts` |
+| Edge | `C:\Program Files\ssoxy\edge\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Microsoft\Edge\NativeMessagingHosts` | `/Library/Microsoft/Edge/NativeMessagingHosts` | `/etc/opt/edge/native-messaging-hosts` |
+| Chromium, Brave | `C:\Program Files\ssoxy\<browser>\NativeMessagingHosts`, and a key under `HKLM\SOFTWARE\Chromium\NativeMessagingHosts` | `/Library/Application Support/Chromium/NativeMessagingHosts` | `/etc/chromium/native-messaging-hosts`, which the Chromium snap reads too |
+
+Install `ssoxy-extension` itself somewhere every user can read and no user can write, such as
+`C:\Program Files\ssoxy`, `/usr/local/bin` or `/opt/ssoxy`: the manifest starts whatever file it
 names, and `install --system` warns when that file is in a home folder. Each user still loads the
 extension and runs `ssoxy-extension install --browser chrome` for the extension's files.
 `ssoxy-extension uninstall --browser chrome --system` removes the registration.
@@ -186,7 +213,7 @@ Two things don't follow it yet:
 
 Under `UserDataDir`, use `ssoxy-extension`.
 
-## Security software
+## Windows
 
 ### App-Bound Encryption
 
@@ -219,20 +246,7 @@ turn on
 Microsoft Defender for Endpoint's detection rules, or other security products. Ask the security team before running the
 `app-bound` build on a company machine, or use `ssoxy-extension`.
 
-### Remote debugging
-
-`ssoxy-devtools --devtools dedicated` and the policy check of `ssoxy-devtools` and `ssoxy-browser`
-start the browser with `--user-data-dir` and `--remote-debugging-pipe`. Infostealers use the same
-switches to take cookies, so Chrome restricts them
-([Chrome](https://developer.chrome.com/blog/remote-debugging-port)) and endpoint products look for
-them, such as Elastic's
-[prebuilt rule](https://www.elastic.co/docs/reference/security/prebuilt-rules/rules/cross-platform/credential_access_cookies_chromium_browsers_debugging)
-and Microsoft's
-[hunting queries](https://techcommunity.microsoft.com/blog/microsoft-defender-experts/post-breach-browser-abuse-a-new-frontier-for-threat-actors/4445722).
-Expect an alert, or a blocked browser, where the security team runs such rules. `ssoxy-extension`
-and `ssoxy-cookies` start no browser with those switches.
-
-## AppLocker and App Control for Business
+### AppLocker and App Control for Business
 
 AppLocker's default rules let standard users run programs only from `C:\Windows` and
 `C:\Program Files`
@@ -254,37 +268,207 @@ carry no Authenticode signature, so a publisher rule can't match them. Ask IT fo
   `New-CIPolicy -ScanPath <folder> -Level Hash -UserPEs -FilePath ssoxy.xml`
   ([Microsoft](https://learn.microsoft.com/en-us/powershell/module/configci/new-cipolicy)).
 
+## macOS
+
+### Downloads and Gatekeeper
+
+ssoxy's macOS binaries are signed ad hoc, without a Developer ID, and aren't notarized, so
+Gatekeeper rejects them (`spctl --assess` says `rejected`). Outside the App Store, macOS runs only
+software signed with a Developer ID and notarized by Apple under its default Gatekeeper settings
+([Apple](https://support.apple.com/guide/security/app-code-signing-process-sec3ad8e6e53/web)), and
+it checks a file the first time it opens it while the file carries the `com.apple.quarantine`
+attribute ([Apple](https://help.apple.com/xcode/mac/current/en.lproj/dev1cc22a95c.html)).
+
+Measured on a hosted macOS 26.7 runner with the v0.5.0 release:
+
+| How the binary got there | `com.apple.quarantine` |
+|---|---|
+| `mise install` | No |
+| `gh release download`, or `curl`, then `tar -xzf` | No |
+| An archive with the attribute, as a browser saves it, then `tar -xzf` in Terminal | Yes, on every file extracted, and on copies made with `cp` |
+
+So install with mise, or download with `curl`. For an archive a browser saved, clear the attribute
+before the first run, which needs no administrator rights:
+
+```sh
+xattr -d com.apple.quarantine ssoxy-*
+```
+
+The runner has System Integrity Protection off, and there the quarantined binary still ran, so what
+Gatekeeper shows on a Mac as shipped wasn't tested. Signing with a Developer ID and notarizing would
+let Gatekeeper accept the binaries; that is the maintainer's decision. A notarization ticket can't be
+stapled to a bare binary, so Gatekeeper would look it up online
+([Apple](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)).
+
+### Accessibility and other privacy permissions
+
+`ssoxy-ui` and `ssoxy-capture` read and drive the browser window through the Accessibility API.
+macOS grants that to the app that starts them, such as Terminal, and only in System Settings
+([Apple](https://support.apple.com/guide/security/controlling-app-access-to-files-secddd1d86a6/web)),
+which takes an administrator. IT can grant it with a Privacy Preferences Policy Control payload
+([Apple](https://support.apple.com/guide/deployment/privacy-preferences-policy-control-payload-dep38df53c2a/web)):
+
+- Service `Accessibility`, `Authorization` `Allow`.
+- `Identifier`: the terminal app's bundle ID (`com.apple.Terminal`, `com.googlecode.iterm2`), with
+  `IdentifierType` `bundleID` and the `CodeRequirement` that `codesign -dr - <app>` prints. That
+  survives ssoxy upgrades.
+- To run ssoxy from no app, such as a launch agent, the payload names the binary's path instead.
+  ssoxy's ad hoc signature makes its code requirement a hash of the build (`cdhash H"…"`), so each
+  release needs a new payload.
+
+macOS 27 deprecates the payload's `Accessibility` key in favour of the `Privacy` key of the
+declarative `com.apple.configuration.app.settings` configuration, and lets the user change what the
+payload set
+([Apple](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.TCC.configuration-profile-policy.yaml)).
+
+No method needs Full Disk Access. It covers other apps' data, such as Mail, Messages and Safari
+([Apple](https://support.apple.com/guide/mac-help/change-privacy-security-settings-on-mac-mchl211c911f/mac)),
+and ssoxy reads only the profile folders of Chromium browsers in `~/Library/Application Support`.
+
+### Keychain
+
+Chrome and the other Chromium browsers on macOS encrypt cookies with a key they keep in the login
+keychain, under `Chrome Safe Storage` for Chrome
+([source](https://chromium.googlesource.com/chromium/src/+/main/components/os_crypt/common/keychain_password_mac.mm)).
+`ssoxy-cookies` reads it through macOS' `security` tool, so macOS asks for the login password to
+let `security` use it. **Allow** covers one read; **Always Allow** lasts across ssoxy updates but
+lets any program running as you read that key
+([Supported browsers](../README.md#supported-browsers),
+[SECURITY.md](../SECURITY.md#macos-keychain-prompts)).
+
+On a hosted macOS 26.7 runner with Chrome 158, the read brought up that dialog, and with no one to
+answer it `ssoxy-cookies` gave up after its deadline with `cookie extraction stopped because its
+deadline expired`, as it did with the login keychain locked. So over SSH, or where no one is at the
+screen, use `ssoxy-extension`. IT can't answer the dialog ahead of time: Privacy Preferences Policy
+Control has no service for keychain items
+([Apple](https://developer.apple.com/documentation/devicemanagement/privacypreferencespolicycontrol/services-data.dictionary)).
+
+## Linux
+
+### Snap and Flatpak browsers
+
+Ubuntu installs Chromium as a snap, and Flathub offers Chromium, Chrome, Edge and Brave as
+Flatpaks. Both run the browser in a sandbox, which changes where it looks for policies and for the
+extension's host, and what the host may do. `ssoxy-cookies` reads their profiles like any other.
+With Chromium 158 from the Snap Store and from Flathub, on an Ubuntu 26.04 runner:
+
+| | Chromium snap | Chromium Flatpak |
+|---|---|---|
+| Policies | `/etc/chromium-browser/policies/managed` and `/var/snap/chromium/current/policies/managed`, which ssoxy reads | Only from inside the app, `/app/chromium/extensions/policies` ([Flathub](https://github.com/flathub/org.chromium.Chromium/blob/master/patches/chromium/flatpak-Adjust-paths-for-the-sandbox.patch)), which ssoxy doesn't read: check `chrome://policy` |
+| Host manifest | Only machine-wide, in `/etc/chromium/native-messaging-hosts` | `~/.var/app/org.chromium.Chromium/config/chromium/NativeMessagingHosts`, which `install` writes when the Flatpak is installed |
+| Host program and extension folder | Only in a folder of your home that isn't hidden, in files you own: not mise's `~/.local/share/mise`, `install`'s `~/.local/share/ssoxy/extension`, `/usr/local/bin` or `/opt` | Anywhere in your home |
+| The host runs | Confined by the snap's AppArmor profile, and listens in `/run/user/<uid>/snap.chromium` | In the sandbox, and listens in the app's runtime folder, `/run/user/<uid>/.flatpak/<app ID>/xdg-run` |
+
+`ssoxy-extension run` looks for the host in both runtime folders. For the Chromium snap, copy
+`ssoxy-extension` and the extension out of the hidden folders, register the copy for every user,
+and load the extension from `~/ssoxy/extension`:
+
+```sh
+mkdir -p ~/ssoxy
+cp "$(mise which ssoxy-extension)" ~/ssoxy/
+~/ssoxy/ssoxy-extension install --browser chromium
+cp -r ~/.local/share/ssoxy/extension ~/ssoxy/
+sudo ~/ssoxy/ssoxy-extension install --system --browser chromium
+```
+
+Do it again after each ssoxy update. Since the snap runs only files the user owns, that host serves
+only you. Flathub's Chrome, Edge and Brave weren't tested.
+
+### The keyring
+
+Chrome on Linux keeps its cookie key in the desktop's keyring, through the Secret Service (GNOME
+Keyring) or KWallet, and uses a fixed key when it finds neither
+([Chromium](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/password_storage.md)).
+`ssoxy-cookies` asks the same keyring, so it needs the session Chrome stored the key in. On an
+Ubuntu 26.04 runner:
+
+| Chrome stored its key | ssoxy ran | Result |
+|---|---|---|
+| Nowhere: no keyring, as on a headless machine | Anywhere | Read the cookies |
+| In GNOME Keyring, unlocked | In the same desktop session | Read the cookies |
+| In GNOME Keyring | Without that session (no Secret Service), as over SSH or from cron | `could not decrypt the cookies`, exit 70, with `Secret Service search returned no matching items` under `Checked:` |
+
+So on a locked-down or headless machine, use `ssoxy-extension`, which gets the cookies from the
+browser itself. KWallet wasn't tested.
+
+### `noexec` mounts
+
+A home folder mounted `noexec` stops every program in it from running
+([mount(8)](https://man7.org/linux/man-pages/man8/mount.8.html)), and mise installs ssoxy there.
+On an Ubuntu 26.04 runner, a release binary copied to a `noexec` mount failed with `Permission
+denied` (exit 126); the browser can't start the extension's host from there either. Ask IT to put
+ssoxy in `/usr/local/bin` or `/opt/ssoxy`, and register the extension's host
+[machine-wide](#a-machine-wide-native-messaging-host). If you can write to a folder on a mount
+that allows running programs, point mise there with `MISE_DATA_DIR`. ssoxy runs nothing from the
+temporary folder, so a `noexec` `/tmp` doesn't matter.
+
+### AppArmor and SELinux
+
+Ubuntu 23.10 and later let a program create user namespaces only when an AppArmor profile allows
+it. For Chrome, Edge, Brave and Chromium, Ubuntu ships profiles that grant that and restrict nothing
+(`flags=(unconfined)`)
+([Ubuntu](https://ubuntu.com/blog/ubuntu-23-10-restricted-unprivileged-user-namespaces),
+[AppArmor](https://gitlab.com/apparmor/apparmor/-/blob/master/profiles/apparmor.d/chrome)). ssoxy
+needs no namespaces, and a browser installed from its package starts the extension's host without
+restrictions: CI runs the host through Chrome on an Ubuntu runner with those profiles loaded. Only
+the Chromium snap confines it ([above](#snap-and-flatpak-browsers)).
+
+SELinux wasn't tested. Red Hat maps every user to the unconfined SELinux user by default, whose
+programs SELinux leaves to the usual Linux permissions. IT can map users to confined ones instead:
+`guest_t` has no network, `xguest_t` reaches the network only through web browsers, and turning off
+the `user_exec_content`, `staff_exec_content`, `guest_exec_content` or `xguest_exec_content`
+boolean stops that user from running programs in their home folder and `/tmp`, as `noexec` does
+([Red Hat](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/using_selinux/managing-confined-and-unconfined-users_using-selinux)).
+
+## Remote debugging and security software
+
+`ssoxy-devtools --devtools dedicated` and the policy check of `ssoxy-devtools` and `ssoxy-browser`
+start the browser with `--user-data-dir` and `--remote-debugging-pipe`. Infostealers use the same
+switches to take cookies, so Chrome restricts them
+([Chrome](https://developer.chrome.com/blog/remote-debugging-port)) and endpoint products look for
+them, such as Elastic's
+[prebuilt rule](https://www.elastic.co/docs/reference/security/prebuilt-rules/rules/cross-platform/credential_access_cookies_chromium_browsers_debugging)
+and Microsoft's
+[hunting queries](https://techcommunity.microsoft.com/blog/microsoft-defender-experts/post-breach-browser-abuse-a-new-frontier-for-threat-actors/4445722).
+Expect an alert, or a blocked browser, where the security team runs such rules. `ssoxy-extension`
+and `ssoxy-cookies` start no browser with those switches.
+
 ## Proxies and TLS inspection
 
-ssoxy's own requests to the site go through:
+ssoxy's own requests to the site go through a proxy from these places, the variables winning:
 
-- `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, upper or lower case, on every platform
-  ([reqwest](https://docs.rs/reqwest/0.13.5/reqwest/#proxies)). They win over the system settings.
-- On Windows, the manual proxy in Settings (`ProxyEnable`, `ProxyServer` and `ProxyOverride` under
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`) when no variable is set.
-- On macOS, only the variables for now: the system proxy reader ssoxy builds on skips the bypass
-  list, so it would send internal sites to the proxy.
-  <!-- TODO: read the macOS system proxy too once https://github.com/hyperium/hyper-util/pull/349 is merged and released. -->
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, upper or lower case ([reqwest](https://docs.rs/reqwest/0.13.5/reqwest/#proxies)) | Yes | Yes | Yes |
+| The system's proxy | The manual proxy in Settings: `ProxyEnable`, `ProxyServer` and `ProxyOverride` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` | The HTTP and HTTPS proxies in System Settings > Network > Details > Proxies, with **Bypass proxy settings for these hosts & domains** and **Exclude simple hostnames** | None: ssoxy doesn't read GNOME's or KDE's proxy settings, only the variables, which IT often sets in `/etc/environment` |
+| Not read | A `ProxyServer` with one proxy per protocol (`http=…;https=…`), and the `<local>` bypass entry | The SOCKS proxy | |
+
+Loopback addresses always go direct. CI sets a proxy with a bypass list in Windows' and macOS'
+settings and checks that a site goes through it and one on the list doesn't.
 
 What ssoxy doesn't do:
 
-- PAC files and WPAD. If the company configures the proxy with a script, ask IT for the proxy's
-  address, or read it from the script, and set `HTTPS_PROXY`.
+- PAC files and WPAD (Windows' **Use setup script**, macOS' **Automatic proxy configuration**). If
+  the company configures the proxy with a script, ask IT for the proxy's address, or read it from
+  the script, and set `HTTPS_PROXY`.
 - NTLM or Kerberos sign-in to the proxy. A proxy that wants a user name and password in plain
   `Basic` takes them in the variable (`http://user:password@proxy:8080`). For Windows sign-in, run a
   local proxy that does it, such as [Px](https://github.com/genotrance/px), and point
   `HTTPS_PROXY` at it.
-- A Windows `ProxyServer` with one proxy per protocol (`http=…;https=…`), and the `<local>` entry
-  in the bypass list, which Windows uses to skip single-label names and its own machine. Set
+- Windows' `<local>` bypass entry, which skips single-label names and the machine itself. Set
   `NO_PROXY=localhost,127.0.0.1,::1` and list such hosts in it, or set `HTTPS_PROXY`.
   <!-- TODO: drop the <local> advice once https://github.com/hyperium/hyper-util/pull/280 is merged and released (https://github.com/seanmonstar/reqwest/issues/2873). -->
 
 TLS inspection works when the company's CA is where the operating system keeps trusted
-certificates: the Windows certificate store, the macOS keychain, or Linux's CA bundle, which
-`SSL_CERT_FILE` and `SSL_CERT_DIR` can point elsewhere
-([rustls-native-certs](https://docs.rs/rustls-native-certs/0.8.5/rustls_native_certs/fn.load_native_certs.html)).
-CI checks each: a site signed by a new CA fails, then works once the CA is installed, and Windows'
-proxy setting and its bypass list are honored.
+certificates:
+
+| Windows | macOS | Linux |
+|---|---|---|
+| The certificate store, such as `certutil -addstore Root ca.pem` | The System keychain, as a trusted root | The CA bundle: `update-ca-certificates` after copying the CA to `/usr/local/share/ca-certificates` (Debian, Ubuntu) or `/etc/pki/trust/anchors` (openSUSE), `update-ca-trust` after copying it to `/etc/pki/ca-trust/source/anchors` (Fedora, RHEL). `SSL_CERT_FILE` and `SSL_CERT_DIR` point ssoxy elsewhere ([rustls-native-certs](https://docs.rs/rustls-native-certs/0.8.5/rustls_native_certs/fn.load_native_certs.html)) |
+
+CI checks Windows, macOS and Ubuntu: a site signed by a new CA fails, then works once the CA is
+installed. The same check passed in Fedora 45, RHEL 9.9 (UBI) and openSUSE Tumbleweed containers, and
+with `SSL_CERT_FILE` alone.
 
 ## Firefox
 
