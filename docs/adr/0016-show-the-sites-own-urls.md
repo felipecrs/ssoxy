@@ -110,18 +110,28 @@ which is how an MCP host or a script reads it, is rewritten on every OS.
 ### Streaming
 
 - ssoxy writes and flushes each read as soon as it is rewritten, and adds no buffering by line.
+- ssoxy finds `http` with a vectorized substring search, and looks further only where `:` or `%`
+  follows, as in every form. Text full of `h`s and other URLs costs little: the search alone took
+  0.07 s for 256 MiB of log lines, against 0.94 s when it stopped at every `h`.
 - The start of a form at the end of a read waits for the next read. If none comes within 20 ms, it
   goes out as is, so a prompt that ends in `h` still shows. A URL that the command writes in two
   parts more than 20 ms apart stays local: in the measurement below, a 5 ms gap was rewritten and a
   200 ms gap was not.
 - When the command exits, ssoxy copies all it wrote, however slowly ssoxy's own output is read
   (`| less`), and returns the command's exit code, as before. A process the command left running
-  may hold the pipe open: ssoxy stops once nothing has come for 100 ms, or after 500 ms in all,
-  not counting the time it spends writing, and exits.
+  may hold the pipe open, or write on. ssoxy stops once nothing has come for 100 ms, or 500 ms
+  after the command exited, not counting the time it spends writing out what the command itself
+  wrote: that fits in a pipe's buffer and the reads queued behind it, about 2 MiB. With `yes` left
+  running in WSL, ssoxy exited 0.5 s after the command, into `/dev/null` and through `| cat` alike.
 - When whoever reads ssoxy's output stops (`| head`), ssoxy stops reading the command's pipe, so
   the command's next write fails as it would have without ssoxy. On Linux, `yes` exits with 141
   (`SIGPIPE`).
 - Signals don't go through the relay. Ctrl-C reaches the command from the terminal, as before.
+- After a stop signal, what the command last wrote gets 900 ms to go out, then ssoxy exits: an MCP
+  host that stops its server may have stopped reading as well. ssoxy writes its output on threads
+  of its own, since the tokio runtime waits for a write on its blocking pool as ssoxy exits. In WSL,
+  with a reader that never read, ssoxy exited 910 ms after a SIGTERM; writing through tokio's
+  stdout, it stayed until the reader closed.
 
 ### MCP
 
@@ -137,6 +147,11 @@ was given `{url}`, else as `http://ssoxy.invalid`. Every other message passes as
 A site URL in a tool's arguments is often data that the tool stores, such as a link in a dashboard
 or a ticket, and the local address would be wrong there for everyone, long after the run. The
 tools measured take IDs, not URLs: none of mcp-jenkins' 36 tools has a URL parameter.
+
+ssoxy doesn't track which URIs it rewrote, so every resource URI on the site goes back. A server
+that lists resources under the site's own URLs, taken from what the site answered, would get back
+local ones it never listed: `--mcp` is for a server that builds them from the address it was
+given. One given both `{url}` and `{proxy}` gets them back as `{url}`'s.
 
 ssoxy reads the host's messages only with `--mcp`, and doesn't guess from the first one: a script
 that reads JSON lines from stdin gets them as sent. Since `--mcp` sees each of the host's messages,
@@ -172,13 +187,15 @@ them goes around ssoxy; none of the tools measured does.
   may come later for `kubectl` and `gh` alone, with this rewrite still covering everything else.
 - Leaving terminals alone and rewriting only pipes. The user at a terminal is the one who clicks a
   printed link, and on Linux and macOS a pseudo-terminal, with its modes and size kept in step
-  with the real terminal, gives the command what it saw before.
+  with the real terminal, gives the command what it saw before, but for bash's job control.
 - Rewriting by line. A prompt or a progress bar redrawn with `\r` has no line end, and would wait.
   Holding back only what may start a URL delays nothing else.
 - Parsing the server's JSON-RPC messages to rewrite their strings. The byte rewrite already covers
   the JSON-escaped form, without re-serializing every message.
 - Mapping every site URL in the host's messages back to the local one. Stored links would point at
   a proxy that is gone.
+- Mapping back only the URIs that ssoxy rewrote. A host builds URIs from a server's URI templates
+  (`resources/templates/list`) too, and ssoxy never sees those go out.
 - A flag to turn the rewrite off. No case has come up where a user wants to see the local URL,
   except when debugging ssoxy itself, and the flag is easy to add when one does.
 
@@ -194,11 +211,12 @@ them goes around ssoxy; none of the tools measured does.
   or stderr. Before, it wrote to the terminal or file directly.
 - A URL written in two parts more than 20 ms apart stays local.
 - A user who prints `{url}` to see the proxy's address sees the site's.
-- Output takes longer to get through. On Windows 11 (16 threads, release builds, medians of 5 to 7
-  runs in three rounds), 256 MiB of output into a file took 0.39 to 0.46 s through ssoxy, against
-  0.14 to 0.20 s when the command wrote the file itself; 64 MiB of nothing but local URLs took 0.19
-  to 0.25 s against 0.08 to 0.12 s. A prompt reached a reader 47 to 68 ms after ssoxy started,
-  against 54 to 74 ms before, so the relay adds no delay that shows next to startup.
+- Output takes longer to get through. On Windows 11 (16 threads, release builds, medians of 7 runs
+  in three rounds), 256 MiB of log lines, each with an `https://` link, took 0.54 to 0.69 s into a
+  file through ssoxy, against 0.21 to 0.24 s when the command wrote the file itself; 64 MiB of
+  nothing but local URLs took 0.23 to 0.28 s against 0.11 to 0.12 s. A prompt reached a reader 57
+  to 66 ms after ssoxy started, against 53 to 66 ms before, so the relay adds no delay that shows
+  next to startup.
 - ssoxy's own messages on stderr and the command's, which ssoxy now copies, may come out in a
   slightly different order.
 - The TeamCity CLI's `--web` opens the local URL in the browser, which ssoxy refuses, as it refuses
@@ -208,3 +226,6 @@ them goes around ssoxy; none of the tools measured does.
 - A command that changes its terminal's modes without printing anything after gets the real
   terminal changed only at its next output, or when it exits.
 - In a macOS terminal, ssoxy exits 100 ms after the command, once nothing more has come.
+- An interactive bash under `run` in a Linux or macOS terminal has no job control (Ctrl-Z, `fg`):
+  bash takes its terminal from stderr, now a pseudo-terminal of no session. zsh and dash keep it,
+  measured in WSL.

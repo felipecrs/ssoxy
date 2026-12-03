@@ -48,8 +48,8 @@ What the command prints names the site, not the proxy: in its stdout and stderr,
 `http://127.0.0.1:<port>` and `http://ssoxy.invalid` into `https://app.example.org`, JSON-escaped
 and percent-encoded forms included, so a link that a CLI prints or an MCP server returns to an
 agent works outside the run. On Linux and macOS, a command that prints to your terminal still gets
-a terminal. A Windows console gets the command's output as it is. For a stdio MCP server, `--mcp`
-also gives a resource URI that the host read as the site's back to the server in its local form.
+a terminal. A Windows console gets the command's output as it is. For a stdio MCP server that names
+its resources by the address ssoxy gave it, `--mcp` also maps a resource URI on the site back to it.
 See [ADR 0016](docs/adr/0016-show-the-sites-own-urls.md).
 
 The command has to send that token on every request, the way it would send an API token:

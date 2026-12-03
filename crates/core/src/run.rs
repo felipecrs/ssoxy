@@ -274,11 +274,22 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     let job = kill_on_exit(&child);
 
     // Wait for the child to exit, or for Ctrl-C/SIGTERM to stop it.
-    let status = tokio::select! {
-        status = child.wait() => status.context("waiting on child")?,
-        signal = shutdown.recv() => stop(&mut child, signal, &mut shutdown).await?,
+    let (status, stopped) = tokio::select! {
+        status = child.wait() => (status.context("waiting on child")?, false),
+        signal = shutdown.recv() => (stop(&mut child, signal, &mut shutdown).await?, true),
     };
-    relay.finish().await;
+    // Whoever reads ssoxy's output may stop reading it and keep it open, as an MCP host that stops
+    // its server can. A stop signal, before the command exited or after, leaves what the command
+    // last wrote STOP_GRACE to go out.
+    let mut finish = std::pin::pin!(relay.finish());
+    let signalled = stopped
+        || tokio::select! {
+            () = &mut finish => false,
+            _ = shutdown.recv() => true,
+        };
+    if signalled {
+        let _ = tokio::time::timeout(STOP_GRACE, finish).await;
+    }
     // The child exited on its own: on Windows ssoxy only ever waits for it (see `stop`).
     #[cfg(windows)]
     job.release();

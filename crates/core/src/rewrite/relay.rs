@@ -1,16 +1,15 @@
 //! The command's stdout and stderr reach ssoxy's through a [`Rewrite`]. A stream that goes to a
-//! pipe or a file gets a pipe; on Linux and macOS, one that goes to a terminal gets a pseudo-terminal,
-//! so the command still sees a terminal: colours, progress bars, its size, the modes a full-screen
-//! program sets. A Windows console stays the command's own: there a pseudo-console takes the
-//! keyboard's Ctrl-C from the shell, which ADR 0016 weighs. With `--mcp`, the host's messages reach
-//! the command through [`super::to_server`].
+//! pipe or a file gets a pipe; on Linux and macOS, one that goes to a terminal gets a
+//! pseudo-terminal, so the command still sees a terminal: colours, progress bars, its size, the
+//! modes a full-screen program sets. A Windows console stays the command's own: there a
+//! pseudo-console takes the keyboard's Ctrl-C from the shell, which ADR 0016 weighs. With `--mcp`,
+//! the host's messages reach the command through [`super::to_server`].
 use super::{FORWARD, Rewrite, Stream};
 use crate::config::RunArgs;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -21,9 +20,16 @@ const HOLD: Duration = Duration::from_millis(20);
 /// running may hold the pipe open, and ssoxy must not wait for that one.
 const QUIET: Duration = Duration::from_millis(100);
 /// Once the command has exited, the longest ssoxy goes on taking what such a process writes. Time
-/// spent writing to ssoxy's own output doesn't count: however slowly that is read, all the command
-/// wrote reaches it.
+/// spent writing out what the command itself wrote ([`BACKLOG`]) doesn't count: however slowly
+/// ssoxy's output is read, all of that reaches it.
 const DRAIN: Duration = Duration::from_millis(500);
+/// How much a read takes from the command's pipe, and how many reads wait for the copy.
+const CHUNK: usize = 64 * 1024;
+const CHUNKS: usize = 16;
+/// The most of what the command wrote that ssoxy may not have copied yet when it exits: a pipe's
+/// buffer, at most 1 MiB on Linux without root, the chunk the reader holds, and the waiting ones.
+/// What comes after that is from a process the command left running.
+const BACKLOG: usize = (1 << 20) + (CHUNKS + 1) * CHUNK;
 
 /// The copies from the command's output to ssoxy's, until [`Relay::finish`].
 pub(crate) struct Relay {
@@ -114,7 +120,7 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
                     }
                 }
                 cmd.stdout(to);
-                relay.copy(from, tokio::io::stdout(), &rewrite, after);
+                relay.copy(from, Out::new(std::io::stdout()), &rewrite, after);
             }
             Err(e) => untouched("stdout", &e),
         }
@@ -123,7 +129,7 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
         match open(way, Std::Err) {
             Ok(Opened { from, to, after }) => {
                 cmd.stderr(to);
-                relay.copy(from, tokio::io::stderr(), &rewrite, after);
+                relay.copy(from, Out::new(std::io::stderr()), &rewrite, after);
             }
             Err(e) => untouched("stderr", &e),
         }
@@ -188,15 +194,13 @@ fn open(way: Way, _std: Std) -> std::io::Result<Opened> {
 
 impl Relay {
     /// Copies what the command writes to `from` into `to`, rewritten.
-    fn copy<W>(
+    fn copy(
         &mut self,
         from: Box<dyn Read + Send>,
-        to: W,
+        to: Out,
         rewrite: &Arc<Rewrite>,
         after: Option<Hook>,
-    ) where
-        W: AsyncWrite + Unpin + Send + 'static,
-    {
+    ) {
         let chunks = read(from);
         let exited = self.exited.subscribe();
         let rewrite = rewrite.clone();
@@ -209,9 +213,9 @@ impl Relay {
 /// thread ends at the end of the stream, or when the copy stops taking chunks; one blocked on a
 /// pipe that a process the command left running holds open ends with ssoxy.
 fn read(mut from: Box<dyn Read + Send>) -> mpsc::Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(CHUNKS);
     std::thread::spawn(move || {
-        let mut buf = vec![0; 64 * 1024];
+        let mut buf = vec![0; CHUNK];
         loop {
             match from.read(&mut buf) {
                 Ok(0) => break,
@@ -229,20 +233,27 @@ fn read(mut from: Box<dyn Read + Send>) -> mpsc::Receiver<Vec<u8>> {
     rx
 }
 
-async fn copy<W: AsyncWrite + Unpin>(
+async fn copy(
     mut chunks: mpsc::Receiver<Vec<u8>>,
-    mut to: W,
+    to: Out,
     rewrite: &Rewrite,
     mut exited: watch::Receiver<bool>,
     mut after: Option<Hook>,
 ) {
     let mut stream = Stream::new(rewrite);
     let mut out = Vec::new();
-    // Once the command has exited: when to stop waiting for more.
+    // Once the command has exited: when to stop waiting for more, and how much more may still be
+    // what it wrote.
     let mut deadline = None;
+    let mut backlog = BACKLOG;
     loop {
         if deadline.is_none() && *exited.borrow_and_update() {
             deadline = Some(Instant::now() + DRAIN);
+        }
+        // Checked here too: a process that writes all the time keeps a chunk ready, which the
+        // select takes before its timer.
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            break;
         }
         let wait = match stream.holding() {
             true => Some(Instant::now() + HOLD),
@@ -253,6 +264,9 @@ async fn copy<W: AsyncWrite + Unpin>(
             biased;
             chunk = chunks.recv() => match chunk {
                 Some(chunk) => {
+                    if deadline.is_some() {
+                        backlog = backlog.saturating_sub(chunk.len());
+                    }
                     if let Some(after) = &mut after {
                         after();
                     }
@@ -271,10 +285,12 @@ async fn copy<W: AsyncWrite + Unpin>(
         let writing = Instant::now();
         // Whoever reads ssoxy's output stopped (`| head`). Dropping `chunks` closes the pipe, so the
         // command's next write fails as it would have without ssoxy.
-        if write(&mut to, &mut out).await.is_err() {
+        if !to.write(&mut out).await {
             return;
         }
-        if let Some(deadline) = &mut deadline {
+        if let Some(deadline) = &mut deadline
+            && backlog > 0
+        {
             *deadline += writing.elapsed();
         }
     }
@@ -283,16 +299,33 @@ async fn copy<W: AsyncWrite + Unpin>(
         after();
     }
     stream.flush(&mut out);
-    let _ = write(&mut to, &mut out).await;
+    to.write(&mut out).await;
 }
 
-async fn write<W: AsyncWrite + Unpin>(to: &mut W, out: &mut Vec<u8>) -> std::io::Result<()> {
-    if out.is_empty() {
-        return Ok(());
+/// ssoxy's stdout or stderr, written on a thread of its own. tokio writes there on its blocking
+/// pool, which the runtime waits for as ssoxy exits: a write stuck on a reader that stopped reading
+/// would keep ssoxy running after a stop signal.
+struct Out(mpsc::Sender<(Vec<u8>, oneshot::Sender<bool>)>);
+
+impl Out {
+    fn new(mut to: impl Write + Send + 'static) -> Self {
+        let (tx, mut rx) = mpsc::channel::<(Vec<u8>, oneshot::Sender<bool>)>(1);
+        std::thread::spawn(move || {
+            while let Some((bytes, done)) = rx.blocking_recv() {
+                let _ = done.send(to.write_all(&bytes).and_then(|()| to.flush()).is_ok());
+            }
+        });
+        Self(tx)
     }
-    to.write_all(out).await?;
-    out.clear();
-    to.flush().await
+
+    /// Writes and flushes `out`, and says whether that worked.
+    async fn write(&self, out: &mut Vec<u8>) -> bool {
+        if out.is_empty() {
+            return true;
+        }
+        let (done, written) = oneshot::channel();
+        self.0.send((std::mem::take(out), done)).await.is_ok() && written.await.unwrap_or(false)
+    }
 }
 
 /// The host's messages to the command, a line each, through [`super::to_server`]. A thread of its

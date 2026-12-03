@@ -78,9 +78,14 @@ impl Rewrite {
     fn feed(&self, data: &[u8], end: bool, out: &mut Vec<u8>) -> usize {
         let mut copied = 0;
         let mut at = 0;
-        // Every form starts with `http`.
-        'scan: while let Some(i) = memchr::memchr(b'h', &data[at..]).map(|i| at + i) {
+        let http = memchr::memmem::Finder::new(b"http");
+        'scan: while let Some(i) = http.find(&data[at..]).map(|i| at + i) {
             let rest = &data[i..];
+            at = i + 1;
+            // Every form starts with `http:` or `http%`, and most URLs in text with neither.
+            if !matches!(rest.get(4), None | Some(b':' | b'%')) {
+                continue;
+            }
             for n in &self.needles {
                 let found = if let Some(after) = rest.strip_prefix(n.from.as_slice()) {
                     n.ends(after, end)
@@ -105,7 +110,12 @@ impl Rewrite {
                     }
                 }
             }
-            at = i + 1;
+        }
+        // `h`, `ht` or `htt` at the very end waits for what comes next.
+        let tail = data.len().saturating_sub(3).max(at);
+        if !end && let Some(k) = (tail..data.len()).find(|&k| b"http".starts_with(&data[k..])) {
+            out.extend_from_slice(&data[copied..k]);
+            return k;
         }
         out.extend_from_slice(&data[copied..]);
         data.len()
@@ -241,6 +251,8 @@ mod tests {
     #[test]
     fn maps_every_local_form_to_the_site_s() {
         let r = rewrite("https://grafana.example.org/grafana/");
+        // `feed` looks only at an `http` followed by one of these.
+        assert!(r.needles.iter().all(|n| matches!(n.from[4], b':' | b'%')));
         let cases = [
             (
                 "Logged in to http://127.0.0.1:5555/grafana/d/abc?x=1",
@@ -353,10 +365,10 @@ mod tests {
     #[test]
     fn rewrites_across_every_chunk_boundary() {
         let r = rewrite("https://app.test");
-        let input = "a http://127.0.0.1:5555/b \"http:\\/\\/ssoxy.invalid\\/c\" \
+        let input = "h ht htt hhttp a http://127.0.0.1:5555/b \"http:\\/\\/ssoxy.invalid\\/c\" \
                      d=http%3A%2F%2F127.0.0.1%3A5555 http://127.0.0.1:55559 e";
-        let want = "a https://app.test/b \"https:\\/\\/app.test\\/c\" d=https%3A%2F%2Fapp.test \
-                    http://127.0.0.1:55559 e";
+        let want = "h ht htt hhttp a https://app.test/b \"https:\\/\\/app.test\\/c\" \
+                    d=https%3A%2F%2Fapp.test http://127.0.0.1:55559 e";
         for size in 1..=input.len() {
             assert_eq!(streamed(&r, input, size), want, "chunks of {size}");
         }

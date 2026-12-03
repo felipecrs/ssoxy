@@ -131,9 +131,9 @@ pub struct RunArgs {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
-    /// The command is a stdio MCP server. ssoxy then reads what the host sends it too, a message per
-    /// line, so that a resource URI ssoxy showed the host as the site's reaches the server as the
-    /// server listed it.
+    /// The command is a stdio MCP server that names its resources by the address ssoxy gave it.
+    /// ssoxy then reads what the host sends it too, a message per line, and maps a resource URI on
+    /// the site back to that address. A server that lists the site's own URLs runs without it.
     #[arg(long)]
     pub mcp: bool,
     /// Set by `mcp`, not a flag: the command is its bridge to a remote MCP server.

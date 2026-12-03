@@ -968,6 +968,81 @@ fn prints_a_megabyte() {
     out.write_all(b"END\n").unwrap();
 }
 
+/// A process the command left running that writes all the time doesn't keep ssoxy either, with a
+/// reader that keeps up.
+#[test]
+fn exits_with_the_command_while_what_it_left_writes_all_the_time() {
+    let up = common::start();
+    let me = std::env::current_exe().unwrap();
+    let command = [
+        me.to_str().unwrap(),
+        "--exact",
+        "leaves_a_process_that_writes_all_the_time",
+        "--ignored",
+        "--nocapture",
+    ];
+    let since = Instant::now();
+    let mut ssoxy = run_command(&up, &command)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut out = ssoxy.stdout.take().unwrap();
+    std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+    assert!(ssoxy.wait().unwrap().success());
+    assert!(
+        since.elapsed() < Duration::from_secs(5),
+        "ssoxy waited {:?} for what the command left running",
+        since.elapsed()
+    );
+}
+
+/// A stop signal ends ssoxy though whoever reads its output stopped reading and keeps it open, as an
+/// MCP host that stops its server may.
+#[cfg(unix)]
+#[test]
+fn a_stop_signal_ends_ssoxy_though_its_reader_stopped_reading() {
+    let up = common::start();
+    let mut ssoxy = run_command(&up, &["yes"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // `yes` has long filled the pipe that nothing reads.
+    std::thread::sleep(Duration::from_secs(1));
+    unsafe { libc::kill(ssoxy.id() as i32, libc::SIGTERM) };
+    let (status, took) = exits_within_10s(&mut ssoxy, "SIGTERM");
+    assert_eq!(status.code(), Some(128 + libc::SIGTERM), "{status:?}");
+    assert!(took < Duration::from_secs(3), "ssoxy took {took:?}");
+}
+
+/// The command `exits_with_the_command_while_what_it_left_writes_all_the_time` runs: it starts a
+/// copy of itself that writes until nothing reads it, and exits.
+#[test]
+#[ignore = "runs as the command of exits_with_the_command_while_what_it_left_writes_all_the_time"]
+fn leaves_a_process_that_writes_all_the_time() {
+    use std::io::Write;
+    // Set only under ssoxy.
+    if std::env::var_os("SSOXY_PROBE_URL").is_none() {
+        return;
+    }
+    if std::env::var_os("SSOXY_TEST_WRITER").is_some() {
+        let mut out = std::io::stdout().lock();
+        while out.write_all(&[b'y'; 64 * 1024]).is_ok() {}
+        return;
+    }
+    let me = std::env::current_exe().unwrap();
+    let writer = std::process::Command::new(me)
+        .args(["--exact", "leaves_a_process_that_writes_all_the_time"])
+        .args(["--ignored", "--nocapture"])
+        .env("SSOXY_TEST_WRITER", "1")
+        .spawn()
+        .unwrap();
+    // Not waited for: it outlives this process, which exits now.
+    std::mem::forget(writer);
+    println!("done");
+}
+
 /// A reader that stops reading (`| head`) ends a command that goes on writing, as without ssoxy.
 #[cfg(unix)]
 #[test]
