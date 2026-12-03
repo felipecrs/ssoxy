@@ -39,7 +39,8 @@ extension reaches ssoxy only from a release that lists that store's ID. These se
 
 - `CHROME_WEB_STORE_ID` and `EDGE_ADD_ONS_ID`: set each as soon as its store shows the ID, and put
   it in the table of IDs in [company-machines.md](company-machines.md#the-extension-method). The
-  host then accepts that store's copy, and nothing else changes.
+  host then accepts that store's copy, and `run`'s diagnostics and `uninstall` recognize it;
+  `install` still writes the extension to load unpacked.
 - `INSTALL_FROM_STORE`: turn it on once both listings are public. `ssoxy-extension install` then
   has the browser add the extension from its store, instead of writing it to load unpacked.
 

@@ -234,7 +234,7 @@ fn policy_blocks(host: &str) -> Option<Blocked> {
         .iter()
         .map(|b| {
             let p = ssoxy_core::policy::Policies::read(b.kind());
-            let id = b.extension_in_use();
+            let id = b.store_copy().unwrap_or(EXTENSION_ID);
             (b.kind().name(), id, policy::blocked_host(&p, host, id))
         })
         .collect();
@@ -307,35 +307,55 @@ fn not_connected(e: io::Error) -> anyhow::Error {
     browsers.dedup();
     let read: Vec<_> = browsers
         .iter()
-        .map(|&b| (b, ssoxy_core::policy::Policies::read(b.kind())))
+        .map(|&b| {
+            (
+                b,
+                ssoxy_core::policy::Policies::read(b.kind()),
+                b.store_copy(),
+            )
+        })
         .collect();
     let problems: Vec<_> = read
         .iter()
-        .map(|(b, p)| b.policy_problems(p, b.extension_in_use()))
+        .map(|(b, p, copy)| b.policy_problems(p, *copy, false))
         .collect();
     let blocked = match policy_verdict(&unreachable, &problems) {
         Ok(blocked) => blocked,
         Err(cause) => return anyhow::anyhow!("{cause}"),
     };
-    let stale = registered
-        .iter()
-        .filter_map(|r| r.rejects(r.browser.extension_in_use()));
+    let stale = registered.iter().filter_map(|r| {
+        let (.., copy) = read.iter().find(|(b, ..)| *b == r.browser)?;
+        r.rejects(copy.unwrap_or(EXTENSION_ID))
+    });
     let gone = gone
         .iter()
         .cloned()
         .chain(stale)
         .map(|g| format!(". Also, {g}"));
+    // Windows and macOS add a store copy turned off, with no icon until the user enables it.
+    let off = read
+        .iter()
+        .find(|(.., copy)| !cfg!(target_os = "linux") && copy.is_some())
+        .map(|(b, ..)| {
+            format!(
+                ". If {0} shows no ssoxy icon, the extension it added from {1} may still be off: \
+                 open {0}'s menu and click \"New extension added (ssoxy)\"",
+                b.kind().name(),
+                b.store_name()
+            )
+        });
     let cloud = read
         .iter()
-        .any(|(b, p)| ssoxy_core::policy::cloud_enrolled(b.kind(), p))
+        .any(|(b, p, _)| ssoxy_core::policy::cloud_enrolled(b.kind(), p))
         .then_some(
             ". Chrome is enrolled in Chrome Enterprise Core, whose policies ssoxy can't read: \
              chrome://policy lists them",
         );
-    let unread = read.iter().filter_map(|(b, p)| b.unread_policies(p));
+    let unread = read.iter().filter_map(|(b, p, _)| b.unread_policies(p));
     NotReady(format!(
         "{unreachable}. Start the browser that has the ssoxy extension. If it is already running, \
-         click the extension's icon: it reconnects and shows what went wrong{}{}{}{blocked}",
+         click the extension's icon: it reconnects and shows what went wrong{}{}{}{}{blocked}",
+        off.unwrap_or_default(),
         gone.collect::<String>(),
         cloud.unwrap_or_default(),
         unread.map(|u| format!(". {u}")).collect::<String>(),

@@ -138,18 +138,18 @@ impl HostBrowser {
         app.is_dir().then(|| app.join("config").join(profile))
     }
 
-    /// The ID of the extension this browser has: the store's, if one of its profiles has that
-    /// copy, else the unpacked one. Each browser decides for itself, since the user may add the
-    /// extension from the store in one and load it unpacked in another.
+    /// The store ID of the extension this browser added from its store, if one of its profiles
+    /// keeps it in `Extensions/`; `None` means the browser has no store copy, so it runs the
+    /// unpacked one if any. Each browser decides for itself, since the user may add the extension
+    /// from the store in one and load it unpacked in another.
     // shortcut: snap profiles (~/snap/...) aren't searched, so a snap's store copy counts as
     // unpacked here; search them too if that misleads snap users.
-    pub(crate) fn extension_in_use(self) -> &'static str {
+    pub(crate) fn store_copy(self) -> Option<&'static str> {
         let dirs: Vec<_> = default_user_data_dir(self.kind()).into_iter().collect();
         #[cfg(target_os = "linux")]
         let dirs: Vec<_> = dirs.into_iter().chain(self.flatpak_profile()).collect();
         self.store_id()
             .filter(|id| dirs.iter().any(|d| has_extension(d, id)))
-            .unwrap_or(EXTENSION_ID)
     }
 
     /// Where the browser looks for hosts installed for every user. Brave shares Chromium's: Brave
@@ -190,11 +190,26 @@ impl HostBrowser {
         format!(r"Software\{vendor}\NativeMessagingHosts\{HOST_NAME}")
     }
 
-    /// The browser's policies that stop the extension `id` from working, one sentence each.
-    pub(crate) fn policy_problems(self, policies: &Policies, id: &str) -> Vec<String> {
+    /// The browser's policies that stop the extension from working, one sentence each: the copy
+    /// from its store, by its ID `store_id`, or the unpacked one when `None`. `entry` says whether
+    /// `install` just wrote an entry for the browser to add it from its store.
+    pub(crate) fn policy_problems(
+        self,
+        policies: &Policies,
+        store_id: Option<&str>,
+        entry: bool,
+    ) -> Vec<String> {
         let system = self.manifest_path(true).is_ok_and(|p| p.exists());
-        let page = (id != EXTENSION_ID).then(|| self.store_page(id));
-        policy::problems(policies, self.kind().name(), system, id, page.as_deref())
+        let page = store_id.map(|id| self.store_page(id));
+        let id = store_id.unwrap_or(EXTENSION_ID);
+        policy::problems(
+            policies,
+            self.kind().name(),
+            system,
+            id,
+            page.as_deref(),
+            entry,
+        )
     }
 
     /// The browser's policy files ssoxy found but couldn't read, said as a sentence.
@@ -390,6 +405,7 @@ pub fn install(args: InstallArgs) -> Result<u8> {
     } else {
         ", a link that follows upgrades"
     };
+    let mut entry = false;
     if args.system {
         println!(
             "Registered the ssoxy native messaging host for {browser}, for every user of this \
@@ -415,6 +431,7 @@ pub fn install(args: InstallArgs) -> Result<u8> {
         );
     } else if let Some(id) = store_id {
         let entries = store::add(args.browser, id)?;
+        entry = !entries.is_empty();
         println!(
             "Registered the ssoxy native messaging host for {browser}: it starts {}{moves}.",
             host.display()
@@ -527,7 +544,7 @@ pub fn install(args: InstallArgs) -> Result<u8> {
         println!("\nBut {stale}.");
     }
     let policies = Policies::read(args.browser.kind());
-    let problems = args.browser.policy_problems(&policies, id);
+    let problems = args.browser.policy_problems(&policies, store_id, entry);
     if !problems.is_empty() {
         println!(
             "\nYour organization's policies for {} stop this from working:",
@@ -639,10 +656,13 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
         let name = args.browser.kind().name();
         // On Windows, Chrome, Brave and Chromium share the entry: keep it while another uses it.
         #[cfg(windows)]
-        let shared = HostBrowser::value_variants().iter().find(|b| {
-            b.entry_key(id) == args.browser.entry_key(id)
-                && b.manifest_path(false).is_ok_and(|p| p.exists())
-        });
+        let shared = HostBrowser::value_variants()
+            .iter()
+            .find(|b| {
+                b.entry_key(id) == args.browser.entry_key(id)
+                    && b.manifest_path(false).is_ok_and(|p| p.exists())
+            })
+            .filter(|_| crate::win::registry_has(false, &args.browser.entry_key(id), "update_url"));
         #[cfg(unix)]
         let shared: Option<&HostBrowser> = None;
         if let Some(other) = shared {
@@ -660,7 +680,7 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
                 "Removed the entry that adds the ssoxy extension to {name}: {name} removes the \
                  extension the next time it starts."
             );
-        } else if args.browser.extension_in_use() == id {
+        } else if args.browser.store_copy().is_some() {
             println!(
                 "{name} has the ssoxy extension from {}: remove it on {}.",
                 args.browser.store_name(),

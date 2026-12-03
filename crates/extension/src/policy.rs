@@ -115,15 +115,16 @@ fn field<'a>(
 }
 
 /// What `browser`'s policies block for the extension `id`, one sentence each, naming the policy and
-/// the change that would allow it. `store` is the extension's page in the store `install` has the
-/// browser add it from, `None` when it is loaded unpacked. `system_host` says whether a
-/// machine-wide host is registered.
+/// the change that would allow it. `store` is the extension's page in the store the browser has it
+/// from, `None` when it is loaded unpacked. `entry` says whether `install` just wrote an entry for
+/// the browser to add it from there. `system_host` says whether a machine-wide host is registered.
 pub(crate) fn problems(
     p: &Policies,
     browser: &str,
     system_host: bool,
     id: &str,
     store: Option<&str>,
+    entry: bool,
 ) -> Vec<String> {
     let mut out = Vec::new();
     let (ours, star) = settings(p, id);
@@ -157,6 +158,7 @@ pub(crate) fn problems(
     // (`ExternalProviderImpl::CreateExternalProviders` in
     // https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/external_provider_impl.cc).
     if let Some(page) = store
+        && entry
         && !forced
         && p.bool("BlockExternalExtensions") == Some(true)
     {
@@ -307,7 +309,7 @@ mod tests {
     use serde_json::json;
 
     fn unpacked(p: &Policies, system_host: bool) -> Vec<String> {
-        problems(p, "Chrome", system_host, EXTENSION_ID, None)
+        problems(p, "Chrome", system_host, EXTENSION_ID, None, false)
     }
 
     fn blocked_host_of(p: &Policies, host: &str) -> Option<String> {
@@ -365,7 +367,7 @@ mod tests {
     fn from_the_store_the_allowlist_gets_past_a_default_block() {
         let store = |p: Value| {
             let page = Some("https://store.example/x");
-            problems(&policies(p), "Chrome", false, "storeid", page)
+            problems(&policies(p), "Chrome", false, "storeid", page, true)
         };
         let blocked = store(json!({"ExtensionInstallBlocklist": ["*"]}));
         assert!(
@@ -386,6 +388,10 @@ mod tests {
         // A policy naming the unpacked ID says nothing about the store's.
         assert!(store(json!({"ExtensionInstallBlocklist": [EXTENSION_ID]})).is_empty());
         assert!(unpacked(&policies(json!({"BlockExternalExtensions": true})), false).is_empty());
+        // Without an entry, as when the store copy is already there, the policy doesn't matter.
+        let page = Some("https://store.example/x");
+        let external = policies(json!({"BlockExternalExtensions": true}));
+        assert!(problems(&external, "Chrome", false, "storeid", page, false).is_empty());
     }
 
     #[test]

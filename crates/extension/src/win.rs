@@ -18,7 +18,8 @@ use windows_sys::Win32::{
     },
     System::{
         Registry::{
-            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RegDeleteKeyW, RegSetKeyValueW,
+            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_ANY, RegDeleteKeyW,
+            RegGetValueW, RegSetKeyValueW,
         },
         Threading::{GetCurrentProcess, OpenProcessToken},
     },
@@ -179,6 +180,23 @@ pub fn set_registry(
             (value.len() * 2) as u32,
         )
     })
+}
+
+/// Whether `HKCU\<subkey>`, or `HKLM\<subkey>` for the whole machine, has the value `name`.
+pub fn registry_has(machine: bool, subkey: &str, name: &str) -> bool {
+    // SAFETY: the strings are NUL-terminated; the call reads nothing back.
+    let rc = unsafe {
+        RegGetValueW(
+            hive(machine),
+            wide(subkey).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_ANY,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    rc == ERROR_SUCCESS
 }
 
 /// Deletes `subkey`, if it is there: whether it was.

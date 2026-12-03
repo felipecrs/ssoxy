@@ -718,8 +718,8 @@ prints.
 
 If you loaded the extension unpacked before, remove that copy on the extensions page once the
 store's copy is there, and allow your sites again in the store's copy. The two copies have
-different IDs, so each keeps its own list of allowed sites, and both connect to ssoxy while both
-are installed.
+different IDs, so each keeps its own list of allowed sites. While both are installed, only one
+serves ssoxy at a time, and the other's popup says another copy is serving it.
 
 ### Load it unpacked
 
