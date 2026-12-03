@@ -443,14 +443,18 @@ ssoxy's own requests to the site go through a proxy from these places, the varia
 | The system's proxy | The manual proxy in Settings: `ProxyEnable`, `ProxyServer` and `ProxyOverride` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` | The HTTP and HTTPS proxies in System Settings > Network > Details > Proxies, with **Bypass proxy settings for these hosts & domains** and **Exclude simple hostnames** | None: ssoxy doesn't read GNOME's or KDE's proxy settings, only the variables, which IT often sets in `/etc/environment` |
 | Not read | A `ProxyServer` with one proxy per protocol (`http=…;https=…`), and the `<local>` bypass entry | The SOCKS proxy | |
 
-Loopback addresses always go direct. CI sets a proxy with a bypass list in Windows' and macOS'
-settings and checks that a site goes through it and one on the list doesn't.
+Loopback addresses always go direct. On macOS, a `NO_PROXY` variable replaces the bypass list, and
+ssoxy reads that list the way `NO_PROXY` works: `example.com` there also covers its subdomains,
+which macOS itself sends to the proxy, and an entry with a port matches nothing, on macOS too
+(checked on macOS 26.7). CI sets a proxy with a bypass list in Windows' and macOS' settings and
+checks that a site goes through it, one on the list doesn't, and on macOS that `NO_PROXY` wins.
 
 What ssoxy doesn't do:
 
-- PAC files and WPAD (Windows' **Use setup script**, macOS' **Automatic proxy configuration**). If
-  the company configures the proxy with a script, ask IT for the proxy's address, or read it from
-  the script, and set `HTTPS_PROXY`.
+- PAC files and WPAD (Windows' **Use setup script**, macOS' **Automatic proxy configuration**),
+  common on company Macs. If the company configures the proxy only with a script, ask IT for the
+  proxy's address and the hosts that skip it, or read them from the script, and set `HTTPS_PROXY`
+  and `NO_PROXY`.
 - NTLM or Kerberos sign-in to the proxy. A proxy that wants a user name and password in plain
   `Basic` takes them in the variable (`http://user:password@proxy:8080`). For Windows sign-in, run a
   local proxy that does it, such as [Px](https://github.com/genotrance/px), and point
