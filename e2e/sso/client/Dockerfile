@@ -1,9 +1,9 @@
-# The user's machine in the SSO lab: Chromium, the MCP servers, and lab.mjs, which drives them.
+# The user's machine in the SSO lab: Chromium, Firefox, the MCP servers, and lab.mjs, which drives them.
 # ssoxy-cookies itself is mounted in at run time (see ../compose.yaml).
 FROM node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS lab
-# Chromium floats with Debian's security updates: trixie-security drops old versions, so a pin breaks.
+# The browsers float with Debian's security updates: trixie-security drops old versions, so a pin breaks.
 RUN apt-get update \
- && apt-get install --yes --no-install-recommends ca-certificates chromium libnss3-tools \
+ && apt-get install --yes --no-install-recommends ca-certificates chromium firefox-esr libnss3-tools \
  && rm -rf /var/lib/apt/lists/*
 # The official Grafana MCP server, from its image (amd64 and arm64).
 COPY --from=grafana/mcp-grafana:2.5.0@sha256:fcdba8b0cbab05b26699f4d22747d44616da3e5258fb4d8a47342d73fdd95ebd /app/mcp-grafana /usr/local/bin/mcp-grafana
