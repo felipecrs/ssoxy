@@ -1,5 +1,5 @@
-//! The config file, `config.jsonc`: sites under names that `run`, `mcp`, `cookies` and shims take in
-//! place of a URL, and defaults for every run. It is the user's file, often a link into a
+//! The config file, `config.jsonc`: sites under names that `run`, `mcp`, `serve`, `cookies` and shims
+//! take in place of a URL, and defaults for every run. It is the user's file, often a link into a
 //! dotfiles repository, so ssoxy never writes it on a read, writes only the members a command
 //! changes (comments, order and layout stay), and writes through a link to the file it points to.
 //! See docs/adr/0015-config-file.md.
@@ -87,7 +87,7 @@ pub struct Config {
     pub path: PathBuf,
 }
 
-/// A site: what `run`, `mcp`, `cookies` and a shim need for it. Each key is the flag of
+/// A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of
 /// the same name (`login-url` is `--login-url`); a method binary uses the keys it has flags for and
 /// ignores the rest, so one site serves `run` and `mcp` alike.
 #[derive(Deserialize, Serialize, Default, Debug, Clone)]
@@ -133,7 +133,7 @@ pub struct Site {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_xhr_header: bool,
-    /// The local port of the proxy `run` starts (default: a free one).
+    /// The local port: of the proxy `run` starts (default: a free one), or of `serve`'s MCP endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     /// Native dialogs for this site; see the top-level `ask`.
@@ -585,7 +585,7 @@ pub fn check_name(name: &str) -> Result<()> {
 }
 
 /// The subcommands that take a site's name where they take the URL.
-const BY_SITE: [&str; 3] = ["run", "mcp", "cookies"];
+const BY_SITE: [&str; 4] = ["run", "mcp", "serve", "cookies"];
 
 /// Flags that exclude each other: the one typed wins over the other in the file.
 const EITHER: [[&str; 2]; 1] = [["attach", "launch"]];
