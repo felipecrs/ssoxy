@@ -443,7 +443,7 @@ profiles in `~/.mozilla/firefox` (and Snap's and Flatpak's), but not yet in
 exist.
 
 The table is about reading the cookie store. The screen method (`ssoxy-ui`) never reads cookies. It
-runs on Windows, macOS and Linux (Wayland), and can drive any of these browsers, though its
+runs on Windows, macOS and Linux (Wayland), and can drive any of the Chromium-based ones, though its
 end-to-end tests drive only Chrome, and Chromium on KDE. On macOS it needs the Accessibility permission for the app you run it from
 (your terminal, or the app that starts ssoxy-ui), and macOS asks for it the first time. That grant
 covers everything the app runs, not only ssoxy-ui. The shortcuts it sends (Cmd+L, Cmd+A, Cmd+C)
