@@ -323,12 +323,14 @@ themselves was not measured.
 
 A second lab ran `mcp` the same way, against the same gate, with dialogs, notifications and the
 browser off; a script stood in for the browser on ssoxy's page. Windows 11, headless, scratch
-config and data directories.
+config and data directories. The first two rows ran twice: at #2134's `751ff4e` with this PR's
+first version, and at `36ced41` with the version that backs off and opens nothing at start. The
+session-ended column ran only the first time.
 
 | Host | Signed-out start | Signing in on the page | Session ended at the site |
 |---|---|---|---|
-| mcpproxy built from [#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134) (`751ff4e`), `client_features: ["elicitation"]` | "Sign-in required", with the page as its sign-in URL | "Connected (5 tools)" 3.0 seconds after the page opened. Its log: "Upstream sign-in no longer pending" on the completion, then the tools listed on `list_changed`. | The call failed with "URL elicitation required"; "Sign-in required" again, same page. ssoxy printed one line and opened nothing. |
-| The same, without `client_features` | The same | 5.4 seconds | The same, and ssoxy's own guidance ran too: "ssoxy is opening the login page" |
+| mcpproxy built from [#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134), `client_features: ["elicitation"]` | "Sign-in required", with the page as its sign-in URL. At `36ced41`, 7.6 seconds after mcpproxy started, and ssoxy opened nothing. | "Connected (5 tools)" 3.0 seconds after the page opened at `751ff4e`, 5.3 seconds at `36ced41`, where the bridge's third check, 6 seconds after its second, found the session. Its log: "Upstream sign-in no longer pending" on the completion, then the tools listed on `list_changed`. | The call failed with "URL elicitation required"; "Sign-in required" again, same page. ssoxy printed one line and opened nothing. |
+| The same, without `client_features` | The same, 4.3 seconds after mcpproxy started at `36ced41`; ssoxy's own guidance ran once, at the first `initialize` ("ssoxy is opening the login page") | 5.4 seconds at `751ff4e`, 5.9 at `36ced41` | The same, and ssoxy's own guidance ran too: "ssoxy is opening the login page" |
 | mcpproxy v0.74.0-dev (released, no URL elicitation) | Connected, no tools; "URL elicitation required" on each listing | Tools listed 1.5 seconds after the sign-in, on `list_changed` | Not measured |
 | Claude Code 2.1.334, `claude mcp list` | `! Connected · tools fetch failed — ssoxy: Sign in to … : <page>` | | |
 | Claude Code 2.1.334, `claude -p` (Haiku) with an `Elicitation` hook that does what the user would on the page | | | `-32042` 1 second into the call; the hook got mode `url`, the page, the `elicitationId` and the message; Claude Code retried and the call returned "hi" 0.27 seconds after the refusal |

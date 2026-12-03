@@ -182,7 +182,7 @@ What you see depends on how ssoxy runs the server. Times are from the lab, on Li
 | Start, logged in | Ready about 1 second after mcpproxy starts. | Ready in under a second, with its tools listed by 3 seconds. |
 | Start, logged out | Ready, with all its tools. ssoxy opens the login page and a dialog that asks you to sign in, then click Continue, or notifies you where no dialog can show. Calls answer that you must log in. | Ready, with no tools until you sign in. ssoxy opens the login page and notifies you, unless mcpproxy shows its sign-in page (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)). |
 | Session expires while running | Stays ready. Calls answer, within 0.05 seconds, that the session expired and where to log in. | Stays ready. Calls fail with a message that says where to sign in. |
-| After you log in | The next call works, with no restart. | The next call works. If it started logged out, its tools are listed within a few seconds: ssoxy tells mcpproxy that they changed. |
+| After you log in | The next call works, with no restart. | The next call works. If it started logged out, its tools are listed within a few seconds, or up to about 30 seconds when you sign in minutes later: ssoxy tells mcpproxy that they changed. |
 
 Where ssoxy can show a dialog, it asks you to sign in there, and Continue reads your session at
 once. An `mcp` server that starts logged out shows no dialog until a call has gone through: it
@@ -225,7 +225,9 @@ ssoxy serves on `127.0.0.1`. The page opens the site's login in the browser ssox
 method's steps, and says when ssoxy has your session. Once mcpproxy handles these requests
 ([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)), it
 shows the server as "Sign-in required", and its Sign in action opens that page. The server is
-connected again, tools included, about 3 seconds after you sign in.
+connected again, tools included, about 5 seconds after you sign in. ssoxy checks for your session
+less often the longer it waits, at most every 30 seconds, so a sign-in minutes later can take up to
+about 30 seconds to show.
 
 With `"client_features": ["elicitation"]` in the server's entry, mcpproxy also tells ssoxy that it
 shows such pages, and ssoxy stops opening the login page, dialogs and notifications for that
