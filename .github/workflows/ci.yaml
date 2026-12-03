@@ -457,10 +457,66 @@ jobs:
           name: assets-${{ matrix.target }}
           path: ssoxy-*-${{ matrix.target }}.*
 
+  # The browser extension as the Chrome Web Store and Edge Add-ons take it, a release asset:
+  # crates/extension/extension zipped with the manifest at its root, minus the manifest's `key`. Edge
+  # Add-ons refuses a package with a `key` and assigns its own ID
+  # (https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/alternate-distribution-options),
+  # and the Chrome Web Store refuses one in a new item's first package; either store signs the
+  # package with the item's own key. docs/web-store.md has the rest.
+  #
+  # It also decides whether this release publishes the extension: only when its version differs
+  # from the previous release's, since the stores refuse a version they already have. It attests
+  # the package like the archives, so it holds the signing identity too, and it cannot change the
+  # release either.
+  extension:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # read the repository; cannot change the release
+      id-token: write # sign the attestation keylessly with this workflow's identity
+      attestations: write # record the package's build-provenance attestation
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      changed: ${{ steps.package.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tags and history, to find the previous release.
+          fetch-depth: 0
+      - name: Package the extension
+        id: package
+        shell: bash
+        run: |
+          manifest=crates/extension/extension/manifest.json
+          version=$(jq -r .version "$manifest")
+          dir="$RUNNER_TEMP/extension"
+          mkdir "$dir"
+          cp -r crates/extension/extension/. "$dir"
+          jq 'del(.key)' "$manifest" > "$dir/manifest.json"
+          (cd "$dir" && zip -X -r "$GITHUB_WORKSPACE/ssoxy-extension-store.zip" .)
+          unzip -l ssoxy-extension-store.zip
+          unzip -p ssoxy-extension-store.zip manifest.json | jq -e 'has("key") | not' > /dev/null
+          # The previous release is the newest tag before this commit.
+          previous=$(git describe --tags --abbrev=0 --match 'v*.*.*' HEAD^ 2>/dev/null || true)
+          before=$(git show "$previous:$manifest" 2>/dev/null | jq -r .version || true)
+          echo "Extension $version; ${previous:-no previous release} had ${before:-none}."
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "changed=$([ "$version" != "$before" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          subject-path: ssoxy-extension-store.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension-store
+          path: ssoxy-extension-store.zip
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     # After packslip, so the release goes up with its signed bundles or not at all.
-    needs: [build, packslip]
+    needs: [build, packslip, extension]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # No `id-token`: the job that can change the release must not be able to sign as this workflow.
@@ -503,6 +559,9 @@ jobs:
             lists each archive's digest. The binaries are not code-signed: a mise install is not
             quarantined, so it raises no Gatekeeper or SmartScreen prompt, though a binary downloaded
             from this page in a browser may be. See SECURITY.md.
+
+            `ssoxy-extension-store.zip` is the browser extension `ssoxy-extension` works with, as
+            it goes to the Chrome Web Store and Edge Add-ons.
           files: |
             ssoxy-*
             SHA256SUMS
@@ -513,7 +572,7 @@ jobs:
   # this repository before it installs anything. Each method is its own packslip project,
   # `github.com/<owner>/<repo>/<method>`, so one install names one binary.
   #
-  # Only this job holds the workflow's signing identity (`id-token: write`). It also attests each
+  # Only this job and the extension job hold the workflow's signing identity (`id-token: write`). It also attests each
   # archive with a build-provenance attestation (Sigstore keyless; verify a download with
   # `gh attestation verify <asset> -R <owner>/<repo>`), and it cannot change the release
   # (`contents: read`); the release job uploads the bundles. Every action here is pinned to a commit,
@@ -555,3 +614,104 @@ jobs:
           name: packslip-${{ matrix.method }}
           path: ${{ steps.packslip.outputs.bundle }}
           if-no-files-found: error
+
+  # Publish the extension in each store when a release changes its version. The store's API takes a
+  # new version of an existing item, so each store's first version goes up by hand
+  # (docs/web-store.md). These jobs run after the release, so a store gets only what was released.
+  # Each store's credentials live in a GitHub environment of the same name, which only its job can
+  # read; without them the job only says so. Neither job reads the repository or signs anything.
+  #
+  # Chrome Web Store API v2 (https://developer.chrome.com/docs/webstore/using-api), with a service
+  # account (https://developer.chrome.com/docs/webstore/service-accounts).
+  chrome-web-store:
+    if: startsWith(github.ref, 'refs/tags/v') && needs.extension.outputs.changed == 'true'
+    needs: [extension, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: chrome-web-store
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: extension-store
+      - name: Upload the extension and submit it for review
+        env:
+          PUBLISHER: ${{ secrets.CWS_PUBLISHER_ID }}
+          ITEM: ${{ secrets.CWS_ITEM_ID }}
+          KEY: ${{ secrets.CWS_SERVICE_ACCOUNT_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$PUBLISHER" ] || [ -z "$ITEM" ] || [ -z "$KEY" ]; then
+            echo "::notice title=Chrome Web Store::Not published: the chrome-web-store environment needs CWS_PUBLISHER_ID, CWS_ITEM_ID and CWS_SERVICE_ACCOUNT_KEY (docs/web-store.md)."
+            exit 0
+          fi
+          # An access token for the service account, for a JWT signed with its key
+          # (https://developers.google.com/identity/protocols/oauth2/service-account#httprest).
+          b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+          now=$(date +%s)
+          header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+          claims=$(jq -cn --argjson now "$now" --arg iss "$(jq -r .client_email <<< "$KEY")" \
+            '{iss: $iss, scope: "https://www.googleapis.com/auth/chromewebstore", aud: "https://oauth2.googleapis.com/token", iat: $now, exp: ($now + 600)}' | b64url)
+          signature=$(printf '%s.%s' "$header" "$claims" | openssl dgst -sha256 -sign <(jq -r .private_key <<< "$KEY") | b64url)
+          token=$(curl -sS --fail-with-body https://oauth2.googleapis.com/token \
+            --data-urlencode grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
+            --data-urlencode assertion="$header.$claims.$signature" | jq -r .access_token)
+          echo "::add-mask::$token"
+          call() { curl -sS --fail-with-body -w '\n' -H "Authorization: Bearer $token" "$@" | tee >(cat >&2); }
+          item="publishers/$PUBLISHER/items/$ITEM"
+          state=$(call -X POST -T ssoxy-extension-store.zip "https://chromewebstore.googleapis.com/upload/v2/$item:upload" | jq -r .uploadState)
+          for _ in $(seq 60); do
+            [ "$state" = IN_PROGRESS ] || break
+            sleep 10
+            state=$(call "https://chromewebstore.googleapis.com/v2/$item:fetchStatus" | jq -r .lastAsyncUploadState)
+          done
+          if [ "$state" != SUCCEEDED ]; then
+            echo "::error title=Chrome Web Store::The upload ended $state."
+            exit 1
+          fi
+          call -X POST -H 'Content-Type: application/json' -d '{}' "https://chromewebstore.googleapis.com/v2/$item:publish" > /dev/null
+
+  # Edge Add-ons API v1.1, with an API key
+  # (https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api).
+  edge-add-ons:
+    if: startsWith(github.ref, 'refs/tags/v') && needs.extension.outputs.changed == 'true'
+    needs: [extension, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: edge-add-ons
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: extension-store
+      - name: Upload the extension and submit it for review
+        env:
+          PRODUCT: ${{ secrets.EDGE_PRODUCT_ID }}
+          CLIENT: ${{ secrets.EDGE_CLIENT_ID }}
+          KEY: ${{ secrets.EDGE_API_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$PRODUCT" ] || [ -z "$CLIENT" ] || [ -z "$KEY" ]; then
+            echo "::notice title=Edge Add-ons::Not published: the edge-add-ons environment needs EDGE_PRODUCT_ID, EDGE_CLIENT_ID and EDGE_API_KEY (docs/web-store.md)."
+            exit 0
+          fi
+          api="https://api.addons.microsoftedge.microsoft.com/v1/products/$PRODUCT/submissions"
+          call() { curl -sS --fail-with-body -w '\n' -H "Authorization: ApiKey $KEY" -H "X-ClientID: $CLIENT" "$@" | tee >(cat >&2); }
+          # Each request answers 202 with its operation's ID in the Location header; the operation
+          # then reports InProgress until it Succeeded or Failed.
+          start() { call -D "$RUNNER_TEMP/headers" -X POST "$@" > /dev/null && sed -n 's/^location: *//Ip' "$RUNNER_TEMP/headers" | tr -d '\r'; }
+          finish() {
+            for _ in $(seq 90); do
+              sleep 10
+              status=$(call "$1" | jq -r .status)
+              [ "$status" = InProgress ] || break
+            done
+            if [ "$status" != Succeeded ]; then
+              echo "::error title=Edge Add-ons::$2 ended $status."
+              exit 1
+            fi
+          }
+          operation=$(start -H 'Content-Type: application/zip' -T ssoxy-extension-store.zip "$api/draft/package")
+          finish "$api/draft/package/operations/${operation##*/}" "The upload"
+          operation=$(start -H 'Content-Type: text/plain' --data-binary "Release notes: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME" "$api")
+          finish "$api/operations/${operation##*/}" "The submission"

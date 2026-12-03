@@ -44,3 +44,7 @@ run = "cargo xtask e2e-wayland"
 [tasks."e2e:sso"]
 description = "Run the SSO lab: MCP servers through ssoxy-cookies against apps behind a single sign-on, in Linux containers. Arguments name the scenarios; --argocd or --vault runs that app's lab instead of the Grafanas."
 run = "cargo xtask e2e-sso"
+
+[tasks."store:images"]
+description = "Render the browser extension's icons and its store images from docs/web-store with headless Chrome"
+run = "cargo xtask store-images"

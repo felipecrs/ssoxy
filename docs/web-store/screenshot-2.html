@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- Store screenshot, 1280x800. See screenshot-1.html. -->
+<meta charset="utf-8">
+<link rel="stylesheet" href="store.css">
+<header>
+  <h1>Your local tools use the session you already have</h1>
+  <p>ssoxy runs the tool behind a proxy on 127.0.0.1 and adds the site's cookies, read through this extension.</p>
+</header>
+<div class="split">
+  <pre class="terminal"><span class="prompt">$</span> ssoxy-extension run https://grafana.example.org \
+    --env 'GRAFANA_SERVICE_ACCOUNT_TOKEN={token}' \
+    --env 'GRAFANA_URL={url}' -- mcp-grafana
+ssoxy: sending 1 cookie(s) from the ssoxy browser extension to https://grafana.example.org: grafana_session</pre>
+  <div class="popup-card">
+    <img src="icon.svg" alt="">
+    <iframe class="popup" data-state="url=https://grafana.example.org/&amp;allowed=grafana.example.org"></iframe>
+  </div>
+</div>
+<script src="store.js"></script>

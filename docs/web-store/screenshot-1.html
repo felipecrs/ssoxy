@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Store screenshot, 1280x800. `cargo xtask store-images` renders it with the real popup, whose
+     chrome.* calls it answers with the state in the popup's query string. -->
+<meta charset="utf-8">
+<link rel="stylesheet" href="store.css">
+<header>
+  <h1>Allow ssoxy one site at a time</h1>
+  <p>Open the site, click the ssoxy icon and allow it, or its parent domain if the site keeps its session there.</p>
+</header>
+<div class="window">
+  <div class="toolbar">
+    <span class="dots"><i></i><i></i><i></i></span>
+    <span class="address">grafana.example.org/dashboards</span>
+    <img class="action" src="icon.svg" alt="">
+  </div>
+  <div class="page">
+    <div class="bar wide"></div><div class="bar"></div><div class="bar mid"></div>
+    <div class="cards"><div></div><div></div><div></div></div>
+  </div>
+  <iframe class="popup" data-state="url=https://grafana.example.org/dashboards"></iframe>
+</div>
+<script src="store.js"></script>

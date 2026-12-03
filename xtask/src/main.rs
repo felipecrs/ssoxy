@@ -10,6 +10,9 @@
 //! container, and `cargo xtask e2e-sso [--argocd|--vault] [scenarios]` runs the SSO lab: real MCP
 //! servers through `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers.
 //! See docs/e2e-tests.md.
+//!
+//! `cargo xtask store-images` renders the browser extension's icons and its store images with
+//! headless Chrome (see docs/web-store.md).
 
 use std::io::{self, BufRead, BufReader};
 use std::mem::DropGuard;
@@ -21,6 +24,7 @@ use xshell::{Cmd, Shell, cmd};
 
 #[path = "../../e2e/src/consts.rs"]
 mod consts;
+mod store_images;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
@@ -45,9 +49,10 @@ fn main() -> Result {
         (Some("e2e"), first) => e2e(&first.into_iter().chain(args).collect::<Vec<_>>())?,
         (Some("e2e-wayland"), Some(desktop)) => e2e_wayland(&desktop, &args.collect::<Vec<_>>())?,
         (Some("e2e-sso"), first) => e2e_sso(&first.into_iter().chain(args).collect::<Vec<_>>())?,
+        (Some("store-images"), None) => store_images::store_images()?,
         _ => {
             return Err(
-                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [--argocd|--vault] [scenarios]"
+                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [--argocd|--vault] [scenarios] | cargo xtask store-images"
                     .into(),
             );
         }
