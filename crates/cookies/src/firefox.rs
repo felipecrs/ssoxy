@@ -11,8 +11,8 @@ use url::Url;
 /// The cookies a normal tab of Firefox's default profile, or of the one `--profile` names, would
 /// send to `target`. The default profile is the one Firefox opens, which `profiles.ini` names per
 /// installation (release, ESR, Beta, Developer Edition, Nightly) in its `[Install...]` sections.
-/// rookie picks one of those, which is Firefox's own pick only when there is one installation:
-/// with more, ssoxy reads every profile and needs exactly one with cookies for the target.
+/// rookie picks one of those, which is Firefox's own pick only when they name one profile: with
+/// more, or none, ssoxy reads every profile and needs exactly one with cookies for the target.
 pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<Found> {
     let profiles =
         rookie_cookies::browser_profiles("firefox").context("finding Firefox's profiles")?;
@@ -21,29 +21,33 @@ pub(crate) fn load_for(target: &Url, host: &str, want: Option<&str>) -> Result<F
         names.collect::<Vec<_>>().join(", ")
     };
     let roots = roots();
-    let one_install = installs(&roots) == 1;
+    let defaults = install_defaults(&roots);
     let chosen: Vec<_> = profiles
         .iter()
         .filter(|p| match want {
             Some(want) => crate::profile_matches(&p.profile, want),
-            None => !one_install || p.is_default,
+            None => defaults.len() != 1 || p.is_default,
         })
         .collect();
     if chosen.is_empty() {
-        match want {
-            Some(want) => bail!("no Firefox profile matches {want:?}; available: {}", all()),
-            None if profiles.is_empty() => {
-                let looked: Vec<_> = roots.iter().map(|r| r.display().to_string()).collect();
-                bail!(
-                    "no Firefox profile was found. ssoxy looked in: {}",
-                    looked.join(", ")
-                )
-            }
-            None => bail!(
-                "Firefox has no default profile. Pick one with --profile: {}",
-                all()
-            ),
+        if let Some(want) = want {
+            bail!("no Firefox profile matches {want:?}; available: {}", all());
         }
+        // rookie lists only the profiles with a cookie store, which Firefox writes once it has a
+        // cookie to keep.
+        if let [default] = defaults.as_slice() {
+            let default = default.display();
+            return Err(NoCookies(format!(
+                "Firefox's default profile, {default}, has no cookies yet. Log in to {target} in \
+                 Firefox, then try again."
+            ))
+            .into());
+        }
+        let looked: Vec<_> = roots.iter().map(|r| r.display().to_string()).collect();
+        bail!(
+            "no Firefox profile was found. ssoxy looked in: {}",
+            looked.join(", ")
+        );
     }
     let (mut found, mut checked, mut failed) = (Vec::new(), Vec::new(), false);
     for p in &chosen {
@@ -129,19 +133,39 @@ fn roots() -> Vec<PathBuf> {
         .collect()
 }
 
-/// How many Firefox installations `profiles.ini` names a default profile for, across `roots`:
-/// one `[Install...]` section each, kept after the installation is removed.
-fn installs(roots: &[PathBuf]) -> usize {
-    let ini = roots
-        .iter()
-        .filter_map(|r| std::fs::read_to_string(r.join("profiles.ini")).ok());
-    let sections = |ini: String| {
-        let lines = ini
-            .lines()
-            .filter(|l| l.trim_start().starts_with("[Install"));
-        lines.count()
-    };
-    ini.map(sections).sum()
+/// The profile each Firefox installation opens, from the `[Install...]` sections of
+/// `profiles.ini` under `roots`, without repeats. A section stays after its installation is removed.
+fn install_defaults(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut defaults = Vec::new();
+    for root in roots {
+        let Ok(ini) = std::fs::read_to_string(root.join("profiles.ini")) else {
+            continue;
+        };
+        for default in defaults_in(&ini) {
+            let default = root.join(default);
+            if !defaults.contains(&default) {
+                defaults.push(default);
+            }
+        }
+    }
+    defaults
+}
+
+/// The `Default=` of each `[Install...]` section in `ini`, without repeats. A byte order mark at
+/// the start, as rookie also allows, would otherwise hide the first section.
+fn defaults_in(ini: &str) -> Vec<&str> {
+    let (mut install, mut defaults) = (false, Vec::new());
+    for line in ini.trim_start_matches('\u{feff}').lines().map(str::trim) {
+        if line.starts_with('[') {
+            install = line.starts_with("[Install");
+        } else if install
+            && let Some(default) = line.strip_prefix("Default=")
+            && !defaults.contains(&default)
+        {
+            defaults.push(default);
+        }
+    }
+    defaults
 }
 
 /// A note when the profile is set to "Never remember history", which is private browsing from
@@ -212,6 +236,14 @@ mod tests {
         let mut context = CookieContext::default();
         ctx(&mut context);
         first_party(&cookie, &context, "https")
+    }
+
+    #[test]
+    fn counts_the_profile_of_each_installation_once() {
+        let ini = "\u{feff}[Install11]\nDefault=Profiles/a\nLocked=1\n\n[Install22]\n\
+                   Default=Profiles/a\n\n[Profile0]\nPath=Profiles/b\nDefault=1\n\n\
+                   [Install33]\r\nDefault=Profiles/c\r\n";
+        assert_eq!(defaults_in(ini), ["Profiles/a", "Profiles/c"]);
     }
 
     #[test]

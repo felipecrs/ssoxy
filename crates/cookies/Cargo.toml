@@ -38,7 +38,8 @@ tempfile = "3.27.0"
 serde_json = "1.0.154"
 # Drives Firefox over WebDriver BiDi in tests/firefox.rs, as ssoxy-cdp drives Chromium.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-# Writes Firefox cookie databases in tests/firefox.rs: the version rookie-cookies pins and builds.
+# Only for tests/firefox.rs, which writes Firefox cookie databases: at rookie-cookies' exact pin,
+# since both link SQLite (renovate.json keeps it there).
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
 
 [target.'cfg(unix)'.dev-dependencies]

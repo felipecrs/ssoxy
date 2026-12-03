@@ -164,10 +164,10 @@ fn with_two_firefox_installs_reads_the_one_profile_with_cookies() {
     std::fs::create_dir_all(root.join("Profiles/dev")).unwrap();
     // Firefox and Developer Edition share profiles.ini, each opening its own profile. rookie takes
     // the first [Install...] section's profile as the default, which says nothing about which
-    // Firefox you use.
+    // Firefox you use. Firefox may start the file with a byte order mark.
     std::fs::write(
         root.join("profiles.ini"),
-        "[Install1111111111111111]\nDefault=Profiles/dev\nLocked=1\n\n\
+        "\u{feff}[Install1111111111111111]\nDefault=Profiles/dev\nLocked=1\n\n\
          [Install2222222222222222]\nDefault=Profiles/release\nLocked=1\n\n\
          [Profile1]\nName=dev-edition-default\nIsRelative=1\nPath=Profiles/dev\n\n\
          [Profile0]\nName=default-release\nIsRelative=1\nPath=Profiles/release\n\n\
@@ -181,6 +181,25 @@ fn with_two_firefox_installs_reads_the_one_profile_with_cookies() {
     seed(&root.join("Profiles/dev"), "app.example.org", "dev");
     let err = names(home.path(), target).unwrap_err();
     assert!(err.contains("Pick one with --profile"), "{err}");
+}
+
+#[test]
+fn a_default_profile_with_no_cookies_yet_says_to_log_in() {
+    let home = tempfile::tempdir().unwrap();
+    let root = profiles_root(home.path());
+    // Firefox opens a new profile that has no cookie store yet, beside an old one that has.
+    std::fs::create_dir_all(root.join("Profiles/new")).unwrap();
+    std::fs::write(
+        root.join("profiles.ini"),
+        "[Install1111111111111111]\nDefault=Profiles/new\nLocked=1\n\n\
+         [Profile1]\nName=old\nIsRelative=1\nPath=Profiles/old\nDefault=1\n\n\
+         [Profile0]\nName=new\nIsRelative=1\nPath=Profiles/new\n\n\
+         [General]\nStartWithLastProfile=1\nVersion=2\n",
+    )
+    .unwrap();
+    seed(&root.join("Profiles/old"), "app.example.org", "old");
+    let err = names(home.path(), "https://app.example.org").unwrap_err();
+    assert!(err.contains("has no cookies yet. Log in"), "{err}");
 }
 
 #[test]

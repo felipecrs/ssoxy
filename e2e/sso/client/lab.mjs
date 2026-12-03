@@ -294,7 +294,8 @@ class Firefox extends RemoteBrowser {
       const ca = '/usr/local/share/ca-certificates/ssoxy-lab.crt'; // entrypoint.sh
       await run('certutil', ['-d', db, '-A', '-t', 'C,,', '-n', 'ssoxy-lab', '-i', ca]);
     }
-    // Where ssoxy-cookies, like Firefox, finds the default profile.
+    // Firefox's list of profiles. With no [Install...] section, ssoxy-cookies reads every profile in
+    // it, here just the lab's.
     const ini = '[Profile0]\nName=lab\nIsRelative=1\nPath=lab\nDefault=1\n\n[General]\nStartWithLastProfile=1\nVersion=2\n';
     await writeFile(`${FIREFOX_PROFILES}/profiles.ini`, ini);
     // Firefox names the port it picked here.
