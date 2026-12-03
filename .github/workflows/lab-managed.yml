@@ -81,14 +81,15 @@ jobs:
           timeout 25 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$HOME/.local/share/ssoxy/labext" about:blank > /dev/null 2>&1
           echo "RESULT snap extension loaded from ~/.local/share -> host ran: $(cat "$HOME"/nm-ran-* 2>/dev/null || echo no)"
           sudo rm "$nm/io.github.felipecrs.ssoxy.json"
-          mkdir -p ~/ssoxy && cp ssoxy-extension ~/ssoxy/
+          mkdir -p ~/ssoxy && cp ssoxy-extension ~/ssoxy/ && cp -r ~/labext ~/ssoxy/extension
+          ~/ssoxy/ssoxy-extension install --browser chromium | tail -3
           sudo ~/ssoxy/ssoxy-extension install --system --browser chromium
           since=$(date '+%Y-%m-%d %H:%M:%S')
-          timeout 60 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$HOME/labext" about:blank > snap-real.log 2>&1 &
+          timeout 60 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$HOME/ssoxy/extension" about:blank > snap-real.log 2>&1 &
           sleep 15
           ps -eo pid,label,args | grep '[s]soxy-extension'
           find /run/user/"$(id -u)" ~/.cache ~/snap -name 'host.sock' 2>/dev/null
-          echo "RESULT snap run: $(timeout 40 ~/ssoxy/ssoxy-extension run http://127.0.0.1:18733/ --no-open --env X={url} -- sh -c 'curl -s "$X/"' 2>&1 | tail -3)"
+          echo "RESULT snap run: $(timeout 40 ~/ssoxy/ssoxy-extension run http://127.0.0.1:18733/ --no-open --env X={url} --env T={token} -- sh -c 'curl -s -H "Authorization: Bearer $T" "$X/"' 2>&1 | tail -3)"
           sleep 2
           sudo journalctl -k --since "$since" | grep 'apparmor="DENIED"' | grep -v -i -E 'vulkan|nvidia|dri' | sed 's/.*apparmor=/apparmor=/' | sort | uniq | head -15
           grep -i -E 'native|ssoxy' snap-real.log | head -5
@@ -119,7 +120,7 @@ jobs:
           timeout 90 dbus-run-session -- xvfb-run -a $f --headless --no-first-run --user-data-dir="$udd" --load-extension="$HOME/labext" about:blank > fp-real.log 2>&1 &
           sleep 15
           find /run/user/"$(id -u)" ~/.cache -name 'host.sock' 2>/dev/null
-          echo "RESULT flatpak run: $(timeout 40 ~/.local/bin/ssoxy-extension run http://127.0.0.1:18734/ --no-open --env X={url} -- sh -c 'curl -s "$X/"' 2>&1 | tail -3)"
+          echo "RESULT flatpak run: $(timeout 40 ~/.local/bin/ssoxy-extension run http://127.0.0.1:18734/ --no-open --env X={url} --env T={token} -- sh -c 'curl -s -H "Authorization: Bearer $T" "$X/"' 2>&1 | tail -3)"
           grep -i -E 'native|ssoxy' fp-real.log | head -5
           ~/.local/bin/ssoxy-extension uninstall --browser chromium
           echo "RESULT flatpak manifest after uninstall: $(ls "$udd/NativeMessagingHosts" 2>&1)"
