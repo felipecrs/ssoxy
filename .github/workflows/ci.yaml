@@ -229,22 +229,25 @@ jobs:
           py=python3
           if [ "$RUNNER_OS" = Windows ]; then py=python; fi
           cd "$RUNNER_TEMP"
+          # TCPServer, not HTTPServer, which looks up the host's name between bind and listen. That took
+          # over 8 seconds on a macOS runner, and macOS drops connections to a port in that state.
           "$py" -c '
-          import http.server, threading
+          import http.server, socketserver, threading
           class Proxy(http.server.BaseHTTPRequestHandler):
               def do_GET(self):
-                  body = f"proxied {self.requestline} by {self.server.server_port}".encode()
+                  body = f"proxied {self.requestline} by {self.server.server_address[1]}".encode()
                   self.send_response(200)
                   self.send_header("Content-Length", str(len(body)))
                   self.end_headers()
                   self.wfile.write(body)
           for port in (18710, 18712):
-              server = http.server.HTTPServer(("127.0.0.1", port), Proxy)
+              server = socketserver.TCPServer(("127.0.0.1", port), Proxy)
               threading.Thread(target=server.serve_forever).start()
+          open("proxies.up", "w").close()
           ' &
           probe() { local s=0; "$bin" probe --url "$1" --path / > probe.out 2>&1 || s=$?; cat probe.out; return $s; }
           proxied='proxied GET http://ssoxy-proxy.test/ HTTP/1.1'
-          sleep 2
+          for _ in $(seq 100); do [ -e proxies.up ] && break; sleep 0.1; done
           HTTP_PROXY=http://127.0.0.1:18710 probe http://ssoxy-proxy.test/
           grep -F "$proxied" probe.out
 
