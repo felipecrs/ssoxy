@@ -1,8 +1,8 @@
 name: pull-retry-probe
 # Temporary, removed before merge. Serves the GNOME desktop's base image from a local registry behind
-# .github/probe/throttle.py, which answers the first two manifest requests with GHCR's 429, then runs
+# .github/probe/throttle.py, which answers manifest requests with GHCR's 429 for 25 seconds, then runs
 # the GNOME e2e: the xtask must retry the pull, and the registry log shows whether the build asks the
-# registry again after the pull.
+# registry again after the pull. A compose build of the same base image checks the bake path too.
 on:
   push:
     branches: [development/image-pull-retries-304236]
@@ -28,7 +28,7 @@ jobs:
           sudo update-ca-certificates
           sudo systemctl stop docker docker.socket
           config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
-          echo "$config" | jq '. + {"data-root": "/mnt/docker", "insecure-registries": ["localhost:5000"]}' | sudo tee /etc/docker/daemon.json
+          echo "$config" | jq '. + {"data-root": "/mnt/docker"}' | sudo tee /etc/docker/daemon.json
           sudo systemctl start docker
           docker version --format 'Docker {{.Server.Version}}'
           docker info --format '{{.Driver}} {{.DriverStatus}}'
@@ -46,5 +46,14 @@ jobs:
           sed -i 's|^FROM docker.io/|FROM localhost:5000/|' e2e/linux/gnome.Dockerfile
           grep ^FROM e2e/linux/gnome.Dockerfile
       - run: mise run e2e:wayland gnome
+      - name: Build from the pulled image with compose
+        run: |
+          mkdir "$RUNNER_TEMP/compose-probe" && cd "$RUNNER_TEMP/compose-probe"
+          grep ^FROM "$GITHUB_WORKSPACE/e2e/linux/gnome.Dockerfile" > Dockerfile
+          echo 'RUN true' >> Dockerfile
+          printf 'services:\n  probe:\n    build: .\n' > compose.yaml
+          echo "compose build starts at $(date -u +%T)"
+          docker compose build --progress=plain probe
+          echo "compose build ends at $(date -u +%T)"
       - if: always()
         run: cat "$RUNNER_TEMP/registry.log"

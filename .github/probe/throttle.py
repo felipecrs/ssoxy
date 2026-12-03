@@ -1,5 +1,6 @@
 """Temporary probe, removed before merge: a registry proxy on :5000 in front of the registry on
-127.0.0.1:5001. It answers the first two manifest requests with GHCR's 429 and logs every request."""
+127.0.0.1:5001. It answers manifest requests with GHCR's 429 for 25 seconds from the first one, and
+logs every request."""
 
 import http.server
 import ssl
@@ -9,8 +10,8 @@ import urllib.error
 import urllib.request
 
 UPSTREAM = "http://127.0.0.1:5001"
-THROTTLE = 2
-throttled = 0
+THROTTLE_SECONDS = 25
+first = None
 BODY_429 = '{"errors":[{"code":"TOOMANYREQUESTS","message":"retry-after: 278.174µs, allowed: 44000/minute"}]}'.encode()
 
 
@@ -24,10 +25,11 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.forward()
 
     def forward(self):
-        global throttled
+        global first
         stamp = time.strftime("%H:%M:%S")
-        if "/manifests/" in self.path and throttled < THROTTLE:
-            throttled += 1
+        if "/manifests/" in self.path:
+            first = first or time.monotonic()
+        if "/manifests/" in self.path and time.monotonic() - first < THROTTLE_SECONDS:
             print(f"{stamp} {self.command} {self.path} -> 429 (forced)", flush=True)
             self.reply(429, {"Content-Type": "application/json"}, BODY_429, len(BODY_429))
             return
