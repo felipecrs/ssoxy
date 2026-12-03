@@ -99,6 +99,10 @@ pub struct RunArgs {
     /// starts, so `tool --help` reads nothing and asks nothing. Hidden.
     #[arg(long, hide = true)]
     pub read_on_request: bool,
+    /// Set by `run`, not a flag: whether ssoxy's input is a terminal, where a person waits for the
+    /// command. There a request that finds the session expired waits for the sign-in dialog.
+    #[arg(skip)]
+    pub terminal: bool,
     /// Native dialogs: ask before ssoxy takes the keyboard and mouse, and guide you through signing
     /// in. `auto` turns them off when `CI` is set or no dialog can show; then ssoxy notifies instead.
     #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]

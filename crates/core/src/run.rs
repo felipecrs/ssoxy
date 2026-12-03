@@ -10,6 +10,7 @@ use crate::{
     upstream::{CookieReplayUpstream, Refresh, Upstream},
 };
 use anyhow::{Context, Result, bail};
+use std::io::IsTerminal;
 use std::process::{ExitCode, ExitStatus};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -228,8 +229,10 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
 /// Start the proxy, spawn the child pointed at it, and wait for it to exit or for a shutdown signal.
 /// With `sign_in`, the user is signed out: the proxy guides them, with that notice for a dialog that
 /// could not show.
-async fn serve<U: Upstream>(args: RunArgs, upstream: U, sign_in: Option<String>) -> Result<u8> {
+async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<String>) -> Result<u8> {
     let _dialogs = ask::CloseOnDrop;
+    // An MCP host talks to its server over a pipe; a person types into a terminal.
+    args.terminal = std::io::stdin().is_terminal();
     let secret = random_secret();
     let proxy = proxy::start(&args, upstream, secret.clone()).await?;
     if let Some(fallback) = sign_in {

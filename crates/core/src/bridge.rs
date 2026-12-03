@@ -121,6 +121,7 @@ impl McpArgs {
             quiet: false,
             verbatim_args: 0,
             read_on_request: false,
+            terminal: false,
             ask: self.ask,
             seed_cookie: self.seed_cookie,
             no_open: self.no_open,
