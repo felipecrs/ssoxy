@@ -223,8 +223,9 @@ other methods:
   extension entry that names the extension's ID and the store's update URL: on Windows an
   `HKCU\Software\Google\Chrome\Extensions\<ID>` key, which Brave and Chromium read too
   (`HKCU\Software\Microsoft\Edge\Extensions\<ID>` for Edge), and on macOS and Linux an `<ID>.json`
-  file in the `External Extensions` folder of the browser's user data folder. The browser keeps the
-  extension in its profile. With `--unpacked`, `install` writes the extension's four files to
+  file in the `External Extensions` folder of the browser's user data folder
+  ([HKCU](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95), [user data folder](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445)). The browser keeps the
+  extension in its profile. With `--unpacked`, `install` writes the extension's eight files to
   `ssoxy/extension` in the local data directory instead (`%LOCALAPPDATA%\ssoxy\extension`,
   `~/Library/Application Support/ssoxy/extension` or `~/.local/share/ssoxy/extension`). It writes
   the native messaging host manifest to the
@@ -282,6 +283,16 @@ other methods:
   Store, so the check doesn't cover them (Edge's own checks, if any, are untested). The host
   accepts the unpacked ID in every case, so a same-user process that gets an unpacked copy loaded
   still reaches it.
+- From the store, the extension updates itself: the browser installs each version the store
+  publishes, and asks the user only when one wants more permissions. So whoever controls the
+  Chrome Web Store or Edge Add-ons account, or the CI credentials that publish to them, can ship
+  code that reads the allowed sites' cookies to every user, without a new ssoxy release. Both
+  accounts should use 2-Step Verification, which the Chrome Web Store requires. The publish jobs
+  run only from release tags, which only the maintainer can push (each store's GitHub environment
+  admits only `v*.*.*` tags, and a ruleset guards the tags), and the Chrome Web Store job holds no
+  key: Google admits it through Workload Identity Federation only for this repository's release
+  tags. Edge Add-ons takes only an API key, kept in its environment
+  ([web-store.md](docs/web-store.md#publishing-from-ci)).
 
 ## Firefox
 

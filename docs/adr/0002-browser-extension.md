@@ -118,7 +118,9 @@ the user can remove at any time, is what limits it. SECURITY.md covers this.
 The extension is JavaScript with its own release and review, and the protocol between it and
 ssoxy has to stay compatible across versions. The browser loads the extension from the folder
 `install` wrote, so a new version of the extension takes effect only after `install` runs again
-and the user reloads it.
+and the user reloads it. (2026-12-03: added from a store, the extension updates when the store
+publishes a version, and `ssoxy-extension` when the user upgrades it. Either can be newer, so the
+protocol has to stay compatible in both directions.)
 
 ### Review and approval
 

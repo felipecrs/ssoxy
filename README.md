@@ -627,8 +627,7 @@ binaries and how a method plugs in.
 
 `ssoxy-extension` gets the cookies from your running browser through a small companion extension,
 so it works while the browser is open, including Chrome and Edge on Windows, whose cookie store
-`ssoxy-cookies` cannot read. The extension comes from the Chrome Web Store, or from Edge Add-ons in
-Edge, once per browser profile:
+`ssoxy-cookies` cannot read. You add the extension once per browser profile:
 
 1. Install `ssoxy-extension` as shown in [Install](#install).
 2. Register the native messaging host, the part of `ssoxy-extension` that the browser starts to
@@ -639,15 +638,21 @@ Edge, once per browser profile:
    ssoxy-extension install --browser chrome
    ```
 
-   On Windows the browser adds the extension within a minute, and elsewhere the next time it
-   starts. On Windows and macOS it adds the extension turned off and asks first: open the browser's
-   menu, click "New extension added (ssoxy)" and enable it. On Windows, Chrome, Brave and Chromium
-   read the same entry, so each of them that is installed offers the extension.
+   Until the extension is listed in the Chrome Web Store and Edge Add-ons
+   ([web-store.md](docs/web-store.md)), `install` writes it for you to load unpacked and prints the
+   steps, which [Load it unpacked](#load-it-unpacked) also has. Once it is listed, the browser adds
+   it from its store, the Chrome Web Store or Edge Add-ons in Edge:
 
-   Google Chrome on Linux adds extensions only from folders root owns, so there `install` prints
-   the extension's store page instead, where you click "Add to Chrome". A snap or Flatpak browser
-   starts the host in its sandbox: `install`
-   registers it for Chromium's Flatpak too, and Ubuntu's Chromium snap needs a few more steps, in
+   - On Windows the browser adds the extension within a minute, and elsewhere the next time it
+     starts. On Windows and macOS it adds the extension turned off and asks first: open the
+     browser's menu, click "New extension added (ssoxy)" and enable it. On Windows, Chrome, Brave
+     and Chromium read the same entry, so each of them that is installed offers the extension.
+   - Google Chrome on Linux adds extensions only from folders root owns, and a snap browser keeps
+     its profile in `~/snap`, so for those `install` prints the extension's store page, where you
+     click "Add to Chrome".
+
+   A snap or Flatpak browser starts the host in its sandbox: `install` registers it for Chromium's
+   Flatpak too, and Ubuntu's Chromium snap needs a few more steps, in
    [Company machines](docs/company-machines.md#snap-and-flatpak-browsers).
 3. Open the site in that browser, click the ssoxy icon in the toolbar (it starts under the puzzle
    piece) and allow the site. If the site keeps its session cookie on a parent domain, allow that
@@ -675,10 +680,15 @@ browser removes the extension the next time it starts. If you remove the extensi
 instead, the browser won't add it again by itself: add it from its store page, which `install`
 prints.
 
+If you loaded the extension unpacked before, remove that copy on the extensions page once the
+store's copy is there, and allow your sites again in the store's copy. The two copies have
+different IDs, so each keeps its own list of allowed sites, and both connect to ssoxy while both
+are installed.
+
 ### Load it unpacked
 
-Where the browser can't add the extension from the store, for example because IT blocks extensions
-that other programs add, load it unpacked in Developer mode:
+Until the extension is in the stores, and later where the browser can't add it from its store, for
+example because IT blocks extensions that other programs add, load it unpacked in Developer mode:
 
 1. Write the extension and register the host:
 
