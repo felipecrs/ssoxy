@@ -181,9 +181,16 @@ jobs:
           test -f "/Users/$USER/ssoxy-moved-profile/NativeMessagingHosts/io.github.felipecrs.ssoxy.json"
           "$bin" uninstall --browser chrome
           sudo rm "$prefs/com.google.Chrome.plist"
+          # plutil writes no JSON for a plist with a date in it, which ssoxy must say it couldn't read.
+          printf '%s' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Since</key><date>2026-01-01T00:00:00Z</date></dict></plist>' > "$RUNNER_TEMP/brave.plist"
+          sudo cp "$RUNNER_TEMP/brave.plist" "$prefs/com.brave.Browser.plist"
+          "$bin" install --browser brave | tee "$RUNNER_TEMP/brave.out"
+          "$bin" uninstall --browser brave
+          sudo rm "$prefs/com.brave.Browser.plist"
+          grep -F "couldn't read Brave's policies in $prefs/com.brave.Browser.plist" "$RUNNER_TEMP/brave.out"
       # The corporate network, on this throwaway runner. A fake proxy answers each request with its
-      # request line. The upstream client must use HTTP_PROXY everywhere and, on Windows, the system
-      # proxy and its bypass list (https://docs.rs/reqwest/0.13.5/reqwest/#proxies). It must trust a
+      # request line. The upstream client must use HTTP_PROXY everywhere and, on Windows and macOS,
+      # the system proxy and its bypass list (https://docs.rs/reqwest/0.13.5/reqwest/#proxies). It must trust a
       # private CA, like the one a TLS-inspecting proxy signs with, once the OS trusts it: Linux's CA
       # bundle, Windows' machine Root store, the macOS System keychain.
       - name: Test proxies and a private CA

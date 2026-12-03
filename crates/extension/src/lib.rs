@@ -189,22 +189,27 @@ fn read_answer(conn: std::fs::File) -> Result<Vec<u8>> {
 
 /// The policy of a registered browser that keeps the extension from `host`'s cookies, said as the
 /// error `run` gives. The extension's answer cannot tell that apart from a site the user has not
-/// allowed, or one without cookies.
+/// allowed, or one without cookies, nor say which browser it came from.
 fn policy_blocks(host: &str) -> Option<String> {
     let mut browsers: Vec<_> = install::registered().iter().map(|r| r.browser).collect();
     browsers.dedup();
-    let why = browsers.into_iter().find_map(|b| {
-        let p = ssoxy_core::policy::Policies::read(b.kind());
-        Some(format!(
-            "{}'s {}",
-            b.kind().name(),
-            policy::blocked_host(&p, host)?
-        ))
-    })?;
+    let blocking: Vec<_> = browsers
+        .iter()
+        .filter_map(|b| {
+            let p = ssoxy_core::policy::Policies::read(b.kind());
+            Some((b.kind().name(), policy::blocked_host(&p, host)?))
+        })
+        .collect();
+    let (name, why) = blocking.first()?;
+    let lead = if blocking.len() == browsers.len() {
+        String::new()
+    } else {
+        format!("if the ssoxy extension runs in {name}, ")
+    };
     Some(format!(
-        "your organization keeps browser extensions away from {host}: {why}. IT can exempt the \
-         ssoxy extension by adding {host} to runtime_allowed_hosts, or by giving {EXTENSION_ID} \
-         an ExtensionSettings entry of its own. See {}.",
+        "{lead}your organization keeps browser extensions away from {host}: {name}'s {why}. IT can exempt \
+         the ssoxy extension by adding {host} to runtime_allowed_hosts, or by giving \
+         {EXTENSION_ID} an ExtensionSettings entry of its own. See {}.",
         policy::DOC
     ))
 }
@@ -247,19 +252,23 @@ fn not_connected(e: io::Error) -> anyhow::Error {
     let at = endpoint().map_or_else(|_| String::new(), |p| format!(" at {}", p.display()));
     let mut browsers: Vec<_> = registered.iter().map(|r| r.browser).collect();
     browsers.dedup();
-    // A policy that blocks the extension or its host is the cause, not a closed browser.
-    let blocked: Vec<_> = browsers
-        .into_iter()
-        .flat_map(|b| b.policy_problems())
-        .collect();
-    if !blocked.is_empty() {
+    // With a policy blocking the extension or its host in every browser it is registered for, that
+    // is the cause, not a closed browser. Otherwise one that works may just not be running.
+    let problems: Vec<_> = browsers.iter().map(|b| b.policy_problems()).collect();
+    let blocked = problems.concat().join("\n- ");
+    if problems.iter().all(|p| !p.is_empty()) {
         return anyhow::anyhow!(
             "could not reach the ssoxy browser extension{at} ({e}), and your organization's \
-             browser policies stop it from working:\n- {}\nSee {}.",
-            blocked.join("\n- "),
+             browser policies stop it from working:\n- {blocked}\nSee {}.",
             policy::DOC
         );
     }
+    let blocked = (!blocked.is_empty()).then(|| {
+        format!(
+            ". Your organization's browser policies stop it in some of them:\n- {blocked}\nSee {}",
+            policy::DOC
+        )
+    });
     let gone = gone.iter().map(|g| format!(". Also, {g}"));
     let cloud = registered
         .iter()
@@ -268,12 +277,15 @@ fn not_connected(e: io::Error) -> anyhow::Error {
             ". Chrome is enrolled in Chrome Enterprise Core, whose policies ssoxy can't read: \
              chrome://policy lists them",
         );
+    let unread = browsers.iter().filter_map(|b| b.unread_policies());
     NotReady(format!(
         "could not reach the ssoxy browser extension{at} ({e}). Start the browser that has the \
          ssoxy extension. If it is already running, click the extension's icon: it reconnects and \
-         shows what went wrong{}{}",
+         shows what went wrong{}{}{}{}",
         gone.collect::<String>(),
-        cloud.unwrap_or_default()
+        cloud.unwrap_or_default(),
+        unread.map(|u| format!(". {u}")).collect::<String>(),
+        blocked.unwrap_or_default()
     ))
     .into()
 }

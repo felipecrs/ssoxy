@@ -12,36 +12,54 @@ use std::path::PathBuf;
 /// One browser's mandatory platform policies. Where the machine and the user both set one, the
 /// browser's choice wins: the machine's on Windows, the user's on macOS.
 #[derive(Debug, Default)]
-pub struct Policies(Map<String, Value>);
+pub struct Policies {
+    map: Map<String, Value>,
+    unread: Vec<String>,
+}
 
 impl From<Map<String, Value>> for Policies {
     fn from(map: Map<String, Value>) -> Self {
-        Self(map)
+        Self {
+            map,
+            unread: Vec::new(),
+        }
     }
 }
 
+/// One source of policies, or the path of one that is there but ssoxy couldn't read.
+type Layer = Result<Map<String, Value>, String>;
+
 impl Policies {
-    /// Reads `browser`'s policies. A source ssoxy cannot read counts as empty: ssoxy only reports
-    /// policies, so one it cannot see is no reason to fail.
+    /// Reads `browser`'s policies. A source ssoxy cannot reach counts as empty: ssoxy only reports
+    /// policies, so one it cannot see is no reason to fail. One it finds but cannot read is in
+    /// [`Self::unread`].
     pub fn read(browser: BrowserKind) -> Self {
+        let mut all = Self::default();
         let Some(place) = place(browser) else {
-            return Self::default();
+            return all;
         };
-        let mut all = Map::new();
-        // Each platform lists its sources lowest precedence first.
-        for layer in platform::read(place) {
-            all.extend(layer);
-        }
+        let mut layers: Vec<Layer> = platform::read(place).into_iter().collect();
         if cfg!(not(any(windows, target_os = "macos"))) && browser == BrowserKind::Chromium {
-            for layer in SNAP_CHROMIUM.iter().flat_map(|dir| platform::read(dir)) {
-                all.extend(layer);
+            layers.extend(SNAP_CHROMIUM.iter().flat_map(|dir| platform::read(dir)));
+        }
+        // Each platform lists its sources lowest precedence first.
+        for layer in layers {
+            match layer {
+                Ok(map) => all.map.extend(map),
+                Err(path) => all.unread.push(path),
             }
         }
-        Self(all)
+        all
+    }
+
+    /// The policy files ssoxy found but couldn't read, such as a macOS plist holding a date, which
+    /// `plutil` won't write as JSON.
+    pub fn unread(&self) -> &[String] {
+        &self.unread
     }
 
     pub fn get(&self, name: &str) -> Option<&Value> {
-        self.0.get(name)
+        self.map.get(name)
     }
 
     /// A boolean policy. The Windows registry stores them as 0 or 1.
@@ -211,9 +229,9 @@ mod platform {
         "session_name",
     ];
 
-    pub(super) fn read(key: &str) -> [Map<String, Value>; 2] {
+    pub(super) fn read(key: &str) -> [super::Layer; 2] {
         [CURRENT_USER, LOCAL_MACHINE]
-            .map(|hive| hive.open(key).map(|k| policies(&k)).unwrap_or_default())
+            .map(|hive| Ok(hive.open(key).map(|k| policies(&k)).unwrap_or_default()))
     }
 
     /// A key's values, and each subkey as a list policy: Group Policy writes a list as a subkey
@@ -305,20 +323,21 @@ mod platform {
     /// `defaults` are not policies. The browser reads them with `CFPreferencesCopyAppValue`, which
     /// gives the user's value over the machine's (checked on a hosted macOS 26 runner), so the
     /// user's file comes last.
-    pub(super) fn read(domain: &str) -> [Map<String, Value>; 2] {
+    pub(super) fn read(domain: &str) -> [super::Layer; 2] {
         let dir = std::path::Path::new("/Library/Managed Preferences");
         let file = format!("{domain}.plist");
         [
             Some(dir.join(&file)),
             user().map(|u| dir.join(u).join(&file)),
         ]
-        .map(|p| p.map(|p| plist(&p)).unwrap_or_default())
+        .map(|p| p.map_or(Ok(Map::new()), |p| plist(&p)))
     }
 
     /// The plist as JSON, through the system's `plutil`, so no plist parser ships in ssoxy.
-    fn plist(path: &std::path::Path) -> Map<String, Value> {
+    /// `plutil` refuses a plist with a date or data value in it.
+    fn plist(path: &std::path::Path) -> super::Layer {
         if !path.exists() {
-            return Map::new();
+            return Ok(Map::new());
         }
         std::process::Command::new("/usr/bin/plutil")
             .args(["-convert", "json", "-o", "-"])
@@ -327,7 +346,7 @@ mod platform {
             .ok()
             .filter(|o| o.status.success())
             .and_then(|o| serde_json::from_slice(&o.stdout).ok())
-            .unwrap_or_default()
+            .ok_or_else(|| path.display().to_string())
     }
 
     // shortcut: USER, else the home folder's name, which macOS names after the short user name;
@@ -369,7 +388,8 @@ mod platform {
 
     /// Every file in the directory, in name order, a later file winning, as the browser reads them
     /// ([source](https://chromium.googlesource.com/chromium/src/+/main/components/policy/core/common/config_dir_policy_loader.cc)).
-    pub(super) fn read(dir: &str) -> Vec<Map<String, Value>> {
+    /// A file the browser can't parse doesn't apply, so ssoxy skips it too.
+    pub(super) fn read(dir: &str) -> Vec<super::Layer> {
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -381,6 +401,7 @@ mod platform {
         files
             .iter()
             .filter_map(|f| serde_json::from_slice(&std::fs::read(f).ok()?).ok())
+            .map(Ok)
             .collect()
     }
 
@@ -441,7 +462,7 @@ mod tests {
         list.set_string("10", "b").unwrap();
         list.set_string("2", "a").unwrap();
         key.create("Recommended").unwrap().set_u32("X", 1).unwrap();
-        let p = Policies::from(platform::read(&path)[0].clone());
+        let p = Policies::from(platform::read(&path)[0].clone().unwrap());
         assert_eq!(p.bool("NativeMessagingUserLevelHosts"), Some(false));
         assert_eq!(
             p.list("ExtensionInstallBlocklist"),
@@ -492,7 +513,7 @@ mod tests {
         std::fs::write(dir.path().join("c.json"), "not json").unwrap();
         let mut all = Map::new();
         for layer in platform::read(dir.path().to_str().unwrap()) {
-            all.extend(layer);
+            all.extend(layer.unwrap());
         }
         assert_eq!(all, json!({"X": 2, "Y": 1}).as_object().unwrap().clone());
     }

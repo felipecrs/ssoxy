@@ -142,6 +142,19 @@ impl HostBrowser {
         let policies = Policies::read(self.kind());
         policy::problems(&policies, self.kind().name(), system)
     }
+
+    /// The browser's policy files ssoxy found but couldn't read, said as a sentence.
+    pub(crate) fn unread_policies(self) -> Option<String> {
+        let unread = Policies::read(self.kind()).unread().join(" and ");
+        (!unread.is_empty()).then(|| {
+            format!(
+                "ssoxy couldn't read {}'s policies in {unread}, so it can't tell whether they stop \
+                 the extension; {}://policy lists every policy in force",
+                self.kind().name(),
+                scheme(self.kind())
+            )
+        })
+    }
 }
 
 /// One host manifest `install` wrote.
@@ -289,6 +302,9 @@ pub fn install(args: HostArgs) -> Result<u8> {
             policy::DOC,
             scheme(args.browser.kind())
         );
+    }
+    if let Some(unread) = args.browser.unread_policies() {
+        println!("\n{unread}.");
     }
     if ssoxy_core::policy::cloud_enrolled(args.browser.kind()) {
         println!(

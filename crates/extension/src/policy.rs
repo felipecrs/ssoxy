@@ -48,18 +48,20 @@ fn installation_mode(entry: Option<&Map<String, Value>>) -> Option<&str> {
 }
 
 /// The default for extensions without a setting of their own, when that is to block them: the
-/// legacy blocklist's `*`, which `ExtensionSettings`' `*` entry overrides
-/// ([source](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/extension_management.cc)).
+/// legacy blocklist's `*`, or `CloudExtensionRequestEnabled`, which has users request each
+/// extension; `ExtensionSettings`' `*` entry overrides both
+/// ([`ExtensionManagement::Refresh`](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/extension_management.cc)).
 fn default_block(p: &Policies, star: Option<&Map<String, Value>>) -> Option<String> {
     match installation_mode(star) {
         Some(m @ ("blocked" | "removed")) => Some(format!(
             "ExtensionSettings sets \"installation_mode\": \"{m}\" for \"*\""
         )),
         Some(_) => None,
-        None => p
-            .list("ExtensionInstallBlocklist")
-            .contains(&"*")
-            .then(|| "ExtensionInstallBlocklist contains \"*\"".to_owned()),
+        None if p.list("ExtensionInstallBlocklist").contains(&"*") => {
+            Some("ExtensionInstallBlocklist contains \"*\"".to_owned())
+        }
+        None => (p.bool("CloudExtensionRequestEnabled") == Some(true))
+            .then(|| "CloudExtensionRequestEnabled is true".to_owned()),
     }
 }
 
@@ -138,17 +140,22 @@ pub(crate) fn problems(p: &Policies, browser: &str, system_host: bool) -> Vec<St
              force-installs would load; see {DOC}."
         ));
     }
-    let types = p
-        .get("ExtensionAllowedTypes")
-        .map(|_| p.list("ExtensionAllowedTypes"))
+    // `ExtensionSettings`' `*` entry wins over the legacy policy, as in `default_block`.
+    let types = star
+        .as_ref()
+        .and_then(|s| s.get("allowed_types")?.as_array())
+        .map(|t| {
+            let t = t.iter().filter_map(Value::as_str).collect();
+            (t, "allowed_types in ExtensionSettings")
+        })
         .or_else(|| {
-            let t = star.as_ref()?.get("allowed_types")?.as_array()?;
-            Some(t.iter().filter_map(Value::as_str).collect())
+            p.get("ExtensionAllowedTypes")?;
+            Some((p.list("ExtensionAllowedTypes"), "ExtensionAllowedTypes"))
         });
-    if let Some(types) = types.filter(|t| !t.contains(&"extension")) {
+    if let Some((types, from)) = types.filter(|(t, _)| !t.contains(&"extension")) {
         out.push(format!(
-            "{browser}'s policy allows only these kinds of extension: {} (ExtensionAllowedTypes). \
-             IT can add \"extension\".",
+            "{browser}'s policy allows only these kinds of extension: {} ({from}). IT can add \
+             \"extension\".",
             types.join(", ")
         ));
     }
@@ -307,6 +314,13 @@ mod tests {
             "ExtensionInstallForcelist": [format!("{EXTENSION_ID};https://example.com/u.xml")],
         });
         assert!(problems(&policies(forced), "Chrome", false).is_empty());
+        let requests = json!({"CloudExtensionRequestEnabled": true});
+        assert!(says(requests, "CloudExtensionRequestEnabled is true"));
+        let lifted = json!({
+            "CloudExtensionRequestEnabled": true,
+            "ExtensionSettings": {"*": {"installation_mode": "allowed"}},
+        });
+        assert!(problems(&policies(lifted), "Chrome", false).is_empty());
     }
 
     #[test]
@@ -357,7 +371,21 @@ mod tests {
     fn types_and_permissions() {
         assert!(says(
             json!({"ExtensionAllowedTypes": ["theme"]}),
-            "add \"extension\""
+            "theme (ExtensionAllowedTypes)"
+        ));
+        // ExtensionSettings' "*" entry wins over ExtensionAllowedTypes, either way.
+        let star_allows = json!({
+            "ExtensionAllowedTypes": ["theme"],
+            "ExtensionSettings": {"*": {"allowed_types": ["extension"]}},
+        });
+        assert!(problems(&policies(star_allows), "Chrome", false).is_empty());
+        let star_blocks = json!({
+            "ExtensionAllowedTypes": ["extension"],
+            "ExtensionSettings": {"*": {"allowed_types": ["theme"]}},
+        });
+        assert!(says(
+            star_blocks,
+            "theme (allowed_types in ExtensionSettings)"
         ));
         let star =
             json!({"ExtensionSettings": {"*": {"blocked_permissions": ["cookies", "tabs"]}}});
