@@ -619,7 +619,8 @@ puts it in `C:\Program Files\LLVM\bin`, which is where CI's ARM64 builds find it
 On a company machine (no administrator rights, managed browsers, security software, a proxy), see
 [Company machines](docs/company-machines.md).
 
-Each release asset also ships a build-provenance attestation and a `SHA256SUMS` file; see
+Each method's archive also ships a build-provenance attestation, and each release a `SHA256SUMS`
+file; see
 [SECURITY.md](SECURITY.md#release-integrity) to verify a download by hand.
 
 ### Methods
