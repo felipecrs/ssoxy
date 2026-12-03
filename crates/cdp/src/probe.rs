@@ -25,11 +25,16 @@ pub fn args(tag: &str) -> Vec<String> {
         now(),
         std::process::id()
     ));
-    vec![
+    let mut args = vec![
         "--enable-logging".into(),
         format!("--log-file={}", log.display()),
         "--log-level=0".into(),
-    ]
+    ];
+    // Per-leg switches under test, e.g. "--disable-gpu".
+    if let Ok(extra) = std::env::var("SSOXY_PROBE_EXTRA") {
+        args.extend(extra.split_whitespace().map(String::from));
+    }
+    args
 }
 
 /// One line in `events.tsv`: when, who, what, how long.
