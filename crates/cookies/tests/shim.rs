@@ -47,6 +47,7 @@ impl User {
         cmd.env("SSOXY_HOME", self.home.path())
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("SSOXY_NOTIFY", "never")
+            .env("SSOXY_ASK", "never")
             .env("SSOXY_STATE_DIR", self.state.path())
             .env_remove("SSOXY_SHIM")
             .env_remove("SSOXY_QUIET")
@@ -380,4 +381,47 @@ fn a_shim_without_its_program_says_so() {
         "{stderr}"
     );
     assert!(text(&user.ssoxy(&["shim", "list"]).stdout).contains("nothere is not on PATH"));
+}
+
+#[test]
+fn a_shim_reads_the_session_only_for_a_request() {
+    let up = testkit::start();
+    let user = User::new();
+    user.install("realprobe");
+    let site = up.origin();
+    // A profile no browser has: every read fails, so a read before the command starts would stop
+    // the call.
+    let none = [
+        "--browser",
+        "vivaldi",
+        "--profile",
+        "ssoxy-test-no-such-profile",
+    ];
+    let mut add = user.cmd(BIN);
+    add.args(["shim", "add", "tool", &site]).args(none);
+    add.args([
+        "--env",
+        "T={token}",
+        "--no-open",
+        "--env",
+        "SSOXY_PROBE_URL={url}",
+    ]);
+    let added = add.args(["--", "realprobe"]).run();
+    assert!(added.status.success(), "{}", text(&added.stderr));
+
+    let help = user.cmd("tool").arg("--help").run();
+    let stderr = text(&help.stderr);
+    assert!(help.status.success(), "{stderr}");
+    assert!(!stderr.contains("session"), "read for --help: {stderr}");
+
+    let out = user
+        .cmd("tool")
+        .args(["probe", "--bearer-env", "T", "--path", "/echo"])
+        .run();
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(
+        stdout.lines().any(|l| l == "STATUS 401"),
+        "{stdout}{stderr}"
+    );
+    assert!(stderr.contains("could not re-read the session"), "{stderr}");
 }

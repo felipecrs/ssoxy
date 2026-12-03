@@ -135,11 +135,15 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
     // does not bring, so it stops ssoxy here.
     // With dialogs on, the proxy guides a signed-out user once it runs; this is the notice for a
     // dialog that could not show. A source whose browser is not running yet starts the jar empty
-    // as well, and so does one that reads on the first request instead.
-    if !seeded && !source.read_at_start() {
-        eprintln!("ssoxy: reads the session for {origin} on the first request that needs it");
+    // as well, and so does one that reads on the first request instead, as every shim does: a
+    // `tool --help` through one should read nothing and ask nothing.
+    if !seeded && (args.read_on_request || !source.read_at_start()) {
+        if !args.quiet {
+            eprintln!("ssoxy: reads the session for {origin} on the first request that needs it");
+        }
         let upstream = CookieReplayUpstream::new(target, Vec::new(), source)?
-            .in_state_dir(args.state_dir.clone());
+            .in_state_dir(args.state_dir.clone())
+            .quiet(args.quiet);
         return serve(args, upstream.started(None).await, None).await;
     }
     let mut sign_in = None;
@@ -212,8 +216,9 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
         }
     };
 
-    let mut upstream =
-        CookieReplayUpstream::new(target, seed, source)?.in_state_dir(args.state_dir.clone());
+    let mut upstream = CookieReplayUpstream::new(target, seed, source)?
+        .in_state_dir(args.state_dir.clone())
+        .quiet(args.quiet);
     if let Some(outcome) = startup {
         upstream = upstream.started(Some(outcome)).await;
     }
