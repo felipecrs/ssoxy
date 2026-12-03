@@ -34,7 +34,7 @@ ssoxy gets no aggregator and no configuration file of servers, and `run` gets no
 mcpproxy already covers both (below). `mcp` stays, and stays the documented way: hosts that only
 start local stdio servers, Claude Desktop among them, cannot use `serve`.
 
-`serve` stays hidden until phases 2 to 4 below are done: as it is, any local user can get a token.
+`serve` serves only programs of the user who runs it: it checks every connection's owner.
 
 ### What `serve` does
 
@@ -52,13 +52,39 @@ The port is fixed, because the host stores the URL. A busy port fails at startup
 
 `serve` runs until Ctrl-C: it is a long-running process, which ADR 0001 rules out for `run`. An
 HTTP host connects to a URL and starts no process, so something has to keep `serve` running. For
-now that is the user (phase 5).
+now that is the user (see Plan).
 
 | Spec rule for a local HTTP server | What `serve` does |
 |---|---|
 | Servers MUST validate `Origin`, and SHOULD bind to localhost only ([transport security warning](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)) | Binds `127.0.0.1` only. Answers 403 to any request to `/mcp`, `/token` or `/register` that carries an `Origin`, as the proxy does ([SECURITY.md](../../SECURITY.md#web-pages-in-your-browser)). |
 | DNS rebinding | Answers 403 unless `Host` is `127.0.0.1:<port>` or `localhost:<port>`. |
 | Invalid or expired tokens MUST get 401 ([authorization, "Token Handling"](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)) | 401 with `resource_metadata`, and `error="invalid_token"` when a token was sent. |
+
+### Only the user's own programs
+
+Every local user can connect to `127.0.0.1`. `run` and `mcp` keep the others out with a per-run
+secret that only the command gets ([SECURITY.md](../../SECURITY.md#other-users-on-the-same-machine)),
+but an HTTP host starts no command to hand one to. Without a check, any local user could go through
+the sign-in and get a token, since the form's `Origin` check stops web pages and not a program that
+sets the header itself.
+
+So `serve` checks who is at the other end of each connection before it reads from it, and closes
+it unless it is a program of the same user (`src/serve/peer.rs`):
+
+| OS | How | Measured |
+|---|---|---|
+| Windows | The TCP table (`GetExtendedTcpTable`) names the process; its token's user SID must be ours, through the helper that already checks Explorer's (`src/browser.rs`). A process ssoxy cannot open counts as another user's. | 0.76 ms per connection with 372 TCP connections open |
+| Linux | `/proc/net/tcp` and `tcp6` give the uid of the client's socket | In WSL, a client run as `nobody` showed uid 65534 there, the user's own end 1000 |
+| macOS | `lsof`, limited to the user's own processes, must list the client's socket | Not measured: CI runs the same-user test there |
+
+A program of the same user still gets in, consent included. It could read the browser's cookie
+store anyway, as `ssoxy-cookies` does.
+
+The other way was a secret in the URL, kept in the state directory so that it survives restarts.
+It reaches other users: hosts send the URL as `resource` in the authorization request (Claude Code
+did, and the spec requires it), the browser starts with that request on its command line, and in
+WSL user `nobody` read it from the user's process with `cat /proc/<pid>/cmdline`. On Windows, a
+non-elevated user could read the command lines of 5 of 183 other users' processes.
 
 ### ssoxy is the endpoint's authorization server
 
@@ -109,7 +135,7 @@ resource per server in the authorization server, and a session store per site.
 
 ## Hosts, measured
 
-A lab (`crates/core/examples/serve_lab.rs`) put core's fake MCP server behind a gate that answers
+A lab, a throwaway example program, put core's fake MCP server behind a gate that answers
 401 while signed out, with `/login` and `/logout` standing in for the browser sign-in, and ran
 `serve` in front of it. A Python stand-in for the browser opened the authorization URL each host
 printed, polled the page, signed in and clicked Allow or Deny. Hosts ran with scratch config and
@@ -117,10 +143,10 @@ home directories, headless, on Windows 11.
 
 | Host | Registration and redirect | Signed out | After Allow | After the session ended at the site |
 |---|---|---|---|---|
-| Claude Code 2.1.334 (`claude mcp add --transport http`, `mcp list`, `mcp login --no-browser`, in a hidden pseudo-console) | CIMD, `client_id=https://claude.ai/oauth/claude-code-client-metadata`, redirect `http://localhost:44304/callback`; sends `resource`, no `scope` | `mcp list`: "! Needs authentication", no browser opened. `mcp login` printed the URL 0.8 seconds in. | "Authenticated with "ssoxy-lab". Its tools are now available in Claude Code."; `mcp list`: "✔ Connected" | Next call 401 `invalid_token`, refresh refused, "! Needs authentication" again. Signing in again worked. Deny: "OAuth error: access_denied". After a `serve` restart: "! Needs authentication" (tokens are in memory). |
+| Claude Code 2.1.334 (`claude mcp add --transport http`, `mcp list`, `mcp login --no-browser`, in a hidden pseudo-console) | CIMD, `client_id=https://claude.ai/oauth/claude-code-client-metadata`, redirect `http://localhost:<port>/callback` on a new port each time; sends `resource`, no `scope` | `mcp list`: "! Needs authentication", no browser opened. `mcp login` printed the URL 0.8 seconds in. | "Authenticated with "ssoxy-lab". Its tools are now available in Claude Code."; `mcp list`: "✔ Connected" | Next call 401 `invalid_token`, refresh refused, "! Needs authentication" again. Signing in again worked. Deny: "OAuth error: access_denied". After a `serve` restart: "! Needs authentication" (tokens are in memory). |
 | TypeScript SDK 2.4.0 (`@modelcontextprotocol/client`) | DCR, loopback redirect | `connect` threw `UnauthorizedError` and called `redirectToAuthorization` at 0.1 seconds | Tokens saved at 4.5 seconds, `tools/list` and `echo` worked | The call failed with `OAuthError` carrying ssoxy's message. The SDK did not start a new authorization by itself; that is up to the host's provider. |
 | MCP Inspector CLI 2.17.0 (`MCP_AUTO_OPEN_ENABLED=false`) | DCR, redirect `http://127.0.0.1:6276/…` | Printed "Please navigate to: …" at 2.6 seconds | "Authorization complete." at 4.8 seconds, tools listed | Not measured |
-| mcpproxy v0.74.0-dev, a private instance with its own config and data directory, `HEADLESS` | DCR | "Sign-in required", `auth login --server=ssoxylab`; `auth login` printed the URL | Online, 5 tools | The call failed with "no valid token available, authorization required", and the server showed "Sign-in required" again |
+| mcpproxy v0.74.0-dev, a private instance with its own config and data directory, `HEADLESS` | DCR | "Sign-in required", `auth login --server=ssoxylab`; `auth login` printed the URL | Online, 5 tools | The call failed with an authentication error ("no valid token available, authorization required" in the first run), and the server showed "Sign-in required" again |
 
 From their documentation, not measured:
 
@@ -129,6 +155,8 @@ From their documentation, not measured:
 | VS Code | CIMD (`https://vscode.dev/oauth/client-metadata.json`), with DCR as fallback; redirects `http://127.0.0.1:33418/` and `https://vscode.dev/redirect`; asks before it opens the browser | [MCP developer guide](https://code.visualstudio.com/api/extension-guides/ai/mcp), [Keycloak's MCP guide](https://github.com/keycloak/keycloak/blob/main/docs/guides/securing-apps/mcp-authz-server.adoc), [microsoft/vscode#257277](https://github.com/microsoft/vscode/issues/257277) |
 | Cursor | DCR; "Needs login" in Settings → Tools & MCP, then the browser; redirect `cursor://anysphere.cursor-mcp/oauth/callback` | [Zato's Cursor guide](https://zato.io/docs/ai/mcp/clients/cursor.html), [Cursor forum](https://forum.cursor.com/t/vercel-mcp-oauth-fails-app-configuration-error-redirect-url-is-invalid/159005) |
 | Claude Desktop and claude.ai | Custom connectors connect from Anthropic's cloud, so `127.0.0.1` is out of reach; local servers in `claude_desktop_config.json` are stdio only | [Custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), [anthropics/claude-ai-mcp#9](https://github.com/anthropics/claude-ai-mcp/issues/9) |
+
+All four ran again with the owner check on, with the same results and no connection refused.
 
 Every host that connects to a local URL showed the sign-in state in its own UI, where `mcp`'s 401
 reaches the host as a tool error. Claude Code opened no browser until asked to sign in; the
@@ -149,34 +177,37 @@ themselves was not measured.
   gains one edge. [`rmcp`](https://docs.rs/rmcp/latest/rmcp/transport/auth/struct.AuthorizationManager.html)'s
   `transport::auth` is the client side of the flow: it discovers and uses an authorization server
   and is not one.
+- A secret path in the URL instead of the owner check. See "Only the user's own programs".
 - An aggregator with a configuration file. See above.
 
 ## Consequences
 
-- Other local users can get a token. `run` and `mcp` keep them out with a per-run secret only the
-  command gets ([SECURITY.md](../../SECURITY.md#other-users-on-the-same-machine)). `serve` has no secret
-  before OAuth, and any local process can drive the whole flow, consent included: the form's
-  `Origin` check stops web pages, not a client that sets the header itself. A process of the same
-  user gains nothing it couldn't do by reading the cookie store, which is what `ssoxy-cookies`
-  does. A process of another user gets the session. Phase 2 fixes this; until then `serve` stays hidden.
-- Grants live in memory: after a restart every host has to sign in again (phase 3).
+- A host that runs as another user, or that ssoxy cannot open on Windows, is refused. That
+  includes, untested, an elevated host when `serve` is not elevated.
+- Grants live in memory: after a restart every host has to sign in again.
 - The proxy's texts assume a terminal or a dialog: the expiry message says "log in at … in your
   browser, then retry", and its stderr line repeats on each of the page's checks, every 2 seconds
-  (phase 4).
+  (step 3 of the plan).
 - A host that runs in a web page sends `Origin` and is refused. None of the hosts above does.
 - Hosts that only take stdio servers, or that connect from the cloud, keep using `mcp`.
 
 ## Plan
 
-Each phase is one pull request.
+The work lands as one pull request, in steps:
 
-| Phase | What | Files | Size |
-|---|---|---|---|
-| 1 (this one) | Hidden prototype for `ssoxy-cookies`, the lab, the flow test, this ADR | `crates/core/src/serve.rs`, `crates/core/src/lib.rs`, `crates/core/Cargo.toml`, `crates/cookies/src/main.rs`, `crates/core/tests/serve.rs`, `crates/core/examples/serve_lab.rs`, `docs/adr/0014-serve-over-http.md` | `serve.rs` is about 1,000 lines with its page and unit tests; the flow test and the lab add 400 |
-| 2 | Keep other local users out. Preferred: check the peer's user on each connection (Windows: the owning PID from `GetExtendedTcpTable`, then its SID, as the extension's pipe check compares SIDs; Linux: the uid in `/proc/net/tcp`; macOS: needs research, a connection's peer has no `getpeereid` over TCP). Fallback: a secret path segment, `http://127.0.0.1:<port>/<secret>/mcp`, with `/register` and `/token` under it; the authorization page stays outside, since its URL goes through the browser's command line. Measure what Claude Code and VS Code do with an issuer that has a path. Add the section to SECURITY.md. | `crates/core/src/serve.rs`, a new `crates/core/src/serve/peer.rs`, `SECURITY.md` | 200 to 300 lines |
-| 3 | Keep grants across restarts: store refresh tokens' SHA-256 and the registered clients in the state directory | `crates/core/src/serve.rs` | About 100 lines |
-| 4 | Texts and logging for `serve`: an expiry message that says to sign in through the MCP host, one stderr line per expiry instead of per request | `crates/core/src/proxy/mod.rs`, `crates/core/src/serve.rs` | About 50 lines, once the open pull requests on `proxy/mod.rs` have merged |
-| 5 | Show it: `serve` in every binary that has `mcp`, the README, a "Serve over HTTP" section in docs/mcpproxy.md, and how to keep it running at login (a Task Scheduler task, a launchd agent, a systemd user unit) as documentation, so ssoxy itself still registers no service (ADR 0001) | each method's `src/main.rs`, `README.md`, `docs/mcpproxy.md` | About 150 lines |
+| Step | What | Files |
+|---|---|---|
+| 1 | Hidden prototype for `ssoxy-cookies`, the flow test, this ADR | `crates/core/src/serve.rs`, `crates/core/src/lib.rs`, `crates/core/Cargo.toml`, `crates/cookies/src/main.rs`, `crates/core/tests/serve.rs` |
+| 2 | The owner check on each connection, and its section in SECURITY.md | `crates/core/src/serve/peer.rs`, `crates/core/src/browser.rs`, `crates/core/Cargo.toml`, `SECURITY.md` |
+| 3 | Texts and logging for `serve`: an expiry message that says to sign in through the MCP host, and one stderr line per expiry instead of one per request | `crates/core/src/proxy/mod.rs`, `crates/core/src/serve.rs` |
+| 4 | Show it: `serve` in every binary that has `mcp`, a section in the README and in docs/mcpproxy.md, this ADR accepted | each method's `src/main.rs`, `README.md`, `docs/mcpproxy.md` |
+
+Later, each on its own:
+
+- Keep grants across restarts: the registered clients and the refresh tokens' SHA-256 in the state
+  directory, about 100 lines in `serve.rs`.
+- How to keep `serve` running at login (a Task Scheduler task, a launchd agent, a systemd user
+  unit), as documentation, so ssoxy itself still registers no service (ADR 0001).
 
 ## Verification
 
@@ -187,5 +218,12 @@ reaches the site with the session, and, once the session ends there, 401 `invali
 refresh token refused. A POST to the page's form without its `Origin` and a call to `/mcp` with
 another site's `Origin` get 403.
 
-The hosts above ran against the lab. Not tested: a real site with a real browser, Linux and macOS,
-VS Code and Cursor (documentation only), and the other method binaries.
+`src/serve/peer.rs` tests that a connection from the test's own process passes the owner check, on
+every OS in CI, and reads the uid from `/proc/net/tcp` lines captured in WSL. In WSL (Ubuntu 26.04),
+the Linux build of the lab answered the user's `curl` (401 on `/mcp`, 200 on the metadata), and
+`curl` run as `nobody` got "Connection reset by peer" on both, with "refused a connection" on
+ssoxy's stderr.
+
+The hosts above ran against the lab on Windows. Not tested: a real site with a real browser, macOS
+(beyond CI), a connection from another user on Windows (no second account to test with), an
+elevated host, VS Code and Cursor (documentation only), and the other method binaries.

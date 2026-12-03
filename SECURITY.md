@@ -423,3 +423,38 @@ and the packslips, attestations and checksums above already cover integrity.
 ## Reporting a vulnerability
 
 Open a private security advisory on the GitHub repository. There is no bug bounty.
+
+## `serve` (experimental)
+
+`serve` gives a remote MCP server an address on loopback, `http://127.0.0.1:<port>/mcp`, for MCP
+hosts that connect to a URL instead of starting a command. ssoxy is that endpoint's OAuth
+authorization server: a host gets a token by sending the user through ssoxy's sign-in page, and
+only requests with a token go through to the site ([ADR 0014](docs/adr/0014-serve-over-http.md)).
+
+There is no per-run secret here: the host starts no command that ssoxy could hand one to. Every
+connection is checked instead, before ssoxy reads anything from it, and one that isn't from a
+program of the user who runs `serve` is closed:
+
+- Windows: the system's TCP table names the process at the other end, and its token's user SID
+  must be the user's. A process ssoxy cannot open counts as another user's.
+- Linux: `/proc/net/tcp` (or `tcp6`) gives the uid that owns the other end.
+- macOS: `lsof`, limited to the user's own processes, must list the other end.
+
+A secret in the URL would not do: hosts put the URL in the `resource` of the authorization request,
+the browser is started with that request on its command line, and on Linux other users can read
+any process's command line.
+
+Web pages get the same checks as the proxy's: `Host` must be `127.0.0.1:<port>` or
+`localhost:<port>`, and `/mcp`, `/token` and `/register` refuse any request with an `Origin`. The
+sign-in page's form only takes a post with ssoxy's own `Origin`, and the page has a content security
+policy with a nonce for its one script and cannot be framed.
+
+Any program of the same user can still get a token, consent included: the form's `Origin` check
+stops web pages, and a local program sets the header it likes. That gives it nothing it couldn't
+take from the browser's cookie store directly.
+
+Codes are single-use, live 60 seconds and need PKCE with `S256`. Access tokens are 256 random bits
+and live an hour. All of it is kept in memory, so restarting `serve` signs every host out. While the
+session is out at the site, refresh tokens are refused, so the host sends the user to sign in again.
+For a host that names itself with a client metadata document, ssoxy fetches that `https` URL, with no
+redirects, a 10 second limit and 64 KiB at most.

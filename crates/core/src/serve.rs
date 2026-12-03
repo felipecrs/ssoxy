@@ -6,6 +6,9 @@
 //! ssoxy's page in the browser, which guides the browser sign-in and lets the host in once ssoxy
 //! reads the session. With a token, requests go through ssoxy's proxy as `mcp`'s do. When the
 //! session expires, the host gets a 401 again and a refresh is refused, so it signs in again.
+//! Connections from other users' programs are refused (`peer`).
+mod peer;
+
 use crate::{
     ask::{self, Ask},
     bridge::McpArgs,
@@ -124,11 +127,19 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
     });
     tokio::spawn(async move {
         loop {
-            let Ok((stream, _)) = listener.accept().await else {
+            let Ok((stream, from)) = listener.accept().await else {
                 continue;
             };
             let front = front.clone();
             tokio::spawn(async move {
+                let check = move || peer::same_user(from.port(), port);
+                if !tokio::task::spawn_blocking(check).await.unwrap_or(false) {
+                    crate::eprintln!(
+                        "ssoxy: refused a connection from port {}: not a program of this user's",
+                        from.port()
+                    );
+                    return;
+                }
                 let svc = service_fn(move |req| front.clone().handle(req));
                 let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
                     .serve_connection(TokioIo::new(stream), svc)
