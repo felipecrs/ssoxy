@@ -11,6 +11,7 @@
 //! servers through `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers.
 //! See docs/e2e-tests.md.
 
+use std::io::{self, BufRead, BufReader};
 use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -30,6 +31,10 @@ const BOOT_ATTEMPTS: u32 = 3;
 const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
 const TEST_TIMEOUT: Duration = Duration::from_secs(1200);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const PULL_ATTEMPTS: u32 = 4;
+/// The wait before the second pull, doubled before each one after: 10, 20 and 40 seconds, which
+/// outlast the per-minute window GHCR names in its 429s ("allowed: 44000/minute").
+const PULL_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// Runs logon.ps1 from the shared folder at every logon, once the folder is reachable.
 /// UAC is off in dockur's Windows, so it runs elevated.
 const REGISTER_LOGON_SCRIPT: &str = r#"reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v SsoxyE2E /t REG_SZ /f /d "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command while (-not (Test-Path \\host.lan\Data\logon.ps1)) { Start-Sleep 2 }; & \\host.lan\Data\logon.ps1""#;
@@ -70,6 +75,10 @@ fn e2e_wayland(desktop: &str, test_args: &[String]) -> Result<i32> {
         "screen",
     )?;
 
+    let dockerfile = fs::read_to_string(root.join(format!("e2e/linux/{desktop}.Dockerfile")))?;
+    for base in dockerfile_images(&dockerfile, None) {
+        pull_image(&linux, &base)?;
+    }
     let image = format!("ssoxy-e2e-{desktop}");
     let context = format!("{repo}/e2e/linux");
     // An Ubuntu mirror for the GNOME image, if the default archive is slow or unreachable here.
@@ -201,6 +210,31 @@ fn e2e_sso(args: &[String]) -> Result<i32> {
     let _down = DropGuard::new(&lab, Lab::down);
     // Clears stopped containers an interrupted run left (the guard above refuses a running lab).
     lab.down();
+    // The client's stage, which is the chosen lab's.
+    let config = lab
+        .compose()
+        .args(["--profile", "client", "config", "--format", "json"])
+        .read()?;
+    let config: serde_json::Value = serde_json::from_str(&config)?;
+    let target = config["services"]["client"]["build"]["target"].as_str();
+    let client = fs::read_to_string(root.join("e2e/sso/client/Dockerfile"))?;
+    for image in dockerfile_images(&client, target) {
+        pull_image(&linux, &image)?;
+    }
+    // The images of the services the client depends on, which are the chosen lab's.
+    pull("the lab's images", || {
+        lab.compose().args([
+            "--profile",
+            "client",
+            "pull",
+            "--quiet",
+            "--policy",
+            "missing",
+            "--include-deps",
+            "--ignore-buildable",
+            "client",
+        ])
+    })?;
     // Starts the services the client depends on, which are the chosen lab's, then the client.
     let run = lab
         .compose()
@@ -354,6 +388,7 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         )
         .into());
     }
+    pull_image(&linux, consts::DOCKUR_IMAGE)?;
     // CI points this at a roomy scratch mount; local runs use the home cache.
     let cache =
         env::var("SSOXY_E2E_CACHE").unwrap_or_else(|_| format!("{}/.cache/ssoxy-e2e", linux.home));
@@ -488,6 +523,177 @@ fn sha256(linux: &Linux, path: &str) -> Result<String> {
         .next()
         .map(str::to_owned)
         .ok_or_else(|| format!("sha256sum printed nothing for {path}").into())
+}
+
+/// The images the `target` stage of a Dockerfile builds from (the last stage when `None`, as with
+/// `docker build`): those in the `FROM` lines and `COPY --from` of that stage and of the stages it uses.
+/// shortcut: an image it misses (`RUN --mount=from=`, a name built from an `ARG`) is still pulled by
+/// the build, only without [`pull`]'s retries; parse those too if a Dockerfile starts using them.
+fn dockerfile_images(dockerfile: &str, target: Option<&str>) -> Vec<String> {
+    // Each stage's name and the images or stages it builds from.
+    let mut stages: Vec<(Option<String>, Vec<&str>)> = Vec::new();
+    for line in dockerfile.lines() {
+        let mut words = line.split_whitespace();
+        match words.next() {
+            Some(word) if word.eq_ignore_ascii_case("FROM") => {
+                let mut words = words.filter(|w| !w.starts_with("--"));
+                let base = words.next();
+                // FROM <image> AS <stage>
+                let name = words.nth(1).map(str::to_ascii_lowercase);
+                stages.push((name, base.into_iter().collect()));
+            }
+            Some(word) if word.eq_ignore_ascii_case("COPY") => {
+                if let (Some(stage), Some(from)) = (
+                    stages.last_mut(),
+                    words.find_map(|w| w.strip_prefix("--from=")),
+                ) {
+                    stage.1.push(from);
+                }
+            }
+            _ => {}
+        }
+    }
+    // The stage `name` refers to, by name or index, among the first `before`.
+    let stage = |name: &str, before: usize| {
+        let name = name.to_ascii_lowercase();
+        name.parse().ok().filter(|&i| i < before).or_else(|| {
+            stages[..before]
+                .iter()
+                .position(|s| s.0.as_ref() == Some(&name))
+        })
+    };
+    // docker build reports an unknown target, so none needs reporting here.
+    let mut todo: Vec<usize> = match target {
+        Some(target) => stage(target, stages.len()).into_iter().collect(),
+        None => stages.len().checked_sub(1).into_iter().collect(),
+    };
+    let mut used = vec![false; stages.len()];
+    while let Some(i) = todo.pop() {
+        if !std::mem::replace(&mut used[i], true) {
+            todo.extend(stages[i].1.iter().filter_map(|from| stage(from, i)));
+        }
+    }
+    let mut images = Vec::<String>::new();
+    for (i, (_, froms)) in stages.iter().enumerate().filter(|(i, _)| used[*i]) {
+        for &from in froms {
+            if stage(from, i).is_none()
+                && from != "scratch"
+                && !from.contains('$')
+                && !images.iter().any(|image| image == from)
+            {
+                images.push(from.to_owned());
+            }
+        }
+    }
+    images
+}
+
+/// Pulls `image` with [`pull`] unless Docker has it already, so `docker build` and `docker run` use
+/// the local one. A `name:tag@digest` is then also tagged `name:tag`: a pull by digest keeps no tag,
+/// and BuildKit looks a local image up by its tag before checking the digest (`getImageByRef` in
+/// moby/buildkit's util/resolver/pool.go), so without the tag the build asks the registry again.
+fn pull_image(linux: &Linux, image: &str) -> Result {
+    let docker = || linux.cmd("docker");
+    let inspect = docker().args(["image", "inspect", image]);
+    if inspect
+        .quiet()
+        .ignore_stdout()
+        .ignore_stderr()
+        .run()
+        .is_err()
+    {
+        pull(image, || docker().args(["pull", image]))?;
+    }
+    // TODO: remove once BuildKit's prefer-local lookup finds an image pulled by digest (upstream
+    // issue drafted, to be filed by the owner).
+    // The last path segment, so a registry's port isn't taken for a tag.
+    if let Some((tagged, _)) = image.split_once('@')
+        && tagged.rsplit('/').next().is_some_and(|n| n.contains(':'))
+    {
+        docker().args(["tag", image, tagged]).run()?;
+    }
+    Ok(())
+}
+
+/// Runs a pull, and runs it again after a pause when it fails on a transient registry error. Docker's
+/// own retries miss the failures CI met: `max-download-attempts` covers only the legacy image
+/// store's layer downloads (moby's daemon/images/service.go), and BuildKit's retry handler skips 429s
+/// (moby/buildkit's util/resolver/retryhandler/retry.go). So the e2e tasks pull what they need before
+/// they build or start anything, and never retry a failed build or test.
+// TODO: remove, with the pulls ahead of the builds, once Docker retries transient pull errors itself:
+// `docker pull` and `docker run` (https://github.com/moby/moby/issues/49722), BuildKit on a
+// registry's 429 and compose (upstream issues drafted, to be filed by the owner).
+fn pull<'a>(what: &str, cmd: impl Fn() -> Cmd<'a>) -> Result {
+    let (mut attempt, mut delay) = (1, PULL_RETRY_DELAY);
+    loop {
+        // Errors are shown as they come, and kept to tell a transient one from the rest.
+        let mut child = Command::from(cmd()).stderr(Stdio::piped()).spawn()?;
+        let mut stderr = String::new();
+        // Lossy, as wsl.exe writes its own errors in UTF-16 on a non-English Windows.
+        let read = BufReader::new(child.stderr.take().expect("stderr is piped"))
+            .split(b'\n')
+            .try_for_each(|line| {
+                let line = String::from_utf8_lossy(&line?).into_owned();
+                eprintln!("{line}");
+                stderr += &line;
+                stderr.push('\n');
+                io::Result::Ok(())
+            });
+        // Waited on even when reading failed; the pipe is closed by then, so the child can't block.
+        let status = child.wait()?;
+        read?;
+        if status.success() {
+            return Ok(());
+        }
+        let reason = match transient_error(&stderr) {
+            Some(reason) if attempt < PULL_ATTEMPTS => reason,
+            Some(_) => {
+                return Err(format!(
+                    "pulling {what} failed {PULL_ATTEMPTS} times on transient registry errors"
+                )
+                .into());
+            }
+            None => return Err(format!("pulling {what} failed").into()),
+        };
+        attempt += 1;
+        // GitHub Actions shows a ::warning:: line as an annotation on the run, so a retry stays visible.
+        let warning = if env::var_os("GITHUB_ACTIONS").is_some() {
+            "::warning::"
+        } else {
+            ""
+        };
+        println!(
+            "{warning}Pulling {what} failed on a transient registry error, trying again in {}s (attempt {attempt} of {PULL_ATTEMPTS}): {reason}",
+            delay.as_secs()
+        );
+        thread::sleep(delay);
+        delay *= 2;
+    }
+}
+
+/// The line of a pull's errors that names a transient failure: a registry's 429, or one BuildKit's
+/// retry handler retries (a 5xx, an EOF, a reset or closed connection, a timeout). Matched as Go and
+/// the registries spell them, so an image or host name in a progress line doesn't match.
+fn transient_error(stderr: &str) -> Option<&str> {
+    const TRANSIENT: &[&str] = &[
+        "Too Many Requests",
+        "toomanyrequests",
+        "Internal Server Error",
+        "Bad Gateway",
+        "Service Unavailable",
+        "Gateway Timeout",
+        "connection reset by peer",
+        "broken pipe",
+        "use of closed network connection",
+        "i/o timeout",
+        "TLS handshake timeout",
+        "Client.Timeout exceeded",
+    ];
+    stderr.lines().map(str::trim).find(|line| {
+        TRANSIENT.iter().any(|t| line.contains(t))
+            // io.EOF and io.ErrUnexpectedEOF, as a word of its own.
+            || line.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "EOF")
+    })
 }
 
 /// Polls `done` until it returns true.
@@ -710,5 +916,59 @@ impl Drop for Vm<'_> {
             .args(["-rf", self.shared])
             .quiet()
             .run();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_the_images_a_dockerfile_target_builds_from() {
+        let dockerfile = "\
+FROM --platform=$BUILDPLATFORM node:26@sha256:aa AS lab
+COPY --from=grafana/mcp-grafana:2.5.0 /app/mcp-grafana /usr/local/bin/
+FROM busybox AS unused
+from lab as vault
+COPY --from=LAB /a /b
+COPY --from=0 /a /b
+COPY --from=hashicorp/vault:2.2.2 /bin/vault /usr/local/bin/vault
+FROM ${BASE} AS base
+FROM scratch AS empty
+FROM alpine AS alpine
+COPY --from=vault /a /b
+COPY --from=base /a /b
+COPY --from=empty /a /b
+";
+        let lab = ["node:26@sha256:aa", "grafana/mcp-grafana:2.5.0"];
+        assert_eq!(dockerfile_images(dockerfile, Some("lab")), lab);
+        let vault = [&lab[..], &["hashicorp/vault:2.2.2"]].concat();
+        assert_eq!(dockerfile_images(dockerfile, Some("vault")), vault);
+        // The last stage: its own base, which is an image though it shares its name, and vault's.
+        let last = [&vault[..], &["alpine"]].concat();
+        assert_eq!(dockerfile_images(dockerfile, None), last);
+        assert!(dockerfile_images(dockerfile, Some("missing")).is_empty());
+    }
+
+    #[test]
+    fn tells_transient_registry_errors_from_the_rest() {
+        // What CI met: a 429 from GHCR and an EOF from GHCR.
+        let throttled = "failed to copy: httpReadSeeker: failed open: unexpected status from GET request to https://ghcr.io/v2/linuxserver/webtop/blobs/sha256:7da3: 429 Too Many Requests\ntoomanyrequests: retry-after: 278.174µs, allowed: 44000/minute";
+        assert!(
+            transient_error(throttled)
+                .unwrap()
+                .ends_with("429 Too Many Requests")
+        );
+        let dropped = "failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://ghcr.io/v2/dexidp/dex/manifests/sha256:79f5\": EOF";
+        assert_eq!(transient_error(dropped), Some(dropped));
+        let missing = "Error response from daemon: failed to resolve reference \"ghcr.io/dexidp/dex:v9\": ghcr.io/dexidp/dex:v9: not found";
+        assert_eq!(transient_error(missing), None);
+        // A name with "eof" or "timeout" in it, in compose's progress lines.
+        let named = " geofence-timeout Pulling\n geofence-timeout Error manifest unknown";
+        assert_eq!(transient_error(named), None);
+        let cut = "failed to copy: unexpected EOF";
+        assert_eq!(transient_error(cut), Some(cut));
+        let slow = "Get \"https://registry-1.docker.io/v2/\": net/http: TLS handshake timeout";
+        assert_eq!(transient_error(slow), Some(slow));
     }
 }
