@@ -13,6 +13,7 @@
 //! through memory only; nothing here logs them.
 pub mod host;
 mod install;
+mod policy;
 #[cfg(windows)]
 mod win;
 
@@ -110,6 +111,9 @@ pub fn load_for(target: &Url) -> Result<Found> {
     let host = target.host_str().context("target URL has no host")?;
     let reply = ask(target)?;
     if let Some(e) = reply.error {
+        if let Some(why) = policy_blocks(host) {
+            bail!("{why}");
+        }
         bail!("the ssoxy browser extension could not read the cookies: {e}");
     }
     let mapped = reply
@@ -119,6 +123,9 @@ pub fn load_for(target: &Url) -> Result<Found> {
         .collect();
     let selected = select_cookies(target, mapped);
     if selected.is_empty() {
+        if let Some(why) = policy_blocks(host) {
+            bail!("{why}");
+        }
         return Err(NoCookies(format!(
             "the browser has no cookies for {host}. Log in to {target} in the browser that runs \
              the ssoxy extension, then try again. If the site keeps its session cookie on a \
@@ -180,6 +187,24 @@ fn read_answer(conn: std::fs::File) -> Result<Vec<u8>> {
     }
 }
 
+/// The policy of a registered browser that keeps the extension from `host`'s cookies, said as the
+/// error `run` gives. The extension's answer cannot tell that apart from a site the user has not
+/// allowed, or one without cookies.
+fn policy_blocks(host: &str) -> Option<String> {
+    let mut browsers: Vec<_> = install::registered().iter().map(|r| r.browser).collect();
+    browsers.dedup();
+    let why = browsers.into_iter().find_map(|b| {
+        let p = ssoxy_core::policy::Policies::read(b.kind());
+        Some(format!("{}'s {}", b.kind().name(), policy::blocked_host(&p, host)?))
+    })?;
+    Some(format!(
+        "your organization keeps browser extensions away from {host}: {why}. IT can exempt the \
+         ssoxy extension by adding {host} to runtime_allowed_hosts, or by giving {EXTENSION_ID} \
+         an ExtensionSettings entry of its own. See {}.",
+        policy::DOC
+    ))
+}
+
 /// Why nothing is listening, as precisely as ssoxy can tell from outside the browser.
 fn not_connected(e: io::Error) -> anyhow::Error {
     use clap::ValueEnum;
@@ -198,14 +223,15 @@ fn not_connected(e: io::Error) -> anyhow::Error {
     }
     let gone: Vec<_> = registered
         .iter()
-        .filter_map(|(browser, host)| {
-            let host = host.as_ref().filter(|h| !h.exists())?;
+        .filter_map(|r| {
+            let host = r.host.as_ref().filter(|h| !h.exists())?;
+            let system = if r.system { " --system" } else { "" };
             Some(format!(
                 "the ssoxy native messaging host registered for {} starts {}, which no longer \
                  exists (it moved, or an upgrade removed that version). Run `ssoxy-extension \
-                 install --browser {0}` to register this one; the extension reconnects within a \
-                 minute",
-                browser.name(),
+                 install --browser {0}{system}` to register this one; the extension reconnects \
+                 within a minute",
+                r.browser.name(),
                 host.display()
             ))
         })
@@ -215,6 +241,18 @@ fn not_connected(e: io::Error) -> anyhow::Error {
         return anyhow::anyhow!("{}", gone.join(". "));
     }
     let at = endpoint().map_or_else(|_| String::new(), |p| format!(" at {}", p.display()));
+    let mut browsers: Vec<_> = registered.iter().map(|r| r.browser).collect();
+    browsers.dedup();
+    // A policy that blocks the extension or its host is the cause, not a closed browser.
+    let blocked: Vec<_> = browsers.into_iter().flat_map(|b| b.policy_problems()).collect();
+    if !blocked.is_empty() {
+        return anyhow::anyhow!(
+            "could not reach the ssoxy browser extension{at} ({e}), and your organization's \
+             browser policies stop it from working:\n- {}\nSee {}.",
+            blocked.join("\n- "),
+            policy::DOC
+        );
+    }
     let gone = gone.iter().map(|g| format!(". Also, {g}"));
     NotReady(format!(
         "could not reach the ssoxy browser extension{at} ({e}). Start the browser that has the \
