@@ -84,6 +84,19 @@ jobs:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
         run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
+      - name: Probe ARM64 (temporary)
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          mise --version
+          mise exec -- rustc -vV
+          "OS architecture: $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+          Get-Command clang, llvm-readobj | Format-Table Name, Source, Version
+          foreach ($exe in 'target/debug/ssoxy-cookies.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Mozilla Firefox/firefox.exe') {
+            if (Test-Path $exe) { "$exe $(llvm-readobj --file-headers $exe | Select-String 'Machine:')" } else { "missing $exe" }
+          }
+          exit 0
       # The policy tests, one policy at a time, so the run above and each test see only their own.
       # Google Chrome reads machine policies at every start from this directory on Linux
       # (https://www.chromium.org/administrators/linux-quick-start/) and from managed preferences on
@@ -403,10 +416,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       - name: Stamp the version from the tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
+          version=0.6.1-probe # TEMPORARY
           perl -pi -e "s/^version = \"0\.0\.0-development\"\$/version = \"${version}\"/" Cargo.toml Cargo.lock
           grep -q "^version = \"${version}\"\$" Cargo.toml
           grep -q "^version = \"${version}\"\$" Cargo.lock
@@ -422,6 +436,23 @@ jobs:
       - if: runner.os == 'Windows'
         shell: bash
         run: for bin in $METHODS; do "target/${{ matrix.target }}/release/$bin.exe" --version; done
+      - name: Probe ARM64 (temporary)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          mise --version
+          mise exec -- rustc -vV
+          Get-Command clang | Format-Table Name, Source, Version
+          foreach ($bin in $env:METHODS.Split(' ')) {
+            "== $bin"
+            llvm-readobj --file-headers --coff-imports "target/${{ matrix.target }}/release/$bin.exe" | Select-String 'Machine:|^  Name: '
+          }
+          mise x packslip:github.com/felipecrs/ssoxy/ssoxy-cookies@0.6.0 -- ssoxy-cookies --version
+          "mise exit code: $LASTEXITCODE"
+          exit 0
       # Link the Linux binaries against glibc 2.28 (Debian 10, RHEL 8, Ubuntu 20.04 and later) instead of
       # the runner's 2.39 (see the build:linux task). The binaries still land in target/<triple>/release.
       - if: runner.os == 'Linux'
