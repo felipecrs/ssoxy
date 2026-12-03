@@ -223,9 +223,12 @@ on stdio that sends every message on to the remote one, with your session attach
 ```
 
 It takes the method's own flags, as `run` does, with no command and no token. When your session
-expires, the call fails with an error that says to log in, and ssoxy opens the login page and asks
-you to sign in. Once ssoxy sees your new login (right away when you click Continue in its dialog,
-otherwise [how soon](#how-it-works) depends on the method), the next call works. It
+expires, the call fails with an error that asks the host to open ssoxy's sign-in page, which takes
+you through logging in to the site. A host that shows such pages (MCP's URL elicitation, as in
+Claude Code) does it there; for any other, ssoxy also opens the login page and asks you to sign in.
+Once ssoxy sees your new login (right away when you click Continue in its dialog, otherwise
+[how soon](#how-it-works) depends on the method), the next call works. A server that starts while
+you're signed out starts anyway, and lists its tools once you've signed in. It
 speaks MCP's Streamable HTTP transport, in the versions with sessions (2025-03-26 to 2025-11-25) and
 in stateless 2026-07-28, and starts a new MCP session when the server drops one. It does not speak
 the deprecated HTTP+SSE transport. Every method has `mcp` except `ssoxy-ui`, which can only make GET

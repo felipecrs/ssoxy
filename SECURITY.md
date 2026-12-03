@@ -481,3 +481,11 @@ registration itself (the client's name and redirect URIs), so nothing is stored 
 session is out at the site, refresh tokens are refused, so the host sends the user to sign in again.
 For a host that names itself with a client metadata document, ssoxy fetches that `https` URL, with no
 redirects, a 10 second limit and 64 KiB at most.
+
+`mcp` serves the same sign-in page from its proxy, at `/.ssoxy/sign-in?id=<random>`, for hosts that
+open it through MCP's URL elicitation. The secret doesn't apply there, since the browser opens the
+page, so the page gets `serve`'s checks instead: only a program of the same user can connect, `Host`
+must be the proxy's address, the id must match, the button only takes the page's own `Origin`, and
+the session check refuses other sites' pages (`Sec-Fetch-Site`). The page tells nothing but whether ssoxy has the session, and has no form: the
+host gets nothing from it. The bridge marks a host that opens such pages with the header
+`ssoxy-sign-in`, which the proxy removes before the site.
