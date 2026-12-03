@@ -38,7 +38,8 @@ jobs:
             foreach ($f in 'Preferences', 'Secure Preferences') {
               $p = Join-Path $udd "Default\$f"
               if (-not (Test-Path $p)) { continue }
-              $s = (Get-Content $p -Raw | ConvertFrom-Json -AsHashtable).extensions.settings[$id]
+              $all = (Get-Content $p -Raw | ConvertFrom-Json -AsHashtable).extensions.settings
+              $s = if ($all) { $all[$id] }
               if ($s) { "  $f`: location=$($s.location) disable_reasons=$($s.disable_reasons | ConvertTo-Json -Compress) from_webstore=$($s.from_webstore)" }
             }
           }
