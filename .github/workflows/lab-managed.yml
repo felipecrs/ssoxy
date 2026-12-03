@@ -117,7 +117,8 @@ jobs:
           ' &
           sleep 2
           c="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-          "$c" --headless --no-first-run --dump-dom http://127.0.0.1:18730/ > /dev/null 2>&1
+          "$c" --headless --no-first-run --user-data-dir="$HOME/Library/Application Support/Google/Chrome" --dump-dom http://127.0.0.1:18730/ > /dev/null 2>&1
+          ls "$HOME/Library/Application Support/Google/Chrome/Default" | head -5
           security find-generic-password -s "Chrome Safe Storage" 2>&1 | head -12
           export SSOXY_NOTIFY=never SSOXY_ASK=never
           echo "read with the keychain as is:"
@@ -164,12 +165,12 @@ jobs:
           sleep 2
           sudo apt-get install -y -qq gnome-keyring libsecret-tools > /dev/null
           echo "no keyring at all (basic store):"
-          google-chrome --headless --no-first-run --dump-dom http://127.0.0.1:18730/ > /dev/null 2>&1
+          google-chrome --headless --no-first-run --user-data-dir="$HOME/.config/google-chrome" --dump-dom http://127.0.0.1:18730/ > /dev/null 2>&1
           ./ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
           rm -rf ~/.config/google-chrome
           dbus-run-session -- bash -c '
             echo -n lab | gnome-keyring-daemon --unlock --components=secrets
-            google-chrome --headless --no-first-run --password-store=gnome-libsecret --dump-dom http://127.0.0.1:18730/ > /dev/null 2>&1
+            google-chrome --headless --no-first-run --password-store=gnome-libsecret --user-data-dir="$HOME/.config/google-chrome" --dump-dom http://127.0.0.1:18730/ > /dev/null 2>&1
             secret-tool search --all application chrome 2>&1 | head -8
             echo "with the keyring unlocked:"
             ./ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
@@ -219,28 +220,7 @@ jobs:
           export SSOXY_NOTIFY=never SSOXY_ASK=never
           sudo snap install chromium && snap list chromium
           c=/snap/bin/chromium
-          echo '<p>hello-lab</p>' > ~/lab.html
-          probe() { timeout 60 "$c" --headless --no-first-run --dump-dom "file://$HOME/lab.html" 2>/dev/null | grep -c hello-lab; }
-          echo "baseline: $(probe)"
-          for d in /etc/chromium-browser/policies/managed /var/snap/chromium/current/policies/managed /etc/chromium/policies/managed; do
-            sudo mkdir -p "$d"; echo '{"URLBlocklist": ["file://*"]}' | sudo tee "$d/lab.json" > /dev/null
-            echo "URLBlocklist in $d -> page shown: $(probe)"
-            sudo rm "$d/lab.json"
-          done
-          ./ssoxy-extension install --browser chromium
-          ext=$HOME/labext; cp -r ~/.local/share/ssoxy/extension "$ext"
-          for loc in "$HOME/snap/chromium/common/chromium/NativeMessagingHosts" "$HOME/.config/chromium/NativeMessagingHosts" /etc/chromium-browser/native-messaging-hosts /etc/chromium/native-messaging-hosts; do
-            marker=$HOME/nm-ran-$(echo "$loc" | tr / _)
-            printf '#!/bin/sh\necho "$(id -un) $(cat /proc/self/attr/current)" > %s\nsleep 5\n' "$marker" > ~/nmhost.sh; chmod +x ~/nmhost.sh
-            m='{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'$HOME'/nmhost.sh", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}'
-            sudo mkdir -p "$loc"; rm -f ~/.config/chromium/NativeMessagingHosts/*.json
-            echo "$m" | sudo tee "$loc/io.github.felipecrs.ssoxy.json" > /dev/null; sudo chmod 644 "$loc/io.github.felipecrs.ssoxy.json"
-            timeout 25 "$c" --headless --no-first-run --load-extension="$ext" about:blank > "snap-$$.log" 2>&1
-            echo "host manifest in $loc -> marker: $(cat "$marker" 2>&1)"; grep -i -E 'native|host' "snap-$$.log" | head -5
-            sudo rm "$loc/io.github.felipecrs.ssoxy.json"
-          done
-          sudo journalctl -k --since "-5min" | grep -i 'apparmor="DENIED"' | grep -i -E 'nmhost|chromium' | tail -8
-          timeout 60 "$c" --headless --no-first-run --dump-dom http://127.0.0.1:18730/ > /dev/null 2>&1 || true
+          udd=$HOME/snap/chromium/common/chromium
           python3 -c '
           import http.server
           class H(http.server.BaseHTTPRequestHandler):
@@ -252,9 +232,33 @@ jobs:
           http.server.HTTPServer(("127.0.0.1", 18731), H).serve_forever()
           ' &
           sleep 2
-          timeout 60 "$c" --headless --no-first-run --dump-dom http://127.0.0.1:18731/ > /dev/null 2>&1
-          ls ~/snap/chromium/common/chromium/Default | head
+          timeout 60 "$c" --headless --no-first-run --user-data-dir="$udd" --dump-dom http://127.0.0.1:18731/ > /dev/null 2>&1
+          ls "$udd/Default" | head -5
           ./ssoxy-cookies cookies http://127.0.0.1:18731/ --browser chromium 2>&1; echo "exit $?"
+          ./ssoxy-extension install --browser chromium
+          ext=$HOME/labext; cp -r ~/.local/share/ssoxy/extension "$ext"
+          rm -f ~/.config/chromium/NativeMessagingHosts/*.json
+          for loc in "$udd/NativeMessagingHosts" /etc/chromium-browser/native-messaging-hosts /etc/chromium/native-messaging-hosts; do
+            marker=$HOME/nm-ran-$(echo "$loc" | tr / _)
+            { echo '#!/bin/sh'; echo "echo \"\$(id -un) \$(cat /proc/self/attr/current 2>&1)\" > $marker"; echo 'sleep 5'; } > ~/nmhost.sh; chmod +x ~/nmhost.sh
+            m='{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'$HOME'/nmhost.sh", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}'
+            sudo mkdir -p "$loc"
+            echo "$m" | sudo tee "$loc/io.github.felipecrs.ssoxy.json" > /dev/null; sudo chmod 644 "$loc/io.github.felipecrs.ssoxy.json"
+            timeout 25 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$ext" about:blank > snap.log 2>&1
+            echo "host manifest in $loc -> marker: $(cat "$marker" 2>&1)"
+            sudo rm "$loc/io.github.felipecrs.ssoxy.json"
+          done
+          echo "the real host, registered machine-wide where the snap looks:"
+          sudo mkdir -p /etc/chromium/native-messaging-hosts
+          echo '{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'"$PWD"'/ssoxy-extension", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}' | sudo tee /etc/chromium/native-messaging-hosts/io.github.felipecrs.ssoxy.json
+          timeout 40 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$ext" about:blank > snap-real.log 2>&1 &
+          sleep 20
+          ps -eo pid,label,args | grep -i ssoxy-extension | grep -v grep
+          find /run/user/"$(id -u)" ~/.cache -name 'host.sock' 2>/dev/null
+          ./ssoxy-extension run http://127.0.0.1:18731/ --no-open -- true 2>&1 | head -5; echo "exit $?"
+          wait
+          grep -i ssoxy snap-real.log | head -5
+          sudo journalctl -k --since "-3min" | grep 'apparmor="DENIED"' | grep -v vulkan | tail -10
 
   flatpak:
     runs-on: ubuntu-latest
@@ -288,7 +292,7 @@ jobs:
           ' &
           sleep 2
           f="flatpak run --user org.chromium.Chromium"
-          timeout 90 $f --headless --no-first-run --dump-dom http://127.0.0.1:18732/ 2>&1 | tail -20; echo "exit ${PIPESTATUS[0]}"
+          timeout 90 $f --headless --no-first-run --user-data-dir="$HOME/.var/app/org.chromium.Chromium/config/chromium" --dump-dom http://127.0.0.1:18732/ 2>&1 | tail -20; echo "exit ${PIPESTATUS[0]}"
           timeout 90 xvfb-run -a $f --headless --no-first-run --dump-dom http://127.0.0.1:18732/ 2>&1 | tail -20; echo "xvfb exit ${PIPESTATUS[0]}"
           ls ~/.var/app/org.chromium.Chromium/config/chromium/Default | head
           ./ssoxy-cookies cookies http://127.0.0.1:18732/ --browser chromium 2>&1; echo "exit $?"
