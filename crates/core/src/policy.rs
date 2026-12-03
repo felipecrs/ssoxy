@@ -397,6 +397,18 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn expands_windows_folders_and_names() {
+        let got = expand(r"${local_app_data}\x\${user_name}\${machine_name}", platform::variable);
+        let user = std::env::var("USERNAME").unwrap();
+        let local = dirs::data_local_dir().unwrap();
+        let want = format!(r"{}\x\{user}\", local.display());
+        assert!(got.to_lowercase().starts_with(&want.to_lowercase()), "{got}");
+        assert!(!got.contains("${"), "{got}");
+        assert!(platform::variable("session_name").is_some(), "every logon has a session");
+    }
+
+    #[cfg(windows)]
     struct Cleanup<'a>(&'a str);
 
     #[cfg(windows)]

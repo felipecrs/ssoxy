@@ -84,11 +84,68 @@ jobs:
             echo "$1" | sudo tee "$dir/ssoxy-test.json"
             mise exec -- cargo test --locked --tests -- --include-ignored "$2" | tee "$RUNNER_TEMP/policy.out"
             sudo rm "$dir/ssoxy-test.json"
-            # One test each in ssoxy-devtools and ssoxy-browser: a renamed test must not pass unrun.
-            test "$(grep -c "^test $2.* ok$" "$RUNNER_TEMP/policy.out")" -eq 2
+            # The number of tests of that name ($3): a renamed test must not pass unrun.
+            test "$(grep -c "^test $2.* ok$" "$RUNNER_TEMP/policy.out")" -eq "$3"
           }
-          with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging
-          with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools
+          # One test each in ssoxy-devtools and ssoxy-browser.
+          with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging 2
+          with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools 2
+          # The extension's, in ssoxy-extension. Chrome must refuse the unpacked extension even
+          # though the allowlist names it.
+          with_policy '{"ExtensionInstallBlocklist": ["*"], "ExtensionInstallAllowlist": ["mgdfnbnppokoknjioeopghebffgomfjk"]}' \
+            policy_disallowing_unpacked_extensions 1
+          # With only machine-wide hosts allowed, `install` asks for one; once root registers it,
+          # the extension reaches ssoxy through it.
+          bin=target/debug/ssoxy-extension
+          echo '{"NativeMessagingUserLevelHosts": false}' | sudo tee "$dir/ssoxy-test.json"
+          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" install --browser chrome | tee "$RUNNER_TEMP/install.out"
+          grep -F -- '--browser chrome --system' "$RUNNER_TEMP/install.out"
+          sudo rm "$dir/ssoxy-test.json"
+          sudo "$bin" install --browser chrome --system
+          with_policy '{"NativeMessagingUserLevelHosts": false}' policy_disallowing_user_level_hosts 1
+          sudo "$bin" uninstall --browser chrome --system
+          test ! -e /etc/opt/chrome/native-messaging-hosts/io.github.felipecrs.ssoxy.json
+      # ssoxy-extension reads the policies Group Policy writes to the registry and an MDM profile
+      # writes to /Library/Managed Preferences. Set some for Edge machine-wide, and `install` must
+      # name each. On macOS, Chrome's UserDataDir policy must move the host manifest with the
+      # profiles. After the test run, which refuses to replace an existing setup.
+      - name: Test reading enterprise policies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+          New-Item -Force "$key\NativeMessagingBlocklist" | Out-Null
+          Set-ItemProperty $key ExtensionDeveloperModeSettings 1 -Type DWord
+          Set-ItemProperty $key ExtensionSettings '{"*": {"installation_mode": "blocked"}}'
+          Set-ItemProperty "$key\NativeMessagingBlocklist" 1 '*'
+          $out = ./target/debug/ssoxy-extension.exe install --browser edge | Out-String
+          $out
+          ./target/debug/ssoxy-extension.exe uninstall --browser edge
+          Remove-Item -Recurse $key
+          foreach ($want in 'ExtensionDeveloperModeSettings is 1', 'NativeMessagingBlocklist contains "*"', '"installation_mode": "blocked" for "*"') {
+            if (-not $out.Contains($want)) { throw "install did not say: $want" }
+          }
+      - name: Test reading enterprise policies (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          prefs='/Library/Managed Preferences'
+          sudo mkdir -p "$prefs"
+          echo '{"ExtensionDeveloperModeSettings": 1, "NativeMessagingBlocklist": ["*"], "ExtensionSettings": {"*": {"installation_mode": "blocked"}}}' > "$RUNNER_TEMP/edge.json"
+          sudo plutil -convert binary1 -o "$prefs/com.microsoft.Edge.plist" "$RUNNER_TEMP/edge.json"
+          bin=target/debug/ssoxy-extension
+          "$bin" install --browser edge | tee "$RUNNER_TEMP/install.out"
+          "$bin" uninstall --browser edge
+          sudo rm "$prefs/com.microsoft.Edge.plist"
+          grep -F 'ExtensionDeveloperModeSettings is 1' "$RUNNER_TEMP/install.out"
+          grep -F 'NativeMessagingBlocklist contains "*"' "$RUNNER_TEMP/install.out"
+          grep -F '"installation_mode": "blocked" for "*"' "$RUNNER_TEMP/install.out"
+          echo '{"UserDataDir": "${users}/${user_name}/ssoxy-moved-profile"}' > "$RUNNER_TEMP/chrome.json"
+          sudo plutil -convert binary1 -o "$prefs/com.google.Chrome.plist" "$RUNNER_TEMP/chrome.json"
+          "$bin" install --browser chrome
+          test -f "/Users/$USER/ssoxy-moved-profile/NativeMessagingHosts/io.github.felipecrs.ssoxy.json"
+          "$bin" uninstall --browser chrome
+          sudo rm "$prefs/com.google.Chrome.plist"
       - if: runner.os != 'Linux'
         run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
       # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`), which the default-members run
