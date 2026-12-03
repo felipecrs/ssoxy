@@ -243,31 +243,29 @@ async fn serve<U: Upstream>(args: RunArgs, upstream: U, sign_in: Option<String>)
 
     // Wait for the child to exit, or for Ctrl-C/SIGTERM to stop it.
     let status = tokio::select! {
-        status = child.wait() => {
-            #[cfg(windows)]
-            job.release();
-            status.context("waiting on child")?
-        }
+        status = child.wait() => status.context("waiting on child")?,
         signal = shutdown => stop(&mut child, signal).await?,
     };
+    // The child exited on its own: on Windows ssoxy only ever waits for it (see `stop`).
+    #[cfg(windows)]
+    job.release();
     Ok(exit_code(status))
 }
 
-/// Stop the child after ssoxy got `signal`: pass a SIGTERM on, give the child [`STOP_GRACE`] to
-/// exit, then kill it. A SIGINT is not passed on: Ctrl-C in a terminal already reached the child,
-/// which is in the same process group (on Windows, every process on the console gets it), and a
-/// second one makes some programs quit at once. MCP hosts stop a stdio server with SIGTERM.
+/// Stop the child after ssoxy got `signal`. A Ctrl-C from the terminal reached the child too
+/// ([`from_terminal`]), so ssoxy waits for it, however long its cleanup takes, as the terminal
+/// would without ssoxy. Any other signal, such as the SIGTERM MCP hosts stop a stdio server with,
+/// ssoxy passes on, gives the child [`STOP_GRACE`] to exit, then kills it.
 async fn stop(child: &mut tokio::process::Child, signal: Signal) -> Result<ExitStatus> {
+    if from_terminal(signal) {
+        return child.wait().await.context("waiting on child after Ctrl-C");
+    }
     #[cfg(unix)]
-    if signal == libc::SIGTERM
-        && let Some(pid) = child.id()
-    {
+    if let Some(pid) = child.id() {
         // SAFETY: kill(2) takes no pointers. The pid is our own child, not reaped yet (id() is
         // Some until wait() reaps it), so it cannot name another process.
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        unsafe { libc::kill(pid as libc::pid_t, signal) };
     }
-    #[cfg(windows)]
-    let () = signal;
     if let Ok(status) = tokio::time::timeout(STOP_GRACE, child.wait()).await {
         return status.context("waiting on child after signal");
     }
@@ -276,6 +274,36 @@ async fn stop(child: &mut tokio::process::Child, signal: Signal) -> Result<ExitS
         .wait()
         .await
         .context("waiting on child after killing it")
+}
+
+/// Whether `signal` is a Ctrl-C the terminal sent to its whole foreground process group, the child
+/// included: a SIGINT while ssoxy is in the foreground of a terminal that turns Ctrl-C into one.
+/// ssoxy does not pass that on, since a second SIGINT makes some programs quit at once.
+/// shortcut: a `kill -INT` from elsewhere at that moment looks the same, and ssoxy then waits for a
+/// child that never got it, until a Ctrl-C reaches both; tell them apart if a supervisor does that.
+#[cfg(unix)]
+fn from_terminal(signal: Signal) -> bool {
+    use std::os::fd::AsRawFd;
+    if signal != libc::SIGINT {
+        return false;
+    }
+    let Ok(tty) = std::fs::File::open("/dev/tty") else {
+        return false;
+    };
+    let fd = tty.as_raw_fd();
+    let mut term = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: `fd` stays open for these calls, and `term` is read only once tcgetattr filled it.
+    unsafe {
+        libc::tcgetpgrp(fd) == libc::getpgrp()
+            && libc::tcgetattr(fd, term.as_mut_ptr()) == 0
+            && term.assume_init().c_lflag & libc::ISIG != 0
+    }
+}
+
+/// On Windows only the console's Ctrl-C stops ssoxy, and every process on the console gets it.
+#[cfg(windows)]
+fn from_terminal((): Signal) -> bool {
+    true
 }
 
 /// Put the child in a job object that Windows kills when ssoxy exits, however it exits: an MCP host

@@ -325,14 +325,20 @@ fn propagates_child_exit_code() {
     assert_eq!(out.status.code(), Some(42));
 }
 
-/// Starts `command` under ssoxy, waits for it to print SLEEPING, sends ssoxy SIGTERM, and returns
-/// how ssoxy exited and how long that took.
+/// Starts `command` under ssoxy, waits for it to print SLEEPING, sends ssoxy `signal`, and returns
+/// how ssoxy exited and how long that took. ssoxy runs in a process group of its own, as under an
+/// MCP host, so it is in no terminal's foreground even when the tests run in one.
 #[cfg(unix)]
-fn sigterm_ssoxy(command: &[&str]) -> (std::process::ExitStatus, std::time::Duration) {
+fn signal_ssoxy(
+    signal: libc::c_int,
+    command: &[&str],
+) -> (std::process::ExitStatus, std::time::Duration) {
     use std::io::{BufRead, BufReader};
+    use std::os::unix::process::CommandExt;
     use std::time::{Duration, Instant};
     let up = common::start();
     let mut child = run_command(&up, command)
+        .process_group(0)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -354,7 +360,7 @@ fn sigterm_ssoxy(command: &[&str]) -> (std::process::ExitStatus, std::time::Dura
         panic!("the child did not print SLEEPING within 10 s");
     }
     let signaled = Instant::now();
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    unsafe { libc::kill(child.id() as i32, signal) };
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             return (status, signaled.elapsed());
@@ -362,7 +368,7 @@ fn sigterm_ssoxy(command: &[&str]) -> (std::process::ExitStatus, std::time::Dura
         if signaled.elapsed() > Duration::from_secs(10) {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("ssoxy did not exit within 10 s of SIGTERM");
+            panic!("ssoxy did not exit within 10 s of signal {signal}");
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -371,15 +377,20 @@ fn sigterm_ssoxy(command: &[&str]) -> (std::process::ExitStatus, std::time::Dura
 #[cfg(unix)]
 #[test]
 fn forwards_shutdown_signal_to_child() {
-    let (status, _) = sigterm_ssoxy(&[BIN, "probe", "--sleep-secs", "30"]);
-    // ssoxy caught SIGTERM and passed it on, the child died of it, and ssoxy exited 128+SIGTERM.
-    assert_eq!(status.code(), Some(128 + libc::SIGTERM));
+    // A SIGINT that no terminal sent, such as a `kill -INT`, never reached the child either.
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let (status, _) = signal_ssoxy(signal, &[BIN, "probe", "--sleep-secs", "30"]);
+        // ssoxy caught the signal and passed it on, the child died of it, and ssoxy exited
+        // 128+signal.
+        assert_eq!(status.code(), Some(128 + signal), "signal {signal}");
+    }
 }
 
 #[cfg(unix)]
 #[test]
 fn kills_a_command_that_ignores_sigterm() {
-    let (status, took) = sigterm_ssoxy(&["sh", "-c", "trap '' TERM; echo SLEEPING; exec sleep 30"]);
+    let ignores = ["sh", "-c", "trap '' TERM; echo SLEEPING; exec sleep 30"];
+    let (status, took) = signal_ssoxy(libc::SIGTERM, &ignores);
     assert_eq!(status.code(), Some(128 + libc::SIGKILL));
     // The grace is 0.9 s, short of the 1 s the TypeScript MCP SDK's probe gives ssoxy before it
     // kills it.
@@ -387,6 +398,60 @@ fn kills_a_command_that_ignores_sigterm() {
         took > std::time::Duration::from_millis(800) && took < std::time::Duration::from_secs(5),
         "ssoxy took {took:?} to kill the command"
     );
+}
+
+/// Ctrl-C in ssoxy's terminal reaches the command too, and ssoxy waits for it to finish, however
+/// long it takes to clean up.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_in_a_terminal_lets_the_command_clean_up() {
+    use std::ffi::CStr;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::fd::FromRawFd;
+    use std::os::unix::process::CommandExt;
+    let up = common::start();
+    // A terminal of the test's own: ssoxy leads a new session with it as its controlling terminal,
+    // in its foreground.
+    // SAFETY: plain libc calls on the new descriptor, which the File then owns, and ptsname's
+    // static buffer is copied before anything else can call it.
+    let (mut terminal, path) = unsafe {
+        let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        let terminal = std::fs::File::from_raw_fd(fd);
+        assert_eq!(libc::grantpt(fd), 0);
+        assert_eq!(libc::unlockpt(fd), 0);
+        (terminal, CStr::from_ptr(libc::ptsname(fd)).to_owned())
+    };
+    let cleans_up = "trap 'sleep 2; echo CLEANED UP; exit 3' INT; echo SLEEPING; sleep 30";
+    let mut cmd = run_command(&up, &["sh", "-c", cleans_up]);
+    // SAFETY: setsid, open, ioctl and close are async-signal-safe, and `path` was made before the
+    // fork.
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::setsid();
+            let fd = libc::open(path.as_ptr(), libc::O_RDWR);
+            if fd < 0 || libc::ioctl(fd, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(fd);
+            Ok(())
+        });
+    }
+    let mut ssoxy = cmd.stdout(Stdio::piped()).spawn().unwrap();
+    let mut stdout = BufReader::new(ssoxy.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "SLEEPING");
+    // Ctrl-C, typed: the terminal sends SIGINT to its foreground, ssoxy and the command.
+    terminal.write_all(b"\x03").unwrap();
+    let status = ssoxy.wait().unwrap();
+    let mut rest = String::new();
+    stdout.read_to_string(&mut rest).unwrap();
+    assert!(
+        rest.contains("CLEANED UP"),
+        "the command was cut off: {rest:?}"
+    );
+    assert_eq!(status.code(), Some(3));
 }
 
 /// `ssoxy run <up> --env SSOXY_PROBE_URL={url} <REQUIRED> -- <command>`
