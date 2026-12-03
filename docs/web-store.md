@@ -36,6 +36,11 @@ store gives its item an ID of its own, unless the first upload says otherwise:
   `allowed_origins`
   ([Edge docs](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
 
+Once a store publishes the extension, put its ID in `CHROME_WEB_STORE_ID` or `EDGE_ADD_ONS_ID` in
+`crates/extension/src/lib.rs`, and in the table of IDs in
+[company-machines.md](company-machines.md#the-extension-method). The native messaging host then
+accepts that ID, and `ssoxy-extension install` has the browser add the extension from that store.
+
 ## The first upload, by hand
 
 Neither store's API can create an item

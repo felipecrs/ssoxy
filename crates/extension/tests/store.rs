@@ -31,56 +31,73 @@ fn browsers_add_the_extension_from_its_store_and_remove_it_with_the_entry() {
         return;
     };
     let home = tempfile::tempdir().unwrap();
-    for name in list.split(',') {
-        let (browser, kind) = match name {
-            "chrome" => (HostBrowser::Chrome, BrowserKind::Chrome),
-            "edge" => (HostBrowser::Edge, BrowserKind::Edge),
-            "brave" => (HostBrowser::Brave, BrowserKind::Brave),
-            "chromium" => (HostBrowser::Chromium, BrowserKind::Chromium),
-            _ => panic!("unknown browser {name} in SSOXY_STORE_E2E"),
-        };
-        let id = match browser {
-            HostBrowser::Edge => EDGE_ADD_ONS_ID,
-            _ => CHROME_WEB_STORE_ID,
-        };
-        // On macOS and Linux the entry goes in the browser's default user data folder, the runner's.
-        let profile = if cfg!(windows) {
-            home.path().join(name)
-        } else {
-            ssoxy_core::browser::default_user_data_dir(kind).unwrap()
-        };
-        let entries = store::add(browser, id).unwrap();
-        let _remove = std::mem::DropGuard::new((), |()| {
-            let _ = store::remove(browser, id);
-        });
-        eprintln!("{name}: {entries:?}");
-        if entries.is_empty() {
-            let linux_chrome = cfg!(target_os = "linux") && browser == HostBrowser::Chrome;
-            assert!(linux_chrome, "{name} takes no entry");
-            continue;
-        }
-        let exe = cdp::executable(kind).unwrap_or_else(|e| panic!("{e:#}"));
-        let installed = profile.join("Default").join("Extensions").join(id);
+    let failed: Vec<_> = list
+        .split(',')
+        .filter_map(|name| check(name, &home.path().join(name)).err())
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
 
-        let took = run(&exe, &profile, || installed.is_dir())
-            .unwrap_or_else(|e| panic!("{name} added nothing: {e}"));
-        let s = settings(&profile, id).expect("the browser records the extension");
-        let reasons = s["disable_reasons"].as_array().cloned().unwrap_or_default();
-        eprintln!(
-            "{name}: added in {took:?}, location {}, disable_reasons {reasons:?}",
-            s["location"]
-        );
-        // Chromium prompts for external extensions only on Windows and macOS
-        // (`external_install_manager.cc`, `IsPromptingEnabled`).
-        let asks = reasons.contains(&EXTERNAL.into());
-        assert_eq!(asks, !cfg!(target_os = "linux"), "{name} asks to enable it");
-
-        store::remove(browser, id).unwrap();
-        let took = run(&exe, &profile, || !installed.exists());
-        let gone = !installed.exists() && settings(&profile, id).is_none();
-        assert!(gone, "{name} kept the extension: {took:?}");
-        eprintln!("{name}: removed in {took:?} at the next start without the entry");
+/// Adds the stand-in to the browser `name` through its entry, then removes it. `scratch` is the
+/// profile on Windows, where the entry doesn't depend on it.
+fn check(name: &str, scratch: &Path) -> Result<(), String> {
+    let (browser, kind) = match name {
+        "chrome" => (HostBrowser::Chrome, BrowserKind::Chrome),
+        "edge" => (HostBrowser::Edge, BrowserKind::Edge),
+        "brave" => (HostBrowser::Brave, BrowserKind::Brave),
+        "chromium" => (HostBrowser::Chromium, BrowserKind::Chromium),
+        _ => return Err(format!("unknown browser {name} in SSOXY_STORE_E2E")),
+    };
+    let id = match browser {
+        HostBrowser::Edge => EDGE_ADD_ONS_ID,
+        _ => CHROME_WEB_STORE_ID,
+    };
+    // On macOS and Linux the entry goes in the browser's default user data folder, the runner's.
+    let profile = if cfg!(windows) {
+        scratch.to_path_buf()
+    } else {
+        ssoxy_core::browser::default_user_data_dir(kind).unwrap()
+    };
+    let entries = store::add(browser, id).map_err(|e| format!("{name}: {e:#}"))?;
+    let _remove = std::mem::DropGuard::new((), |()| {
+        let _ = store::remove(browser, id);
+    });
+    eprintln!("{name}: {entries:?}");
+    if entries.is_empty() {
+        let linux_chrome = cfg!(target_os = "linux") && browser == HostBrowser::Chrome;
+        return linux_chrome
+            .then_some(())
+            .ok_or(format!("{name} takes no entry"));
     }
+    let exe = cdp::executable(kind).map_err(|e| format!("{e:#}"))?;
+    let installed = profile.join("Default").join("Extensions").join(id);
+
+    let took = run(&exe, &profile, || installed.is_dir())
+        .map_err(|e| format!("{name} added nothing: {e}"))?;
+    let s = settings(&profile, id).ok_or(format!("{name} didn't record the extension"))?;
+    let reasons = s["disable_reasons"].as_array().cloned().unwrap_or_default();
+    eprintln!(
+        "{name}: added in {took:?}, location {}, disable_reasons {reasons:?}",
+        s["location"]
+    );
+    // Chromium prompts for external extensions only on Windows and macOS
+    // (`external_install_manager.cc`, `IsPromptingEnabled`).
+    let asks = reasons.contains(&EXTERNAL.into());
+    if asks == cfg!(target_os = "linux") {
+        return Err(format!("{name} asks to enable it: {asks}"));
+    }
+
+    store::remove(browser, id).map_err(|e| format!("{name}: {e:#}"))?;
+    let took = run(&exe, &profile, || !installed.exists());
+    let left = settings(&profile, id).map(|mut s| {
+        s.as_object_mut().unwrap().remove("manifest");
+        s
+    });
+    if installed.exists() || left.is_some() {
+        return Err(format!("{name} kept the extension ({took:?}): {left:?}"));
+    }
+    eprintln!("{name}: removed in {took:?} at the next start without the entry");
+    Ok(())
 }
 
 /// Runs the browser headless on `profile` until `done` holds, for up to two minutes, then quits
