@@ -314,21 +314,34 @@ fn retries_after_the_session_is_renewed() {
     assert!(host.close().success());
 }
 
-/// No session at all: every request gets a JSON-RPC error that says to log in, and the bridge
-/// keeps running so the next request can succeed once the user has.
+/// No session at all: `initialize` is answered by ssoxy with its words to log in, every other
+/// request gets `-32042` with ssoxy's sign-in page, and the bridge keeps running so the next
+/// request can succeed once the user has.
 #[test]
 fn says_to_log_in_when_logged_out() {
     let mcp = common::start_mcp();
     let mut host = Host::start(&format!("{}/mcp", mcp.origin()), "other=1");
-    for id in [1, 2] {
-        let params = json!({"protocolVersion": LEGACY, "capabilities": {},
-            "clientInfo": {"name": "test", "version": "1"}});
-        let (init, _) = host.call(id, "initialize", params);
+    let params = json!({"protocolVersion": LEGACY, "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"}});
+    let (init, _) = host.call(1, "initialize", params);
+    let instructions = init["result"]["instructions"].as_str().unwrap_or_default();
+    let want = format!("ssoxy: the session for {} expired; log in at", mcp.origin());
+    assert!(instructions.starts_with(&want), "{init}");
+    for id in [2, 3] {
+        let (list, _) = host.call(id, "tools/list", json!({}));
         // ssoxy's own words, whether the proxy answered in text or JSON, not the server's.
-        let message = init["error"]["message"].as_str().unwrap_or_default();
-        let want = format!("ssoxy: the session for {} expired; log in at", mcp.origin());
-        assert!(message.starts_with(&want), "{init}");
-        assert!(!message.contains('{'), "{init}");
+        let error = &list["error"];
+        let message = error["message"].as_str().unwrap_or_default();
+        let page = error["data"]["elicitations"][0]["url"]
+            .as_str()
+            .unwrap_or_default();
+        assert_eq!(error["code"], -32042, "{list}");
+        assert!(
+            message.starts_with(&format!("ssoxy: Sign in to {}", mcp.origin()))
+                && page.contains("/.ssoxy/sign-in?id=")
+                && message.ends_with(page),
+            "{list}"
+        );
     }
     assert!(host.close().success());
 }
