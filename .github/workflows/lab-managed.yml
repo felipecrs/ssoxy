@@ -9,349 +9,115 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   GITHUB_TOKEN: ${{ github.token }}
-  V: v0.5.0
 jobs:
-  macos:
-    if: false
-    runs-on: macos-latest
-    timeout-minutes: 20
+  sandboxes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash {0}
-    steps:
-      - uses: jdx/mise-action@v5
-        with:
-          install: false
-          cache: false
-      - name: System
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          sw_vers; uname -m; spctl --status; csrutil status
-          scutil --proxy
-          networksetup -listallnetworkservices
-          security list-keychains; security default-keychain
-          security show-keychain-info ~/Library/Keychains/login.keychain-db
-      - name: Downloads and quarantine
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          set -x
-          a=ssoxy-cookies-aarch64-apple-darwin.tar.gz
-          gh release download "$V" -R felipecrs/ssoxy -p "$a"
-          echo "gh download:"; xattr -l "$a"
-          curl -sSL -o curl.tgz "https://github.com/felipecrs/ssoxy/releases/download/$V/$a"
-          echo "curl download:"; xattr -l curl.tgz
-          mkdir plain && tar -xzf "$a" -C plain && ls -l plain && xattr -lr plain
-          codesign -dv --verbose=2 plain/ssoxy-cookies
-          codesign -dr - plain/ssoxy-cookies
-          spctl --assess --type execute -vv plain/ssoxy-cookies
-          cp "$a" q.tgz
-          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" q.tgz
-          xattr -l q.tgz
-          mkdir q && tar -xzf q.tgz -C q && echo "tar from Terminal:" && xattr -lr q
-          mkdir qd && ditto -x -z q.tgz qd 2>&1; echo "ditto:"; xattr -lr qd
-          spctl --assess --type execute -vv q/ssoxy-cookies
-          echo "run quarantined, gatekeeper as is:"
-          perl -e 'alarm 30; exec @ARGV' q/ssoxy-cookies --version; echo "exit $?"
-          sudo spctl --global-enable || sudo spctl --master-enable; spctl --status
-          cp -p q/ssoxy-cookies q/second
-          echo "run quarantined, gatekeeper on:"
-          perl -e 'alarm 30; exec @ARGV' q/second --version; echo "exit $?"
-          xattr -lr q
-          log show --last 3m --style compact --predicate 'process == "syspolicyd" OR subsystem == "com.apple.syspolicy.exec"' | tail -40
-          xattr -d com.apple.quarantine q/ssoxy-cookies
-          echo "after xattr -d:"; perl -e 'alarm 30; exec @ARGV' q/ssoxy-cookies --version; echo "exit $?"
-          echo "plain, gatekeeper on:"; perl -e 'alarm 30; exec @ARGV' plain/ssoxy-cookies --version; echo "exit $?"
-      - name: mise install
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          set -x
-          mise --version
-          mise use -g "packslip:github.com/felipecrs/ssoxy/ssoxy-cookies@${V#v}"
-          p=$(mise which ssoxy-cookies); echo "$p"; ls -l "$p"
-          xattr -l "$p"; xattr -lr "$(dirname "$p")"
-          spctl --assess --type execute -vv "$p"
-          perl -e 'alarm 30; exec @ARGV' "$p" --version; echo "exit $?"
-      - name: Managed preferences precedence
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          set -x
-          m='/Library/Managed Preferences'
-          sudo mkdir -p "$m/$USER"
-          echo '{"Probe": "machine", "OnlyMachine": 1}' > m.json
-          echo '{"Probe": "user", "OnlyUser": 1}' > u.json
-          sudo plutil -convert binary1 -o "$m/com.ssoxy.lab.plist" m.json
-          sudo plutil -convert binary1 -o "$m/$USER/com.ssoxy.lab.plist" u.json
-          cat > cf.swift <<'EOF'
-          import Foundation
-          for k in ["Probe", "OnlyMachine", "OnlyUser"] {
-            let v = CFPreferencesCopyAppValue(k as CFString, "com.ssoxy.lab" as CFString)
-            let f = CFPreferencesAppValueIsForced(k as CFString, "com.ssoxy.lab" as CFString)
-            print(k, v.map { "\($0)" } ?? "nil", "forced:", f)
-          }
-          EOF
-          swiftc -o cf cf.swift && ./cf
-          echo '{"Probe": "machine2", "OnlyMachine": 2}' > m.json
-          sudo plutil -convert binary1 -o "$m/com.ssoxy.lab.plist" m.json
-          sudo rm "$m/$USER/com.ssoxy.lab.plist"
-          echo "after rewrite, no killall:"; ./cf
-          sudo killall cfprefsd; sleep 1
-          echo "after killall cfprefsd:"; ./cf
-      - name: Chrome keychain item
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          set -x
-          brew list --cask google-chrome || brew install --cask google-chrome
-          python3 -c '
-          import http.server
-          class H(http.server.BaseHTTPRequestHandler):
-              def do_GET(self):
-                  self.send_response(200)
-                  self.send_header("Set-Cookie", "ssoxy_lab=1; Max-Age=86400; Path=/")
-                  self.end_headers()
-                  self.wfile.write(b"ok")
-          http.server.HTTPServer(("127.0.0.1", 18730), H).serve_forever()
-          ' &
-          sleep 2
-          c="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-          "$c" --headless --no-first-run --user-data-dir="$HOME/Library/Application Support/Google/Chrome" --dump-dom http://127.0.0.1:18730/ > /dev/null 2>&1
-          ls "$HOME/Library/Application Support/Google/Chrome/Default" | head -5
-          security find-generic-password -s "Chrome Safe Storage" 2>&1 | head -12
-          export SSOXY_NOTIFY=never SSOXY_ASK=never
-          echo "read with the keychain as is:"
-          (sleep 8; echo "keychain dialog during the read:"; pgrep -lf SecurityAgent || echo none) &
-          perl -e 'alarm 40; exec @ARGV' plain/ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
-          echo "security CLI reading the key, 15s:"
-          perl -e 'alarm 15; exec @ARGV' security find-generic-password -w -s "Chrome Safe Storage" > /dev/null 2>&1; echo "exit $?"
-          security lock-keychain ~/Library/Keychains/login.keychain-db
-          echo "read with the login keychain locked:"
-          perl -e 'alarm 40; exec @ARGV' plain/ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
-
-  macos-size:
-    runs-on: macos-latest
-    timeout-minutes: 40
+    env:
+      SSOXY_NOTIFY: never
+      SSOXY_ASK: never
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: jdx/mise-action@v5
-      - name: Release size with and without the macOS system proxy reader
+      - name: Build this branch's ssoxy-extension
+        shell: bash
         run: |
-          for c in 4a9d388 d4c0112; do
-            git checkout -q "$c"
-            mise exec -- cargo build --release --locked -p ssoxy-extension -p ssoxy-cookies 2>&1 | tail -1
-            stat -f "$c %z %N" target/release/ssoxy-extension target/release/ssoxy-cookies
-          done
-          mise exec -- rustc --version
-
-  linux:
-    if: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash {0}
-    steps:
-      - name: Release binaries and a cookie site
-        continue-on-error: true
+          mise exec -- cargo build --release --locked -p ssoxy-extension 2>&1 | tail -2
+          cp target/release/ssoxy-extension "$RUNNER_TEMP/"
+      - name: Browsers, a site that echoes its cookies, and the extension with the site allowed
+        shell: bash
         run: |
           cd "$RUNNER_TEMP"
-          set -x
-          head -3 /etc/os-release
-          for m in cookies extension; do gh release download "$V" -R felipecrs/ssoxy -p "ssoxy-$m-x86_64-unknown-linux-gnu.tar.gz"; done
-          for f in *.tar.gz; do tar -xzf "$f"; done; ls -l
-          ldd ./ssoxy-cookies ./ssoxy-extension
-          sysctl kernel.apparmor_restrict_unprivileged_userns; sudo aa-status | head -5
-          ls /etc/apparmor.d | grep -i -E 'chrom|edge|brave'
-          findmnt /tmp; findmnt /home; true
-      - name: Keyring
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          set -x
-          export SSOXY_NOTIFY=never SSOXY_ASK=never
-          python3 -c '
-          import http.server
-          class H(http.server.BaseHTTPRequestHandler):
-              def do_GET(self):
-                  self.send_response(200)
-                  self.send_header("Set-Cookie", "ssoxy_lab=1; Max-Age=86400; Path=/")
-                  self.end_headers()
-                  self.wfile.write(b"ok")
-          http.server.HTTPServer(("127.0.0.1", 18730), H).serve_forever()
-          ' &
-          sleep 2
-          sudo apt-get install -y -qq gnome-keyring libsecret-tools > /dev/null
-          echo "no keyring at all (basic store):"
-          google-chrome --headless --no-first-run --user-data-dir="$HOME/.config/google-chrome" --dump-dom http://127.0.0.1:18730/ > /dev/null 2>&1
-          ./ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
-          rm -rf ~/.config/google-chrome
-          dbus-run-session -- bash -c '
-            echo -n lab | gnome-keyring-daemon --unlock --components=secrets
-            google-chrome --headless --no-first-run --password-store=gnome-libsecret --user-data-dir="$HOME/.config/google-chrome" --dump-dom http://127.0.0.1:18730/ > /dev/null 2>&1
-            secret-tool search --all application chrome 2>&1 | head -8
-            echo "with the keyring unlocked:"
-            ./ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
-          '
-          echo "keyring cookies, no Secret Service:"
-          ./ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
-          dbus-run-session -- bash -c '
-            echo "Secret Service present, keyring locked (no password given):"
-            gnome-keyring-daemon --start --components=secrets > /dev/null
-            perl -e "alarm 40; exec @ARGV" ./ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
-          '
-      - name: noexec
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          set -x
-          sudo mkdir /mnt/nx && sudo mount -t tmpfs -o noexec,size=64m tmpfs /mnt/nx && sudo chmod 1777 /mnt/nx
-          cp ssoxy-cookies /mnt/nx/ && /mnt/nx/ssoxy-cookies --version; echo "exit $?"
-          TMPDIR=/mnt/nx ./ssoxy-cookies --version; echo "exit $?"
-          MISE_DATA_DIR=/mnt/nx/mise true
-      - name: CA bundles on RHEL-family systems
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          set -x
-          for l in '[req]' 'distinguished_name = dn' '[dn]' '[ca]' 'basicConstraints = critical, CA:TRUE' 'keyUsage = critical, keyCertSign, cRLSign' '[site]' 'subjectAltName = DNS:localhost' 'extendedKeyUsage = serverAuth'; do echo "$l"; done > ca.cnf
-          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=ssoxy lab CA' -config ca.cnf -extensions ca -keyout ca.key -out ca.pem
-          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -config ca.cnf -keyout site.key -out site.csr
-          openssl x509 -req -days 2 -in site.csr -CA ca.pem -CAkey ca.key -CAcreateserial -extfile ca.cnf -extensions site -out site.pem
-          openssl s_server -accept 18740 -cert site.pem -key site.key -www -quiet &
-          sleep 2
-          for img in fedora:latest registry.access.redhat.com/ubi9/ubi:latest opensuse/tumbleweed:latest; do
-            docker run --rm --network host -v "$PWD:/lab:ro" "$img" bash -c '
-              cat /etc/os-release | head -2
-              /lab/ssoxy-extension probe --url https://localhost:18740/ --path / 2>&1 | head -3
-              if command -v update-ca-trust; then cp /lab/ca.pem /etc/pki/ca-trust/source/anchors/ssoxy-lab.pem && update-ca-trust
-              else cp /lab/ca.pem /etc/pki/trust/anchors/ssoxy-lab.pem && update-ca-certificates; fi
-              /lab/ssoxy-extension probe --url https://localhost:18740/ --path / 2>&1 | head -3
-              echo "SSL_CERT_FILE only:"; SSL_CERT_FILE=/lab/ca.pem /lab/ssoxy-extension probe --url https://localhost:18740/ --path / 2>&1 | head -1
-            '
-          done
-      - name: Snap Chromium
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          set -x
-          export SSOXY_NOTIFY=never SSOXY_ASK=never
-          sudo snap install chromium && snap list chromium
-          c=/snap/bin/chromium
-          udd=$HOME/snap/chromium/common/chromium
-          python3 -c '
-          import http.server
-          class H(http.server.BaseHTTPRequestHandler):
-              def do_GET(self):
-                  self.send_response(200)
-                  self.send_header("Set-Cookie", "ssoxy_lab=1; Max-Age=86400; Path=/")
-                  self.end_headers()
-                  self.wfile.write(b"ok")
-          http.server.HTTPServer(("127.0.0.1", 18731), H).serve_forever()
-          ' &
-          sleep 2
-          timeout 60 "$c" --headless --no-first-run --user-data-dir="$udd" --dump-dom http://127.0.0.1:18731/ > /dev/null 2>&1
-          ls "$udd/Default" | head -5
-          ./ssoxy-cookies cookies http://127.0.0.1:18731/ --browser chromium 2>&1; echo "exit $?"
-          ./ssoxy-extension install --browser chromium
-          ext=$HOME/labext; cp -r ~/.local/share/ssoxy/extension "$ext"
-          rm -f ~/.config/chromium/NativeMessagingHosts/*.json
-          for loc in "$udd/NativeMessagingHosts" /etc/chromium-browser/native-messaging-hosts /etc/chromium/native-messaging-hosts; do
-            marker=$HOME/nm-ran-$(echo "$loc" | tr / _)
-            { echo '#!/bin/sh'; echo "echo \"\$(id -un) \$(cat /proc/self/attr/current 2>&1)\" > $marker"; echo 'sleep 5'; } > ~/nmhost.sh; chmod +x ~/nmhost.sh
-            m='{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'$HOME'/nmhost.sh", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}'
-            sudo mkdir -p "$loc"
-            echo "$m" | sudo tee "$loc/io.github.felipecrs.ssoxy.json" > /dev/null; sudo chmod 644 "$loc/io.github.felipecrs.ssoxy.json"
-            timeout 25 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$ext" about:blank > snap.log 2>&1
-            echo "host manifest in $loc -> marker: $(cat "$marker" 2>&1)"
-            sudo rm "$loc/io.github.felipecrs.ssoxy.json"
-          done
-          echo "the real host, registered machine-wide where the snap looks:"
-          sudo mkdir -p /etc/chromium/native-messaging-hosts
-          echo '{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'"$PWD"'/ssoxy-extension", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}' | sudo tee /etc/chromium/native-messaging-hosts/io.github.felipecrs.ssoxy.json
-          timeout 40 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$ext" about:blank > snap-real.log 2>&1 &
-          sleep 20
-          ps -eo pid,label,args | grep -i ssoxy-extension | grep -v grep
-          find /run/user/"$(id -u)" ~/.cache -name 'host.sock' 2>/dev/null
-          ./ssoxy-extension run http://127.0.0.1:18731/ --no-open -- true 2>&1 | head -5; echo "exit $?"
-          wait
-          grep -i ssoxy snap-real.log | head -5
-          sudo journalctl -k --since "-3min" | grep 'apparmor="DENIED"' | grep -v vulkan | tail -10
-
-  flatpak:
-    if: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash {0}
-    steps:
-      - name: Flatpak Chromium
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          set -x
-          export SSOXY_NOTIFY=never SSOXY_ASK=never
-          for m in cookies extension; do gh release download "$V" -R felipecrs/ssoxy -p "ssoxy-$m-x86_64-unknown-linux-gnu.tar.gz"; done
-          for f in *.tar.gz; do tar -xzf "$f"; done
           sudo apt-get update -qq && sudo apt-get install -y -qq flatpak dbus-x11 > /dev/null
+          sudo snap install chromium > /dev/null && snap list chromium
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          time flatpak install --user -y --noninteractive flathub org.chromium.Chromium > /dev/null
-          flatpak info --user org.chromium.Chromium | head -8
-          flatpak info --user --show-permissions org.chromium.Chromium
-          python3 -c '
-          import http.server
-          class H(http.server.BaseHTTPRequestHandler):
-              def do_GET(self):
-                  self.send_response(200)
-                  self.send_header("Set-Cookie", "ssoxy_lab=1; Max-Age=86400; Path=/")
-                  self.end_headers()
-                  self.wfile.write(b"ok")
-          http.server.HTTPServer(("127.0.0.1", 18732), H).serve_forever()
-          ' &
-          sleep 2
-          f="flatpak run --user org.chromium.Chromium"
-          fp() { timeout 60 dbus-run-session -- xvfb-run -a $f --headless --no-first-run "$@"; }
-          udd=$HOME/.var/app/org.chromium.Chromium/config/chromium
-          shown() { fp --user-data-dir="$udd" --dump-dom http://127.0.0.1:18732/ 2>/dev/null | grep -c ok; }
-          echo "no policy -> cookie page shown: $(shown)"
-          ls "$udd/Default" | head -5
-          ./ssoxy-cookies cookies http://127.0.0.1:18732/ --browser chromium 2>&1; echo "exit $?"
-          ./ssoxy-extension install --browser chromium
-          ext=~/.var/app/org.chromium.Chromium/labext; cp -r ~/.local/share/ssoxy/extension "$ext"
+          flatpak install --user -y --noninteractive flathub org.chromium.Chromium > /dev/null && flatpak info --user org.chromium.Chromium | grep -E 'Version|Commit'
+          ./ssoxy-extension install --browser chromium > /dev/null
+          ext=$HOME/labext; cp -r ~/.local/share/ssoxy/extension "$ext"
           python3 - "$ext/manifest.json" <<'EOF'
           import json, sys
           m = json.load(open(sys.argv[1])); m["host_permissions"] = ["http://127.0.0.1/*"]
           json.dump(m, open(sys.argv[1], "w"))
           EOF
-          xp=/var/lib/flatpak/extension/org.chromium.Chromium.Extension.system-policies/x86_64
-          sudo mkdir -p "$xp" /etc/chromium-browser/policies/managed /etc/chromium-browser/native-messaging-hosts && sudo ln -sfn /etc/chromium-browser "$xp/1"
-          echo '{"URLBlocklist": ["http://127.0.0.1:18732/*"]}' | sudo tee /etc/chromium-browser/policies/managed/lab.json > /dev/null
-          flatpak run --user --command=sh org.chromium.Chromium -c 'ls -laR /app/chromium/extensions /app/chromium/policies 2>&1 | head -40; grep -r . /app/chromium/policies/managed /app/chromium/extensions/policies/managed 2>&1 | head'
-          echo "URLBlocklist via the extension point -> cookie page shown: $(shown)"
-          xp2=/var/lib/flatpak/extension/org.chromium.Chromium.Policy.system-policies/x86_64
-          sudo mkdir -p "$xp2" && sudo ln -sfn /etc/chromium-browser "$xp2/1"
-          echo "URLBlocklist via the legacy Policy point too -> cookie page shown: $(shown)"
-          sudo rm -rf /etc/chromium-browser/policies/managed/lab.json "$xp2"
-          mf=~/.config/chromium/NativeMessagingHosts/io.github.felipecrs.ssoxy.json; cat "$mf"
-          try() {
-            echo "== real host, $1"
-            pkill -f org.chromium.Chromium; sleep 2
-            (timeout 90 dbus-run-session -- xvfb-run -a $f --headless --no-first-run --user-data-dir="$udd" --load-extension="$ext" about:blank > fp-real.log 2>&1 &)
-            sleep 15
-            find /run/user/$(id -u) "$HOME/.cache" "$HOME/.var" -name 'host*.sock' 2>/dev/null
-            pgrep -af 'ssoxy-extension' | head -3
-            timeout 60 ./ssoxy-extension run http://127.0.0.1:18732/ --no-open -- true 2>&1 | tail -5; echo "run exit ${PIPESTATUS[0]}"
-            grep -i -E 'native|ssoxy' fp-real.log | head -5
-          }
-          mkdir -p "$udd/NativeMessagingHosts" && cp "$mf" "$udd/NativeMessagingHosts/"
-          try "manifest in the flatpak's own profile"
-          SSOXY_ENDPOINT=$HOME/.cache/ssoxy-lab/host.sock try "manifest in the flatpak's own profile, SSOXY_ENDPOINT in home"
-          rm "$udd/NativeMessagingHosts/io.github.felipecrs.ssoxy.json"
-          sudo cp "$mf" /etc/chromium-browser/native-messaging-hosts/
-          SSOXY_ENDPOINT=$HOME/.cache/ssoxy-lab/host.sock try "manifest from the extension point, SSOXY_ENDPOINT in home"
-          pkill -f org.chromium.Chromium
+          mkdir -p ~/.local/share/ssoxy/labext && cp "$ext"/* ~/.local/share/ssoxy/labext/
+          ./ssoxy-extension uninstall --browser chromium
+      - name: Snap Chromium
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP"
+          set -x
+          python3 -c '
+          import http.server
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Set-Cookie", "ssoxy_lab=1; Max-Age=86400; Path=/")
+                  self.end_headers()
+                  self.wfile.write(("cookie=%s" % self.headers.get("Cookie")).encode())
+          http.server.HTTPServer(("127.0.0.1", 18733), H).serve_forever()
+          ' & site=$!
+          sleep 2
+          c=/snap/bin/chromium
+          udd=$HOME/snap/chromium/common/chromium
+          timeout 60 "$c" --headless --no-first-run --user-data-dir="$udd" --dump-dom http://127.0.0.1:18733/ > /dev/null 2>&1
+          nm=/etc/chromium/native-messaging-hosts; sudo mkdir -p "$nm"
+          manifest() { echo '{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'"$1"'", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}' | sudo tee "$nm/io.github.felipecrs.ssoxy.json" > /dev/null; }
+          for h in "$HOME/.local/bin/h.sh" /usr/local/bin/h.sh /opt/ssoxy/h.sh "$HOME/snap/chromium/common/h.sh" "$HOME/ssoxy/h.sh"; do
+            marker=$HOME/nm-ran-$(echo "$h" | tr / _)
+            sudo mkdir -p "$(dirname "$h")"
+            { echo '#!/bin/sh'; echo "id -un > $marker"; echo 'sleep 5'; } | sudo tee "$h" > /dev/null; sudo chmod 755 "$h"
+            manifest "$h"
+            timeout 25 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$HOME/labext" about:blank > /dev/null 2>&1
+            echo "RESULT snap host at $h -> ran: $(cat "$marker" 2>/dev/null || echo no)"
+          done
+          rm -f "$HOME"/nm-ran-*
+          manifest "$HOME/ssoxy/h.sh"
+          timeout 25 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$HOME/.local/share/ssoxy/labext" about:blank > /dev/null 2>&1
+          echo "RESULT snap extension loaded from ~/.local/share -> host ran: $(cat "$HOME"/nm-ran-* 2>/dev/null || echo no)"
+          sudo rm "$nm/io.github.felipecrs.ssoxy.json"
+          mkdir -p ~/ssoxy && cp ssoxy-extension ~/ssoxy/
+          sudo ~/ssoxy/ssoxy-extension install --system --browser chromium
+          since=$(date '+%Y-%m-%d %H:%M:%S')
+          timeout 60 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$HOME/labext" about:blank > snap-real.log 2>&1 &
+          sleep 15
+          ps -eo pid,label,args | grep '[s]soxy-extension'
+          find /run/user/"$(id -u)" ~/.cache ~/snap -name 'host.sock' 2>/dev/null
+          echo "RESULT snap run: $(timeout 40 ~/ssoxy/ssoxy-extension run http://127.0.0.1:18733/ --no-open --env X={url} -- sh -c 'curl -s "$X/"' 2>&1 | tail -3)"
+          sleep 2
+          sudo journalctl -k --since "$since" | grep 'apparmor="DENIED"' | grep -v -i -E 'vulkan|nvidia|dri' | sed 's/.*apparmor=/apparmor=/' | sort | uniq | head -15
+          grep -i -E 'native|ssoxy' snap-real.log | head -5
+          sudo ~/ssoxy/ssoxy-extension uninstall --system --browser chromium
+          pkill -f /snap/chromium; kill "$site"
+      - name: Flatpak Chromium
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP"
+          set -x
+          python3 -c '
+          import http.server
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Set-Cookie", "ssoxy_lab=1; Max-Age=86400; Path=/")
+                  self.end_headers()
+                  self.wfile.write(("cookie=%s" % self.headers.get("Cookie")).encode())
+          http.server.HTTPServer(("127.0.0.1", 18734), H).serve_forever()
+          ' & site=$!
+          sleep 2
+          f="flatpak run --user org.chromium.Chromium"
+          udd=$HOME/.var/app/org.chromium.Chromium/config/chromium
+          timeout 60 dbus-run-session -- xvfb-run -a $f --headless --no-first-run --user-data-dir="$udd" --dump-dom http://127.0.0.1:18734/ > /dev/null 2>&1
+          mkdir -p ~/.local/bin && cp ssoxy-extension ~/.local/bin/
+          ~/.local/bin/ssoxy-extension install --browser chromium | grep -i flatpak
+          ls -l "$udd/NativeMessagingHosts"
+          timeout 90 dbus-run-session -- xvfb-run -a $f --headless --no-first-run --user-data-dir="$udd" --load-extension="$HOME/labext" about:blank > fp-real.log 2>&1 &
+          sleep 15
+          find /run/user/"$(id -u)" ~/.cache -name 'host.sock' 2>/dev/null
+          echo "RESULT flatpak run: $(timeout 40 ~/.local/bin/ssoxy-extension run http://127.0.0.1:18734/ --no-open --env X={url} -- sh -c 'curl -s "$X/"' 2>&1 | tail -3)"
+          grep -i -E 'native|ssoxy' fp-real.log | head -5
+          ~/.local/bin/ssoxy-extension uninstall --browser chromium
+          echo "RESULT flatpak manifest after uninstall: $(ls "$udd/NativeMessagingHosts" 2>&1)"
+          pkill -f org.chromium.Chromium; kill "$site"
