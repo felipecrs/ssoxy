@@ -122,7 +122,10 @@ jobs:
           security find-generic-password -s "Chrome Safe Storage" 2>&1 | head -12
           export SSOXY_NOTIFY=never SSOXY_ASK=never
           echo "read with the keychain as is:"
+          (sleep 8; echo "keychain dialog during the read:"; pgrep -lf SecurityAgent || echo none) &
           perl -e 'alarm 40; exec @ARGV' plain/ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
+          echo "security CLI reading the key, 15s:"
+          perl -e 'alarm 15; exec @ARGV' security find-generic-password -w -s "Chrome Safe Storage" > /dev/null 2>&1; echo "exit $?"
           security lock-keychain ~/Library/Keychains/login.keychain-db
           echo "read with the login keychain locked:"
           perl -e 'alarm 40; exec @ARGV' plain/ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
@@ -275,7 +278,7 @@ jobs:
           export SSOXY_NOTIFY=never SSOXY_ASK=never
           for m in cookies extension; do gh release download "$V" -R felipecrs/ssoxy -p "ssoxy-$m-x86_64-unknown-linux-gnu.tar.gz"; done
           for f in *.tar.gz; do tar -xzf "$f"; done
-          sudo apt-get install -y -qq flatpak > /dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq flatpak > /dev/null
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           time flatpak install --user -y --noninteractive flathub org.chromium.Chromium > /dev/null
           flatpak info --user org.chromium.Chromium | head -8
