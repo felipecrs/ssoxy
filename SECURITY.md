@@ -59,13 +59,17 @@ password of `Basic` with any user name, because API clients differ in which of t
 HTTP clients send in `Proxy-Authorization` themselves. The secret goes through the environment,
 never the command line, since other users can read a process's command line on most systems: ssoxy
 refuses `{token}` and `{proxy}` in the command's arguments. ssoxy compares it in constant time and
-never forwards it: it drops `Proxy-Authorization` and every `Authorization` field that carries the
-secret. Another `Authorization` field is the command's own credentials for the site, and goes on
-([ADR 0013](docs/adr/0013-proxy-authorization.md)).
+never forwards it: it drops `Proxy-Authorization` and every `Authorization` field that contains the
+secret, as written or Base64-encoded. Another `Authorization` field is the command's own
+credentials for the site, and goes on ([ADR 0013](docs/adr/0013-proxy-authorization.md)).
 
-As the command's HTTP proxy, ssoxy answers only for the site's host and port, in `http://` URLs,
-and refuses any other host, so it can't be used to reach other sites. It refuses `CONNECT`: it
-couldn't add your session to a tunnel.
+As the command's HTTP proxy, ssoxy answers only for `http://ssoxy.invalid`, which stands for the
+site, and refuses any other host without naming the site, so it can't be used to reach other sites.
+`.invalid` names never resolve (RFC 6761), so a command that skips its proxy, because it ignores
+the proxy variables or a `NO_PROXY` entry matches, fails at the DNS lookup and sends nothing. An
+`http_proxy` the command inherits still gets its requests in plain text, its own credentials
+included, when only `HTTP_PROXY` is set, since curl, Python and Node.js prefer the lowercase name:
+the recipes set both. ssoxy refuses `CONNECT`: it couldn't add your session to a tunnel.
 
 ### Calls without the token
 

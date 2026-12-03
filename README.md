@@ -89,19 +89,23 @@ ssoxy-cookies run https://grafana.example.org --browser chrome --env 'GRAFANA_UR
 
 A command that can't add a header can use ssoxy as its HTTP proxy. In an `--env` value, `{proxy}`
 becomes `http://ssoxy:<token>@127.0.0.1:<port>`, and the command's HTTP client sends the token in
-`Proxy-Authorization` by itself. Give the command the site's URL with `http://` in place of
-`https://`: ssoxy sends the request on over HTTPS with your session. It answers only for the site,
-and can't tunnel `https://` URLs, since it couldn't add your cookies there. The Argo CD MCP server,
-with its own token in `ARGOCD_API_TOKEN`:
+`Proxy-Authorization` by itself. Give the command `http://ssoxy.invalid` as the site's URL,
+followed by the site's path as with `{url}`: ssoxy sends the request on to the site over HTTPS with
+your session. `.invalid` names never resolve, so a command that skips its proxy fails at the DNS
+lookup and sends nothing. ssoxy answers only for that name, and can't tunnel `https://` URLs, since
+it couldn't add your cookies there. The Argo CD MCP server, with its own token in
+`ARGOCD_API_TOKEN`:
 
 ```sh
-ssoxy-cookies run https://argocd.example.org --browser chrome --env 'HTTP_PROXY={proxy}' --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://argocd.example.org -- argocd-mcp stdio
+ssoxy-cookies run https://argocd.example.org --browser chrome --env 'HTTP_PROXY={proxy}' --env 'http_proxy={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
 ```
 
-Go and Python programs read `HTTP_PROXY`, curl only `http_proxy`, and Node.js 24 and later need
-`NODE_USE_ENV_PROXY=1` as well. A `NO_PROXY` that names the site sends the command around ssoxy:
-clear it with `--env NO_PROXY=`. `kubectl` and `gh` send their token only over HTTPS, so they can't
-use either way. See [ADR 0013](docs/adr/0013-proxy-authorization.md) for which tools take which
+Set both `HTTP_PROXY` and `http_proxy`: curl reads only the lowercase name, and curl, Python and
+Node.js prefer it when both are set, so an `http_proxy` from your shell would get the command's
+requests, its own token included, in plain text. Clear `NO_PROXY` and `no_proxy` so an inherited
+`*` doesn't send the command around ssoxy. Node.js 24 and later also need `NODE_USE_ENV_PROXY=1`.
+.NET sends a proxy's password only when asked, and ssoxy asks. `kubectl` and `gh` send their token
+only over HTTPS, so they can't use either way. See [ADR 0013](docs/adr/0013-proxy-authorization.md) for which tools take which
 way.
 
 ssoxy stops before it starts the command, with an error that says what to do, when:

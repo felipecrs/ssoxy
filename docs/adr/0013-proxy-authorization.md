@@ -68,12 +68,13 @@ the command's HTTP proxy through a new placeholder, `{proxy}` (B). B's requests 
 ### The token in either header
 
 ssoxy accepts its token in `Authorization` or `Proxy-Authorization`, in the forms it took before:
-`Bearer <token>`, `<scheme> <token>`, or the password of `Basic` with any user name. Either one is
-enough, and a request that carries it in neither is refused as before. Then:
+`Bearer <token>`, `<scheme> <token>`, or the password of `Basic` with any user name. Any field of
+either header is enough, and a request that carries it in none is refused as before. Then:
 
 - `Proxy-Authorization` never reaches the site: it is hop-by-hop, and ssoxy dropped it before too.
-- Every `Authorization` field that carries the token is removed, as before. Any other
-  `Authorization` field is the command's own and goes to the site as sent.
+- Every `Authorization` field that contains the token is removed, whatever its form: as written,
+  or Base64-encoded in any of its words. Any other `Authorization` field is the command's own and
+  goes to the site as sent.
 - A wrong `Proxy-Authorization` beside the token in `Authorization` is dropped, as it was. Such a
   command worked before (the header was another proxy's credentials, which never left ssoxy) and
   keeps working.
@@ -84,13 +85,20 @@ enough, and a request that carries it in neither is refused as before. Then:
 Existing configurations send the token in `Authorization`, which ssoxy still removes, so the site
 sees what it saw before.
 
-### The refusal stays a 403
+### Refusals: a 403, and a 407 that asks for the proxy's password
 
-A 407 is the status meant for proxy credentials, but Node.js's `fetch` turns it into a network
-error and drops the body that says what is wrong, so argocd-mcp and every other Node.js MCP server
-would report `fetch failed`. A 401 means a login to MCP hosts (mcp-remote starts its OAuth sign-in),
-to `kubectl` ("You must be logged in to the server"), and to ssoxy's own bridge. A 403 with ssoxy's
-`bad_token` message reaches every client with its body, as it did.
+A request without the token gets a 403 with ssoxy's `bad_token` message, which reaches every client
+with its body, as it did. A 407 is the status meant for proxy credentials, but Node.js's `fetch`
+turns it into a network error and drops the body that says what is wrong, so argocd-mcp and every
+other Node.js MCP server would report `fetch failed`. A 401 means a login to MCP hosts (mcp-remote
+starts its OAuth sign-in), to `kubectl` ("You must be logged in to the server"), and to ssoxy's own
+bridge.
+
+One case gets a 407 with `Proxy-Authenticate: Basic realm="ssoxy"`: a request made to ssoxy as a
+proxy (`http://ssoxy.invalid`, below) with no `Proxy-Authorization` at all. .NET's `HttpClient`
+sends a proxy URL's password only in answer to that challenge. Java reads no proxy variables, and
+its `Authenticator` also answers only a challenge (not measured). Node.js, Go, curl and Python send
+the password with the first request, so they never get this 407. A wrong token still gets the 403.
 
 ### `{proxy}`: ssoxy as the command's HTTP proxy
 
@@ -100,26 +108,45 @@ ssoxy refuses it in the command's arguments, which other users can read. It stan
 
 ```sh
 ARGOCD_API_TOKEN=<its own token> ssoxy-cookies run https://argocd.example.org --browser chrome \
-  --env 'HTTP_PROXY={proxy}' --env NODE_USE_ENV_PROXY=1 \
-  --env ARGOCD_BASE_URL=http://argocd.example.org -- argocd-mcp stdio
+  --env 'HTTP_PROXY={proxy}' --env 'http_proxy={proxy}' --env NO_PROXY= --env no_proxy= \
+  --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
 ```
 
-The command addresses the site at its own URL with `http://` in place of `https://`, keeping a port
-the target names. Its HTTP client sends ssoxy the request with the full URL in the request line and
-the token in `Proxy-Authorization`. ssoxy answers for that host and port besides its own
-`127.0.0.1:<port>`, and for nothing else: another host gets the 403 `bad_host`, so ssoxy can't be
-used to reach other sites. It adds the session and sends the request to the site over HTTPS, as it
-does for requests at `{url}`. A redirect to the site comes back to its `http://` URL, so the command
-follows it through ssoxy again.
+The command addresses the site as `http://ssoxy.invalid`, followed by the site's path as with
+`{url}`. Its HTTP client sends ssoxy the request with the full URL in the request line and the token
+in `Proxy-Authorization`. ssoxy answers for that name on port 80 besides its own
+`127.0.0.1:<port>`, and for nothing else: another host gets the 403 `bad_host`, which doesn't name
+the site, so ssoxy can't be used to reach other sites. It adds the session and sends the request to
+the site over HTTPS, as it does for requests at `{url}`. A redirect to the site comes back as
+`http://ssoxy.invalid`, so the command follows it through ssoxy again.
 
-`CONNECT` gets a 501 whose reason phrase says to use the site's `http://` URL, since Go and Python
-show nothing else of a refused tunnel (Node.js and curl show neither the phrase nor the body).
-`{proxy}` is meant for `HTTP_PROXY` only: with `HTTPS_PROXY` unset, the command's HTTPS requests to
-other hosts go out directly, as without ssoxy.
+Whether a request goes through ssoxy is up to the command's HTTP client. RFC 6761 reserves
+`.invalid` as a name that never resolves, so a client that skips its proxy, because it ignores
+`HTTP_PROXY` or a `NO_PROXY` entry matches, fails at the DNS lookup and sends nothing.
+
+The recipes set both `HTTP_PROXY` and `http_proxy`. curl reads only the lowercase name, and curl,
+Python and Node.js prefer it when both are set, so an `http_proxy` from the user's shell would get
+the command's requests in plain text, its own token included. They clear `NO_PROXY` and `no_proxy`
+too, so an inherited `*` doesn't send the command around ssoxy; ssoxy puts back
+`127.0.0.1,localhost`.
+
+`CONNECT` gets a 501 whose reason phrase says to use `http://ssoxy.invalid` as the site's URL, since
+Go and Python show nothing else of a refused tunnel (Node.js and curl show neither the phrase nor
+the body). `{proxy}` is meant for `HTTP_PROXY` only: with `HTTPS_PROXY` unset, the command's HTTPS
+requests to other hosts go out directly, as without ssoxy.
+
+### A 401 to the command's own credentials
+
+Behind an identity-aware proxy, a 401 is how Google IAP answers an expired session to a request
+that isn't a page load, and oauth2-proxy answers a JSON client the same way, so ssoxy takes a 401 for
+an expired session and opens the login page. When the command sent its own `Authorization`, the 401
+may instead be the app refusing that token. ssoxy then re-reads the session once and retries, and if
+the answer is still a 401 passes it on with a hint to log in at the site if the session is what
+expired, without opening the login page.
 
 The checks against web pages are unchanged: a request with `Origin` or `Sec-Fetch-Site` is refused
 before the token is looked at. A web page can't make a browser send a request in absolute form to
-`127.0.0.1`, and one that names the site's host in `Host` still needs the token.
+`127.0.0.1`, and one that sends `Host: ssoxy.invalid` still needs the token.
 
 ### Recipes
 
@@ -141,17 +168,26 @@ Argo CD and Grafana recipes in `docs/mcp-servers/` show one configuration each.
 - Reading `CONNECT` tunnels by minting a local CA, the only way to reach `kubectl` and `gh`. Each
   tool would have to trust it in its own way (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, a kubeconfig's
   CA), and the CA's key would be a new secret to guard. Not now.
-- A 407 for a missing or wrong token in `Proxy-Authorization`: Node.js's `fetch`, above.
+- A 407 for every refusal of a missing or wrong token: Node.js's `fetch`, above.
+- The site's own URL with `http://` in place of `https://` as the address through ssoxy. A
+  command that skipped its proxy would send its request, its own token included, straight to the
+  site over plain HTTP.
 
 ## Consequences
 
 - The site now gets a command's own `Authorization` when the token comes in `Proxy-Authorization`.
   It never gets the token, in either header.
-- With `HTTP_PROXY={proxy}`, every `http://` request of the command and its children goes to ssoxy,
-  which refuses any host but the site's.
-- A `NO_PROXY` that names the site, as some corporate setups set, sends the command past ssoxy; a
-  plain-HTTP request to the site then fails. `--env NO_PROXY=` clears it for the command, and ssoxy
-  puts back `127.0.0.1,localhost`.
+- With `{proxy}` in both proxy variables and `NO_PROXY` cleared, every `http://` request of the
+  command and its children goes to ssoxy, which refuses any host but `ssoxy.invalid`.
+- A command that skips its proxy fails at the DNS lookup only while the resolver answers `.invalid`
+  with NXDOMAIN, as RFC 6761 asks. A search domain with a wildcard record, or a resolver that
+  rewrites NXDOMAIN, could give `ssoxy.invalid` an address.
+- With `HTTP_PROXY={proxy}` alone, an `http_proxy` the command inherits gets its requests in plain
+  text, its own token included (not ssoxy's). Hence both names in the recipes.
+- A command that sends its own `Authorization` no longer gets the login page opened when the
+  identity-aware proxy answers an expired session with a 401, as Google IAP does to requests that
+  aren't page loads. It gets the 401, and ssoxy's hint names the login URL. A redirect to the
+  identity provider still opens it.
 - The command sees the token in its `HTTP_PROXY`. A tool that prints its proxy URL prints the token,
   which works only for this run, on this machine. The four clients above leave it out of their
   errors.
@@ -162,10 +198,17 @@ Argo CD and Grafana recipes in `docs/mcp-servers/` show one configuration each.
 
 ## Verification
 
-`crates/core/src/proxy/mod.rs` tests that the token works in either header, that the command's own
-`Authorization` reaches the site and the token never does, that requests without it are refused,
-`--allow-anonymous`, the forward-proxy requests and redirects, other hosts, and `CONNECT`.
-`crates/core/src/run.rs` tests `{proxy}`.
+`crates/core/src/proxy/mod.rs` tests that the token works in any field of either header, that the
+command's own `Authorization` reaches the site and the token never does, in any of the forms above,
+that requests without it are refused (with the 407 for a proxy request without credentials),
+`--allow-anonymous`, the forward-proxy requests and redirects, other hosts, `CONNECT`, and that a
+401 to the command's own credentials opens no login page. `crates/core/src/run.rs` tests `{proxy}`.
+
+The 407 was measured with PowerShell 7.7 on .NET 11 (`Invoke-WebRequest` on Windows 11, through
+`HTTP_PROXY={proxy}` to `http://ssoxy.invalid/data`, a local site that echoes the request): with the
+challenge, the site got the command's `Authorization` and no `Proxy-Authorization`; answered a 403
+instead, `Invoke-WebRequest` failed with "Response status code does not indicate success: 403
+(Forbidden)", having sent no credentials.
 
 The SSO lab (`e2e/sso`, [docs/e2e-tests.md](../e2e-tests.md#the-sso-lab)) runs the tools through
 `ssoxy-cookies run` with Chromium on Linux. Its IAP stand-in, oauth2-proxy in auth-request mode
@@ -175,8 +218,10 @@ token from requests whose only cookie was the stand-in's.
 
 | Scenario | Tool, and how it sends ssoxy's token | What ran | Result |
 |---|---|---|---|
-| `argocd-iap-own-token` | `argocd-mcp` 0.9.0 on Node.js 26, through `{proxy}` (B) | Signed in to the IAP stand-in only; `list_applications`, `get_application` and a sync of `guestbook`, with the local admin's API token in `ARGOCD_API_TOKEN` | Argo CD records the sync as `admin`'s |
-| `argocd-iap-own-token` | curl 8.14.1, in `Proxy-Authorization` (A) | `GET /api/v1/session/userinfo` with the admin's token in `Authorization` | `{"loggedIn":true,"username":"admin"}`. Without ssoxy's token, 403 with ssoxy's `bad_token` message |
+| `argocd-iap-own-token` | `argocd-mcp` 0.9.0 on Node.js 26, through `{proxy}` (B), set up as the recipe says | Signed in to the IAP stand-in only; `list_applications`, `get_application` and a sync of `guestbook`, with the local admin's API token in `ARGOCD_API_TOKEN` and a logging listener in the inherited `http_proxy` | Argo CD records the sync as `admin`'s. The listener got nothing |
+| `argocd-iap-own-token` | `argocd-mcp`, `HTTP_PROXY={proxy}` alone | `list_applications`, with the listener in the inherited `http_proxy` | The listener got `GET http://ssoxy.invalid/api/v1/applications` with the admin's token |
+| `argocd-iap-own-token` | `argocd-mcp` and `node -e "fetch(…)"` without `NODE_USE_ENV_PROXY` | `list_applications`, and a `fetch` of `http://ssoxy.invalid/` | `fetch failed`, cause `ENOTFOUND`. The listener got nothing |
+| `argocd-iap-own-token` | curl 8.14.1, in `Proxy-Authorization` (A), then through `{proxy}` (B) | `GET /api/v1/session/userinfo` with the admin's token in `Authorization` | `{"loggedIn":true,"username":"admin"}` both ways. Without ssoxy's token, 403 with ssoxy's `bad_token` message. With `--noproxy '*'`, exit 6: `Could not resolve host: ssoxy.invalid` |
 | `sso-own-token` | mcp-grafana 2.5.0, in `Proxy-Authorization` through `GRAFANA_EXTRA_HEADERS` (A) | Grafana's own SSO login; `create_annotation`, `get_annotations` and `search_dashboards` with an Editor service account's token | The annotation names the service account, not the lab user. Without ssoxy's token, the search gets a 403 |
 | `argocd-iap`, `iap`, `sso` | The tools' existing configurations, the token in `Authorization` | Unchanged scenarios, logout and new login included | Pass |
 
