@@ -1,0 +1,60 @@
+# cargo-deny's checks of the dependency tree: known vulnerabilities and yanked crates (advisories),
+# licences, duplicate crates (bans) and where crates come from (sources). CI runs it in the `deny`
+# job of .github/workflows/ci.yaml; run it locally with `mise x aqua:EmbarkStudios/cargo-deny -- cargo deny check`.
+# Options: https://embarkstudios.github.io/cargo-deny/checks/cfg.html
+
+[graph]
+# The `app-bound` feature of ssoxy-cookies adds dependencies too.
+all-features = true
+
+[advisories]
+# Every vulnerability advisory fails the check unless it is listed below with a reason.
+# A yanked crate fails too: its author pulled it, often for a bug, and the fix is a lock-only
+# `cargo update -p <crate>`.
+yanked = "deny"
+# An ignore that no longer matches fails, so it is removed once the fix lands.
+unused-ignored-advisory = "deny"
+ignore = [
+  # TODO: remove once rookie-cookies depends on libsqlite3-sys >= 0.39.0 (upstream issue drafted,
+  # to be filed in https://github.com/teng-lin/rookie-cookies): https://rustsec.org/advisories/RUSTSEC-2026-0459
+  # `allow` limits the ignore to the crates that depend on libsqlite3-sys today; a new one fails.
+  { id = "RUSTSEC-2026-0459", allow = ["rookie-cookies", "rusqlite"], reason = "rookie-cookies 0.6.0, the latest, pins libsqlite3-sys =0.38.2. It opens only the user's own Chromium Cookies database and -wal, or a private temp copy of them, so a crafted -wal needs code already running as that user" },
+]
+
+[licenses]
+# ssoxy is MIT. Everything here is permissive and lets the binaries ship under MIT.
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+# Licences allowed for one crate only, so a new crate under them still needs a look.
+exceptions = [
+  # Mozilla's root certificates, as data (rustls-platform-verifier).
+  { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+  # File-level copyleft on an unmodified crate (dirs).
+  { crate = "option-ext", allow = ["MPL-2.0"] },
+  # rookie-cookies on Windows, which links them statically into ssoxy-cookies.exe.
+  { crate = "libesedb", allow = ["LGPL-3.0-or-later"] },
+  { crate = "libesedb-sys", allow = ["LGPL-3.0-or-later"] },
+]
+
+# rookie-cookies sets only `license-file`, with no SPDX `license` field. Its LICENSE.md is MIT.
+# The hash ties this to that file's text: if a release changes it, the warning comes back.
+[[licenses.clarify]]
+crate = "rookie-cookies"
+expression = "MIT"
+license-files = [{ path = "LICENSE.md", hash = 0x18b0fee6 }]
+
+[sources]
+# crates.io only. No git dependencies today; one would need adding to `allow-git`.
+unknown-registry = "deny"
+unknown-git = "deny"
