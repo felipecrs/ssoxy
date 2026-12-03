@@ -101,8 +101,10 @@ pub struct Site {
     /// `dedicated` (a separate profile ssoxy starts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devtools: Option<Choice<DevtoolsMode>>,
-    /// Variables for the command, as `--env KEY=VALUE` sets them. `{token}` becomes the per-run
-    /// secret the command must send in `Authorization`, and `{url}` the local proxy's origin.
+    /// Variables for the command, as `--env KEY=VALUE` sets them, with its placeholders: `{token}`
+    /// the per-run secret, `{url}` the local proxy's origin, and `{proxy}` ssoxy as the command's
+    /// HTTP proxy, for a command that reaches the site at `http://ssoxy.invalid`. Keep the
+    /// command's own token out of this file: the command reads it from its config or environment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     /// The page to open when you need to log in (default: the URL, or for `mcp` its origin).

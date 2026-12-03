@@ -362,6 +362,9 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 - A site's keys are the flags of the same name: `login-url` is `--login-url`, `env` holds one
   `--env` per variable, and `profile`, `devtools` or `port` go to the commands that take them.
   `run`, `mcp` and `cookies` take a site's name in place of its URL, and so does a shim.
+- `env` takes the placeholders `--env` takes: `{token}`, `{url}` and `{proxy}`. Keep a tool's own
+  token out of the file, which may end up in a public repository; the tool still reads it from its
+  config or your environment.
 - A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`. A
   site's own value wins over the defaults at the top: `method`, `browser`, `ask`, `notify` and
   `quiet`.

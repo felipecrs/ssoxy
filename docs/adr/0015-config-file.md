@@ -135,6 +135,10 @@ a shim here, so a shim of `ssoxy-extension` that `ssoxy-cookies shim sync` makes
   `quiet`.
 - `method` says which binary runs the site. Another binary refuses it, so `ssoxy-cookies run
   atlassian` says to use `ssoxy-extension` instead of reading the wrong store.
+- `env` values take `--env`'s placeholders, `{token}`, `{url}` and `{proxy}` (ADR 0013), and hold
+  no secret. The command's own token stays where ADR 0013's recipes put it, in the tool's config or
+  the MCP host's `env` block, which the command inherits through ssoxy; the file is meant for a
+  dotfiles repository, which may be public.
 - `command` is what `run <site>` runs when no `--` follows, and what the shim runs. It defaults to
   the site's name.
 - `"shim": true` declares the shim, named after the site (below).
