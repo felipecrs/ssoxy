@@ -26,16 +26,17 @@ const STOP_GRACE: Duration = Duration::from_millis(900);
 /// bits, such as an NTSTATUS after a crash. [`exit`] passes it on whole.
 static WIDE_CODE: OnceLock<i32> = OnceLock::new();
 
-/// Set when a Ctrl-C in ssoxy's terminal ended the command. Unix only: on Windows every process on
-/// the console gets the Ctrl-C, the shell too, so no shell reads it from an exit status.
+/// Set when the command died of a Ctrl-C in ssoxy's terminal; one that caught it and exited keeps
+/// its code. Unix only: on Windows every process on the console gets the Ctrl-C, the shell too, so
+/// no shell reads it from an exit status.
 #[cfg(unix)]
 static INTERRUPTED: OnceLock<()> = OnceLock::new();
 
 /// A method binary's exit: the command's own code, or for an error the message on stderr and 70. The
 /// error's first line also goes to the desktop when notifications are on, since an MCP host hides
 /// stderr and the user would otherwise not learn why their server stopped. Either way it first lets
-/// the notifications still pending reach the desktop (see [`notify::flush`]). When a terminal's
-/// Ctrl-C ended the command ([`INTERRUPTED`]), ssoxy then ends by SIGINT itself.
+/// the notifications still pending reach the desktop (see [`notify::flush`]). When the command died
+/// of a terminal's Ctrl-C ([`INTERRUPTED`]), ssoxy then dies of SIGINT itself.
 pub fn exit(result: Result<u8>) -> ExitCode {
     let code = match result {
         Ok(code) => code,
