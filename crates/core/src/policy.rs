@@ -113,7 +113,7 @@ pub fn place(browser: BrowserKind) -> Option<&'static str> {
 /// it on Windows and macOS only
 /// ([definition](https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/Miscellaneous/UserDataDir.yaml)),
 /// with the variables of
-/// [Supported directory variables](https://support.google.com/chrome/a/answer/7394216).
+/// [Supported directory variables](https://support.google.com/chrome/a/answer/9866158).
 pub fn user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
     if !cfg!(any(windows, target_os = "macos")) {
         return None;

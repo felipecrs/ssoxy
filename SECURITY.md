@@ -183,18 +183,25 @@ What can still see the copy during the moment it sits on the clipboard:
 ssoxy has the operating system check the site's TLS certificate (rustls with
 [rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier): the Windows and
 macOS certificate APIs, or the system CA bundle on Linux), so a corporate TLS-inspection proxy
-that installs its own CA keeps working. It honours `HTTPS_PROXY` and `NO_PROXY`.
+that installs its own CA keeps working. It honours `HTTPS_PROXY` and `NO_PROXY`, and on Windows the
+proxy set in Settings; [company machines](docs/company-machines.md#proxies-and-tls-inspection) lists
+what it doesn't support.
 
 ## Windows App-Bound Encryption
 
-Chrome 127 and later encrypt cookies on Windows with a key that only Chrome's elevation
-service can unwrap. `rookie-cookies` gets that key by enabling `SeDebugPrivilege` and
-impersonating SYSTEM with a token taken from `lsass.exe` or `winlogon.exe`. That needs an
-elevated process, and endpoint security products flag it.
+Chrome 127 and later, and Edge, encrypt cookies on Windows with a key that only the browser's
+elevation service unwraps
+([Google](https://security.googleblog.com/2024/07/improving-security-of-chrome-cookies-on.html)).
+`rookie-cookies` gets that key by starting a browser of its own and injecting code into it that
+calls the elevation service. That runs as the user, without elevation, but infostealers do the
+same and security products flag it: Microsoft Defender has quarantined the library's Python module
+([rookie-cookies#82](https://github.com/teng-lin/rookie-cookies/pull/82)).
 
-ssoxy builds `rookie-cookies` without its `appbound` feature, so the default binary does not
-contain that code at all. To opt in, build ssoxy with its `app-bound` feature
-(`cargo install ... --features app-bound`) and run it from an elevated terminal.
+ssoxy builds `rookie-cookies` without its `appbound` feature, so the release binaries do not
+contain that code at all. To opt in, build `ssoxy-cookies` with its `app-bound` feature
+(`cargo install ... --features app-bound`). ssoxy never asks `rookie-cookies` for its elevated
+fallback, which impersonates SYSTEM. What Microsoft Defender did with both builds is in
+[company machines](docs/company-machines.md#app-bound-encryption).
 
 ## The extension method
 
