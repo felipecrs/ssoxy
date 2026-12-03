@@ -10,9 +10,6 @@
 //! container, and `cargo xtask e2e-sso [--argocd|--vault] [scenarios]` runs the SSO lab: real MCP
 //! servers through `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers.
 //! See docs/e2e-tests.md.
-//!
-//! `cargo xtask store-images` renders the browser extension's icons and its store images with
-//! headless Chrome (see docs/web-store.md).
 
 use std::io::{self, BufRead, BufReader};
 use std::mem::DropGuard;
@@ -24,7 +21,6 @@ use xshell::{Cmd, Shell, cmd};
 
 #[path = "../../e2e/src/consts.rs"]
 mod consts;
-mod store_images;
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
@@ -37,7 +33,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(1200);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const PULL_ATTEMPTS: u32 = 4;
 /// The wait before the second pull, doubled before each one after: 10, 20 and 40 seconds, which
-/// outlast the per-minute window GHCR names in its 429s ("allowed: 44000/minute").
+/// outlast a registry's per-minute 429 window (GHCR's say "allowed: 44000/minute").
 const PULL_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// Runs logon.ps1 from the shared folder at every logon, once the folder is reachable.
 /// UAC is off in dockur's Windows, so it runs elevated.
@@ -49,10 +45,9 @@ fn main() -> Result {
         (Some("e2e"), first) => e2e(&first.into_iter().chain(args).collect::<Vec<_>>())?,
         (Some("e2e-wayland"), Some(desktop)) => e2e_wayland(&desktop, &args.collect::<Vec<_>>())?,
         (Some("e2e-sso"), first) => e2e_sso(&first.into_iter().chain(args).collect::<Vec<_>>())?,
-        (Some("store-images"), None) => store_images::store_images()?,
         _ => {
             return Err(
-                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [--argocd|--vault] [scenarios] | cargo xtask store-images"
+                "usage: cargo xtask e2e [test arguments] | cargo xtask e2e-wayland <gnome|kde> [test arguments] | cargo xtask e2e-sso [--argocd|--vault] [scenarios]"
                     .into(),
             );
         }
@@ -685,6 +680,8 @@ fn transient_error(stderr: &str) -> Option<&str> {
     const TRANSIENT: &[&str] = &[
         "Too Many Requests",
         "toomanyrequests",
+        // GHCR's 429 message alone, as `docker pull` prints it: "error from registry: retry-after: …".
+        "retry-after:",
         "Internal Server Error",
         "Bad Gateway",
         "Service Unavailable",
@@ -966,6 +963,9 @@ COPY --from=empty /a /b
                 .unwrap()
                 .ends_with("429 Too Many Requests")
         );
+        // The same 429 as `docker pull` reports it, with neither the status nor the error code.
+        let pulled = "error from registry: retry-after: 290.87µs, allowed: 44000/minute";
+        assert_eq!(transient_error(pulled), Some(pulled));
         let dropped = "failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://ghcr.io/v2/dexidp/dex/manifests/sha256:79f5\": EOF";
         assert_eq!(transient_error(dropped), Some(dropped));
         let missing = "Error response from daemon: failed to resolve reference \"ghcr.io/dexidp/dex:v9\": ghcr.io/dexidp/dex:v9: not found";
