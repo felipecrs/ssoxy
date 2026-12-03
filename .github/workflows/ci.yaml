@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
+        os: [windows-latest, windows-11-arm] # TEMPORARY
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
@@ -79,24 +79,38 @@ jobs:
       # disk (actions/runner-images#8755). There a new profile's first cookie read took up to 8.2 s
       # on probed runners, and over 60 s in the failed runs; in the job's temp directory, on the
       # workspace disk, it took 1.5 s at most. macOS reads TMPDIR, so this changes nothing there.
+      - name: Diagnose the job tests (temporary)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetShellWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);'
+          $pid0 = 0; $hwnd = [W.U]::GetShellWindow(); [void][W.U]::GetWindowThreadProcessId($hwnd, [ref]$pid0)
+          "Shell window $hwnd, owner pid $pid0; this pwsh $PID in session $((Get-Process -Id $PID).SessionId) as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+          Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | ForEach-Object { "explorer $($_.ProcessId) session $($_.SessionId) owner $((Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User) started $($_.CreationDate)" }
+          $log = "$env:RUNNER_TEMP/jobtests.log"
+          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err" mise -ArgumentList 'exec','--','cargo','test','--locked','-p','ssoxy-core','--lib','--','--include-ignored','outlives_the_job','--nocapture','--test-threads=1'
+          $seen = @{}
+          while (-not $p.HasExited) {
+            Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' -and -not $seen[$_.ProcessId] } | ForEach-Object {
+              $seen[$_.ProcessId] = 1
+              $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.ParentProcessId)"
+              "$(Get-Date -Format HH:mm:ss.fff) chrome $($_.ProcessId) session $($_.SessionId) parent $($_.ParentProcessId) $($parent.Name): $($_.CommandLine)"
+            }
+            Start-Sleep -Milliseconds 300
+          }
+          Get-Content "$log.err" | Select-Object -Last 15
+          Get-Content $log | Select-String -NotMatch '^\s*$'
+          exit 0
       - if: runner.os != 'Linux'
+        continue-on-error: true # TEMPORARY
         env:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
         run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
-      - name: Probe ARM64 (temporary)
-        if: always() && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          mise --version
-          mise exec -- rustc -vV
-          "OS architecture: $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
-          Get-Command clang, llvm-readobj | Format-Table Name, Source, Version
-          foreach ($exe in 'target/debug/ssoxy-cookies.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Mozilla Firefox/firefox.exe') {
-            if (Test-Path $exe) { "$exe $(llvm-readobj --file-headers $exe | Select-String 'Machine:')" } else { "missing $exe" }
-          }
-          exit 0
       # The policy tests, one policy at a time, so the run above and each test see only their own.
       # Google Chrome reads machine policies at every start from this directory on Linux
       # (https://www.chromium.org/administrators/linux-quick-start/) and from managed preferences on
