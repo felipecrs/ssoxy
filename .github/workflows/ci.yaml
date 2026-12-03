@@ -89,11 +89,10 @@ jobs:
           }
           with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging
           with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools
-      # Windows keeps TEMP on C:, the runner's OS disk, and the browsers' throwaway profiles there
-      # queue behind its writes (23 ms each at p50, up to 2.6 s, on probed runners): a fresh profile's
-      # first cookie read took 2.8 s at p50 and up to 8.2 s, against 0.3 s and 1.5 s in the job's temp
-      # directory, which sits on the workspace disk. The failed runs gave up on it after 60 s. macOS
-      # reads TMPDIR, so this changes nothing there.
+      # The browsers' throwaway profiles go to TEMP, which Windows keeps on C:, the runner's slow OS
+      # disk (actions/runner-images#8755). There a new profile's first cookie read took up to 8.2 s
+      # on probed runners, and over 60 s in the failed runs; in the job's temp directory, on the
+      # workspace disk, it took 1.5 s at most. macOS reads TMPDIR, so this changes nothing there.
       - if: runner.os != 'Linux'
         env:
           TMP: ${{ runner.temp }}
