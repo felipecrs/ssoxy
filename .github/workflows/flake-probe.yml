@@ -103,12 +103,12 @@ jobs:
       fail-fast: false
       matrix:
         updates: [default, never]
-        shard: [1, 2]
+        shard: [1, 2, 3]
     runs-on: macos-latest
     env:
       CARGO_TERM_COLOR: never
       STORM_SECS: "300"
-      STORM_THREADS: "3"
+      STORM_THREADS: "6"
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -147,9 +147,14 @@ jobs:
         run: |
           echo "$(date -u +%T) warm-up start" | tee "$SSOXY_PROBE_DIR/warmup.txt"
           time "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --no-first-run             --user-data-dir="$RUNNER_TEMP/chrome-once" --dump-dom about:blank > /dev/null
+      # A browser that stays up past 19 s runs Chrome's updater tasks (EnsureUpdater, then waking
+      # the updater: chrome/browser/updater/scheduler.cc), as the suite's longer tests do.
       - name: Storm
         run: |
           echo "$(date -u +%T) storm start" | tee -a "$SSOXY_PROBE_DIR/warmup.txt"
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --no-first-run             --user-data-dir="$RUNNER_TEMP/keepalive" --remote-debugging-port=0 about:blank 2> /dev/null &
+          keep=$!
+          (sleep 45; kill $keep) &
           mise exec -- cargo test --locked -p ssoxy-cdp --test storm -- --ignored --nocapture
       - if: always()
         run: bash .github/probe/state.sh 2>&1 | tee "$SSOXY_PROBE_DIR/state-after.txt"
