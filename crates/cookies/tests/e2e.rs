@@ -422,7 +422,10 @@ fn ctrl_c_in_a_terminal_lets_the_command_clean_up() {
         assert_eq!(libc::unlockpt(fd), 0);
         (terminal, CStr::from_ptr(libc::ptsname(fd)).to_owned())
     };
-    let cleans_up = "trap 'sleep 2; echo CLEANED UP; exit 3' INT; echo SLEEPING; sleep 30";
+    // Short sleeps: the shell runs its trap only once the command in front of it ends, and a
+    // Ctrl-C can land before it starts `sleep`.
+    let cleans_up = "trap 'sleep 2; echo CLEANED UP; exit 3' INT; echo SLEEPING; \
+                     n=0; while [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done";
     let mut cmd = run_command(&up, &["sh", "-c", cleans_up]);
     // SAFETY: setsid, open, ioctl and close are async-signal-safe, and `path` was made before the
     // fork.
