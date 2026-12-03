@@ -152,6 +152,24 @@ async fn starts_the_command_when_logged_out_and_stops_on_other_errors() {
 }
 
 #[tokio::test]
+async fn read_on_request_reads_nothing_for_a_command_that_sends_no_request() {
+    /// A source that reads at start, as `ssoxy-cookies` does, unless a shim says to wait.
+    struct Unread;
+    impl CookieSource for Unread {
+        fn load(&self, _: &Url) -> Result<Found> {
+            unreachable!("read for a command that sends no request")
+        }
+    }
+    let state = tempfile::tempdir().unwrap();
+    let me = std::env::current_exe().unwrap();
+    let command = [me.to_str().unwrap(), "--exact", "no such test"];
+    let mut args = args("https://app.test", state.path(), &command);
+    args.read_on_request = true;
+    let code = ssoxy_core::run::run_with_cookie_source(args, Arc::new(Unread)).await;
+    assert_eq!(code.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn starts_the_command_before_the_browser() {
     /// A source whose browser is not running.
     struct Closed;

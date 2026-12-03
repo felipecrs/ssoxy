@@ -59,6 +59,9 @@ struct State<U> {
     /// Whether a request has gone through. Until one has, an MCP host that fails the bridge's
     /// `initialize` stops ssoxy, and a dialog with it.
     served: std::sync::atomic::AtomicBool,
+    /// Whether this process's sign-in dialog is open, from the moment it is claimed: requests
+    /// that wait for it ([`hold`]) watch it close.
+    signing: tokio::sync::watch::Sender<bool>,
 }
 
 pub struct Proxy {
@@ -106,6 +109,7 @@ pub async fn start<U: Upstream>(args: &RunArgs, upstream: U, secret: String) -> 
         rotation: Default::default(),
         csrf: Default::default(),
         served: Default::default(),
+        signing: tokio::sync::watch::Sender::new(false),
     });
 
     let guided = Arc::clone(&state);
@@ -151,7 +155,19 @@ fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
     if !ask::available() || unserved_bridge {
         return false;
     }
-    let held = match login::start(&state.target, state.args.state_dir.as_deref()) {
+    // Taking the site's lock and marking this process's dialog open are one step, so a request
+    // that comes in between waits with the dialog instead of finding the lock held elsewhere.
+    // With this process's dialog already open, `start` stays `Elsewhere`: a dialog is under way.
+    let mut start = login::Start::Elsewhere;
+    state.signing.send_if_modified(|open| {
+        if *open {
+            return false;
+        }
+        start = login::start(&state.target, state.args.state_dir.as_deref());
+        *open = matches!(start, login::Start::Here(_));
+        *open
+    });
+    let held = match start {
         login::Start::Here(held) => held,
         login::Start::Elsewhere => return true,
         login::Start::Skip => return false,
@@ -171,11 +187,28 @@ fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
             || state.upstream.open_login(login_url),
             || runtime.block_on(state.upstream.reread()),
         );
+        state.signing.send_replace(false);
         if guided == login::Guide::Unshown {
             notify::tell("needs you to log in", &fallback);
         }
     });
     true
+}
+
+/// Whether a request that found the session expired waits for this process's sign-in dialog to
+/// close, then goes again: in a terminal, where a person waits for the command. Not under an MCP
+/// host, which gives a call less time than a sign-in takes, and not for the `mcp` bridge.
+fn hold<U>(state: &State<U>) -> bool {
+    state.args.terminal && !state.args.bridge && *state.signing.borrow()
+}
+
+/// After the session was read again, a write may need the site's CSRF token again: returns
+/// whether the token was asked for already. Only a write whose issuers all said they have none
+/// was; issuers that could not say may have refused the old session.
+fn new_session<U>(state: &State<U>, tokened: bool) -> bool {
+    let mut known = state.csrf.lock().unwrap();
+    let settled = std::mem::take(&mut known.none);
+    tokened && settled && known.token.is_none()
 }
 
 /// How long to wait after a failed accept. A connection reset or aborted before it was accepted is
@@ -458,7 +491,7 @@ async fn handle<U: Upstream>(
         request.headers.insert(t.name, t.value);
     }
 
-    let (mut retried, mut rotated, mut tokened) = (false, false, false);
+    let (mut retried, mut rotated, mut tokened, mut held) = (false, false, false, false);
     loop {
         let sent = Instant::now();
         let mut resp = match state.upstream.send(request.clone()).await {
@@ -538,12 +571,8 @@ async fn handle<U: Upstream>(
             false => match state.upstream.refresh(sent).await {
                 Refresh::Renewed => {
                     // The session read again may hand out a token, and may have outdated the one
-                    // a write carries: ask again. Only a write whose issuers all said they have
-                    // none was asked already; issuers that could not say may have refused the old
-                    // session.
-                    let mut known = state.csrf.lock().unwrap();
-                    let settled = std::mem::take(&mut known.none);
-                    (retried, tokened) = (true, tokened && settled && known.token.is_none());
+                    // a write carries: ask again.
+                    (retried, tokened) = (true, new_session(&state, tokened));
                     continue;
                 }
                 Refresh::LoggedOut => (None, None),
@@ -625,6 +654,20 @@ async fn handle<U: Upstream>(
             )
         };
         if guide(&state, notice(!state.args.no_open)) {
+            // Once, so a dialog closed without a session ends in the 401 below.
+            if !held && hold(&state) {
+                held = true;
+                eprintln!(
+                    "ssoxy: session for {} expired: sign in as ssoxy's dialog asks, and the \
+                     command carries on",
+                    state.target_origin
+                );
+                // The site's answer is not passed on: free its connection for the wait.
+                drop(resp);
+                let _ = state.signing.subscribe().wait_for(|open| !open).await;
+                (retried, tokened) = (true, new_session(&state, tokened));
+                continue;
+            }
             eprintln!(
                 "ssoxy: session for {} expired: sign in as ssoxy's dialog asks, then retry",
                 state.target_origin
@@ -1112,7 +1155,8 @@ mod tests {
         };
         let dir = tempfile::tempdir().unwrap();
         args.state_dir = Some(dir.path().to_owned());
-        args.bridge = true;
+        // Even in a terminal: the bridge's request never waits for the dialog.
+        (args.bridge, args.terminal) = (true, true);
         let proxy = start(&args, site, "s3cret".into()).await.unwrap();
         let get = |path: &str| {
             client()
@@ -1129,6 +1173,79 @@ mod tests {
         std::fs::create_dir(dir.path()).unwrap();
         let body = get("/data").await.unwrap().text().await.unwrap();
         assert!(body.contains("as ssoxy's dialog asks"), "{body}");
+    }
+
+    /// A site the user signs in to while ssoxy guides them: 401 until `signed_in`. Its login page
+    /// opens until the test says it has, so the sign-in this process guides stays under way.
+    struct SignsIn {
+        signed_in: Arc<std::sync::atomic::AtomicBool>,
+        opened: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Upstream for SignsIn {
+        async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
+            let status = if self.signed_in.load(SeqCst) {
+                200
+            } else {
+                401
+            };
+            Fake::new(status).send(req).await
+        }
+
+        fn open_login(&self, _: &Url) {
+            let _ = self.opened.lock().unwrap().recv();
+        }
+    }
+
+    #[test]
+    fn in_a_terminal_requests_wait_for_the_sign_in_and_go_again() {
+        // Worker threads, as `run` has: requests that find the session expired together reach
+        // the sign-in lock at once. Dialogs are on for each of them.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .on_thread_start(|| crate::ask::tests::answering(&[]))
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let signed_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (opened, open) = std::sync::mpsc::channel();
+            let site = SignsIn {
+                signed_in: signed_in.clone(),
+                opened: std::sync::Mutex::new(open),
+            };
+            let mut args = {
+                use clap::Parser;
+                #[derive(Parser)]
+                struct Cli {
+                    #[command(flatten)]
+                    run: RunArgs,
+                }
+                Cli::parse_from(["t", "http://app.test", "--env", "T={token}", "--", "x"]).run
+            };
+            let dir = tempfile::tempdir().unwrap();
+            args.state_dir = Some(dir.path().to_owned());
+            args.terminal = true;
+            let proxy = start(&args, site, "s3cret".into()).await.unwrap();
+            let requests: Vec<_> = (0..8)
+                .map(|_| {
+                    tokio::spawn(
+                        client()
+                            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+                            .bearer_auth("s3cret")
+                            .send(),
+                    )
+                })
+                .collect();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let answered = requests.iter().filter(|r| r.is_finished()).count();
+            assert_eq!(answered, 0, "answered while the user signs in");
+            signed_in.store(true, SeqCst);
+            opened.send(()).unwrap();
+            for request in requests {
+                assert_eq!(request.await.unwrap().unwrap().status(), 200);
+            }
+        });
     }
 
     #[tokio::test]
