@@ -117,8 +117,9 @@ pub(crate) fn same_name(a: &str, b: &str) -> bool {
 /// The arguments to parse: the process's own, or, for a binary started under a shim's name, the
 /// `run` of that shim's site. `own` is the binary's own name (`env!("CARGO_BIN_NAME")`). A binary
 /// renamed to something that is no shim carries on as itself. A shim that runs another program
-/// instead (the real one when bypassed, or a newer ssoxy) exits with its code.
-pub(crate) fn argv(own: &str, paths: &Paths) -> Result<Vec<OsString>> {
+/// instead (the real one when bypassed, or a newer ssoxy) exits with its code. Also the config file,
+/// when it was read here, so that it is read once.
+pub(crate) fn argv(own: &str, paths: &Paths) -> Result<(Vec<OsString>, Option<Config>)> {
     let args: Vec<OsString> = std::env::args_os().collect();
     let handed = std::env::var_os(HANDED);
     if handed.is_some() {
@@ -128,12 +129,14 @@ pub(crate) fn argv(own: &str, paths: &Paths) -> Result<Vec<OsString>> {
     }
     let name = handed.and_then(|n| n.into_string().ok());
     let Some(name) = name.or_else(|| args.first().and_then(|a| invoked_name(Path::new(a)))) else {
-        return Ok(args);
+        return Ok((args, None));
     };
     if same_name(&name, own) {
-        return Ok(args);
+        return Ok((args, None));
     }
-    Ok(shim_argv(&name, own, &args, paths)?.unwrap_or(args))
+    let config = Config::load(&paths.config)?;
+    let run = shim_argv(&name, own, &args, paths, &config)?;
+    Ok((run.unwrap_or(args), Some(config)))
 }
 
 fn shim_argv(
@@ -141,8 +144,8 @@ fn shim_argv(
     own: &str,
     args: &[OsString],
     paths: &Paths,
+    config: &Config,
 ) -> Result<Option<Vec<OsString>>> {
-    let config = Config::load(&paths.config)?;
     let Some((key, site)) = config.site(name).filter(|(_, s)| s.shim) else {
         let shim = shim_file(paths, name);
         if shim.symlink_metadata().is_ok() {
@@ -432,12 +435,14 @@ fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> R
     };
     let exe = stable_exe(&std::env::current_exe().context("finding the ssoxy executable")?);
     let _lock = paths.lock()?;
-    let before = Config::load(&paths.config)?;
-    // A site that names no method, in a file that names none either, gets this binary's.
-    let method = method_of(own).filter(|_| before.method.is_none());
-    settings::update(
+    let config = settings::update(
         &paths.config,
         |top| {
+            // A site that names no method gets this binary's, unless the file's default is it.
+            let default = top.get("method").and_then(|p| p.to_serde_value());
+            let method = method_of(own).filter(|m| {
+                default.as_ref() != Some(&serde_json::to_value(settings::Choice(*m)).unwrap())
+            });
             let sites = top.object_value_or_set("sites");
             let names = sites
                 .properties()
@@ -481,7 +486,6 @@ fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> R
             check(own, cli, config, key, site)
         },
     )?;
-    let config = Config::load(&paths.config)?;
     let (key, _) = config.site(&name).context("the site is gone")?;
     let mut binaries = load_binaries(paths)?;
     binaries.insert(own.to_owned(), exe.clone());
@@ -523,16 +527,6 @@ fn site_of(own: &str, name: &str, run: Vec<String>, cli: fn() -> clap::Command) 
     let mut site = settings::site_from(run, matches)?;
     if site.command == [name] {
         site.command.clear();
-    }
-    // A path like `bin/tool` would name another program in every directory the shim runs from.
-    if let Some(program) = site.command.first_mut()
-        && Path::new(program.as_str()).components().count() > 1
-        && !Path::new(program.as_str()).is_absolute()
-    {
-        let full = std::path::absolute(&*program).context("finding the command's full path")?;
-        *program = full
-            .into_string()
-            .map_err(|p| anyhow!("{} is not UTF-8", p.display()))?;
     }
     Ok(site)
 }
@@ -879,21 +873,25 @@ fn make(paths: &Paths, name: &str, source: &Path) -> Result<()> {
 fn remove(paths: &Paths, name: &str) -> Result<u8> {
     settings::check_name(name)?;
     let _lock = paths.lock()?;
-    let config = Config::load(&paths.config)?;
-    let key = config
-        .site(name)
-        .filter(|(_, s)| s.shim)
-        .map(|(k, _)| k.to_owned());
-    if let Some(key) = &key {
-        let unshim = |top: &jsonc_parser::cst::CstObject| {
-            let site = top.object_value("sites").and_then(|s| s.object_value(key));
-            if let Some(site) = site {
-                settings::unset(&site, "shim");
-            }
-            Ok(())
-        };
-        settings::update(&paths.config, unshim, |_| Ok(()))?;
-    }
+    let mut key = None;
+    let unshim = |top: &jsonc_parser::cst::CstObject| {
+        let sites = top
+            .object_value("sites")
+            .map(|s| s.properties())
+            .unwrap_or_default();
+        let site = sites.into_iter().find(|p| {
+            let shim = p
+                .object_value()
+                .and_then(|s| s.get("shim")?.to_serde_value());
+            p.decoded_name().is_some_and(|n| same_name(&n, name)) && shim == Some(Value::Bool(true))
+        });
+        if let Some(site) = site {
+            key = site.decoded_name();
+            settings::unset(&site.object_value().context("no site")?, "shim");
+        }
+        Ok(())
+    };
+    settings::update(&paths.config, unshim, |_| Ok(()))?;
     let shim = shim_file(paths, key.as_deref().unwrap_or(name));
     let linked = match std::fs::remove_file(&shim) {
         Ok(()) => true,

@@ -495,3 +495,28 @@ fn shims_change_only_their_member_of_a_hand_written_file() {
     assert!(removed.status.success(), "{}", text(&removed.stderr));
     assert_eq!(std::fs::read_to_string(user.config()).unwrap(), mine);
 }
+
+#[test]
+fn a_shim_names_its_binary_when_the_file_s_default_is_another() {
+    let up = testkit::start();
+    let user = User::new();
+    let read = || std::fs::read_to_string(user.config()).unwrap();
+    std::fs::write(user.config(), "{\"method\": \"extension\"}").unwrap();
+    let added = user.add("tool", &up, &[]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    assert!(read().contains("\"method\": \"cookies\""), "{}", read());
+    // An existing site without a method gets this binary's too.
+    let site = format!(
+        "{{\"method\": \"extension\", \"sites\": {{\"other\": {{\"url\": \"{}\", \"browser\": \"chrome\"}}}}}}",
+        up.origin()
+    );
+    std::fs::write(user.config(), site).unwrap();
+    let added = user.ssoxy(&["shim", "add", "other"]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    assert!(read().contains("\"method\": \"cookies\""), "{}", read());
+    // A file whose default is this binary needs no method in the site.
+    std::fs::write(user.config(), "{\"method\": \"cookies\"}").unwrap();
+    let added = user.add("tool", &up, &[]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    assert_eq!(read().matches("\"method\"").count(), 1, "{}", read());
+}
