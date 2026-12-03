@@ -91,14 +91,16 @@ jobs:
           with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools
       - if: runner.os != 'Linux'
         run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
-      # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`), which the default-members run
-      # above skips, so a build break or warning in it still fails CI. The live screen read itself is
+      # Compile, lint and unit-test the Windows-VM e2e harness (`e2e`/`xtask`), which the
+      # default-members run above skips, so a build break, warning or failing test in it still fails CI. The live screen read itself is
       # NOT run on this hosted Windows runner: it injects keystrokes into a launched Chrome window,
       # which the runner will not deliver even once the window is foregrounded. It runs instead inside
       # a real Windows VM, on an Ubuntu runner with KVM (.github/workflows/e2e-windows-vm.yml) and
       # locally with `mise run e2e`. See docs/e2e-tests.md.
       - if: runner.os == 'Windows'
         run: mise exec -- cargo clippy --locked -p ssoxy-e2e -p xtask --all-targets
+      - if: runner.os == 'Windows'
+        run: mise exec -- cargo test --locked -p xtask
 
   # One release asset per method per target, named `ssoxy-<method>-<target>.<ext>`. The packslip job
   # below signs one manifest per method, from which mise's packslip backend picks the asset for the
