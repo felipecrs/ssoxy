@@ -2,8 +2,8 @@
 
 This policy covers the ssoxy browser extension (in the Chrome Web Store and Edge Add-ons, or loaded
 from this repository) and the `ssoxy-extension` program it works with. The developer collects no
-data: nothing in ssoxy sends anything to the developer or to any party other than the site you
-name.
+data: nothing in ssoxy sends anything to the developer, and it sends cookies only to the site you
+name, directly or through the proxy server your system is configured with.
 
 ## What the extension reads
 

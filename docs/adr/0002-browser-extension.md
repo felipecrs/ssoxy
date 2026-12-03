@@ -65,9 +65,8 @@ picks it by installing it, and ssoxy never falls back from one source to another
   repairs it.
 - The manifest has a fixed `key`, so the extension has the same ID wherever it is loaded and
   the host manifest can name it in `allowed_origins`. (2026-12-03: that holds for the unpacked
-  extension only. Edge Add-ons assigns its own ID, and so does the Chrome Web Store unless the
-  first upload carries the private key, so the host has to list each store's ID too. See
-  docs/web-store.md.)
+  extension only. Each store assigns its own ID, which the unpacked extension doesn't take, so the
+  host has to list each store's ID too. See docs/web-store.md.)
 
 ## Reasons
 

@@ -468,8 +468,11 @@ jobs:
   # It also decides whether this release publishes the extension: only when its version differs
   # from the previous release's, since the stores refuse a version they already have. A release
   # that changes the extension's files but not its version fails here.
+  # Runs on pull requests too, so a missing version bump fails there rather than at a release tag.
   extension:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') || github.event_name == 'pull_request' ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -502,11 +505,12 @@ jobs:
           if [ -n "$previous" ] && [ "$version" = "$before" ] &&
             ! git diff --quiet "$previous" HEAD -- crates/extension/extension; then
             message="crates/extension/extension changed since $previous, but its version is still $version: bump it in manifest.json."
-            if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "::warning title=Extension version::$message"
+            else
               echo "::error title=Extension version::$message"
               exit 1
             fi
-            echo "::warning title=Extension version::$message"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "changed=$([ "$version" != "$before" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
@@ -557,9 +561,9 @@ jobs:
 
             **Integrity.** Each method ships a signed packslip (`packslip.ssoxy-<method>.sigstore.json`),
             which mise's packslip backend checks against this repository before it installs the
-            binary. Every archive also carries a build-provenance attestation (Sigstore keyless); verify a
-            download with `gh attestation verify <asset> -R ${{ github.repository }}`. `SHA256SUMS`
-            lists each archive's digest. The binaries are not code-signed: a mise install is not
+            binary. Each method's archive also carries a build-provenance attestation (Sigstore keyless);
+            verify a download with `gh attestation verify <asset> -R ${{ github.repository }}`.
+            `SHA256SUMS` lists every asset's digest. The binaries are not code-signed: a mise install is not
             quarantined, so it raises no Gatekeeper or SmartScreen prompt, though a binary downloaded
             from this page in a browser may be. See SECURITY.md.
 
@@ -577,7 +581,7 @@ jobs:
   #
   # Only this job holds the workflow's signing identity (`id-token: write`) until the release is up
   # (the chrome-web-store job, after it, holds one only to get a Google token). This job also
-  # attests each archive with a build-provenance attestation (Sigstore keyless; verify a download
+  # attests each method's archive with a build-provenance attestation (Sigstore keyless; verify a download
   # with `gh attestation verify <asset> -R <owner>/<repo>`), and it cannot change the release
   # (`contents: read`); the release job uploads the bundles. Every action here is pinned to a commit,
   # since each one handles the files that get signed. See
@@ -720,9 +724,15 @@ jobs:
           finish() {
             for _ in $(seq 90); do
               sleep 10
-              status=$(call "$1" | jq -r .status)
+              result=$(call "$1")
+              status=$(jq -r .status <<< "$result")
               [ "$status" = InProgress ] || break
             done
+            # https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/addons-api-reference#check-the-publishing-status
+            if [ "$(jq -r .errorCode <<< "$result")" = InProgressSubmission ]; then
+              echo "::error title=Edge Add-ons::An earlier submission is still in certification. Re-run this job once Partner Center shows it is done."
+              exit 1
+            fi
             if [ "$status" != Succeeded ]; then
               echo "::error title=Edge Add-ons::$2 ended $status."
               exit 1

@@ -189,8 +189,8 @@ On such a machine, use `ssoxy-cookies` or `ssoxy-ui`, or ask IT to lift the defa
 A listing in the Chrome Web Store and Edge Add-ons would change this. IT could allow or force-install
 the extension by its ID on any managed machine, users could install it without Developer mode, and
 it would update on its own. The extension is ready for both stores ([web-store.md](web-store.md))
-but not listed yet. Edge Add-ons gives it an ID of its own, and so does the Chrome Web Store unless
-its first upload carries the private key; the native messaging host has to accept each one.
+but not listed yet. Each store gives it an ID of its own, which the native messaging host has to
+accept as well.
 
 ### The DevTools and browser methods
 

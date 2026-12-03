@@ -19,17 +19,14 @@ publishes the extension only when its version differs from the previous release'
 
 ## Extension IDs
 
-The manifest's `key` gives the unpacked extension the ID `mgdfnbnppokoknjioeopghebffgomfjk`. Each
-store gives its item an ID of its own, unless the first upload says otherwise:
+The manifest's `key` gives the unpacked extension the ID `mgdfnbnppokoknjioeopghebffgomfjk`. Let
+each store give its item an ID of its own:
 
-- Chrome Web Store: the first upload can keep the unpacked ID if the zip also holds the private key
-  behind `key`, renamed to `key.pem`, at its top level
-  ([archived Chrome docs](https://web.archive.org/web/20170129112746/https://developer.chrome.com/extensions/packaging)).
-  Current docs no longer describe this, so check the item ID on the Package tab before you submit.
-  Without that key, the store assigns an ID. Chrome's current advice is then to copy the item's
-  public key (Package tab, View public key) into the manifest's `key`, so that the unpacked
-  extension gets the store's ID
-  ([Chrome docs](https://developer.chrome.com/docs/extensions/reference/manifest/key)).
+- Chrome Web Store: upload the zip as it is, without the private key behind `key`. Don't copy the
+  item's public key into the manifest's `key` either, as
+  [Chrome's docs](https://developer.chrome.com/docs/extensions/reference/manifest/key) suggest:
+  that would change the unpacked extension's ID, which unpacked users' allowed sites and IT
+  policies already name.
 - Edge Add-ons: Edge assigns the ID and it can't be chosen
   ([Edge docs](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/alternate-distribution-options)).
   Edge's native messaging docs tell an extension in both stores to list both IDs in the host's
@@ -138,7 +135,8 @@ The extension needs the ssoxy-extension program, vX.Y.Z or later (https://github
 ## Images
 
 The images are committed. The toolbar icons and the logo are drawn from `docs/web-store/icon.svg`,
-and the screenshots show the real popup. Redo them by hand when the icon or the popup changes.
+and the screenshots show the real popup, with sample sites, in a drawn browser window. Redo them by
+hand when the icon or the popup changes.
 
 | File | Chrome Web Store | Edge Add-ons |
 | --- | --- | --- |
@@ -152,6 +150,8 @@ and the screenshots show the real popup. Redo them by hand when the icon or the 
 When a release changes the extension's version, the `chrome-web-store` and `edge-add-ons` jobs
 upload `ssoxy-web-store.zip` and submit it for review. Neither job can change the repository or the
 release. To retry a failed submission, re-run the failed job from the release's workflow run.
+Edge refuses a submission while an earlier one is still in certification: the job then says so, and
+you re-run it once Partner Center shows that review done.
 
 Each job runs only once the repository variable of its name is `true` (Settings, Secrets and
 variables, Actions, Variables: `CHROME_WEB_STORE`, `EDGE_ADD_ONS`). It then reads its settings from
