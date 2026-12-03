@@ -363,7 +363,10 @@ async fn read_session(
             let n = found.cookies.len();
             jar.lock().unwrap().reseed(found.cookies);
             if !quiet {
-                eprintln!("ssoxy: re-read the session for {origin} ({n} cookies), retrying");
+                let from = found.profile;
+                eprintln!(
+                    "ssoxy: re-read the session for {origin} from {from} ({n} cookies), retrying"
+                );
             }
             Refresh::Renewed
         }
