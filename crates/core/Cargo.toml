@@ -37,9 +37,17 @@ cookie_store = "0.22.1"
 percent-encoding = "2.3.2"
 # The `mcp` bridge reads JSON-RPC messages (src/bridge.rs); the proxy answers API clients in JSON,
 # and the `testkit` fake upstream uses it too. Both are already in every binary's tree, through
-# cookie_store.
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# cookie_store. `preserve_order` (indexmap, already in the tree through h2) keeps a site that
+# `shim add` writes in the order of its fields, `url` first.
+serde ={ version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+# The config file (src/settings.rs): JSONC read into typed settings with line and column in errors,
+# and edited in place through its CST so comments and layout stay. +122 KB on a size-optimized
+# binary that already has serde_json, against +162 KB for toml_edit (docs/adr/0015-config-file.md).
+jsonc-parser = { version = "0.34.0", features = ["cst", "serde", "serde_json"] }
+# The config file's JSON Schema, generated in a test only (`schema` feature): shipped binaries
+# don't carry it.
+schemars = { version = "1.2.3", optional = true }
 # Reads Grafana's gzipped 401, which says whether its session token wants rotating.
 flate2 = "1.1.11"
 # SHA-256 for PKCE's S256 in `serve` (src/serve.rs); already in every binary through rustls.
@@ -80,8 +88,10 @@ notify-rust = { version = "4.19", default-features = false, features = ["z-with-
 # The shared end-to-end test harness: a fake SSO-protected upstream each method crate drives from
 # its own e2e tests. Off in release builds; method crates enable it as a dev-dependency feature.
 testkit = []
+# Derives the config file's JSON Schema (schema/config.schema.json). Tests turn it on.
+schema = ["dep:schemars"]
 
 [dev-dependencies]
 tempfile = "3.27.0"
 # The integration tests in tests/ use the testkit too.
-ssoxy-core = { path = ".", features = ["testkit"] }
+ssoxy-core = { path = ".", features = ["testkit", "schema"] }

@@ -322,9 +322,11 @@ ssoxy-extension shim add teamcity https://teamcity.example.org \
   --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1
 ```
 
-`shim add` takes the arguments of a `run`, without the command, and saves them under the name. It
-puts a `teamcity` that starts `ssoxy-extension` in ssoxy's shim directory. Add that directory to
-`PATH` ahead of the real tool, once: `shim add` prints the line for your shell. From then on,
+`shim add` takes the arguments of a `run`, without the command, and saves them as the site
+`teamcity` in your [config file](#configuration), with `"shim": true`. For a site the file has
+already, `shim add teamcity` alone does that. It puts a `teamcity` that starts `ssoxy-extension` in
+ssoxy's shim directory. Add that directory to `PATH` ahead of the real tool, once: `shim add` prints
+the line for your shell. From then on,
 `teamcity run list` runs that `run` with the real `teamcity`, found further down `PATH`, and passes
 what you type after `teamcity` as you typed it. After `--`, give the command when it is not the
 name, such as `-- mise x github:JetBrains/teamcity-cli -- teamcity` to have mise fetch it.
@@ -338,8 +340,10 @@ with a Chromium-based browser, on Windows only while it is closed and on macOS o
 Allow, see [Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`.
 The others ask you or take the keyboard on every run, so they can't make shims.
 
-- `shim list` shows what each shim runs and what stops it from working; `shim remove <name>`
-  removes one, and `shim sync` points them all at ssoxy again, for instance after moving it.
+- `shim list` shows what each shim runs and what stops it from working, and `shim remove <name>`
+  removes one (the site stays). `shim sync` makes the shims the config file asks for and removes
+  the others: run it once per method binary on a new machine whose config file came with your
+  dotfiles, or after moving ssoxy.
 - `SSOXY_SHIM_BYPASS=1 teamcity ...` runs the real tool without ssoxy, for another server or your own
   token.
 - A shim prints only errors and what needs you; `SSOXY_QUIET=0` shows when it reads your session
@@ -347,6 +351,58 @@ The others ask you or take the keyboard on every run, so they can't make shims.
 
 Tested lines: [TeamCity](docs/cli/teamcity.md), [Grafana](docs/cli/grafanactl.md) and
 [Vault](docs/cli/vault.md). See [ADR 0012](docs/adr/0012-cli-shims.md).
+
+## Configuration
+
+Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every OS
+(`%USERPROFILE%\.config\ssoxy\config.jsonc` on Windows), and use the name where the URL went:
+
+```jsonc
+{
+  "$schema": "https://raw.githubusercontent.com/felipecrs/ssoxy/master/schema/config.schema.json",
+  // Defaults for every site.
+  "method": "cookies",
+  "browser": "brave",
+  "sites": {
+    // ssoxy-cookies mcp app, in an MCP host's config
+    "app": {
+      "url": "https://app.example.org/mcp",
+      "login-url": "https://app.example.org"
+    },
+    // the teamcity shim, and ssoxy-extension run teamcity -- teamcity run list
+    "teamcity": {
+      "url": "https://teamcity.example.org",
+      "method": "extension",
+      "env": {"TEAMCITY_TOKEN": "{token}", "TEAMCITY_URL": "{url}", "TC_INSECURE_SKIP_WARN": "1"},
+      "shim": true
+    }
+  }
+}
+```
+
+- A site's keys are the flags of the same name: `login-url` is `--login-url`, `env` holds one
+  `--env` per variable, and `profile`, `devtools` or `port` go to the commands that take them.
+  `run`, `mcp` and `cookies` take a site's name in place of its URL, and so does a shim.
+- `env` takes the placeholders `--env` takes: `{token}`, `{url}` and `{proxy}`. Keep a tool's own
+  token out of the file, which may end up in a public repository; the tool still reads it from its
+  config or your environment.
+- A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`. A
+  site's own value wins over the defaults at the top: `method`, `browser`, `ask`, `notify` and
+  `quiet`.
+- `method` names the binary that runs the site (`extension` for `ssoxy-extension`); the others
+  refuse it. `command` is what `run <site>` runs when no `--` follows, by default the site's name.
+- It is JSON with comments and trailing commas. Editors check it against the schema `$schema`
+  names, and ssoxy stops at an unknown key or a wrong value and says where.
+- It can be a link into your dotfiles repository. ssoxy writes it only for `shim add` and
+  `shim remove`, changes only the member they add or remove, keeps your comments and layout, and
+  writes through the link. Nothing in it is tied to one machine; `shim sync` makes the shims on a
+  new one. On Windows a symbolic link needs Developer Mode; without it, link the folder with a
+  junction (`mklink /J %USERPROFILE%\.config\ssoxy <repository>\ssoxy`) or set `SSOXY_CONFIG` to
+  the file in your repository.
+- `XDG_CONFIG_HOME` moves it to `$XDG_CONFIG_HOME/ssoxy/config.jsonc`, and `SSOXY_CONFIG` names
+  another file.
+
+See [ADR 0015](docs/adr/0015-config-file.md).
 
 ## How it works
 

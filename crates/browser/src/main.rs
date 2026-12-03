@@ -1,7 +1,7 @@
 //! `ssoxy-browser`: the browser-backend method binary. Parse its CLI, open one DevTools connection
 //! to the browser, and hand core a [`BrowserUpstream`] that proxies every request through it.
 use anyhow::Result;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use ssoxy_browser::{BrowserUpstream, connect};
 use ssoxy_core::bridge::{self, McpArgs};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
@@ -53,7 +53,7 @@ struct McpCmd {
 
 fn main() -> std::process::ExitCode {
     ssoxy_core::bridge::serve_if_child();
-    let args = ssoxy_core::shim::argv(env!("CARGO_BIN_NAME"));
+    let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);
     ssoxy_core::run::exit(dispatch(Cli::parse_from(args)))
 }
 
@@ -90,9 +90,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 }),
             })
         }
-        Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), |args| {
-            Cli::try_parse_from(args).map(drop)
-        }),
+        Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }

@@ -1,7 +1,7 @@
 //! `ssoxy-devtools`: the DevTools-protocol method binary. Parse its CLI, build the DevTools cookie
 //! source, and hand off to core.
 use anyhow::Result;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
 use ssoxy_core::run::runtime;
@@ -99,7 +99,7 @@ struct LoginCmd {
 
 fn main() -> std::process::ExitCode {
     ssoxy_core::bridge::serve_if_child();
-    let args = ssoxy_core::shim::argv(env!("CARGO_BIN_NAME"));
+    let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);
     ssoxy_core::run::exit(dispatch(Cli::parse_from(args)))
 }
 
@@ -132,9 +132,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
             runtime()?.block_on(ssoxy_core::serve::serve(cmd.serve, source))
         }
         Command::Login(cmd) => ssoxy_devtools::login(cmd.browser, &cmd.url),
-        Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), |args| {
-            Cli::try_parse_from(args).map(drop)
-        }),
+        Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }

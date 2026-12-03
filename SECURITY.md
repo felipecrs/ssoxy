@@ -141,13 +141,17 @@ before anything reaches the site.
   site for its sign-in dialog and `screen.lock` for the screen methods. On Windows it also writes
   the registry key that names its notifications,
   `HKCU\Software\Classes\AppUserModelId\felipecrs.ssoxy`.
-- `shim add` saves the `run` line in `shims.json`, next to a lock file, in the OS's local config
-  directory, and puts a link, hard link or copy of ssoxy in a shim directory under the local data
-  directory ([ADR 0012](docs/adr/0012-cli-shims.md)). It saves `--env` values as you typed them, so
-  keep secrets out of the `run` line: the command still reads its own from your environment or its
-  config. You put the shim directory ahead of the real program on `PATH`, and a shim left behind by
-  an upgrade starts the binary `shims.json` names, so a program running as you can choose what a
-  shim runs by changing either file, as it could already by changing your `PATH`.
+- `shim add` saves the `run` line as a site in the config file, `~/.config/ssoxy/config.jsonc`
+  ([ADR 0015](docs/adr/0015-config-file.md)), and puts a link, hard link or copy of ssoxy in a shim
+  directory under the local data directory, where `binaries.json` and a lock file record which
+  binary each shim runs ([ADR 0012](docs/adr/0012-cli-shims.md)). The file holds `--env` values as
+  you typed them and often sits in a dotfiles repository, so keep secrets out of it: the command
+  still reads its own from your environment or its config. ssoxy writes the file only when `shim
+  add` or `shim remove` changes it, and writes through a link to the file it points to; on Linux
+  and macOS it refuses a link that another user owns. You put the shim directory ahead of the real
+  program on `PATH`, and a shim left behind by an upgrade starts the binary `binaries.json` names,
+  so a program running as you can choose what a shim runs by changing either file, as it could
+  already by changing your `PATH`.
 - Desktop notifications name the site and, for `ssoxy-capture`, the cookie names, never values.
   Windows and macOS keep past notifications in their notification center, and so do Linux desktops
   such as GNOME and KDE, since ssoxy does not mark them transient. Dialogs name the site, the login
