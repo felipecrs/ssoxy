@@ -596,10 +596,10 @@ per browser profile:
 
    It writes the extension to `%LOCALAPPDATA%\ssoxy\extension` on Windows,
    `~/Library/Application Support/ssoxy/extension` on macOS and `~/.local/share/ssoxy/extension` on
-   Linux, and prints the steps below with the exact folder. A browser installed as a snap or a
-   Flatpak, like Ubuntu's Chromium, can't start a native messaging host outside its sandbox
-   ([LP: #2052343](https://bugs.launchpad.net/ubuntu/+source/chromium-browser/+bug/2052343)), so
-   this method doesn't work with one. ssoxy hasn't been tested with them.
+   Linux, and prints the steps below with the exact folder. A snap or Flatpak browser starts the
+   host in its sandbox: `install` registers it for Chromium's Flatpak too, and Ubuntu's Chromium
+   snap needs a few more steps, in
+   [Company machines](docs/company-machines.md#snap-and-flatpak-browsers).
 3. Open `chrome://extensions` (`edge://extensions` in Edge, `brave://extensions` in Brave), turn on
    Developer mode, click "Load unpacked" and choose that folder. The folder picker may hide it:
    paste the path into its address bar (Cmd+Shift+G on macOS). The extension shows up as ssoxy, ID
