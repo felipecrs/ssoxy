@@ -1,0 +1,44 @@
+name: pull-retry-probe
+# Temporary, removed before merge. Serves the GNOME desktop's base image from a local registry behind
+# .github/probe/throttle.py, which answers the first two manifest requests with GHCR's 429, then runs
+# the GNOME e2e: the xtask must retry the pull, and the registry log shows whether the build asks the
+# registry again after the pull.
+on:
+  push:
+    branches: [development/image-pull-retries-304236]
+    paths: [.github/workflows/pull-retry-probe.yml, .github/probe/**, xtask/**]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      SSOXY_E2E_UBUNTU_MIRROR: http://azure.archive.ubuntu.com/ubuntu/
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: |
+          sudo systemctl stop docker docker.socket
+          config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          echo "$config" | jq '. + {"data-root": "/mnt/docker"}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl start docker
+          docker version --format 'Docker {{.Server.Version}}'
+          docker info --format '{{.Driver}} {{.DriverStatus}}'
+      - name: Serve the base image through the throttling proxy
+        run: |
+          base=$(sed -n 's/^FROM docker.io\/\(.*\)/\1/p' e2e/linux/gnome.Dockerfile)
+          echo "base: $base"
+          docker run --detach --publish 127.0.0.1:5001:5000 registry:3
+          until curl -fs http://127.0.0.1:5001/v2/; do sleep 1; done
+          command -v skopeo || sudo apt-get install -y skopeo
+          skopeo copy --all --preserve-digests --dest-tls-verify=false "docker://docker.io/$base" "docker://127.0.0.1:5001/${base%@*}"
+          docker image inspect "docker.io/$base" >/dev/null 2>&1 && echo "base already local" || echo "base not local"
+          nohup python3 .github/probe/throttle.py > "$RUNNER_TEMP/registry.log" 2>&1 &
+          until curl -fs http://127.0.0.1:5000/v2/; do sleep 1; done
+          sed -i 's|^FROM docker.io/|FROM localhost:5000/|' e2e/linux/gnome.Dockerfile
+          grep ^FROM e2e/linux/gnome.Dockerfile
+      - run: mise run e2e:wayland gnome
+      - if: always()
+        run: cat "$RUNNER_TEMP/registry.log"

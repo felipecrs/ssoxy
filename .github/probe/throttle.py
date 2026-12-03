@@ -1,0 +1,61 @@
+"""Temporary probe, removed before merge: a registry proxy on :5000 in front of the registry on
+127.0.0.1:5001. It answers the first two manifest requests with GHCR's 429 and logs every request."""
+
+import http.server
+import time
+import urllib.error
+import urllib.request
+
+UPSTREAM = "http://127.0.0.1:5001"
+THROTTLE = 2
+throttled = 0
+BODY_429 = '{"errors":[{"code":"TOOMANYREQUESTS","message":"retry-after: 278.174µs, allowed: 44000/minute"}]}'.encode()
+
+
+class Proxy(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        self.forward()
+
+    def do_HEAD(self):
+        self.forward()
+
+    def forward(self):
+        global throttled
+        stamp = time.strftime("%H:%M:%S")
+        if "/manifests/" in self.path and throttled < THROTTLE:
+            throttled += 1
+            print(f"{stamp} {self.command} {self.path} -> 429 (forced)", flush=True)
+            self.reply(429, {"Content-Type": "application/json"}, BODY_429, len(BODY_429))
+            return
+        headers = {k: v for k, v in self.headers.items() if k.lower() != "host"}
+        request = urllib.request.Request(UPSTREAM + self.path, method=self.command, headers=headers)
+        try:
+            response = urllib.request.urlopen(request)
+        except urllib.error.HTTPError as error:
+            response = error
+        body = response.read()
+        print(f"{stamp} {self.command} {self.path} -> {response.status}", flush=True)
+        kept = {
+            k: v
+            for k, v in response.headers.items()
+            if k.lower() not in ("connection", "transfer-encoding", "content-length")
+        }
+        length = int(response.headers.get("Content-Length", len(body)))
+        self.reply(response.status, kept, body, length if self.command == "HEAD" else len(body))
+
+    def reply(self, status, headers, body, length):
+        self.send_response(status)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+http.server.ThreadingHTTPServer(("", 5000), Proxy).serve_forever()
