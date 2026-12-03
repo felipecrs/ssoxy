@@ -302,8 +302,8 @@ Later, each on its own:
 ## Verification
 
 `crates/core/tests/serve.rs` drives the flow a host does against a site that answers only with
-the session: the 401 and its metadata, registration, the page while signed out (Allow shows the
-page again), the sign-in noticed by the page, the code (refused the second time), a call that
+the session: the 401 and its metadata, registration, the page while signed out (Allow goes back to
+a new page for the same request), the sign-in noticed by the page, the code (refused the second time), a call that
 reaches the site with the session, and, once the session ends there, 401 `invalid_token` with the
 refresh token refused, with "sign in again from your MCP host" in `error_description`. The page
 names the method's browser and its step after signing in, its button opens the login page through
@@ -312,11 +312,32 @@ with another site's `Origin` gets 403. With the session out, the page's checks p
 line is logged per sign-out. A client registered with one `serve` signs in with another, as after
 a restart.
 
+Each check that keeps others out has a test that fails without it; each was removed once to see
+that test fail: PKCE (a wrong or empty verifier), the code's binding to its `client_id` and
+`redirect_uri`, `resource` in the authorization and token requests, `Host` (another host name,
+another port, no port), the form's `Origin` (none, `null`, another origin), the owner check (a
+connection from `127.0.0.2` gets no answer), the `127.0.0.1` rule and the whole-address lookup in
+`/proc/net/tcp` (a fixture row from `127.0.0.2` on the user's port). Also tested: the CIMD rules (an
+`http` URL, no path, a `..` segment, a user name, a `client_id` over 4096 bytes, and a fetch that
+failed is not tried again within the minute), the oldest page closing past 64, authorization errors
+redirected to the host with `state`, and a token kept across a restart of `serve` on the same port
+still working on `/mcp`. `crates/browser/tests/browser.rs` drives the page in headless Chrome:
+Allow sends the host its code; with `Referrer-Policy: no-referrer` it gets ssoxy's 403 instead.
+
+The session check sends a `ping`, checked against the TypeScript SDK 1.29.0 behind a session
+cookie the site can end. With the session ended, a stateful server that checks it for every method
+answered GET and the ping 401; a stateless one written as the SDK's README writes it answered GET
+405 (its GET handler has no session check) and the ping 401. With the session valid, the ping got
+400 ("No valid session ID") and 200. Through `serve`'s proxy, the page said signed out and then
+signed in for both.
+
 `src/serve/peer.rs` tests that a connection from the test's own process passes the owner check, on
-every OS in CI, and reads the uid from `/proc/net/tcp` lines captured in WSL. In WSL (Ubuntu 26.04),
-the Linux build of the lab answered the user's `curl` (401 on `/mcp`, 200 on the metadata), and
-`curl` run as `nobody` got "Connection reset by peer" on both, with "refused a connection" on
-ssoxy's stderr.
+every OS in CI, that one from `127.0.0.2` doesn't (Linux and Windows), and reads the uid from
+`/proc/net/tcp` lines captured in WSL. In WSL (Ubuntu 26.04), the Linux build of `ssoxy-cookies
+serve` answered the user's `curl` (200 on the metadata). `curl` run as `nobody`, `nobody` connecting
+from `127.0.0.2` on the port of the user's own open connection, and Windows' `curl.exe` through
+WSL's localhost forwarding each got "Connection reset", with "refused a connection from
+127.0.0.1:…: ssoxy could not tell it comes from a program of this user's" on ssoxy's stderr.
 
 After steps 3 and 4, again on Windows against the lab: Claude Code went from "! Needs
 authentication" to "✔ Connected" and back after a logout at the site. The TypeScript SDK's call
