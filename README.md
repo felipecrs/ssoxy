@@ -95,8 +95,9 @@ terminal, a request waits for the dialog instead. Continue reads your session ri
 restart, and the dialog comes back if the session is still missing. Some methods need one more step
 after the login, which the dialog names:
 
-- `ssoxy-cookies` on Windows: quit the browser, since ssoxy can read its cookies only while it is
-  closed (see [Supported browsers](#supported-browsers)).
+- `ssoxy-cookies` on Windows with a Chromium-based browser: quit the browser, since ssoxy can read
+  its cookies only while it is closed (see [Supported browsers](#supported-browsers)). Firefox can
+  stay open.
 - `ssoxy-devtools --devtools dedicated`: close the window ssoxy opened, since ssoxy can read that
   profile only while nothing else has it open.
 - `ssoxy-capture` and `ssoxy-browser` stop instead of starting logged out where no dialog can show
@@ -117,8 +118,8 @@ ssoxy-cookies cookies https://app.example.org --browser chrome
 Wikipedia's API accepts the session cookie of a logged-in user, and anyone can create an
 account, so it is a quick way to check that ssoxy works.
 
-1. Log in at <https://en.wikipedia.org> in your browser. On Windows, quit the browser
-   afterwards (see [Supported browsers](#supported-browsers)).
+1. Log in at <https://en.wikipedia.org> in your browser. On Windows, quit a Chromium-based
+   browser afterwards (see [Supported browsers](#supported-browsers)).
 2. Ask the API who you are. curl 8.3 or later can read the token from the environment:
 
    ```sh
@@ -276,10 +277,10 @@ Every call of a shimmed tool reads your session again at its first request, so a
 none, such as `teamcity --help`, reads nothing and shows no dialog. When you are signed out, a
 call in a terminal waits while ssoxy's [dialog](#dialogs) guides you, then carries on, unless the
 tool gives up first (Vault after 60 seconds). The method must read your session without asking you:
-`ssoxy-extension`, or `ssoxy-cookies` where it can read the browser's store (on Windows only while
-the browser is closed, and on macOS only with Always Allow, see
-[Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`. The others
-ask you or take the keyboard on every run, so they can't make shims.
+`ssoxy-extension`, or `ssoxy-cookies` where it can read the browser's store (always with Firefox;
+with a Chromium-based browser, on Windows only while it is closed and on macOS only with Always
+Allow, see [Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`.
+The others ask you or take the keyboard on every run, so they can't make shims.
 
 - `shim list` shows what each shim runs and what stops it from working; `shim remove <name>`
   removes one, and `shim sync` points them all at ssoxy again, for instance after moving it.
@@ -324,7 +325,11 @@ the next read or request after the login has it. ssoxy-cookies reads the cookie 
 where a Chromium-based browser writes a change
 [30 seconds later](https://github.com/chromium/chromium/blob/c34b04e4fd834e5abbfe57bd879315ea3d5e01e5/net/extras/sqlite/sqlite_persistent_cookie_store.cc#L1239-L1242)
 (at once only when 512 changes are waiting): in [the SSO lab](docs/e2e-tests.md#the-sso-lab), the
-first call that worked came 24 to 30 seconds after the login. ssoxy-devtools and ssoxy-capture see
+first call that worked came 24 to 30 seconds after the login. Firefox writes a persistent cookie at
+once, and a session-only one with its next session save, at most
+[15 seconds](https://github.com/mozilla-firefox/firefox/blob/ee23a38e85184f2c37c9f1ee1e2372f8221ba565/modules/libpref/init/StaticPrefList.yaml#L2090-L2092)
+after the page load (see ⁴ under [Supported browsers](#supported-browsers)): in ssoxy's tests,
+that cookie was readable 12 to 15 seconds after the login. ssoxy-devtools and ssoxy-capture see
 it at their next read, up to a minute after the last one. The [`mcp`](#remote-mcp-servers) bridge
 waits for the next read and sends the call again when that read is 3 seconds away or less, so with
 ssoxy-extension a login that finishes in those seconds works on the same call.
@@ -399,16 +404,18 @@ difference is who runs it and where the cookies go: here, nowhere off your machi
 
 ## Supported browsers
 
-Chromium-based browsers only. ssoxy reads cookies with
-[`rookie-cookies`](https://github.com/teng-lin/rookie-cookies).
+Chromium-based browsers, and Firefox for `ssoxy-cookies`. ssoxy reads cookies with
+[`rookie-cookies`](https://github.com/teng-lin/rookie-cookies). The other methods drive the
+browser, through DevTools, an extension or its window, and take only the Chromium-based ones.
 
 | Browser  | Linux | macOS | Windows |
 |----------|:-----:|:-----:|:-------:|
-| Chrome   | yes   | yes¹  | only closed, `app-bound` build, elevated²³ |
+| Chrome   | yes   | yes¹  | only closed, `app-bound` build²³ |
 | Edge     | yes   | yes¹  | no³     |
 | Brave    | yes   | yes¹  | only closed² |
 | Chromium | yes   | yes¹  | only closed² |
 | Vivaldi  | yes   | yes¹  | only closed² |
+| Firefox  | yes⁴  | yes⁴  | yes⁴    |
 
 ¹ macOS asks for your login password to let `security` use the browser's key in the login
 Keychain, the key that also protects its saved passwords and card numbers. The dialog names only
@@ -422,20 +429,44 @@ browser also deletes session-only cookies unless it is set to continue where you
 so use the site's "remember me" option if it has one.
 
 ³ Chrome 127 and later, and Edge, encrypt cookies on Windows with App-Bound Encryption
-("v20"). Decrypting them means impersonating SYSTEM through `lsass.exe`, which endpoint
-security products flag, so the default build cannot do it. For Chrome you can opt in: build
-with the `app-bound` feature and run ssoxy from an elevated terminal. The feature lives only
-in `ssoxy-cookies`, so no other method's binary carries that code.
+("v20"). Reading them means injecting code into a browser to ask its elevation service for the
+key, which is what infostealers do, so the default build leaves that code out. For Chrome you can
+opt in with the `app-bound` feature. It needs no elevated terminal, but security software may flag
+it ([Company machines](docs/company-machines.md#app-bound-encryption) has what Microsoft Defender
+did with it). The feature lives only in `ssoxy-cookies`, so no other method's binary carries that
+code.
 
 ```sh
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies --features app-bound
 ```
 
-`rookie-cookies` holds the App-Bound keys for Google Chrome only, so Edge cookies on Windows
-cannot be read even with that build.
+Only Chrome has been tested with that build.
+
+⁴ Firefox keeps its cookies unencrypted, so ssoxy reads them with no key and no prompt, while
+Firefox runs, on every OS (see [SECURITY.md](SECURITY.md#firefox)). It reads the profile Firefox
+opens, unless `--profile` names another. Firefox, ESR, Beta, Developer Edition and Nightly share
+one list of profiles, `profiles.ini`, where each installation that has run names the profile it
+opens, even after it is removed. When the list names more than one, or none, ssoxy reads every
+profile and needs exactly one logged in to the site. It sends the cookies a normal window sends: not those of
+containers or private windows, and a partitioned cookie only to the site it was set under.
+
+- Session-only cookies reach the disk with Firefox's next session save, at most 15 seconds after a
+  page load or other tab change, or up to an hour after one once Firefox has been
+  [idle for 3 minutes](https://github.com/mozilla-firefox/firefox/blob/ee23a38e85184f2c37c9f1ee1e2372f8221ba565/browser/app/profile/firefox.js#L1594-L1598).
+- After Firefox quits, its session store still holds them, so ssoxy keeps sending them, though
+  Firefox drops them at its next start unless it restores the previous session.
+- If the session store can't be read, ssoxy sends only the persistent cookies, with no warning:
+  `rookie-cookies` 0.6 skips that file silently.
+- With "Never remember history", Firefox keeps cookies only in memory, so ssoxy finds none, and its
+  error says so.
+- On Linux, ssoxy finds profiles in `~/.mozilla/firefox` (and Snap's and Flatpak's), but not yet in
+  `~/.config/mozilla/firefox`, where Firefox 147 and later
+  [create new ones](https://bugzilla.mozilla.org/show_bug.cgi?id=259356) when `~/.mozilla` doesn't
+  exist. <!-- TODO: link the rookie-cookies issue for ~/.config/mozilla/firefox and remove this
+  limit once it is fixed and released. The issue is drafted, to be filed by the owner. -->
 
 The table is about reading the cookie store. The screen method (`ssoxy-ui`) never reads cookies. It
-runs on Windows, macOS and Linux (Wayland), and can drive any of these browsers, though its
+runs on Windows, macOS and Linux (Wayland), and can drive any of the Chromium-based ones, though its
 end-to-end tests drive only Chrome, and Chromium on KDE. On macOS it needs the Accessibility permission for the app you run it from
 (your terminal, or the app that starts ssoxy-ui), and macOS asks for it the first time. That grant
 covers everything the app runs, not only ssoxy-ui. The shortcuts it sends (Cmd+L, Cmd+A, Cmd+C)
@@ -532,11 +563,18 @@ tools don't provide the same command, for example
 The Linux builds (x86_64 and aarch64) need glibc 2.28 or later: Debian 10, RHEL 8, Ubuntu 20.04 and
 newer.
 
+The macOS builds aren't notarized, so Gatekeeper blocks them when they come from a browser
+download. mise's downloads don't carry that quarantine flag; for a browser download, see
+[Company machines](docs/company-machines.md#downloads-and-gatekeeper).
+
 With Cargo, from source, name the method's crate:
 
 ```sh
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
+
+On a company machine (no administrator rights, managed browsers, security software, a proxy), see
+[Company machines](docs/company-machines.md).
 
 Each release asset also ships a build-provenance attestation and a `SHA256SUMS` file; see
 [SECURITY.md](SECURITY.md#release-integrity) to verify a download by hand.
@@ -547,7 +585,8 @@ Each method borrows the session a different way, with different trade-offs in re
 what it does on your machine, and each is its own binary and its own packslip project, so the name
 after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
 
-- `ssoxy-cookies` (default): read and decrypt the browser's own cookie store.
+- `ssoxy-cookies` (default): read and decrypt the browser's own cookie store. The only method that
+  also reads Firefox.
 - `ssoxy-extension`: a browser extension and a small native helper hand the cookies over.
 - `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.
@@ -599,10 +638,10 @@ per browser profile:
 
    It writes the extension to `%LOCALAPPDATA%\ssoxy\extension` on Windows,
    `~/Library/Application Support/ssoxy/extension` on macOS and `~/.local/share/ssoxy/extension` on
-   Linux, and prints the steps below with the exact folder. A browser installed as a snap or a
-   Flatpak, like Ubuntu's Chromium, can't start a native messaging host outside its sandbox
-   ([LP: #2052343](https://bugs.launchpad.net/ubuntu/+source/chromium-browser/+bug/2052343)), so
-   this method doesn't work with one. ssoxy hasn't been tested with them.
+   Linux, and prints the steps below with the exact folder. A snap or Flatpak browser starts the
+   host in its sandbox: `install` registers it for Chromium's Flatpak too, and Ubuntu's Chromium
+   snap needs a few more steps, in
+   [Company machines](docs/company-machines.md#snap-and-flatpak-browsers).
 3. Open `chrome://extensions` (`edge://extensions` in Edge, `brave://extensions` in Brave), turn on
    Developer mode, click "Load unpacked" and choose that folder. The folder picker may hide it:
    paste the path into its address bar (Cmd+Shift+G on macOS). The extension shows up as ssoxy, ID
@@ -636,8 +675,11 @@ Companies can turn this method off by policy: Developer mode on the extensions p
 ([`ExtensionDeveloperModeSettings`](https://chromeenterprise.google/policies/#ExtensionDeveloperModeSettings)),
 user-level native messaging hosts
 ([`NativeMessagingUserLevelHosts`](https://chromeenterprise.google/policies/#NativeMessagingUserLevelHosts)),
-or this one host (`NativeMessagingBlocklist`). See
-[ADR 0002](docs/adr/0002-browser-extension.md) for the design.
+or this one host (`NativeMessagingBlocklist`). `ssoxy-extension install` names each policy in force
+that stops it, and what IT would change. Where only machine-wide hosts are allowed, an administrator
+registers the host with `ssoxy-extension install --browser <browser> --system`.
+[Company machines](docs/company-machines.md) has the details, and
+[ADR 0002](docs/adr/0002-browser-extension.md) the design.
 
 ## Development
 

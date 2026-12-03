@@ -23,19 +23,27 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 url = "2.5.9"
 # Cross-platform Chromium cookie extraction + decryption (maintained fork of rookie).
-# Default features off: its `appbound` feature decrypts Windows Chrome 127+ (v20) cookies by
-# impersonating SYSTEM through lsass.exe, which must never run unless the user opted in at build time.
+# Default features off: its `appbound` feature reads Windows Chrome 127+ (v20) cookies by injecting
+# code into a browser it starts, as infostealers do, which must never run unless the user opted in
+# at build time.
 rookie-cookies = { version = "0.6.0", default-features = false }
 
 [features]
-# Windows Chrome 127+ App-Bound (v20) cookies. Needs an elevated terminal at run time. This is the
-# only crate that can turn it on: no other method binary links rookie-cookies or this code.
+# Windows Chrome 127+ App-Bound (v20) cookies, read as the user: src/lib.rs keeps rookie's default
+# `AppBoundPolicy::InjectionOnly`, so its elevated SYSTEM fallback (through lsass.exe) never runs.
+# This is the only crate that can turn it on: no other method binary links rookie-cookies or this
+# code.
 app-bound = ["rookie-cookies/appbound"]
 
 [dev-dependencies]
 ssoxy-core = { path = "../core", features = ["testkit"] }
 tempfile = "3.27.0"
 serde_json = "1.0.154"
+# Drives Firefox over WebDriver BiDi in tests/firefox.rs, as ssoxy-cdp drives Chromium.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# Only for tests/firefox.rs, which writes Firefox cookie databases: at rookie-cookies' exact pin,
+# since both link SQLite (renovate.json keeps it there).
+rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"
