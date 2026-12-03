@@ -12,6 +12,7 @@ env:
   V: v0.5.0
 jobs:
   macos:
+    if: false
     runs-on: macos-latest
     timeout-minutes: 20
     defaults:
@@ -131,6 +132,7 @@ jobs:
           perl -e 'alarm 40; exec @ARGV' plain/ssoxy-cookies cookies http://127.0.0.1:18730/ --browser chrome 2>&1; echo "exit $?"
 
   linux:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -239,90 +241,36 @@ jobs:
           ls "$udd/Default" | head -5
           ./ssoxy-cookies cookies http://127.0.0.1:18731/ --browser chromium 2>&1; echo "exit $?"
           ./ssoxy-extension install --browser chromium
-          ext=$HOME/labext; cp -r ~/.local/share/ssoxy/extension "$ext"
-          rm -f ~/.config/chromium/NativeMessagingHosts/*.json
-          for loc in "$udd/NativeMessagingHosts" /etc/chromium-browser/native-messaging-hosts /etc/chromium/native-messaging-hosts; do
-            marker=$HOME/nm-ran-$(echo "$loc" | tr / _)
-            { echo '#!/bin/sh'; echo "echo \"\$(id -un) \$(cat /proc/self/attr/current 2>&1)\" > $marker"; echo 'sleep 5'; } > ~/nmhost.sh; chmod +x ~/nmhost.sh
-            m='{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'$HOME'/nmhost.sh", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}'
-            sudo mkdir -p "$loc"
-            echo "$m" | sudo tee "$loc/io.github.felipecrs.ssoxy.json" > /dev/null; sudo chmod 644 "$loc/io.github.felipecrs.ssoxy.json"
-            timeout 25 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$ext" about:blank > snap.log 2>&1
-            echo "host manifest in $loc -> marker: $(cat "$marker" 2>&1)"
-            sudo rm "$loc/io.github.felipecrs.ssoxy.json"
-          done
-          echo "the real host, registered machine-wide where the snap looks:"
-          sudo mkdir -p /etc/chromium/native-messaging-hosts
-          echo '{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'"$PWD"'/ssoxy-extension", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}' | sudo tee /etc/chromium/native-messaging-hosts/io.github.felipecrs.ssoxy.json
-          timeout 40 "$c" --headless --no-first-run --user-data-dir="$udd" --load-extension="$ext" about:blank > snap-real.log 2>&1 &
-          sleep 20
-          ps -eo pid,label,args | grep -i ssoxy-extension | grep -v grep
-          find /run/user/"$(id -u)" ~/.cache -name 'host.sock' 2>/dev/null
-          ./ssoxy-extension run http://127.0.0.1:18731/ --no-open -- true 2>&1 | head -5; echo "exit $?"
-          wait
-          grep -i ssoxy snap-real.log | head -5
-          sudo journalctl -k --since "-3min" | grep 'apparmor="DENIED"' | grep -v vulkan | tail -10
-
-  flatpak:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash {0}
-    steps:
-      - name: Flatpak Chromium
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          set -x
-          export SSOXY_NOTIFY=never SSOXY_ASK=never
-          for m in cookies extension; do gh release download "$V" -R felipecrs/ssoxy -p "ssoxy-$m-x86_64-unknown-linux-gnu.tar.gz"; done
-          for f in *.tar.gz; do tar -xzf "$f"; done
-          sudo apt-get update -qq && sudo apt-get install -y -qq flatpak dbus-x11 > /dev/null
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          time flatpak install --user -y --noninteractive flathub org.chromium.Chromium > /dev/null
-          flatpak info --user org.chromium.Chromium | head -8
-          flatpak info --user --show-permissions org.chromium.Chromium
-          python3 -c '
-          import http.server
-          class H(http.server.BaseHTTPRequestHandler):
-              def do_GET(self):
-                  self.send_response(200)
-                  self.send_header("Set-Cookie", "ssoxy_lab=1; Max-Age=86400; Path=/")
-                  self.end_headers()
-                  self.wfile.write(b"ok")
-          http.server.HTTPServer(("127.0.0.1", 18732), H).serve_forever()
-          ' &
-          sleep 2
-          f="flatpak run --user org.chromium.Chromium"
-          fp() { timeout 60 dbus-run-session -- xvfb-run -a $f --headless --no-first-run "$@"; }
-          udd=$HOME/.var/app/org.chromium.Chromium/config/chromium
-          shown() { fp --user-data-dir="$udd" --dump-dom http://127.0.0.1:18732/ 2>/dev/null | grep -c ok; }
-          echo "no policy -> cookie page shown: $(shown)"
-          ls "$udd/Default" | head -5
-          ./ssoxy-cookies cookies http://127.0.0.1:18732/ --browser chromium 2>&1; echo "exit $?"
-          ./ssoxy-extension install --browser chromium
           ext=~/.var/app/org.chromium.Chromium/labext; cp -r ~/.local/share/ssoxy/extension "$ext"
+          python3 - "$ext/manifest.json" <<'EOF'
+          import json, sys
+          m = json.load(open(sys.argv[1])); m["host_permissions"] = ["http://127.0.0.1/*"]
+          json.dump(m, open(sys.argv[1], "w"))
+          EOF
           xp=/var/lib/flatpak/extension/org.chromium.Chromium.Extension.system-policies/x86_64
           sudo mkdir -p "$xp" /etc/chromium-browser/policies/managed /etc/chromium-browser/native-messaging-hosts && sudo ln -sfn /etc/chromium-browser "$xp/1"
-          host=~/.var/app/org.chromium.Chromium/nmhost.sh
-          for loc in "$udd/NativeMessagingHosts" "$HOME/.config/chromium/NativeMessagingHosts" /etc/chromium-browser/native-messaging-hosts; do
-            marker=$HOME/.var/app/org.chromium.Chromium/nm-ran-$(echo "$loc" | tr / _)
-            {
-              echo '#!/bin/sh'
-              echo "{ id -un; test -e /.flatpak-info && echo in-sandbox; echo \"XDG_RUNTIME_DIR=\$XDG_RUNTIME_DIR\"; ls -a \"\$XDG_RUNTIME_DIR\"; } > $marker 2>&1"
-              echo 'sleep 5'
-            } > "$host"
-            chmod +x "$host"
-            sudo mkdir -p "$loc"; rm -f ~/.config/chromium/NativeMessagingHosts/*.json
-            echo '{"name": "io.github.felipecrs.ssoxy", "description": "lab", "path": "'"$host"'", "type": "stdio", "allowed_origins": ["chrome-extension://mgdfnbnppokoknjioeopghebffgomfjk/"]}' | sudo tee "$loc/io.github.felipecrs.ssoxy.json" > /dev/null
-            fp --user-data-dir="$HOME/.var/app/org.chromium.Chromium/p-$RANDOM" --load-extension="$ext" about:blank > fp.log 2>&1
-            echo "host manifest in $loc -> marker:"; cat "$marker" 2>&1; grep -i -E 'native|host' fp.log | head -5
-            sudo rm "$loc/io.github.felipecrs.ssoxy.json"
-          done
-          echo "host's own runtime dir: $XDG_RUNTIME_DIR"; ls -a "$XDG_RUNTIME_DIR"
-          for d in /etc/chromium/policies/managed /etc/chromium-browser/policies/managed; do
-            sudo mkdir -p "$d"; echo '{"URLBlocklist": ["http://127.0.0.1:18732/*"]}' | sudo tee "$d/lab.json" > /dev/null
-            echo "URLBlocklist in $d -> cookie page shown: $(shown)"
-            sudo rm "$d/lab.json"
-          done
+          echo '{"URLBlocklist": ["http://127.0.0.1:18732/*"]}' | sudo tee /etc/chromium-browser/policies/managed/lab.json > /dev/null
+          flatpak run --user --command=sh org.chromium.Chromium -c 'ls -laR /app/chromium/extensions /app/chromium/policies 2>&1 | head -40; grep -r . /app/chromium/policies/managed /app/chromium/extensions/policies/managed 2>&1 | head'
+          echo "URLBlocklist via the extension point -> cookie page shown: $(shown)"
+          xp2=/var/lib/flatpak/extension/org.chromium.Chromium.Policy.system-policies/x86_64
+          sudo mkdir -p "$xp2" && sudo ln -sfn /etc/chromium-browser "$xp2/1"
+          echo "URLBlocklist via the legacy Policy point too -> cookie page shown: $(shown)"
+          sudo rm -rf /etc/chromium-browser/policies/managed/lab.json "$xp2"
+          mf=~/.config/chromium/NativeMessagingHosts/io.github.felipecrs.ssoxy.json; cat "$mf"
+          try() {
+            echo "== real host, $1"
+            pkill -f org.chromium.Chromium; sleep 2
+            (timeout 90 dbus-run-session -- xvfb-run -a $f --headless --no-first-run --user-data-dir="$udd" --load-extension="$ext" about:blank > fp-real.log 2>&1 &)
+            sleep 15
+            find /run/user/$(id -u) "$HOME/.cache" "$HOME/.var" -name 'host*.sock' 2>/dev/null
+            pgrep -af 'ssoxy-extension' | head -3
+            timeout 60 ./ssoxy-extension run http://127.0.0.1:18732/ --no-open -- true 2>&1 | tail -5; echo "run exit ${PIPESTATUS[0]}"
+            grep -i -E 'native|ssoxy' fp-real.log | head -5
+          }
+          mkdir -p "$udd/NativeMessagingHosts" && cp "$mf" "$udd/NativeMessagingHosts/"
+          try "manifest in the flatpak's own profile"
+          SSOXY_ENDPOINT=$HOME/.cache/ssoxy-lab/host.sock try "manifest in the flatpak's own profile, SSOXY_ENDPOINT in home"
+          rm "$udd/NativeMessagingHosts/io.github.felipecrs.ssoxy.json"
+          sudo cp "$mf" /etc/chromium-browser/native-messaging-hosts/
+          SSOXY_ENDPOINT=$HOME/.cache/ssoxy-lab/host.sock try "manifest from the extension point, SSOXY_ENDPOINT in home"
+          pkill -f org.chromium.Chromium
