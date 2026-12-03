@@ -9,8 +9,8 @@ use crate::config::BrowserKind;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
-/// One browser's mandatory platform policies. Machine policies win over the user's, as they do in
-/// the browser.
+/// One browser's mandatory platform policies. Where the machine and the user both set one, the
+/// browser's choice wins: the machine's on Windows, the user's on macOS.
 #[derive(Debug, Default)]
 pub struct Policies(Map<String, Value>);
 
@@ -28,9 +28,14 @@ impl Policies {
             return Self::default();
         };
         let mut all = Map::new();
-        // User policies first, so the machine's replace them.
+        // Each platform lists its sources lowest precedence first.
         for layer in platform::read(place) {
             all.extend(layer);
+        }
+        if cfg!(not(any(windows, target_os = "macos"))) && browser == BrowserKind::Chromium {
+            for layer in SNAP_CHROMIUM.iter().flat_map(|dir| platform::read(dir)) {
+                all.extend(layer);
+            }
         }
         Self(all)
     }
@@ -107,6 +112,34 @@ pub fn place(browser: BrowserKind) -> Option<&'static str> {
     } else {
         linux
     })
+}
+
+/// Where the Chromium snap reads policies, instead of `/etc/chromium/policies/managed`: checked with
+/// Chromium 158 from the Snap Store on Ubuntu 26.04, where a policy in either applied and one in
+/// `/etc/chromium` did not.
+const SNAP_CHROMIUM: [&str; 2] = [
+    "/etc/chromium-browser/policies/managed",
+    "/var/snap/chromium/current/policies/managed",
+];
+
+/// Whether Chrome is enrolled in Chrome Enterprise Core, whose policies come from Google's Admin
+/// console and show only on `chrome://policy`. IT enrolls it with a token in the
+/// `CloudManagementEnrollmentToken` policy or, on macOS and Linux, in a file
+/// ([Google](https://support.google.com/chrome/a/answer/9301891)). The Edge management service
+/// needs no token, only a work account signed in to Edge, so ssoxy can't tell for Edge.
+pub fn cloud_enrolled(browser: BrowserKind) -> bool {
+    if browser != BrowserKind::Chrome {
+        return false;
+    }
+    let file = if cfg!(target_os = "macos") {
+        "/Library/Google/Chrome/CloudManagementEnrollmentToken"
+    } else {
+        "/etc/opt/chrome/policies/enrollment/CloudManagementEnrollmentToken"
+    };
+    Policies::read(browser)
+        .get("CloudManagementEnrollmentToken")
+        .is_some()
+        || (!cfg!(windows) && std::path::Path::new(file).exists())
 }
 
 /// The directory the `UserDataDir` policy gives `browser`'s profiles, if it sets one. Browsers read
@@ -269,13 +302,15 @@ mod platform {
 
     /// Managed preferences: an MDM profile installs them for the device in `/Library/Managed
     /// Preferences` and for one user in a folder named after them in it. Values the user writes with
-    /// `defaults` are not policies.
+    /// `defaults` are not policies. The browser reads them with `CFPreferencesCopyAppValue`, which
+    /// gives the user's value over the machine's (checked on a hosted macOS 26 runner), so the
+    /// user's file comes last.
     pub(super) fn read(domain: &str) -> [Map<String, Value>; 2] {
         let dir = std::path::Path::new("/Library/Managed Preferences");
         let file = format!("{domain}.plist");
         [
-            user().map(|u| dir.join(u).join(&file)),
             Some(dir.join(&file)),
+            user().map(|u| dir.join(u).join(&file)),
         ]
         .map(|p| p.map(|p| plist(&p)).unwrap_or_default())
     }

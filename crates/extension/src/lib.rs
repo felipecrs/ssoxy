@@ -261,11 +261,19 @@ fn not_connected(e: io::Error) -> anyhow::Error {
         );
     }
     let gone = gone.iter().map(|g| format!(". Also, {g}"));
+    let cloud = registered
+        .iter()
+        .any(|r| ssoxy_core::policy::cloud_enrolled(r.browser.kind()))
+        .then_some(
+            ". Chrome is enrolled in Chrome Enterprise Core, whose policies ssoxy can't read: \
+             chrome://policy lists them",
+        );
     NotReady(format!(
         "could not reach the ssoxy browser extension{at} ({e}). Start the browser that has the \
          ssoxy extension. If it is already running, click the extension's icon: it reconnects and \
-         shows what went wrong{}",
-        gone.collect::<String>()
+         shows what went wrong{}{}",
+        gone.collect::<String>(),
+        cloud.unwrap_or_default()
     ))
     .into()
 }

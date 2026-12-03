@@ -69,21 +69,45 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
           mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
+      - if: runner.os != 'Linux'
+        run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
       # The policy tests, one policy at a time, so the run above and each test see only their own.
-      # Google Chrome reads machine policies from this directory at every start
-      # (https://www.chromium.org/administrators/linux-quick-start/). `--tests` builds what the run
-      # above built, minus the doctests.
+      # Google Chrome reads machine policies at every start from this directory on Linux
+      # (https://www.chromium.org/administrators/linux-quick-start/) and from managed preferences on
+      # macOS (https://www.chromium.org/administrators/mac-quick-start/), for the machine or for one
+      # user. `--tests` builds what the run above built, minus the doctests.
       - name: Test the enterprise policies
-        if: runner.os == 'Linux'
-        timeout-minutes: 10
+        if: runner.os != 'Windows'
+        timeout-minutes: 15
         shell: bash
         run: |
-          dir=/etc/opt/chrome/policies/managed
-          sudo mkdir -p "$dir"
+          bin=target/debug/ssoxy-extension
+          if [ "$RUNNER_OS" = Linux ]; then
+            dir=/etc/opt/chrome/policies/managed
+            system=/etc/opt/chrome/native-messaging-hosts
+            enrollment=/etc/opt/chrome/policies/enrollment/CloudManagementEnrollmentToken
+            sudo mkdir -p "$dir"
+            set_policy() { echo "$1" | sudo tee "$dir/ssoxy-test.json"; }
+            clear_policy() { sudo rm "$dir/ssoxy-test.json"; }
+          else
+            prefs='/Library/Managed Preferences'
+            system=/Library/Google/Chrome/NativeMessagingHosts
+            enrollment=/Library/Google/Chrome/CloudManagementEnrollmentToken
+            sudo mkdir -p "$prefs/$USER"
+            # $2 picks the machine's file or the user's (a folder named after them). cfprefsd caches
+            # managed preferences, so restart it after each change.
+            set_policy() {
+              echo "$1" > "$RUNNER_TEMP/policy.json"
+              sudo plutil -convert binary1 -o "$prefs/${2:+$2/}com.google.Chrome.plist" "$RUNNER_TEMP/policy.json"
+              sudo killall cfprefsd || true
+              plutil -p "$prefs/${2:+$2/}com.google.Chrome.plist"
+            }
+            clear_policy() { sudo rm -f "$prefs/com.google.Chrome.plist" "$prefs/$USER/com.google.Chrome.plist"; sudo killall cfprefsd || true; }
+          fi
           with_policy() {
-            echo "$1" | sudo tee "$dir/ssoxy-test.json"
+            set_policy "$1" "$4"
             mise exec -- cargo test --locked --tests -- --include-ignored "$2" | tee "$RUNNER_TEMP/policy.out"
-            sudo rm "$dir/ssoxy-test.json"
+            clear_policy
             # The number of tests of that name ($3): a renamed test must not pass unrun.
             test "$(grep -c "^test $2.* ok$" "$RUNNER_TEMP/policy.out")" -eq "$3"
           }
@@ -91,25 +115,29 @@ jobs:
           with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging 2
           with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools 2
           # The extension's, in ssoxy-extension. Chrome must refuse the unpacked extension even
-          # though the allowlist names it.
-          with_policy '{"ExtensionInstallBlocklist": ["*"], "ExtensionInstallAllowlist": ["mgdfnbnppokoknjioeopghebffgomfjk"]}' \
-            policy_disallowing_unpacked_extensions 1
+          # though the allowlist names it. On macOS this one comes from the user's managed
+          # preferences, which ssoxy reads as well.
+          with_policy '{"ExtensionInstallBlocklist": ["*"], "ExtensionInstallAllowlist": ["mgdfnbnppokoknjioeopghebffgomfjk"]}'             policy_disallowing_unpacked_extensions 1 "${prefs:+$USER}"
           # With only machine-wide hosts allowed, `install` asks for one; once root registers it,
           # the extension reaches ssoxy through it.
-          bin=target/debug/ssoxy-extension
-          echo '{"NativeMessagingUserLevelHosts": false}' | sudo tee "$dir/ssoxy-test.json"
+          set_policy '{"NativeMessagingUserLevelHosts": false}'
           HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" install --browser chrome | tee "$RUNNER_TEMP/install.out"
           grep -F -- '--browser chrome --system' "$RUNNER_TEMP/install.out"
-          sudo rm "$dir/ssoxy-test.json"
+          clear_policy
           sudo "$bin" install --browser chrome --system
           with_policy '{"NativeMessagingUserLevelHosts": false}' policy_disallowing_user_level_hosts 1
           sudo "$bin" uninstall --browser chrome --system
-          test ! -e /etc/opt/chrome/native-messaging-hosts/io.github.felipecrs.ssoxy.json
-      - if: runner.os != 'Linux'
-        run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
+          test ! -e "$system/io.github.felipecrs.ssoxy.json"
+          # A Chrome enrolled in Chrome Enterprise Core also takes policies ssoxy can't read, and
+          # `install` says so. No Chrome starts while this made-up token is in place.
+          sudo mkdir -p "$(dirname "$enrollment")"
+          echo ssoxy-ci-not-a-token | sudo tee "$enrollment"
+          HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" install --browser chrome | tee "$RUNNER_TEMP/install.out"
+          sudo rm "$enrollment"
+          grep -F 'enrolled in Chrome Enterprise Core' "$RUNNER_TEMP/install.out"
       # ssoxy-extension reads the policies Group Policy writes to the registry and an MDM profile
-      # writes to /Library/Managed Preferences. Set some for Edge machine-wide, and `install` must
-      # name each. On macOS, Chrome's UserDataDir policy must move the host manifest with the
+      # writes to /Library/Managed Preferences. Set some for Edge (machine-wide on Windows, for this
+      # user on macOS), and `install` must name each. On macOS, Chrome's UserDataDir policy must move the host manifest with the
       # profiles. After the test run, which refuses to replace an existing setup.
       - name: Test reading enterprise policies (Windows)
         if: runner.os == 'Windows'
@@ -132,13 +160,16 @@ jobs:
         shell: bash
         run: |
           prefs='/Library/Managed Preferences'
-          sudo mkdir -p "$prefs"
+          sudo mkdir -p "$prefs/$USER"
           echo '{"ExtensionDeveloperModeSettings": 1, "NativeMessagingBlocklist": ["*"], "ExtensionSettings": {"*": {"installation_mode": "blocked"}}}' > "$RUNNER_TEMP/edge.json"
-          sudo plutil -convert binary1 -o "$prefs/com.microsoft.Edge.plist" "$RUNNER_TEMP/edge.json"
+          sudo plutil -convert binary1 -o "$prefs/$USER/com.microsoft.Edge.plist" "$RUNNER_TEMP/edge.json"
+          # The machine's value loses to the user's, as CFPreferences, and so Edge, has it.
+          echo '{"ExtensionDeveloperModeSettings": 0}' > "$RUNNER_TEMP/edge-machine.json"
+          sudo plutil -convert binary1 -o "$prefs/com.microsoft.Edge.plist" "$RUNNER_TEMP/edge-machine.json"
           bin=target/debug/ssoxy-extension
           "$bin" install --browser edge | tee "$RUNNER_TEMP/install.out"
           "$bin" uninstall --browser edge
-          sudo rm "$prefs/com.microsoft.Edge.plist"
+          sudo rm "$prefs/$USER/com.microsoft.Edge.plist" "$prefs/com.microsoft.Edge.plist"
           grep -F 'ExtensionDeveloperModeSettings is 1' "$RUNNER_TEMP/install.out"
           grep -F 'NativeMessagingBlocklist contains "*"' "$RUNNER_TEMP/install.out"
           grep -F '"installation_mode": "blocked" for "*"' "$RUNNER_TEMP/install.out"

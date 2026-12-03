@@ -243,6 +243,13 @@ pub fn install(args: HostArgs) -> Result<u8> {
             scheme(args.browser.kind())
         );
     }
+    if ssoxy_core::policy::cloud_enrolled(args.browser.kind()) {
+        println!(
+            "\nChrome is enrolled in Chrome Enterprise Core, so policies from Google's Admin \
+             console apply too, and ssoxy can't read those. If the extension doesn't load or \
+             connect, chrome://policy lists every policy in force."
+        );
+    }
     Ok(0)
 }
 

@@ -1,7 +1,8 @@
 //! The extension under enterprise policies, in a real Chrome on a throwaway profile. Each test needs
 //! its policy set machine-wide, which CI does one policy at a time on Linux
-//! (`/etc/opt/chrome/policies/managed`), so they are ignored and named `policy_disallowing_*`.
-#![cfg(target_os = "linux")]
+//! (`/etc/opt/chrome/policies/managed`) and macOS (`/Library/Managed Preferences`), so they are
+//! ignored and named `policy_disallowing_*`.
+#![cfg(unix)]
 use serde_json::{Value, json};
 use ssoxy_cdp as cdp;
 use ssoxy_core::{config::BrowserKind, testkit as common};
@@ -25,6 +26,15 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
         .stdin(Stdio::null())
         .output()
         .expect("spawn ssoxy-extension")
+}
+
+/// Where `install` writes the extension, with `home` as the home folder.
+fn extension(home: &Path) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/ssoxy/extension")
+    } else {
+        home.join("ssoxy/extension")
+    }
 }
 
 fn text(b: &[u8]) -> String {
@@ -61,8 +71,8 @@ fn policy_disallowing_unpacked_extensions() {
             && said.contains("loads no unpacked extension"),
         "{said}"
     );
-    let mut browser = launch(&home.path().join("google-chrome"));
-    let loaded = load(&mut browser, &home.path().join("ssoxy/extension"));
+    let mut browser = launch(&home.path().join("profile"));
+    let loaded = load(&mut browser, &extension(home.path()));
     browser.close();
     let refused = loaded.expect_err("Chrome loaded the unpacked extension despite the policy");
     eprintln!("Chrome refused it, as install said: {refused:#}");
@@ -74,7 +84,11 @@ fn policy_disallowing_unpacked_extensions() {
 #[test]
 #[ignore = "needs a machine policy and a machine-wide host; CI sets both"]
 fn policy_disallowing_user_level_hosts() {
-    let system = Path::new("/etc/opt/chrome/native-messaging-hosts/io.github.felipecrs.ssoxy.json");
+    let system = Path::new(if cfg!(target_os = "macos") {
+        "/Library/Google/Chrome/NativeMessagingHosts/io.github.felipecrs.ssoxy.json"
+    } else {
+        "/etc/opt/chrome/native-messaging-hosts/io.github.felipecrs.ssoxy.json"
+    });
     assert!(
         system.exists(),
         "run `sudo ssoxy-extension install --browser chrome --system` first"
@@ -86,13 +100,14 @@ fn policy_disallowing_user_level_hosts() {
     unsafe { std::env::set_var("SSOXY_ENDPOINT", &endpoint) };
     let said = install(home.path());
     assert!(!said.contains("NativeMessagingUserLevelHosts"), "{said}");
-    let extension = home.path().join("ssoxy/extension");
+    let extension = extension(home.path());
     let manifest = extension.join("manifest.json");
     let mut m: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
     m["host_permissions"] = json!(["http://127.0.0.1/*"]);
     std::fs::write(&manifest, m.to_string()).unwrap();
 
-    // Not `google-chrome`, where `install` wrote the user's manifest: only the machine's can serve.
+    // Not the default profile, where `install` wrote the user's manifest: only the machine's can
+    // serve.
     let mut browser = launch(&home.path().join("profile"));
     let loaded = load(&mut browser, &extension).unwrap();
     assert_eq!(loaded["id"], EXTENSION_ID);
