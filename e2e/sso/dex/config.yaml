@@ -64,7 +64,6 @@ staticClients:
     redirectURIs:
       - https://grafana-iap.lab.test/oauth2/callback
       - https://argocd-iap.lab.test/oauth2/callback
-      - https://k3s-iap.lab.test/oauth2/callback
       - https://vault.lab.test/oauth2/callback
       - https://vault-mcp.lab.test/oauth2/callback
   # Grafana's own SSO login.

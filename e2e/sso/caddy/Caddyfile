@@ -10,8 +10,7 @@
 # - with a session, the app gets the user's signed identity in x-goog-iap-jwt-assertion;
 # - without one, a browser navigation (GET that accepts text/html, no X-Requested-With) is sent to
 #   the login, and anything else (AJAX, POST, API clients) gets 401.
-# Usage: `import iap <app upstream>` in a *-iap.lab.test site, with an optional block of more
-# reverse_proxy settings.
+# Usage: `import iap <app upstream>` in a *-iap.lab.test site.
 (iap) {
 	handle /oauth2/* {
 		reverse_proxy oauth2-proxy:4180
@@ -34,7 +33,6 @@
 		reverse_proxy {args[0]} {
 			# oauth2-proxy sends the ID token as "Bearer <jwt>"; IAP sends the bare JWT.
 			header_up X-Goog-Iap-Jwt-Assertion "^Bearer " ""
-			{block}
 		}
 	}
 }
@@ -63,18 +61,6 @@ argocd.lab.test {
 argocd-iap.lab.test {
 	tls internal
 	import iap argocd-server:8080
-}
-
-# The Kubernetes API of Argo CD's k3s behind the IAP stand-in, as a cluster's API behind IAP: kubectl
-# brings its own token in Authorization, which the IAP passes on with the session.
-k3s-iap.lab.test {
-	tls internal
-	import iap https://argocd-k3s:6443 {
-		# k3s serves its own self-signed CA, which the lab doesn't hand to Caddy.
-		transport http {
-			tls_insecure_skip_verify
-		}
-	}
 }
 
 # Vault (compose.vault.yaml) behind the IAP stand-in, and the Vault MCP server deployed behind it too.
