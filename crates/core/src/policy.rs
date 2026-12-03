@@ -382,7 +382,6 @@ mod platform {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-
     pub(super) const VARIABLES: [&str; 0] = [];
 
     /// Every file in the directory, in name order, a later file winning, as the browser reads them
