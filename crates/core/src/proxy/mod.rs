@@ -155,12 +155,22 @@ fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
     if !ask::available() || unserved_bridge {
         return false;
     }
-    let held = match login::start(&state.target, state.args.state_dir.as_deref()) {
+    // Taking the site's lock and marking this process's dialog open are one step, so a request
+    // that comes in between waits with the dialog instead of finding the lock held elsewhere.
+    let mut start = login::Start::Elsewhere;
+    state.signing.send_if_modified(|open| {
+        if *open {
+            return false;
+        }
+        start = login::start(&state.target, state.args.state_dir.as_deref());
+        *open = matches!(start, login::Start::Here(_));
+        *open
+    });
+    let held = match start {
         login::Start::Here(held) => held,
         login::Start::Elsewhere => return true,
         login::Start::Skip => return false,
     };
-    state.signing.send_replace(true);
     let state = Arc::clone(state);
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
@@ -1184,40 +1194,55 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn in_a_terminal_a_request_waits_for_the_sign_in_and_goes_again() {
-        crate::ask::tests::answering(&[]);
-        let signed_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (opened, open) = std::sync::mpsc::channel();
-        let site = SignsIn {
-            signed_in: signed_in.clone(),
-            opened: std::sync::Mutex::new(open),
-        };
-        let mut args = {
-            use clap::Parser;
-            #[derive(Parser)]
-            struct Cli {
-                #[command(flatten)]
-                run: RunArgs,
+    #[test]
+    fn in_a_terminal_requests_wait_for_the_sign_in_and_go_again() {
+        // Worker threads, as `run` has: requests that find the session expired together reach
+        // the sign-in lock at once. Dialogs are on for each of them.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .on_thread_start(|| crate::ask::tests::answering(&[]))
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let signed_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (opened, open) = std::sync::mpsc::channel();
+            let site = SignsIn {
+                signed_in: signed_in.clone(),
+                opened: std::sync::Mutex::new(open),
+            };
+            let mut args = {
+                use clap::Parser;
+                #[derive(Parser)]
+                struct Cli {
+                    #[command(flatten)]
+                    run: RunArgs,
+                }
+                Cli::parse_from(["t", "http://app.test", "--env", "T={token}", "--", "x"]).run
+            };
+            let dir = tempfile::tempdir().unwrap();
+            args.state_dir = Some(dir.path().to_owned());
+            args.terminal = true;
+            let proxy = start(&args, site, "s3cret".into()).await.unwrap();
+            let requests: Vec<_> = (0..8)
+                .map(|_| {
+                    tokio::spawn(
+                        client()
+                            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+                            .bearer_auth("s3cret")
+                            .send(),
+                    )
+                })
+                .collect();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let answered = requests.iter().filter(|r| r.is_finished()).count();
+            assert_eq!(answered, 0, "answered while the user signs in");
+            signed_in.store(true, SeqCst);
+            opened.send(()).unwrap();
+            for request in requests {
+                assert_eq!(request.await.unwrap().unwrap().status(), 200);
             }
-            Cli::parse_from(["t", "http://app.test", "--env", "T={token}", "--", "x"]).run
-        };
-        let dir = tempfile::tempdir().unwrap();
-        args.state_dir = Some(dir.path().to_owned());
-        args.terminal = true;
-        let proxy = start(&args, site, "s3cret".into()).await.unwrap();
-        let request = tokio::spawn(
-            client()
-                .get(format!("http://127.0.0.1:{}/data", proxy.port))
-                .bearer_auth("s3cret")
-                .send(),
-        );
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(!request.is_finished(), "answered while the user signs in");
-        signed_in.store(true, SeqCst);
-        opened.send(()).unwrap();
-        let resp = request.await.unwrap().unwrap();
-        assert_eq!(resp.status(), 200);
+        });
     }
 
     #[tokio::test]
