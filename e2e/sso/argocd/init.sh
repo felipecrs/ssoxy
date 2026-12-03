@@ -116,4 +116,7 @@ spec:
     server: https://kubernetes.default.svc
     namespace: default
 EOF
+# The lab's kubectl user (tokens.csv) may read what the API holds, through k3s-iap.lab.test.
+kubectl create clusterrolebinding lab-kubectl-view --clusterrole=view --user=lab-kubectl \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 echo "argocd-init: done"

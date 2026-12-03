@@ -27,7 +27,7 @@ services:
   caddy:
     networks:
       default:
-        aliases: [argocd.lab.test, argocd-iap.lab.test]
+        aliases: [argocd.lab.test, argocd-iap.lab.test, k3s-iap.lab.test]
 
   argocd-k3s:
     image: rancher/k3s:v1.37.3-k3s1@sha256:80bfd663457d6bab8f12c97a6023bd681ceca2a3e9de8279e995665a33a2b956
@@ -44,12 +44,15 @@ services:
       - --tls-san=argocd-k3s
       - --write-kubeconfig=/kube/k3s.yaml
       - --write-kubeconfig-mode=644
+      # The lab's kubectl user and its fixed token (argocd/tokens.csv), as a user's own token.
+      - --kube-apiserver-arg=token-auth-file=/argocd/tokens.csv
     tmpfs: [/run, /var/run]
     environment:
       # The Go runtime collects harder near this, well under mem_limit.
       GOMEMLIMIT: 384MiB
     volumes:
       - argocd-kube:/kube
+      - ./argocd:/argocd:ro
     # It peaked at 466 MiB in a run of the default scenarios.
     mem_limit: 640m
     cpus: 1
@@ -100,6 +103,9 @@ services:
 
   # Runs Argo CD's scenarios, and starts only what they use: without the Grafanas.
   client:
+    build:
+      # With kubectl (client/Dockerfile).
+      target: argocd
     environment:
       SSOXY_LAB: argocd
     depends_on: !override

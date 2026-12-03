@@ -15,6 +15,7 @@ const USER = { login: 'lab@lab.test', password: 'password' }; // dex/config.yaml
 const LONG_USER = { login: 'long@lab.test', password: 'password' };
 const ROTATION_SECS = 120; // GF_AUTH_TOKEN_ROTATION_INTERVAL_MINUTES in compose.yaml
 const ARGOCD_APP = 'guestbook'; // argocd/init.sh
+const K3S_TOKEN = 'lab-kubectl-token'; // argocd/tokens.csv
 
 /** What a command gets for `url` through ssoxy: `{url}`, the proxy, with the site's path. */
 const proxied = (url) => `{url}${new URL(url).pathname.replace(/\/$/, '')}`;
@@ -73,6 +74,12 @@ const VAULT_MCP = {
   ssoxy: (site) => ['mcp', `${site.url}/mcp`, '--browser', 'chromium'],
 };
 
+/**
+ * An app the user signs in to only at the IAP stand-in, whose command brings its own token: logged in
+ * once oauth2-proxy takes the session.
+ */
+const IAP_ONLY = { loggedIn: async (page, site) => (await page.status(`${site.url}/oauth2/auth`)) === 202 };
+
 const SITES = {
   // Grafana behind the IAP stand-in: the session is the proxy's cookie.
   iap: {
@@ -101,6 +108,14 @@ const SITES = {
     iap: '__Host-GCP_IAP_AUTH_TOKEN_LAB',
     signIn: argocdForm,
   },
+  // The same Argo CD, signed in to the IAP only: argocd-mcp brings Argo CD's own token.
+  'argocd-iap-own-token': {
+    app: { ...ARGOCD, ...IAP_ONLY },
+    url: 'https://argocd-iap.lab.test',
+    session: '__Host-GCP_IAP_AUTH_TOKEN_LAB',
+  },
+  // The Kubernetes API of Argo CD's k3s behind the IAP stand-in: kubectl brings its own token.
+  'k3s-iap': { app: IAP_ONLY, url: 'https://k3s-iap.lab.test', session: '__Host-GCP_IAP_AUTH_TOKEN_LAB' },
   // Vault behind the IAP stand-in: the session is the proxy's cookie, and Vault's token the client's.
   vault: { app: VAULT, url: 'https://vault.lab.test', session: '__Host-GCP_IAP_AUTH_TOKEN_LAB', logout: '/oauth2/sign_out' },
   'vault-mcp': {
@@ -342,13 +357,13 @@ async function waitOnDisk(site, timeout = 90_000) {
 
 /**
  * Starts the site's MCP server through `ssoxy-cookies run <site>` (or the app's own ssoxy command), as
- * an MCP host would, over stdio.
+ * an MCP host would, over stdio, with `env` added to the host's environment.
  */
-async function appMcp(site) {
+async function appMcp(site, env = {}) {
   const transport = new StdioClientTransport({
     command: 'ssoxy-cookies',
     args: site.app.ssoxy?.(site) ?? ['run', site.url, '--browser', 'chromium', ...site.app.mcp(site.url)],
-    env: { ...process.env },
+    env: { ...process.env, ...env },
     stderr: 'pipe',
   });
   let stderr = '';
@@ -468,6 +483,7 @@ async function useArgocdTools(mcp) {
     `the sync ended ${state?.phase ?? 'never'} (started ${state?.startedAt}): ${state?.message}`,
   );
   log(`  list_applications and get_application returned the lab data; the sync ${user} started succeeded`);
+  return { user };
 }
 
 /**
@@ -897,6 +913,127 @@ async function vaultNoAuthorization(site) {
   return out;
 }
 
+// --- The command's own Authorization (docs/adr/0013-proxy-authorization.md) ----------------------
+
+/**
+ * mcp-grafana with a service account token of its own, against Grafana's SSO login: ssoxy's token goes
+ * in Proxy-Authorization through GRAFANA_EXTRA_HEADERS, and the service account's in Authorization.
+ * Grafana checks a token before the session, so the annotation must name the service account, not the
+ * lab user the session belongs to. Without ssoxy's token, ssoxy must refuse the call.
+ */
+async function grafanaOwnToken(site) {
+  const page = await browser.page();
+  await login(page, site);
+  await waitOnDisk(site);
+  // As the built-in admin over the internal port, as a Grafana admin would hand one out.
+  const admin = { Authorization: `Basic ${btoa('admin:admin')}`, 'Content-Type': 'application/json' };
+  const api = (path, body) =>
+    fetch(`http://grafana:3000/grafana/api${path}`, { method: 'POST', headers: admin, body: JSON.stringify(body) }).then((r) => r.json());
+  const account = await api('/serviceaccounts', { name: `ssoxy-lab-${Date.now()}`, role: 'Editor' });
+  const { key } = await api(`/serviceaccounts/${account.id}/tokens`, { name: 'lab' });
+  check(account.login && key, `no service account token: ${JSON.stringify(account)}`);
+  const own = { GRAFANA_SERVICE_ACCOUNT_TOKEN: key };
+  const headers = 'GRAFANA_EXTRA_HEADERS={"Proxy-Authorization":"Bearer {token}"}';
+  const grafana = (extra) => ({ ...site, app: { ...GRAFANA, mcp: (url) => ['--env', `GRAFANA_URL=${proxied(url)}`, ...extra, '--', 'mcp-grafana'] } });
+
+  const mcp = await appMcp(grafana(['--env', headers]), own);
+  try {
+    const text = `ssoxy lab own token ${Date.now()}`;
+    const created = await mcp.call('create_annotation', { text, tags: ['ssoxy-own-token'] });
+    check(created.ok, `create_annotation: ${created.text}`);
+    const got = await mcp.call('get_annotations', { tags: ['ssoxy-own-token'] });
+    const mine = json(got.text)?.find?.((a) => a.text === text) ?? json(got.text)?.annotations?.find?.((a) => a.text === text);
+    check(got.ok && mine, `get_annotations: ${got.text.slice(0, 300)}`);
+    check(mine.login === account.login, `the annotation names ${mine.login}, not the service account ${account.login}`);
+    log(`  mcp-grafana's annotation names its service account, ${mine.login}`);
+  } finally {
+    await mcp.close();
+  }
+  const refused = await appMcp(grafana(UNREAD_TOKEN), own);
+  try {
+    const r = await refused.call('search_dashboards', { query: 'SSO lab' });
+    log(`  without ssoxy's token: ${r.text.slice(0, 200).replaceAll('\n', ' ')}`);
+    check(!r.ok && r.text.includes('missing or wrong token'), `search_dashboards without ssoxy's token: ${r.text.slice(0, 300)}`);
+  } finally {
+    await refused.close();
+  }
+  return { serviceAccount: account.login };
+}
+
+/**
+ * argocd-mcp against Argo CD behind the IAP stand-in, signed in to the IAP only, with the local admin's
+ * token of its own: ssoxy is its HTTP proxy through {proxy}, which Node's fetch takes with
+ * NODE_USE_ENV_PROXY, and it reaches the site at http://. The sync must name the admin, since the
+ * browser holds no Argo CD session.
+ */
+async function argocdOwnToken(site) {
+  const page = await browser.page();
+  await login(page, site);
+  await waitOnDisk(site);
+  const session = await fetch('https://argocd.lab.test/api/v1/session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'password' }),
+  }).then((r) => r.json());
+  check(session.token, `no Argo CD token: ${JSON.stringify(session)}`);
+  const host = new URL(site.url).host;
+  const app = {
+    ...ARGOCD,
+    mcp: () => ['--env', 'HTTP_PROXY={proxy}', '--env', 'NODE_USE_ENV_PROXY=1', '--env', `ARGOCD_BASE_URL=http://${host}`, '--', 'argocd-mcp', 'stdio'],
+  };
+  const mcp = await appMcp({ ...site, app }, { ARGOCD_API_TOKEN: session.token });
+  try {
+    const { user } = await useArgocdTools(mcp);
+    check(user === 'admin', `the sync names ${user}, not admin, whose token argocd-mcp sent`);
+  } finally {
+    await mcp.close();
+  }
+  return { user: 'admin' };
+}
+
+/**
+ * kubectl against k3s behind the IAP stand-in, signed in to the IAP only, with a kubeconfig holding its
+ * own token: ssoxy is its HTTP proxy through {proxy}, and `--server` names the site's http:// URL. The
+ * API must see the lab's kubectl user, pass on its own 403, and ssoxy must refuse kubectl without its
+ * token.
+ */
+async function kubectlIap(site) {
+  const page = await browser.page();
+  await login(page, site);
+  await waitOnDisk(site);
+  const kubeconfig = '/tmp/kubeconfig-ssoxy-lab';
+  await writeFile(
+    kubeconfig,
+    JSON.stringify({
+      apiVersion: 'v1',
+      kind: 'Config',
+      clusters: [{ name: 'lab', cluster: { server: site.url } }],
+      users: [{ name: 'lab', user: { token: K3S_TOKEN } }],
+      contexts: [{ name: 'lab', context: { cluster: 'lab', user: 'lab' } }],
+      'current-context': 'lab',
+    }),
+  );
+  const server = `http://${new URL(site.url).host}`;
+  const kubectl = (env, ...args) =>
+    ssoxyRun(site, ['--env', `KUBECONFIG=${kubeconfig}`, ...env], ['kubectl', '--server', server, ...args]);
+  const proxy = ['--env', 'HTTP_PROXY={proxy}'];
+
+  const whoami = await kubectl(proxy, 'auth', 'whoami', '-o', 'jsonpath={.status.userInfo.username}');
+  check(whoami.code === 0 && whoami.stdout.trim() === 'lab-kubectl', `kubectl auth whoami: ${outcome(whoami)}`);
+  const cm = await kubectl(proxy, 'get', 'configmap', 'argocd-cm', '-n', 'argocd', '-o', 'jsonpath={.data.url}');
+  check(cm.code === 0 && cm.stdout.trim() === 'https://argocd.lab.test', `kubectl get configmap: ${outcome(cm)}`);
+  log('  kubectl auth whoami is lab-kubectl, and kubectl get configmap read the lab data');
+  const denied = await kubectl(proxy, 'get', 'secrets', '-n', 'argocd');
+  log(`  a read its RBAC denies: ${outcome(denied)}`);
+  check(denied.code !== 0 && /forbidden/i.test(denied.stderr), `kubectl get secrets: ${outcome(denied)}`);
+  check(!/expired: log in/.test(denied.stderr), "ssoxy took the API's 403 for an expired session");
+  // ssoxy's URL as the proxy, without its token.
+  const refused = await kubectl(['--env', 'HTTP_PROXY={url}', ...UNREAD_TOKEN], 'auth', 'whoami');
+  log(`  without ssoxy's token: ${outcome(refused)}`);
+  check(refused.code !== 0 && refused.stderr.includes('missing or wrong token'), `kubectl without ssoxy's token: ${outcome(refused)}`);
+  return { denied: outcome(denied), refused: outcome(refused) };
+}
+
 // Each scenario belongs to one lab: the Grafanas' (compose.yaml), Argo CD's (compose.argocd.yaml) or
 // Vault's (compose.vault.yaml).
 const SCENARIOS = {
@@ -906,11 +1043,14 @@ const SCENARIOS = {
   // Slow: each waits out Grafana's 2-minute rotation interval at least twice.
   'sso-rotation-browser-closed': { app: GRAFANA, slow: true, run: () => rotationBrowserClosed(SITES.sso) },
   'sso-rotation-browser-open': { app: GRAFANA, slow: true, run: () => rotationBrowserOpen(SITES.sso) },
+  'sso-own-token': { app: GRAFANA, run: () => grafanaOwnToken(SITES.sso) },
   argocd: { app: ARGOCD, run: () => toolsAndExpiry(SITES.argocd) },
   // argocd-sso and argocd-session-cookies run only when named: argocd-split-token covers the Dex login,
   // and session-cookies a session-only cookie like argocd.token.
   'argocd-sso': { app: ARGOCD, slow: true, run: () => tools(SITES['argocd-sso']) },
   'argocd-iap': { app: ARGOCD, run: () => tools(SITES['argocd-iap']) },
+  'argocd-iap-own-token': { app: ARGOCD, run: () => argocdOwnToken(SITES['argocd-iap-own-token']) },
+  'kubectl-iap': { app: ARGOCD, run: () => kubectlIap(SITES['k3s-iap']) },
   'argocd-split-token': {
     app: ARGOCD,
     run: async () => {
@@ -946,6 +1086,8 @@ async function ready(url, ok, headers = {}) {
 async function waitForArgocd() {
   await ready('https://dex.lab.test/dex/.well-known/openid-configuration', (s) => s === 200);
   await ready('https://argocd.lab.test/api/version', (s) => s === 200);
+  // The IAP stand-in answers before k3s does.
+  await ready('https://k3s-iap.lab.test/version', (s) => s === 401);
 }
 
 async function waitForVault() {

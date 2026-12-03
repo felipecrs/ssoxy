@@ -20,3 +20,8 @@ ENTRYPOINT ["sh", "/lab/entrypoint.sh"]
 FROM lab AS vault
 COPY --from=hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6 /bin/vault /usr/local/bin/vault
 COPY --from=hashicorp/vault-mcp-server:0.2.0@sha256:e4e8df2fb7d27f12c5cb8d1c5b37663a9569ad5ce0047fa0281c56a1769222aa /bin/vault-mcp-server /usr/local/bin/vault-mcp-server
+
+# Argo CD's lab (../compose.argocd.yaml) adds kubectl, for its k3s behind the IAP stand-in: the k3s
+# binary the lab runs already, which is kubectl when called by that name.
+FROM lab AS argocd
+COPY --from=rancher/k3s:v1.37.3-k3s1@sha256:80bfd663457d6bab8f12c97a6023bd681ceca2a3e9de8279e995665a33a2b956 /bin/k3s /usr/local/bin/kubectl
