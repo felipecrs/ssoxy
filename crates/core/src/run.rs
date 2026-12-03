@@ -26,10 +26,17 @@ const STOP_GRACE: Duration = Duration::from_millis(900);
 /// bits, such as an NTSTATUS after a crash. [`exit`] passes it on whole.
 static WIDE_CODE: OnceLock<i32> = OnceLock::new();
 
+/// Set when the command died of a Ctrl-C in ssoxy's terminal; one that caught it and exited keeps
+/// its code. Unix only: on Windows every process on the console gets the Ctrl-C, the shell too, so
+/// no shell reads it from an exit status.
+#[cfg(unix)]
+static INTERRUPTED: OnceLock<()> = OnceLock::new();
+
 /// A method binary's exit: the command's own code, or for an error the message on stderr and 70. The
 /// error's first line also goes to the desktop when notifications are on, since an MCP host hides
 /// stderr and the user would otherwise not learn why their server stopped. Either way it first lets
-/// the notifications still pending reach the desktop (see [`notify::flush`]).
+/// the notifications still pending reach the desktop (see [`notify::flush`]). When the command died
+/// of a terminal's Ctrl-C ([`INTERRUPTED`]), ssoxy then dies of SIGINT itself.
 pub fn exit(result: Result<u8>) -> ExitCode {
     let code = match result {
         Ok(code) => code,
@@ -40,6 +47,17 @@ pub fn exit(result: Result<u8>) -> ExitCode {
         }
     };
     notify::flush();
+    // A shell running ssoxy stops its script only if ssoxy dies of the SIGINT too; an exit status
+    // tells it the command handled the Ctrl-C (bash's "wait and cooperative exit").
+    #[cfg(unix)]
+    if INTERRUPTED.get().is_some() {
+        // SAFETY: plain calls with no pointers. raise(3) delivers the signal to this thread before
+        // it returns, and its default action ends the process.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::raise(libc::SIGINT);
+        }
+    }
     match WIDE_CODE.get() {
         // 1 is what [`exit_code`] returned in its place.
         Some(&wide) if code == 1 => std::process::exit(wide),
@@ -258,6 +276,13 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     // The child exited on its own: on Windows ssoxy only ever waits for it (see `stop`).
     #[cfg(windows)]
     job.release();
+    // Checked here, not in `stop`: the command can die of the Ctrl-C before ssoxy takes it.
+    #[cfg(unix)]
+    if std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGINT)
+        && from_terminal(libc::SIGINT)
+    {
+        let _ = INTERRUPTED.set(());
+    }
     Ok(exit_code(status))
 }
 

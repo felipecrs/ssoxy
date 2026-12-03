@@ -453,6 +453,20 @@ fn ctrl_c_in_a_terminal_lets_the_command_clean_up() {
     assert_eq!(status.code(), Some(3));
 }
 
+/// When Ctrl-C in ssoxy's terminal ends the command, ssoxy ends by SIGINT too, so that the shell
+/// running it stops its script or loop there, as it would without ssoxy.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_in_a_terminal_that_ends_the_command_ends_ssoxy_too() {
+    use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
+    let up = common::start();
+    let (mut ssoxy, mut terminal, _lines) = in_a_terminal(&up, ":");
+    terminal.write_all(b"\x03").unwrap();
+    let (status, _) = exits_within_10s(&mut ssoxy, "Ctrl-C");
+    assert_eq!(status.signal(), Some(libc::SIGINT), "ssoxy {status}");
+}
+
 /// A SIGTERM still stops ssoxy while it waits for the command after a Ctrl-C, as an MCP host that
 /// sends one expects: ssoxy passes it on and kills the command 0.9 s later.
 #[cfg(unix)]

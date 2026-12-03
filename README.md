@@ -506,18 +506,21 @@ without starting anything.
 | Code | Meaning |
 |------|---------|
 | the command's own code | the command exited on its own (on Windows, all 32 bits of it) |
-| `128` + signal number | the command was killed by a signal (Linux and macOS) |
+| `128` + signal number | the command was killed by a signal (Linux and macOS); after a Ctrl-C that kills it, ssoxy dies of `SIGINT` instead (see below), which shells show as `130` |
 | `70` | ssoxy failed before or while running the command (details on stderr) |
 | `2` | the arguments to ssoxy are wrong (usage on stderr) |
 
 To stop, ssoxy passes `SIGTERM` on to the command, as MCP hosts send it, and kills the command if
 it is still running 0.9 seconds later, before the host's own kill 1 or 2 seconds after its
 `SIGTERM`. Ctrl-C in a terminal reaches the command too, and ssoxy waits for it to finish, however
-long its cleanup takes. A `SIGINT` from elsewhere it passes on as it does `SIGTERM` when it is not
-in a terminal's foreground, as under an MCP host; in the foreground ssoxy can't tell one from a
-Ctrl-C, so it waits. If ssoxy itself is killed, the command ends with it on Windows (with anything
-it started) and on Linux; on macOS it keeps running. What the command leaves running when it ends
-on its own, such as a browser it opened to log in, keeps running, as it would without ssoxy.
+long its cleanup takes. If the command dies of the Ctrl-C, ssoxy then dies of `SIGINT` too on Linux
+and macOS, so the shell stops a script or loop that runs it, as it would without ssoxy; a command
+that catches the Ctrl-C and exits keeps its exit code. A `SIGINT` from elsewhere it passes on as it
+does `SIGTERM` when it is not in a terminal's foreground, as under an MCP host; in the foreground
+ssoxy can't tell one from a Ctrl-C, so it waits. If ssoxy itself is killed, the command ends with it
+on Windows (with anything it started) and on Linux; on macOS it keeps running. What the command
+leaves running when it ends on its own, such as a browser it opened to log in, keeps running, as it
+would without ssoxy.
 
 ## Install
 
