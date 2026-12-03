@@ -30,8 +30,9 @@ pub struct SourceArgs {
     /// Browser to read cookies from. ssoxy reads only this browser.
     #[arg(long, value_enum)]
     pub browser: Browser,
-    /// Profile to read, by directory name ("Default", "Profile 2") or full path. Needed when
-    /// more than one profile of the browser has cookies for the target.
+    /// Profile to read, by directory name ("Default", "Profile 2"), profile name or full path.
+    /// Without it, ssoxy reads the profile Firefox opens, or every profile of another browser,
+    /// which then needs exactly one with cookies for the target.
     #[arg(long)]
     pub profile: Option<String>,
 }

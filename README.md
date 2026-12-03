@@ -93,8 +93,9 @@ still missing. An MCP host then lists the server as connected instead of failed:
 little time to start (Claude Code 30 seconds), often less than a login through SSO takes. Some
 methods need one more step after the login, which the dialog names:
 
-- `ssoxy-cookies` on Windows: quit the browser, since ssoxy can read its cookies only while it is
-  closed (see [Supported browsers](#supported-browsers)).
+- `ssoxy-cookies` on Windows with a Chromium-based browser: quit the browser, since ssoxy can read
+  its cookies only while it is closed (see [Supported browsers](#supported-browsers)). Firefox can
+  stay open.
 - `ssoxy-devtools --devtools dedicated`: close the window ssoxy opened, since ssoxy can read that
   profile only while nothing else has it open.
 - `ssoxy-capture` and `ssoxy-browser` stop instead of starting logged out where no dialog can show
@@ -115,8 +116,8 @@ ssoxy-cookies cookies https://app.example.org --browser chrome
 Wikipedia's API accepts the session cookie of a logged-in user, and anyone can create an
 account, so it is a quick way to check that ssoxy works.
 
-1. Log in at <https://en.wikipedia.org> in your browser. On Windows, quit the browser
-   afterwards (see [Supported browsers](#supported-browsers)).
+1. Log in at <https://en.wikipedia.org> in your browser. On Windows, quit a Chromium-based
+   browser afterwards (see [Supported browsers](#supported-browsers)).
 2. Ask the API who you are. curl 8.3 or later can read the token from the environment:
 
    ```sh
@@ -269,9 +270,9 @@ what you type after `teamcity` as you typed it. After `--`, give the command whe
 name, such as `-- mise x github:JetBrains/teamcity-cli -- teamcity` to have mise fetch it.
 
 Every call of a shimmed tool reads your session again, so the method must read it without asking
-you: `ssoxy-extension`, or `ssoxy-cookies` where it can read the browser's store (on Windows only
-while the browser is closed, and on macOS only with Always Allow, see
-[Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`. The others ask
+you: `ssoxy-extension`, or `ssoxy-cookies` where it can read the browser's store (always with
+Firefox; with a Chromium-based browser, on Windows only while it is closed and on macOS only with
+Always Allow, see [Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`. The others ask
 you or take the keyboard on every run, so they can't make shims.
 
 - `shim list` shows what each shim runs and what stops it from working; `shim remove <name>`
@@ -316,7 +317,10 @@ the next read or request after the login has it. ssoxy-cookies reads the cookie 
 where a Chromium-based browser writes a change
 [30 seconds later](https://github.com/chromium/chromium/blob/c34b04e4fd834e5abbfe57bd879315ea3d5e01e5/net/extras/sqlite/sqlite_persistent_cookie_store.cc#L1239-L1242)
 (at once only when 512 changes are waiting): in [the SSO lab](docs/e2e-tests.md#the-sso-lab), the
-first call that worked came 24 to 30 seconds after the login. ssoxy-devtools and ssoxy-capture see
+first call that worked came 24 to 30 seconds after the login. Firefox writes a persistent cookie at
+once, and a session-only one with its session store, at most
+[every 15 seconds](https://github.com/mozilla-firefox/firefox/blob/ee23a38e85184f2c37c9f1ee1e2372f8221ba565/modules/libpref/init/StaticPrefList.yaml#L2090-L2092):
+in ssoxy's tests, that cookie was readable 13 to 15 seconds after the login. ssoxy-devtools and ssoxy-capture see
 it at their next read, up to a minute after the last one. The [`mcp`](#remote-mcp-servers) bridge
 waits for the next read and sends the call again when that read is 3 seconds away or less, so with
 ssoxy-extension a login that finishes in those seconds works on the same call.
@@ -391,8 +395,9 @@ difference is who runs it and where the cookies go: here, nowhere off your machi
 
 ## Supported browsers
 
-Chromium-based browsers only. ssoxy reads cookies with
-[`rookie-cookies`](https://github.com/teng-lin/rookie-cookies).
+Chromium-based browsers, and Firefox for `ssoxy-cookies`. ssoxy reads cookies with
+[`rookie-cookies`](https://github.com/teng-lin/rookie-cookies). The other methods drive the
+browser, through DevTools, an extension or its window, and take only the Chromium-based ones.
 
 | Browser  | Linux | macOS | Windows |
 |----------|:-----:|:-----:|:-------:|
@@ -401,6 +406,7 @@ Chromium-based browsers only. ssoxy reads cookies with
 | Brave    | yes   | yes¹  | only closed² |
 | Chromium | yes   | yes¹  | only closed² |
 | Vivaldi  | yes   | yes¹  | only closed² |
+| Firefox  | yes⁴  | yes⁴  | yes⁴    |
 
 ¹ macOS asks for your login password to let `security` use the browser's key in the login
 Keychain, the key that also protects its saved passwords and card numbers. The dialog names only
@@ -425,6 +431,16 @@ cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies --
 
 `rookie-cookies` holds the App-Bound keys for Google Chrome only, so Edge cookies on Windows
 cannot be read even with that build.
+
+⁴ Firefox keeps its cookies unencrypted, so ssoxy reads them with no key and no prompt, while
+Firefox runs, on every OS (see [SECURITY.md](SECURITY.md#firefox)). It reads the profile Firefox
+opens, unless `--profile` names another, and the cookies a normal window sends: not those of
+containers or private windows, and a partitioned cookie only for the site it was set under.
+Session-only cookies reach the disk up to 15 seconds after they change. On Linux, ssoxy finds
+profiles in `~/.mozilla/firefox` (and Snap's and Flatpak's), but not yet in
+`~/.config/mozilla/firefox`, where Firefox 147 and later
+[create new ones](https://bugzilla.mozilla.org/show_bug.cgi?id=259356) when `~/.mozilla` doesn't
+exist.
 
 The table is about reading the cookie store. The screen method (`ssoxy-ui`) never reads cookies. It
 runs on Windows, macOS and Linux (Wayland), and can drive any of these browsers, though its
@@ -536,7 +552,8 @@ Each method borrows the session a different way, with different trade-offs in re
 what it does on your machine, and each is its own binary and its own packslip project, so the name
 after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
 
-- `ssoxy-cookies` (default): read and decrypt the browser's own cookie store.
+- `ssoxy-cookies` (default): read and decrypt the browser's own cookie store. The only method that
+  also reads Firefox.
 - `ssoxy-extension`: a browser extension and a small native helper hand the cookies over.
 - `ssoxy-devtools`: ask the browser for the cookies over its official developer-tools interface.
 - `ssoxy-browser`: let the browser itself make each request, so no cookie is ever extracted.

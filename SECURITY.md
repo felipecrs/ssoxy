@@ -113,7 +113,8 @@ before anything reaches the site.
 ### Leaking cookie values
 
 - Cookie values never go to disk, logs or error messages. The `Debug` output of the
-  `Cookie` type leaves the value out, and logs name cookies only.
+  `Cookie` type leaves the value out, and logs name cookies only. The one copy on disk is the
+  moment a Firefox read copies Firefox's own database (see [Firefox](#firefox)).
 - The cookie jar lives in memory for one run. Apart from the extension method's setup
   ([below](#the-extension-method)), the only files ssoxy writes are in the OS cache directory: a
   timestamp per site, used to open the login page once, and empty lock files, one per site for its
@@ -233,6 +234,24 @@ other methods:
   software commonly used it to load extensions
   ([announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY/m/S0ET5wPjCAAJ)).
   A store listing would close this gap.
+
+## Firefox
+
+Firefox keeps its cookies unencrypted in the profile: the persistent ones in `cookies.sqlite`, the
+session-only ones in its session store (`sessionstore-backups/recovery.jsonlz4`, compressed JSON).
+Any program running as you can read both, with no key, no prompt and no elevation, on every OS,
+whether ssoxy is installed or not. So `ssoxy-cookies --browser firefox` unlocks nothing: no
+Keychain prompt on macOS, no secret service on Linux, no App-Bound Encryption on Windows. What
+protects these cookies at rest is your OS account and disk encryption. Firefox's Primary Password
+protects saved logins, not cookies.
+
+To read the database while Firefox writes to it, `rookie-cookies` copies `cookies.sqlite` and its
+write-ahead log into a new directory in the OS temp directory, reads the copy and deletes it
+([source](https://github.com/teng-lin/rookie-cookies/blob/v0.6.0/rookie-rs/src/common/sqlite.rs#L156-L174)).
+The directory is private to you: mode `0700` on Linux and macOS
+([source](https://github.com/teng-lin/rookie-cookies/blob/v0.6.0/rookie-rs/src/utils.rs#L51-L59)),
+and inside your own temp folder on Windows. If ssoxy is killed during the read, the copy stays
+there until the temp directory is cleaned.
 
 ## macOS Keychain prompts
 
