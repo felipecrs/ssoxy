@@ -47,6 +47,7 @@ impl User {
         cmd.env("SSOXY_HOME", self.home.path())
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("SSOXY_NOTIFY", "never")
+            .env("SSOXY_ASK", "never")
             .env("SSOXY_STATE_DIR", self.state.path())
             .env_remove("SSOXY_SHIM")
             .env_remove("SSOXY_QUIET")

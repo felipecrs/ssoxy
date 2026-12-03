@@ -80,6 +80,8 @@ window", `--devtools running` adds that Chrome then asks to allow remote debuggi
   keychain, a browser to quit). Cancel, or ten minutes with no answer, closes it.
 - The request that hit the expiry still gets its 401 at once, now saying to sign in as the dialog
   asks: an MCP host would time the call out long before a sign-in with a second factor is done.
+  In a terminal it waits for the dialog instead, and goes on once Continue finds the session
+  ([ADR 0012](0012-cli-shims.md#signing-in-from-a-terminal)).
 - One dialog per site across all wrappers, held by a lock file while it is open, and the login
   cooldown starts again when it closes, so a closed dialog does not come back at once. In that
   minute the 401 says to log in in the browser, as before.

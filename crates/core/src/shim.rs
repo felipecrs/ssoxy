@@ -270,7 +270,8 @@ fn real_program(
 /// The `run` the shim `name` stands for, with the shim's own arguments `args` at the end. `real` runs with `PATH` set to `child_path` when given: `PATH` without the shim
 /// directory, as mise does with its own, so that a tool, or another shim manager, that looks the
 /// name up again finds the real program or none. mise's shim of a tool not active in the current
-/// directory does exactly that. `quiet` adds `--quiet`.
+/// directory does exactly that. `quiet` adds `--quiet`. The session is read on the first request,
+/// so a call that sends none, such as `--help`, reads nothing and shows no dialog.
 fn run_argv(
     name: &str,
     profile: &Profile,
@@ -285,7 +286,11 @@ fn run_argv(
         out.push("--quiet".into());
     }
     let typed = (args.len() - 1).to_string();
-    out.extend(["--verbatim-args".into(), typed.into()]);
+    out.extend([
+        "--verbatim-args".into(),
+        typed.into(),
+        "--read-on-request".into(),
+    ]);
     out.extend(["--env".into(), format!("{GUARD}={name}").into()]);
     if let Some(p) = child_path {
         out.extend(["--env".into(), format!("PATH={p}").into()]);
@@ -923,6 +928,7 @@ mod tests {
             "--quiet".into(),
             "--verbatim-args".into(),
             "2".into(),
+            "--read-on-request".into(),
             "--env".into(),
             "SSOXY_SHIM=tool".into(),
             "--env".into(),
