@@ -4,6 +4,7 @@
 //! [`browser`] adds the pieces both CDP methods share around the raw client: finding the
 //! executable and user data directory, the running endpoint, and the enterprise policy check.
 mod browser;
+pub mod probe;
 pub use browser::*;
 
 use anyhow::{Context, Result, bail};
@@ -196,6 +197,7 @@ impl Browser {
                 "--no-default-browser-check",
             ])
             .args(extra)
+            .args(probe::args("pipe"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -229,6 +231,11 @@ impl Browser {
             }
         });
         std::thread::spawn(move || read_messages(BufReader::new(our_in), &tx));
+        probe::event(
+            "launch",
+            0.0,
+            &format!("pid={} dir={}", child.id(), dir.display()),
+        );
         Ok(Browser {
             child,
             session: Session {
@@ -237,6 +244,10 @@ impl Browser {
             },
             stderr,
         })
+    }
+
+    pub fn child_id(&self) -> u32 {
+        self.child.id()
     }
 
     /// The browser's last stderr lines, for error messages. Holds no cookie values.
@@ -264,6 +275,8 @@ impl Browser {
 impl Drop for Browser {
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
+            probe::event("stderr", 0.0, &self.stderr_tail().replace('\n', " | "));
+            probe::diag(self.child.id(), "pipe-browser-dropped-alive");
             let _ = self.child.kill();
             let _ = self.child.wait();
         }

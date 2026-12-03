@@ -64,19 +64,34 @@ pub fn check_policies(browser: BrowserKind) -> Result<()> {
     // directory, and nothing can pre-create a guessable path under the system temp dir.
     let dir =
         tempfile::TempDir::new().context("creating a temporary profile for the policy check")?;
+    let t0 = std::time::Instant::now();
     let checked = Browser::launch(&exe, dir.path(), &["--headless"]).and_then(|mut b| {
         // The first call also waits out the browser's start.
         let page = b.session.call(
             "Target.createTarget",
             json!({ "url": "about:blank" }),
             ANSWER,
-        )?;
+        );
+        crate::probe::event(
+            "policy-create",
+            t0.elapsed().as_secs_f64(),
+            &format!("pid={} ok={}", b.child_id(), page.is_ok()),
+        );
+        let page = page?;
         let attach = json!({ "targetId": page["targetId"], "flatten": true });
         // The browser is up by now, and answers an attach at once. After a timeout, dropping
         // `b` kills the browser without waiting for a graceful close.
+        let t1 = std::time::Instant::now();
         let attached = b.session.call("Target.attachToTarget", attach, ATTACH);
+        crate::probe::event(
+            "policy-attach",
+            t1.elapsed().as_secs_f64(),
+            &format!("pid={} ok={}", b.child_id(), attached.is_ok()),
+        );
         let allowed = attach_allowed(attached)?;
+        let t2 = std::time::Instant::now();
         b.close();
+        crate::probe::event("policy-close", t2.elapsed().as_secs_f64(), "");
         Ok(allowed)
     });
     match checked {

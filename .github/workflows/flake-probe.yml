@@ -1,0 +1,95 @@
+name: flake-probe
+# Temporary: runs ci.yaml's test step several times per fresh runner, recording browser timings,
+# process snapshots and the stacks of any browser that stops answering. Never merged.
+on:
+  push:
+    branches: [flake-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+        shard: [1, 2, 3, 4, 5]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_BUILD_WARNINGS: deny
+      SSOXY_REQUIRE_BROWSER: "1"
+      ITERATIONS: "6"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - uses: jdx/mr-boxington-action@v1
+      - if: runner.os == 'macOS'
+        run: brew install --cask google-chrome
+      - name: Probe environment
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/probe"
+          echo "SSOXY_PROBE_DIR=$RUNNER_TEMP/probe" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = Windows ]; then diag=diag.ps1; else diag=diag.sh; fi
+          echo "SSOXY_PROBE_DIAG=$GITHUB_WORKSPACE/.github/probe/$diag" >> "$GITHUB_ENV"
+          nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "$NUMBER_OF_PROCESSORS"
+      - name: State before
+        shell: bash
+        run: bash .github/probe/state.sh 2>&1 | tee "$SSOXY_PROBE_DIR/state-before.txt"
+      - name: Start the process monitor
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            pwsh -NoProfile -Command "Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile','-File','.github/probe/monitor.ps1'"
+          else
+            nohup bash .github/probe/monitor.sh > "$SSOXY_PROBE_DIR/ps.log" 2>&1 &
+          fi
+      - name: Start Chrome once
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) chrome=google-chrome ;;
+            macOS) chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+            Windows) chrome="C:/Program Files/Google/Chrome/Application/chrome.exe" ;;
+          esac
+          echo "$(date -u +%T) warm-up start"
+          time "$chrome" --headless --no-first-run --user-data-dir="$RUNNER_TEMP/chrome-once" \
+            --dump-dom about:blank > /dev/null
+      - name: Build the tests
+        shell: bash
+        run: mise exec -- cargo test --locked --no-run
+      - name: Run the tests repeatedly
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/loop.sh" <<'LOOP'
+          for i in $(seq 1 "$ITERATIONS"); do
+            echo "::group::iteration $i"
+            start=$(date +%s)
+            echo "$(date -u +%T) iteration $i start" >> "$SSOXY_PROBE_DIR/iterations.txt"
+            mise exec -- cargo test --locked --no-fail-fast -- --include-ignored --skip policy_disallowing \
+              > "$SSOXY_PROBE_DIR/iter-$i.out" 2>&1
+            status=$?
+            grep -E "FAILED|panicked|^test result|Running " "$SSOXY_PROBE_DIR/iter-$i.out"
+            echo "::endgroup::"
+            echo "$(date -u +%T) iteration $i status=$status secs=$(( $(date +%s) - start )) failed=$(grep -E '^test .* FAILED$' "$SSOXY_PROBE_DIR/iter-$i.out" | tr '\n' ' ')" \
+              | tee -a "$SSOXY_PROBE_DIR/iterations.txt"
+          done
+          LOOP
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" bash "$RUNNER_TEMP/loop.sh"
+          else
+            bash "$RUNNER_TEMP/loop.sh"
+          fi
+      - name: State after
+        if: always()
+        shell: bash
+        run: bash .github/probe/state.sh 2>&1 | tee "$SSOXY_PROBE_DIR/state-after.txt"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: probe-${{ matrix.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/probe
+          retention-days: 7

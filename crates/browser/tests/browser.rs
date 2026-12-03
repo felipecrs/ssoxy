@@ -91,6 +91,9 @@ struct KillOnDrop(Child);
 
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            cdp::probe::diag(self.0.id(), "test-browser-on-panic");
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -110,11 +113,13 @@ fn debuggable_browser(exe: &Path, dir: &Path, url: &str) -> (KillOnDrop, cdp::Se
                 "--no-default-browser-check",
                 url,
             ])
+            .args(cdp::probe::args("port"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
     );
+    let t0 = Instant::now();
     let deadline = Instant::now() + Duration::from_secs(30);
     let port_file = dir.join("DevToolsActivePort");
     let (port, path) = loop {
@@ -126,7 +131,18 @@ fn debuggable_browser(exe: &Path, dir: &Path, url: &str) -> (KillOnDrop, cdp::Se
         assert!(Instant::now() < deadline, "no DevToolsActivePort");
         std::thread::sleep(Duration::from_millis(100));
     };
+    cdp::probe::event(
+        "port-file",
+        t0.elapsed().as_secs_f64(),
+        &format!("pid={}", browser.0.id()),
+    );
+    let t1 = Instant::now();
     let session = cdp::Session::connect(port, &path, Duration::from_secs(10)).unwrap();
+    cdp::probe::event(
+        "port-connect",
+        t1.elapsed().as_secs_f64(),
+        &format!("pid={}", browser.0.id()),
+    );
     (browser, session)
 }
 
@@ -135,11 +151,17 @@ fn debuggable_browser(exe: &Path, dir: &Path, url: &str) -> (KillOnDrop, cdp::Se
 /// Windows runner and over 10 s beside the suite's other browsers, so each call gets the minute
 /// ssoxy itself gives that call (`cdp::ANSWER`).
 fn wait_for_login(session: &mut cdp::Session) {
+    let t0 = Instant::now();
     let deadline = Instant::now() + cdp::ANSWER;
     loop {
-        let r = session
-            .call("Storage.getCookies", json!({}), cdp::ANSWER)
-            .unwrap();
+        let t1 = Instant::now();
+        let r = session.call("Storage.getCookies", json!({}), cdp::ANSWER);
+        cdp::probe::event(
+            "getcookies-call",
+            t1.elapsed().as_secs_f64(),
+            &format!("browser-suite ok={}", r.is_ok()),
+        );
+        let r = r.unwrap();
         let names: Vec<&str> = r["cookies"]
             .as_array()
             .unwrap()
@@ -147,6 +169,7 @@ fn wait_for_login(session: &mut cdp::Session) {
             .filter_map(|c| c["name"].as_str())
             .collect();
         if names.contains(&"sid") && names.contains(&"keep") {
+            cdp::probe::event("login-cookies", t0.elapsed().as_secs_f64(), "browser-suite");
             return;
         }
         assert!(

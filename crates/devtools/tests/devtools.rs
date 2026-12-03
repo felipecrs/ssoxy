@@ -88,11 +88,17 @@ fn assert_session_reached_upstream(out: &Output) {
 /// Windows runner and over 10 s beside the suite's other browsers, so each call gets the minute
 /// ssoxy itself gives that call (`cdp::ANSWER`).
 fn wait_for_login(session: &mut cdp::Session) {
+    let t0 = Instant::now();
     let deadline = Instant::now() + cdp::ANSWER;
     loop {
-        let r = session
-            .call("Storage.getCookies", json!({}), cdp::ANSWER)
-            .unwrap();
+        let t1 = Instant::now();
+        let r = session.call("Storage.getCookies", json!({}), cdp::ANSWER);
+        cdp::probe::event(
+            "getcookies-call",
+            t1.elapsed().as_secs_f64(),
+            &format!("devtools-dedicated ok={}", r.is_ok()),
+        );
+        let r = r.unwrap();
         let names: Vec<&str> = r["cookies"]
             .as_array()
             .unwrap()
@@ -100,6 +106,11 @@ fn wait_for_login(session: &mut cdp::Session) {
             .filter_map(|c| c["name"].as_str())
             .collect();
         if names.contains(&"sid") && names.contains(&"keep") {
+            cdp::probe::event(
+                "login-cookies",
+                t0.elapsed().as_secs_f64(),
+                "devtools-dedicated",
+            );
             return;
         }
         assert!(
@@ -152,12 +163,16 @@ fn running_browser_session_reaches_upstream() {
                 "--no-first-run",
                 "--no-default-browser-check",
             ])
+            .args(cdp::probe::args("port"))
             .arg(format!("{}/login", up.origin()))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
         |mut b| {
+            if std::thread::panicking() {
+                cdp::probe::diag(b.id(), "test-browser-on-panic");
+            }
             let _ = b.kill();
             let _ = b.wait();
         },
@@ -180,10 +195,26 @@ fn running_browser_session_reaches_upstream() {
         "--devtools",
         "running",
     ];
+    let t0 = Instant::now();
     loop {
+        let t1 = Instant::now();
         let out = ssoxy(&exe, dir.path(), &args);
+        cdp::probe::event(
+            "running-cookies-call",
+            t1.elapsed().as_secs_f64(),
+            &format!(
+                "ok={} {}",
+                out.status.success(),
+                text(&out.stderr).replace('\n', " | ")
+            ),
+        );
         let names = text(&out.stdout);
         if names.lines().any(|l| l == "sid") && names.lines().any(|l| l == "keep") {
+            cdp::probe::event(
+                "login-cookies",
+                t0.elapsed().as_secs_f64(),
+                "devtools-running",
+            );
             break;
         }
         assert!(Instant::now() < deadline, "stderr: {}", text(&out.stderr));
