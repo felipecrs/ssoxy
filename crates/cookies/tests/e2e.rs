@@ -499,10 +499,43 @@ fn in_a_terminal(
     up: &common::FakeUpstream,
     traps: &str,
 ) -> (Child, std::fs::File, Receiver<String>) {
+    use std::os::unix::process::CommandExt;
+    let (terminal, command_end) = new_terminal();
+    // Short sleeps: the shell runs a trap only once the command in front of it ends, and a Ctrl-C
+    // can land before it starts `sleep`.
+    let script = format!(
+        "{traps}; echo SLEEPING; n=0; while [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done"
+    );
+    let mut cmd = run_command(up, &["sh", "-c", &script]);
+    // The terminal is the command's stdin, so that it stays open: macOS fails writes to a terminal
+    // that no process has open with EIO.
+    cmd.stdin(command_end).stdout(Stdio::piped());
+    // SAFETY: setsid and ioctl are async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut ssoxy = cmd.spawn().unwrap();
+    drop(cmd);
+    // Read what the terminal shows, such as the ^C it echoes, as a terminal emulator would: on
+    // macOS the last process to close a terminal waits for that to be read, so it can't exit.
+    let mut shown = terminal.try_clone().unwrap();
+    std::thread::spawn(move || std::io::copy(&mut shown, &mut std::io::sink()));
+    let lines = lines_of(&mut ssoxy);
+    wait_for(&lines, "SLEEPING", &mut ssoxy);
+    (ssoxy, terminal, lines)
+}
+
+/// A new terminal: the end a terminal emulator holds, and the end its programs get.
+#[cfg(unix)]
+fn new_terminal() -> (std::fs::File, std::fs::File) {
     use std::ffi::CStr;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::process::CommandExt;
     // ptsname returns a static buffer, which tests on other threads would share.
     static PTSNAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // std opens files close-on-exec, so the commands other tests start meanwhile don't hold them.
@@ -529,33 +562,45 @@ fn in_a_terminal(
                 .to_owned()
         }
     };
-    // Short sleeps: the shell runs a trap only once the command in front of it ends, and a Ctrl-C
-    // can land before it starts `sleep`.
-    let script = format!(
-        "{traps}; echo SLEEPING; n=0; while [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done"
-    );
-    let mut cmd = run_command(up, &["sh", "-c", &script]);
-    // The terminal is the command's stdin, so that it stays open: macOS fails writes to a terminal
-    // that no process has open with EIO.
-    cmd.stdin(open(&path)).stdout(Stdio::piped());
-    // SAFETY: setsid and ioctl are async-signal-safe.
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    let programs = open(&path);
+    (terminal, programs)
+}
+
+/// A command whose output goes to a terminal through ssoxy gets a terminal, and what it prints
+/// there shows the site's URLs.
+#[cfg(unix)]
+#[test]
+fn a_command_that_prints_to_a_terminal_gets_one() {
+    use std::io::Read;
+    let up = common::start();
+    let (mut terminal, programs) = new_terminal();
+    let script = r#"[ -t 1 ] && echo "terminal $SSOXY_PROBE_URL/a""#;
+    let mut cmd = run_command(&up, &["sh", "-c", script]);
+    cmd.stdout(programs).stderr(Stdio::null());
     let mut ssoxy = cmd.spawn().unwrap();
+    // Leaves ssoxy the only holder of the terminal, so that reading it ends when ssoxy exits.
     drop(cmd);
-    // Read what the terminal shows, such as the ^C it echoes, as a terminal emulator would: on
-    // macOS the last process to close a terminal waits for that to be read, so it can't exit.
-    let mut shown = terminal.try_clone().unwrap();
-    std::thread::spawn(move || std::io::copy(&mut shown, &mut std::io::sink()));
-    let lines = lines_of(&mut ssoxy);
-    wait_for(&lines, "SLEEPING", &mut ssoxy);
-    (ssoxy, terminal, lines)
+    // Reads what the terminal shows as a terminal emulator would, until EOF, or EIO as on Linux
+    // once the last program closed it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 4096];
+        while let Ok(n @ 1..) = terminal.read(&mut chunk) {
+            if tx.send(chunk[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let (status, _) = exits_within_10s(&mut ssoxy, "the command's exit");
+    let want = format!("terminal {}/a", up.origin());
+    let mut shown = String::new();
+    while !shown.contains(&want)
+        && let Ok(chunk) = rx.recv_timeout(Duration::from_secs(5))
+    {
+        shown.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert!(status.success(), "stdout was no terminal: {shown:?}");
+    assert!(shown.contains(&want), "{shown:?}");
 }
 
 /// Ctrl-C in ssoxy's console reaches the command too, and ssoxy waits for it to clean up, through
@@ -769,8 +814,9 @@ fn what_the_command_leaves_running_outlives_ssoxy() {
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
     let up = common::start();
-    // cmd starts the probe in the background and exits at once. The probe shares ssoxy's stdout,
-    // so the pipe stays open until the probe ends, 5 s on.
+    // cmd starts the probe in the background and exits at once. The probe holds ssoxy's stdout,
+    // which Windows hands every process ssoxy starts, so the pipe stays open until the probe ends,
+    // 5 s on.
     let leftover = [
         "cmd",
         "/d",
@@ -981,7 +1027,6 @@ fn exits_with_the_command_while_what_it_left_writes_all_the_time() {
         "--ignored",
         "--nocapture",
     ];
-    let since = Instant::now();
     let mut ssoxy = run_command(&up, &command)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -989,11 +1034,11 @@ fn exits_with_the_command_while_what_it_left_writes_all_the_time() {
         .unwrap();
     let mut out = ssoxy.stdout.take().unwrap();
     std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
-    assert!(ssoxy.wait().unwrap().success());
+    let (status, took) = exits_within_10s(&mut ssoxy, "the command's exit");
+    assert!(status.success());
     assert!(
-        since.elapsed() < Duration::from_secs(5),
-        "ssoxy waited {:?} for what the command left running",
-        since.elapsed()
+        took < Duration::from_secs(5),
+        "ssoxy waited {took:?} for what the command left running"
     );
 }
 

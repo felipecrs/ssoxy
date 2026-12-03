@@ -208,7 +208,9 @@ them goes around ssoxy; none of the tools measured does.
   output, or checks for a regular file, behaves as it would in a pipeline.
 - A process that the command leaves running writes into a pipe that nobody reads once ssoxy has
   exited, and gets `EPIPE`, or `SIGPIPE` on Unix, which ends a Go program that writes to its stdout
-  or stderr. Before, it wrote to the terminal or file directly.
+  or stderr. In a Linux or macOS terminal it writes into the pseudo-terminal ssoxy closed, and gets
+  `EIO`: in WSL, an `echo` 1 s after the command exited failed with "I/O error". Either way what it
+  prints then is lost. Before, it wrote to the terminal or file directly.
 - A URL written in two parts more than 20 ms apart stays local.
 - A user who prints `{url}` to see the proxy's address sees the site's.
 - Output takes longer to get through. On Windows 11 (16 threads, release builds, medians of 7 runs

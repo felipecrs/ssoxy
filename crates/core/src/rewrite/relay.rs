@@ -406,8 +406,8 @@ mod pty {
     }
 
     /// A new pseudo-terminal for what the command writes to `terminal`, ssoxy's stdout or stderr,
-    /// of its size. Output processing is off on it, so the command's bytes reach the real terminal
-    /// as written, and the real terminal's own processing applies to them, as before.
+    /// of its size and with its modes. Output processing is off on it, so the command's bytes reach
+    /// the real terminal as written, and the real terminal's own processing applies to them.
     pub(super) fn open(terminal: RawFd) -> std::io::Result<Pty> {
         // Linux takes O_CLOEXEC here, so that no process ssoxy starts meanwhile inherits the master.
         #[cfg(target_os = "linux")]
@@ -432,7 +432,8 @@ mod pty {
                 OwnedFd::from_raw_fd(check(libc::open(name, flags))?),
             )
         };
-        let mut t = modes(slave.as_raw_fd())?;
+        // The command sees the real terminal's modes, as before, such as a user's `stty -ixon`.
+        let mut t = modes(terminal).or_else(|_| modes(slave.as_raw_fd()))?;
         t.c_oflag &= !libc::OPOST;
         // SAFETY: `t` is a termios that tcgetattr filled.
         check(unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &t) })?;
@@ -601,16 +602,21 @@ mod tests {
 
     /// A full-screen program turns off echo and line editing on its output, the pseudo-terminal, and
     /// the user's terminal, from which it reads the keyboard, gets the same; and gets them back
-    /// when the program restores them. What else the user's terminal has stays.
+    /// when the program restores them. What else the user's terminal has stays, and the command
+    /// starts from it.
     #[test]
     fn the_real_terminal_gets_the_modes_the_command_sets() {
-        // The user's terminal: another pseudo-terminal.
+        // The user's terminal: another pseudo-terminal, with flow control off as `stty -ixon` sets.
         let user = pty::open(-1).unwrap();
         let user = user.slave.as_raw_fd();
+        let mut t = modes(user);
+        t.c_iflag &= !libc::IXON;
+        set(user, &t);
         let mut pty = pty::open(user).unwrap();
         let command = pty.slave.as_raw_fd();
         let before = modes(user);
         let mut t = modes(command);
+        assert_eq!(t.c_iflag & libc::IXON, 0);
         t.c_lflag &= !(libc::ICANON | libc::ECHO);
         t.c_cc[libc::VMIN] = 1;
         set(command, &t);
