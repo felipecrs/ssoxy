@@ -33,7 +33,7 @@ jobs:
           docker run --detach --publish 127.0.0.1:5001:5000 registry:3
           until curl -fs http://127.0.0.1:5001/v2/; do sleep 1; done
           command -v skopeo || sudo apt-get install -y skopeo
-          skopeo copy --all --preserve-digests --dest-tls-verify=false "docker://docker.io/$base" "docker://127.0.0.1:5001/${base%@*}"
+          skopeo copy --all --preserve-digests --dest-tls-verify=false "docker://docker.io/${base%%:*}@${base#*@}" "docker://127.0.0.1:5001/${base%@*}"
           docker image inspect "docker.io/$base" >/dev/null 2>&1 && echo "base already local" || echo "base not local"
           nohup python3 .github/probe/throttle.py > "$RUNNER_TEMP/registry.log" 2>&1 &
           until curl -fs http://127.0.0.1:5000/v2/; do sleep 1; done
