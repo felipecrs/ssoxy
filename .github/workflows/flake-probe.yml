@@ -111,15 +111,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        updates: [default, policy, flag]
-        shard: [1, 2]
+        updates: [default]
+        shard: [1, 2, 3, 4, 5, 6]
         include:
-          - { updates: default, shard: 3 }
-          - { updates: default, shard: 4 }
+          - { updates: flag, shard: 1 }
+          - { updates: flag, shard: 2 }
+          - { updates: flag, shard: 3 }
     runs-on: macos-latest
     env:
       CARGO_TERM_COLOR: never
-      STORM_SECS: "360"
+      STORM_SECS: "240"
       STORM_THREADS: "3"
       KEEPALIVE_FLAGS: ${{ matrix.updates == 'flag' && '--disable-updater-scheduler' || '--no-first-run' }}
     steps:
@@ -155,20 +156,15 @@ jobs:
       - run: bash .github/probe/state.sh 2>&1 | tee "$SSOXY_PROBE_DIR/state-before.txt"
       - run: mise exec -- cargo test --locked -p ssoxy-cdp --test storm --no-run
       - run: nohup bash .github/probe/monitor.sh > "$SSOXY_PROBE_DIR/ps.log" 2>&1 &
-      # The waker stays up like the extension test's browser: Chrome installs the updater 19 s
-      # in, then wakes it, and the woken updater checks for and installs a Chrome update.
-      - name: Wake the updater
+      # Policy checks already running when the waker reaches 19 s and Chrome installs the updater,
+      # as in the failed job, where a check started while the first long-lived test browser did.
+      - name: Storm through the updater install
         run: |
           chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-          echo "$(date -u +%T) keep-alive start" | tee "$SSOXY_PROBE_DIR/warmup.txt"
+          echo "$(date -u +%T) storm and keep-alive start" | tee "$SSOXY_PROBE_DIR/warmup.txt"
           "$chrome" --headless $KEEPALIVE_FLAGS --user-data-dir="$RUNNER_TEMP/keepalive"             --remote-debugging-port=0 about:blank 2> /dev/null &
           keep=$!
           (sleep 150; kill $keep) > /dev/null 2>&1 &
-          for _ in $(seq 90); do pgrep -x GoogleUpdater > /dev/null && break; sleep 1; done
-          echo "$(date -u +%T) updater: $(pgrep -x GoogleUpdater | wc -l | tr -d ' ') processes" | tee -a "$SSOXY_PROBE_DIR/warmup.txt"
-      - name: Storm
-        run: |
-          echo "$(date -u +%T) storm start" | tee -a "$SSOXY_PROBE_DIR/warmup.txt"
           mise exec -- cargo test --locked -p ssoxy-cdp --test storm -- --ignored --nocapture
       - if: always()
         run: bash .github/probe/state.sh 2>&1 | tee "$SSOXY_PROBE_DIR/state-after.txt"
