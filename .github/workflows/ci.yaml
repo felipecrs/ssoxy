@@ -21,11 +21,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
+      # The mbx settings mr-boxington-action sets for its target cache, here so Windows ARM64, which
+      # skips the action, builds the same way. mbx's defaults (the target under %LOCALAPPDATA%,
+      # native links cached) compile more and made that job's cold build slower.
+      MBX_TARGET_VIEWS: "0"
+      MBX_SHARE_OUT_DIR: "0"
+      MBX_CACHE_LINKS: "0"
       # The DevTools and browser-backend e2e tests drive a real browser on throwaway profiles
       # against the fake upstream. Without this they skip, so a developer's `mise run check` never
       # launches a browser; CI sets it so those methods are actually exercised.
@@ -34,14 +40,20 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       # mr-boxington's cache of the target directory and registry: restored on every run, saved
-      # only by pushes to master.
-      - uses: jdx/mr-boxington-action@v1
-      # Chrome is preinstalled on all three runners today; on macOS this keeps the job working if an
+      # only by pushes to master. Not on Windows ARM64: the repository's 10 GB cache can't hold one
+      # more target directory (x64 Windows' alone is over 6 GB), so that job builds cold.
+      - if: runner.os != 'Windows' || runner.arch != 'ARM64'
+        uses: jdx/mr-boxington-action@v1
+      # Chrome is preinstalled on all four runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
       - if: runner.os == 'macOS'
         run: brew install --cask google-chrome
-      - run: mise run fmt
-      - run: mise run lint
+      # Windows ARM64 skips these: no workspace code depends on the architecture, so x64 Windows'
+      # clippy covers it, and an ARM64 compile error still fails that job's test build below.
+      - if: runner.os != 'Windows' || runner.arch != 'ARM64'
+        run: mise run fmt
+      - if: runner.os != 'Windows' || runner.arch != 'ARM64'
+        run: mise run lint
       # A fresh runner's first Chrome start reads Chrome from a cold disk: 1 to 11.4 s to answer
       # DevTools on probed runners and over 30 s in a failed run, against under a second for every
       # start after it. Pay that once here, bounded and timed, so the browser tests never see it.
@@ -69,6 +81,9 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
           mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
+      # Firefox's test is built first, so the time limit below covers only the test: Windows ARM64
+      # runs no lint before it and compiles the workspace from scratch here.
+      - run: mise exec -- cargo test --locked -p ssoxy-cookies --test firefox --no-run
       # Firefox's test on its own, with its output: how long Firefox takes to save each cookie where
       # ssoxy-cookies reads it while Firefox runs, and what it stores for a container tab and a
       # frame under another site.
@@ -79,11 +94,19 @@ jobs:
       # disk (actions/runner-images#8755). There a new profile's first cookie read took up to 8.2 s
       # on probed runners, and over 60 s in the failed runs; in the job's temp directory, on the
       # workspace disk, it took 1.5 s at most. macOS reads TMPDIR, so this changes nothing there.
+      # On windows-11-arm the `outlives_the_job` tests are skipped: they start a browser through
+      # Explorer, and that image's session is still on Windows setup's "Choose privacy settings"
+      # screen, where Explorer accepts the ShellExecute and starts nothing.
+      # TODO: run them there once https://github.com/actions/runner-images/pull/15364 (for
+      # https://github.com/actions/runner-images/issues/14069) ships in the windows-11-arm image and
+      # Explorer's launch works there.
       - if: runner.os != 'Linux'
         env:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
+        run: >-
+          mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
+          ${{ runner.os == 'Windows' && runner.arch == 'ARM64' && '--skip outlives_the_job' || '' }}
       # The policy tests, one policy at a time, so the run above and each test see only their own.
       # Google Chrome reads machine policies at every start from this directory on Linux
       # (https://www.chromium.org/administrators/linux-quick-start/) and from managed preferences on
@@ -331,10 +354,10 @@ jobs:
       # keystrokes into a launched Chrome window, which the runner will not deliver even once the
       # window is foregrounded. It runs instead inside a real Windows VM, on an Ubuntu runner with
       # KVM (.github/workflows/e2e-windows-vm.yml) and locally with `mise run e2e`. See
-      # docs/e2e-tests.md.
-      - if: runner.os == 'Windows'
+      # docs/e2e-tests.md. Only on x64: nothing in these crates differs on ARM64.
+      - if: runner.os == 'Windows' && runner.arch == 'X64'
         run: mise exec -- cargo clippy --locked -p ssoxy-e2e -p xtask --all-targets
-      - if: runner.os == 'Windows'
+      - if: runner.os == 'Windows' && runner.arch == 'X64'
         run: mise exec -- cargo test --locked -p xtask
 
   # cargo-deny checks the dependency tree against deny.toml: vulnerabilities and yanked crates
@@ -391,6 +414,8 @@ jobs:
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: macos-latest, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          # Built natively so `--version` runs below; ring's clang comes from the image's LLVM.
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
@@ -415,6 +440,11 @@ jobs:
       - if: runner.os != 'Linux'
         shell: bash
         run: mise exec -- cargo build --release --locked --target ${{ matrix.target }}
+      # Fail if a Windows binary does not start. Each runner builds for its own architecture, so this
+      # runs natively.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: for bin in $METHODS; do "target/${{ matrix.target }}/release/$bin.exe" --version; done
       # Link the Linux binaries against glibc 2.28 (Debian 10, RHEL 8, Ubuntu 20.04 and later) instead of
       # the runner's 2.39 (see the build:linux task). The binaries still land in target/<triple>/release.
       - if: runner.os == 'Linux'
