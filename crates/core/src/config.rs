@@ -131,6 +131,11 @@ pub struct RunArgs {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
+    /// The command is a stdio MCP server. ssoxy then reads what the host sends it too, a message per
+    /// line, so that a resource URI ssoxy showed the host as the site's reaches the server as the
+    /// server listed it.
+    #[arg(long)]
+    pub mcp: bool,
     /// Set by `mcp`, not a flag: the command is its bridge to a remote MCP server.
     #[arg(skip)]
     pub bridge: bool,
@@ -174,7 +179,8 @@ pub struct RunArgs {
     pub state_dir: Option<std::path::PathBuf>,
     /// The command to run, after `--`. ssoxy replaces `{url}` in its arguments with the local
     /// proxy's URL, `http://127.0.0.1:<port>`: put it where the command takes the site's URL, such
-    /// as `--url '{url}/api'`. ssoxy changes nothing else.
+    /// as `--url '{url}/api'`. ssoxy changes nothing else. In what the command prints, ssoxy's
+    /// local URLs show as the site's, except where it prints to a Windows console.
     #[arg(last = true, required = true, num_args = 1..)]
     pub command: Vec<String>,
 }

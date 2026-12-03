@@ -6,7 +6,7 @@ use crate::{
     config::RunArgs,
     cookie::{Cookie, CookieSource, Found, NoCookies, NotReady},
     expiry::login,
-    notify, proxy,
+    notify, proxy, rewrite,
     upstream::{CookieReplayUpstream, Refresh, Upstream},
 };
 use anyhow::{Context, Result, bail};
@@ -262,9 +262,14 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     // Listen before the child exists: a signal that lands right after the spawn would otherwise
     // kill ssoxy with its default action and leave the child running.
     let mut shutdown = Shutdown::listen()?;
-    let mut child = build_child(&args, &local_url, &secret)
-        .spawn()
-        .map_err(|e| spawn_error(&args.command[0], e))?;
+    let mut cmd = build_child(&args, &local_url, &secret);
+    // What the command prints, logs or answers names the site, not ssoxy's local address.
+    let relay = rewrite::relay(&args, &local_url, &mut cmd);
+    let spawned = cmd.spawn();
+    // The command holds its ends of the relay's pipes now: without ssoxy's copies, the relay sees
+    // them close when it exits.
+    drop(cmd);
+    let mut child = spawned.map_err(|e| spawn_error(&args.command[0], e))?;
     #[cfg(windows)]
     let job = kill_on_exit(&child);
 
@@ -273,6 +278,7 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
         status = child.wait() => status.context("waiting on child")?,
         signal = shutdown.recv() => stop(&mut child, signal, &mut shutdown).await?,
     };
+    relay.finish().await;
     // The child exited on its own: on Windows ssoxy only ever waits for it (see `stop`).
     #[cfg(windows)]
     job.release();
@@ -496,7 +502,7 @@ const TOKEN: &str = "{token}";
 
 /// The placeholder for the proxy's URL, `http://127.0.0.1:<port>` with no trailing slash, in the
 /// command's arguments and --env values.
-const URL: &str = "{url}";
+pub(crate) const URL: &str = "{url}";
 
 /// The placeholder for ssoxy as the command's HTTP proxy, `http://ssoxy:<secret>@127.0.0.1:<port>`,
 /// in --env values only, since it holds the secret: for `HTTP_PROXY`, so a command that can't add a

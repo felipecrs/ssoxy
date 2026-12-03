@@ -43,6 +43,14 @@ ssoxy changes nothing else in the command, so the site's own URL there would byp
 `{url}` is the proxy's origin, with no path and no trailing slash: a site at
 `https://example.org/grafana` is `'{url}/grafana'`. The placeholders need ssoxy 0.5.0 or later.
 
+What the command prints names the site, not the proxy: in its stdout and stderr, ssoxy turns
+`http://127.0.0.1:<port>` and `http://ssoxy.invalid` into `https://app.example.org`, JSON-escaped
+and percent-encoded forms included, so a link that a CLI prints or an MCP server returns to an
+agent works outside the run. On Linux and macOS, a command that prints to your terminal still gets
+a terminal. A Windows console gets the command's output as it is. For a stdio MCP server, `--mcp`
+also gives a resource URI that the host read as the site's back to the server in its local form.
+See [ADR 0016](docs/adr/0016-show-the-sites-own-urls.md).
+
 The command has to send that token on every request, the way it would send an API token:
 as `Authorization: Bearer <token>`, as `Authorization: <scheme> <token>` with another
 scheme, or as the password of `Authorization: Basic`. ssoxy rejects requests without it and

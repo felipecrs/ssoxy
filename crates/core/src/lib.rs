@@ -27,6 +27,7 @@ pub mod notify;
 pub mod policy;
 pub mod probe;
 pub mod proxy;
+pub mod rewrite;
 pub mod run;
 pub mod shim;
 mod sysproxy;

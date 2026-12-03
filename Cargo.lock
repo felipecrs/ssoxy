@@ -2872,6 +2872,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "memchr",
  "notify-rust",
  "open",
  "percent-encoding",

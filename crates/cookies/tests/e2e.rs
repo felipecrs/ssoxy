@@ -247,22 +247,17 @@ fn passes_the_token_inside_an_env_value() {
     assert_eq!(v["authorization"], "", "the token reached upstream");
 }
 
+/// The command follows a redirect within the site through the proxy, and what it prints of it names
+/// the site.
 #[test]
 fn rewrites_location_back_to_local() {
     let up = common::start();
     let (out, _s) = run_probe(&up, &[], &["--path", "/redirect"]);
     let (head, _) = parse(&out);
     assert!(has(&head, "STATUS 302"), "head: {head:?}");
-    let loc = head
-        .iter()
-        .find(|l| l.starts_with("LOCATION "))
-        .expect("location");
-    assert!(loc.contains("http://127.0.0.1:"), "loc: {loc}");
-    assert!(loc.ends_with("/echo"), "loc: {loc}");
-    assert!(
-        !loc.contains(&up.port.to_string()),
-        "Location still points at upstream: {loc}"
-    );
+    assert!(has(&head, "LOCATION_ON_PROXY true"), "head: {head:?}");
+    let shown = format!("LOCATION {}/echo", up.origin());
+    assert!(has(&head, &shown), "head: {head:?}");
 }
 
 #[test]
@@ -676,10 +671,16 @@ fn types_ctrl_c() {
 
 /// `ssoxy run <up> --env SSOXY_PROBE_URL={url} <REQUIRED> -- <command>`
 fn run_command(up: &common::FakeUpstream, command: &[&str]) -> Command {
+    run_command_with(up, &[], command)
+}
+
+/// [`run_command`] with `flags` for `run`.
+fn run_command_with(up: &common::FakeUpstream, flags: &[&str], command: &[&str]) -> Command {
     let target = up.origin();
     let mut cmd = Command::new(BIN);
     cmd.args(["run", &target, "--env", "SSOXY_PROBE_URL={url}"])
         .args(REQUIRED)
+        .args(flags)
         .arg("--")
         .args(command)
         .env("SSOXY_NOTIFY", "never")
@@ -732,6 +733,7 @@ fn killing_ssoxy_kills_the_command() {
     #[cfg(not(windows))]
     let (command, probes) = (&[BIN, "probe", "--sleep-secs", "60"][..], 1);
     let mut ssoxy = run_command(&up, command)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -741,17 +743,21 @@ fn killing_ssoxy_kills_the_command() {
         stdout.read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "SLEEPING");
     }
-    // TerminateProcess or SIGKILL, as an MCP host stops a server. The probes share ssoxy's stdout, so
-    // the pipe reaches its end only once they are gone too.
+    // TerminateProcess or SIGKILL, as an MCP host stops a server. The probes share ssoxy's stdin, a
+    // pipe that takes writes until its last reader is gone. Not its stdout, which ssoxy copies
+    // from a pipe of its own (ADR 0016).
+    let mut stdin = ssoxy.stdin.take().unwrap();
     ssoxy.kill().unwrap();
     ssoxy.wait().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(stdout.read_to_end(&mut Vec::new()).is_ok()));
-    assert_eq!(
-        rx.recv_timeout(Duration::from_secs(10)),
-        Ok(true),
-        "the command outlived ssoxy"
-    );
+    let since = std::time::Instant::now();
+    while std::io::Write::write_all(&mut stdin, b"\n").is_ok() {
+        assert!(
+            since.elapsed() < Duration::from_secs(10),
+            "the command outlived ssoxy"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(stdout.read_to_end(&mut Vec::new()));
 }
 
 /// What the command starts and leaves running when it exits on its own outlives ssoxy, as it
@@ -790,4 +796,148 @@ fn what_the_command_leaves_running_outlives_ssoxy() {
         "the probe the command left running ended with ssoxy"
     );
     assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
+}
+
+/// ssoxy's local URLs in what the command prints, on stdout and on stderr, show as the site's.
+#[test]
+fn the_command_s_output_names_the_site() {
+    let up = common::start();
+    #[cfg(windows)]
+    let command = ["cmd", "/d", "/c", "(echo {url}/a)&(echo {url}/b 1>&2)"];
+    #[cfg(unix)]
+    let command = ["sh", "-c", "echo {url}/a; echo {url}/b >&2"];
+    let out = run_command(&up, &command).output().unwrap();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out).trim_end(), format!("{}/a", up.origin()));
+    let err = stderr(&out);
+    assert!(err.contains(&format!("{}/b", up.origin())), "{err}");
+    // The fake site is on loopback too: every loopback URL left is the site's.
+    let all = stdout(&out) + &err;
+    for (at, _) in all.match_indices("http://127.0.0.1:") {
+        assert!(all[at..].starts_with(&up.origin()), "{all}");
+    }
+}
+
+/// A command whose stdout and stderr go to the same pipe (`2>&1`) writes both to one pipe of
+/// ssoxy's, so its lines keep their order.
+#[test]
+fn keeps_the_order_of_stdout_and_stderr_on_one_pipe() {
+    use std::io::Read;
+    let up = common::start();
+    #[cfg(windows)]
+    let command = [
+        "cmd",
+        "/d",
+        "/c",
+        "for /l %i in (1,1,50) do @((echo out%i)&(echo err%i 1>&2))",
+    ];
+    #[cfg(unix)]
+    let command = [
+        "sh",
+        "-c",
+        "i=1; while [ $i -le 50 ]; do echo out$i; echo err$i >&2; i=$((i+1)); done",
+    ];
+    let (mut read, write) = std::io::pipe().unwrap();
+    let mut cmd = run_command(&up, &command);
+    cmd.stdout(write.try_clone().unwrap()).stderr(write);
+    let mut ssoxy = cmd.spawn().unwrap();
+    drop(cmd);
+    let mut all = String::new();
+    read.read_to_string(&mut all).unwrap();
+    assert!(ssoxy.wait().unwrap().success(), "{all}");
+    let lines: Vec<_> = all
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| l.starts_with("out") || l.starts_with("err"))
+        .collect();
+    let want: Vec<_> = (1..=50)
+        .flat_map(|i| [format!("out{i}"), format!("err{i}")])
+        .collect();
+    assert_eq!(lines, want);
+}
+
+/// With `--mcp`, a resource URI the host got as the site's reaches the server as ssoxy's.
+#[test]
+fn mcp_gives_the_server_back_its_resource_uri() {
+    use std::io::Write;
+    let up = common::start();
+    // The command prints the message it got without `http://`, so the way back leaves it alone.
+    #[cfg(windows)]
+    let command = ["cmd", "/d", "/v:on", "/c", "set /p L=&echo !L:http://=!"];
+    #[cfg(unix)]
+    let command = [
+        "sh",
+        "-c",
+        "read -r l; printf '%s\\n' \"$l\" | sed 's#http://##'",
+    ];
+    let mut ssoxy = run_command_with(&up, &["--mcp"], &command)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let read = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{{"uri":"{}/x"}}}}"#,
+        up.origin()
+    );
+    let mut stdin = ssoxy.stdin.take().unwrap();
+    writeln!(stdin, "{read}").unwrap();
+    drop(stdin);
+    let out = ssoxy.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let got: serde_json::Value = serde_json::from_str(stdout(&out).trim())
+        .unwrap_or_else(|e| panic!("{e}: {}", stdout(&out)));
+    let uri = got["params"]["uri"].as_str().unwrap();
+    let site = up.origin().replace("http://", "");
+    assert!(
+        uri.starts_with("127.0.0.1:") && uri.ends_with("/x"),
+        "{uri}"
+    );
+    assert_ne!(uri, format!("{site}/x"), "the server got the site's URI");
+}
+
+/// Something the command leaves running with its output open, as a CLI that starts a browser
+/// may, doesn't keep ssoxy from exiting with the command.
+#[test]
+fn exits_with_the_command_while_what_it_left_still_writes() {
+    let up = common::start();
+    #[cfg(windows)]
+    let command = [
+        "cmd",
+        "/d",
+        "/c",
+        "start /b ping -n 6 127.0.0.1 & echo done",
+    ];
+    #[cfg(unix)]
+    let command = ["sh", "-c", "(sleep 1; echo later; sleep 4) & echo done"];
+    let since = Instant::now();
+    let status = run_command(&up, &command)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(
+        since.elapsed() < Duration::from_secs(3),
+        "ssoxy waited {:?} for what the command left running",
+        since.elapsed()
+    );
+}
+
+/// A reader that stops reading (`| head`) ends a command that goes on writing, as without ssoxy.
+#[cfg(unix)]
+#[test]
+fn a_reader_that_stops_stops_the_command() {
+    use std::io::Read;
+    let up = common::start();
+    let mut ssoxy = run_command(&up, &["sh", "-c", "exec yes"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = ssoxy.stdout.take().unwrap();
+    let mut some = [0; 4096];
+    stdout.read_exact(&mut some).unwrap();
+    drop(stdout);
+    let (status, _) = exits_within_10s(&mut ssoxy, "its reader stopping");
+    assert_eq!(status.code(), Some(128 + libc::SIGPIPE));
 }

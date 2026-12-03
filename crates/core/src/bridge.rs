@@ -115,6 +115,7 @@ impl McpArgs {
             // The endpoint itself is no page to log in on.
             login_url: Some(self.login_url.unwrap_or(origin)),
             no_xhr_header: false,
+            mcp: false,
             bridge: true,
             port: 0,
             notify: self.notify,
