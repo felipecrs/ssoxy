@@ -6,6 +6,7 @@
 // below and docs/e2e-tests.md#the-sso-lab.
 import { execFile, spawn } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -57,6 +58,12 @@ const vaultOnly = (url, token = VAULT_TOKEN) => ['--env', `VAULT_ADDR=${proxied(
 const vaultEnv = (url, token = VAULT_TOKEN) => [...vaultOnly(url, token), '--env', VAULT_HEADERS];
 /** ssoxy's token in a variable Vault's clients never read, since ssoxy wants it somewhere. */
 const UNREAD_TOKEN = ['--env', 'SSOXY_TOKEN={token}'];
+/**
+ * ssoxy as the command's HTTP proxy, as the recipes set it (docs/mcp-servers/argocd.md), and the site's
+ * address through it: a name that never resolves (RFC 6761), so a client that skips the proxy stops there.
+ */
+const PROXY_ENV = ['HTTP_PROXY={proxy}', 'http_proxy={proxy}', 'NO_PROXY=', 'no_proxy='].flatMap((e) => ['--env', e]);
+const VIA_PROXY = 'http://ssoxy.invalid';
 const VAULT = {
   // Behind the IAP stand-in, Vault's own login is a token in the page's local storage: the
   // proxy's cookie is the session.
@@ -1091,36 +1098,91 @@ async function argocdOwnToken(site) {
     body: JSON.stringify({ username: 'admin', password: 'password' }),
   }).then((r) => r.json());
   check(session.token, `no Argo CD token: ${JSON.stringify(session)}`);
-  const host = new URL(site.url).host;
-  const app = {
-    ...ARGOCD,
-    mcp: () => ['--env', 'HTTP_PROXY={proxy}', '--env', 'NODE_USE_ENV_PROXY=1', '--env', `ARGOCD_BASE_URL=http://${host}`, '--', 'argocd-mcp', 'stdio'],
+  const own = `Bearer ${session.token}`;
+  // A proxy the user's shell sets in the lowercase http_proxy, which curl, Python and Node prefer.
+  const corp = await loggingProxy();
+  const argocdMcp = (...ssoxyArgs) =>
+    appMcp(
+      { ...site, app: { ...site.app, mcp: () => [...ssoxyArgs, '--env', `ARGOCD_BASE_URL=${VIA_PROXY}`, '--', 'argocd-mcp', 'stdio'] } },
+      { ARGOCD_API_TOKEN: session.token, http_proxy: corp.url },
+    );
+  const listApps = async (...ssoxyArgs) => {
+    const mcp = await argocdMcp(...ssoxyArgs);
+    try {
+      return await mcp.call('list_applications');
+    } finally {
+      await mcp.close();
+    }
   };
-  const mcp = await appMcp({ ...site, app }, { ARGOCD_API_TOKEN: session.token });
+  const out = {};
   try {
-    const { user } = await useArgocdTools(mcp);
-    check(user === 'admin', `the sync names ${user}, not admin, whose token argocd-mcp sent`);
+    const mcp = await argocdMcp(...PROXY_ENV, '--env', 'NODE_USE_ENV_PROXY=1');
+    try {
+      out.user = (await useArgocdTools(mcp)).user;
+      check(out.user === 'admin', `the sync names ${out.user}, not admin, whose token argocd-mcp sent`);
+    } finally {
+      await mcp.close();
+    }
+    check(!corp.seen.length, `the inherited http_proxy got ${JSON.stringify(corp.seen)}`);
+
+    // With HTTP_PROXY alone, argocd-mcp takes the inherited http_proxy, and Argo CD's token goes there.
+    const alone = await listApps('--env', 'HTTP_PROXY={proxy}', '--env', 'NODE_USE_ENV_PROXY=1');
+    const [leak] = corp.seen.splice(0);
+    out.httpProxyAlone = `${alone.text.slice(0, 200)}; the inherited http_proxy got ${leak?.method} ${leak?.url} with ${
+      leak?.authorization === own ? "Argo CD's token" : `Authorization ${leak?.authorization}`
+    }${leak?.proxyAuthorization ? ' and a Proxy-Authorization' : ''}`;
+    log(`  HTTP_PROXY alone: ${out.httpProxyAlone}`);
+    check(!alone.ok && leak?.url.startsWith(`${VIA_PROXY}/api/v1/`) && leak.authorization === own, `HTTP_PROXY alone: ${out.httpProxyAlone}`);
+
+    // Without NODE_USE_ENV_PROXY, Node's fetch skips the proxy and looks ssoxy.invalid up, which
+    // argocd-mcp reports as `fetch failed`; Node itself names the cause.
+    const direct = await listApps(...PROXY_ENV);
+    const node = await ssoxyRun(site, PROXY_ENV, ['node', '-e', `fetch('${VIA_PROXY}/').catch((e) => console.log(e.cause?.code))`]);
+    out.skipsProxy = `argocd-mcp: ${direct.text.slice(0, 200)}; Node's fetch: ${node.stdout.trim()}`;
+    log(`  without NODE_USE_ENV_PROXY: ${out.skipsProxy}`);
+    check(!direct.ok && direct.text.includes('fetch failed') && node.stdout.trim() === 'ENOTFOUND' && !corp.seen.length, `skipping the proxy: ${out.skipsProxy}`);
   } finally {
-    await mcp.close();
+    corp.close();
   }
   // curl 8.3 and later read a variable from the environment and put it in a header with --expand-header.
-  const own = { ARGOCD_TOKEN: session.token };
-  const userinfo = (env, ...headers) =>
+  const argocdHeader = 'Authorization: Bearer {{ARGOCD_TOKEN}}';
+  const curl = (ssoxyArgs, url, ...args) =>
     ssoxyRun(
       site,
-      env,
-      ['curl', '--silent', '--show-error', '--fail-with-body', '--variable', '%SSOXY_TOKEN', '--variable', '%ARGOCD_TOKEN',
-        ...headers.flatMap((h) => ['--expand-header', h]), '{url}/api/v1/session/userinfo'],
-      own,
+      ssoxyArgs,
+      ['curl', '--silent', '--show-error', '--fail-with-body', '--variable', '%ARGOCD_TOKEN', '--expand-header', argocdHeader,
+        ...args, `${url}/api/v1/session/userinfo`],
+      { ARGOCD_TOKEN: session.token },
     );
-  const argocdHeader = 'Authorization: Bearer {{ARGOCD_TOKEN}}';
-  const curl = await userinfo(['--env', 'SSOXY_TOKEN={token}'], 'Proxy-Authorization: Bearer {{SSOXY_TOKEN}}', argocdHeader);
-  check(curl.code === 0 && json(curl.stdout)?.username === 'admin', `curl userinfo: ${outcome(curl)}`);
-  log(`  curl's userinfo, with ssoxy's token in Proxy-Authorization: ${curl.stdout.trim()}`);
-  const refused = await userinfo(UNREAD_TOKEN, argocdHeader);
-  log(`  without ssoxy's token: ${outcome(refused)}`);
-  check(refused.code !== 0 && refused.stdout.includes('missing or wrong token'), `curl without ssoxy's token: ${outcome(refused)}`);
-  return { user: 'admin', refused: outcome(refused) };
+  const userinfo = await curl(['--env', 'SSOXY_TOKEN={token}'], '{url}', '--variable', '%SSOXY_TOKEN', '--expand-header', 'Proxy-Authorization: Bearer {{SSOXY_TOKEN}}');
+  check(userinfo.code === 0 && json(userinfo.stdout)?.username === 'admin', `curl userinfo: ${outcome(userinfo)}`);
+  log(`  curl's userinfo, with ssoxy's token in Proxy-Authorization: ${userinfo.stdout.trim()}`);
+  const refused = await curl(UNREAD_TOKEN, '{url}');
+  out.refused = outcome(refused);
+  log(`  without ssoxy's token: ${out.refused}`);
+  check(refused.code !== 0 && refused.stdout.includes('missing or wrong token'), `curl without ssoxy's token: ${out.refused}`);
+  // curl reads only http_proxy for an http:// URL.
+  const viaProxy = await curl(PROXY_ENV, VIA_PROXY);
+  check(viaProxy.code === 0 && json(viaProxy.stdout)?.username === 'admin', `curl through {proxy}: ${outcome(viaProxy)}`);
+  log(`  curl's userinfo through {proxy}: ${viaProxy.stdout.trim()}`);
+  // curl's exit 6 is "Couldn't resolve host": nothing left the machine.
+  const bypass = await curl(PROXY_ENV, VIA_PROXY, '--noproxy', '*');
+  out.curlSkipsProxy = outcome(bypass);
+  log(`  curl --noproxy '*': ${out.curlSkipsProxy}`);
+  check(bypass.code === 6, `curl skipping the proxy: ${out.curlSkipsProxy}`);
+  return out;
+}
+
+/** An HTTP proxy on loopback that records the requests it gets and answers each with a 502. */
+async function loggingProxy() {
+  const seen = [];
+  const server = createServer((req, res) => {
+    const { authorization, 'proxy-authorization': proxyAuthorization } = req.headers;
+    seen.push({ method: req.method, url: req.url, authorization, proxyAuthorization });
+    res.writeHead(502).end('logging proxy: no upstream');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { url: `http://127.0.0.1:${server.address().port}`, seen, close: () => server.close() };
 }
 
 // Each scenario belongs to one lab: the Grafanas' (compose.yaml), Argo CD's (compose.argocd.yaml) or
