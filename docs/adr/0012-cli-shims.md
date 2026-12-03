@@ -107,12 +107,45 @@ then names the shim alone. Logging out, expiry, exit codes and signals behave as
   `--verbatim-args N`, that the last N arguments are the user's, and `run` neither fills those in
   nor refuses a `{token}` among them. Its secret still goes only into `--env` values, never into
   arguments, which other local users can read.
-- `--quiet`, unless `SSOXY_QUIET` is set: no "sending N cookie(s)" line and no notice of a CSRF retry
-  or a Grafana token rotation on every call. Errors and whatever needs the user (log in, a
-  notification) stay. `SSOXY_QUIET=0` shows the lines again; `--quiet` works for `run` too.
+- `--quiet`, unless `SSOXY_QUIET` is set: no line on every call saying that ssoxy read the session
+  and how many cookies it sends, and no notice of a CSRF retry or a Grafana token rotation. Errors
+  and whatever needs the user (log in, a notification) stay. `SSOXY_QUIET=0` shows the lines again;
+  `--quiet` works for `run` too.
+- The hidden `--read-on-request`: the session is read on the first request that needs it, not
+  before the tool starts, as `ssoxy-capture` does with dialogs on (ADR 0011). A `--help`, a
+  `version` or a shell completion reads nothing, opens no login page and shows no dialog, where a
+  shim started signed out used to show the sign-in dialog at once. A store that can't be read (an
+  unknown profile, a locked keychain) no longer stops the call before the tool starts: the request
+  gets a 401 that says why.
 - `SSOXY_SHIM_BYPASS=1` runs the real program without ssoxy: for a second server, the user's own
   token, a CI machine with the shim directory on `PATH`, or `teamcity auth login`, which through the
   shim would save ssoxy's address as its default server.
+
+### Signing in from a terminal
+
+When a request finds the user signed out, at the first request or when the session expires, ssoxy
+opens the login page and its sign-in dialog (ADR 0011). In a terminal, that request now waits for
+the dialog to close and then goes again, once: after Continue found the session it works, and the
+tool carries on. After Cancel, or ten minutes with no answer, it gets the 401 that says to log in,
+as before. Requests that arrive while the dialog is open wait with it.
+
+This is `run`'s behaviour, so it holds for a `run` typed in a terminal as well as for a shim. It
+holds only where a person waits for the command:
+
+- ssoxy's standard input is a terminal. An MCP host talks to its server over a pipe, and its call
+  times out before a sign-in with a second factor is done, so under a host the 401 stays and says to
+  sign in as the dialog asks, as ADR 0011 decided. A tool fed from a pipe (`echo … | tool`) gets the
+  401 too.
+- not `mcp`: the bridge's host is an MCP host, even when someone starts it from a terminal.
+- this process's dialog: a request that finds another ssoxy process's dialog for the site open
+  gets the 401, since that process reads the session, not this one.
+- with dialogs on. Without them (`--ask never`, `CI` set, no desktop) the 401 stays.
+
+A tool's own client may give up first. Vault's waits 60 seconds by default (`VAULT_CLIENT_TIMEOUT`),
+and with `ssoxy-cookies` Continue can take another half minute after the sign-in, until the browser
+writes the new cookies to disk: 31 seconds for Chromium in the SSO lab. A tool that gives up ends
+with its own timeout error, and ssoxy closes the dialog as it exits with it. The login page stays
+open, and the next call after the sign-in works.
 
 ### Recipes in the docs
 
@@ -315,24 +348,6 @@ reuse it, would save the read but cost:
 
 It is worth revisiting if someone calls a tool through a shim in a tight loop.
 
-## Decided, not built yet
-
-Both change the startup of `run_with_cookie_source` and waited for the consent dialogs (ADR 0011),
-which rewrote it and are on master now. Neither is built yet:
-
-- Read the session on the first proxied request, not at start, so a `--help` or a shell completion
-  through a shim reads no cookies, opens no login page and shows no dialog. ADR 0011 built the
-  path: a `CookieSource` whose `read_at_start` is false starts the command with no session and
-  reads on the first request, as `ssoxy-capture` does with dialogs on. A shim would take that path
-  for every method. It matters more since ADR 0011: a shim started logged out now shows the
-  sign-in dialog at once, before its tool has sent anything.
-- In a terminal, when the session expires, wait for the user to sign in and carry on, instead of
-  failing the command. ADR 0011's sign-in dialog does the guiding, and its Continue reads the
-  session again, but the request that failed still gets a 401 that says to sign in, then retry.
-  What is left is to hold that request while this process's dialog is open and send it once a read
-  works. Without a dialog (`--ask never`, `CI` set, no desktop) and under an MCP host, the 401
-  stays.
-
 ## Left out
 
 - `Proxy-Authorization` for tools that send their own `Authorization` behind an identity-aware proxy
@@ -350,7 +365,10 @@ which rewrote it and are on master now. Neither is built yet:
 
 - `teamcity`, `grafanactl` and `vault` work under their own names once the shim directory is on
   `PATH`, each with the one `shim add` line its page gives, and other tools the same way.
-- Every call costs a session read and a proxy start, about a tenth of a second on Windows.
+- Every call that reaches the site costs a session read and a proxy start, about a tenth of a second
+  on Windows. A call that sends no request reads nothing.
+- In a terminal, a call made while signed out waits for the user to sign in and then works, instead
+  of failing with a 401.
 - A binary started under a name other than its own reads `shims.json` once at start.
 - On Windows, a shim made as a hard link or copy starts the binary it was made from when an upgrade
   changed it, which costs a second process start until `shim sync`.
