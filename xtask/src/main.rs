@@ -5,6 +5,7 @@
 //! it uses the system Docker directly. It builds `ssoxy-ui`, `ssoxy-capture` and the tests itself,
 //! unless `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE_EXE` and `SSOXY_E2E_TEST_EXE` point at prebuilt
 //! Windows binaries, which is how CI passes in exes cross-built on a Windows runner.
+//! With `SSOXY_E2E_DEFENDER` set, the VM runs e2e/defender.ps1 instead of the tests.
 //!
 //! `cargo xtask e2e-wayland <gnome|kde> [test arguments]` runs the same tests in a Wayland desktop
 //! container, and `cargo xtask e2e-sso [--argocd|--vault] [scenarios]` runs the SSO lab: real MCP
@@ -309,30 +310,49 @@ fn e2e(test_args: &[String]) -> Result<i32> {
     // The tests run inside the Windows VM, so they need Windows binaries. On a Linux host the xtask
     // can't build those, so CI cross-builds them on a Windows runner and passes them in; everywhere
     // else the xtask builds them itself.
-    let (app, capture_app, tests) = match (
-        env::var_os("SSOXY_E2E_UI_EXE"),
-        env::var_os("SSOXY_E2E_CAPTURE_EXE"),
-        env::var_os("SSOXY_E2E_TEST_EXE"),
-    ) {
-        (Some(ui), Some(capture), Some(test)) => (
-            PathBuf::from(ui),
-            PathBuf::from(capture),
-            PathBuf::from(test),
-        ),
-        _ => (
-            built_executable(
-                cmd!(sh, "cargo build --package ssoxy-ui --release --locked"),
-                "ssoxy-ui",
-            )?,
-            built_executable(
-                cmd!(sh, "cargo build --package ssoxy-capture --release --locked"),
-                "ssoxy-capture",
-            )?,
-            built_executable(
-                cmd!(sh, "cargo test --package ssoxy-e2e --locked --no-run"),
-                "screen",
-            )?,
-        ),
+    // `SSOXY_E2E_DEFENDER` names a folder with a default and an App-Bound build of ssoxy-cookies,
+    // `ssoxy-cookies.exe` and `ssoxy-cookies-app-bound.exe`. The VM then runs e2e/defender.ps1 on
+    // them instead of the tests, so the App-Bound build never runs on the machine that builds it.
+    let staged = if let Some(dir) = env::var_os("SSOXY_E2E_DEFENDER").map(PathBuf::from) {
+        vec![
+            (root.join("e2e/defender.ps1"), "defender.ps1"),
+            (dir.join("ssoxy-cookies.exe"), "ssoxy-cookies.exe"),
+            (
+                dir.join("ssoxy-cookies-app-bound.exe"),
+                "ssoxy-cookies-app-bound.exe",
+            ),
+        ]
+    } else {
+        let (app, capture_app, tests) = match (
+            env::var_os("SSOXY_E2E_UI_EXE"),
+            env::var_os("SSOXY_E2E_CAPTURE_EXE"),
+            env::var_os("SSOXY_E2E_TEST_EXE"),
+        ) {
+            (Some(ui), Some(capture), Some(test)) => (
+                PathBuf::from(ui),
+                PathBuf::from(capture),
+                PathBuf::from(test),
+            ),
+            _ => (
+                built_executable(
+                    cmd!(sh, "cargo build --package ssoxy-ui --release --locked"),
+                    "ssoxy-ui",
+                )?,
+                built_executable(
+                    cmd!(sh, "cargo build --package ssoxy-capture --release --locked"),
+                    "ssoxy-capture",
+                )?,
+                built_executable(
+                    cmd!(sh, "cargo test --package ssoxy-e2e --locked --no-run"),
+                    "screen",
+                )?,
+            ),
+        };
+        vec![
+            (tests, "e2e.exe"),
+            (app, "ssoxy-ui.exe"),
+            (capture_app, "ssoxy-capture.exe"),
+        ]
     };
 
     let linux = Linux::new(&sh)?;
@@ -440,9 +460,9 @@ fn e2e(test_args: &[String]) -> Result<i32> {
         linux.cmd("touch").arg(&built).run()?;
     }
 
-    fs::copy(&tests, vm.file("e2e.exe"))?;
-    fs::copy(&app, vm.file("ssoxy-ui.exe"))?;
-    fs::copy(&capture_app, vm.file("ssoxy-capture.exe"))?;
+    for (from, name) in &staged {
+        fs::copy(from, vm.file(name))?;
+    }
     // One line, since logon.ps1 reads only the first.
     fs::write(vm.file("test-args"), test_args.join(" ") + "\n")?;
     // The VM's Samba server reads and writes these as another user.
