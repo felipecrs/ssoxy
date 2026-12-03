@@ -598,8 +598,9 @@ If you installed an earlier release through mise's github backend, remove that e
 tools don't provide the same command, for example
 `mise unuse -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'`.
 
-The Linux builds (x86_64 and aarch64) need glibc 2.28 or later: Debian 10, RHEL 8, Ubuntu 20.04 and
-newer.
+Each release has builds for Linux (x86_64 and aarch64), macOS (Apple silicon and Intel) and Windows
+(x86_64, and ARM64 from v0.7.0). The Linux builds need glibc 2.28 or later: Debian 10, RHEL 8,
+Ubuntu 20.04 and newer.
 
 The macOS builds aren't notarized, so Gatekeeper blocks them when they come from a browser
 download. mise's downloads don't carry that quarantine flag; for a browser download, see
@@ -610,6 +611,10 @@ With Cargo, from source, name the method's crate:
 ```sh
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
+
+On Windows ARM64 the `ring` crate also needs clang on `PATH`
+([ring's build notes](https://github.com/briansmith/ring/blob/main/BUILDING.md)). The LLVM installer
+puts it in `C:\Program Files\LLVM\bin`, which is where CI's ARM64 builds find it.
 
 On a company machine (no administrator rights, managed browsers, security software, a proxy), see
 [Company machines](docs/company-machines.md).
