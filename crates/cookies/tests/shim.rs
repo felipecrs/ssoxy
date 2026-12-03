@@ -55,7 +55,7 @@ impl User {
     }
 
     fn ssoxy(&self, args: &[&str]) -> Output {
-        self.cmd(BIN).args(args).output().unwrap()
+        self.cmd(BIN).args(args).run()
     }
 
     /// `shim add <name> <site> <the flags a test run needs> <extra>`
@@ -76,7 +76,27 @@ impl User {
         args.extend(["--env", "T={token}", "--no-open", "--seed-cookie", "s=1"]);
         args.extend(["--env", "SSOXY_PROBE_URL={url}"]);
         args.extend_from_slice(extra);
-        self.cmd(bin).args(&args).output().unwrap()
+        self.cmd(bin).args(&args).run()
+    }
+}
+
+/// [`Command::output`], tried again while the program is busy (ETXTBSY, Unix): a test thread that
+/// forks just as another copies a program holds that file open for writing until its child execs.
+trait Run {
+    fn run(&mut self) -> Output;
+}
+
+impl Run for Command {
+    fn run(&mut self) -> Output {
+        for _ in 0..50 {
+            match self.output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                out => return out.unwrap(),
+            }
+        }
+        self.output().unwrap()
     }
 }
 
@@ -124,13 +144,19 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
 
     let added = user.add("tool", &up, &["--", "realprobe"]);
     assert!(added.status.success(), "{}", text(&added.stderr));
+    // Again, to change its options: the shim runs this ssoxy already and stays.
+    let again = user.add("tool", &up, &["--", "realprobe"]);
+    assert!(
+        text(&again.stderr).contains("already runs"),
+        "{}",
+        text(&again.stderr)
+    );
 
     // By its name, found on PATH, like the user types it.
     let out = user
         .cmd("tool")
         .args(["probe", "--bearer-env", "T", "--path", "/echo"])
-        .output()
-        .unwrap();
+        .run();
     let stdout = text(&out.stdout);
     assert!(out.status.success(), "{stdout}{}", text(&out.stderr));
     assert!(
@@ -148,7 +174,7 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
         }
         let build = ["--path", "/jenkins/job/x/build", "--data", "{}"];
         let out = cmd.args(["probe", "--bearer-env", "T"]).args(build);
-        let out = out.output().unwrap();
+        let out = out.run();
         let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
         assert!(
             stdout.lines().any(|l| l == "STATUS 200"),
@@ -163,8 +189,7 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
     let typed = user
         .cmd("tool")
         .args(["probe", "--url", &up.origin(), "--path", "/echo"])
-        .output()
-        .unwrap();
+        .run();
     let typed = text(&typed.stdout);
     assert!(typed.lines().any(|l| l == "STATUS 200"), "{typed}");
     assert!(!typed.contains("s=1"), "{typed}");
@@ -177,8 +202,7 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
             "--path",
             "/echo?u={{url}}&t={token}",
         ])
-        .output()
-        .unwrap();
+        .run();
     let stdout = text(&out.stdout);
     assert!(out.status.success(), "{stdout}{}", text(&out.stderr));
     assert!(
@@ -192,8 +216,7 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
             .cmd("tool")
             .env(var, value)
             .args(["probe", "--url", &up.origin(), "--bearer-env", "T"])
-            .output()
-            .unwrap();
+            .run();
         let stdout = text(&out.stdout);
         assert!(out.status.success(), "{var}: {stdout}{}", text(&out.stderr));
         assert!(
@@ -249,17 +272,36 @@ fn a_copy_left_by_an_upgrade_hands_the_call_to_its_source() {
     let out = user
         .cmd("tool")
         .args(["probe", "--bearer-env", "T", "--path", "/echo"])
-        .output()
-        .unwrap();
+        .run();
     let stdout = text(&out.stdout);
     assert!(out.status.success(), "{stdout}{}", text(&out.stderr));
     assert!(stdout.contains("s=1"), "through ssoxy: {stdout}");
-    // What it gets is the name and the arguments as typed.
+    // What it gets is the name and the arguments as typed. Without the hand-off, the copy would
+    // give these arguments to the real program, which refuses them.
+    #[cfg(windows)]
+    {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        std::fs::copy(system.join(r"System32\cmd.exe"), &source).unwrap();
+        let echo = ["/d", "/c", "echo", "%SSOXY_SHIM_NAME%", "a b", "{url}"];
+        let out = user.cmd("tool").args(echo).run();
+        assert_eq!(
+            text(&out.stdout).trim_end(),
+            r#"tool "a b" {url}"#,
+            "{}",
+            text(&out.stderr)
+        );
+    }
     #[cfg(unix)]
     {
+        use std::os::unix::fs::PermissionsExt;
+        // A new file renamed into place, as an upgrade does: writing over the file the call just
+        // ran can fail with ETXTBSY.
         let echo = "#!/bin/sh\nprintf '%s|' \"$SSOXY_SHIM_NAME\" \"$@\"\n";
-        std::fs::write(&source, echo).unwrap();
-        let out = user.cmd("tool").args(["a b", "{url}"]).output().unwrap();
+        let new = source.with_extension("new");
+        std::fs::write(&new, echo).unwrap();
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&new, &source).unwrap();
+        let out = user.cmd("tool").args(["a b", "{url}"]).run();
         assert_eq!(
             text(&out.stdout),
             "tool|a b|{url}|",
@@ -301,7 +343,7 @@ fn shim_add_refuses_what_would_break_every_call() {
 
     // A shim whose profile is gone says so, instead of running as ssoxy under the tool's name.
     std::fs::write(user.home.path().join("shims.json"), "{}").unwrap();
-    let out = user.cmd("tool").arg("list").output().unwrap();
+    let out = user.cmd("tool").arg("list").run();
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(70), "{stderr}");
     assert!(stderr.contains("no shim named tool is saved"), "{stderr}");
@@ -330,7 +372,7 @@ fn a_shim_without_its_program_says_so() {
     let user = User::new();
     let added = user.add("nothere", &up, &[]);
     assert!(added.status.success(), "{}", text(&added.stderr));
-    let out = user.cmd("nothere").output().unwrap();
+    let out = user.cmd("nothere").run();
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(70), "{stderr}");
     assert!(

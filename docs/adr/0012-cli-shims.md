@@ -165,7 +165,10 @@ install the tool per user.
 
 - The shim is the method binary itself under another name, as with rustup, and mise on Unix. At
   start, a binary whose `argv[0]` is not its own name looks the name up in `shims.json`. With no
-  profile of that name it carries on as itself, so a renamed binary still works.
+  profile of that name it carries on as itself, so a renamed binary still works, unless the shim
+  directory holds a file of that name: then the profile is lost, and the call stops and says to add
+  the shim again or remove it. On Windows and macOS, whose filesystems ignore case by default, `Teamcity` finds
+  the `teamcity` profile.
 - `shims.json` records the binary that made the shim (`source`). When mise installed it, that path
   goes through mise's `global` or `latest` link, as the extension's host registration already does,
   so it survives mise removing the old version after an upgrade.
@@ -182,7 +185,10 @@ install the tool per user.
 - `shim add`, `shim sync` and `shim remove` hold a lock on `shims.json.lock` while they change the
   profiles, and write `shims.json` and each shim under a temporary name that they rename into
   place. A call running at the same time never finds either missing or half written, and two of
-  them at once keep both changes.
+  them at once keep both changes. Windows can't replace a copy while it runs, nor a hard link
+  whose original mise removed (one whose original is still there can be). So `shim add` and
+  `shim sync` leave a shim that already runs its `source` alone, and fail on such an older shim
+  until its call ends.
 - The real program is the first `<name>` on `PATH` outside the shim directory, skipping empty and
   relative entries as Go's `exec.LookPath` does, since they name whatever directory the user is in.
   It also skips a `<name>` that resolves to the shim or to the binary it runs, which is the shim

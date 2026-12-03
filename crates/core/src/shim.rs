@@ -154,8 +154,10 @@ fn invoked_name(argv0: &Path) -> Option<String> {
     })
 }
 
+/// Whether two names are one shim. Windows' and macOS's filesystems ignore case by default, so
+/// there `Teamcity` starts the `teamcity` file.
 fn same_name(a: &str, b: &str) -> bool {
-    a == b || (cfg!(windows) && a.eq_ignore_ascii_case(b))
+    a == b || (cfg!(any(windows, target_os = "macos")) && a.eq_ignore_ascii_case(b))
 }
 
 /// The arguments to parse: the process's own, or, for a binary started under a shim's name, the
@@ -495,10 +497,19 @@ fn add(
         bail!("a shim named {other} exists: use that name, or remove it first");
     }
     let shim = home.shim(&name);
-    let how = link(&profile.source, &shim)?;
+    // Windows can't replace a running copy, or a running hard link with no other name: leave a
+    // current shim alone.
+    let how = if current(&shim, &profile.source) {
+        None
+    } else {
+        Some(link(&profile.source, &shim)?)
+    };
     profiles.insert(name.clone(), profile);
     home.save(&profiles)?;
-    eprintln!("ssoxy: {} is now a {how} to {own}", shim.display());
+    match how {
+        Some(how) => eprintln!("ssoxy: {} is now a {how} to {own}", shim.display()),
+        None => eprintln!("ssoxy: saved {name}; {} already runs {own}", shim.display()),
+    }
     if !on_path(&home.shims) {
         eprintln!(
             "ssoxy: add {} to PATH, ahead of the real {name}:\n  {}",
@@ -841,8 +852,11 @@ mod tests {
                 invoked_name(Path::new(r"C:\x\shims\TeamCity.EXE")).unwrap(),
                 "TeamCity"
             );
-            assert!(same_name("teamcity", "TeamCity"));
         }
+        assert_eq!(
+            same_name("teamcity", "TeamCity"),
+            cfg!(any(windows, target_os = "macos"))
+        );
     }
 
     /// An executable file named `name` in `dir`, as `find_program` looks for it.
