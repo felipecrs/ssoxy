@@ -148,10 +148,12 @@ before anything reaches the site.
   you typed them and often sits in a dotfiles repository, so keep secrets out of it: the command
   still reads its own from your environment or its config. ssoxy writes the file only when `shim
   add` or `shim remove` changes it, and writes through a link to the file it points to; on Linux
-  and macOS it refuses a link that another user owns. You put the shim directory ahead of the real
-  program on `PATH`, and a shim left behind by an upgrade starts the binary `binaries.json` names,
-  so a program running as you can choose what a shim runs by changing either file, as it could
-  already by changing your `PATH`.
+  and macOS it refuses a link that another user owns. A site's `command` must name its program by
+  a name on `PATH`, a full path or a path under `~/`: a relative path such as `bin/tool` is refused,
+  since a shim called in a checkout would hand the token to that checkout's `bin/tool`. You put
+  the shim directory ahead of the real program on `PATH`, and a shim left behind by an upgrade
+  starts the binary `binaries.json` names, so a program running as you can choose what a shim runs
+  by changing either file, as it could already by changing your `PATH`.
 - Desktop notifications name the site and, for `ssoxy-capture`, the cookie names, never values.
   Windows and macOS keep past notifications in their notification center, and so do Linux desktops
   such as GNOME and KDE, since ssoxy does not mark them transient. Dialogs name the site, the login

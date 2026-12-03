@@ -37,14 +37,16 @@ cookie_store = "0.22.1"
 percent-encoding = "2.3.2"
 # The `mcp` bridge reads JSON-RPC messages (src/bridge.rs); the proxy answers API clients in JSON,
 # and the `testkit` fake upstream uses it too. Both are already in every binary's tree, through
-# cookie_store. `preserve_order` (indexmap, already in the tree through h2) keeps a site that
-# `shim add` writes in the order of its fields, `url` first.
-serde ={ version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+# cookie_store.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 # The config file (src/settings.rs): JSONC read into typed settings with line and column in errors,
 # and edited in place through its CST so comments and layout stay. +122 KB on a size-optimized
 # binary that already has serde_json, against +162 KB for toml_edit (docs/adr/0015-config-file.md).
 jsonc-parser = { version = "0.34.0", features = ["cst", "serde", "serde_json"] }
+# Names the keys of the config file that this version doesn't know, to warn about and skip them, as
+# Cargo does for its manifests: a file shared with a newer ssoxy may hold keys it added.
+serde_ignored = "0.1.14"
 # The config file's JSON Schema, generated in a test only (`schema` feature): shipped binaries
 # don't carry it.
 schemars = { version = "1.2.3", optional = true }

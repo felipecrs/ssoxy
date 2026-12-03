@@ -122,15 +122,17 @@ a shim here, so a shim of `ssoxy-extension` that `ssoxy-cookies shim sync` makes
 ```
 
 - Sites by name. Where `run`, `mcp` and `cookies` take the URL, they take a site's name, and the
-  site's settings become flags; so will `serve` (ADR 0014) once it lands. The map is `sites`, not
-  `profiles`, because `ssoxy-cookies` already has `--profile` for the browser profile.
+  site's settings become flags. `serve` (ADR 0014) joins them when it lands. The map is `sites`,
+  not `profiles`, because `ssoxy-cookies` already has `--profile` for the browser profile.
 - A site's keys are the flags of the same name (`login-url` is `--login-url`, `env` is one `--env`
   per variable), so one site serves `run` and `mcp` alike: a binary uses the keys its subcommand has
   flags for and skips the rest. Which subcommand takes which key comes from each binary's own `clap`
   parser, so there is no table of them to keep; a new flag takes one field in the `Site` type,
   which puts it in the schema too.
 - A flag given on the command line wins, then its environment variable (`SSOXY_ASK`, `SSOXY_NOTIFY`,
-  `SSOXY_QUIET`), then the site, then the top-level default, then the built-in default.
+  `SSOXY_QUIET`), then the site, then the top-level default, then the built-in default. A typed
+  flag also wins over the file's value of a flag it excludes: a typed `--launch` drops the site's
+  `"attach": true`, and a typed `--attach` its `"launch": true`.
 - The top level holds only what makes sense for every site: `method`, `browser`, `ask`, `notify`,
   `quiet`.
 - `method` says which binary runs the site. Another binary refuses it, so `ssoxy-cookies run
@@ -138,9 +140,15 @@ a shim here, so a shim of `ssoxy-extension` that `ssoxy-cookies shim sync` makes
 - `env` values take `--env`'s placeholders, `{token}`, `{url}` and `{proxy}` (ADR 0013), and hold
   no secret. The command's own token stays where ADR 0013's recipes put it, in the tool's config or
   the MCP host's `env` block, which the command inherits through ssoxy; the file is meant for a
-  dotfiles repository, which may be public.
+  dotfiles repository, which may be public. A typed `--env` replaces the site's variable of the
+  same name, ignoring case on Windows, where variable names are case-insensitive; otherwise `run`
+  would still see the site's `{token}` or `{proxy}` beside the typed value.
 - `command` is what `run <site>` runs when no `--` follows, and what the shim runs. It defaults to
-  the site's name.
+  the site's name. Its program is a name that `PATH` finds, a full path, or a path under `~/` (also
+  `~\` on Windows), which ssoxy expands to the home directory, so one file serves every machine.
+  Another relative path, such as `bin/tool`, is refused: a shim runs in whatever directory the user
+  is in, so it would start a different program in each, and a checkout's own `bin/tool` would get
+  the token. `shim add` saves a program under the home directory as `~/...`.
 - `"shim": true` declares the shim, named after the site (below).
 
 ### Shims are declared, and `shim sync` makes them
@@ -151,7 +159,7 @@ How a shim runs stays as ADR 0012 says. Where it is declared changes:
   the site.
 - `shim add <name>` sets `"shim": true` on an existing site. `shim add <name> <url> [run options]
   [-- <command>...]` writes the site from `run`'s options, as before, and the method binary that ran
-  it as the site's `method` unless the file has a default.
+  it as the site's `method`, unless the file's top-level `method` already names that binary.
 - `shim remove <name>` removes `"shim"` and the shim file; the site stays.
 - `shim sync` makes the shim of every site that asks for one, removes shim files that no site asks
   for, and records this binary in `binaries.json`. On a new machine, after linking the dotfiles and
@@ -167,13 +175,18 @@ reads it, and:
 
 - edits it through `jsonc-parser`'s CST, setting only the members whose value differs, so every
   other member keeps its comments, order and layout. Inserted members follow the file's indentation
-  and newline (CRLF stays CRLF), and a removed member takes the comment lines directly above it;
+  and newline (CRLF stays CRLF), a new site's keys go `url` first and the rest by name, and a
+  removed member takes the comment lines directly above it, never a comment that ends the line
+  before it, such as `"browser": "chrome" // work laptop` or `{ // note`. A UTF-8 byte order mark
+  stays, and an empty or comment-only file takes an edit like any other;
 - writes nothing when the edit changes nothing;
 - never writes a default: a site holds only the keys `shim add` was given;
 - checks the result before writing it: the edited text must parse as a config, and the shim's
   `run` must pass the binary's own parser, or nothing is written;
-- writes a temporary file next to the target, with its permissions, and renames it into place, so
-  a reader never sees half a file;
+- writes a new temporary file next to the target (created only if no file of that name exists, so
+  a file or link someone put there can't receive the text), with the target's permissions from the
+  moment it is created, flushes it to disk and renames it into place, so a reader or a crash never
+  leaves half a file;
 - follows a symbolic link, through a chain of them, and writes the file it ends at, so the link into
   the dotfiles repository stays a link. On Unix it follows only a link the user owns, as MCPProxy
   does, since whoever owns the link chooses which file ssoxy writes; where MCPProxy replaces another
@@ -186,23 +199,36 @@ A new file names the schema and holds only what the command wrote.
 
 ### Validation
 
-The file is checked when a command reads it, and a mistake stops the command with exit code 70, the
-file's path and a position:
+The file is checked when a command reads it, once per call.
 
-- unknown keys, by name, with the keys that object takes: ``unknown field `browsr`, expected one of
-  `$schema`, `method`, `browser`, `ask`, `notify`, `quiet`, `sites` on line 2 column 1``. The
-  position is where the object holding the key starts, not the key itself: jsonc-parser's
-  deserializer gives a map key no position of its own (`next_key_seed` in its `serde.rs`), so
-  serde's error takes the object's. Editors that read `$schema` mark the key itself;
+A key ssoxy doesn't know is skipped, with a warning on stderr that names the file and where the key
+is: ``ssoxy: /home/me/.config/ssoxy/config.jsonc: unknown key `sites.a.browsr` on line 3 column 36,
+skipped: a typo, or a key from a newer ssoxy``. Dotfiles share one file between machines that
+update ssoxy at different times, so a key that a newer version adds must not stop an older one.
+[starship](https://github.com/starship/starship/blob/master/src/config.rs) logs "Unknown key" and
+carries on, Cargo warns of an "unused manifest key", and MCPProxy skips them without a word
+(`json.Unmarshal` in
+[`internal/config/loader.go`](https://github.com/smart-mcp-proxy/mcpproxy-go/blob/40e7df7db8b52eb5c7fccb8b641f2deb2aef3938/internal/config/loader.go#L368)).
+The schema still has `additionalProperties: false`, so an editor marks the typo as it is typed.
+[serde_ignored](https://docs.rs/serde_ignored) names the skipped keys, as it does for Cargo, and
+the position comes from the file's syntax tree.
+
+Anything else wrong stops the command with exit code 70, the file's path and the value's position:
+
 - values: a browser, method, `ask`, `notify` or `devtools` value is the flag's own value, and a wrong
-  one lists them, at the value's own position (``unknown value `brve`, expected one of chrome, edge,
-  brave, chromium, vivaldi, firefox on line 4 column 14``); a URL must be `http` or `https`, and a
-  site's name must be a command's name. These are checked while the parser reads the string, which
-  is what gives them their position;
+  one lists them (``unknown value `brve`, expected one of chrome, edge, brave, chromium, vivaldi,
+  firefox on line 4 column 14``); `url` must be an `http` or `https` URL and `login-url` and
+  `capture-url` URLs; a `command`'s program follows the rules above; and a site's name must be a
+  command's name. These are checked while the parser reads the string, which is what gives them
+  their position;
+- a value the subcommand refuses: `"browser": "firefox"` at the top of the file suits
+  `ssoxy-cookies`, but `ssoxy-devtools run <site>` stops and says the site gets it from the top of
+  the file and should have a `browser` of its own;
 - syntax: JSONC as VS Code takes it, comments and trailing commas and nothing looser.
 
-Only the subcommands that take a site, the `shim` commands and the shims read the file, so a broken
-file leaves `--help`, `--version` and the extension's native host working.
+Only `run`, `mcp` and `cookies`, the `shim` commands and the shims read the file, so a broken file
+leaves the top-level `--help`, `--version` and the extension's native host working, but not
+`run --help`.
 
 The JSON Schema in `schema/config.schema.json` is generated from the same Rust types by
 [schemars](https://graham.cool/schemars/) in a unit test, which fails when the committed file
@@ -247,7 +273,8 @@ from other builds, Linux n=101:
 
 The file adds up to 1.5 ms to a call on Windows and 0.3 ms on Linux, about what one round differs
 from the next. Three earlier Windows rounds at 100% load moved the medians by 20 ms, while their
-minimums still put the config file 0.3 to 1.8 ms behind.
+minimums still put the config file 0.3 to 1.8 ms behind. The build measured parsed the file twice
+per shim call; it now parses it once, so the shim rows are an upper bound.
 
 <details>
 <summary>measure-shim-ab.ps1</summary>
