@@ -12,6 +12,8 @@ case "$RUNNER_OS" in
     for f in ~/Library/Application\ Support/Google/GoogleUpdater/updater.log /Library/Application\ Support/Google/GoogleUpdater/updater.log; do
       echo "--- $f"; sudo tail -n 80 "$f" 2>&1
     done
+    # The whole log, for when the updater installed Chrome.
+    [ -n "$SSOXY_PROBE_DIR" ] && cp ~/Library/Application\ Support/Google/GoogleUpdater/updater.log "$SSOXY_PROBE_DIR/updater-$(date +%s).log" 2>/dev/null
     security list-keychains; security show-keychain-info ~/Library/Keychains/login.keychain-db 2>&1
     security find-generic-password -s "Chrome Safe Storage" 2>&1 | head -5
     ;;

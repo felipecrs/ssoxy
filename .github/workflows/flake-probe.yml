@@ -112,12 +112,15 @@ jobs:
       fail-fast: false
       matrix:
         updates: [default, policy, flag]
-        shard: [1, 2, 3]
+        shard: [1, 2]
+        include:
+          - { updates: default, shard: 3 }
+          - { updates: default, shard: 4 }
     runs-on: macos-latest
     env:
       CARGO_TERM_COLOR: never
       STORM_SECS: "360"
-      STORM_THREADS: "4"
+      STORM_THREADS: "3"
       KEEPALIVE_FLAGS: ${{ matrix.updates == 'flag' && '--disable-updater-scheduler' || '--no-first-run' }}
     steps:
       - uses: actions/checkout@v7
@@ -152,16 +155,17 @@ jobs:
       - run: bash .github/probe/state.sh 2>&1 | tee "$SSOXY_PROBE_DIR/state-before.txt"
       - run: mise exec -- cargo test --locked -p ssoxy-cdp --test storm --no-run
       - run: nohup bash .github/probe/monitor.sh > "$SSOXY_PROBE_DIR/ps.log" 2>&1 &
+      # The waker stays up like the extension test's browser: Chrome installs the updater 19 s
+      # in, then wakes it, and the woken updater checks for and installs a Chrome update.
       - name: Wake the updater
         run: |
           chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
           echo "$(date -u +%T) keep-alive start" | tee "$SSOXY_PROBE_DIR/warmup.txt"
-          "$chrome" --headless $KEEPALIVE_FLAGS --user-data-dir="$RUNNER_TEMP/keepalive" \
-            --remote-debugging-port=0 about:blank 2> /dev/null &
+          "$chrome" --headless $KEEPALIVE_FLAGS --user-data-dir="$RUNNER_TEMP/keepalive"             --remote-debugging-port=0 about:blank 2> /dev/null &
           keep=$!
-          for _ in $(seq 150); do pgrep -f GoogleUpdater > /dev/null && break; sleep 1; done
-          echo "$(date -u +%T) updater: $(pgrep -f GoogleUpdater | wc -l | tr -d ' ') processes" | tee -a "$SSOXY_PROBE_DIR/warmup.txt"
-          kill $keep
+          (sleep 150; kill $keep) > /dev/null 2>&1 &
+          for _ in $(seq 90); do pgrep -x GoogleUpdater > /dev/null && break; sleep 1; done
+          echo "$(date -u +%T) updater: $(pgrep -x GoogleUpdater | wc -l | tr -d ' ') processes" | tee -a "$SSOXY_PROBE_DIR/warmup.txt"
       - name: Storm
         run: |
           echo "$(date -u +%T) storm start" | tee -a "$SSOXY_PROBE_DIR/warmup.txt"
