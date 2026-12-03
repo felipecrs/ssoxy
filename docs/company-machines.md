@@ -209,7 +209,7 @@ Two things don't follow it yet:
   <!-- TODO: link the rookie-cookies issue once it is filed (draft in upstream-rookie-userdatadir.md). -->
 - The policy beats `--user-data-dir`, so the headless browser `ssoxy-devtools` and `ssoxy-browser`
   start to check the policies, and the profile of `ssoxy-devtools --devtools dedicated`, open the
-  managed profile instead of a throwaway one. CI checks that Chrome does this on macOS.
+  managed profile instead of a throwaway one, as Chrome 158 did on a macOS 26.7 runner.
 
 Under `UserDataDir`, use `ssoxy-extension`.
 

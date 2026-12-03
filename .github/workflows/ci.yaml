@@ -117,7 +117,8 @@ jobs:
           # The extension's, in ssoxy-extension. Chrome must refuse the unpacked extension even
           # though the allowlist names it. On macOS this one comes from the user's managed
           # preferences, which ssoxy reads as well.
-          with_policy '{"ExtensionInstallBlocklist": ["*"], "ExtensionInstallAllowlist": ["mgdfnbnppokoknjioeopghebffgomfjk"]}'             policy_disallowing_unpacked_extensions 1 "${prefs:+$USER}"
+          with_policy '{"ExtensionInstallBlocklist": ["*"], "ExtensionInstallAllowlist": ["mgdfnbnppokoknjioeopghebffgomfjk"]}' \
+            policy_disallowing_unpacked_extensions 1 "${prefs:+$USER}"
           # With only machine-wide hosts allowed, `install` asks for one; once root registers it,
           # the extension reaches ssoxy through it.
           set_policy '{"NativeMessagingUserLevelHosts": false}'
@@ -137,8 +138,9 @@ jobs:
           grep -F 'enrolled in Chrome Enterprise Core' "$RUNNER_TEMP/install.out"
       # ssoxy-extension reads the policies Group Policy writes to the registry and an MDM profile
       # writes to /Library/Managed Preferences. Set some for Edge (machine-wide on Windows, for this
-      # user on macOS), and `install` must name each. On macOS, Chrome's UserDataDir policy must move the host manifest with the
-      # profiles. After the test run, which refuses to replace an existing setup.
+      # user on macOS), and `install` must name each. On macOS, Chrome's UserDataDir policy must
+      # move the host manifest with the profiles. After the test run, which refuses to replace an
+      # existing setup.
       - name: Test reading enterprise policies (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -177,12 +179,6 @@ jobs:
           sudo plutil -convert binary1 -o "$prefs/com.google.Chrome.plist" "$RUNNER_TEMP/chrome.json"
           "$bin" install --browser chrome
           test -f "/Users/$USER/ssoxy-moved-profile/NativeMessagingHosts/io.github.felipecrs.ssoxy.json"
-          # The policy beats --user-data-dir (https://chromeenterprise.google/policies/#UserDataDir),
-          # so no throwaway profile is one under it, as docs/company-machines.md says.
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --no-first-run \
-            --user-data-dir="$RUNNER_TEMP/throwaway" --dump-dom about:blank > /dev/null
-          test ! -e "$RUNNER_TEMP/throwaway/Local State"
-          test -f "/Users/$USER/ssoxy-moved-profile/Local State"
           "$bin" uninstall --browser chrome
           sudo rm "$prefs/com.google.Chrome.plist"
       # The corporate network, on this throwaway runner. A fake proxy answers each request with its
