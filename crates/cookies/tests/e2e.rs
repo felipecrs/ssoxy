@@ -491,16 +491,41 @@ fn killing_ssoxy_kills_the_command() {
     use std::io::{BufRead, BufReader, Read};
     use std::time::Duration;
     let up = common::start();
-    let mut ssoxy = run_command(&up, &[BIN, "probe", "--sleep-secs", "60"])
+    // On Windows with what it started too: cmd starts a second probe in the background.
+    #[cfg(windows)]
+    let (command, probes) = (
+        &[
+            "cmd",
+            "/d",
+            "/c",
+            "start",
+            "/b",
+            BIN,
+            "probe",
+            "--sleep-secs",
+            "60",
+            "&",
+            BIN,
+            "probe",
+            "--sleep-secs",
+            "60",
+        ][..],
+        2,
+    );
+    #[cfg(not(windows))]
+    let (command, probes) = (&[BIN, "probe", "--sleep-secs", "60"][..], 1);
+    let mut ssoxy = run_command(&up, command)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let mut stdout = BufReader::new(ssoxy.stdout.take().unwrap());
-    let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
-    assert_eq!(line.trim(), "SLEEPING");
-    // TerminateProcess or SIGKILL, as an MCP host stops a server. The child shares ssoxy's stdout, so the pipe
-    // reaches its end only once the child is gone too.
+    for _ in 0..probes {
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "SLEEPING");
+    }
+    // TerminateProcess or SIGKILL, as an MCP host stops a server. The probes share ssoxy's stdout, so
+    // the pipe reaches its end only once they are gone too.
     ssoxy.kill().unwrap();
     ssoxy.wait().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
