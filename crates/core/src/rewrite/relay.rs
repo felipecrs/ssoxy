@@ -590,6 +590,7 @@ mod tests {
         set(command, &t);
         pty.modes.follow();
         let back = modes(user);
-        assert_eq!(back.c_lflag, before.c_lflag);
+        // macOS sets PENDIN, retype pending input, itself when ICANON comes back on.
+        assert_eq!(back.c_lflag & !libc::PENDIN, before.c_lflag & !libc::PENDIN);
     }
 }
