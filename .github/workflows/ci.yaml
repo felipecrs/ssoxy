@@ -33,6 +33,49 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      - name: Explorer launch probe (temporary)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          "EnableLUA: $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA)"
+          whoami /groups | Select-String 'Mandatory Label'
+          "Smart App Control: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState)"
+          $events = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
+          Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace -SourceIdentifier pstart -MessageData $events -Action { $e = $event.SourceEventArgs.NewEvent; $event.MessageData.Enqueue("$(Get-Date -Format HH:mm:ss.fff) start $($e.ProcessName) pid $($e.ProcessID) parent $($e.ParentProcessID)") } | Out-Null
+          Register-CimIndicationEvent -ClassName Win32_ProcessStopTrace -SourceIdentifier pstop -MessageData $events -Action { $e = $event.SourceEventArgs.NewEvent; $event.MessageData.Enqueue("$(Get-Date -Format HH:mm:ss.fff) stop $($e.ProcessName) pid $($e.ProcessID) exit $('0x{0:X8}' -f $e.ExitStatus)") } | Out-Null
+          $explorer = (Get-Process explorer).Id
+          "explorer pid $explorer"
+          $sw = (New-Object -ComObject Shell.Application).Windows()
+          $hwnd = 0
+          $desk = $sw.FindWindowSW(0, $null, 8, [ref]$hwnd, 1)
+          "desktop hwnd $hwnd"
+          $shell = $desk.Document.Application
+          $chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+          $tries = @(
+            @('cmd.exe', "/c echo ran > `"$env:RUNNER_TEMP\cmd-ran.txt`""),
+            @($chrome, "--headless --dump-dom --timeout=15000 --enable-logging --v=1 --user-data-dir=`"$env:RUNNER_TEMP\p1`" about:blank"),
+            @($chrome, "--headless --dump-dom --timeout=15000 --enable-logging --v=1 --user-data-dir=`"$env:LOCALAPPDATA\Temp\p2`" about:blank")
+          )
+          foreach ($t in $tries) {
+            "== ShellExecute $($t[0]) $($t[1])"
+            try { $shell.ShellExecute($t[0], $t[1]) ; 'returned' } catch { "threw: $_" }
+            Start-Sleep 8
+            $line = $null; while ($events.TryDequeue([ref]$line)) { $line }
+          }
+          "cmd-ran.txt exists: $(Test-Path "$env:RUNNER_TEMP\cmd-ran.txt")"
+          foreach ($d in "$env:RUNNER_TEMP\p1", "$env:LOCALAPPDATA\Temp\p2") { "== $d"; Get-Content "$d\chrome_debug.log" -ErrorAction SilentlyContinue | Select-Object -First 25 }
+          "== Direct start, as control"
+          $p = Start-Process -PassThru $chrome -ArgumentList '--headless','--dump-dom','--timeout=15000',"--user-data-dir=$env:RUNNER_TEMP\p3",'about:blank'
+          Start-Sleep 8
+          $line = $null; while ($events.TryDequeue([ref]$line)) { $line }
+          "== Windows that Explorer shows"
+          Add-Type -Namespace W -Name E -MemberDefinition '[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l); public delegate bool EnumProc(IntPtr h, IntPtr l); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);'
+          [W.E]::EnumWindows({ param($h, $l) $id = 0; [void][W.E]::GetWindowThreadProcessId($h, [ref]$id); if ([W.E]::IsWindowVisible($h)) { $sb = [Text.StringBuilder]::new(256); [void][W.E]::GetWindowTextW($h, $sb, 256); $n = (Get-Process -Id $id -ErrorAction SilentlyContinue).Name; "visible window pid $id ${n}: '$sb'" }; $true }, [IntPtr]::Zero) | Out-Host
+          Get-WinEvent -LogName 'Microsoft-Windows-AppLocker/EXE and DLL', 'Microsoft-Windows-CodeIntegrity/Operational', 'Microsoft-Windows-SmartScreen/Debug' -MaxEvents 10 -ErrorAction SilentlyContinue | Format-Table TimeCreated, Id, Message -Wrap | Out-String -Width 250
+          exit 0
+      - if: runner.os == 'Windows'
+        run: exit 1 # TEMPORARY: stop after the probe
       # mr-boxington's cache of the target directory and registry: restored on every run, saved
       # only by pushes to master.
       - uses: jdx/mr-boxington-action@v1
