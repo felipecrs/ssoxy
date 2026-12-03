@@ -250,9 +250,11 @@ shows the server as needing authentication. Its sign-in opens ssoxy's page, whic
 login in the browser ssoxy reads, waits until ssoxy finds your session, and asks you to let the host
 in. When the session ends at the site, the host asks you to sign in again. `serve` runs until you
 stop it, and only programs running as you can connect to it ([SECURITY.md](SECURITY.md#serve)).
+Hosts stay signed in when `serve` restarts. MCPProxy can start `serve` for you
+([docs/mcpproxy.md](docs/mcpproxy.md#a-remote-server-over-http)).
 
-`ssoxy-cookies` and `ssoxy-devtools` have `serve`. Sign-ins live in memory, so restarting `serve`
-makes every host ask you to sign in again. See [ADR 0014](docs/adr/0014-serve-over-http.md).
+`ssoxy-cookies` and `ssoxy-devtools` have `serve`. See
+[ADR 0014](docs/adr/0014-serve-over-http.md).
 
 ### Dialogs
 

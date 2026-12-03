@@ -50,11 +50,14 @@ answers, event streams included, stream back as they arrive. `Mcp-Session-Id`, `
 and the 2026-07-28 headers pass through, so the host does the session handling the bridge does for
 stdio hosts.
 
-The port is fixed, because the host stores the URL. A busy port fails at startup.
+The port is fixed, because the host stores the URL. `serve` binds it before anything else, so a busy
+port fails at once: "ssoxy: port 8931 on 127.0.0.1 is in use, maybe by another `ssoxy serve`; stop
+that or pick another --port", exit code 70, like any other error.
 
-`serve` runs until Ctrl-C: it is a long-running process, which ADR 0001 rules out for `run`. An
-HTTP host connects to a URL and starts no process, so something has to keep `serve` running. For
-now that is the user (see Plan).
+`serve` runs in the foreground until Ctrl-C, Ctrl-Break or SIGTERM, then logs one line and exits 0.
+It never detaches itself: whatever started it, a terminal or mcpproxy, stops it. It is a
+long-running process, which ADR 0001 rules out for `run`. An HTTP host connects to a URL and starts
+no process, so something has to keep `serve` running: mcpproxy (see "Under mcpproxy") or the user.
 
 | Spec rule for a local HTTP server | What `serve` does |
 |---|---|
@@ -100,8 +103,13 @@ non-elevated user could read the command lines of 5 of 183 other users' processe
 | `iss` in the authorization response | Sent, and advertised with `authorization_response_iss_parameter_supported` | [RFC 9207](https://datatracker.ietf.org/doc/html/rfc9207) |
 | Redirect URIs | Loopback `http` on any port ([RFC 8252 §7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)), `https`, and an app's own scheme (§7.1). `javascript:`, `data:`, `file:` and the like are refused. | |
 
-Tokens are 256 random bits, kept in memory. Codes are single-use and live 60 seconds; access
-tokens live an hour; refresh tokens rotate. There are no scopes: a token reaches the one server.
+Tokens are 256 random bits. Codes are single-use and live 60 seconds; access tokens live an hour;
+refresh tokens rotate and expire after 30 days unused. There are no scopes: a token reaches the one
+server. The tokens' SHA-256 hashes, with their expiry and client, are kept in the state directory
+(`<origin>.serve-<port>.json`, replaced by a rename on each new token, mode 0600 on Unix), so a
+restart signs no host out and the file lets no one in. Access tokens have to be kept as well as
+refresh tokens: mcpproxy keeps using an access token that hasn't expired, and when `serve` answered
+it 401 after a restart, it neither refreshed nor signed in again (see "Under mcpproxy").
 A client_id from `/register` is the registration itself, its name and redirect URIs in base64url
 JSON, so it outlasts a restart with nothing stored. mcpproxy keeps the client_id it registered,
 and with a random one kept in memory it could not sign in at all after `serve` restarted ("ssoxy
@@ -146,6 +154,50 @@ A process per site costs little: an idle `ssoxy-cookies serve` debug build on Wi
 14 MB working set, 3 MB of it private. A single process would need routing per server, one
 resource per server in the authorization server, and a session store per site.
 
+### Under mcpproxy
+
+Two open mcpproxy pull requests let it start `serve` itself: a server entry with a
+`command` and an HTTP `url` ([smart-mcp-proxy/mcpproxy-go#2136](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136)),
+for a program that is the MCP endpoint, and a `services` entry that a server names in `depends_on`
+([smart-mcp-proxy/mcpproxy-go#2128](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2128)), for
+helpers such as a database. Both ran from private builds of their branches (`3e32741` and
+`3e1ae89`) against the lab, with their own config and data directories, headless, on Windows 11:
+
+| | `command` and `url` (#2136) | `services` and `depends_on` (#2128) |
+|---|---|---|
+| Entries | One | Two: the service and the server |
+| Ready when | `url` accepts a TCP connection | `ready_url` answers below 500 (`/mcp`'s 401 counts) or `tcp://` connects |
+| Signed out at start | "Sign-in required", with `serve` kept running for the sign-in | "Waiting for service ssoxy", then "Sign-in required" 3.3 s after mcpproxy started |
+| Signed in through ssoxy's page | "Connected (5 tools)" 1.9 s after Allow | 1.8 s |
+| `serve` killed (`taskkill /F`) | Shown as failed with its last output, relaunched, "Connected" 6.6 s later | Restarted after 1 s, "Connected" 3.3 s later |
+| mcpproxy restarted | "Connected" 1.2 s after it started | Not measured |
+| The server's `env` edited | Relaunched, "Connected" 3.3 s later | Not measured |
+| What `serve` printed | Its last lines, in the server's error when it exits | The service's last 500 lines, in the API and Web UI |
+
+The docs recommend `command` and `url`: one entry, and the sign-in state belongs to the server
+whose process it is. mcpproxy also refuses to start it when something else answers on `url`.
+`services` is for programs a server needs beside it. It came back from a kill faster only because
+its first restart waits 1 second.
+
+Before the tokens were kept, the same kill under #2136 left the server at "Authentication required"
+45 seconds later: mcpproxy reused its access token, got 401, logged "OAuth authorization error
+during MCP init but valid token exists - skipping browser flow", stopped `serve` and waited for the
+user. With the tokens kept, every row above came back without a sign-in.
+
+What mcpproxy needs from `serve`, and how it gets it:
+
+- Readiness: the port is bound before the proxy starts, and `/mcp` without a token answers 401 at
+  once, without reading the session. mcpproxy's probe runs as the user, so the owner check lets it
+  in. So `serve` has no `/healthz` route.
+- Stopping: mcpproxy stops `serve` with `TerminateProcess` on Windows, and with SIGTERM to its
+  process group, then a kill, on macOS and Linux. Each token is saved when it is issued, so there is
+  nothing to flush.
+- Restarts: a start that fails, such as a busy port, exits non-zero with one line saying why, which
+  mcpproxy shows and retries with its backoff.
+- Logs: one line when `serve` starts, one when it stops, one per sign-out, and a refused connection
+  at most once a minute, with how many were left out. Under #2128, a kill and restart logged only
+  the "serving …" line and one re-read of the session for each start.
+
 ## Hosts, measured
 
 A lab, a throwaway example program, put core's fake MCP server behind a gate that answers
@@ -156,7 +208,7 @@ home directories, headless, on Windows 11.
 
 | Host | Registration and redirect | Signed out | After Allow | After the session ended at the site |
 |---|---|---|---|---|
-| Claude Code 2.1.334 (`claude mcp add --transport http`, `mcp list`, `mcp login --no-browser`, in a hidden pseudo-console) | CIMD, `client_id=https://claude.ai/oauth/claude-code-client-metadata`, redirect `http://localhost:<port>/callback` on a new port each time; sends `resource`, no `scope` | `mcp list`: "! Needs authentication", no browser opened. `mcp login` printed the URL 0.8 seconds in. | "Authenticated with "ssoxy-lab". Its tools are now available in Claude Code."; `mcp list`: "✔ Connected" | Next call 401 `invalid_token`, refresh refused, "! Needs authentication" again. Signing in again worked. Deny: "OAuth error: access_denied". After a `serve` restart: "! Needs authentication" (tokens are in memory). |
+| Claude Code 2.1.334 (`claude mcp add --transport http`, `mcp list`, `mcp login --no-browser`, in a hidden pseudo-console) | CIMD, `client_id=https://claude.ai/oauth/claude-code-client-metadata`, redirect `http://localhost:<port>/callback` on a new port each time; sends `resource`, no `scope` | `mcp list`: "! Needs authentication", no browser opened. `mcp login` printed the URL 0.8 seconds in. | "Authenticated with "ssoxy-lab". Its tools are now available in Claude Code."; `mcp list`: "✔ Connected" | Next call 401 `invalid_token`, refresh refused, "! Needs authentication" again. Signing in again worked. Deny: "OAuth error: access_denied". After a `serve` restart, before step 5 kept the tokens: "! Needs authentication"; not measured since. |
 | TypeScript SDK 2.4.0 (`@modelcontextprotocol/client`) | DCR, loopback redirect | `connect` threw `UnauthorizedError` and called `redirectToAuthorization` at 0.1 seconds | Tokens saved at 4.5 seconds, `tools/list` and `echo` worked | The call failed with `OAuthError` carrying ssoxy's message. The SDK did not start a new authorization by itself; that is up to the host's provider. |
 | MCP Inspector CLI 2.17.0 (`MCP_AUTO_OPEN_ENABLED=false`) | DCR, redirect `http://127.0.0.1:6276/…` | Printed "Please navigate to: …" at 2.6 seconds | "Authorization complete." at 4.8 seconds, tools listed | Not measured |
 | mcpproxy v0.74.0-dev, a private instance with its own config and data directory, `HEADLESS` | DCR | "Sign-in required", `auth login --server=ssoxylab`; `auth login` printed the URL | Online, 5 tools | The call failed with an authentication error ("no valid token available, authorization required" in the first run), and the server showed "Sign-in required" again |
@@ -197,7 +249,8 @@ themselves was not measured.
 
 - A host that runs as another user, or that ssoxy cannot open on Windows, is refused. That
   includes, untested, an elevated host when `serve` is not elevated.
-- Tokens live in memory: after a restart every host has to sign in again.
+- The tokens' hashes live in a file in the state directory. Deleting it signs every host out; a
+  copy of it gets no one in.
 - On Windows, `ssoxy-cookies` can't read Chrome or Edge, and reads the other Chromium browsers only
   while they're closed. If the sign-in page is in that browser, quitting it closes the page, and the
   user opens it again from its copied address. `ssoxy-devtools` and, once it has `serve`,
@@ -215,6 +268,7 @@ The work lands as one pull request, in steps:
 | 2 | The owner check on each connection, and its section in SECURITY.md | `crates/core/src/serve/peer.rs`, `crates/core/src/browser.rs`, `crates/core/Cargo.toml`, `SECURITY.md` |
 | 3 | Texts and logging for `serve`: an expiry message that says to sign in through the MCP host, and one stderr line per sign-out instead of one per request; a re-read that fails as the last one did prints nothing, for every method | `crates/core/src/proxy/mod.rs`, `crates/core/src/serve.rs`, `crates/core/src/upstream.rs` |
 | 4 | Show it: `serve` in `ssoxy-cookies` and `ssoxy-devtools`, the page opening the login in the method's browser with its steps, a section in the README and in docs/mcpproxy.md, this ADR accepted | `crates/cookies/src/main.rs`, `crates/devtools/src/main.rs`, `crates/core/src/serve.rs`, `README.md`, `docs/mcpproxy.md` |
+| 5 | Run under mcpproxy: tokens kept across restarts, the port bound first, a stop on SIGTERM and Ctrl-Break, refused connections logged at most once a minute, and docs/mcpproxy.md starting `serve` from mcpproxy | `crates/core/src/serve.rs`, `crates/core/src/expiry/login.rs`, `docs/mcpproxy.md`, `README.md`, `SECURITY.md` |
 
 Later, each on its own:
 
@@ -224,10 +278,9 @@ Later, each on its own:
 - Not `ssoxy-capture`: each read takes the screen, and the page re-reads once a minute while it is
   open, without the question `serve` turns off with the other dialogs.
 
-- Keep sign-ins across restarts: the refresh tokens' SHA-256 and their clients in the state
-  directory, about 50 lines in `serve.rs`.
-- How to keep `serve` running at login (a Task Scheduler task, a launchd agent, a systemd user
-  unit), as documentation, so ssoxy itself still registers no service (ADR 0001).
+- How to keep `serve` running at login for hosts that start nothing (a Task Scheduler task, a
+  launchd agent, a systemd user unit), as documentation, so ssoxy itself still registers no
+  service (ADR 0001).
 
 ## Verification
 
@@ -254,6 +307,13 @@ after the logout failed with `OAuthError ssoxy: the session for … expired; sig
 MCP host`. mcpproxy signed in, and after a restart of `serve` signed in again with the client_id it
 had kept and called a tool. With the sign-in page open and signed out for 60 seconds, the log got 17
 "could not re-read the session" lines before and one after.
+
+After step 5, unit tests check that tokens kept in the file still work after a reload, that the
+file holds no token, that an expired one is dropped, that a refresh token works once and only for
+its client, that the file is 0600 on Unix, and that a busy port gets its message. The mcpproxy rows
+above are step 5's, on Windows. `ssoxy-cookies serve` on a port another program held printed the
+port line and exited 70. Ctrl-Break in a console with no window, and SIGTERM in WSL, each printed
+"ssoxy: stopped serving … on Ctrl-Break" (or `SIGTERM`) and exited 0.
 
 The hosts above ran against the lab on Windows. Not tested: a real site with a real browser, macOS
 (beyond CI), a connection from another user on Windows (no second account to test with), an

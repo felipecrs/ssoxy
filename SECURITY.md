@@ -475,7 +475,12 @@ stops web pages, and a local program sets the header it likes. That gives it not
 take from the browser's cookie store directly.
 
 Codes are single-use, live 60 seconds and need PKCE with `S256`. Access tokens are 256 random bits
-and live an hour. Codes and tokens are kept in memory, so restarting `serve` signs every host out.
+and live an hour. Refresh tokens are used once and expire after 30 days unused. So that hosts stay
+signed in when `serve` restarts, it keeps the tokens' SHA-256 hashes, with when they expire and which
+client has them, in `<origin>.serve-<port>.json` in ssoxy's cache folder (`--state-dir` in tests).
+The file can't be used to connect, since a hash doesn't give back its token. On macOS and
+Linux it is readable only by the user; on Windows the cache folder already is. Deleting it signs
+every host out. Codes and sign-in pages are kept in memory only.
 Registering is open to any program that may connect, and the `client_id` it returns is the
 registration itself (the client's name and redirect URIs), so nothing is stored for it. While the
 session is out at the site, refresh tokens are refused, so the host sends the user to sign in again.
