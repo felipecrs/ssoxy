@@ -320,10 +320,11 @@ async fn wait_instead(cmd: Command) -> Result<Infallible> {
     let mut child = tokio::process::Command::from(cmd)
         .spawn()
         .with_context(|| format!("could not start {program}"))?;
-    crate::run::kill_on_exit(&child);
+    let job = crate::run::kill_on_exit(&child);
     loop {
         tokio::select! {
             status = child.wait() => {
+                job.release();
                 let status = status.with_context(|| format!("waiting on {program}"))?;
                 std::process::exit(status.code().unwrap_or(1));
             }

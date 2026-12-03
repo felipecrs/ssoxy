@@ -443,3 +443,41 @@ fn killing_ssoxy_kills_the_command() {
         "the command outlived ssoxy"
     );
 }
+
+/// What the command starts and leaves running when it exits on its own outlives ssoxy, as it
+/// outlives the command without ssoxy: a browser that a CLI starts to log in keeps its windows.
+#[cfg(windows)]
+#[test]
+fn what_the_command_leaves_running_outlives_ssoxy() {
+    use std::io::Read;
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
+    let up = common::start();
+    // cmd starts the probe in the background and exits at once. The probe shares ssoxy's stdout,
+    // so the pipe stays open until the probe ends, 5 s on.
+    let leftover = [
+        "cmd",
+        "/d",
+        "/c",
+        "start",
+        "/b",
+        BIN,
+        "probe",
+        "--sleep-secs",
+        "5",
+    ];
+    let mut ssoxy = run_command(&up, &leftover)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = ssoxy.stdout.take().unwrap();
+    assert!(ssoxy.wait().unwrap().success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(stdout.read_to_end(&mut Vec::new()).is_ok()));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)),
+        Err(RecvTimeoutError::Timeout),
+        "the probe the command left running ended with ssoxy"
+    );
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
+}

@@ -475,7 +475,8 @@ To stop, ssoxy passes `SIGTERM` on to the command, as MCP hosts send it, and kil
 it is still running 0.9 seconds later, before the host's own kill 1 or 2 seconds after its
 `SIGTERM`. On Ctrl-C the terminal has already signalled the command too. If ssoxy itself is killed,
 the command ends with it on Windows (with anything it started) and on Linux; on macOS it keeps
-running.
+running. What the command leaves running when it ends on its own, such as a browser it opened to
+log in, keeps running, as it would without ssoxy.
 
 ## Install
 
