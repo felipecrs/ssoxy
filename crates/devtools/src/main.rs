@@ -24,6 +24,9 @@ enum Command {
     /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
     /// its site attached to every request.
     Mcp(McpCmd),
+    /// Serve the remote MCP server at URL over HTTP on 127.0.0.1, for MCP hosts that connect to a
+    /// URL. Hosts sign in through ssoxy's own page, with your browser session for its site.
+    Serve(ServeCmd),
     /// Print the names (never values) of the cookies the browser would send to TARGET.
     Cookies(CookiesCmd),
     /// Open ssoxy's own profile of a browser at URL, for `--devtools dedicated`. Log in, then
@@ -64,6 +67,15 @@ struct RunCmd {
 struct McpCmd {
     #[command(flatten)]
     mcp: McpArgs,
+    #[command(flatten)]
+    devtools: DevtoolsArgs,
+}
+
+/// `serve` plus the DevTools method's own flags.
+#[derive(Args, Debug)]
+struct ServeCmd {
+    #[command(flatten)]
+    serve: ssoxy_core::serve::ServeArgs,
     #[command(flatten)]
     devtools: DevtoolsArgs,
 }
@@ -112,6 +124,13 @@ fn dispatch(cli: Cli) -> Result<u8> {
                 devtools: cmd.devtools,
             }),
         }),
+        Command::Serve(cmd) => {
+            let source = Arc::new(DevtoolsSource::new(
+                cmd.devtools.browser,
+                cmd.devtools.devtools,
+            ));
+            runtime()?.block_on(ssoxy_core::serve::serve(cmd.serve, source))
+        }
         Command::Login(cmd) => ssoxy_devtools::login(cmd.browser, &cmd.url),
         Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), |args| {
             Cli::try_parse_from(args).map(drop)

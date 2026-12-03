@@ -2,10 +2,12 @@
 //! ssoxy's page, a token that reaches the site with the session, and 401 again once the session
 //! ends at the site, with the refresh token refused.
 use serde_json::{Value, json};
+use ssoxy_core::cookie::{CookieSource, Found};
+use ssoxy_core::expiry::login::SignIn;
 use ssoxy_core::serve::{ServeArgs, start};
 use ssoxy_core::testkit::{Login, SESSION_VALUE};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -44,6 +46,30 @@ async fn site(open: Arc<AtomicBool>) -> String {
     origin
 }
 
+/// [`Login`] read from Firefox, which must be quit after signing in, and whose login page only
+/// counts how often it was opened.
+#[derive(Default)]
+struct Firefox {
+    login: Login,
+    opened: AtomicUsize,
+}
+
+impl CookieSource for Firefox {
+    fn load(&self, target: &url::Url) -> anyhow::Result<Found> {
+        self.login.load(target)
+    }
+    fn open_login(&self, _: &url::Url) {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+    }
+    fn sign_in(&self) -> SignIn {
+        SignIn {
+            browser: "Firefox".into(),
+            then: Some("quit Firefox".into()),
+            ..SignIn::default()
+        }
+    }
+}
+
 fn form(pairs: &[(&str, &str)]) -> String {
     url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(pairs)
@@ -64,7 +90,8 @@ fn hidden<'a>(html: &'a str, name: &str) -> &'a str {
 async fn a_host_signs_in_through_ssoxy_and_is_sent_back_when_the_session_ends() {
     let open = Arc::new(AtomicBool::new(false));
     let site = site(open.clone()).await;
-    let login = Arc::new(Login::default());
+    let browser = Arc::new(Firefox::default());
+    let login = &browser.login;
     let state = tempfile::tempdir().unwrap();
     let args = ServeArgs {
         url: format!("{site}/mcp").parse().unwrap(),
@@ -72,7 +99,7 @@ async fn a_host_signs_in_through_ssoxy_and_is_sent_back_when_the_session_ends() 
         login_url: None,
         state_dir: Some(state.path().to_owned()),
     };
-    let port = start(args, login.clone()).await.unwrap();
+    let port = start(args, browser.clone()).await.unwrap();
     let base = format!("http://127.0.0.1:{port}");
     let http = reqwest::Client::builder()
         .no_proxy()
@@ -160,6 +187,27 @@ async fn a_host_signs_in_through_ssoxy_and_is_sent_back_when_the_session_ends() 
         hidden(&html, "id").to_owned(),
         hidden(&html, "nonce").to_owned(),
     );
+    // The page signs in where ssoxy reads, which need not be the browser showing it.
+    assert!(
+        html.contains("Open the sign-in page in Firefox")
+            && html.contains("then quit Firefox. If that closes this page"),
+        "{html}"
+    );
+    let opener = format!("{base}/authorize/login?id={id}");
+    let resp = http.post(&opener).send().await.unwrap();
+    assert_eq!(resp.status(), 404, "only ssoxy's page opens the login page");
+    let resp = http
+        .post(&opener)
+        .header("origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 204);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while browser.opened.load(Ordering::SeqCst) != 1 {
+        assert!(Instant::now() < deadline, "the login page never opened");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let session = || {
         http.get(format!("{base}/authorize/session?id={id}"))
             .header("sec-fetch-site", "same-origin")

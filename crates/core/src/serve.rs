@@ -1,4 +1,4 @@
-//! `serve` (experimental, ADR 0014): a remote MCP server as a Streamable HTTP endpoint on loopback,
+//! `serve` (ADR 0014): a remote MCP server as a Streamable HTTP endpoint on loopback,
 //! for hosts that connect to a URL instead of starting a stdio server.
 //!
 //! ssoxy is the endpoint's OAuth authorization server. A host without a token gets a 401 that
@@ -73,8 +73,8 @@ pub async fn serve(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u8>
     let url = args.url.clone();
     let port = start(args, source).await?;
     crate::eprintln!(
-        "ssoxy: serving {url} at http://127.0.0.1:{port}/mcp (experimental); add that URL to your MCP \
-         host as a Streamable HTTP server"
+        "ssoxy: serving {url} at http://127.0.0.1:{port}/mcp; add that URL to your MCP host as a \
+         Streamable HTTP server"
     );
     tokio::signal::ctrl_c()
         .await
@@ -98,7 +98,7 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
     }
     .into_run()?;
     // Read on the first request that needs the session: a service may start before the browser.
-    let upstream = CookieReplayUpstream::new(run.target.clone(), Vec::new(), source)?
+    let upstream = CookieReplayUpstream::new(run.target.clone(), Vec::new(), source.clone())?
         .in_state_dir(run.state_dir.clone())
         .started(None)
         .await;
@@ -124,6 +124,7 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
             .context("building the HTTP client for the proxy")?,
         grants: Mutex::default(),
         signed_out: Mutex::new(None),
+        source,
     });
     tokio::spawn(async move {
         loop {
@@ -162,6 +163,8 @@ struct Front {
     grants: Mutex<Grants>,
     /// Why the session is out, from the last answer that said so; `None` once one went through.
     signed_out: Mutex<Option<String>>,
+    /// Where the user signs in: the browser ssoxy reads, which need not be the page's.
+    source: Arc<dyn CookieSource>,
 }
 
 /// The authorization server's state. In memory: a restart of ssoxy signs every host out.
@@ -246,6 +249,7 @@ impl Front {
             (Method::POST, "/register") => self.register(req).await,
             (Method::GET, "/authorize") => self.authorize(&base, req.uri().query()).await,
             (Method::GET, "/authorize/session") => self.session(&req).await,
+            (Method::POST, "/authorize/login") => self.open_login(&base, &req),
             (Method::POST, "/authorize") => self.consent(&base, req).await,
             (Method::POST, "/token") => self.token(&base, req).await,
             (_, "/mcp") => self.mcp(&base, req).await,
@@ -442,6 +446,29 @@ impl Front {
             StatusCode::OK,
             json!({ "signed_in": out.is_none(), "message": on_page(out.as_ref()) }),
         )
+    }
+
+    /// The sign-in page's button: opens the login page in the browser ssoxy reads, which need not be
+    /// the one showing the page.
+    fn open_login(&self, base: &str, req: &Request<Incoming>) -> Response<RespBody> {
+        let ours = req
+            .headers()
+            .get(header::ORIGIN)
+            .is_some_and(|o| o.as_bytes() == base.as_bytes());
+        let id = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+            .find(|(k, _)| k == "id")
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_default();
+        if !ours || !self.grants.lock().unwrap().pages.contains_key(&id) {
+            return text(StatusCode::NOT_FOUND, "not found");
+        }
+        let (source, login_url) = (self.source.clone(), self.login_url.clone());
+        // Opening a browser can block (xdg-open waits on some desktops).
+        tokio::task::spawn_blocking(move || source.open_login(&login_url));
+        Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .body(empty())
+            .unwrap()
     }
 
     /// The user's answer on the sign-in page: on Allow with the session there, a code for the host.
@@ -725,8 +752,21 @@ impl Front {
                     .or(Some(u.scheme().to_owned()))
             })
             .unwrap_or_default();
+        let sign_in = self.source.sign_in();
+        let then = sign_in.then.map(|then| {
+            format!(
+                ", then {then}. If that closes this page, copy its address first and open it again"
+            )
+        });
+        let guide = format!(
+            "Sign in there{}. {}",
+            then.unwrap_or_default(),
+            sign_in.after.unwrap_or_default()
+        );
         let html = PAGE
             .replace("{client}", &esc(&page.client.name))
+            .replace("{browser}", &esc(&sign_in.browser))
+            .replace("{guide}", &esc(guide.trim_end()))
             .replace("{site}", &esc(&self.site))
             .replace("{login}", &esc(self.login_url.as_str()))
             .replace("{to}", &esc(&to))
@@ -754,7 +794,7 @@ const PAGE: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Sign in to {site} - ssoxy</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>body{font:16px system-ui,sans-serif;max-width:36em;margin:3em auto;padding:0 1em;color:#222}
-button,a.button{font:inherit;padding:.5em 1.2em;margin-right:.5em;border-radius:6px;border:1px solid #888;background:#fff;color:#222;text-decoration:none;cursor:pointer}
+button{font:inherit;padding:.5em 1.2em;margin-right:.5em;border-radius:6px;border:1px solid #888;background:#fff;color:#222;cursor:pointer}
 button.primary{background:#1a5fb4;border-color:#1a5fb4;color:#fff}.why{color:#a51d2d}.small{color:#555;font-size:.9em}</style></head>
 <body><h1>Sign in to {site}</h1>
 <p><b>{client}</b> wants to use the MCP server at {site} through ssoxy, with the session your browser has there.</p>
@@ -762,8 +802,8 @@ button.primary{background:#1a5fb4;border-color:#1a5fb4;color:#fff}.why{color:#a5
 <div id="checking"><p>Checking your session…</p></div>
 <div id="out" hidden><p>You are not signed in to {site} where ssoxy reads your session.</p>
 <p class="small" id="why"></p>
-<p><a class="button" href="{login}" target="_blank" rel="noopener noreferrer">Open the sign-in page</a></p>
-<p class="small">Sign in there. This page goes on by itself once ssoxy finds your session; with some browsers that takes up to half a minute.</p></div>
+<p><button id="open" type="button">Open the sign-in page in {browser}</button></p>
+<p class="small">Or open <code>{login}</code> in {browser} yourself. {guide} This page goes on by itself once ssoxy finds your session.</p></div>
 <form id="in" hidden method="post" action="/authorize">
 <p>You are signed in to {site}.</p>
 <input type="hidden" name="id" value="{id}"><input type="hidden" name="nonce" value="{form_nonce}">
@@ -783,6 +823,7 @@ async function check() {
   } catch (e) {}
   setTimeout(check, 2000);
 }
+document.getElementById("open").onclick = () => fetch("/authorize/login?id={id}", {method: "POST"});
 check();
 </script></body></html>
 "#;

@@ -22,9 +22,8 @@ enum Command {
     /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
     /// its site attached to every request.
     Mcp(McpCmd),
-    /// Experimental: serve the remote MCP server at URL over HTTP on 127.0.0.1, for MCP hosts that
-    /// connect to a URL. Hosts sign in through ssoxy's own OAuth page. See docs/adr/0014. Hidden.
-    #[command(hide = true)]
+    /// Serve the remote MCP server at URL over HTTP on 127.0.0.1, for MCP hosts that connect to a
+    /// URL. Hosts sign in through ssoxy's own page, with your browser session for its site.
     Serve(ServeCmd),
     /// Print the names (never values) of the cookies the browser would send to TARGET.
     Cookies(SourceArgs),
@@ -37,7 +36,7 @@ enum Command {
     Probe(ProbeArgs),
 }
 
-/// The cookie-database method's own flags, for `run` and `mcp`.
+/// The cookie-database method's own flags, for `run`, `mcp` and `serve`.
 #[derive(Args, Debug)]
 struct Store {
     /// Browser to read cookies from. ssoxy reads only this browser.

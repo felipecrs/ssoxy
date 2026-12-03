@@ -1,6 +1,6 @@
 # ADR 0014: Serve remote MCP servers over HTTP, with ssoxy's own sign-in
 
-Status: proposed (2026-12-03).
+Status: accepted (2026-12-03).
 
 ## Context
 
@@ -25,10 +25,10 @@ replaces one per server.
 
 ## Decision
 
-Method binaries get an experimental, hidden `serve <url> --port <port>` for remote MCP servers,
-the case `mcp` covers. ssoxy listens on `http://127.0.0.1:<port>/mcp`, acts as that endpoint's
-OAuth authorization server, and its authorization page is where the user signs in. The prototype
-is in `ssoxy-core` (`src/serve.rs`) and only `ssoxy-cookies` has the subcommand.
+`ssoxy-cookies` and `ssoxy-devtools` get `serve <url> --port <port>` for remote MCP servers, the
+case `mcp` covers. ssoxy listens on `http://127.0.0.1:<port>/mcp`, acts as that endpoint's OAuth
+authorization server, and its authorization page is where the user signs in. It lives in
+`ssoxy-core` (`src/serve.rs`). The other methods with `mcp` don't get it yet (see Plan).
 
 ssoxy gets no aggregator and no configuration file of servers, and `run` gets no HTTP mode:
 mcpproxy already covers both (below). `mcp` stays, and stays the documented way: hosts that only
@@ -39,7 +39,9 @@ start local stdio servers, Claude Desktop among them, cannot use `serve`.
 ### What `serve` does
 
 `serve` builds the `RunArgs` that `mcp` would, with `--no-open`, `--ask never` and
-`--notify never`, starts ssoxy's existing proxy with a random secret only `serve` knows, and listens on
+`--notify never`, starts ssoxy's existing proxy with a random secret only `serve` knows
+(`proxy::start_for_serve`, whose expired session says to sign in again from the MCP host, and
+prints nothing: `serve` logs once when the session goes out), and listens on
 `127.0.0.1:<port>` in front of it. Each request with a valid access token goes to
 the proxy unchanged but for `Authorization` and the hop-by-hop headers, so everything the proxy
 does for `run` applies: the first read of the session, the 401 on expiry, the re-read at most
@@ -103,9 +105,15 @@ tokens live an hour; refresh tokens rotate. There are no scopes: a token reaches
 
 ### The sign-in page replaces the dialogs
 
-The authorization endpoint shows a page: "Sign in to `<site>`", which client asks, a link to the
-login page, and a note that the page goes on by itself. It asks ssoxy every 2 seconds whether the
-proxy has the session. Once it does, it shows Allow and Deny. Allow checks the session again
+The authorization endpoint shows a page: "Sign in to `<site>`", which client asks, a button that
+opens the login page, and the method's own sign-in steps, the ones its dialog gives for `mcp`. The
+button opens the login page in the browser ssoxy reads, which need not be the one showing the
+page: `ssoxy-cookies --browser firefox` reads Firefox whatever the default browser is. Where that
+browser must be quit after signing in (`ssoxy-cookies` with a Chromium browser on Windows), the
+page says to copy its address first and open it again, since the host's sign-in can resume from a
+second page for the same request. The page asks ssoxy every 2 seconds whether the proxy has the
+session, which re-reads it no more often than the method allows (3 seconds, or a minute for
+`ssoxy-devtools`). Once it does, it shows Allow and Deny. Allow checks the session again
 before it sends the host its code; Deny sends `access_denied`. The page has a strict CSP with a
 nonce for its one script, cannot be framed, and its form only works with ssoxy's own `Origin`.
 
@@ -185,9 +193,12 @@ themselves was not measured.
 - A host that runs as another user, or that ssoxy cannot open on Windows, is refused. That
   includes, untested, an elevated host when `serve` is not elevated.
 - Grants live in memory: after a restart every host has to sign in again.
-- The proxy's texts assume a terminal or a dialog: the expiry message says "log in at … in your
-  browser, then retry", and its stderr line repeats on each of the page's checks, every 2 seconds
-  (step 3 of the plan).
+- On Windows, `ssoxy-cookies` can't read Chrome or Edge, and reads the other Chromium browsers only
+  while they're closed. If the sign-in page is in that browser, quitting it closes the page, and the
+  user opens it again from its copied address. `ssoxy-devtools` and, once it has `serve`,
+  `ssoxy-extension` read the running browser.
+- While a sign-in page is open and the user is signed out, the method's "could not re-read the
+  session" line is printed at each re-read, every 3 seconds with `ssoxy-cookies`.
 - A host that runs in a web page sends `Origin` and is refused. None of the hosts above does.
 - Hosts that only take stdio servers, or that connect from the cloud, keep using `mcp`.
 
@@ -200,9 +211,15 @@ The work lands as one pull request, in steps:
 | 1 | Hidden prototype for `ssoxy-cookies`, the flow test, this ADR | `crates/core/src/serve.rs`, `crates/core/src/lib.rs`, `crates/core/Cargo.toml`, `crates/cookies/src/main.rs`, `crates/core/tests/serve.rs` |
 | 2 | The owner check on each connection, and its section in SECURITY.md | `crates/core/src/serve/peer.rs`, `crates/core/src/browser.rs`, `crates/core/Cargo.toml`, `SECURITY.md` |
 | 3 | Texts and logging for `serve`: an expiry message that says to sign in through the MCP host, and one stderr line per expiry instead of one per request | `crates/core/src/proxy/mod.rs`, `crates/core/src/serve.rs` |
-| 4 | Show it: `serve` in every binary that has `mcp`, a section in the README and in docs/mcpproxy.md, this ADR accepted | each method's `src/main.rs`, `README.md`, `docs/mcpproxy.md` |
+| 4 | Show it: `serve` in `ssoxy-cookies` and `ssoxy-devtools`, the page opening the login in the method's browser with its steps, a section in the README and in docs/mcpproxy.md, this ADR accepted | `crates/cookies/src/main.rs`, `crates/devtools/src/main.rs`, `crates/core/src/serve.rs`, `README.md`, `docs/mcpproxy.md` |
 
 Later, each on its own:
+
+- `serve` for `ssoxy-extension`: the same few lines as `ssoxy-devtools`.
+- `serve` for `ssoxy-browser`: `serve` taking any upstream instead of a cookie source, and a 405 to
+  the host's GET stream, which the browser can't deliver before it ends (as `mcp` skips it there).
+- Not `ssoxy-capture`: each read takes the screen, and the page re-reads once a minute while it is
+  open, without the question `serve` turns off with the other dialogs.
 
 - Keep grants across restarts: the registered clients and the refresh tokens' SHA-256 in the state
   directory, about 100 lines in `serve.rs`.
@@ -215,8 +232,11 @@ Later, each on its own:
 the session: the 401 and its metadata, registration, the page while signed out (Allow shows the
 page again), the sign-in noticed by the page, the code (refused the second time), a call that
 reaches the site with the session, and, once the session ends there, 401 `invalid_token` with the
-refresh token refused. A POST to the page's form without its `Origin` and a call to `/mcp` with
-another site's `Origin` get 403.
+refresh token refused, with "sign in again from your MCP host" in `error_description`. The page
+names the method's browser and its step after signing in, its button opens the login page through
+the method, and the button and the form refuse a POST without the page's `Origin`. A call to `/mcp`
+with another site's `Origin` gets 403. With the session out, the page's checks print nothing; one
+line is logged per sign-out.
 
 `src/serve/peer.rs` tests that a connection from the test's own process passes the owner check, on
 every OS in CI, and reads the uid from `/proc/net/tcp` lines captured in WSL. In WSL (Ubuntu 26.04),
@@ -226,4 +246,5 @@ ssoxy's stderr.
 
 The hosts above ran against the lab on Windows. Not tested: a real site with a real browser, macOS
 (beyond CI), a connection from another user on Windows (no second account to test with), an
-elevated host, VS Code and Cursor (documentation only), and the other method binaries.
+elevated host, VS Code and Cursor (documentation only), and `ssoxy-devtools serve` against a real
+browser.

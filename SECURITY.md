@@ -444,7 +444,7 @@ and the packslips, attestations and checksums above already cover integrity.
 
 Open a private security advisory on the GitHub repository. There is no bug bounty.
 
-## `serve` (experimental)
+## `serve`
 
 `serve` gives a remote MCP server an address on loopback, `http://127.0.0.1:<port>/mcp`, for MCP
 hosts that connect to a URL instead of starting a command. ssoxy is that endpoint's OAuth
@@ -466,8 +466,9 @@ any process's command line.
 
 Web pages get the same checks as the proxy's: `Host` must be `127.0.0.1:<port>` or
 `localhost:<port>`, and `/mcp`, `/token` and `/register` refuse any request with an `Origin`. The
-sign-in page's form only takes a post with ssoxy's own `Origin`, and the page has a content security
-policy with a nonce for its one script and cannot be framed.
+sign-in page's form and its button that opens the login page only take a post with ssoxy's own
+`Origin`, and the page has a content security policy with a nonce for its one script and cannot be
+framed.
 
 Any program of the same user can still get a token, consent included: the form's `Origin` check
 stops web pages, and a local program sets the header it likes. That gives it nothing it couldn't

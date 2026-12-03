@@ -209,6 +209,37 @@ logged in.
 - When several ssoxy servers find the session missing at once, you get one login page and one
   notification.
 
+## A remote server over HTTP
+
+For a [remote MCP server](../README.md#remote-mcp-servers-over-http), you can also run ssoxy
+outside mcpproxy with `serve` and add it as an HTTP server. mcpproxy then handles the sign-in
+itself: a logged-out start is no failed start with retries, and `isolation`, `env` and finding the
+command don't apply, since mcpproxy starts nothing.
+
+1. Start `serve`, and keep it running, in a terminal or as a program that starts when you sign in:
+
+   ```sh
+   ssoxy-cookies serve https://app.example.org/mcp --port 8931 --browser chrome
+   ```
+
+2. Add it to `mcp_config.json`:
+
+   ```json
+   {
+     "mcpServers": [
+       { "name": "app", "protocol": "http", "url": "http://127.0.0.1:8931/mcp", "enabled": true }
+     ]
+   }
+   ```
+
+3. While you're signed out, mcpproxy shows the server as "Sign-in required". Sign in from the tray,
+   the Web UI or `mcpproxy auth login --server=app`. The page that opens takes you through logging
+   in to the site and then asks you to let mcpproxy in.
+
+When the session ends at the site, the next call fails with an authentication error and the server
+shows "Sign-in required" again. A restart of `serve` does the same. Tested with a private mcpproxy
+v0.74.0-dev against a test server, not a real site.
+
 ## Troubleshooting
 
 `mcpproxy upstream list` shows each server's state. `mcpproxy upstream logs grafana` shows the
