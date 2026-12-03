@@ -11,7 +11,7 @@
 //! servers through `ssoxy-cookies` against real apps behind a single sign-on, in Linux containers.
 //! See docs/e2e-tests.md.
 
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader};
 use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -629,13 +629,20 @@ fn pull<'a>(what: &str, cmd: impl Fn() -> Cmd<'a>) -> Result {
         // Errors are shown as they come, and kept to tell a transient one from the rest.
         let mut child = Command::from(cmd()).stderr(Stdio::piped()).spawn()?;
         let mut stderr = String::new();
-        for line in BufReader::new(child.stderr.take().expect("stderr is piped")).lines() {
-            let line = line?;
-            eprintln!("{line}");
-            stderr.push_str(&line);
-            stderr.push('\n');
-        }
-        if child.wait()?.success() {
+        // Lossy, as wsl.exe writes its own errors in UTF-16 on a non-English Windows.
+        let read = BufReader::new(child.stderr.take().expect("stderr is piped"))
+            .split(b'\n')
+            .try_for_each(|line| {
+                let line = String::from_utf8_lossy(&line?).into_owned();
+                eprintln!("{line}");
+                stderr += &line;
+                stderr.push('\n');
+                io::Result::Ok(())
+            });
+        // Waited on even when reading failed; the pipe is closed by then, so the child can't block.
+        let status = child.wait()?;
+        read?;
+        if status.success() {
             return Ok(());
         }
         let reason = match transient_error(&stderr) {

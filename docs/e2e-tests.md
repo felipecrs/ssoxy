@@ -19,12 +19,13 @@ hosted runner ([below](#macos)), or a Wayland desktop in a container on Linux
 `cargo test -p ssoxy-e2e` on your desktop cannot hijack your keyboard.
 
 Each task pulls the images it needs before it builds or starts anything: those its Dockerfiles name
-in `FROM` and `COPY --from` for the stage it builds, the SSO lab's services and dockur's. It skips an
-image Docker already has. It also tags each image pinned as `name:tag@digest` with `name:tag`, so the
-build finds it without asking the registry; that moves a local `name:tag` you had, in a Docker you
-share with other work too, to the pinned digest. A pull that fails on a registry's 429, a 5xx, an EOF or a dropped connection runs again after
-10, 20 and 40 seconds, and says why each time (in CI, also as a warning on the run). Any other
-failure stops the task, and a failed build or test never runs again.
+in `FROM` and `COPY --from` for the stage it builds, the SSO lab's services and dockur's. It skips
+an image Docker already has. It also tags each image pinned as `name:tag@digest` with `name:tag`, so
+the build finds it without asking the registry; that moves a local `name:tag` you had, in a Docker
+you share with other work too, to the pinned digest. A pull that fails on a registry's 429, a 5xx,
+an EOF, a dropped connection or a timeout runs again after 10, 20 and 40 seconds, and says why each
+time (in CI, also as a warning on the run). Any other failure stops the task, and a failed build or
+test never runs again.
 
 ## How it works
 
