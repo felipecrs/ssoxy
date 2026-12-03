@@ -84,6 +84,9 @@ jobs:
       # Firefox's test on its own, with its output: how long Firefox takes to save each cookie where
       # ssoxy-cookies reads it while Firefox runs, and what it stores for a container tab and a
       # frame under another site.
+      # Built first, so the time limit below covers only the test: Windows ARM64 runs no lint before
+      # it and compiles the workspace from scratch here.
+      - run: mise exec -- cargo test --locked -p ssoxy-cookies --test firefox --no-run
       - name: Read a running Firefox
         timeout-minutes: 5
         run: mise exec -- cargo test --locked -p ssoxy-cookies --test firefox -- --include-ignored --nocapture
