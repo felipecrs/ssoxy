@@ -195,7 +195,11 @@ fn policy_blocks(host: &str) -> Option<String> {
     browsers.dedup();
     let why = browsers.into_iter().find_map(|b| {
         let p = ssoxy_core::policy::Policies::read(b.kind());
-        Some(format!("{}'s {}", b.kind().name(), policy::blocked_host(&p, host)?))
+        Some(format!(
+            "{}'s {}",
+            b.kind().name(),
+            policy::blocked_host(&p, host)?
+        ))
     })?;
     Some(format!(
         "your organization keeps browser extensions away from {host}: {why}. IT can exempt the \
@@ -244,7 +248,10 @@ fn not_connected(e: io::Error) -> anyhow::Error {
     let mut browsers: Vec<_> = registered.iter().map(|r| r.browser).collect();
     browsers.dedup();
     // A policy that blocks the extension or its host is the cause, not a closed browser.
-    let blocked: Vec<_> = browsers.into_iter().flat_map(|b| b.policy_problems()).collect();
+    let blocked: Vec<_> = browsers
+        .into_iter()
+        .flat_map(|b| b.policy_problems())
+        .collect();
     if !blocked.is_empty() {
         return anyhow::anyhow!(
             "could not reach the ssoxy browser extension{at} ({e}), and your organization's \

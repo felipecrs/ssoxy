@@ -75,7 +75,10 @@ fn policy_disallowing_unpacked_extensions() {
 #[ignore = "needs a machine policy and a machine-wide host; CI sets both"]
 fn policy_disallowing_user_level_hosts() {
     let system = Path::new("/etc/opt/chrome/native-messaging-hosts/io.github.felipecrs.ssoxy.json");
-    assert!(system.exists(), "run `sudo ssoxy-extension install --browser chrome --system` first");
+    assert!(
+        system.exists(),
+        "run `sudo ssoxy-extension install --browser chrome --system` first"
+    );
     let home = tempfile::tempdir().unwrap();
     let endpoint = home.path().join("host.sock");
     // A private endpoint, never a real host's. The browser hands its environment to the host.
@@ -97,7 +100,10 @@ fn policy_disallowing_user_level_hosts() {
     let target = up.origin();
     let cookie = json!({ "name": "session", "value": "from-chrome", "url": target });
     let cookies = json!({ "cookies": [cookie] });
-    browser.session.call("Storage.setCookies", cookies, WAIT).unwrap();
+    browser
+        .session
+        .call("Storage.setCookies", cookies, WAIT)
+        .unwrap();
 
     let env = "SSOXY_PROBE_URL={url}".to_owned();
     #[rustfmt::skip]
@@ -115,7 +121,11 @@ fn policy_disallowing_user_level_hosts() {
     };
     let tail = browser.stderr_tail();
     browser.close();
-    assert!(out.status.success(), "run: {}\nbrowser: {tail}", text(&out.stderr));
+    assert!(
+        out.status.success(),
+        "run: {}\nbrowser: {tail}",
+        text(&out.stderr)
+    );
     let stdout = text(&out.stdout);
     let body = stdout.split_once("\n\n").expect("probe output").1;
     let echo: Value = serde_json::from_str(body.trim()).unwrap();

@@ -52,9 +52,9 @@ fn installation_mode(entry: Option<&Map<String, Value>>) -> Option<&str> {
 /// ([source](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/extension_management.cc)).
 fn default_block(p: &Policies, star: Option<&Map<String, Value>>) -> Option<String> {
     match installation_mode(star) {
-        Some(m @ ("blocked" | "removed")) => {
-            Some(format!("ExtensionSettings sets \"installation_mode\": \"{m}\" for \"*\""))
-        }
+        Some(m @ ("blocked" | "removed")) => Some(format!(
+            "ExtensionSettings sets \"installation_mode\": \"{m}\" for \"*\""
+        )),
         Some(_) => None,
         None => p
             .list("ExtensionInstallBlocklist")
@@ -76,7 +76,10 @@ fn own_mode(p: &Policies, ours: Option<&Map<String, Value>>) -> Option<Mode> {
         )));
     }
     let forced = p.list("ExtensionInstallForcelist");
-    if forced.iter().any(|e| e.split(';').next() == Some(EXTENSION_ID)) {
+    if forced
+        .iter()
+        .any(|e| e.split(';').next() == Some(EXTENSION_ID))
+    {
         mode = Some(Mode::Forced);
     }
     match installation_mode(ours) {
@@ -172,7 +175,11 @@ pub(crate) fn problems(p: &Policies, browser: &str, system_host: bool) -> Vec<St
     let deny = p.list("NativeMessagingBlocklist");
     let denied = deny.contains(&"*") || deny.contains(&HOST_NAME);
     if denied && !p.list("NativeMessagingAllowlist").contains(&HOST_NAME) {
-        let which = if deny.contains(&"*") { "\"*\"" } else { HOST_NAME };
+        let which = if deny.contains(&"*") {
+            "\"*\""
+        } else {
+            HOST_NAME
+        };
         out.push(format!(
             "{browser}'s policy blocks native messaging hosts (NativeMessagingBlocklist contains \
              {which}), which the extension talks to ssoxy through. IT can add {HOST_NAME} to \
@@ -215,7 +222,11 @@ pub(crate) fn blocked_host(p: &Policies, host: &str) -> Option<String> {
     if matches("runtime_allowed_hosts").is_some() {
         return None;
     }
-    let scope = if named(p, ours.as_ref()) { EXTENSION_ID } else { "\"*\"" };
+    let scope = if named(p, ours.as_ref()) {
+        EXTENSION_ID
+    } else {
+        "\"*\""
+    };
     Some(format!(
         "runtime_blocked_hosts in ExtensionSettings has {pattern} for {scope}, which keeps \
          extensions away from {host}'s cookies"
@@ -281,7 +292,10 @@ mod tests {
         });
         assert!(says(p, "loads no unpacked extension"));
         let settings = json!({"ExtensionSettings": {"*": {"installation_mode": "blocked"}}});
-        assert!(says(settings, "\"installation_mode\": \"blocked\" for \"*\""));
+        assert!(says(
+            settings,
+            "\"installation_mode\": \"blocked\" for \"*\""
+        ));
         let lifted = json!({
             "ExtensionInstallBlocklist": ["*"],
             "ExtensionSettings": {"*": {"installation_mode": "allowed"}},
@@ -311,15 +325,24 @@ mod tests {
 
     #[test]
     fn developer_mode_follows_devtools_only_while_its_own_policy_is_unset() {
-        assert!(says(json!({"ExtensionDeveloperModeSettings": 1}), "Developer mode"));
-        assert!(says(json!({"DeveloperToolsAvailability": 2}), "DeveloperToolsAvailability is 2"));
+        assert!(says(
+            json!({"ExtensionDeveloperModeSettings": 1}),
+            "Developer mode"
+        ));
+        assert!(says(
+            json!({"DeveloperToolsAvailability": 2}),
+            "DeveloperToolsAvailability is 2"
+        ));
         let allowed = json!({"DeveloperToolsAvailability": 2, "ExtensionDeveloperModeSettings": 0});
         assert!(problems(&policies(allowed), "Chrome", false).is_empty());
     }
 
     #[test]
     fn native_messaging_needs_the_allowlist_or_a_machine_host() {
-        assert!(says(json!({"NativeMessagingBlocklist": ["*"]}), "NativeMessagingAllowlist"));
+        assert!(says(
+            json!({"NativeMessagingBlocklist": ["*"]}),
+            "NativeMessagingAllowlist"
+        ));
         let allowed = json!({
             "NativeMessagingBlocklist": ["*"],
             "NativeMessagingAllowlist": [HOST_NAME],
@@ -332,8 +355,12 @@ mod tests {
 
     #[test]
     fn types_and_permissions() {
-        assert!(says(json!({"ExtensionAllowedTypes": ["theme"]}), "add \"extension\""));
-        let star = json!({"ExtensionSettings": {"*": {"blocked_permissions": ["cookies", "tabs"]}}});
+        assert!(says(
+            json!({"ExtensionAllowedTypes": ["theme"]}),
+            "add \"extension\""
+        ));
+        let star =
+            json!({"ExtensionSettings": {"*": {"blocked_permissions": ["cookies", "tabs"]}}});
         assert!(says(star, "the cookies permission"));
         // An ID a policy names inherits only installation_mode from "*".
         let named = json!({
@@ -349,7 +376,11 @@ mod tests {
             "runtime_blocked_hosts": ["*://*.corp.example"],
             "runtime_allowed_hosts": ["*://wiki.corp.example"],
         }}}));
-        assert!(blocked_host(&p, "ci.corp.example").unwrap().contains("*://*.corp.example"));
+        assert!(
+            blocked_host(&p, "ci.corp.example")
+                .unwrap()
+                .contains("*://*.corp.example")
+        );
         assert!(blocked_host(&p, "corp.example").is_some());
         assert!(blocked_host(&p, "wiki.corp.example").is_none());
         assert!(blocked_host(&p, "notcorp.example").is_none());

@@ -87,7 +87,10 @@ impl HostBrowser {
         if cfg!(windows) {
             let [program_files, _] = ssoxy_core::browser::program_files();
             let dir = program_files.context("could not find Program Files")?;
-            return Ok(dir.join("ssoxy").join(self.name()).join("NativeMessagingHosts"));
+            return Ok(dir
+                .join("ssoxy")
+                .join(self.name())
+                .join("NativeMessagingHosts"));
         }
         let dir = match (cfg!(target_os = "macos"), self) {
             (true, Self::Chrome) => "/Library/Google/Chrome/NativeMessagingHosts",
@@ -340,7 +343,10 @@ mod tests {
         let path = |b: HostBrowser| b.manifest_path(true).unwrap();
         let file = format!("{HOST_NAME}.json");
         if cfg!(windows) {
-            assert!(path(HostBrowser::Edge).ends_with(format!(r"ssoxy\edge\NativeMessagingHosts\{file}")));
+            assert!(
+                path(HostBrowser::Edge)
+                    .ends_with(format!(r"ssoxy\edge\NativeMessagingHosts\{file}"))
+            );
         } else if cfg!(target_os = "macos") {
             assert_eq!(
                 path(HostBrowser::Chrome),

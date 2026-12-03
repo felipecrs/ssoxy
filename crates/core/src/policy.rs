@@ -118,7 +118,10 @@ pub fn user_data_dir(browser: BrowserKind) -> Option<PathBuf> {
     if !cfg!(any(windows, target_os = "macos")) {
         return None;
     }
-    let raw = Policies::read(browser).get("UserDataDir")?.as_str()?.to_owned();
+    let raw = Policies::read(browser)
+        .get("UserDataDir")?
+        .as_str()?
+        .to_owned();
     Some(expand(&raw, platform::variable).into())
 }
 
@@ -155,7 +158,9 @@ mod platform {
         ComputerNamePhysicalDnsHostname, GetComputerNameExW,
     };
     use windows::Win32::System::WindowsProgramming::GetUserNameW;
-    use windows::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_Windows};
+    use windows::Win32::UI::Shell::{
+        FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_Windows,
+    };
     use windows::core::PWSTR;
     use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Type};
 
@@ -174,7 +179,8 @@ mod platform {
     ];
 
     pub(super) fn read(key: &str) -> [Map<String, Value>; 2] {
-        [CURRENT_USER, LOCAL_MACHINE].map(|hive| hive.open(key).map(|k| policies(&k)).unwrap_or_default())
+        [CURRENT_USER, LOCAL_MACHINE]
+            .map(|hive| hive.open(key).map(|k| policies(&k)).unwrap_or_default())
     }
 
     /// A key's values, and each subkey as a list policy: Group Policy writes a list as a subkey
@@ -267,8 +273,11 @@ mod platform {
     pub(super) fn read(domain: &str) -> [Map<String, Value>; 2] {
         let dir = std::path::Path::new("/Library/Managed Preferences");
         let file = format!("{domain}.plist");
-        [user().map(|u| dir.join(u).join(&file)), Some(dir.join(&file))]
-            .map(|p| p.map(|p| plist(&p)).unwrap_or_default())
+        [
+            user().map(|u| dir.join(u).join(&file)),
+            Some(dir.join(&file)),
+        ]
+        .map(|p| p.map(|p| plist(&p)).unwrap_or_default())
     }
 
     /// The plist as JSON, through the system's `plutil`, so no plist parser ships in ssoxy.
@@ -290,7 +299,12 @@ mod platform {
     // look the user up with getpwuid_r if a login without USER and with a renamed home shows up.
     fn user() -> Option<String> {
         std::env::var("USER").ok().or_else(|| {
-            Some(dirs::home_dir()?.file_name()?.to_string_lossy().into_owned())
+            Some(
+                dirs::home_dir()?
+                    .file_name()?
+                    .to_string_lossy()
+                    .into_owned(),
+            )
         })
     }
 
@@ -373,7 +387,10 @@ mod tests {
             assert_eq!(expand("'/a/${user_name}'", lookup), "/a/${user_name}");
             return;
         };
-        assert_eq!(expand(&format!("\"{var}/{var}/${{nope}}\""), lookup), format!("X/{var}/${{nope}}"));
+        assert_eq!(
+            expand(&format!("\"{var}/{var}/${{nope}}\""), lookup),
+            format!("X/{var}/${{nope}}")
+        );
         assert_eq!(expand("\"", lookup), "\"", "a lone quote stays");
     }
 
@@ -391,7 +408,11 @@ mod tests {
         key.create("Recommended").unwrap().set_u32("X", 1).unwrap();
         let p = Policies::from(platform::read(&path)[0].clone());
         assert_eq!(p.bool("NativeMessagingUserLevelHosts"), Some(false));
-        assert_eq!(p.list("ExtensionInstallBlocklist"), ["a", "b"], "in numeric order");
+        assert_eq!(
+            p.list("ExtensionInstallBlocklist"),
+            ["a", "b"],
+            "in numeric order"
+        );
         assert!(p.dict("ExtensionSettings").is_some());
         assert!(p.get("Recommended").is_none());
     }
@@ -399,13 +420,22 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn expands_windows_folders_and_names() {
-        let got = expand(r"${local_app_data}\x\${user_name}\${machine_name}", platform::variable);
+        let got = expand(
+            r"${local_app_data}\x\${user_name}\${machine_name}",
+            platform::variable,
+        );
         let user = std::env::var("USERNAME").unwrap();
         let local = dirs::data_local_dir().unwrap();
         let want = format!(r"{}\x\{user}\", local.display());
-        assert!(got.to_lowercase().starts_with(&want.to_lowercase()), "{got}");
+        assert!(
+            got.to_lowercase().starts_with(&want.to_lowercase()),
+            "{got}"
+        );
         assert!(!got.contains("${"), "{got}");
-        assert!(platform::variable("session_name").is_some(), "every logon has a session");
+        assert!(
+            platform::variable("session_name").is_some(),
+            "every logon has a session"
+        );
     }
 
     #[cfg(windows)]
