@@ -226,7 +226,7 @@ It takes the method's own flags, as `run` does, with no command and no token. Wh
 expires, the call fails with an error that asks the host to open ssoxy's sign-in page, which takes
 you through logging in to the site. A host that shows such pages (MCP's URL elicitation, as in
 Claude Code) does it there; for any other, ssoxy also opens the login page and asks you to sign in.
-Once ssoxy sees your new login (right away when you click Continue in its dialog, otherwise
+The page answers only browsers running as you, on the same side of WSL as ssoxy. Once ssoxy sees your new login (right away when you click Continue in its dialog, otherwise
 [how soon](#how-it-works) depends on the method), the next call works. A server that starts while
 you're signed out starts anyway, and lists its tools once you've signed in. It
 speaks MCP's Streamable HTTP transport, in the versions with sessions (2025-03-26 to 2025-11-25) and

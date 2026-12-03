@@ -82,7 +82,9 @@ pub(super) async fn answer<U: Upstream>(
         );
         return Some(serve::text(
             StatusCode::FORBIDDEN,
-            "ssoxy: not your program",
+            "ssoxy: this page answers only your own programs, and ssoxy could not tell this \
+             browser is one. A browser on the other side of WSL from ssoxy counts as another \
+             user's: open the page on the same side.",
         ));
     }
     let login = state.args.login_url.as_ref().unwrap_or(&state.target);
