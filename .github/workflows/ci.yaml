@@ -157,6 +157,17 @@ jobs:
           foreach ($want in 'ExtensionDeveloperModeSettings is 1', 'NativeMessagingBlocklist contains "*"', '"installation_mode": "blocked" for "*"') {
             if (-not $out.Contains($want)) { throw "install did not say: $want" }
           }
+          # A machine-wide host: a manifest in Program Files that the HKLM key points Edge at.
+          $out = ./target/debug/ssoxy-extension.exe install --browser edge --system | Out-String
+          $out
+          $reg = 'HKLM:\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\io.github.felipecrs.ssoxy'
+          $manifest = (Get-ItemProperty $reg).'(default)'
+          Get-Content $manifest
+          if (-not $manifest.StartsWith($env:ProgramFiles)) { throw "the manifest is outside Program Files: $manifest" }
+          if (-not $out.Contains('Someone other than an administrator can change')) { throw 'install --system did not warn about a host outside Program Files' }
+          ./target/debug/ssoxy-extension.exe uninstall --browser edge --system
+          if (Test-Path $reg) { throw 'uninstall --system left the HKLM key' }
+          if (Test-Path $manifest) { throw "uninstall --system left $manifest" }
       - name: Test reading enterprise policies (macOS)
         if: runner.os == 'macOS'
         shell: bash

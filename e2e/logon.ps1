@@ -2,10 +2,8 @@
 # Test runs put the tests in the shared folder; without them, this is the image build, so it
 # installs Chrome (baked into the image) and powers off.
 $share = '\\host.lan\Data'
-# Staged instead of the tests to see what Microsoft Defender makes of the App-Bound build.
-$defender = Test-Path "$share\defender.ps1"
 
-if (-not (Test-Path "$share\e2e.exe") -and -not $defender) {
+if (-not (Test-Path "$share\e2e.exe")) {
     # Image build: install Chrome into the image so every later (snapshot) run already has it, then
     # power off. msiexec from a UNC path is flaky, so copy it local first.
     if (Test-Path "$share\chrome.msi") {
@@ -34,11 +32,7 @@ $env:SSOXY_UI_BIN = 'C:\e2e\ssoxy-ui.exe'
 $env:SSOXY_CAPTURE_BIN = 'C:\e2e\ssoxy-capture.exe'
 $testArgs = Get-Content "$share\test-args" -TotalCount 1
 # cmd writes the output straight to a file, so processes the tests start can't hold a pipe open.
-if ($defender) {
-    cmd /d /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $share\defender.ps1 > `"$share\tests.log`" 2>&1"
-} else {
-    cmd /d /c "C:\e2e\e2e.exe $testArgs > `"$share\tests.log`" 2>&1"
-}
+cmd /d /c "C:\e2e\e2e.exe $testArgs > `"$share\tests.log`" 2>&1"
 # Written elsewhere and moved in, so the xtask never reads it half written.
 Set-Content "$share\exit-code.partial" $LASTEXITCODE
 Move-Item "$share\exit-code.partial" "$share\exit-code"

@@ -176,14 +176,6 @@ which takes the prebuilt binaries through `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE
 `xtask/`, plus manual dispatch, because each run rebuilds the Windows image. The KVM capability is undocumented and x64-only, so the job fails fast if `/dev/kvm` is
 missing.
 
-Dispatching the workflow with `defender` ticked runs `e2e/defender.ps1` in the VM instead of the
-tests. It shows what Microsoft Defender makes of `ssoxy-cookies` built with and without
-`--features app-bound`. Defender scans each file as it lands and on demand, then watches each build
-read a real App-Bound (v20) cookie from the VM's Chrome. The script updates Defender's signatures
-first and turns off sample submission, so cloud lookups still run but no file leaves the VM. The VM
-is the only place the App-Bound build runs: `SSOXY_E2E_DEFENDER` hands the xtask a folder with both
-builds.
-
 ## macOS
 
 On macOS the same cases, `ssoxy-capture`'s included, plus the macOS-only attach case, run directly on

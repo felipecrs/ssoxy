@@ -20,11 +20,6 @@ on:
       - xtask/**
       - .github/workflows/e2e-windows-vm.yml
   workflow_dispatch:
-    inputs:
-      defender:
-        description: Instead of the tests, see what Microsoft Defender makes of the App-Bound ssoxy-cookies build (e2e/defender.ps1)
-        type: boolean
-        default: false
 permissions:
   contents: read
 # A new push to a pull request cancels its running run; each dispatch gets a group of its own.
@@ -47,10 +42,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - if: ${{ !inputs.defender }}
-        run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-capture --release --locked
+      - run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-capture --release --locked
       - name: Build the tests and collect the binaries
-        if: ${{ !inputs.defender }}
         shell: bash
         run: |
           mkdir prebuilt
@@ -59,22 +52,10 @@ jobs:
           test=$(mise exec -- cargo test --package ssoxy-e2e --locked --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.target.name == "screen") | .executable // empty')
           cp "$test" prebuilt/e2e.exe
-      # Releases never turn App-Bound on; this build exists for the VM to judge, and its artifact
-      # lives a day.
-      - name: Build ssoxy-cookies with and without App-Bound support
-        if: ${{ inputs.defender }}
-        shell: bash
-        run: |
-          mkdir prebuilt
-          mise exec -- cargo build --package ssoxy-cookies --release --locked
-          cp target/release/ssoxy-cookies.exe prebuilt/
-          mise exec -- cargo build --package ssoxy-cookies --features app-bound --release --locked
-          cp target/release/ssoxy-cookies.exe prebuilt/ssoxy-cookies-app-bound.exe
       - uses: actions/upload-artifact@v7
         with:
           name: e2e-exes
           path: prebuilt/
-          retention-days: 1
   # Boot the VM on an Ubuntu runner (x64, which has KVM) and run the read inside it.
   vm:
     needs: build
@@ -115,18 +96,11 @@ jobs:
           name: e2e-exes
           path: prebuilt
       - name: Run the screen-method read in the VM
-        if: ${{ !inputs.defender }}
         env:
           SSOXY_E2E_UI_EXE: ${{ github.workspace }}/prebuilt/ssoxy-ui.exe
           SSOXY_E2E_CAPTURE_EXE: ${{ github.workspace }}/prebuilt/ssoxy-capture.exe
           SSOXY_E2E_TEST_EXE: ${{ github.workspace }}/prebuilt/e2e.exe
           # The disk lives on /mnt (tens of GB); dockur requires at least 32G for Windows 11, so leave
           # the xtask default rather than sizing it down.
-          SSOXY_E2E_CACHE: /mnt/ssoxy-e2e
-        run: mise run e2e
-      - name: Ask Microsoft Defender about the App-Bound build in the VM
-        if: ${{ inputs.defender }}
-        env:
-          SSOXY_E2E_DEFENDER: ${{ github.workspace }}/prebuilt
           SSOXY_E2E_CACHE: /mnt/ssoxy-e2e
         run: mise run e2e
