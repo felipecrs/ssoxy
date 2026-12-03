@@ -8,6 +8,7 @@ permissions:
   contents: read
 jobs:
   probe:
+    if: false
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -91,5 +92,70 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: probe-${{ matrix.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/probe
+          retention-days: 7
+
+  # Policy checks back to back across a fresh runner's first minutes, with Google's updater free to
+  # update Chrome or told never to (https://support.google.com/chrome/a/answer/7591084).
+  storm:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        updates: [default, never]
+        shard: [1, 2]
+    runs-on: macos-latest
+    env:
+      CARGO_TERM_COLOR: never
+      STORM_SECS: "300"
+      STORM_THREADS: "3"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - uses: jdx/mr-boxington-action@v1
+      - run: brew install --cask google-chrome
+      - if: matrix.updates == 'never'
+        run: |
+          sudo mkdir -p "/Library/Managed Preferences"
+          sudo tee "/Library/Managed Preferences/com.google.Keystone.plist" > /dev/null <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>updatePolicies</key>
+            <dict>
+              <key>global</key>
+              <dict>
+                <key>UpdateDefault</key>
+                <integer>3</integer>
+              </dict>
+            </dict>
+          </dict>
+          </plist>
+          PLIST
+          plutil -lint "/Library/Managed Preferences/com.google.Keystone.plist"
+          defaults read "/Library/Managed Preferences/com.google.Keystone"
+      - name: Probe environment
+        run: |
+          mkdir -p "$RUNNER_TEMP/probe"
+          echo "SSOXY_PROBE_DIR=$RUNNER_TEMP/probe" >> "$GITHUB_ENV"
+          echo "SSOXY_PROBE_DIAG=$GITHUB_WORKSPACE/.github/probe/diag.sh" >> "$GITHUB_ENV"
+      - run: bash .github/probe/state.sh 2>&1 | tee "$SSOXY_PROBE_DIR/state-before.txt"
+      - run: mise exec -- cargo test --locked -p ssoxy-cdp --test storm --no-run
+      - run: nohup bash .github/probe/monitor.sh > "$SSOXY_PROBE_DIR/ps.log" 2>&1 &
+      - name: Start Chrome once
+        run: |
+          echo "$(date -u +%T) warm-up start" | tee "$SSOXY_PROBE_DIR/warmup.txt"
+          time "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --no-first-run             --user-data-dir="$RUNNER_TEMP/chrome-once" --dump-dom about:blank > /dev/null
+      - name: Storm
+        run: |
+          echo "$(date -u +%T) storm start" | tee -a "$SSOXY_PROBE_DIR/warmup.txt"
+          mise exec -- cargo test --locked -p ssoxy-cdp --test storm -- --ignored --nocapture
+      - if: always()
+        run: bash .github/probe/state.sh 2>&1 | tee "$SSOXY_PROBE_DIR/state-after.txt"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: storm-${{ matrix.updates }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/probe
           retention-days: 7
