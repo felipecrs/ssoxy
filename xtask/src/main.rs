@@ -241,10 +241,12 @@ impl Lab<'_> {
         self.linux
             .cmd("env")
             .arg(format!("SSOXY_COOKIES_BIN={}", self.cookies))
-            // For argocd-renewal, which needs short sessions; WSL doesn't inherit Windows' environment.
+            // WSL doesn't inherit Windows' environment: ARGOCD_SESSION_DURATION for argocd-renewal,
+            // which needs short sessions, and SSOXY_LAB_BROWSER for the browser the client logs in with.
             .args(
                 env::var("ARGOCD_SESSION_DURATION").map(|d| format!("ARGOCD_SESSION_DURATION={d}")),
             )
+            .args(env::var("SSOXY_LAB_BROWSER").map(|b| format!("SSOXY_LAB_BROWSER={b}")))
             .args(["docker", "compose"])
             .args(self.files.iter().flat_map(|f| ["--file", f]))
     }

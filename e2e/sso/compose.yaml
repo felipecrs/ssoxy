@@ -142,8 +142,8 @@ services:
     mem_limit: 320m
     cpus: 0.4
 
-  # The user's machine: Chromium, ssoxy-cookies (built from this checkout and mounted in) and the
-  # MCP servers, driven by client/lab.mjs. Started with `docker compose run`.
+  # The user's machine: Chromium and Firefox, ssoxy-cookies (built from this checkout and mounted in)
+  # and the MCP servers, driven by client/lab.mjs. Started with `docker compose run`.
   client:
     build:
       context: ./client
@@ -151,6 +151,8 @@ services:
     profiles: [client]
     environment:
       SSOXY_NOTIFY: never
+      # The browser the lab logs in with: chromium or firefox.
+      SSOXY_LAB_BROWSER: ${SSOXY_LAB_BROWSER:-chromium}
       # Node's own fetch (lab.mjs waiting for the lab) trusts the lab CA too.
       NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/ssoxy-lab.crt
     volumes:
