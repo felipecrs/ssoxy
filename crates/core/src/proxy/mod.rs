@@ -157,6 +157,7 @@ fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
     }
     // Taking the site's lock and marking this process's dialog open are one step, so a request
     // that comes in between waits with the dialog instead of finding the lock held elsewhere.
+    // With this process's dialog already open, `start` stays `Elsewhere`: a dialog is under way.
     let mut start = login::Start::Elsewhere;
     state.signing.send_if_modified(|open| {
         if *open {
@@ -661,6 +662,8 @@ async fn handle<U: Upstream>(
                      command carries on",
                     state.target_origin
                 );
+                // The site's answer is not passed on: free its connection for the wait.
+                drop(resp);
                 let _ = state.signing.subscribe().wait_for(|open| !open).await;
                 (retried, tokened) = (true, new_session(&state, tokened));
                 continue;
