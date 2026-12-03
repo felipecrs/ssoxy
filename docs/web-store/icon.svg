@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
-  <!-- A cookie with a bite out of it, on a blue tile. Replace this file to change every icon. -->
+  <!-- A cookie with a bite out of it, on a blue tile. The PNG icons and store images are drawn from it by hand. -->
   <defs>
     <mask id="bite">
       <rect width="96" height="96" fill="#fff"/>

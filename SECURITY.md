@@ -439,7 +439,7 @@ packslip verify packslip.ssoxy-cookies.sigstore.json \
 Then check that its `ok:` line names `github.com/felipecrs/ssoxy/ssoxy-cookies` and the version you
 meant: one repository signs every method, so the signature alone does not tell them apart.
 
-Each archive on GitHub also carries a build-provenance attestation: a Sigstore keyless record,
+Each method's archive on GitHub also carries a build-provenance attestation: a Sigstore keyless record,
 signed through GitHub's OIDC identity with no private key to guard, that ties the exact archive to
 the workflow run and the commit that built it. Verify a download before you trust it:
 
