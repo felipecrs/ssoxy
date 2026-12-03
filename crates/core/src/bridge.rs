@@ -8,10 +8,14 @@
 //! exactly as for `run`, and the bridge never holds a cookie. See docs/adr/0010-remote-mcp-servers.md.
 //!
 //! The bridge moves messages and leaves them alone, but for `ping`, which it answers itself: the
-//! host and the server negotiate the protocol between themselves. It speaks both shapes of the
+//! host and the server negotiate the protocol between themselves. When the proxy asks for a sign-in,
+//! the bridge asks the host for it with MCP's URL elicitation, pointing at ssoxy's sign-in page, and
+//! tells the host once the session is back (ADR 0014). It speaks both shapes of the
 //! transport: the 2025-03-26 to 2025-11-25 one (sessions, the GET stream, resumable streams,
 //! DELETE) and the 2026-07-28 one (request metadata headers, closing the stream to cancel).
-use crate::{ask::Ask, config::RunArgs, cookie::REREAD_AFTER, notify::Notify};
+use crate::{
+    ask::Ask, config::RunArgs, cookie::REREAD_AFTER, notify::Notify, proxy::HOST_SIGNS_IN,
+};
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use clap::Args;
@@ -25,7 +29,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
@@ -45,6 +49,13 @@ const TOKEN_ENV: &str = "SSOXY_MCP_TOKEN";
 pub const NO_STREAM_ENV: &str = "SSOXY_MCP_NO_STREAM";
 /// Where a 2026-07-28 request carries its protocol version.
 const META_VERSION: &str = "/params/_meta/io.modelcontextprotocol~1protocolVersion";
+/// Where a 2026-07-28 request says that its host opens the URLs a server names (URL elicitation).
+const META_URL: &str = "/params/_meta/io.modelcontextprotocol~1clientCapabilities/elicitation/url";
+/// The `requestState` of ssoxy's own `input_required`, whose retry waits for the session.
+const SIGN_IN_STATE: &str = "ssoxy-sign-in";
+/// How long the bridge checks for the session after asking the host for a sign-in, once per
+/// [`REREAD_AFTER`], the most often the proxy reads it.
+const SIGN_IN_FOR: Duration = Duration::from_secs(10 * 60);
 /// How long a notification or response from the host may take to be accepted before the next
 /// message goes out anyway.
 const IN_ORDER: Duration = Duration::from_secs(10);
@@ -191,6 +202,7 @@ where
             .context("building the bridge's HTTP client")?,
         url,
         auth: HeaderValue::from_str(&format!("Bearer {token}")).context("the proxy's token")?,
+        token,
         out: tx,
         state: Mutex::default(),
         reinit: tokio::sync::Mutex::new(()),
@@ -310,6 +322,7 @@ struct Bridge {
     url: Url,
     /// `Authorization` for the proxy: its per-run token.
     auth: HeaderValue,
+    token: String,
     out: mpsc::Sender<String>,
     state: Mutex<State>,
     /// One re-initialize at a time, however many requests found the session gone.
@@ -334,6 +347,27 @@ struct State {
     listener: Option<AbortHandle>,
     /// stdin ended, so no GET stream opens any more: one would keep the bridge from exiting.
     closing: bool,
+    /// The sign-in the host was asked for, until the session is back.
+    asked: Option<Asked>,
+    /// The bridge answered the host's `initialize` itself, signed out: the server's session starts
+    /// once the session is back, and until then the bridge answers every request.
+    signed_out_init: bool,
+    /// A task checks for the session ([`Bridge::watch`]).
+    watching: bool,
+}
+
+/// A sign-in the host was asked for.
+#[derive(Default)]
+struct Asked {
+    /// The URL elicitation's id: one per sign-out.
+    id: String,
+    /// The sign-in page, and what the host says with it, from the proxy's answer.
+    url: String,
+    message: String,
+    /// An answer with the id went to the host, so it gets `notifications/elicitation/complete`.
+    told: bool,
+    /// The host has none of the server's tools, so it gets `notifications/tools/list_changed`.
+    relist: bool,
 }
 
 struct Pending {
@@ -364,6 +398,15 @@ impl Bridge {
     /// One notification or response from the host: send it, and log what went wrong, since nothing
     /// answers it.
     async fn forward(self: Arc<Self>, raw: String, msg: Value) {
+        // The server has no session yet: the bridge's sign-in starts it ([`Bridge::back`]).
+        if self.state().signed_out_init {
+            if msg["method"] == "notifications/initialized"
+                && std::env::var_os(NO_STREAM_ENV).is_none()
+            {
+                self.state().wants_stream = true;
+            }
+            return;
+        }
         match self.exchange(&raw, &msg, None).await {
             Ok(()) if msg["method"] == "notifications/initialized" => {
                 if std::env::var_os(NO_STREAM_ENV).is_none() {
@@ -377,8 +420,29 @@ impl Bridge {
     }
 
     /// One request from the host: send it, forward the answer, or answer with the error.
-    async fn request(self: Arc<Self>, raw: String, msg: Value) {
-        let id = &msg["id"];
+    async fn request(self: Arc<Self>, raw: String, mut msg: Value) {
+        let id = msg["id"].clone();
+        // Signed out at `initialize`: the server's session starts first, or the bridge answers.
+        let first = self.state().signed_out_init && msg["method"] != "initialize";
+        if first && self.reinitialize(None).await.is_err() {
+            let answer = signed_out(&mut self.state(), &msg, &id, None);
+            self.state().pending.remove(&id.to_string());
+            self.write(answer).await;
+            self.watch();
+            return;
+        }
+        // The retry of ssoxy's own `input_required`: it waits for the session, and goes on without
+        // what was ssoxy's, as 2026-07-28 lets a server block it until the sign-in is done.
+        let mut raw = raw;
+        if msg.pointer("/params/requestState") == Some(&json!(SIGN_IN_STATE))
+            && let Some(params) = msg["params"].as_object_mut()
+        {
+            params.remove("requestState");
+            params.remove("inputResponses");
+            raw = msg.to_string();
+            self.until_signed_in().await;
+        }
+        let id = &id;
         let result = self.exchange(&raw, &msg, Some(id)).await;
         self.state().pending.remove(&id.to_string());
         if let Err(e) = result {
@@ -415,20 +479,16 @@ impl Bridge {
                 && !renewed
                 && let Some(stale) = &session
             {
-                self.reinitialize(stale).await?;
+                self.reinitialize(Some(stale)).await?;
                 renewed = true;
                 continue;
             }
             // The proxy answered from a read of the session older than the request, and says when
             // it reads again: a login may have finished since, so a request asks once more then. A
             // notification or response does not wait, since it holds up the next one.
-            if status == StatusCode::UNAUTHORIZED
-                && own.is_some()
+            if own.is_some()
                 && !waited
-                && let Some(after) = header(&resp, "retry-after")
-                    .and_then(|s| s.parse().ok())
-                    .map(Duration::from_secs)
-                    .filter(|after| *after <= REREAD_AFTER)
+                && let Some(after) = short_wait(&resp)
             {
                 waited = true;
                 tokio::time::sleep(after).await;
@@ -451,11 +511,13 @@ impl Bridge {
                         }
                     }
                 }
-                return self.failed(status, &kind, &body, own).await;
+                return self.failed(msg, status, &kind, &body, own).await;
             }
             if method == "initialize" {
                 session = header(&resp, "mcp-session-id");
-                self.state().session.clone_from(&session);
+                let mut s = self.state();
+                s.session.clone_from(&session);
+                s.signed_out_init = false;
             }
             if status == StatusCode::ACCEPTED {
                 return match own {
@@ -548,15 +610,16 @@ impl Bridge {
         Ok(())
     }
 
-    /// The server ended the session that `stale` named: send the host's `initialize` again (without
-    /// a session id) and `notifications/initialized`, as mcp-remote does. Whatever the server kept
+    /// The server ended the session that `stale` named, or, with `None`, never got the host's
+    /// `initialize`, which the bridge answered signed out: send the host's `initialize` (without a
+    /// session id) and `notifications/initialized`, as mcp-remote does. Whatever the server kept
     /// for the old session (subscriptions, log level) is gone. On failure the stale session stays,
     /// so the next request that finds it gone tries again.
-    async fn reinitialize(self: &Arc<Self>, stale: &str) -> Result<(), String> {
+    async fn reinitialize(self: &Arc<Self>, stale: Option<&str>) -> Result<(), String> {
         let _one = self.reinit.lock().await;
         let mut init = {
             let mut s = self.state();
-            if s.session.as_deref() != Some(stale) {
+            if s.session.as_deref() != stale || (stale.is_none() && !s.signed_out_init) {
                 return Ok(()); // another request already started a new one
             }
             if let Some(l) = s.listener.take() {
@@ -566,10 +629,16 @@ impl Bridge {
                 .clone()
                 .ok_or("the MCP server ended a session ssoxy never started")?
         };
-        eprintln!("ssoxy: the MCP server ended the session; starting a new one");
+        if stale.is_some() {
+            eprintln!("ssoxy: the MCP server ended the session; starting a new one");
+        }
         let id = json!("ssoxy-reinitialize");
         init["id"] = id.clone();
-        let resp = self.post(&init.to_string(), &init, None).await?;
+        let mut resp = self.post(&init.to_string(), &init, None).await?;
+        if let Some(after) = short_wait(&resp) {
+            tokio::time::sleep(after).await;
+            resp = self.post(&init.to_string(), &init, None).await?;
+        }
         if !resp.status().is_success() {
             let why = refusal(resp).await;
             return Err(format!("starting a new MCP session failed: {why}"));
@@ -596,6 +665,7 @@ impl Bridge {
         let listen = {
             let mut s = self.state();
             s.session = session;
+            s.signed_out_init = false;
             s.wants_stream
         };
         if listen {
@@ -604,24 +674,103 @@ impl Bridge {
         Ok(())
     }
 
-    /// An HTTP error. A JSON-RPC error that answers `own` is the answer (2026-07-28 servers send
-    /// their validation errors this way); anything else becomes the error the host sees.
+    /// An HTTP error to `msg`. A JSON-RPC error that answers `own` is the answer (2026-07-28
+    /// servers send their validation errors this way), and so is the proxy's request for a sign-in
+    /// ([`signed_out`]); anything else becomes the error the host sees.
     async fn failed(
-        &self,
+        self: &Arc<Self>,
+        msg: &Value,
         status: StatusCode,
         kind: &str,
         body: &str,
         own: Option<&Value>,
     ) -> Result<(), String> {
-        if let Some(id) = own
-            && let Ok(v) = serde_json::from_str::<Value>(body)
-            && v.get("id") == Some(id)
-            && v.get("error").is_some()
-        {
+        let (Some(id), Ok(v)) = (own, serde_json::from_str::<Value>(body)) else {
+            return Err(why(status, kind, body));
+        };
+        if v.get("id") == Some(id) && v.get("error").is_some() {
             self.write(one_line(body)).await;
             return Ok(());
         }
-        Err(why(status, kind, body))
+        let Some(page) = v["sign_in"]["url"].as_str() else {
+            return Err(why(status, kind, body));
+        };
+        let answer = {
+            let mut s = self.state();
+            let asked = s.asked.get_or_insert_with(|| Asked {
+                id: crate::serve::random(),
+                ..Asked::default()
+            });
+            asked.url = page.to_owned();
+            asked.message = v["sign_in"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            signed_out(
+                &mut s,
+                msg,
+                id,
+                Some(&format!("ssoxy: {}", why(status, kind, body))),
+            )
+        };
+        self.write(answer).await;
+        self.watch();
+        Ok(())
+    }
+
+    /// Check for the session until it is back, at most [`SIGN_IN_FOR`] at a time, and then tell
+    /// the host ([`Bridge::back`]).
+    fn watch(self: &Arc<Self>) {
+        if std::mem::replace(&mut self.state().watching, true) {
+            return;
+        }
+        let b = self.clone();
+        tokio::spawn(async move {
+            let back = b.until_signed_in().await;
+            b.state().watching = false;
+            if back {
+                b.back().await;
+            }
+        });
+    }
+
+    /// Wait until the proxy has the session, at most [`SIGN_IN_FOR`]: whether it has.
+    async fn until_signed_in(&self) -> bool {
+        let until = Instant::now() + SIGN_IN_FOR;
+        loop {
+            if crate::serve::probe(&self.http, self.url.as_str(), &self.token)
+                .await
+                .is_none()
+            {
+                return true;
+            }
+            if Instant::now() >= until || self.state().closing {
+                return false;
+            }
+            tokio::time::sleep(REREAD_AFTER).await;
+        }
+    }
+
+    /// The session is back: start the server's session if the bridge answered `initialize`, and
+    /// tell the host, which can retry what was refused.
+    async fn back(self: &Arc<Self>) {
+        if let Err(e) = self.reinitialize(None).await {
+            eprintln!("ssoxy: {}", summary(&e));
+            return; // signed out again, or the server failed: the next request asks again
+        }
+        let Some(asked) = self.state().asked.take() else {
+            return;
+        };
+        eprintln!("ssoxy: the session is back");
+        if asked.told {
+            let done = json!({"jsonrpc": "2.0", "method": "notifications/elicitation/complete",
+                "params": {"elicitationId": asked.id}});
+            self.write(done.to_string()).await;
+        }
+        if asked.relist {
+            let changed = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+            self.write(changed.to_string()).await;
+        }
     }
 
     /// Read the messages in one response (one JSON object, or an event stream) and forward them. The
@@ -867,6 +1016,18 @@ impl Bridge {
         let modern = msg
             .and_then(|m| m.pointer(META_VERSION))
             .and_then(Value::as_str);
+        // A host that opens URLs guides the sign-in, from ssoxy's page: the proxy guides nothing.
+        let opens_urls = match msg.filter(|_| modern.is_some()) {
+            Some(m) => m.pointer(META_URL).is_some(),
+            None => s
+                .initialize
+                .as_ref()
+                .and_then(|i| i.pointer("/params/capabilities/elicitation/url"))
+                .is_some(),
+        };
+        if opens_urls {
+            h.insert(HOST_SIGNS_IN, HeaderValue::from_static("host"));
+        }
         // A handshake starts afresh: no version until it negotiates one.
         let negotiated = s.version.as_deref().filter(|_| method != "initialize");
         if let Some(v) = modern
@@ -907,6 +1068,67 @@ impl Bridge {
         }
         h
     }
+}
+
+/// The proxy's `Retry-After` on a 401, when it is short enough to wait for: the answer comes from a
+/// read of the session older than the request, and a login may have finished since.
+fn short_wait(resp: &Response) -> Option<Duration> {
+    let after = header(resp, "retry-after")?
+        .parse()
+        .ok()
+        .map(Duration::from_secs)?;
+    (resp.status() == StatusCode::UNAUTHORIZED && after <= REREAD_AFTER).then_some(after)
+}
+
+/// The answer to request `id` (`msg`) while the session is out, which `s.asked` describes; `why`
+/// is the proxy's message, `None` when the bridge answers alone. An `initialize` gets the bridge's
+/// own result, with tools to come once signed in, and the server's comes later
+/// ([`Bridge::reinitialize`]). Any other request gets a URL elicitation of ssoxy's sign-in page:
+/// MCP 2025-11-25's `URLElicitationRequiredError` (-32042), which the spec ties to no client
+/// capability and hosts that don't know show as an error, or 2026-07-28's `input_required` where
+/// that revision allows it (`tools/call`, `prompts/get` and `resources/read`, from a host that
+/// declares `elicitation.url`). Other 2026-07-28 requests get an error that names the page.
+fn signed_out(s: &mut State, msg: &Value, id: &Value, why: Option<&str>) -> String {
+    let method = msg["method"].as_str().unwrap_or_default();
+    let modern = msg.pointer(META_VERSION).is_some();
+    if method == "initialize" {
+        s.signed_out_init = true;
+    }
+    let Some(asked) = s.asked.as_mut() else {
+        return error(id, -32000, why.unwrap_or("ssoxy: sign in first"));
+    };
+    let alone = format!("ssoxy: {}: {}", asked.message, asked.url);
+    let why = why.unwrap_or(&alone);
+    asked.relist |= method == "initialize" || (method == "tools/list" && !modern);
+    let elicitation = json!({"mode": "url", "url": asked.url, "message": asked.message});
+    let result = match method {
+        "initialize" => json!({
+            "protocolVersion": msg["params"]["protocolVersion"],
+            "capabilities": {"tools": {"listChanged": true}},
+            "serverInfo": {"name": "ssoxy", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": format!("{why}. The server's tools come once the session is back."),
+        }),
+        "tools/call" | "prompts/get" | "resources/read"
+            if modern && msg.pointer(META_URL).is_some() =>
+        {
+            json!({
+                "resultType": "input_required",
+                "inputRequests": {"sign-in": {"method": "elicitation/create", "params": elicitation}},
+                "requestState": SIGN_IN_STATE,
+            })
+        }
+        _ if modern => return error(id, -32000, why),
+        _ => {
+            asked.told = true;
+            let mut elicitation = elicitation;
+            elicitation["elicitationId"] = json!(asked.id);
+            let data = json!({"elicitations": [elicitation]});
+            return json!({"jsonrpc": "2.0", "id": id,
+                "error": {"code": -32042, "message": why, "data": data}})
+            .to_string();
+        }
+    };
+    json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
 }
 
 /// The arguments a tool's input schema mirrors into headers, as (path, header name), or why its
@@ -1232,7 +1454,10 @@ mod tests {
         let took = start.elapsed();
         assert!(took < Duration::from_secs(2), "{took:?}");
         let answer: Value = serde_json::from_str(&answer).unwrap();
-        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        // Signed out, the bridge answers `initialize` itself, with the proxy's word.
+        let message = answer["result"]["instructions"]
+            .as_str()
+            .unwrap_or_default();
         let wait: u64 = message
             .split_once("then retry in ")
             .and_then(|(_, rest)| rest.split_once('s'))
@@ -1243,11 +1468,12 @@ mod tests {
 
     /// The proxy answers from its last read of the session until it may read again: a login (an
     /// SSO with a live session at the identity provider) that finishes right after a logged-out
-    /// answer works on the next request, which waits for that read.
+    /// answer works on the next request, which waits for that read. Signed out at `initialize`,
+    /// that request starts the server's session first.
     #[tokio::test]
     async fn picks_up_a_login_right_after_a_logged_out_answer() {
         let login = Arc::new(Login::default());
-        let (mut host, mut answers, _running) = bridged(login.clone()).await;
+        let (mut host, mut answers, running) = bridged(login.clone()).await;
 
         let changed = json!({"jsonrpc": "2.0", "method": "notifications/roots/list_changed"});
 
@@ -1257,24 +1483,214 @@ mod tests {
         let start = std::time::Instant::now();
         let lines = format!("{}\n{changed}\n{}\n", init(1), init(2));
         host.write_all(lines.as_bytes()).await.unwrap();
+        // Signed out, the bridge answers `initialize` itself.
         for _ in [1, 2] {
             let answer = answers.next_line().await.unwrap().unwrap();
             let answer: Value = serde_json::from_str(&answer).unwrap();
-            let message = answer["error"]["message"].as_str().unwrap_or_default();
-            assert!(message.contains("log in"), "{answer}");
+            assert_eq!(answer["result"]["serverInfo"]["name"], "ssoxy", "{answer}");
         }
         let took = start.elapsed();
         assert!(took < Duration::from_secs(5), "{took:?}");
         assert_eq!(login.1.load(SeqCst), 1);
 
+        // The next request starts the server's session first, after the read it waits for.
         login.0.store(true, SeqCst);
-        host.write_all(format!("{}\n", init(3)).as_bytes())
+        let lines = format!("{INITIALIZED}\n{}\n", list(3));
+        host.write_all(lines.as_bytes()).await.unwrap();
+        let third = answer_to(&mut answers, 3).await;
+        assert!(third["result"]["tools"].is_array(), "{third}");
+        assert!(running.0.log().contains(&"initialize s1".to_owned()));
+    }
+
+    fn list(id: u64) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"})
+    }
+
+    const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+
+    async fn send(host: &mut tokio::io::DuplexStream, msg: &Value) {
+        host.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+    }
+
+    /// The next message to the host that `pick` takes, within 15 seconds; the others are skipped.
+    async fn next_where(
+        answers: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+        pick: impl Fn(&Value) -> bool,
+    ) -> Value {
+        let find = async {
+            loop {
+                let line = answers.next_line().await.unwrap().unwrap();
+                let v: Value = serde_json::from_str(&line).unwrap();
+                if pick(&v) {
+                    return v;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(15), find)
+            .await
+            .expect("no such message")
+    }
+
+    async fn answer_to(
+        answers: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+        id: u64,
+    ) -> Value {
+        next_where(answers, |v| v["id"] == id).await
+    }
+
+    /// A host that opens URLs (MCP's URL elicitation), signed out from the start: the bridge
+    /// answers `initialize` itself, refuses a request with ssoxy's sign-in page, and once the user
+    /// signs in there, starts the server's session and tells the host.
+    #[tokio::test]
+    async fn a_host_that_opens_urls_signs_in_on_ssoxy_s_page() {
+        let login = Arc::new(Login::default());
+        let (mut host, mut answers, running) = bridged(login.clone()).await;
+        let mut init = init(1);
+        init["params"]["capabilities"] = json!({"elicitation": {"form": {}, "url": {}}});
+        send(&mut host, &init).await;
+        let first = answer_to(&mut answers, 1).await;
+        assert_eq!(first["result"]["serverInfo"]["name"], "ssoxy", "{first}");
+        assert_eq!(
+            first["result"]["capabilities"]["tools"]["listChanged"],
+            true
+        );
+        let lines = format!("{INITIALIZED}\n{}\n", list(2));
+        host.write_all(lines.as_bytes()).await.unwrap();
+        let refused = answer_to(&mut answers, 2).await;
+        assert_eq!(refused["error"]["code"], -32042, "{refused}");
+        let asked = &refused["error"]["data"]["elicitations"][0];
+        assert_eq!(asked["mode"], "url");
+        let page = asked["url"].as_str().unwrap().to_owned();
+        let proxy = format!("http://127.0.0.1:{}", running.2.port);
+        assert!(
+            page.starts_with(&format!("{proxy}/.ssoxy/sign-in?id=")),
+            "{page}"
+        );
+        let elicitation = asked["elicitationId"].as_str().unwrap().to_owned();
+        assert!(!elicitation.is_empty());
+        // The host guides the sign-in: the proxy's message names the page, and no dialog.
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&page), "{message}");
+
+        // The page: the method's steps, a check of the session, and a button for its own page only.
+        let web = reqwest::Client::builder().no_proxy().build().unwrap();
+        let html = web.get(&page).send().await.unwrap();
+        assert_eq!(html.status(), 200);
+        let html = html.text().await.unwrap();
+        assert!(
+            html.contains("Your MCP host wants to use the MCP server"),
+            "{html}"
+        );
+        let id = &page[page.find("id=").unwrap() + 3..];
+        let check = format!("{proxy}/.ssoxy/sign-in/session?id={id}");
+        let checked = web.get(&check).send().await.unwrap().text().await.unwrap();
+        let checked: Value = serde_json::from_str(&checked).unwrap();
+        assert_eq!(checked["signed_in"], false, "{checked}");
+        let wrong = web.get(format!("{proxy}/.ssoxy/sign-in?id=x")).send().await;
+        assert_eq!(wrong.unwrap().status(), 404);
+        let button = format!("{proxy}/.ssoxy/sign-in/login?id={id}");
+        assert_eq!(web.post(&button).send().await.unwrap().status(), 404);
+        let other = web.post(&button).header("origin", "https://evil.example");
+        assert_eq!(other.send().await.unwrap().status(), 404);
+        let ours = web.post(&button).header("origin", &proxy);
+        assert_eq!(ours.send().await.unwrap().status(), 204);
+
+        login.0.store(true, SeqCst);
+        let done = next_where(&mut answers, |v| {
+            v["method"] == "notifications/elicitation/complete"
+        })
+        .await;
+        assert_eq!(done["params"]["elicitationId"], elicitation.as_str());
+        next_where(&mut answers, |v| {
+            v["method"] == "notifications/tools/list_changed"
+        })
+        .await;
+        let checked = web.get(&check).send().await.unwrap().text().await.unwrap();
+        let checked: Value = serde_json::from_str(&checked).unwrap();
+        assert_eq!(checked["signed_in"], true, "{checked}");
+
+        host.write_all(format!("{}\n", list(3)).as_bytes())
             .await
             .unwrap();
-        let answer = answers.next_line().await.unwrap().unwrap();
-        let answer: Value = serde_json::from_str(&answer).unwrap();
-        assert!(answer.get("result").is_some(), "{answer}");
-        assert_eq!(login.1.load(SeqCst), 2);
+        let listed = answer_to(&mut answers, 3).await;
+        assert!(listed["result"]["tools"].is_array(), "{listed}");
+        let log = running.0.log();
+        assert!(log.contains(&"initialize s1".to_owned()), "{log:?}");
+    }
+
+    /// A host that does not say it opens URLs still gets the sign-in page with its error, while
+    /// ssoxy guides the sign-in as before: the proxy's own words say where to log in.
+    #[tokio::test]
+    async fn a_host_that_does_not_open_urls_gets_the_page_too() {
+        let login = Arc::new(Login::default());
+        let (mut host, mut answers, running) = bridged(login.clone()).await;
+        send(&mut host, &init(1)).await;
+        let first = answer_to(&mut answers, 1).await;
+        let said = first["result"]["instructions"].as_str().unwrap_or_default();
+        assert!(said.contains("log in at"), "{first}");
+        let lines = format!("{INITIALIZED}\n{}\n", list(2));
+        host.write_all(lines.as_bytes()).await.unwrap();
+        let refused = answer_to(&mut answers, 2).await;
+        assert_eq!(refused["error"]["code"], -32042, "{refused}");
+        let page = refused["error"]["data"]["elicitations"][0]["url"].as_str();
+        let proxy = format!("http://127.0.0.1:{}/.ssoxy/sign-in?id=", running.2.port);
+        assert!(page.unwrap().starts_with(&proxy), "{refused}");
+
+        login.0.store(true, SeqCst);
+        next_where(&mut answers, |v| {
+            v["method"] == "notifications/elicitation/complete"
+        })
+        .await;
+    }
+
+    /// A 2026-07-28 tool call from a host that opens URLs, signed out: `input_required` with
+    /// ssoxy's page, and its retry waits for the session, then reaches the server without what was
+    /// ssoxy's. A request that revision gives no `input_required` gets an error naming the page.
+    #[tokio::test]
+    async fn a_2026_call_signs_in_through_input_required() {
+        let login = Arc::new(Login::default());
+        let (mut host, mut answers, _running) = bridged(login.clone()).await;
+        let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"url": {}}}});
+        let listing = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+            "params": {"_meta": meta}});
+        let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "where", "arguments": {"region": "eu"}, "_meta": meta}});
+        host.write_all(format!("{listing}\n{call}\n").as_bytes())
+            .await
+            .unwrap();
+        let (mut refused, mut asked) = (Value::Null, Value::Null);
+        for _ in 0..2 {
+            let line = answers.next_line().await.unwrap().unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            match v["id"].as_u64() {
+                Some(1) => refused = v,
+                _ => asked = v,
+            }
+        }
+        assert_eq!(refused["error"]["code"], -32000, "{refused}");
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains("/.ssoxy/sign-in?id="), "{message}");
+
+        let result = &asked["result"];
+        assert_eq!(result["resultType"], "input_required", "{asked}");
+        assert_eq!(result["requestState"], SIGN_IN_STATE);
+        let request = &result["inputRequests"]["sign-in"];
+        assert_eq!(request["method"], "elicitation/create");
+        assert_eq!(request["params"]["mode"], "url");
+
+        let mut retry = call.clone();
+        retry["id"] = json!(3);
+        retry["params"]["requestState"] = json!(SIGN_IN_STATE);
+        retry["params"]["inputResponses"] = json!({"sign-in": {"action": "accept"}});
+        host.write_all(format!("{retry}\n").as_bytes())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        login.0.store(true, SeqCst);
+        let answered = answer_to(&mut answers, 3).await;
+        let text = &answered["result"]["content"][0]["text"];
+        assert_eq!(text, "region=eu", "{answered}");
     }
 
     #[test]

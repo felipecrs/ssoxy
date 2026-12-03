@@ -5,7 +5,7 @@
 
 /// Whether the loopback connection from local port `peer` to `serve`'s port `ours` is a process of
 /// this user's. False whenever that can't be told.
-pub(super) fn same_user(peer: u16, ours: u16) -> bool {
+pub(crate) fn same_user(peer: u16, ours: u16) -> bool {
     imp::same_user(peer, ours)
 }
 

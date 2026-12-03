@@ -36,6 +36,12 @@ use tokio::net::TcpListener;
 use url::Url;
 
 mod csrf;
+mod page;
+
+/// On a request of the `mcp` bridge whose host signs in through a URL (MCP's URL elicitation), and
+/// on every check for the session: the host guides the sign-in, so an expired session opens
+/// nothing, shows no dialog and notifies nothing, as for `serve`. Never sent on to the site.
+pub(crate) const HOST_SIGNS_IN: &str = "ssoxy-sign-in";
 
 /// Cap on a buffered request body; larger ones are rejected rather than held in memory.
 /// shortcut: 16 MiB request-body cap to keep retry-once simple; raise if a target needs big uploads.
@@ -64,6 +70,8 @@ struct State<U> {
     signing: tokio::sync::watch::Sender<bool>,
     /// Whether `serve` fronts the proxy ([`start_for_serve`]).
     serve: bool,
+    /// The `mcp` bridge's sign-in page ([`page`]); `serve` has its own.
+    page: Option<page::Page>,
 }
 
 pub struct Proxy {
@@ -133,12 +141,16 @@ async fn start_as<U: Upstream>(
         served: Default::default(),
         signing: tokio::sync::watch::Sender::new(false),
         serve,
+        page: (args.bridge && !serve)
+            .then(page::Page::new)
+            .transpose()
+            .context("building the HTTP client for the sign-in page")?,
     });
 
     let guided = Arc::clone(&state);
     let task = tokio::spawn(async move {
         loop {
-            let (stream, _peer) = match listener.accept().await {
+            let (stream, peer) = match listener.accept().await {
                 Ok(v) => v,
                 Err(e) => {
                     if let Some(pause) = accept_backoff(&e) {
@@ -150,7 +162,7 @@ async fn start_as<U: Upstream>(
             };
             let state = state.clone();
             tokio::spawn(async move {
-                let svc = service_fn(move |req| handle(state.clone(), req));
+                let svc = service_fn(move |req| handle(state.clone(), req, peer.port()));
                 // An error here is the client hanging up mid-request, which needs no report.
                 let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
                     .serve_connection(TokioIo::new(stream), svc)
@@ -275,6 +287,39 @@ fn answer(json: Json, status: StatusCode, code: &str, msg: &str) -> Response<Res
                 .boxed(),
         )
         .unwrap()
+}
+
+/// [`answer`] for one that asks for a sign-in. To the `mcp` bridge it also names the sign-in page
+/// ([`page`]) and what a host says with it, for a host that signs in through a URL.
+fn sign_in_answer<U>(
+    state: &State<U>,
+    json: Json,
+    status: StatusCode,
+    code: &str,
+    msg: &str,
+) -> Response<RespBody> {
+    let resp = answer(json, status, code, msg);
+    let (Some(page), Json::Yes) = (&state.page, json) else {
+        return resp;
+    };
+    let body = serde_json::json!({
+        "error": code,
+        "message": msg,
+        "sign_in": {
+            "url": page.url(&state.local_url),
+            "message": format!(
+                "Sign in to {} so that ssoxy can use your browser session there",
+                state.target_origin
+            ),
+        },
+    });
+    let (parts, _) = resp.into_parts();
+    Response::from_parts(
+        parts,
+        Full::new(Bytes::from(body.to_string()))
+            .map_err(|e| -> BoxErr { match e {} })
+            .boxed(),
+    )
 }
 
 /// The form of ssoxy's own answer to a request.
@@ -440,10 +485,17 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
+/// One request, from the local port `peer`.
 async fn handle<U: Upstream>(
     state: Arc<State<U>>,
     req: Request<Incoming>,
+    peer: u16,
 ) -> Result<Response<RespBody>, BoxErr> {
+    if let Some(page) = &state.page
+        && let Some(resp) = page::answer(&state, page, &req, peer).await
+    {
+        return Ok(resp);
+    }
     let accept = Accept::of(req.headers().get(header::ACCEPT));
     let vault = req
         .headers()
@@ -501,6 +553,8 @@ async fn handle<U: Upstream>(
     }
 
     let (parts, body) = req.into_parts();
+    let host_signs_in =
+        state.serve || (state.args.bridge && parts.headers.contains_key(HOST_SIGNS_IN));
     let path_q = parts
         .uri
         .path_and_query()
@@ -672,7 +726,8 @@ async fn handle<U: Upstream>(
                 Refresh::Failed(why) => (Some(why), None),
                 // The user said no to the screen just now: nothing to notify or open.
                 Refresh::Declined(why) => {
-                    return Ok(answer(
+                    return Ok(sign_in_answer(
+                        &state,
                         json,
                         StatusCode::SERVICE_UNAVAILABLE,
                         "screen_declined",
@@ -694,7 +749,7 @@ async fn handle<U: Upstream>(
                 "could not re-read the session for {}: {why}",
                 state.target_origin
             );
-            if login::claim(&state.target, dir, "failed") {
+            if !host_signs_in && login::claim(&state.target, dir, "failed") {
                 notify::desktop("failed", &msg);
             }
             msg
@@ -722,7 +777,8 @@ async fn handle<U: Upstream>(
             return Ok(build_response(&state, &base, &method, resp));
         }
         if let Some(msg) = failed {
-            return Ok(answer(
+            return Ok(sign_in_answer(
+                &state,
                 json,
                 StatusCode::UNAUTHORIZED,
                 "session_unreadable",
@@ -742,7 +798,7 @@ async fn handle<U: Upstream>(
                 }
             )
         };
-        if guide(&state, notice(!state.args.no_open)) {
+        if !host_signs_in && guide(&state, notice(!state.args.no_open)) {
             // Once, so a dialog closed without a session ends in the 401 below.
             if !held && hold(&state) {
                 held = true;
@@ -761,7 +817,8 @@ async fn handle<U: Upstream>(
                 "ssoxy: session for {} expired: sign in as ssoxy's dialog asks, then retry",
                 state.target_origin
             );
-            return Ok(answer(
+            return Ok(sign_in_answer(
+                &state,
                 json,
                 StatusCode::UNAUTHORIZED,
                 "session_expired",
@@ -783,12 +840,25 @@ async fn handle<U: Upstream>(
             }
             resp
         };
-        if state.serve {
-            let msg = format!(
-                "ssoxy: the session for {} expired; sign in again from your MCP host",
-                state.target_origin
+        if host_signs_in {
+            let msg = match &state.page {
+                Some(page) => format!(
+                    "ssoxy: the session for {} expired; sign in at {}",
+                    state.target_origin,
+                    page.url(&state.local_url)
+                ),
+                None => format!(
+                    "ssoxy: the session for {} expired; sign in again from your MCP host",
+                    state.target_origin
+                ),
+            };
+            let resp = sign_in_answer(
+                &state,
+                json,
+                StatusCode::UNAUTHORIZED,
+                "session_expired",
+                &msg,
             );
-            let resp = answer(json, StatusCode::UNAUTHORIZED, "session_expired", &msg);
             return Ok(retry_after(resp));
         }
         let expired = format!(
@@ -810,7 +880,13 @@ async fn handle<U: Upstream>(
         } else {
             eprintln!("ssoxy: {msg}");
         }
-        let resp = answer(json, StatusCode::UNAUTHORIZED, "session_expired", &expired);
+        let resp = sign_in_answer(
+            &state,
+            json,
+            StatusCode::UNAUTHORIZED,
+            "session_expired",
+            &expired,
+        );
         return Ok(retry_after(resp));
     }
 }
@@ -949,6 +1025,7 @@ fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap) -> HeaderMap
     h.remove("sec-fetch-mode");
     h.remove("sec-fetch-dest");
     h.remove("sec-fetch-user");
+    h.remove(HOST_SIGNS_IN);
     // An `Authorization` with the per-run secret is ssoxy's. One without it is the command's own
     // credentials, sent beside the secret in `Proxy-Authorization` (dropped above, hop by hop).
     let own: Vec<_> = h
