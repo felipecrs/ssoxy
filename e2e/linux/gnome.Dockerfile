@@ -1,6 +1,6 @@
 # A headless GNOME Shell Wayland session with the desktop portal and Google Chrome, for the screen
 # methods' Linux end-to-end tests. See docs/e2e-tests.md.
-FROM docker.io/library/ubuntu:26.04@sha256:2431ef40ba297198424288808116592542a461063c4abe97e2bbe048582b8d49
+FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 # Another Ubuntu mirror, when given. On GitHub's runners the default archive timed out from
 # containers, so CI passes the Azure mirror the runner itself uses.
 ARG UBUNTU_MIRROR
