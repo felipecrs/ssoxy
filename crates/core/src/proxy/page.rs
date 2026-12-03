@@ -5,6 +5,7 @@
 
 use super::{State, base_of, same};
 use crate::{
+    run::random_secret,
     serve::{self, SignInPage, peer},
     upstream::{RespBody, Upstream, http_client},
 };
@@ -29,7 +30,7 @@ impl Page {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         Ok(Self {
-            id: serve::random(),
+            id: random_secret(),
             client,
         })
     }
@@ -45,7 +46,7 @@ pub(super) async fn answer<U: Upstream>(
     state: &Arc<State<U>>,
     page: &Page,
     req: &Request<Incoming>,
-    peer: u16,
+    peer: std::net::SocketAddr,
 ) -> Option<Response<RespBody>> {
     let path = req.uri().path();
     let part = path.strip_prefix(ROUTE)?;
@@ -75,7 +76,10 @@ pub(super) async fn answer<U: Upstream>(
         .await
         .unwrap_or(false)
     {
-        eprintln!("ssoxy: refused a connection from port {peer}: not a program of this user's");
+        eprintln!(
+            "ssoxy: refused a connection from {peer}: ssoxy could not tell it comes from a program \
+             of this user's on this system"
+        );
         return Some(serve::text(
             StatusCode::FORBIDDEN,
             "ssoxy: not your program",
@@ -96,7 +100,6 @@ pub(super) async fn answer<U: Upstream>(
                 route: ROUTE,
                 id: &page.id,
                 done: &done,
-                still: "",
             };
             Some(html.render(state.upstream.sign_in()))
         }

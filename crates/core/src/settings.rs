@@ -41,10 +41,15 @@ const JSONC: ParseOptions = ParseOptions {
 /// ssoxy's config file. `sites` holds what a `run`, `mcp` or shim needs under a name to use in
 /// place of the URL. The other keys are defaults for every site and every run; a site's own value,
 /// an environment variable and a command-line flag override them, in that order.
+///
+/// A key this version doesn't know is skipped with a warning, not refused: machines that share the
+/// file may run different versions. The schema still refuses it, so editors flag a typo.
 #[derive(Deserialize, Serialize, Default, Debug)]
-#[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schema", schemars(title = "ssoxy config file", extend("$id" = SCHEMA_URL)))]
+#[cfg_attr(
+    feature = "schema",
+    schemars(deny_unknown_fields, title = "ssoxy config file", extend("$id" = SCHEMA_URL))
+)]
 pub struct Config {
     /// The JSON Schema that editors check this file against.
     #[serde(rename = "$schema", default, skip_serializing)]
@@ -72,15 +77,23 @@ pub struct Config {
     /// `ssoxy-cookies run grafana -- grafanactl ...`. A site with `"shim": true` is also a command of
     /// that name.
     #[serde(default, skip_serializing)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("propertyNames" = {"pattern": "^(?!ssoxy)[A-Za-z0-9_-][A-Za-z0-9._-]*$"}))
+    )]
     pub sites: BTreeMap<String, Site>,
+    /// The file this was read from, for messages.
+    #[serde(skip)]
+    pub path: PathBuf,
 }
 
 /// A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of
 /// the same name (`login-url` is `--login-url`); a method binary uses the keys it has flags for and
 /// ignores the rest, so one site serves `run` and `mcp` alike.
 #[derive(Deserialize, Serialize, Default, Debug, Clone)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct Site {
     /// The site's URL: the web app for `run`, such as https://app.example.org, or the remote MCP
     /// server's endpoint for `mcp`, such as https://mcp.example.org/mcp.
@@ -108,7 +121,11 @@ pub struct Site {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     /// The page to open when you need to log in (default: the URL, or for `mcp` its origin).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "url",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub login_url: Option<String>,
     /// Pass on requests that carry no `Authorization`, without your session.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -116,7 +133,7 @@ pub struct Site {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_xhr_header: bool,
-    /// The local port: the proxy's for `run`, the MCP endpoint's for `serve`.
+    /// The local port: of the proxy `run` starts (default: a free one), or of `serve`'s MCP endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     /// Native dialogs for this site; see the top-level `ask`.
@@ -138,37 +155,62 @@ pub struct Site {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_data_dir: Option<PathBuf>,
     /// `ssoxy-capture`: the page whose request is copied (default: the URL).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "url",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub capture_url: Option<String>,
     /// `ssoxy-ui` and `ssoxy-capture`: seconds to wait for each step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u64>,
     /// The command `run` and the shim run, with its leading arguments (default: the site's
-    /// name). `run <site>` runs it when no `--` follows.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// name). `run <site>` runs it when no `--` follows. The program is a name to find on `PATH`, a
+    /// full path, or one under `~/`; another relative path would name another program in each
+    /// directory the shim runs from.
+    #[serde(
+        default,
+        deserialize_with = "command",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub command: Vec<String>,
     /// Put a command named after the site in ssoxy's shim directory, which runs the real command
     /// through ssoxy. `<method> shim sync` makes it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub shim: bool,
-    // Test hooks, as the hidden flags of the same name.
+    /// Test hook: put `name=value` in the jar instead of reading a browser.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "schema", schemars(skip))]
     pub seed_cookie: Vec<String>,
+    /// Test hook: never open a browser on expiry.
     #[serde(default, skip_serializing_if = "is_false")]
-    #[cfg_attr(feature = "schema", schemars(skip))]
     pub no_open: bool,
 }
 
 impl Site {
-    /// The command and its leading arguments: `command`, or the site's name.
+    /// The command and its leading arguments: `command`, its program's `~/` as the home
+    /// directory, or the site's name.
     pub fn command(&self, name: &str) -> Vec<String> {
-        if self.command.is_empty() {
-            vec![name.to_owned()]
-        } else {
-            self.command.clone()
-        }
+        let Some((program, args)) = self.command.split_first() else {
+            return vec![name.to_owned()];
+        };
+        let program = home_relative(program)
+            .and_then(|rest| {
+                let rest = rest.replace('/', std::path::MAIN_SEPARATOR_STR);
+                dirs::home_dir()?
+                    .join(rest)
+                    .into_os_string()
+                    .into_string()
+                    .ok()
+            })
+            .unwrap_or_else(|| program.clone());
+        [program].into_iter().chain(args.iter().cloned()).collect()
     }
+}
+
+/// What follows the `~/` that starts `p` (or `~\` on Windows).
+fn home_relative(p: &str) -> Option<&str> {
+    p.strip_prefix("~/")
+        .or_else(|| p.strip_prefix("~\\").filter(|_| cfg!(windows)))
 }
 
 fn is_false(b: &bool) -> bool {
@@ -180,6 +222,64 @@ fn http_url<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
         crate::config::parse_target(url).map_err(|e| e.to_string())?;
         Ok(url.to_owned())
     }))
+}
+
+/// A URL, as the flag of the same name parses it.
+fn url<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    d.deserialize_str(Checked(|url: &str| match url::Url::parse(url) {
+        Ok(_) => Ok(Some(url.to_owned())),
+        Err(e) => Err(format!("{url} is not a URL: {e}")),
+    }))
+}
+
+/// A site's `command`, its program checked by [`program`].
+fn command<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    struct Seq;
+    impl<'de> serde::de::Visitor<'de> for Seq {
+        type Value = Vec<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a list of strings")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Vec<String>, A::Error> {
+            let mut out = Vec::new();
+            if let Some(program) = seq.next_element_seed(Program)? {
+                out.push(program);
+            }
+            while let Some(arg) = seq.next_element()? {
+                out.push(arg);
+            }
+            Ok(out)
+        }
+    }
+    struct Program;
+    impl<'de> serde::de::DeserializeSeed<'de> for Program {
+        type Value = String;
+
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<String, D::Error> {
+            d.deserialize_str(Checked(program))
+        }
+    }
+    d.deserialize_seq(Seq)
+}
+
+/// The program `p` names, checked: a bare name, which `PATH` finds, a full path, or one under `~/`,
+/// which [`Site::command`] finds in the home directory, so the same file serves every machine. Any
+/// other relative path is refused: it would name another program in each directory the shim runs
+/// from, such as a checkout's own `bin/tool`, which would get the token.
+fn program(p: &str) -> Result<String, String> {
+    let path = Path::new(p);
+    if home_relative(p).is_some() || path.is_absolute() || path.components().count() < 2 {
+        return Ok(p.to_owned());
+    }
+    Err(format!(
+        "the program {p} is a relative path, which would name another program in each directory \
+         it runs from: give its full path, one under `~/`, or a name to find on PATH"
+    ))
 }
 
 /// A string checked by `0` while the parser reads it, so that an error names the value's line and
@@ -328,23 +428,48 @@ fn data_dir() -> Result<PathBuf> {
 }
 
 impl Config {
-    /// The config at `path`, or the defaults when there is no file.
+    /// The config at `path`, or the defaults when there is no file. Warns about the keys it skips.
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text).with_context(|| path.display().to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Ok(text) => Self::read(path, &text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                path: path.to_owned(),
+                ..Self::default()
+            }),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
     }
 
-    fn parse(text: &str) -> Result<Self> {
-        let config: Option<Self> =
+    /// The config in `text`, read from `path`. Warns about the keys it skips.
+    fn read(path: &Path, text: &str) -> Result<Self> {
+        let (mut config, unknown) =
+            Self::parse(text).with_context(|| path.display().to_string())?;
+        for key in unknown {
+            crate::eprintln!("ssoxy: {}: {key}", path.display());
+        }
+        config.path = path.to_owned();
+        Ok(config)
+    }
+
+    /// The config in `text`, and what to say about each key it skipped.
+    fn parse(text: &str) -> Result<(Self, Vec<String>)> {
+        // Windows editors may start the file with a byte order mark; `update` keeps it.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let read: Option<Tracked> =
             jsonc_parser::parse_to_serde_value(text, &JSONC).map_err(|e| anyhow!("{e}"))?;
-        let config = config.unwrap_or_default();
+        let Tracked(config, unknown) = read.unwrap_or_default();
         for name in config.sites.keys() {
             check_name(name).with_context(|| format!("site {name:?}"))?;
         }
-        Ok(config)
+        let unknown = unknown.iter().map(|keys| {
+            let at = position(text, keys)
+                .map_or(String::new(), |(l, c)| format!(" on line {l} column {c}"));
+            format!(
+                "unknown key `{}`{at}, skipped: a typo, or a key from a newer ssoxy",
+                keys.join(".")
+            )
+        });
+        Ok((config, unknown.collect()))
     }
 
     /// The site called `name`: on Windows and macOS, whose filesystems ignore case, in any case.
@@ -362,6 +487,9 @@ impl Config {
         if let Some(site) = site {
             out.extend(members(site));
         }
+        // By name in every binary: rookie, in ssoxy-cookies alone, turns on serde_json's
+        // `preserve_order`, which would keep the types' field order.
+        out.sort_keys();
         out
     }
 
@@ -370,6 +498,66 @@ impl Config {
         let method = site.method.or(self.method);
         method.map(|m| m.0.binary())
     }
+}
+
+/// A config and the keys serde skipped reading it, each as the names that lead to it.
+#[derive(Default)]
+struct Tracked(Config, Vec<Vec<String>>);
+
+impl<'de> Deserialize<'de> for Tracked {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut unknown = Vec::new();
+        let config = serde_ignored::deserialize(d, |path| {
+            let mut keys = Vec::new();
+            path_keys(&path, &mut keys);
+            unknown.push(keys);
+        })?;
+        Ok(Self(config, unknown))
+    }
+}
+
+fn path_keys(path: &serde_ignored::Path, out: &mut Vec<String>) {
+    use serde_ignored::Path;
+    match path {
+        Path::Root => {}
+        Path::Seq { parent, index } => {
+            path_keys(parent, out);
+            out.push(index.to_string());
+        }
+        Path::Map { parent, key } => {
+            path_keys(parent, out);
+            out.push(key.clone());
+        }
+        Path::Some { parent }
+        | Path::NewtypeStruct { parent }
+        | Path::NewtypeVariant { parent } => path_keys(parent, out),
+    }
+}
+
+/// The line and column, from 1, of the key that `keys` lead to in `text`. jsonc-parser's serde
+/// errors give a key no place of its own, so its syntax tree is read for it.
+fn position(text: &str, keys: &[String]) -> Option<(usize, usize)> {
+    use jsonc_parser::ast::Value as V;
+    let options = jsonc_parser::CollectOptions::default();
+    let mut value = jsonc_parser::parse_to_ast(text, &options, &JSONC)
+        .ok()?
+        .value?;
+    let mut start = None;
+    for key in keys {
+        value = match value {
+            V::Object(o) => {
+                let prop = o.properties.into_iter().find(|p| p.name.as_str() == key)?;
+                start = Some(prop.range.start);
+                prop.value
+            }
+            V::Array(a) => a.elements.into_iter().nth(key.parse().ok()?)?,
+            _ => return None,
+        };
+    }
+    let start = start?;
+    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line = text[..start].matches('\n').count() + 1;
+    Some((line, text[line_start..start].chars().count() + 1))
 }
 
 fn members(v: &impl Serialize) -> Map<String, Value> {
@@ -399,6 +587,9 @@ pub fn check_name(name: &str) -> Result<()> {
 /// The subcommands that take a site's name where they take the URL.
 const BY_SITE: [&str; 4] = ["run", "mcp", "serve", "cookies"];
 
+/// Flags that exclude each other: the one typed wins over the other in the file.
+const EITHER: [[&str; 2]; 1] = [["attach", "launch"]];
+
 /// The arguments for the binary `own` to parse: the process's own, the `run` a shim stands for when
 /// started under a shim's name, and in either, a site's settings where a site's name stands in for
 /// the URL. `cli` is the binary's parser, for which flags each subcommand takes. Exits with an
@@ -407,13 +598,16 @@ const BY_SITE: [&str; 4] = ["run", "mcp", "serve", "cookies"];
 pub fn argv(own: &str, cli: fn() -> clap::Command) -> Vec<OsString> {
     let args = (|| {
         let paths = Paths::get()?;
-        let args = crate::shim::argv(own, &paths)?;
-        // Only these read the file: a broken one leaves `--help` and `shim` working.
+        let (args, config) = crate::shim::argv(own, &paths)?;
+        // Only these and shims read the file: a broken one leaves `--help` and `shim` working.
         let sub = args.get(1).and_then(|a| a.to_str());
         if !sub.is_some_and(|s| BY_SITE.contains(&s)) {
             return Ok(args);
         }
-        let config = Config::load(&paths.config)?;
+        let config = match config {
+            Some(config) => config,
+            None => Config::load(&paths.config)?,
+        };
         expand(own, &cli(), args, &config)
     })();
     args.unwrap_or_else(|e: anyhow::Error| {
@@ -449,8 +643,9 @@ pub fn expand(
     } else {
         let Some(site) = config.site(&first) else {
             bail!(
-                "no site named {first} in the config file: add it under \"sites\", or give the URL, \
-                 such as https://{first}"
+                "no site named {first} in {}: add it under \"sites\", or give the URL, such as \
+                 https://{first}",
+                config.path.display()
             );
         };
         Some(site)
@@ -462,19 +657,68 @@ pub fn expand(
     {
         bail!("{name} is a site for ssoxy-{method}: run `ssoxy-{method} {sub} {name}`");
     }
-    let given: Vec<&str> = user[..end]
+    let typed: Vec<&str> = user[..end].iter().filter_map(|a| a.to_str()).collect();
+    let given: Vec<&str> = typed
         .iter()
-        .filter_map(|a| a.to_str()?.strip_prefix("--"))
+        .filter_map(|a| a.strip_prefix("--"))
         .map(|a| a.split('=').next().unwrap_or(a))
         .collect();
+    // The variables a typed `--env` sets, which the site's must not shadow: `run` checks every
+    // `--env` for `{token}` and `{proxy}`, so a site's value that a typed one replaces would count.
+    let typed_env: Vec<&str> = typed
+        .iter()
+        .zip(typed.iter().skip(1).map(Some).chain([None]))
+        .filter_map(|(a, next)| match a.strip_prefix("--env") {
+            Some("") => next.copied(),
+            Some(rest) => rest.strip_prefix('='),
+            None => None,
+        })
+        .filter_map(|kv| kv.split_once('=').map(|(k, _)| k))
+        .collect();
+    // Windows' variables ignore case.
+    let shadowed = |key: &str| match cfg!(windows) {
+        true => typed_env.iter().any(|k| k.eq_ignore_ascii_case(key)),
+        false => typed_env.contains(&key),
+    };
+    let own_keys = site.map(|(_, s)| members(s)).unwrap_or_default();
     let mut out = args[..2].to_vec();
     for (flag, value) in &settings {
         let Some(arg) = cmd.get_arguments().find(|a| a.get_long() == Some(flag)) else {
             continue; // `url`, `command`, `shim`, `method`, and flags this subcommand lacks
         };
         let env = arg.get_env().is_some_and(|v| std::env::var_os(v).is_some());
-        if env || (flag != "env" && given.contains(&flag.as_str())) {
+        let excluded = EITHER.iter().any(|pair| {
+            pair.contains(&flag.as_str()) && pair.iter().any(|f| f != flag && given.contains(f))
+        });
+        if env || excluded || (flag != "env" && given.contains(&flag.as_str())) {
             continue;
+        }
+        // Checked here, or clap would name a flag the user never typed and not the file.
+        let choices = arg.get_possible_values();
+        if let Value::String(s) = value
+            && !choices.is_empty()
+            && !choices.iter().any(|c| c.matches(s, false))
+        {
+            let names: Vec<&str> = choices
+                .iter()
+                .filter(|c| !c.is_hide_set())
+                .map(|c| c.get_name())
+                .collect();
+            let (file, names) = (config.path.display(), names.join(", "));
+            let takes = format!("`{own} {sub} --{flag}` takes {names}");
+            bail!(match site {
+                Some((name, _)) if own_keys.contains_key(flag) => {
+                    format!("{file}: the site {name} has \"{flag}\": \"{s}\", but {takes}")
+                }
+                Some((name, _)) => format!(
+                    "{file}: the site {name} gets \"{flag}\": \"{s}\" from the top of the file, but \
+                     {takes}: give the site its own \"{flag}\""
+                ),
+                None => format!(
+                    "{file}: \"{flag}\": \"{s}\" at the top of the file doesn't suit {own} {sub}: \
+                     {takes}"
+                ),
+            });
         }
         let flag = format!("--{flag}");
         match value {
@@ -487,7 +731,7 @@ pub fn expand(
                 }
             }
             Value::Object(env) => {
-                for (k, v) in env {
+                for (k, v) in env.iter().filter(|(k, _)| !shadowed(k)) {
                     let v = v.as_str().unwrap_or_default();
                     out.extend([flag.clone().into(), format!("{k}={v}").into()]);
                 }
@@ -548,7 +792,13 @@ pub fn site_from(cmd: &clap::Command, m: &clap::ArgMatches) -> Result<Site> {
         let one = || Value::String(raw.first().cloned().unwrap_or_default());
         let (key, value) = match id {
             "target" => ("url", one()),
-            "command" => ("command", raw.iter().cloned().collect()),
+            "command" => {
+                let mut command = raw.clone();
+                if let Some(program) = command.first_mut() {
+                    *program = saved_program(program)?;
+                }
+                ("command", command.into_iter().collect())
+            }
             "env" => {
                 let pairs = raw.iter().filter_map(|kv| kv.split_once('='));
                 let env = pairs.map(|(k, v)| (k.to_owned(), Value::String(v.to_owned())));
@@ -573,40 +823,80 @@ pub fn site_from(cmd: &clap::Command, m: &clap::ArgMatches) -> Result<Site> {
     serde_json::from_value(Value::Object(site)).map_err(|e| anyhow!("{e}"))
 }
 
+/// The program `p`, typed in a `run`, as a site saves it. A path like `bin/tool` would name another
+/// program in each directory the shim runs from: it is saved in full, or under `~/` when in the
+/// home directory, so that the file serves every machine.
+fn saved_program(p: &str) -> Result<String> {
+    if home_relative(p).is_some() || Path::new(p).components().count() < 2 {
+        return Ok(p.to_owned());
+    }
+    let full = std::path::absolute(p).context("finding the command's full path")?;
+    let rest = dirs::home_dir().and_then(|h| Some(full.strip_prefix(h).ok()?.to_owned()));
+    // Plain names only: `~/../x` is not in the home directory, so such a path stays in full.
+    let parts = rest.as_ref().and_then(|rest| {
+        let parts = rest.components().map(|c| match c {
+            std::path::Component::Normal(s) => s.to_str(),
+            _ => None,
+        });
+        parts.collect::<Option<Vec<_>>>()
+    });
+    match parts {
+        Some(parts) => Ok(format!("~/{}", parts.join("/"))),
+        None => full
+            .into_os_string()
+            .into_string()
+            .map_err(|p| anyhow!("{} is not UTF-8", Path::new(&p).display())),
+    }
+}
+
 /// Change the config file at `path` with `change`, which edits its syntax tree, and write it when
 /// `check` accepts what it now holds. Only what `change` touches differs: comments, order, layout
-/// and line endings stay, and a change that changes nothing writes nothing. A new file starts with
-/// `$schema`. Hold [`Paths::lock`] around it.
+/// and line endings stay, and a change that changes nothing writes nothing. A new file, or one with
+/// only comments, starts with `$schema`. Returns what the file now holds. Hold [`Paths::lock`]
+/// around it.
 pub fn update(
     path: &Path,
     change: impl FnOnce(&CstObject) -> Result<()>,
     check: impl FnOnce(&Config) -> Result<()>,
-) -> Result<()> {
+) -> Result<Config> {
     let old = match std::fs::read_to_string(path) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
-    let text = old.clone().unwrap_or_else(|| new_file(""));
-    let root = CstRootNode::parse(&text, &JSONC)
+    let (bom, text) = match &old {
+        Some(old) => match old.strip_prefix('\u{feff}') {
+            Some(text) => ("\u{feff}", text),
+            None => ("", old.as_str()),
+        },
+        None => ("", ""),
+    };
+    let root = CstRootNode::parse(text, &JSONC)
         .map_err(|e| anyhow!("{}: {e}; fix it first", path.display()))?;
+    let start = root.to_string();
+    if root.value().is_none() {
+        let schema = CstInputValue::String(SCHEMA_URL.to_owned());
+        root.set_value(CstInputValue::Object(vec![("$schema".to_owned(), schema)]));
+    }
     let Some(top) = root.object_value() else {
         bail!("{} holds no JSON object; fix it first", path.display());
     };
+    let schema_only = root.to_string();
     change(&top)?;
-    let new = root.to_string();
-    let config =
-        Config::parse(&new).with_context(|| format!("the change to {}", path.display()))?;
-    check(&config)?;
-    if old.as_deref() == Some(new.as_str()) {
-        return Ok(());
+    let mut new = root.to_string();
+    if new == schema_only {
+        new = start; // nothing changed: no `$schema` alone in a file that had nothing
     }
-    write(path, &new)
-}
-
-/// A config file that names the schema and holds `body`, the members after it.
-fn new_file(body: &str) -> String {
-    format!("{{\n  \"$schema\": \"{SCHEMA_URL}\"{body}\n}}\n")
+    if old.is_none() && !new.is_empty() && !new.ends_with('\n') {
+        new.push('\n');
+    }
+    let new = format!("{bom}{new}");
+    let config = Config::read(path, &new).context("the change")?;
+    check(&config)?;
+    if old.as_deref().unwrap_or_default() != new {
+        write(path, &new)?;
+    }
+    Ok(config)
 }
 
 /// Make the member `key` of `obj` hold `value`, touching only what differs: within an object,
@@ -621,10 +911,13 @@ pub fn set(obj: &CstObject, key: &str, value: &Value) {
     }
     match (prop.object_value(), value) {
         (Some(child), Value::Object(want)) => {
-            for p in child.properties() {
-                if p.decoded_name().is_some_and(|n| !want.contains_key(&n)) {
-                    p.remove();
-                }
+            let names = child
+                .properties()
+                .into_iter()
+                .filter_map(|p| p.decoded_name());
+            let gone: Vec<String> = names.filter(|n| !want.contains_key(n)).collect();
+            for name in gone {
+                unset(&child, &name);
             }
             for (k, v) in want {
                 set(&child, k, v);
@@ -634,8 +927,8 @@ pub fn set(obj: &CstObject, key: &str, value: &Value) {
     }
 }
 
-/// Remove the member `key` of `obj`, with the comment lines right above it: a blank line, or a
-/// comment that ends the line of what comes before, stays.
+/// Remove the member `key` of `obj`, with the lines right above it that hold only a comment. A
+/// blank line stays, and so does a comment that ends the line of what comes before.
 pub fn unset(obj: &CstObject, key: &str) {
     let Some(prop) = obj.get(key) else {
         return;
@@ -649,25 +942,22 @@ pub fn unset(obj: &CstObject, key: &str) {
             _ => return prop.remove(),
         }
     }
-    // Then the lines above, each with the newline before it, while they hold only a comment.
+    // Then each line above, read backwards, with the newline before it: one goes only when that
+    // newline shows it held nothing but a comment.
     let (mut doomed, mut line, mut comment) = (Vec::new(), Vec::new(), false);
     for node in before {
         match &node {
-            CstNode::Leaf(CstLeafNode::Newline(_)) if !comment => break,
-            CstNode::Leaf(CstLeafNode::Newline(_)) => comment = false,
+            CstNode::Leaf(CstLeafNode::Newline(_)) if comment => {
+                line.push(node);
+                doomed.append(&mut line);
+                comment = false;
+                continue;
+            }
             CstNode::Leaf(CstLeafNode::Comment(_)) => comment = true,
             CstNode::Leaf(CstLeafNode::Whitespace(_)) => {}
             _ => break,
         }
-        let ends = node.is_newline();
         line.push(node);
-        if ends {
-            doomed.append(&mut line);
-        }
-    }
-    if comment {
-        // The comment that opens the file.
-        doomed.append(&mut line);
     }
     for node in doomed {
         node.remove();
@@ -683,26 +973,53 @@ fn input(v: &Value) -> CstInputValue {
         Value::String(s) => CstInputValue::String(s.clone()),
         Value::Array(a) => CstInputValue::Array(a.iter().map(input).collect()),
         Value::Object(o) => {
-            CstInputValue::Object(o.iter().map(|(k, v)| (k.clone(), input(v))).collect())
+            // `url` first, as a person writes a site, then by name (see `Config::settings`).
+            let (url, mut rest): (Vec<_>, Vec<_>) = o.iter().partition(|(k, _)| *k == "url");
+            rest.sort_by_key(|(k, _)| *k);
+            let members = url.into_iter().chain(rest);
+            CstInputValue::Object(members.map(|(k, v)| (k.clone(), input(v))).collect())
         }
     }
 }
 
 /// Write `text` to `path`, or to the file it links to: a config file is often a link into a
-/// dotfiles repository, which must stay a link. Written beside that file and renamed over it, so a
-/// shim reading it at the same time finds the old file or the new, never half of one.
+/// dotfiles repository, which must stay a link. Written to a new file beside that one, with its
+/// mode from the start, flushed to disk, and renamed over it, so a shim reading it at the same time
+/// finds the old file or the new, never half of one, and a crash leaves one or the other.
 fn write(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
     let file = linked_file(path)?;
     let dir = file.parent().context("no directory")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let name = file.file_name().context("no file name")?.to_string_lossy();
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let written = std::fs::write(&tmp, text)
-        .and_then(|()| match std::fs::metadata(&file) {
-            Ok(meta) => std::fs::set_permissions(&tmp, meta.permissions()),
-            Err(_) => Ok(()),
-        })
-        .and_then(|()| std::fs::rename(&tmp, &file));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = dir.join(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
+    let mut open = std::fs::OpenOptions::new();
+    // A new file only: never one planted at that name, or a link there.
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    let mode = std::fs::metadata(&file).ok().map(|m| m.permissions());
+    #[cfg(unix)]
+    if let Some(mode) = &mode {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        open.mode(mode.mode() & 0o7777);
+    }
+    let mut tmp_file = open
+        .open(&tmp)
+        .with_context(|| format!("creating {}", tmp.display()))?;
+    let written = (|| {
+        // The mode `open` gave passed through the umask; the old file's is the one to keep.
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            tmp_file.set_permissions(mode)?;
+        }
+        tmp_file.write_all(text.as_bytes())?;
+        tmp_file.sync_all()?;
+        drop(tmp_file);
+        std::fs::rename(&tmp, &file)
+    })();
     written
         .inspect_err(|_| _ = std::fs::remove_file(&tmp))
         .with_context(|| format!("writing {}", file.display()))
@@ -768,7 +1085,7 @@ mod tests {
         let want = "// My ssoxy config, linked from dotfiles.\n{\n    \"$schema\": \"x\",\n    // Brave at home.\n    \"browser\": \"brave\",\n    \"sites\": {\n        // TeamCity at work.\n        \"teamcity\": {\n            \"url\": \"https://tc.example.org\", // the cloud one\n            \"env\": {\n                \"TEAMCITY_URL\": \"{url}\",\n                \"TEAMCITY_TOKEN\": \"{token}\"\n            },\n            \"shim\": true,\n        },\n    },\n}\n";
         assert_eq!(out, want);
         // Setting what is there already changes nothing.
-        let site = Config::parse(&out).unwrap();
+        let (site, _) = Config::parse(&out).unwrap();
         assert!(site.sites["teamcity"].shim);
         let again = edit(&out, |top| {
             let sites = top.object_value("sites").unwrap();
@@ -786,6 +1103,115 @@ mod tests {
         let text = "{\n  \"a\": 1, // about a\n\n  // about the rest\n\n  // about b\n  // more\n  \"b\": 2\n}";
         let out = edit(text, |top| unset(top, "b"));
         assert_eq!(out, "{\n  \"a\": 1 // about a\n\n  // about the rest\n\n}");
+    }
+
+    #[test]
+    fn comments_go_with_their_own_line_only() {
+        // A comment that ends the line above stays, on an object's opening line too.
+        let text = "{\n  \"browser\": \"chrome\", // work laptop\n  \"shim\": true\n}";
+        let out = edit(text, |top| unset(top, "shim"));
+        assert_eq!(out, "{\n  \"browser\": \"chrome\" // work laptop\n}");
+        let text = "{ // note\n  \"shim\": true,\n  \"a\": 1\n}";
+        let out = edit(text, |top| unset(top, "shim"));
+        assert_eq!(out, "{ // note\n  \"a\": 1\n}");
+        // A member `set` drops takes its comment lines along, as `unset` does.
+        let text = "{\"s\": {\n    // about a\n    \"a\": 1,\n    \"b\": 2\n  }}";
+        let out = edit(text, |top| set(top, "s", &serde_json::json!({"b": 2})));
+        assert_eq!(out, "{\"s\": {\n    \"b\": 2\n  }}");
+    }
+
+    #[test]
+    fn an_empty_file_or_one_with_a_bom_takes_an_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let site = serde_json::json!({"url": "https://a.test"});
+        let add = |top: &CstObject| {
+            set(&top.object_value_or_set("sites"), "a", &site);
+            Ok(())
+        };
+        // Nothing to change: no file appears.
+        update(&path, |_| Ok(()), |_| Ok(())).unwrap();
+        assert!(!path.exists());
+        for (before, starts) in [
+            ("", "{\n  \"$schema\""),
+            ("// mine\n", "// mine\n{\n  \"$schema\""),
+            ("\u{feff}{\r\n}\r\n", "\u{feff}{\r\n  \"sites\""),
+        ] {
+            std::fs::write(&path, before).unwrap();
+            let config = update(&path, add, |_| Ok(())).unwrap();
+            assert_eq!(config.sites["a"].url, "https://a.test");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.starts_with(starts), "{before:?} became {text:?}");
+            assert_eq!(
+                Config::load(&path).unwrap().sites["a"].url,
+                "https://a.test"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_keeps_the_file_s_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let add = |top: &CstObject| {
+            set(top, "browser", &Value::String("brave".into()));
+            Ok(())
+        };
+        update(&path, add, |_| Ok(())).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_command_s_program_is_a_name_a_full_path_or_under_home() {
+        let parse = |program: &str| {
+            let text = format!(
+                "{{\"sites\": {{\"a\": {{\"url\": \"https://a.test\", \"command\": [{}, \"x\"]}}}}}}",
+                serde_json::to_string(program).unwrap()
+            );
+            Config::parse(&text).map(|(c, _)| c.sites["a"].command.clone())
+        };
+        assert_eq!(parse("tool").unwrap(), ["tool", "x"]);
+        let full = if cfg!(windows) {
+            r"C:\tools\tool.exe"
+        } else {
+            "/usr/bin/tool"
+        };
+        assert_eq!(parse(full).unwrap(), [full, "x"]);
+        // `~/` stays in the site, as `shim add` writes it back, and the command finds it at home.
+        let home = dirs::home_dir().unwrap().join("bin").join("tool");
+        assert_eq!(parse("~/bin/tool").unwrap(), ["~/bin/tool", "x"]);
+        let site: Site = serde_json::from_value(serde_json::json!(
+            {"url": "https://a.test", "command": ["~/bin/tool", "x"]}
+        ))
+        .unwrap();
+        assert_eq!(site.command("a"), [home.to_str().unwrap(), "x"]);
+        if cfg!(windows) {
+            assert_eq!(parse(r"~\bin\tool").unwrap(), [r"~\bin\tool", "x"]);
+        }
+        for relative in ["bin/tool", "./tool", "../tool"] {
+            let e = format!("{:#}", parse(relative).unwrap_err());
+            assert!(
+                e.contains("is a relative path") && e.contains("column 55"),
+                "{e}"
+            );
+        }
+        // `shim add` saves a program in the home directory under `~/`, for every machine.
+        assert_eq!(saved_program(home.to_str().unwrap()).unwrap(), "~/bin/tool");
+        assert_eq!(saved_program("~/bin/tool").unwrap(), "~/bin/tool");
+        assert_eq!(saved_program("tool").unwrap(), "tool");
+        // A path that leaves the home directory is not saved under `~/`.
+        let out = dirs::home_dir()
+            .unwrap()
+            .join("..")
+            .join("other")
+            .join("tool");
+        let saved = saved_program(out.to_str().unwrap()).unwrap();
+        assert!(!saved.starts_with('~'), "{saved}");
     }
 
     #[test]
@@ -872,11 +1298,18 @@ mod tests {
 
     #[test]
     fn typos_and_wrong_values_say_where() {
-        let e = Config::parse("{\n  \"sites\": {\n    \"a\": {\"url\": \"https://a.test\", \"browsr\": \"brave\"}\n  }\n}").unwrap_err();
-        let e = format!("{e:#}");
-        assert!(
-            e.contains("unknown field `browsr`") && e.contains("line 3"),
-            "{e}"
+        // An unknown key is skipped with a warning that says where: the file may be shared with a
+        // newer ssoxy.
+        let text = "{\n  \"sites\": {\n    \"a\": {\"url\": \"https://a.test\", \"browsr\": \"brave\"}\n  },\n  \"new\": [1]\n}";
+        let (config, unknown) = Config::parse(text).unwrap();
+        assert_eq!(config.sites["a"].url, "https://a.test");
+        assert_eq!(
+            unknown,
+            [
+                "unknown key `sites.a.browsr` on line 3 column 36, skipped: a typo, or a key from a \
+                 newer ssoxy",
+                "unknown key `new` on line 5 column 3, skipped: a typo, or a key from a newer ssoxy",
+            ]
         );
         // A wrong value is pointed at where it is, not at the object around it.
         let e = Config::parse("{\n  \"browser\": \"brve\"\n}")
@@ -890,10 +1323,16 @@ mod tests {
         let e = Config::parse("{\"sites\": {\"a\": {\"url\": \"a.test\"}}}").unwrap_err();
         assert!(e.to_string().contains("such as https://a.test"), "{e}");
         assert!(e.to_string().contains("column 25"), "{e}");
+        let text = "{\"sites\": {\"a\": {\"url\": \"https://a.test\", \"login-url\": \"nope\"}}}";
+        let e = Config::parse(text).unwrap_err().to_string();
+        assert!(
+            e.contains("nope is not a URL") && e.contains("column 56"),
+            "{e}"
+        );
         let e = Config::parse("{\"sites\": {\"ssoxy-a\": {\"url\": \"https://a.test\"}}}");
         assert!(format!("{:#}", e.unwrap_err()).contains("site \"ssoxy-a\""));
         assert!(
-            Config::parse("").unwrap().sites.is_empty(),
+            Config::parse("").unwrap().0.sites.is_empty(),
             "an empty file is no config"
         );
         assert!(Config::parse("{'a': 1}").is_err(), "JSONC, not JSON5");
@@ -922,6 +1361,10 @@ mod tests {
             .into_generator()
             .into_root_schema_for::<Config>();
         RecursiveTransform(tidy).transform(&mut schema);
+        // By name: a workspace build turns on serde_json's `preserve_order` (see
+        // `Config::settings`), which would give the fields' order instead.
+        let mut schema = serde_json::to_value(&schema).unwrap();
+        schema.sort_all_objects();
         let json = serde_json::to_string_pretty(&schema).unwrap() + "\n";
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/config.schema.json");
         if std::env::var_os("SSOXY_WRITE_SCHEMA").is_some() {
@@ -974,7 +1417,7 @@ mod tests {
 
     #[test]
     fn a_site_s_name_stands_for_its_url_and_settings() {
-        let config = Config::parse(
+        let (config, _) = Config::parse(
             r#"{
               "browser": "brave", "notify": "never",
               "sites": {
@@ -993,11 +1436,11 @@ mod tests {
             None => &["--notify", "never"],
         };
         let want = |rest: &[&str]| {
-            // The defaults' order, then the site's: a site's own value takes its default's place.
+            // By name, a site's own value in its default's place.
             let mut w = strings(&["ssoxy-cookies", "run", "--browser", "edge"]);
-            w.extend(strings(notify));
             w.extend(strings(&["--env", "T={token}", "--env", "U={url}"]));
             w.extend(strings(&["--login-url", "https://tc.test/login"]));
+            w.extend(strings(notify));
             w.extend(strings(&["--seed-cookie", "a=1"]));
             w.extend(strings(rest));
             w
@@ -1006,8 +1449,8 @@ mod tests {
             run(&["ssoxy-cookies", "run", "tc"]).unwrap(),
             want(&["https://tc.test", "--", "teamcity", "--x"])
         );
-        // The user's flags win, their `--env` comes later and so wins too, and their command
-        // replaces the site's.
+        // The user's flags win, a variable they set replaces the site's (which `run` would still
+        // count as giving the command the token), and their command replaces the site's.
         let user = ["--browser", "chrome", "tc", "--env", "T=x", "--", "other"];
         let got = run(&[&["ssoxy-cookies", "run"][..], &user].concat()).unwrap();
         let mut w = want(&[
@@ -1019,8 +1462,10 @@ mod tests {
             "--",
             "other",
         ]);
-        w.drain(2..4);
+        w.drain(2..6);
         assert_eq!(got, w);
+        let got = run(&["ssoxy-cookies", "run", "tc", "--env=U=y"]).unwrap();
+        assert!(got.contains(&"T={token}".into()) && !got.contains(&"U={url}".into()));
 
         // `mcp` has no `--env` or `--browser` and takes the rest; a URL gets the defaults.
         let got = run(&["ssoxy-cookies", "mcp", "mcp"]).unwrap();
@@ -1056,6 +1501,82 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(missing.contains("no site named nope"), "{missing}");
+    }
+
+    #[test]
+    fn a_value_the_subcommand_refuses_names_the_file_and_a_typed_flag_wins() {
+        use clap::{Arg, ArgAction};
+        let run = clap::Command::new("run")
+            .arg(Arg::new("target"))
+            .arg(
+                Arg::new("browser")
+                    .long("browser")
+                    .value_parser(["chrome", "edge"]),
+            )
+            .arg(Arg::new("attach").long("attach").action(ArgAction::SetTrue))
+            .arg(Arg::new("launch").long("launch").action(ArgAction::SetTrue))
+            .arg(Arg::new("command").last(true).num_args(1..));
+        let cli = clap::Command::new("ssoxy-ui").subcommand(run);
+        let (mut config, _) = Config::parse(
+            r#"{"browser": "firefox", "sites": {"a": {"url": "https://a.test", "attach": true}}}"#,
+        )
+        .unwrap();
+        config.path = PathBuf::from("config.jsonc");
+        let expand = |args: &[&str]| expand("ssoxy-ui", &cli, strings(args), &config);
+        let e = expand(&["ssoxy-ui", "run", "a"]).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "config.jsonc: the site a gets \"browser\": \"firefox\" from the top of the file, but \
+             `ssoxy-ui run --browser` takes chrome, edge: give the site its own \"browser\""
+        );
+        let got = expand(&["ssoxy-ui", "run", "a", "--browser", "edge"]).unwrap();
+        assert_eq!(
+            got,
+            strings(&[
+                "ssoxy-ui",
+                "run",
+                "--attach",
+                "https://a.test",
+                "--browser",
+                "edge",
+                "--",
+                "a"
+            ])
+        );
+        let got = expand(&["ssoxy-ui", "run", "--launch", "a", "--browser", "edge"]).unwrap();
+        assert_eq!(
+            got,
+            strings(&[
+                "ssoxy-ui",
+                "run",
+                "--launch",
+                "https://a.test",
+                "--browser",
+                "edge",
+                "--",
+                "a"
+            ])
+        );
+    }
+
+    /// ADR 0015: every flag of `run` and `mcp` is a key of a site, so the file can hold it.
+    #[cfg(feature = "schema")]
+    #[test]
+    fn every_run_and_mcp_flag_is_a_site_s_key() {
+        let schema = schemars::schema_for!(Site);
+        let keys = schema.get("properties").and_then(Value::as_object).unwrap();
+        let cli = cli();
+        for sub in ["run", "mcp"] {
+            for arg in cli.find_subcommand(sub).unwrap().get_arguments() {
+                let Some(long) = arg.get_long().filter(|_| !arg.is_hide_set()) else {
+                    continue;
+                };
+                assert!(
+                    keys.contains_key(long),
+                    "`{sub} --{long}` has no key in a site"
+                );
+            }
+        }
     }
 
     #[test]

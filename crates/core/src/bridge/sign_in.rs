@@ -48,7 +48,7 @@ impl Bridge {
         };
         let mut s = self.state();
         let asked = s.asked.get_or_insert_with(|| Asked {
-            id: crate::serve::random(),
+            id: crate::run::random_secret(),
             ..Asked::default()
         });
         asked.url = page.to_owned();

@@ -86,10 +86,11 @@ Every method binary has the same four commands:
   into the config file: the run options are `run`'s (`--browser`, `--env`, `--login-url`, …),
   checked by the method's own parser when the shim is added, and saved as the site's keys. Without
   one it sets `"shim": true` on a site the file has already. The command defaults to `<name>`; one
-  given with a directory, such as `bin/tool`, is saved with its full path, or it would name another
-  program in every directory the tool runs from. Running `shim add` with a URL again replaces the
-  site, and the members that stay the same keep their comments. Two names that differ only in letter case are refused: on Windows and macOS
-  they are one file.
+  given with a directory, such as `bin/tool`, is saved with its full path, as `~/...` under the
+  home directory, or it would name another program in every directory the tool runs from (the
+  config file refuses such a path, ADR 0015). Running `shim add` with a URL again replaces the
+  site, and the members that stay the same keep their comments. Two names that differ only in
+  letter case are refused: on Windows and macOS they are one file.
 - `shim list`: each shim with its method, site and command, and what stops it from working: the shim
   directory is not on `PATH`, another `<name>` comes first on `PATH`, the binary it runs is gone, a
   Windows copy is older than that binary, the shim file is missing, or a shim file has no site.
@@ -313,18 +314,18 @@ Linux: WSL2 (kernel 6.18) on the same machine, release build, seeded jar, child 
 | `run` with a seeded jar | 25.1 ms | 24.0 ms |
 | the same `run` through a shim | 25.1 ms | 23.5 ms |
 
-The shim's own work is reading its list of shims (now the config file) and finding the real program on `PATH` without its own
-directory. Resolving every `PATH` entry to recognise that directory cost 228 ms (min) here: WSL's
-`PATH` had 67 entries, 50 of them Windows directories under `/mnt/c`, each component a round trip
-to the Windows file server. Resolving only entries named `shims` still caught mise's Windows shim
-directory, at 32 ms. Resolving only entries that end in the same two names as the shim directory
-(`ssoxy/shims`) costs nothing measurable, and still finds it under another spelling, such as a
-symlinked home or other letter case.
+The shim's own work is reading its list of shims (now the config file) and finding the real
+program on `PATH` without its own directory. Resolving every `PATH` entry to recognise that
+directory cost 228 ms (min) here: WSL's `PATH` had 67 entries, 50 of them Windows directories under
+`/mnt/c`, each component a round trip to the Windows file server. Resolving only entries named
+`shims` still caught mise's Windows shim directory, at 32 ms. Resolving only entries that end in the
+same two names as the shim directory (`ssoxy/shims`) costs nothing measurable, and still finds it
+under another spelling, such as a symlinked home or other letter case.
 
 macOS: not measured. There `ssoxy-cookies` reads the cookie key from the Keychain through
 `/usr/bin/security` on every read, and Allow covers one read: without Always Allow, every call of a
-shimmed tool that reaches the site asks for the login password. Always Allow stops the prompts, but lets any process
-running as the user read the key (see SECURITY.md, "macOS Keychain prompts").
+shimmed tool that reaches the site asks for the login password. Always Allow stops the prompts,
+but lets any process running as the user read the key (see SECURITY.md, "macOS Keychain prompts").
 
 ### ADR 0001 still holds
 

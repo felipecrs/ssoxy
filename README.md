@@ -252,7 +252,8 @@ Add `http://127.0.0.1:8931/mcp` to the host as a Streamable HTTP server, for exa
 shows the server as needing authentication. Its sign-in opens ssoxy's page, which opens the site's
 login in the browser ssoxy reads, waits until ssoxy finds your session, and asks you to let the host
 in. When the session ends at the site, the host asks you to sign in again. `serve` runs until you
-stop it, and only programs running as you can connect to it ([SECURITY.md](SECURITY.md#serve)).
+stop it, and only programs running as you can connect to it ([SECURITY.md](SECURITY.md#serve)),
+so run the host on the same side of WSL as `serve`: ssoxy refuses a connection from the other side.
 Hosts stay signed in when `serve` restarts. MCPProxy can start `serve` for you
 ([docs/mcpproxy.md](docs/mcpproxy.md#a-remote-server-over-http)).
 
@@ -390,13 +391,16 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 - `env` takes the placeholders `--env` takes: `{token}`, `{url}` and `{proxy}`. Keep a tool's own
   token out of the file, which may end up in a public repository; the tool still reads it from its
   config or your environment.
-- A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`. A
-  site's own value wins over the defaults at the top: `method`, `browser`, `ask`, `notify` and
-  `quiet`.
+- A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`; a
+  variable you set with `--env` replaces the site's of that name. A site's own value wins over the
+  defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`.
 - `method` names the binary that runs the site (`extension` for `ssoxy-extension`); the others
   refuse it. `command` is what `run <site>` runs when no `--` follows, by default the site's name.
+  Its program is a name on `PATH`, a full path, or a path under `~/`; ssoxy refuses another
+  relative path, which would run a different program in each directory you call it from.
 - It is JSON with comments and trailing commas. Editors check it against the schema `$schema`
-  names, and ssoxy stops at an unknown key or a wrong value and says where.
+  names. ssoxy stops at a wrong value and says where, and skips a key it doesn't know with a
+  warning: on another machine, a newer ssoxy may have added it.
 - It can be a link into your dotfiles repository. ssoxy writes it only for `shim add` and
   `shim remove`, changes only the member they add or remove, keeps your comments and layout, and
   writes through the link. Nothing in it is tied to one machine; `shim sync` makes the shims on a

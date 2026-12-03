@@ -409,3 +409,108 @@ fn policy_disallowing_remote_debugging_stops_the_backend() {
 fn policy_disallowing_devtools_stops_the_backend() {
     assert_policy_refuses("DeveloperToolsAvailability");
 }
+
+/// `serve`'s sign-in page in a real browser, signed in: Allow sends the host its code. The form's
+/// POST must carry the page's own Origin, which Chromium sends as `null` from a page with
+/// `Referrer-Policy: no-referrer`.
+#[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn serve_s_allow_button_sends_the_host_its_code() {
+    use base64::Engine;
+    use std::io::{Read, Write};
+    use std::sync::{Arc, atomic::AtomicBool};
+    let Some(exe) = browser() else { return };
+    let up = common::start();
+
+    // The host's redirect: records the first request it gets.
+    let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let redirect = format!("http://{}/callback", host.local_addr().unwrap());
+    let (got, arrived) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut conn, _) = host.accept().unwrap();
+        let mut buf = [0; 4096];
+        let n = conn.read(&mut buf).unwrap_or(0);
+        let _ = conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\ndone");
+        let line = text(&buf[..n]).lines().next().unwrap_or("").to_owned();
+        let _ = got.send(line);
+    });
+
+    let state = tempfile::tempdir().unwrap();
+    let args = ssoxy_core::serve::ServeArgs {
+        url: format!("{}/mcp", up.origin()).parse().unwrap(),
+        port: 0,
+        login_url: None,
+        state_dir: Some(state.path().to_owned()),
+    };
+    let signed_in = Arc::new(common::Login(AtomicBool::new(true), Default::default()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            tx.send(ssoxy_core::serve::start(args, signed_in).await.unwrap())
+                .unwrap();
+            std::future::pending::<()>().await
+        });
+    });
+    let base = format!("http://127.0.0.1:{}", rx.recv().unwrap());
+    // A client_id as /register makes it: the registration itself.
+    let registration = json!({ "name": "Test host", "redirect_uris": [&redirect] }).to_string();
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let client_id = format!("ssoxy-registered.{}", b64.encode(registration));
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("response_type", "code"),
+            ("client_id", &client_id),
+            ("redirect_uri", &redirect),
+            (
+                "code_challenge",
+                "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            ),
+            ("code_challenge_method", "S256"),
+            ("state", "st-1"),
+        ])
+        .finish();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (_browser, mut session) =
+        debuggable_browser(&exe, dir.path(), &format!("{base}/authorize?{query}"));
+    let port: u16 = std::fs::read_to_string(dir.path().join("DevToolsActivePort"))
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let page = pages_on(&mut session, &base)
+        .pop()
+        .expect("the sign-in page");
+    let mut page =
+        cdp::Session::connect(port, &format!("/devtools/page/{page}"), cdp::ANSWER).unwrap();
+    let eval = |page: &mut cdp::Session, js: &str| {
+        let r = page.call("Runtime.evaluate", json!({ "expression": js }), cdp::ANSWER);
+        r.unwrap()["result"]["value"].clone()
+    };
+    // The page shows Allow once its check finds the session.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while eval(&mut page, r#"document.getElementById("in").hidden"#) != json!(false) {
+        assert!(Instant::now() < deadline, "the page never showed Allow");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    eval(
+        &mut page,
+        r#"document.querySelector("button[value=allow]").click()"#,
+    );
+    let line = arrived
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|_| {
+            let body = eval(&mut page, "document.body.innerText");
+            panic!("Allow never reached the host; the page says: {body}")
+        });
+    assert!(
+        line.starts_with("GET /callback?code=") && line.contains("state=st-1"),
+        "{line}"
+    );
+}

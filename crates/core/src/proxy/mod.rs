@@ -162,7 +162,7 @@ async fn start_as<U: Upstream>(
             };
             let state = state.clone();
             tokio::spawn(async move {
-                let svc = service_fn(move |req| handle(state.clone(), req, peer.port()));
+                let svc = service_fn(move |req| handle(state.clone(), req, peer));
                 // An error here is the client hanging up mid-request, which needs no report.
                 let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
                     .serve_connection(TokioIo::new(stream), svc)
@@ -485,11 +485,11 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
-/// One request, from the local port `peer`.
+/// One request, from `peer`.
 async fn handle<U: Upstream>(
     state: Arc<State<U>>,
     req: Request<Incoming>,
-    peer: u16,
+    peer: std::net::SocketAddr,
 ) -> Result<Response<RespBody>, BoxErr> {
     if let Some(page) = &state.page
         && let Some(resp) = page::answer(&state, page, &req, peer).await

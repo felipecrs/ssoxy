@@ -1545,6 +1545,8 @@ mod tests {
         let web = reqwest::Client::builder().no_proxy().build().unwrap();
         let html = web.get(&page).send().await.unwrap();
         assert_eq!(html.status(), 200);
+        // So that Chromium sends the page's Origin with the button's POST instead of `null`.
+        assert_eq!(html.headers()["referrer-policy"], "same-origin");
         let html = html.text().await.unwrap();
         assert!(
             html.contains("Your MCP host wants to use the MCP server"),
@@ -1566,8 +1568,10 @@ mod tests {
         assert_eq!(wrong.unwrap().status(), 404);
         let button = format!("{proxy}/.ssoxy/sign-in/login?id={id}");
         assert_eq!(web.post(&button).send().await.unwrap().status(), 404);
-        let other = web.post(&button).header("origin", "https://evil.example");
-        assert_eq!(other.send().await.unwrap().status(), 404);
+        for origin in ["https://evil.example", "null"] {
+            let other = web.post(&button).header("origin", origin);
+            assert_eq!(other.send().await.unwrap().status(), 404, "{origin}");
+        }
         let ours = web.post(&button).header("origin", &proxy);
         assert_eq!(ours.send().await.unwrap().status(), 204);
 
