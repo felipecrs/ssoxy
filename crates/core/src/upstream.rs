@@ -35,7 +35,13 @@ pub type RespBody = BoxBody<Bytes, BoxErr>;
 pub fn http_client() -> reqwest::ClientBuilder {
     // Fails only if a provider is installed already, which can only be this one.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder();
+    #[cfg(target_os = "macos")]
+    let builder = match crate::sysproxy::macos() {
+        Some(proxy) => builder.proxy(proxy),
+        None => builder,
+    };
+    builder
 }
 
 /// One request to fulfill upstream. Headers are already sanitized by core (hop-by-hop, `Host`, the

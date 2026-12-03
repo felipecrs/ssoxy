@@ -2889,6 +2889,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ssoxy-core",
+ "system-configuration",
  "tempfile",
  "tokio",
  "url",

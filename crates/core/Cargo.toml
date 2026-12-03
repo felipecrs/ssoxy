@@ -17,7 +17,7 @@ hyper-util = { version = "0.1.21", features = ["tokio", "server-auto"] }
 http-body-util = "0.1.5"
 bytes = "1.12.2"
 # Upstream client: rustls with the OS certificate verifier (survives corporate TLS inspection),
-# HTTP/1+2, env proxy (HTTPS_PROXY/NO_PROXY; Windows adds its system proxy below), and streaming bodies. `query` is for the probe client.
+# HTTP/1+2, env proxy (HTTPS_PROXY/NO_PROXY; Windows and macOS add their system proxy below), and streaming bodies. `query` is for the probe client.
 # Redirects disabled so we can see 3xx. Build every client through `upstream::http_client`.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "query", "stream", "http2"] }
 # rustls' crypto provider: ring, not reqwest's default aws-lc-rs. Under cargo-zigbuild, aws-lc-sys
@@ -54,10 +54,16 @@ flate2 = "1.1.11"
 windows = { version = "0.101.0", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Security", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.101.0"
 # The Windows system proxy, when HTTP(S)_PROXY is unset: reqwest's `system-proxy` reads ProxyEnable,
-# ProxyServer and ProxyOverride from HKCU Internet Settings. Not on macOS yet, where hyper-util skips
-# the bypass list and would send internal hosts to the proxy.
-# TODO: enable it on macOS too once https://github.com/hyperium/hyper-util/pull/349 is merged and released.
+# ProxyServer and ProxyOverride from HKCU Internet Settings. macOS has its own reader in
+# src/sysproxy.rs, because hyper-util skips the macOS bypass list.
 reqwest = { version = "0.13.5", default-features = false, features = ["system-proxy"] }
+
+# The macOS system proxy and its bypass list (src/sysproxy.rs), read as reqwest's `system-proxy`
+# reads them and matched with hyper-util's NO_PROXY rules.
+# TODO: drop both for reqwest's `system-proxy` once https://github.com/hyperium/hyper-util/pull/349 is merged and released.
+[target.'cfg(target_os = "macos")'.dependencies]
+system-configuration = "0.7.0"
+hyper-util = { version = "0.1.21", features = ["client-proxy"] }
 
 # Passing SIGTERM on to the child (src/run.rs).
 [target.'cfg(unix)'.dependencies]

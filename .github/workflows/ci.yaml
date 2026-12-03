@@ -245,15 +245,37 @@ jobs:
           probe https://localhost:18711/
           grep '^STATUS 200' probe.out
 
-          if [ "$RUNNER_OS" = Windows ]; then
+          # The system proxy, with *.bypass.test on its bypass list. Linux has none.
+          if [ "$RUNNER_OS" != Linux ]; then
             key='HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-            reg add "$key" /v ProxyServer /d 127.0.0.1:18710 /f
-            reg add "$key" /v ProxyOverride /d '*.bypass.test;<local>' /f
-            reg add "$key" /v ProxyEnable /t REG_DWORD /d 1 /f
+            each_service() {
+              networksetup -listallnetworkservices | tail -n +2 | tr -d '*' |
+                while IFS= read -r s; do sudo networksetup "$1" "$s" "${@:2}"; done
+            }
+            case "$RUNNER_OS" in
+              Windows)
+                reg add "$key" /v ProxyServer /d 127.0.0.1:18710 /f
+                reg add "$key" /v ProxyOverride /d '*.bypass.test;<local>' /f
+                reg add "$key" /v ProxyEnable /t REG_DWORD /d 1 /f ;;
+              macOS)
+                each_service -setwebproxy 127.0.0.1 18710
+                each_service -setsecurewebproxy 127.0.0.1 18710
+                each_service -setproxybypassdomains '*.bypass.test'
+                scutil --proxy
+                # Loopback goes direct, so the TLS site still answers.
+                probe https://localhost:18711/ || true
+                cp probe.out loopback.out ;;
+            esac
             probe http://ssoxy-proxy.test/ || true
             cp probe.out system.out
             probe http://site.bypass.test/ || true
-            reg add "$key" /v ProxyEnable /t REG_DWORD /d 0 /f
+            case "$RUNNER_OS" in
+              Windows) reg add "$key" /v ProxyEnable /t REG_DWORD /d 0 /f ;;
+              macOS)
+                each_service -setwebproxystate off
+                each_service -setsecurewebproxystate off
+                grep '^STATUS 200' loopback.out ;;
+            esac
             if grep -F proxied probe.out; then echo 'sent a host on the bypass list to the proxy'; exit 1; fi
             grep -F "$proxied" system.out
           fi
