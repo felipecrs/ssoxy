@@ -89,7 +89,15 @@ jobs:
           }
           with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging
           with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools
+      # Windows keeps TEMP on C:, the runner's OS disk, and the browsers' throwaway profiles there
+      # queue behind its writes (23 ms each at p50, up to 2.6 s, on probed runners): a fresh profile's
+      # first cookie read took 2.8 s at p50 and up to 8.2 s, against 0.3 s and 1.5 s in the job's temp
+      # directory, which sits on the workspace disk. The failed runs gave up on it after 60 s. macOS
+      # reads TMPDIR, so this changes nothing there.
       - if: runner.os != 'Linux'
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
       # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`), which the default-members run
       # above skips, so a build break or warning in it still fails CI. The live screen read itself is
