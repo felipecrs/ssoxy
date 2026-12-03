@@ -125,7 +125,7 @@ jobs:
         id: deps
         if: matrix.checks == 'advisories' && github.event_name == 'pull_request'
         run: |
-          if git diff --quiet HEAD^ -- Cargo.lock deny.toml; then
+          if git diff --quiet HEAD^ HEAD -- Cargo.lock deny.toml; then
             echo "unchanged=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: EmbarkStudios/cargo-deny-action@v2
