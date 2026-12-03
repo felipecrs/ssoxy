@@ -287,7 +287,7 @@ fn stamp(target: &Url, dir: Option<&Path>, what: &str) {
 }
 
 /// The file for `what` for `target`, its directory created.
-fn path(target: &Url, dir: Option<&Path>, what: &str) -> Option<PathBuf> {
+pub(crate) fn path(target: &Url, dir: Option<&Path>, what: &str) -> Option<PathBuf> {
     let base = cache_base(dir)?;
     std::fs::create_dir_all(&base).ok()?;
     Some(base.join(format!("{}.{what}", encode_origin(target))))

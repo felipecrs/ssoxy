@@ -6,7 +6,8 @@
 //! ssoxy's page in the browser, which guides the browser sign-in and lets the host in once ssoxy
 //! reads the session. With a token, requests go through ssoxy's proxy as `mcp`'s do. When the
 //! session expires, the host gets a 401 again and a refresh is refused, so it signs in again.
-//! Connections from other users' programs are refused (`peer`).
+//! Tokens outlast a restart, so a host that starts `serve` again stays signed in. Connections from
+//! other users' programs are refused (`peer`).
 pub(crate) mod peer;
 
 use crate::{
@@ -17,7 +18,7 @@ use crate::{
     proxy,
     upstream::{BoxErr, CookieReplayUpstream, RespBody, http_client},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use bytes::Bytes;
 use clap::Args;
@@ -30,11 +31,13 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    io::Write,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
@@ -44,6 +47,8 @@ use url::{Host, Url};
 /// How long an access token lasts. The host refreshes it after that, which ssoxy refuses while the
 /// session is out, so the host signs in again.
 const ACCESS_TTL: Duration = Duration::from_secs(3600);
+/// How long a refresh token lasts unused. Each use replaces it.
+const REFRESH_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
 /// How long an authorization code may wait for the host to redeem it.
 const CODE_TTL: Duration = Duration::from_secs(60);
 /// How long the sign-in page may stay open.
@@ -65,24 +70,77 @@ pub struct ServeArgs {
     /// URL the sign-in page opens (default: the server's origin).
     #[arg(long)]
     pub login_url: Option<Url>,
-    /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
+    /// Test hook: directory for the login dedupe file and the tokens instead of the OS cache dir.
+    /// Hidden.
     #[arg(long, hide = true, env = "SSOXY_STATE_DIR")]
     pub state_dir: Option<PathBuf>,
 }
 
-/// Serve `args.url` on loopback until Ctrl-C, with the session `source` reads. Returns the exit
-/// code.
+/// Serve `args.url` on loopback, with the session `source` reads, until Ctrl-C, Ctrl-Break or
+/// SIGTERM. Returns the exit code.
 pub async fn serve(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u8> {
+    // Registered before anything else, so a stop that comes early is not lost.
+    let mut stop = Stop::listen()?;
     let url = args.url.clone();
     let port = start(args, source).await?;
     crate::eprintln!(
         "ssoxy: serving {url} at http://127.0.0.1:{port}/mcp; add that URL to your MCP host as a \
          Streamable HTTP server"
     );
-    tokio::signal::ctrl_c()
-        .await
-        .context("waiting for Ctrl-C")?;
+    let why = stop.recv().await;
+    crate::eprintln!("ssoxy: stopped serving {url} on {why}");
     Ok(0)
+}
+
+/// The signals that stop `serve`. Each token is saved when issued, so stopping needs no cleanup.
+struct Stop {
+    #[cfg(unix)]
+    int: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    term: tokio::signal::unix::Signal,
+    #[cfg(windows)]
+    ctrl_c: tokio::signal::windows::CtrlC,
+    #[cfg(windows)]
+    ctrl_break: tokio::signal::windows::CtrlBreak,
+}
+
+impl Stop {
+    fn listen() -> Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            Ok(Self {
+                int: signal(SignalKind::interrupt()).context("listening for SIGINT")?,
+                term: signal(SignalKind::terminate()).context("listening for SIGTERM")?,
+            })
+        }
+        #[cfg(windows)]
+        {
+            use tokio::signal::windows::{ctrl_break, ctrl_c};
+            Ok(Self {
+                ctrl_c: ctrl_c().context("listening for Ctrl-C")?,
+                ctrl_break: ctrl_break().context("listening for Ctrl-Break")?,
+            })
+        }
+    }
+
+    /// The name of the next signal.
+    async fn recv(&mut self) -> &'static str {
+        #[cfg(unix)]
+        {
+            tokio::select! {
+                _ = self.int.recv() => "SIGINT",
+                _ = self.term.recv() => "SIGTERM",
+            }
+        }
+        #[cfg(windows)]
+        {
+            tokio::select! {
+                _ = self.ctrl_c.recv() => "Ctrl-C",
+                _ = self.ctrl_break.recv() => "Ctrl-Break",
+            }
+        }
+    }
 }
 
 /// Start serving in the background and return the port: `args.port`, or a free one for 0.
@@ -100,6 +158,9 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
         state_dir: args.state_dir,
     }
     .into_run()?;
+    // First, so a port in use fails at once, before anything else starts.
+    let listener = listen(args.port).await?;
+    let port = listener.local_addr()?.port();
     // Read on the first request that needs the session: a service may start before the browser.
     let upstream = CookieReplayUpstream::new(run.target.clone(), Vec::new(), source.clone())?
         .in_state_dir(run.state_dir.clone())
@@ -108,10 +169,12 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
     let secret = random();
     let proxy = proxy::start_for_serve(&run, upstream, secret.clone()).await?;
 
-    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], args.port)))
-        .await
-        .with_context(|| format!("binding 127.0.0.1:{}", args.port))?;
-    let port = listener.local_addr()?.port();
+    // Per port as well as per site: each port is its own authorization server.
+    let tokens = crate::expiry::login::path(
+        &run.target,
+        run.state_dir.as_deref(),
+        &format!("serve-{port}.json"),
+    );
     let path = &args.url[url::Position::BeforePath..url::Position::AfterQuery];
     let front = Arc::new(Front {
         port,
@@ -125,23 +188,31 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building the HTTP client for the proxy")?,
-        grants: Mutex::default(),
+        grants: Mutex::new(Grants {
+            tokens: tokens.as_deref().map(Tokens::load).unwrap_or_default(),
+            ..Grants::default()
+        }),
+        tokens,
+        unsaved: Default::default(),
+        refused: Mutex::default(),
         signed_out: Mutex::new(None),
         source,
     });
     tokio::spawn(async move {
         loop {
-            let Ok((stream, from)) = listener.accept().await else {
-                continue;
+            let (stream, from) = match listener.accept().await {
+                Ok(accepted) => accepted,
+                // Such as too many open files: try again in a moment instead of spinning.
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
             };
             let front = front.clone();
             tokio::spawn(async move {
                 let check = move || peer::same_user(from.port(), port);
                 if !tokio::task::spawn_blocking(check).await.unwrap_or(false) {
-                    crate::eprintln!(
-                        "ssoxy: refused a connection from port {}: not a program of this user's",
-                        from.port()
-                    );
+                    front.refused(from.port());
                     return;
                 }
                 let svc = service_fn(move |req| front.clone().handle(req));
@@ -154,6 +225,24 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
     Ok(port)
 }
 
+/// The listener on `127.0.0.1:port`, or an error that says what to do.
+async fn listen(port: u16) -> Result<TcpListener> {
+    TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
+        .await
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AddrInUse => anyhow!(
+                "port {port} on 127.0.0.1 is in use, maybe by another `ssoxy serve`; stop that or \
+                 pick another --port"
+            ),
+            // Windows refuses ports in its reserved ranges this way.
+            std::io::ErrorKind::PermissionDenied if cfg!(windows) => anyhow!(
+                "Windows does not let ssoxy listen on port {port}; pick another --port outside the \
+                 ranges `netsh interface ipv4 show excludedportrange protocol=tcp` lists"
+            ),
+            _ => anyhow::Error::new(e).context(format!("listening on 127.0.0.1:{port}")),
+        })
+}
+
 struct Front {
     port: u16,
     /// The remote server's origin, for people.
@@ -164,13 +253,20 @@ struct Front {
     secret: String,
     client: reqwest::Client,
     grants: Mutex<Grants>,
+    /// Where the tokens are kept, if there is a state dir.
+    tokens: Option<PathBuf>,
+    /// Set once saving the tokens failed and that was logged.
+    unsaved: std::sync::atomic::AtomicBool,
+    /// When a refused connection was last logged, and how many were not since.
+    refused: Mutex<(Option<Instant>, u32)>,
     /// Why the session is out, from the last answer that said so; `None` once one went through.
     signed_out: Mutex<Option<String>>,
     /// Where the user signs in: the browser ssoxy reads, which need not be the page's.
     source: Arc<dyn CookieSource>,
 }
 
-/// The authorization server's state. In memory: a restart of ssoxy signs every host out.
+/// The authorization server's state. Only the tokens outlast a restart: a sign-in under way
+/// starts again.
 #[derive(Default)]
 struct Grants {
     /// Metadata documents already fetched, by their URL, the `client_id`.
@@ -178,10 +274,79 @@ struct Grants {
     /// Open sign-in pages by their id.
     pages: HashMap<String, Page>,
     codes: HashMap<String, Code>,
-    /// Access tokens and when they expire.
-    access: HashMap<String, Instant>,
-    /// Refresh tokens and the client they belong to.
-    refresh: HashMap<String, String>,
+    tokens: Tokens,
+}
+
+/// The tokens issued, by their SHA-256 ([`s256`]), so the file they are kept in lets no one in.
+/// Expiries are in Unix seconds, to outlast a restart.
+#[derive(Default, Serialize, Deserialize)]
+struct Tokens {
+    access: HashMap<String, u64>,
+    /// With the client each belongs to.
+    refresh: HashMap<String, (String, u64)>,
+}
+
+impl Tokens {
+    /// The tokens kept in `file` that have not expired; none if it is missing or unreadable.
+    fn load(file: &Path) -> Self {
+        let mut t: Self = std::fs::read(file)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        t.expire();
+        t
+    }
+
+    /// Replaces `file` with these tokens, readable only by this user (on Windows, the cache dir
+    /// already is).
+    fn save(&self, file: &Path) -> std::io::Result<()> {
+        let tmp = file.with_extension("tmp");
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        open.open(&tmp)?.write_all(&serde_json::to_vec(self)?)?;
+        // A rename, so a crash leaves the old file or the new one.
+        std::fs::rename(&tmp, file)
+    }
+
+    fn expire(&mut self) {
+        let now = now();
+        self.access.retain(|_, until| *until > now);
+        self.refresh.retain(|_, (_, until)| *until > now);
+    }
+
+    /// A new access token and refresh token for `client_id`.
+    fn issue(&mut self, client_id: String) -> (String, String) {
+        self.expire();
+        let (access, refresh) = (random(), random());
+        let now = now();
+        self.access
+            .insert(s256(&access), now + ACCESS_TTL.as_secs());
+        self.refresh
+            .insert(s256(&refresh), (client_id, now + REFRESH_TTL.as_secs()));
+        (access, refresh)
+    }
+
+    fn valid(&self, access: &str) -> bool {
+        self.access
+            .get(&s256(access))
+            .is_some_and(|until| *until > now())
+    }
+
+    /// Uses up `refresh`: the client it belongs to, if it is live and `client_id`'s (or no
+    /// `client_id` is given).
+    fn redeem(&mut self, refresh: &str, client_id: &str) -> Option<String> {
+        let (owner, until) = self.refresh.remove(&s256(refresh))?;
+        (until > now() && (owner == client_id || client_id.is_empty())).then_some(owner)
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 #[derive(Clone)]
@@ -314,10 +479,7 @@ impl Front {
                 "too many redirect_uris",
             );
         }
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let now = now();
         json_reply(
             StatusCode::CREATED,
             json!({
@@ -616,18 +778,16 @@ impl Front {
                     .grants
                     .lock()
                     .unwrap()
-                    .refresh
-                    .remove(field("refresh_token"));
-                match owner {
-                    Some(id) if id == field("client_id") || field("client_id").is_empty() => id,
-                    _ => {
-                        return oauth_error(
-                            StatusCode::BAD_REQUEST,
-                            "invalid_grant",
-                            "unknown refresh token",
-                        );
-                    }
-                }
+                    .tokens
+                    .redeem(field("refresh_token"), field("client_id"));
+                let Some(id) = owner else {
+                    return oauth_error(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_grant",
+                        "unknown or expired refresh token",
+                    );
+                };
+                id
             }
             _ => {
                 return oauth_error(
@@ -637,13 +797,12 @@ impl Front {
                 );
             }
         };
-        let (access, refresh) = (random(), random());
-        let mut grants = self.grants.lock().unwrap();
-        grants.access.retain(|_, until| *until > Instant::now());
-        grants
-            .access
-            .insert(access.clone(), Instant::now() + ACCESS_TTL);
-        grants.refresh.insert(refresh.clone(), client_id);
+        let (access, refresh) = {
+            let mut grants = self.grants.lock().unwrap();
+            let issued = grants.tokens.issue(client_id);
+            self.keep(&grants.tokens);
+            issued
+        };
         json_reply(
             StatusCode::OK,
             json!({
@@ -664,15 +823,9 @@ impl Front {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .map(str::trim);
-        let valid = token.is_some_and(|t| {
-            let grants = self.grants.lock().unwrap();
-            grants
-                .access
-                .iter()
-                .any(|(k, until)| same(k, t) && *until > Instant::now())
-        });
+        let valid = token.is_some_and(|t| self.grants.lock().unwrap().tokens.valid(t));
         if !valid {
-            let why = token.map(|_| "the token expired or ssoxy restarted; sign in again");
+            let why = token.map(|_| "the token is unknown or expired; sign in again");
             return challenge(base, why, None);
         }
         let (parts, body) = req.into_parts();
@@ -734,6 +887,43 @@ impl Front {
             self.note(Some(why.clone()));
             return challenge(base, Some(&why), Some(bytes));
         }
+    }
+
+    /// Saves `tokens`, under the grants' lock so saves go in order. A failure is logged once:
+    /// hosts then sign in again after a restart.
+    fn keep(&self, tokens: &Tokens) {
+        let Some(file) = &self.tokens else { return };
+        if let Err(e) = tokens.save(file)
+            && !self
+                .unsaved
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            crate::eprintln!(
+                "ssoxy: could not save the tokens to {}, so hosts sign in again if ssoxy \
+                 restarts: {e}",
+                file.display()
+            );
+        }
+    }
+
+    /// Logs a connection refused by the owner check, at most once a minute, with how many were
+    /// not logged since.
+    fn refused(&self, from: u16) {
+        let mut r = self.refused.lock().unwrap();
+        if r.0.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+            r.1 += 1;
+            return;
+        }
+        let more = std::mem::take(&mut r.1);
+        r.0 = Some(Instant::now());
+        let more = if more > 0 {
+            format!(" ({more} more since the last such line)")
+        } else {
+            String::new()
+        };
+        crate::eprintln!(
+            "ssoxy: refused a connection from port {from}: not a program of this user's{more}"
+        );
     }
 
     /// Records why the session is out, `None` when it works, and logs when it goes out.
@@ -1130,6 +1320,48 @@ mod tests {
         assert_eq!(
             s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn tokens_outlast_a_restart_and_are_kept_hashed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("serve-1.json");
+        let mut t = Tokens::default();
+        let (access, refresh) = t.issue("host".into());
+        let (_, stale) = t.issue("host".into());
+        t.access.insert(s256("old"), 1);
+        t.save(&file).unwrap();
+        let kept = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            !kept.contains(&access) && !kept.contains(&refresh),
+            "{kept}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        let mut t = Tokens::load(&file);
+        assert!(t.valid(&access) && !t.valid(&refresh) && !t.valid("old"));
+        assert_eq!(t.access.len(), 2, "the expired one is dropped");
+        assert_eq!(t.redeem(&stale, "other"), None, "another client's");
+        assert_eq!(t.redeem(&stale, "host"), None, "used up by the try");
+        assert_eq!(t.redeem(&refresh, "host").as_deref(), Some("host"));
+        assert_eq!(t.redeem(&refresh, "host"), None, "used once");
+        assert!(Tokens::load(&dir.path().join("missing")).access.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_port_in_use_says_so() {
+        let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let err = listen(port).await.unwrap_err().to_string();
+        assert!(
+            err.contains(&format!("port {port} on 127.0.0.1 is in use")),
+            "{err}"
         );
     }
 
