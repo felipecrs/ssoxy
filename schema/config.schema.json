@@ -1,0 +1,263 @@
+{
+  "$id": "https://raw.githubusercontent.com/felipecrs/ssoxy/master/schema/config.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ssoxy config file",
+  "description": "ssoxy's config file. `sites` holds what a `run`, `mcp` or shim needs under a name to use in place of the URL. The other keys are defaults for every site and every run; a site's own value, an environment variable and a command-line flag override them, in that order.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "The JSON Schema that editors check this file against.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "method": {
+      "description": "The method binary that runs the sites without a `method` of their own: `extension` for `ssoxy-extension`, and so on.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "cookies",
+        "extension",
+        "devtools",
+        "browser",
+        "ui",
+        "capture",
+        null
+      ]
+    },
+    "browser": {
+      "description": "The browser for the methods that take `--browser`, unless a site names its own.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "chrome",
+        "edge",
+        "brave",
+        "chromium",
+        "vivaldi",
+        "firefox",
+        null
+      ]
+    },
+    "ask": {
+      "description": "Native dialogs: ask before ssoxy takes the keyboard and mouse, and guide you through signing in. `auto` turns them off when `CI` is set or no dialog can show. `SSOXY_ASK` overrides it.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "auto",
+        "always",
+        "never",
+        null
+      ]
+    },
+    "notify": {
+      "description": "Desktop notifications. `auto` turns them off when `CI` is set. `SSOXY_NOTIFY` overrides it.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "auto",
+        "always",
+        "never",
+        null
+      ]
+    },
+    "quiet": {
+      "description": "Print only errors and what needs you. Shims are quiet unless this or `SSOXY_QUIET` says otherwise.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "sites": {
+      "description": "Sites by name. The name stands in for the URL: `ssoxy-extension mcp atlassian`, `ssoxy-cookies run grafana -- grafanactl ...`. A site with `\"shim\": true` is also a command of that name.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/Site"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "Site": {
+      "description": "A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); a method binary uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "The site's URL: the web app for `run`, such as https://app.example.org, or the remote MCP server's endpoint for `mcp`, such as https://mcp.example.org/mcp.",
+          "type": "string"
+        },
+        "method": {
+          "description": "The method binary that runs this site: `extension` for `ssoxy-extension`, and so on. Another binary refuses the site. A shim needs one, here or at the top of the file.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "cookies",
+            "extension",
+            "devtools",
+            "browser",
+            "ui",
+            "capture",
+            null
+          ]
+        },
+        "browser": {
+          "description": "The browser to read or drive, for the methods that take `--browser`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "chrome",
+            "edge",
+            "brave",
+            "chromium",
+            "vivaldi",
+            "firefox",
+            null
+          ]
+        },
+        "profile": {
+          "description": "`ssoxy-cookies`: the browser profile to read, by directory name (\"Default\", \"Profile 2\"), profile name or full path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "devtools": {
+          "description": "`ssoxy-devtools`: `running` (your running browser, through its approval dialog) or `dedicated` (a separate profile ssoxy starts).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "running",
+            "dedicated",
+            null
+          ]
+        },
+        "env": {
+          "description": "Variables for the command, as `--env KEY=VALUE` sets them. `{token}` becomes the per-run secret the command must send in `Authorization`, and `{url}` the local proxy's origin.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "login-url": {
+          "description": "The page to open when you need to log in (default: the URL, or for `mcp` its origin).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allow-anonymous": {
+          "description": "Pass on requests that carry no `Authorization`, without your session.",
+          "type": "boolean"
+        },
+        "no-xhr-header": {
+          "description": "Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.",
+          "type": "boolean"
+        },
+        "port": {
+          "description": "The local port: the proxy's for `run`, the MCP endpoint's for `serve`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "ask": {
+          "description": "Native dialogs for this site; see the top-level `ask`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "auto",
+            "always",
+            "never",
+            null
+          ]
+        },
+        "notify": {
+          "description": "Desktop notifications for this site; see the top-level `notify`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "auto",
+            "always",
+            "never",
+            null
+          ]
+        },
+        "quiet": {
+          "description": "Print only errors and what needs you; see the top-level `quiet`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "attach": {
+          "description": "`ssoxy-ui` and `ssoxy-capture`: drive or open the browser window. See their `--help`.",
+          "type": "boolean"
+        },
+        "launch": {
+          "description": "`ssoxy-ui` and `ssoxy-capture`: start the browser instead.",
+          "type": "boolean"
+        },
+        "user-data-dir": {
+          "description": "`ssoxy-ui` and `ssoxy-capture`: the browser's profile directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "capture-url": {
+          "description": "`ssoxy-capture`: the page whose request is copied (default: the URL).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "`ssoxy-ui` and `ssoxy-capture`: seconds to wait for each step.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "command": {
+          "description": "The command `run` and the shim run, with its leading arguments (default: the site's name). `run <site>` runs it when no `--` follows.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "shim": {
+          "description": "Put a command named after the site in ssoxy's shim directory, which runs the real command through ssoxy. `<method> shim sync` makes it.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url"
+      ]
+    }
+  }
+}

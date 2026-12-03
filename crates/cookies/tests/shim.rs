@@ -29,6 +29,10 @@ impl User {
         self.home.path().join("shims")
     }
 
+    fn config(&self) -> PathBuf {
+        self.home.path().join("config.jsonc")
+    }
+
     /// Put a copy of ssoxy-cookies in the programs directory under `name`.
     fn install(&self, name: &str) {
         let to = self
@@ -49,6 +53,7 @@ impl User {
             .env("SSOXY_NOTIFY", "never")
             .env("SSOXY_ASK", "never")
             .env("SSOXY_STATE_DIR", self.state.path())
+            .env_remove("SSOXY_CONFIG")
             .env_remove("SSOXY_SHIM")
             .env_remove("SSOXY_QUIET")
             .stdin(Stdio::null());
@@ -138,7 +143,7 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
     );
     let first = user.ssoxy(&["shim", "add", "tool", "--browser", "chrome", &up.origin()]);
     assert!(
-        text(&first.stderr).contains("give the site first"),
+        text(&first.stderr).contains("give the site's URL first"),
         "{}",
         text(&first.stderr)
     );
@@ -228,7 +233,10 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
 
     let list = user.ssoxy(&["shim", "list"]);
     let listed = text(&list.stdout);
-    assert!(listed.starts_with("tool: ssoxy-cookies run "), "{listed}");
+    assert!(
+        listed.starts_with("tool: ssoxy-cookies run tool -- realprobe"),
+        "{listed}"
+    );
     assert!(!listed.contains('!'), "nothing stops it: {listed}");
     let synced = user.ssoxy(&["shim", "sync"]);
     assert!(synced.status.success(), "{}", text(&synced.stderr));
@@ -409,14 +417,17 @@ fn shim_add_refuses_what_would_break_every_call() {
     // One file where the filesystem ignores case.
     let out = user.add("Tool", &up, &[]);
     let stderr = text(&out.stderr);
-    assert!(stderr.contains("a shim named tool exists"), "{stderr}");
+    assert!(stderr.contains("a site named tool exists"), "{stderr}");
 
-    // A shim whose profile is gone says so, instead of running as ssoxy under the tool's name.
-    std::fs::write(user.home.path().join("shims.json"), "{}").unwrap();
+    // A shim whose site is gone says so, instead of running as ssoxy under the tool's name.
+    std::fs::write(user.config(), "{}").unwrap();
     let out = user.cmd("tool").arg("list").run();
     let stderr = text(&out.stderr);
     assert_eq!(out.status.code(), Some(70), "{stderr}");
-    assert!(stderr.contains("no shim named tool is saved"), "{stderr}");
+    assert!(stderr.contains("is a shim, but no site tool"), "{stderr}");
+    let synced = user.ssoxy(&["shim", "sync"]);
+    assert!(synced.status.success(), "{}", text(&synced.stderr));
+    assert!(!user.shims().join(format!("tool{EXE}")).exists());
 }
 
 #[test]
@@ -450,4 +461,37 @@ fn a_shim_without_its_program_says_so() {
         "{stderr}"
     );
     assert!(text(&user.ssoxy(&["shim", "list"]).stdout).contains("nothere is not on PATH"));
+}
+
+/// `shim add` and `shim remove` on a file written by hand change only the site's `shim` member:
+/// the comments, the layout, the CRLF line ends and the rest stay as they were.
+#[test]
+fn shims_change_only_their_member_of_a_hand_written_file() {
+    let up = testkit::start();
+    let user = User::new();
+    let url = format!("\t\t\t\"url\": \"{}\", // no trailing slash", up.origin());
+    let lines = [
+        "// Shared through dotfiles.",
+        "{",
+        "\t\"method\": \"cookies\",",
+        "\t\"sites\": {",
+        "\t\t// The build server.",
+        "\t\t\"tool\": {",
+        &url,
+        "\t\t\t\"browser\": \"chrome\",",
+        "\t\t},",
+        "\t},",
+        "}",
+        "",
+    ];
+    let mine = lines.join("\r\n");
+    std::fs::write(user.config(), &mine).unwrap();
+    let added = user.ssoxy(&["shim", "add", "tool"]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let after = std::fs::read_to_string(user.config()).unwrap();
+    let shim = "\"chrome\",\r\n\t\t\t\"shim\": true,\r\n";
+    assert_eq!(after, mine.replace("\"chrome\",\r\n", shim));
+    let removed = user.ssoxy(&["shim", "remove", "tool"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert_eq!(std::fs::read_to_string(user.config()).unwrap(), mine);
 }
