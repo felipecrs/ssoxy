@@ -60,7 +60,7 @@ system-configuration = "0.8.0"
 
 # The Windows and macOS system proxy's bypass list (src/sysproxy.rs), matched with hyper-util's
 # NO_PROXY rules. Windows reads its settings with windows-registry, above.
-# TODO: drop this and system-configuration for reqwest's `system-proxy` once the hyper-util that reqwest uses has https://github.com/hyperium/hyper-util/pull/349 (macOS bypass list), https://github.com/hyperium/hyper-util/pull/280 (Windows `<local>` and loopback, keeping 0.1.21's `10.*` wildcards), macOS simple host names and loopback with Windows' per-protocol `ProxyServer`, and `ALL_PROXY` over the system proxy (those last two: upstream issues drafted, to be filed by the owner).
+# TODO: drop this and system-configuration for reqwest's `system-proxy` once the hyper-util that reqwest uses has https://github.com/hyperium/hyper-util/pull/349 (macOS bypass list), https://github.com/hyperium/hyper-util/pull/280 (Windows `<local>` and loopback, keeping 0.1.21's `10.*` wildcards), macOS simple host names and loopback, Windows' per-protocol `ProxyServer` (one upstream issue drafted for these three), and `ALL_PROXY` over the system proxy (another upstream issue drafted); the owner files both.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 hyper-util = { version = "0.1.21", features = ["client-proxy"] }
 

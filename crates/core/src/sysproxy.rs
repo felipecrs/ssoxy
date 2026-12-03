@@ -4,7 +4,7 @@
 //! hostnames" and the loopback default; on Windows skips `<local>` and the loopback default
 //! ([hyper-util#280](https://github.com/hyperium/hyper-util/pull/280)) and reads a per-protocol
 //! `ProxyServer` as one URL; and on both lets the system proxy win over `ALL_PROXY`.
-// TODO: replace this module with reqwest's `system-proxy` once the hyper-util that reqwest uses has https://github.com/hyperium/hyper-util/pull/349 (macOS bypass list), https://github.com/hyperium/hyper-util/pull/280 (Windows `<local>` and loopback, keeping 0.1.21's `10.*` wildcards), macOS simple host names and loopback with Windows' per-protocol `ProxyServer`, and `ALL_PROXY` over the system proxy (those last two: upstream issues drafted, to be filed by the owner).
+// TODO: replace this module with reqwest's `system-proxy` once the hyper-util that reqwest uses has https://github.com/hyperium/hyper-util/pull/349 (macOS bypass list), https://github.com/hyperium/hyper-util/pull/280 (Windows `<local>` and loopback, keeping 0.1.21's `10.*` wildcards), macOS simple host names and loopback, Windows' per-protocol `ProxyServer` (one upstream issue drafted for these three), and `ALL_PROXY` over the system proxy (another upstream issue drafted); the owner files both.
 // With only `http_proxy` set, ssoxy drops the system HTTPS proxy, which hyper-util keeps; that
 // changes once its matcher takes over.
 
