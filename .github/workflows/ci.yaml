@@ -3,8 +3,8 @@ on:
   push:
     branches: [master]
     tags: ["v*.*.*"]
+  # Every pull request, including one stacked on another's branch.
   pull_request:
-    branches: [master]
   # Builds the release archives without publishing them, to check every target before a tag.
   workflow_dispatch:
 # Jobs that need more ask for it.
@@ -166,7 +166,7 @@ jobs:
           Set-ItemProperty $key ExtensionDeveloperModeSettings 1 -Type DWord
           Set-ItemProperty $key ExtensionSettings '{"*": {"installation_mode": "blocked"}}'
           Set-ItemProperty "$key\NativeMessagingBlocklist" 1 '*'
-          $out = ./target/debug/ssoxy-extension.exe install --browser edge | Out-String
+          $out = ./target/debug/ssoxy-extension.exe install --browser edge --unpacked | Out-String
           $out
           ./target/debug/ssoxy-extension.exe uninstall --browser edge
           Remove-Item -Recurse $key
@@ -196,7 +196,7 @@ jobs:
           echo '{"ExtensionDeveloperModeSettings": 0}' > "$RUNNER_TEMP/edge-machine.json"
           sudo plutil -convert binary1 -o "$prefs/com.microsoft.Edge.plist" "$RUNNER_TEMP/edge-machine.json"
           bin=target/debug/ssoxy-extension
-          "$bin" install --browser edge | tee "$RUNNER_TEMP/install.out"
+          "$bin" install --browser edge --unpacked | tee "$RUNNER_TEMP/install.out"
           "$bin" uninstall --browser edge
           sudo rm "$prefs/$USER/com.microsoft.Edge.plist" "$prefs/com.microsoft.Edge.plist"
           grep -F 'ExtensionDeveloperModeSettings is 1' "$RUNNER_TEMP/install.out"

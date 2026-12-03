@@ -3,11 +3,17 @@ name: e2e-store
 # extension from its store, and that `uninstall` has it removed again. A public extension that is in
 # both stores stands in for ssoxy's. See crates/extension/tests/store.rs.
 on:
+  # The code that writes and removes the entries, and where it finds the browsers' folders.
   pull_request:
-    # The stores and the stand-in are outside this repository, so run only for the extension.
     paths:
-      - crates/extension/**
+      - crates/extension/src/store.rs
+      - crates/extension/src/install.rs
+      - crates/extension/tests/store.rs
+      - crates/core/src/browser.rs
       - .github/workflows/e2e-store.yml
+  # The browsers, the stores and the stand-in change without this repository: check weekly.
+  schedule:
+    - cron: "17 5 * * 1"
   workflow_dispatch:
 permissions:
   contents: read
@@ -47,9 +53,8 @@ jobs:
               sudo curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
               sudo apt-get update -q
               sudo apt-get install -yq brave-browser
-              # Ubuntu (23.10 on) lets only programs with an AppArmor profile create user namespaces,
-              # and Edge and the runner's Chromium have none, so their sandbox aborts them. On
-              # this throwaway runner, turn the restriction off, Chromium's "Option 1":
+              # By design, Ubuntu 23.10 on lets only programs with an AppArmor profile create user
+              # namespaces, and Edge's and Chromium's sandbox needs them; lift that on this runner:
               # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
               sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
               ;;
