@@ -90,7 +90,11 @@ fn check(name: &str, scratch: &Path) -> Result<(), String> {
     if !store::remove(browser, id).map_err(|e| format!("{name}: {e:#}"))? {
         return Err(format!("{name}: store::remove found no entry"));
     }
-    let took = run(&exe, &profile, || !installed.exists());
+    // The browser writes its preferences some seconds after it deletes the folder (Brave on macOS
+    // still listed the extension after closing, once), so wait for both.
+    let took = run(&exe, &profile, || {
+        !installed.exists() && settings(&profile, id).is_none()
+    });
     let left = settings(&profile, id).map(|s| s["location"].clone());
     if installed.exists() || left.is_some() {
         return Err(format!("{name} kept the extension ({took:?}): {left:?}"));
