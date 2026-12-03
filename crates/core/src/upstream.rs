@@ -36,6 +36,8 @@ pub fn http_client() -> reqwest::ClientBuilder {
     // Fails only if a provider is installed already, which can only be this one.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let builder = reqwest::Client::builder();
+    // The macOS system proxy with its bypass list, which reqwest's `system-proxy` skips.
+    // TODO: remove once https://github.com/hyperium/hyper-util/pull/349 is merged and released in the hyper-util that reqwest uses.
     #[cfg(target_os = "macos")]
     let builder = match crate::sysproxy::macos() {
         Some(proxy) => builder.proxy(proxy),

@@ -269,14 +269,24 @@ jobs:
             probe http://ssoxy-proxy.test/ || true
             cp probe.out system.out
             probe http://site.bypass.test/ || true
+            cp probe.out bypass.out
+            if [ "$RUNNER_OS" = macOS ]; then
+              # A NO_PROXY the user sets replaces the bypass list, as in hyper-util#349.
+              NO_PROXY=ssoxy-proxy.test probe http://ssoxy-proxy.test/ || true
+              cp probe.out env-no.out
+              NO_PROXY=other.test probe http://site.bypass.test/ || true
+              cp probe.out env-bypass.out
+            fi
             case "$RUNNER_OS" in
               Windows) reg add "$key" /v ProxyEnable /t REG_DWORD /d 0 /f ;;
               macOS)
                 each_service -setwebproxystate off
                 each_service -setsecurewebproxystate off
-                grep '^STATUS 200' loopback.out ;;
+                grep '^STATUS 200' loopback.out
+                if grep -F proxied env-no.out; then echo 'sent a host on NO_PROXY to the proxy'; exit 1; fi
+                grep -F 'proxied GET http://site.bypass.test/' env-bypass.out ;;
             esac
-            if grep -F proxied probe.out; then echo 'sent a host on the bypass list to the proxy'; exit 1; fi
+            if grep -F proxied bypass.out; then echo 'sent a host on the bypass list to the proxy'; exit 1; fi
             grep -F "$proxied" system.out
           fi
       # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`), which the default-members run
