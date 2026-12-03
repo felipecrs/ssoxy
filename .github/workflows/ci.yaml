@@ -105,6 +105,8 @@ jobs:
           with_policy '{"NativeMessagingUserLevelHosts": false}' policy_disallowing_user_level_hosts 1
           sudo "$bin" uninstall --browser chrome --system
           test ! -e /etc/opt/chrome/native-messaging-hosts/io.github.felipecrs.ssoxy.json
+      - if: runner.os != 'Linux'
+        run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
       # ssoxy-extension reads the policies Group Policy writes to the registry and an MDM profile
       # writes to /Library/Managed Preferences. Set some for Edge machine-wide, and `install` must
       # name each. On macOS, Chrome's UserDataDir policy must move the host manifest with the
@@ -146,8 +148,78 @@ jobs:
           test -f "/Users/$USER/ssoxy-moved-profile/NativeMessagingHosts/io.github.felipecrs.ssoxy.json"
           "$bin" uninstall --browser chrome
           sudo rm "$prefs/com.google.Chrome.plist"
-      - if: runner.os != 'Linux'
-        run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing
+      # The corporate network, on this throwaway runner. A fake proxy answers each request with its
+      # request line. The upstream client must use HTTP_PROXY everywhere and, on Windows, the system
+      # proxy and its bypass list (https://docs.rs/reqwest/0.13.5/reqwest/#proxies). It must trust a
+      # private CA, like the one a TLS-inspecting proxy signs with, once the OS trusts it: Linux's CA
+      # bundle, Windows' machine Root store, the macOS System keychain.
+      - name: Test proxies and a private CA
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          export MSYS_NO_PATHCONV=1
+          bin=$PWD/target/debug/ssoxy-extension
+          py=python3
+          if [ "$RUNNER_OS" = Windows ]; then py=python; fi
+          cd "$RUNNER_TEMP"
+          "$py" -c '
+          import http.server
+          class Proxy(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body = ("proxied " + self.requestline).encode()
+                  self.send_response(200)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+          http.server.HTTPServer(("127.0.0.1", 18710), Proxy).serve_forever()
+          ' &
+          probe() { local s=0; "$bin" probe --url "$1" --path / > probe.out 2>&1 || s=$?; cat probe.out; return $s; }
+          proxied='proxied GET http://ssoxy-proxy.test/ HTTP/1.1'
+          sleep 2
+          HTTP_PROXY=http://127.0.0.1:18710 probe http://ssoxy-proxy.test/
+          grep -F "$proxied" probe.out
+
+          cat > ca.cnf <<'EOF'
+          [req]
+          distinguished_name = dn
+          [dn]
+          [ca]
+          basicConstraints = critical, CA:TRUE
+          keyUsage = critical, keyCertSign, cRLSign
+          [site]
+          subjectAltName = DNS:localhost
+          extendedKeyUsage = serverAuth
+          EOF
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=ssoxy test CA' -config ca.cnf \
+            -extensions ca -keyout ca.key -out ca.pem
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -config ca.cnf \
+            -keyout site.key -out site.csr
+          openssl x509 -req -days 2 -in site.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+            -extfile ca.cnf -extensions site -out site.pem
+          openssl s_server -accept 18711 -cert site.pem -key site.key -www -quiet &
+          sleep 2
+          if probe https://localhost:18711/; then echo 'trusted the site before the OS trusted its CA'; exit 1; fi
+          grep -F 'invalid peer certificate' probe.out
+          case "$RUNNER_OS" in
+            Linux) sudo cp ca.pem /usr/local/share/ca-certificates/ssoxy-test.crt && sudo update-ca-certificates ;;
+            Windows) certutil -addstore -f Root ca.pem ;;
+            macOS) sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem ;;
+          esac
+          probe https://localhost:18711/
+          grep '^STATUS 200' probe.out
+
+          if [ "$RUNNER_OS" = Windows ]; then
+            key='HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+            reg add "$key" /v ProxyServer /d 127.0.0.1:18710 /f
+            reg add "$key" /v ProxyOverride /d '*.bypass.test;<local>' /f
+            reg add "$key" /v ProxyEnable /t REG_DWORD /d 1 /f
+            probe http://ssoxy-proxy.test/ || true
+            cp probe.out system.out
+            probe http://site.bypass.test/ || true
+            reg add "$key" /v ProxyEnable /t REG_DWORD /d 0 /f
+            if grep -F proxied probe.out; then echo 'sent a host on the bypass list to the proxy'; exit 1; fi
+            grep -F "$proxied" system.out
+          fi
       # Compile and lint the Windows-VM e2e harness (`e2e`/`xtask`), which the default-members run
       # above skips, so a build break or warning in it still fails CI. The live screen read itself is
       # NOT run on this hosted Windows runner: it injects keystrokes into a launched Chrome window,
