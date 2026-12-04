@@ -10,8 +10,12 @@
         "claim_free_games": {
           "title": "Claim the free games on the Epic Games Store",
           "effect": "Adds each game to your Epic Games library, for keeps, through Epic's checkout at a total of zero.",
+          // The store refreshes the user's session through Epic's accounts host
+          // (www.epicgames.com/id/api/...), which sends it back: the fence must let that hop
+          // through. A page that stays at www.epicgames.com/id/login is still a sign-in.
           "origins": [
             "https://store.epicgames.com",
+            "https://www.epicgames.com",
             "https://payment-website-pci.ol.epicgames.com"
           ],
           "signed_out": "egs-navigation[isloggedin=false]",

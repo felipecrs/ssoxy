@@ -473,6 +473,9 @@ fn the_guards_read_the_saved_pages() {
         "<html></html>",
     );
     assert_eq!(guard::check(&claim("epic"), &login), Some(Halt::SignIn));
+    // The store's session refresh passes through Epic's accounts host and back.
+    let refresh = Url::parse("https://www.epicgames.com/id/api/login?redirect=x").unwrap();
+    assert!(claim("epic").allows(&refresh));
     let card = snap(
         "https://www.gog.com/en/checkout",
         r#"<html><body><input autocomplete="cc-number"></body></html>"#,
