@@ -130,7 +130,7 @@ async function readPage(url, read) {
   try {
     watch.look(tab);
     const page = await read_(tab.id, read, true, watch);
-    if (read.keep && !page.escaped && !watch.escaped && atStop(read.stop ?? [], new URL(page.url).pathname)) {
+    if (read.keep && !page.escaped && atStop(read.stop ?? [], new URL(page.url).pathname)) {
       keepTab(tab.id);
       page.tab = tab.id;
       keep = true;

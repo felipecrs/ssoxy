@@ -30,11 +30,11 @@ use url::Url;
 pub type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 pub type RespBody = BoxBody<Bytes, BoxErr>;
 
-/// A reqwest client builder with rustls' ring provider installed, which reqwest needs before it
+/// A reqwest client builder with rustls' aws-lc-rs provider installed, which reqwest needs before it
 /// builds any client (see the note on `rustls` in Cargo.toml).
 pub fn http_client() -> reqwest::ClientBuilder {
     // Fails only if a provider is installed already, which can only be this one.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let builder = reqwest::Client::builder();
     // The Windows and macOS system proxy, with the bypass rules reqwest's `system-proxy` skips.
     // TODO: remove once the hyper-util that reqwest uses has https://github.com/hyperium/hyper-util/pull/349 (macOS bypass list), https://github.com/hyperium/hyper-util/pull/280 (Windows `<local>` and loopback, keeping 0.1.21's `10.*` wildcards), macOS simple host names and loopback, Windows' per-protocol `ProxyServer` (one upstream issue drafted for these three), and `ALL_PROXY` over the system proxy (another upstream issue drafted); the owner files both.

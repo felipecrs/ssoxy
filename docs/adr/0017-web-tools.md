@@ -256,8 +256,13 @@ The rest:
   net covers both outputs: any string but a page's `content`, which `max_length` bounds, is cut
   to 4,000 characters, as is an error. Counts are capped where items are typed: at most 100
   results, products or offers from one page (a synthetic page listing 5,000 results and 5,000
-  products made an 11.5 MB `search_site` result before), and `fetch` and `search_site` show the
-  first 10 of a page's schema.org lists with their count.
+  products made an 11.5 MB `search_site` result before). `search` lists an engine's first
+  10 results per `page` and `fetch` a page's first 10 products, each with how many the page had
+  when it lists fewer. `search_site` lists 10 results per `page`, sliced from the site's results
+  page that holds them (kept ten minutes, its size learned from the site's first page), with
+  where they stand: `Results 11–20 of 48`. Listing a whole page, up to 50, made a realistic
+  answer about 9k tokens and a hostile one 168 KB, past the 25k-token limit Claude Code puts on
+  an MCP result. A site that turns no pages says it has no more past its first.
 - **fetch** pages through long pages by character, `start_index` and `max_length`, the shape of
   the reference [fetch server](https://github.com/modelcontextprotocol/servers/tree/main/src/fetch),
   and keeps a page for ten minutes so the next part needs no new load. `extract: auto` keeps the

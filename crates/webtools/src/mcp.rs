@@ -97,7 +97,7 @@ pub struct SiteArgs {
     pub site: String,
     /// What to search for on it.
     pub query: String,
-    /// The results page, from 1.
+    /// Ten results per page, from 1.
     #[serde(default = "one")]
     pub page: u32,
 }

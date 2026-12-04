@@ -775,8 +775,8 @@ With Cargo, from source, name the method's crate:
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
 
-On Windows ARM64 the `ring` crate also needs clang on `PATH`
-([ring's build notes](https://github.com/briansmith/ring/blob/main/BUILDING.md)). The LLVM installer
+On Windows ARM64 the `aws-lc-sys` crate also needs clang on `PATH`
+([aws-lc-rs's Windows requirements](https://aws.github.io/aws-lc-rs/requirements/windows.html)). The LLVM installer
 puts it in `C:\Program Files\LLVM\bin`, which is where CI's ARM64 builds find it.
 
 On a company machine (no administrator rights, managed browsers, security software, a proxy), see
