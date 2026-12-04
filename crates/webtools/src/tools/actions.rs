@@ -566,6 +566,18 @@ impl<B: Acts> Web<B> {
                         "the list page moved to {}, off this action's sites, so nothing was listed",
                         guard::short(&page.url)
                     );
+                    // Nothing there to list or wait for: Méliuz, for a store it doesn't know.
+                    ensure!(
+                        !matches!(page.status, 404 | 410),
+                        "{} has no page at {} (HTTP {}), so nothing was listed{}",
+                        site.name,
+                        guard::short(&page.url),
+                        page.status,
+                        match action.params.is_empty() {
+                            true => "",
+                            false => ": check the action's params",
+                        }
+                    );
                     Ok(got)
                 };
                 let first = self
@@ -808,18 +820,18 @@ pub(crate) mod tests {
     no_tabs!(crate::tools::tests::Fake);
     no_tabs!(Moves);
 
-    /// Every page it opens ends up at the URL it holds, as after a redirect.
-    pub(crate) struct Moves(&'static str);
+    /// Every page it opens ends up at the URL it holds, as after a redirect, with that status.
+    pub(crate) struct Moves(&'static str, u16);
 
     impl Browse for Moves {
         fn notice(&self) -> Option<String> {
             None
         }
         async fn open(&self, _: &Url, _: Load) -> Result<Page> {
-            Ok(Page::from_html(
-                self.0,
-                "<li><a href='/g/1'>Game from elsewhere</a></li>",
-            ))
+            let mut page =
+                Page::from_html(self.0, "<li><a href='/g/1'>Game from elsewhere</a></li>");
+            page.status = self.1;
+            Ok(page)
         }
         async fn unreachable(&self) -> Option<String> {
             None
@@ -853,7 +865,7 @@ pub(crate) mod tests {
         let none = BTreeMap::new();
         let w = |to| {
             Web::new(
-                Arc::new(Moves(to)),
+                Arc::new(Moves(to, 200)),
                 Mode::Auto,
                 sites(),
                 Memory::default(),
@@ -913,7 +925,7 @@ pub(crate) mod tests {
             ),
         ] {
             let w = Web::new(
-                Arc::new(Moves("https://www.indiegala.com/login")),
+                Arc::new(Moves("https://www.indiegala.com/login", 200)),
                 mode,
                 Sites::built_in().unwrap(),
                 Memory::default(),
@@ -931,6 +943,26 @@ pub(crate) mod tests {
                 .unwrap_err();
             assert!(format!("{e:#}").contains(how), "{e:#}");
         }
+    }
+
+    /// A list page the site answers with 404 (Méliuz, for a store it doesn't know) lists
+    /// nothing and says so, pointing at the params, instead of waiting for a page that won't come.
+    #[tokio::test]
+    async fn a_list_page_that_isnt_there_says_so() {
+        let w = Web::new(
+            Arc::new(Moves("https://www.meliuz.com.br/desconto/cupom-x", 404)),
+            Mode::Running,
+            Sites::built_in().unwrap(),
+            Memory::default(),
+            &[],
+        );
+        let got = w.list_actions("meliuz", None, &store("cupom-x")).await;
+        let error = got.unwrap().actions[0].error.clone().unwrap_or_default();
+        assert_eq!(
+            error,
+            "Méliuz has no page at https://www.meliuz.com.br/desconto/cupom-x (HTTP 404), so \
+             nothing was listed: check the action's params"
+        );
     }
 
     pub(crate) fn web(fixture: &str, mode: Mode) -> Web<Fake> {
