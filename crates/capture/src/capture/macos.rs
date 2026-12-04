@@ -75,8 +75,14 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
 fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     let name = opts.browser.name();
     let step = Duration::from_secs(opts.timeout.max(1));
-    let window =
-        focused_window(front.pid).ok_or_else(|| anyhow!("{name} has no window to drive"))?;
+    // focus_launched_app saw this window a moment ago. Its absence was seen once on the runner and
+    // never reproduced since, so the error says what the AX tree showed instead.
+    let window = focused_window(front.pid).ok_or_else(|| {
+        anyhow!(
+            "{name} has no window to drive ({})",
+            windows_seen(front.pid)
+        )
+    })?;
 
     let before = title(&window).unwrap_or_default();
     front.ensure()?;
@@ -691,6 +697,31 @@ fn focused_window(pid: i32) -> Option<CFRetained<AXUIElement>> {
     copy_attr(&app(pid), "AXFocusedWindow")?
         .downcast::<AXUIElement>()
         .ok()
+}
+
+/// What app `pid` showed of its windows, for the error when it has no focused one: the AX error
+/// for `AXFocusedWindow`, the titles of `AXWindows`, and whether the app is frontmost.
+fn windows_seen(pid: i32) -> String {
+    let mut value: *const CFType = std::ptr::null();
+    // SAFETY: as in `copy_attr`; a value returned is released at once.
+    let focused = unsafe {
+        app(pid).copy_attribute_value(
+            &CFString::from_static_str("AXFocusedWindow"),
+            NonNull::from(&mut value),
+        )
+    };
+    if let Some(v) = NonNull::new(value.cast_mut()) {
+        drop(unsafe { CFRetained::from_raw(v) });
+    }
+    let titles: Vec<String> = windows_of(pid)
+        .iter()
+        .map(|w| title(w).unwrap_or_default())
+        .collect();
+    format!(
+        "AXFocusedWindow answered {}, AXWindows {titles:?}, frontmost: {}",
+        focused.0,
+        is_frontmost(pid)
+    )
 }
 
 /// The page finished loading when the window title has moved off `before` and holds across two
