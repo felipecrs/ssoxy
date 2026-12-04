@@ -257,6 +257,7 @@ mod tests {
             .get(kind, id)
             .unwrap()
             .read(&Page::from_html(url, html), query)
+            .unwrap()
     }
 
     fn search(id: &str, fixture: &str, query: &str) -> Vec<Hit> {
@@ -360,10 +361,17 @@ mod tests {
     }
 
     #[test]
-    fn mercadolivre_sign_in_wall_has_no_products() {
+    fn mercadolivre_sign_in_wall_has_no_results_data() {
         let url = "https://www.mercadolivre.com.br/gz/account-verification?go=x";
-        let got = shop("mercadolivre", "mercadolivre-signin.html", url, "x");
-        assert!(got.is_empty());
+        let html = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/mercadolivre-signin.html",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let sites = Sites::built_in().unwrap();
+        let site = sites.get(Kind::Shop, "mercadolivre").unwrap();
+        // Not an empty result: the page lacks the data results come from (its marks say why).
+        assert!(site.read(&Page::from_html(url, html), "x").is_none());
     }
 
     #[test]
@@ -517,7 +525,11 @@ mod tests {
             "url": "/p/kettle", "offers": {"@type": "Offer", "price": "99.90", "priceCurrency": "BRL"},
             "aggregateRating": {"ratingValue": 4.5, "reviewCount": 120}}</script>"#;
         let page = Page::from_html("https://s.example/?q=kettle", html);
-        let (items, _) = sites.get(Kind::Shop, "s").unwrap().read(&page, "kettle");
+        let (items, _) = sites
+            .get(Kind::Shop, "s")
+            .unwrap()
+            .read(&page, "kettle")
+            .unwrap();
         let p = &products(items, "s", Default::default()).0[0];
         assert_eq!(p.title, "Kettle");
         assert_eq!(p.url, "https://s.example/p/kettle");
@@ -531,7 +543,11 @@ mod tests {
             "url": "/p/kettle", "offers": {"@type": "Offer", "price": 0, "priceCurrency": "BRL",
             "availability": "https://schema.org/OutOfStock"}}</script>"#;
         let page = Page::from_html("https://s.example/?q=kettle", gone);
-        let (items, _) = sites.get(Kind::Shop, "s").unwrap().read(&page, "kettle");
+        let (items, _) = sites
+            .get(Kind::Shop, "s")
+            .unwrap()
+            .read(&page, "kettle")
+            .unwrap();
         let p = &products(items, "s", Default::default()).0[0];
         assert_eq!(p.price, None);
         assert_eq!(p.availability.as_deref(), Some("OutOfStock"));

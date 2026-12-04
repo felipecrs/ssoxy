@@ -135,8 +135,9 @@ ssoxy-webtools (an MCP server) keeps that profile open until 5 minutes after its
 ssoxy never solves or works around a captcha, and never answers a sign-in or consent page for
 you. When a site shows one, or asks it to slow down, the tool's answer is an error (`isError`)
 that says which, and what to do: try another engine or store, wait a few minutes, or ask you to
-sign in. A page that found nothing and shows none of what its site's `wait` selector names is
-an error as well: it may not have finished loading, so it never passes for an empty result. A
+sign in. A page that found nothing and shows none of what its site's `wait` selector names, or
+lacks the data its site's `items` `script` reads, is an error as well: it may not have finished
+loading, so it never passes for an empty result. A
 product search reports each store's outcome on its own, so one store's refusal doesn't
 hide the others' products. When no store gives any, the answer is still that list of stores, each
 with its error, flagged with `isError` (and the command exits 1).
@@ -301,7 +302,7 @@ A site file looks like this:
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). Without it, the site has one results page. |
 | `wait` | A CSS selector that matches once results are on the page. |
 | `scroll` | Screens to scroll first, for pages that load more as they scroll. |
-| `items` | Each result: a CSS selector; `{ "schema": "Product" }` for schema.org items; or `{ "script": pattern, "path": "results" }` for the entries of a list in data one of the page's scripts holds, which its scripts then draw. The `pattern` (a regular expression, counted with the `matches`) finds that data in a script: its first group, or else the whole match, starts the value (at its first `{` or `[`), and a quoted string there holds it as text. The value may be a JavaScript literal: a bare name such as `undefined`, `NaN` or `@12` reads as `null`. Such data is in the page as soon as it loads, so it needs no `wait`, and a tab in the background reads it before drawing. |
+| `items` | Each result: a CSS selector; `{ "schema": "Product" }` for schema.org items; or `{ "script": pattern, "path": "results" }` for the entries of a list in data one of the page's scripts holds, which its scripts then draw. The `pattern` (a regular expression, counted with the `matches`) finds that data in a script: its first group, or else the whole match, starts the value (at its first `{` or `[`), and a quoted string there holds it as text. The value may be a JavaScript literal: a bare name such as `undefined`, `NaN` or `@12` reads as `null`. Such data is in the page as soon as it loads, so it needs no `wait`, and a tab in the background reads it before drawing. A page without it, or without a list at `path`, may not have finished loading, and ssoxy says so; only an empty list there is an empty result. |
 | `fields` | How to read each field of a result (below). |
 | `page` | Fields of the whole page, such as the store a cashback page is about. |
 | `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |
