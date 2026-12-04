@@ -356,7 +356,9 @@ fn counted(s: &str) -> Result<Regex, String> {
     let n = COMPILED.get() + 1;
     COMPILED.set(n);
     if n > REGEXES {
-        return Err(format!("a site file holds at most {REGEXES} `matches`"));
+        return Err(format!(
+            "a site file holds at most {REGEXES} `matches` and `items` `script` patterns"
+        ));
     }
     compile(s)
 }

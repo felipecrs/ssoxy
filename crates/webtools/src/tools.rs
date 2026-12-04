@@ -1425,12 +1425,11 @@ impl Searched {
     }
 }
 
-/// `out`, then the run's notice, if any.
 /// With `SSOXY_WEBTOOLS_DUMP` set to a folder: each page that ends refused or without what was
 /// asked for, as ssoxy judged it, for debugging (docs/webtools.md). `<time>-<n>-<host>.html` holds
-/// its HTML and `.json` the rest.
+/// its HTML and `.json` the rest. Set but empty is unset: not the working folder.
 fn dump(page: &Page, via: Via, found: bool, verdict: &Result<(), Refusal>) {
-    if let Some(dir) = std::env::var_os("SSOXY_WEBTOOLS_DUMP") {
+    if let Some(dir) = std::env::var_os("SSOXY_WEBTOOLS_DUMP").filter(|d| !d.is_empty()) {
         dump_to(std::path::Path::new(&dir), page, via, found, verdict);
     }
 }
@@ -1447,7 +1446,14 @@ fn dump_to(
         .unwrap_or_default()
         .as_millis();
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = format!("{time}-{n}-{}", page.host());
+    // A host as a file name: `[::1]` isn't one on Windows.
+    let host: String = (page.host().chars())
+        .map(|c| match c.is_ascii_alphanumeric() || ".-".contains(c) {
+            true => c,
+            false => '_',
+        })
+        .collect();
+    let name = format!("{time}-{n}-{host}");
     let about = serde_json::json!({
         "url": page.url.as_str(),
         "title": page.title,
@@ -1480,6 +1486,7 @@ fn moved(asked: &Url, got: &Url) -> bool {
     host(asked) != host(got) || path(asked) != path(got)
 }
 
+/// `out`, then the run's notice, if any.
 fn noted(mut out: String, notice: &Option<String>) -> String {
     if let Some(n) = notice {
         out += &format!("\n\nNote: {}", net(n));
@@ -1790,8 +1797,6 @@ fn merge(lists: Vec<Vec<Product>>, sort: Sort) -> Vec<Product> {
     out
 }
 
-/// The one error every engine or store gave, such as the browser being out of reach; `None`
-/// when they differ, when one succeeded (an empty reason), or when the reason is an empty result.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -2797,6 +2802,19 @@ pub(crate) mod tests {
         assert_eq!(about["found"], false);
         assert_eq!(about["main_characters"], 6);
         assert!(about["refusal"].as_str().unwrap().contains("slow down"));
+        // An IPv6 host makes a file name Windows takes too.
+        let dir = tempfile::tempdir().unwrap();
+        dump_to(
+            dir.path(),
+            &Page::from_html("http://[::1]:8080/", ""),
+            Via::User,
+            false,
+            &refused,
+        );
+        let names: Vec<_> = (std::fs::read_dir(dir.path()).unwrap())
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(names.iter().all(|n| n.contains("-___1_.")), "{names:?}");
     }
 
     #[tokio::test]
