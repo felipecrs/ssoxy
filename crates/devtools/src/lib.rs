@@ -28,12 +28,7 @@ use url::Url;
 // Re-exported so the end-to-end tests can point ssoxy at a test browser and read its own path.
 pub use ssoxy_cdp::{BROWSER_PATH_ENV, executable};
 
-/// Which DevTools endpoint to read cookies from.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum DevtoolsMode {
-    Running,
-    Dedicated,
-}
+pub use ssoxy_core::config::DevtoolsMode;
 
 /// The DevTools method as a [`CookieSource`]: read the cookies the browser would send, over CDP.
 pub struct DevtoolsSource {
@@ -134,10 +129,19 @@ pub fn load_for(target: &Url, browser: BrowserKind, mode: DevtoolsMode) -> Resul
 
 /// `ssoxy-devtools login`: opens the dedicated profile at `url` and waits until the user closes it.
 pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
+    login_at(browser, &dedicated_dir(browser)?, url)?;
+    ssoxy_core::eprintln!(
+        "ssoxy: done. Pass `--browser {} --devtools dedicated` to `ssoxy-devtools run` to use this session.",
+        browser.id()
+    );
+    Ok(0)
+}
+
+/// Opens `url` in the profile at `dir`, in a window, and waits until the user closes it.
+pub fn login_at(browser: BrowserKind, dir: &Path, url: &Url) -> Result<()> {
     let name = browser.name();
-    let dir = dedicated_dir(browser)?;
     let mut cmd = Command::new(executable(browser)?);
-    cmd.args(login_args(&dir, url)?)
+    cmd.args(login_args(dir, url)?)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -149,11 +153,7 @@ pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
     if !status.success() {
         bail!("{name} exited with {status}");
     }
-    ssoxy_core::eprintln!(
-        "ssoxy: done. Pass `--browser {} --devtools dedicated` to `ssoxy-devtools run` to use this session.",
-        browser.id()
-    );
-    Ok(0)
+    Ok(())
 }
 
 /// Opens `url` in the dedicated profile without waiting, for when the session has expired. Started
@@ -185,7 +185,7 @@ fn login_args(dir: &Path, url: &Url) -> Result<Vec<OsString>> {
 /// Runs `check` (the policy check) until it first passes, then never again in this process, which
 /// reads one browser. It starts a headless browser, which every re-read would otherwise pay again,
 /// and a policy that turns DevTools off mid-run fails the read itself anyway.
-fn check_policies_once(check: impl FnOnce() -> Result<()>) -> Result<()> {
+pub fn check_policies_once(check: impl FnOnce() -> Result<()>) -> Result<()> {
     static PASSED: AtomicBool = AtomicBool::new(false);
     if !PASSED.load(Ordering::Relaxed) {
         check()?;

@@ -1,0 +1,303 @@
+{
+  "$id": "https://raw.githubusercontent.com/felipecrs/ssoxy/master/schema/config.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "Site": {
+      "additionalProperties": false,
+      "description": "A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); a method binary uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike.",
+      "properties": {
+        "allow-anonymous": {
+          "description": "Pass on requests that carry no `Authorization`, without your session.",
+          "type": "boolean"
+        },
+        "ask": {
+          "description": "Native dialogs for this site; see the top-level `ask`.",
+          "enum": [
+            "auto",
+            "always",
+            "never",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attach": {
+          "description": "`ssoxy-ui` and `ssoxy-capture`: drive or open the browser window. See their `--help`.",
+          "type": "boolean"
+        },
+        "browser": {
+          "description": "The browser to read or drive, for the methods that take `--browser`.",
+          "enum": [
+            "chrome",
+            "edge",
+            "brave",
+            "chromium",
+            "vivaldi",
+            "firefox",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "capture-url": {
+          "description": "`ssoxy-capture`: the page whose request is copied (default: the URL).",
+          "type": "string"
+        },
+        "command": {
+          "description": "The command `run` and the shim run, with its leading arguments (default: the site's name). `run <site>` runs it when no `--` follows. The program is a name to find on `PATH`, a full path, or one under `~/`; another relative path would name another program in each directory the shim runs from.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "devtools": {
+          "description": "`ssoxy-devtools`: `running` (your running browser, through its approval dialog) or `dedicated` (a separate profile ssoxy starts).",
+          "enum": [
+            "running",
+            "dedicated",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables for the command, as `--env KEY=VALUE` sets them, with its placeholders: `{token}` the per-run secret, `{url}` the local proxy's origin, `{proxy}` ssoxy as the command's proxy, for a command that reaches the site at `http://ssoxy.invalid` or, as its HTTPS proxy, at the site's own https:// URL, and `{ca}` the path of the certificate of the CA that ssoxy makes for the run, for that command to trust. Keep the command's own token out of this file: the command reads it from its config or environment.",
+          "propertyNames": {
+            "pattern": "^[^=]+$"
+          },
+          "type": "object"
+        },
+        "launch": {
+          "description": "`ssoxy-ui` and `ssoxy-capture`: start the browser instead.",
+          "type": "boolean"
+        },
+        "login-url": {
+          "description": "The page to open when you need to log in (default: the URL, or for `mcp` its origin).",
+          "type": "string"
+        },
+        "mcp": {
+          "description": "The command is a stdio MCP server: the site's URLs in what the host sends it go back to the address ssoxy gave it. Without it, the command reads ssoxy's stdin itself.",
+          "type": "boolean"
+        },
+        "method": {
+          "description": "The method binary that runs this site: `extension` for `ssoxy-extension`, and so on. Another binary refuses the site. A shim needs one, here or at the top of the file.",
+          "enum": [
+            "cookies",
+            "extension",
+            "devtools",
+            "browser",
+            "ui",
+            "capture",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no-rewrite": {
+          "description": "Give the command ssoxy's own stdin, stdout and stderr, and rewrite no URL either way: for messages that count their bytes, such as a language server's `Content-Length`.",
+          "type": "boolean"
+        },
+        "no-xhr-header": {
+          "description": "Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.",
+          "type": "boolean"
+        },
+        "notify": {
+          "description": "Desktop notifications for this site; see the top-level `notify`.",
+          "enum": [
+            "auto",
+            "always",
+            "never",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "The local port: of the proxy `run` starts (default: a free one), or of `serve`'s MCP endpoint.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "profile": {
+          "description": "`ssoxy-cookies`: the browser profile to read, by directory name (\"Default\", \"Profile 2\"), profile name or full path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quiet": {
+          "description": "Print only errors and what needs you; see the top-level `quiet`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "shim": {
+          "description": "Put a command named after the site in ssoxy's shim directory, which runs the real command through ssoxy. `<method> shim sync` makes it.",
+          "type": "boolean"
+        },
+        "timeout": {
+          "description": "`ssoxy-ui` and `ssoxy-capture`: seconds to wait for each step.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The site's URL: the web app for `run`, such as https://app.example.org, or the remote MCP server's endpoint for `mcp`, such as https://mcp.example.org/mcp.",
+          "type": "string"
+        },
+        "user-data-dir": {
+          "description": "`ssoxy-ui` and `ssoxy-capture`: the browser's profile directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "Webtools": {
+      "additionalProperties": false,
+      "description": "`ssoxy-webtools`' settings (docs/webtools.md).",
+      "properties": {
+        "allow": {
+          "description": "Hosts, besides those of the sites in the catalog, whose pages may load with your session: in your running browser, or with your cookies copied into ssoxy's profile. `www.example.com` or `*.example.com`. Any other page loads in a private browser context, with no cookies (in your browser with `--devtools running`). `*` lets every host load with your session and turns that private context off. A host is written as a URL writes it: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. ssoxy-webtools refuses a config with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right form; also one with an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com`, `*.com.br`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lang": {
+          "description": "The language ssoxy's own browser asks sites for, such as `pt-BR` or `en-US,en`. Default: the browser's own, from the system.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "ssoxy's config file. `sites` holds what a `run`, `mcp` or shim needs under a name to use in place of the URL. The other keys are defaults for every site and every run; a site's own value, an environment variable and a command-line flag override them, in that order.\n\nA key this version doesn't know is skipped with a warning, not refused: machines that share the file may run different versions. The schema still refuses it, so editors flag a typo.",
+  "properties": {
+    "$schema": {
+      "description": "The JSON Schema that editors check this file against.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ask": {
+      "description": "Native dialogs: ask before ssoxy takes the keyboard and mouse, and guide you through signing in. `auto` turns them off when `CI` is set or no dialog can show. `SSOXY_ASK` overrides it.",
+      "enum": [
+        "auto",
+        "always",
+        "never",
+        null
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "browser": {
+      "description": "The browser for the methods that take `--browser`, unless a site names its own.",
+      "enum": [
+        "chrome",
+        "edge",
+        "brave",
+        "chromium",
+        "vivaldi",
+        "firefox",
+        null
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "method": {
+      "description": "The method binary that runs the sites without a `method` of their own: `extension` for `ssoxy-extension`, and so on.",
+      "enum": [
+        "cookies",
+        "extension",
+        "devtools",
+        "browser",
+        "ui",
+        "capture",
+        null
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "notify": {
+      "description": "Desktop notifications. `auto` turns them off when `CI` is set. `SSOXY_NOTIFY` overrides it.",
+      "enum": [
+        "auto",
+        "always",
+        "never",
+        null
+      ],
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "quiet": {
+      "description": "Print only errors and what needs you. Shims are quiet unless this or `SSOXY_QUIET` says otherwise.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "sites": {
+      "additionalProperties": {
+        "$ref": "#/definitions/Site"
+      },
+      "description": "Sites by name. The name stands in for the URL: `ssoxy-extension mcp atlassian`, `ssoxy-cookies run grafana -- grafanactl ...`. A site with `\"shim\": true` is also a command of that name.",
+      "propertyNames": {
+        "pattern": "^(?!ssoxy)[A-Za-z0-9_][A-Za-z0-9._-]*$"
+      },
+      "type": "object"
+    },
+    "webtools": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Webtools"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "`ssoxy-webtools`: how its browser loads pages."
+    }
+  },
+  "title": "ssoxy config file",
+  "type": "object"
+}

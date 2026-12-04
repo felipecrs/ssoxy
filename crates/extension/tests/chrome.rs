@@ -9,9 +9,13 @@ use serde_json::{Value, json};
 use ssoxy_cdp as cdp;
 use ssoxy_core::{config::BrowserKind, testkit as common};
 use ssoxy_extension::EXTENSION_ID;
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Write};
 use std::mem::DropGuard;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-extension");
@@ -65,6 +69,88 @@ fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
         (home.join("profile"), manifest, ssoxy.join("extension"))
     };
     (profile, manifest, extension)
+}
+
+/// A lab on 127.0.0.1 (the site the extension may read) and localhost (one it may not).
+/// `/redir?to=` redirects; `/landing` beacons back every 100 ms while it is open; `/wait?<key>`
+/// answers once the test puts `key` in `open`; `/login` sends itself to localhost once
+/// `/wait?away` answers; `/trap` does the same on `/wait?trap`, and links to `/wait?snapshot`;
+/// anything else is a plain page.
+struct Lab {
+    port: u16,
+    /// Each request, as "host path".
+    seen: Arc<Mutex<Vec<String>>>,
+    open: Arc<Mutex<HashSet<String>>>,
+}
+
+fn lab() -> Lab {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let open = Arc::new(Mutex::new(HashSet::new()));
+    let gates = open.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let log = log.clone();
+            let gates = gates.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap_or_default();
+                let path = first.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let mut host = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(h) = line.to_ascii_lowercase().strip_prefix("host:") {
+                        host = h.trim().split(':').next().unwrap_or_default().to_owned();
+                    }
+                }
+                log.lock().unwrap().push(format!("{host} {path}"));
+                let body = match path.split('?').next().unwrap_or_default() {
+                    "/redir" => {
+                        let to = path.split_once("to=").map_or("/", |(_, t)| t);
+                        let head = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                        let _ = (&conn).write_all(head.as_bytes());
+                        return;
+                    }
+                    "/landing" => "<main>landing</main><script>setInterval(() => fetch('/beacon'), 100)</script>".to_owned(),
+                    "/wait" => {
+                        let key = path.split_once('?').map_or("", |(_, k)| k);
+                        while !gates.lock().unwrap().contains(key) {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        "ok".to_owned()
+                    }
+                    "/login" => format!(
+                        "<main>sign in</main><script>fetch('/wait?away').then(() => location = 'http://localhost:{port}/elsewhere')</script>"
+                    ),
+                    "/trap" => format!(
+                        "<main>trap</main><a href='/wait?snapshot'>more</a><script>fetch('/wait?trap').then(() => location = 'http://localhost:{port}/elsewhere')</script>"
+                    ),
+                    _ => "<main>page</main>".to_owned(),
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = (&conn).write_all(reply.as_bytes());
+            });
+        }
+    });
+    Lab { port, seen, open }
+}
+
+/// Waits up to 10 s for `done`.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn text(b: &[u8]) -> String {
@@ -201,5 +287,125 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let body = stdout.split_once("\n\n").expect("probe output").1;
     let echo: Value = serde_json::from_str(body.trim()).unwrap();
     assert_eq!(echo["cookie"], "session=from-chrome");
+
+    // ssoxy-webtools reads a page of an allowed site in a background tab, with the session, and
+    // the tab closes.
+    let pages = |browser: &mut cdp::Browser| {
+        browser
+            .session
+            .call("Target.getTargets", json!({}), wait)
+            .unwrap()["targetInfos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["type"] == "page")
+            .count()
+    };
+    // Whether a page's address starts with `prefix`: where its navigation landed.
+    let on = |browser: &mut cdp::Browser, prefix: &str| {
+        browser
+            .session
+            .call("Target.getTargets", json!({}), wait)
+            .unwrap()["targetInfos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["type"] == "page" && t["url"].as_str().unwrap().starts_with(prefix))
+    };
+    let before = pages(&mut browser);
+    let echo_url = url::Url::parse(&target).unwrap().join("/echo").unwrap();
+    let page = ssoxy_extension::read_page(&echo_url, &json!({ "ready": "body" }))
+        .unwrap_or_else(|e| panic!("{e:#}\nbrowser: {}", browser.stderr_tail()));
+    assert_eq!(page["url"], echo_url.as_str());
+    let html = page["html"].as_str().unwrap();
+    assert!(html.contains("session=from-chrome"), "{html}");
+    let closed = Instant::now();
+    while pages(&mut browser) > before && closed.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(pages(&mut browser), before, "the background tab stays open");
+
+    // A redirect to a site the extension may not see closes the tab as soon as it gets there,
+    // unread: the target got the navigation and at most the first of its page's requests.
+    let Lab { port, seen, open } = lab();
+    let from = |path: &str| url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+    let scope = json!(["127.0.0.1"]);
+    let started = Instant::now();
+    let to = format!("http://localhost:{port}/landing");
+    let page = ssoxy_extension::read_page(
+        &from(&format!("/redir?to={to}")),
+        &json!({ "ready": "main", "scope": scope }),
+    )
+    .unwrap_or_else(|e| panic!("{e:#}\nbrowser: {}", browser.stderr_tail()));
+    assert_eq!(page["escaped"], true, "{page}");
+    assert!(page.get("html").is_none(), "read anyway: {page}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let beacons = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.as_str() == "localhost /beacon")
+        .count();
+    assert!(
+        beacons <= 2,
+        "the tab kept running there: {beacons} beacons"
+    );
+    assert_eq!(pages(&mut browser), before, "the escaped tab stays open");
+
+    // A tab kept for the user stays while they go through pages the extension may not see.
+    let login = from("/login");
+    let read = json!({ "keep": true, "stop": ["/login"], "ready": "main", "scope": scope });
+    let page = ssoxy_extension::read_page(&login, &read).unwrap();
+    let tab = page["tab"].as_i64().expect("kept");
+    open.lock().unwrap().insert("away".to_owned());
+    until("the kept tab never got to localhost", || {
+        on(&mut browser, "http://localhost:")
+    });
+    let busy =
+        ssoxy_extension::read_page(&login, &json!({ "tab": tab, "op": "check", "marks": [] }));
+    let e = format!("{:#}", busy.unwrap_err());
+    assert!(e.contains("busy"), "{e}");
+    assert_eq!(pages(&mut browser), before + 1, "the kept tab closed");
+    ssoxy_extension::read_page(&login, &json!({ "tab": tab, "op": "close" })).unwrap();
+    let closed = Instant::now();
+    while pages(&mut browser) > before && closed.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(pages(&mut browser), before);
+
+    // A tab that leaves the scope while its page is being read is not kept: the page goes
+    // elsewhere while the snapshot waits on its link, so the snapshot's frame goes away and the
+    // read ends through its catch.
+    let read =
+        json!({ "keep": true, "stop": ["/trap"], "ready": "main", "linked": "a", "scope": scope });
+    let reading = {
+        let trap = from("/trap");
+        std::thread::spawn(move || ssoxy_extension::read_page(&trap, &read))
+    };
+    let held = || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|r| r == "127.0.0.1 /wait?snapshot")
+    };
+    until("the read never fetched the link", held);
+    open.lock().unwrap().insert("trap".to_owned());
+    until("the guard never closed the tab", || {
+        pages(&mut browser) == before
+    });
+    open.lock().unwrap().insert("snapshot".to_owned());
+    let page = reading.join().unwrap().unwrap();
+    assert_eq!(page["escaped"], true, "{page}");
+    assert!(page.get("tab").is_none(), "kept: {page}");
+
+    // A site the user did not allow: no tab, and the error says how to allow it.
+    let other = url::Url::parse("http://localhost:9/").unwrap();
+    let e = ssoxy_extension::read_page(&other, &json!({})).unwrap_err();
+    assert!(format!("{e:#}").contains("not allowed"), "{e:#}");
     browser.close();
 }

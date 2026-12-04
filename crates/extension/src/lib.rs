@@ -56,6 +56,11 @@ impl CookieSource for ExtensionSource {
     fn load(&self, target: &Url) -> Result<Found> {
         load_for(target)
     }
+
+    /// The running browser's extension answers with `chrome.cookies.getAll`, which shows nothing.
+    fn reads_silently(&self) -> bool {
+        true
+    }
 }
 
 /// Frames `msg` as one native messaging message.
@@ -181,6 +186,33 @@ fn ask(target: &Url) -> Result<Reply> {
     serde_json::from_slice(&body).context("the ssoxy native host sent a malformed answer")
 }
 
+/// Whether the host of a running browser with the extension is listening. Asks it nothing.
+pub fn reachable() -> Result<()> {
+    connect().map(drop).map_err(not_connected)
+}
+
+/// Asks the extension to load `target` in a background tab of the user's browser, wait and read
+/// it as `read` says (`{ready, scroll, state, linked, stop}`, see ssoxy-webtools), and close the
+/// tab, or keep it with `keep` (the page then has its `tab`). With `tab` and `op` (`front`, `read`
+/// or `close`), acts on a tab it keeps instead. The page as `{url, title, html, status, type,
+/// state, linked}`. Only for a site the user allowed in the extension. Blocking; call from
+/// `spawn_blocking`.
+pub fn read_page(target: &Url, read: &serde_json::Value) -> Result<serde_json::Value> {
+    let mut conn = connect().map_err(not_connected)?;
+    let request = serde_json::json!({ "url": target.as_str(), "read": read }).to_string();
+    conn.write_all(&encode(request.as_bytes()))
+        .context("sending the request to the ssoxy native host")?;
+    let mut reply: serde_json::Value = serde_json::from_slice(&read_answer(conn)?)
+        .context("the ssoxy native host sent a malformed answer")?;
+    if let Some(e) = reply.get("error").and_then(|e| e.as_str()) {
+        bail!("the ssoxy browser extension could not read the page: {e}");
+    }
+    match reply.get_mut("page").map(serde_json::Value::take) {
+        Some(page) if page.is_object() => Ok(page),
+        _ => bail!("the ssoxy browser extension sent no page"),
+    }
+}
+
 #[cfg(unix)]
 fn read_answer(mut conn: std::os::unix::net::UnixStream) -> Result<Vec<u8>> {
     read_frame(&mut conn)
@@ -192,15 +224,32 @@ fn read_answer(mut conn: std::os::unix::net::UnixStream) -> Result<Vec<u8>> {
 fn read_answer(conn: std::fs::File) -> Result<Vec<u8>> {
     // A std File on a named pipe has no read timeout, so read on a worker thread and give up after
     // the same window the Unix socket uses, rather than hanging forever on a host that never
-    // answers or closes. ssoxy is short-lived, so a blocked reader thread goes with the process.
-    // shortcut: a timed-out read leaks this worker thread until the process exits; upgrade to
-    // overlapped I/O with a cancellable timeout if ssoxy ever becomes long-lived on Windows.
+    // answers or closes. Then cancel the worker's read, so a long-lived caller (the
+    // ssoxy-webtools MCP server) doesn't collect blocked threads.
+    use std::os::windows::io::AsRawHandle;
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let worker = std::thread::spawn(move || {
         let mut conn = conn;
         let _ = tx.send(read_frame(&mut conn));
     });
-    match rx.recv_timeout(ANSWER_TIMEOUT) {
+    let got = rx.recv_timeout(ANSWER_TIMEOUT);
+    if got.is_err() {
+        // The worker may not be in its read yet when first cancelled: try a few times.
+        for _ in 0..20 {
+            // SAFETY: the handle is the worker's, alive until it is joined below.
+            unsafe {
+                windows_sys::Win32::System::IO::CancelSynchronousIo(worker.as_raw_handle());
+            }
+            if rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+                .is_ok()
+            {
+                let _ = worker.join();
+                break;
+            }
+        }
+    }
+    match got {
         Ok(Ok(Some(body))) => Ok(body),
         Ok(Ok(None)) => {
             anyhow::bail!("the ssoxy native host closed the connection without answering")

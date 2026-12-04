@@ -314,21 +314,37 @@ fn retries_after_the_session_is_renewed() {
     assert!(host.close().success());
 }
 
-/// No session at all: every request gets a JSON-RPC error that says to log in, and the bridge
-/// keeps running so the next request can succeed once the user has.
+/// No session at all: ssoxy answers `initialize` itself, every other request gets `-32042` with
+/// ssoxy's sign-in page, and the bridge keeps running so the next request can succeed once the
+/// user has.
 #[test]
 fn says_to_log_in_when_logged_out() {
     let mcp = common::start_mcp();
     let mut host = Host::start(&format!("{}/mcp", mcp.origin()), "other=1");
-    for id in [1, 2] {
-        let params = json!({"protocolVersion": LEGACY, "capabilities": {},
-            "clientInfo": {"name": "test", "version": "1"}});
-        let (init, _) = host.call(id, "initialize", params);
+    let params = json!({"protocolVersion": LEGACY, "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"}});
+    let (init, _) = host.call(1, "initialize", params);
+    assert_eq!(init["result"]["serverInfo"]["name"], "ssoxy", "{init}");
+    assert_eq!(init["result"]["protocolVersion"], LEGACY, "{init}");
+    for id in [2, 3] {
+        let (list, _) = host.call(id, "tools/list", json!({}));
         // ssoxy's own words, whether the proxy answered in text or JSON, not the server's.
-        let message = init["error"]["message"].as_str().unwrap_or_default();
-        let want = format!("ssoxy: the session for {} expired; log in at", mcp.origin());
-        assert!(message.starts_with(&want), "{init}");
-        assert!(!message.contains('{'), "{init}");
+        let error = &list["error"];
+        let message = error["message"].as_str().unwrap_or_default();
+        let page = error["data"]["elicitations"][0]["url"]
+            .as_str()
+            .unwrap_or_default();
+        // On the proxy's local address: a rewrite would make it the site's, dead.
+        let origin = page.split("/.ssoxy/sign-in?id=").next().unwrap_or_default();
+        assert_eq!(error["code"], -32042, "{list}");
+        assert!(
+            message.starts_with(&format!("ssoxy: Sign in to {}", mcp.origin()))
+                && page.contains("/.ssoxy/sign-in?id=")
+                && origin.starts_with("http://127.0.0.1:")
+                && origin != mcp.origin()
+                && message.ends_with(page),
+            "{list}"
+        );
     }
     assert!(host.close().success());
 }

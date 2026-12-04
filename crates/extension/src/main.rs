@@ -2,7 +2,7 @@
 //! messaging host it runs the host loop; otherwise it parses its CLI and hands off to core with
 //! the extension cookie source.
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{ProbeArgs, RunArgs};
 use ssoxy_core::run::runtime;
@@ -60,7 +60,7 @@ fn main() -> std::process::ExitCode {
         ssoxy_extension::host::main();
     }
     ssoxy_core::bridge::serve_if_child();
-    let args = ssoxy_core::shim::argv(env!("CARGO_BIN_NAME"));
+    let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);
     ssoxy_core::run::exit(dispatch(Cli::parse_from(args)))
 }
 
@@ -80,9 +80,18 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }),
         Command::Install(args) => install(args),
         Command::Uninstall(args) => uninstall(args),
-        Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), |args| {
-            Cli::try_parse_from(args).map(drop)
-        }),
+        Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every flag of `run` and `mcp` is a key a site can hold, and none has a short form.
+    #[test]
+    fn a_site_can_hold_every_flag() {
+        ssoxy_core::settings::check_cli(&Cli::command());
     }
 }

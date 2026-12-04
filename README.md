@@ -28,7 +28,7 @@ the command to ssoxy: `{url}` where it takes the site's URL, and `{token}` in th
 reads its API token from:
 
 ```sh
-ssoxy-cookies run https://app.example.org --browser chrome --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
+ssoxy-cookies run https://app.example.org --mcp --browser chrome --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
 ```
 
 When it starts, ssoxy:
@@ -39,9 +39,22 @@ When it starts, ssoxy:
    command's arguments and `--env` values;
 3. puts a random token in `APP_TOKEN`, in place of `{token}`, and starts the command.
 
-ssoxy changes nothing else in the command, so the site's own URL there would bypass the proxy.
+ssoxy changes nothing else in the command's arguments and environment, so the site's own URL there
+would bypass the proxy.
 `{url}` is the proxy's origin, with no path and no trailing slash: a site at
 `https://example.org/grafana` is `'{url}/grafana'`. The placeholders need ssoxy 0.5.0 or later.
+
+What the command prints names the site, not the proxy: in its stdout and stderr, ssoxy turns
+`http://127.0.0.1:<port>` and `http://ssoxy.invalid` into `https://app.example.org`, JSON-escaped
+and percent-encoded forms included, so a link that a CLI prints or an MCP server returns to an
+agent works outside the run. On Linux and macOS, a command you run from your terminal gets a
+terminal of its own, as under `ssh -t`. A Windows console gets the command's output as it is. With
+`--mcp`, for a stdio MCP server, ssoxy also maps the site's URLs in what the host sends back to the
+address the server was given, so its calls still go through ssoxy, unless it was given `{ca}` or
+`HTTPS_PROXY={proxy}`: it then uses the site's own URLs through the tunnel (below). Without
+`--mcp`, the command reads ssoxy's stdin itself. `--no-rewrite`, or a site's `"no-rewrite": true`,
+turns all this off, for messages that count their bytes, such as a language server's. See
+[ADR 0016](docs/adr/0016-show-the-sites-own-urls.md).
 
 The command has to send that token on every request, the way it would send an API token:
 as `Authorization: Bearer <token>`, as `Authorization: <scheme> <token>` with another
@@ -56,7 +69,7 @@ When a tool reads its URL, user name or token from environment variables, set th
 `--env`:
 
 ```sh
-ssoxy-cookies run https://app.example.org --browser chrome --env 'APP_TOKEN={token}' --env 'APP_URL={url}' -- some-mcp-server
+ssoxy-cookies run https://app.example.org --mcp --browser chrome --env 'APP_TOKEN={token}' --env 'APP_URL={url}' -- some-mcp-server
 ```
 
 `{token}` can also sit inside a longer value, such as a variable of extra headers. ssoxy
@@ -84,32 +97,55 @@ instead, in the same forms. ssoxy accepts it there, never sends it on, and passe
 `GRAFANA_SERVICE_ACCOUNT_TOKEN`:
 
 ```sh
-ssoxy-cookies run https://grafana.example.org --browser chrome --env 'GRAFANA_URL={url}' --env 'GRAFANA_EXTRA_HEADERS={"Proxy-Authorization":"Bearer {token}"}' -- mcp-grafana
+ssoxy-cookies run https://grafana.example.org --mcp --browser chrome --env 'GRAFANA_URL={url}' --env 'GRAFANA_EXTRA_HEADERS={"Proxy-Authorization":"Bearer {token}"}' -- mcp-grafana
 ```
 
 A command that can't add a header can use ssoxy as its HTTP proxy. In an `--env` value, `{proxy}`
 becomes `http://ssoxy:<token>@127.0.0.1:<port>`, and the command's HTTP client sends the token in
-`Proxy-Authorization` by itself. Give the command `http://ssoxy.invalid` as the site's URL,
-followed by the site's path as with `{url}`: ssoxy sends the request on to the site over HTTPS with
-your session. `.invalid` names don't resolve, so a command that skips its proxy fails at the DNS
-lookup and sends nothing, unless your resolver answers for them anyway: a search domain with a
-wildcard record, or a resolver that rewrites NXDOMAIN answers. ssoxy answers only for that name, and
-can't tunnel `https://` URLs, since it couldn't add your cookies there. The Argo CD MCP server,
-with its own token in `ARGOCD_API_TOKEN`:
+`Proxy-Authorization` by itself. Give the command `http://ssoxy.invalid` as the site's URL, followed
+by the site's path as with `{url}`: ssoxy sends the request on to the site over HTTPS with your
+session. `.invalid` names don't resolve, so a command that skips its proxy fails at the DNS lookup
+and sends nothing, unless your resolver answers for them anyway: a search domain with a wildcard
+record, or a resolver that rewrites NXDOMAIN answers. ssoxy answers only for that name over plain
+HTTP. A request there with `Sec-Fetch-Site` gets `403`, and one whose `User-Agent` names a browser
+counts as a page's: an expired session doesn't open the login page or read Chromium's cookies again,
+and `ssoxy-ui` sends it without your session. Tools that imitate a browser (got-scraping, impit,
+yt-dlp, curl_cffi) can land in any of these, depending on the fingerprint they pick, so check what
+yours sends. The Argo CD MCP server, with its own token in `ARGOCD_API_TOKEN`:
 
 ```sh
-ssoxy-cookies run https://argocd.example.org --browser chrome --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
+ssoxy-cookies run https://argocd.example.org --mcp --browser chrome --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
 ```
 
-ssoxy sets `http_proxy` to the same value, or `HTTP_PROXY` for `http_proxy={proxy}`, unless
-`--env` sets it too: curl, Python and Node.js prefer the lowercase name and Go the uppercase one,
-so a proxy your shell sets in the other spelling would get the command's requests, its own token
-included, in plain text. Clear `NO_PROXY` and `no_proxy` so an inherited `*` doesn't send the
-command around ssoxy. Node.js's `fetch` needs `NODE_USE_ENV_PROXY=1`, from v22.21.0 and v24.0.0
-on; older versions ignore proxy variables, so their requests fail at the DNS lookup. .NET sends a
-proxy's password only when asked, and ssoxy asks. `kubectl` and `gh` send their token only over
-HTTPS, so they can't use either way. See [ADR 0013](docs/adr/0013-proxy-authorization.md) for
-which tools take which way.
+A command that needs the site's own `https://` URL, such as a scraper or a browser, can take
+`{proxy}` as its HTTPS proxy. ssoxy answers its `CONNECT` to the site's host itself, with a
+certificate from a CA it makes for the run, and sends each request on with your session; a `CONNECT`
+to any other host, and `http://` to any host but ssoxy's own names (`{url}` and `ssoxy.invalid`), go
+through without it. The command has to trust that CA: `{ca}` becomes the path of its certificate, in
+an argument or an `--env` value, such as `NODE_EXTRA_CA_CERTS={ca}` for Node.js. ssoxy drops the
+CA's key once it has signed the site's certificate, and a name constraint limits the CA to the
+site's host and its subdomains. Another site's page never gets the session through the tunnel, and a
+browser that uses `{proxy}` must leave `ssoxy.invalid` out of it: see
+[SECURITY.md](SECURITY.md#https-through-the-proxy) and the recipes in
+[docs/scrapers.md](docs/scrapers.md). curl on Windows checks revocation, which a CA made for the run
+can't answer, so it needs `--ssl-revoke-best-effort`; other builds ignore it:
+
+```sh
+ssoxy-cookies run https://en.wikipedia.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --ssl-revoke-best-effort --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
+```
+
+[docs/scrapers.md](docs/scrapers.md) has tested recipes for Python, Node.js, Scrapy, Playwright,
+Crawlee and open-source Apify actors.
+
+ssoxy sets `http_proxy` to the same value, or `HTTP_PROXY` for `http_proxy={proxy}`, and the same
+for `HTTPS_PROXY`, unless `--env` sets it too: curl, Python and Node.js prefer the lowercase name
+and Go the uppercase one, so a proxy your shell sets in the other spelling would get the command's
+requests, its own token included, in plain text. Clear `NO_PROXY` and `no_proxy` so an inherited `*`
+doesn't send the command around ssoxy. Node.js's `fetch` needs `NODE_USE_ENV_PROXY=1`, from v22.21.0
+and v24.0.0 on; older versions ignore proxy variables, so their requests fail at the DNS lookup.
+.NET sends a proxy's password only when asked, and ssoxy asks. `kubectl` and `gh` send their token
+only over HTTPS, so they can't use either way. See [ADR 0013](docs/adr/0013-proxy-authorization.md)
+for which tools take which way.
 
 ssoxy stops before it starts the command, with an error that says what to do, when:
 
@@ -174,7 +210,7 @@ Put ssoxy in front of the server's command in the host's configuration:
     "app": {
       "command": "ssoxy-cookies",
       "args": [
-        "run", "https://app.example.org", "--browser", "chrome", "--env", "APP_TOKEN={token}", "--",
+        "run", "https://app.example.org", "--mcp", "--browser", "chrome", "--env", "APP_TOKEN={token}", "--",
         "mise", "x", "npm:some-mcp-server", "--",
         "some-mcp-server", "--url", "{url}"
       ]
@@ -223,17 +259,48 @@ on stdio that sends every message on to the remote one, with your session attach
 ```
 
 It takes the method's own flags, as `run` does, with no command and no token. When your session
-expires, the call fails with an error that says to log in, and ssoxy opens the login page and asks
-you to sign in. Once ssoxy sees your new login (right away when you click Continue in its dialog,
-otherwise [how soon](#how-it-works) depends on the method), the next call works. It
-speaks MCP's Streamable HTTP transport, in the versions with sessions (2025-03-26 to 2025-11-25) and
-in stateless 2026-07-28, and starts a new MCP session when the server drops one. It does not speak
+expires, the call fails with an error that asks the host to open ssoxy's sign-in page, which takes
+you through logging in to the site. A host that shows such pages (MCP's URL elicitation) shows it
+for a tool call, a prompt or a resource. For anything else, such as a start while you're signed
+out, and for any other host, ssoxy asks you to sign in itself, as for `run`. Claude Code 2.1.334
+shows the page only for a tool call, so ssoxy's dialog is what you see when it starts the server
+signed out. The page answers only browsers running as you, on the same side of WSL as ssoxy. Once
+ssoxy sees your new login (right away when you click Continue in its dialog, otherwise
+[how soon](#how-it-works) depends on the method), the next call works. A server that starts while
+you're signed out starts anyway, and lists its tools once you've signed in. It speaks MCP's
+Streamable HTTP transport, in the versions with sessions (2025-03-26 to 2025-11-25) and in stateless
+2026-07-28, and starts a new MCP session when the server drops one. It does not speak
 the deprecated HTTP+SSE transport. Every method has `mcp` except `ssoxy-ui`, which can only make GET
 requests. With `ssoxy-browser`, streamed answers such as progress notifications reach the host only
 when the call ends, and the server cannot send anything between calls. A server on a 2025 version
 that asks the host something during a call (sampling, elicitation, its roots) never gets the answer
 there, so the call fails after the browser's 5 minute limit. See
 [ADR 0010](docs/adr/0010-remote-mcp-servers.md).
+
+### Remote MCP servers over HTTP
+
+`serve` hands a host the same remote server as a URL on `127.0.0.1`, so the host's own sign-in
+replaces ssoxy's dialogs and notifications:
+
+```sh
+ssoxy-cookies serve https://app.example.org/mcp --port 8931 --browser chrome
+```
+
+Add `http://127.0.0.1:8931/mcp` to the host as a Streamable HTTP server, for example with
+`claude mcp add --transport http app http://127.0.0.1:8931/mcp`. While you're signed out, the host
+shows the server as needing authentication. Its sign-in opens ssoxy's page, which opens the site's
+login in the browser ssoxy reads, waits until ssoxy finds your session, and asks you to let the host
+in. When the session ends at the site, the host asks you to sign in again. `serve` runs until you
+stop it, and only programs running as you can connect to it ([SECURITY.md](SECURITY.md#serve)),
+so run the host on the same side of WSL as `serve`: ssoxy refuses a connection from the other side.
+Hosts stay signed in when `serve` restarts. MCPProxy can connect to `serve`
+([docs/mcpproxy.md](docs/mcpproxy.md#a-remote-server-over-http)), and will start it too once
+[smart-mcp-proxy/mcpproxy-go#2136](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136) is
+released.
+<!-- TODO: say "MCPProxy can start `serve` for you" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 is merged and released, and name that version. -->
+
+`ssoxy-cookies` and `ssoxy-devtools` have `serve`. See
+[ADR 0014](docs/adr/0014-serve-over-http.md).
 
 ### Dialogs
 
@@ -258,8 +325,8 @@ sign in:
   says. One dialog per site, however many ssoxy processes need it. In a terminal, the requests of
   the process that shows the dialog wait for it and go on once Continue finds your session, so the
   command carries on. Under an MCP host, or in another ssoxy process, a request gets a `401` at once
-  that says to sign in as the dialog asks. An [`mcp`](#remote-mcp-servers) server that starts signed out notifies you instead: an MCP
-  host stops a server whose start fails, which would close the dialog as it opens.
+  that says to sign in as the dialog asks. For an [`mcp`](#remote-mcp-servers) server whose host
+  shows ssoxy's sign-in page, the host guides the sign-in for a tool call instead.
 
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
 to run a screen method unattended. They are off when `CI` is set, unless you pass `--ask always`, and
@@ -291,6 +358,31 @@ and Linux through your desktop's notification service. On macOS, dismiss a notif
 than click it while `ssoxy-ui` or `ssoxy-capture` runs: clicking opens Script Editor, and ssoxy
 stops rather than type into it. See [ADR 0008](docs/adr/0008-notifications.md).
 
+## Web tools for agents
+
+`ssoxy-webtools` is an MCP server with five tools that load pages in a real browser: web search,
+a page as Markdown, a website's own search, product search across Mercado Livre, Amazon Brazil,
+AliExpress and Google Shopping, and cashback rates from CompareMania. No API key, no sign-up:
+
+```json
+{
+  "mcpServers": {
+    "web": {
+      "command": "mise",
+      "args": ["x", "packslip:github.com/felipecrs/ssoxy/ssoxy-webtools", "--", "ssoxy-webtools", "mcp"]
+    }
+  }
+}
+```
+
+It loads pages in ssoxy's own profile of your browser, without a window, and in your running
+browser for sites that turn an automated browser away, such as Google, once you turn on remote
+debugging or allow the site in the ssoxy extension. ssoxy does not hide that its browser is
+automated and never solves a captcha: when one shows in your browser, the agent's host can ask
+you to answer it in that tab, and otherwise the agent gets what happened and what to do. Each site is a few lines of JSON, and you
+can add your own or one someone shared with `ssoxy-webtools add`. See [docs/webtools.md](docs/webtools.md) and
+[ADR 0017](docs/adr/0017-web-tools.md).
+
 ## Use it with a CLI
 
 For a command-line tool you type yourself, a shim saves you the `run` line: it is a command of the
@@ -301,9 +393,12 @@ ssoxy-extension shim add teamcity https://teamcity.example.org \
   --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1
 ```
 
-`shim add` takes the arguments of a `run`, without the command, and saves them under the name. It
-puts a `teamcity` that starts `ssoxy-extension` in ssoxy's shim directory. Add that directory to
-`PATH` ahead of the real tool, once: `shim add` prints the line for your shell. From then on,
+`shim add` takes the arguments of a `run`, without the command, and saves the ones you type as a new
+site `teamcity` in your [config file](#configuration), with `"shim": true`; a `browser` at the top
+of the file stays there. For a site the file has already, `shim add teamcity` alone makes it a
+shim, and you change the site by editing the file. It puts a `teamcity` that starts `ssoxy-extension` in
+ssoxy's shim directory. Add that directory to `PATH` ahead of the real tool, once: `shim add` prints
+the line for your shell. From then on,
 `teamcity run list` runs that `run` with the real `teamcity`, found further down `PATH`, and passes
 what you type after `teamcity` as you typed it. After `--`, give the command when it is not the
 name, such as `-- mise x github:JetBrains/teamcity-cli -- teamcity` to have mise fetch it.
@@ -317,8 +412,10 @@ with a Chromium-based browser, on Windows only while it is closed and on macOS o
 Allow, see [Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`.
 The others ask you or take the keyboard on every run, so they can't make shims.
 
-- `shim list` shows what each shim runs and what stops it from working; `shim remove <name>`
-  removes one, and `shim sync` points them all at ssoxy again, for instance after moving it.
+- `shim list` shows what each shim runs and what stops it from working, and `shim remove <name>`
+  removes one (the site stays). `shim sync` makes the shims the config file asks for and removes
+  the others: run it once per method binary on a new machine whose config file came with your
+  dotfiles, or after moving ssoxy.
 - `SSOXY_SHIM_BYPASS=1 teamcity ...` runs the real tool without ssoxy, for another server or your own
   token.
 - A shim prints only errors and what needs you; `SSOXY_QUIET=0` shows when it reads your session
@@ -326,6 +423,64 @@ The others ask you or take the keyboard on every run, so they can't make shims.
 
 Tested lines: [TeamCity](docs/cli/teamcity.md), [Grafana](docs/cli/grafanactl.md) and
 [Vault](docs/cli/vault.md). See [ADR 0012](docs/adr/0012-cli-shims.md).
+
+## Configuration
+
+Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every OS
+(`%USERPROFILE%\.config\ssoxy\config.jsonc` on Windows), and use the name where the URL went:
+
+```jsonc
+{
+  "$schema": "https://raw.githubusercontent.com/felipecrs/ssoxy/master/schema/config.schema.json",
+  // Defaults for every site.
+  "method": "cookies",
+  "browser": "brave",
+  "sites": {
+    // ssoxy-cookies mcp app, in an MCP host's config
+    "app": {
+      "url": "https://app.example.org/mcp",
+      "login-url": "https://app.example.org"
+    },
+    // the teamcity shim, and ssoxy-extension run teamcity -- teamcity run list, which runs the real
+    // teamcity: its shim steps aside inside a run of its own site
+    "teamcity": {
+      "url": "https://teamcity.example.org",
+      "method": "extension",
+      "env": {"TEAMCITY_TOKEN": "{token}", "TEAMCITY_URL": "{url}", "TC_INSECURE_SKIP_WARN": "1"},
+      "shim": true
+    }
+  }
+}
+```
+
+- A site's keys are the flags of the same name: `login-url` is `--login-url`, `env` holds one
+  `--env` per variable, and `profile`, `devtools` or `port` go to the commands that take them.
+  `run`, `mcp` and `cookies` take a site's name in place of its URL, and so does a shim.
+- `env` takes the placeholders `--env` takes: `{token}`, `{url}`, `{proxy}` and `{ca}`. Keep a tool's own
+  token out of the file, which may end up in a public repository; the tool still reads it from its
+  config or your environment.
+- A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`; a
+  variable you set with `--env` replaces the site's of that name. A site's own value wins over the
+  defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`.
+- `method` names the binary that runs the site (`extension` for `ssoxy-extension`); the others
+  refuse it. `command` is what `run <site>` runs when no `--` follows, by default the site's name.
+  Its program is a name on `PATH`, a full path, or a path under `~/`; ssoxy refuses another
+  relative path, which would run a different program in each directory you call it from.
+  `SSOXY_CONFIG` and `SSOXY_HOME` must be full paths too.
+- It is JSON with comments and trailing commas. Editors check it against the schema `$schema`
+  names. ssoxy stops at a wrong value and says where, and skips a key it doesn't know with a
+  warning (a quiet shim keeps it to itself): on another machine, a newer ssoxy may have added it.
+- It can be a link into your dotfiles repository. ssoxy writes it only for `shim add` and
+  `shim remove`, changes only the member they add or remove, keeps your comments and layout, and
+  writes through the link. A link to nothing, such as a repository you haven't cloned yet, stops
+  ssoxy with an error instead of passing for an empty file. Nothing in it is tied to one machine;
+  `shim sync` makes the shims on a new one. On Windows a symbolic link needs Developer Mode; without it, link the folder with a
+  junction (`mklink /J %USERPROFILE%\.config\ssoxy <repository>\ssoxy`) or set `SSOXY_CONFIG` to
+  the file in your repository.
+- `XDG_CONFIG_HOME` moves it to `$XDG_CONFIG_HOME/ssoxy/config.jsonc`, and `SSOXY_CONFIG` names
+  another file.
+
+See [ADR 0015](docs/adr/0015-config-file.md).
 
 ## How it works
 
@@ -421,9 +576,15 @@ the proxy; see [Remote MCP servers](#remote-mcp-servers).
 
 ssoxy defends against callers that do not share your access:
 
-- Web pages open in your browser could try to reach the proxy (CSRF, DNS rebinding). ssoxy
-  accepts only a loopback `Host` and rejects any request that carries a browser `Origin` or
-  `Sec-Fetch-Site` header.
+- Web pages open in your browser could try to reach the proxy (CSRF, DNS rebinding). At ssoxy's own
+  names, a loopback `Host` or `ssoxy.invalid` as the command's proxy, ssoxy rejects any request that
+  carries a browser `Origin` or `Sec-Fetch-Site` header, except on `mcp`'s own sign-in page, which
+  has its own checks ([SECURITY.md](SECURITY.md#serve)), and it refuses a request for any other host
+  unless it comes through `{proxy}` with the token. Inside the HTTPS tunnel to the site, those
+  headers decide whether a request gets your session, and an `http://` request through `{proxy}` to
+  another host goes out as it came, without your session, except to a loopback, private or other
+  special-use address, which ssoxy refuses. A request another site's page sent never opens the login
+  page or notifies ([SECURITY.md](SECURITY.md#https-through-the-proxy)).
 - Other programs and users on the same machine can reach `127.0.0.1` too, so every request
   must carry the random token ssoxy put in place of `{token}`. ssoxy removes it before
   forwarding. With `--allow-anonymous`, a request with no token at all goes to the site
@@ -589,6 +750,7 @@ For several, list each one in a `mise.toml`:
 "packslip:github.com/felipecrs/ssoxy/ssoxy-extension" = "latest"
 "packslip:github.com/felipecrs/ssoxy/ssoxy-ui" = "latest"
 "packslip:github.com/felipecrs/ssoxy/ssoxy-capture" = "latest"
+"packslip:github.com/felipecrs/ssoxy/ssoxy-webtools" = "latest"
 ```
 
 `latest` skips a release for its first 24 hours (mise's `minimum_release_age`). To install a newer
@@ -612,8 +774,8 @@ With Cargo, from source, name the method's crate:
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
 
-On Windows ARM64 the `ring` crate also needs clang on `PATH`
-([ring's build notes](https://github.com/briansmith/ring/blob/main/BUILDING.md)). The LLVM installer
+On Windows ARM64 the `aws-lc-sys` crate also needs clang on `PATH`
+([aws-lc-rs's Windows requirements](https://aws.github.io/aws-lc-rs/requirements/windows.html)). The LLVM installer
 puts it in `C:\Program Files\LLVM\bin`, which is where CI's ARM64 builds find it.
 
 On a company machine (no administrator rights, managed browsers, security software, a proxy), see
@@ -701,7 +863,7 @@ so it works while the browser is open, including Chrome and Edge on Windows, who
 4. Run your command as with any other method:
 
    ```sh
-   ssoxy-extension run https://app.example.org --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
+   ssoxy-extension run https://app.example.org --mcp --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
    ```
 
 The popup says whether ssoxy is connected. Only one browser profile can serve ssoxy at a time. When

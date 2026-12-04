@@ -126,6 +126,80 @@ fn csrf_headers(req: &Request<Incoming>) -> serde_json::Value {
 }
 
 /// The fake TeamCity's token for `session`: a UUID, as TeamCity's is, ending in the session's bytes.
+/// `serve` for `site`'s `/mcp`, signed in, keeping its state in `state`, on a runtime of its own;
+/// and the address of its sign-in page for a host named "Test host" whose redirect is `redirect`,
+/// with `state=st-1`. For the real-browser tests of the page.
+pub fn serve_sign_in_page(site: &str, state: &std::path::Path, redirect: &str) -> String {
+    use base64::Engine;
+    let args = crate::serve::ServeArgs {
+        url: format!("{site}/mcp").parse().unwrap(),
+        port: 0,
+        login_url: None,
+        state_dir: Some(state.to_owned()),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let signed_in = Arc::new(Login(AtomicBool::new(true), AtomicUsize::new(0)));
+            tx.send(crate::serve::start(args, signed_in).await.unwrap())
+                .unwrap();
+            std::future::pending::<()>().await
+        });
+    });
+    let base = format!("http://127.0.0.1:{}", rx.recv().unwrap());
+    // A client_id as /register makes it: the registration itself.
+    let registration = serde_json::json!({ "name": "Test host", "redirect_uris": [redirect] });
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let client_id = format!("ssoxy-registered.{}", b64.encode(registration.to_string()));
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("response_type", "code"),
+            ("client_id", &client_id),
+            ("redirect_uri", redirect),
+            // RFC 7636 appendix B.
+            (
+                "code_challenge",
+                "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            ),
+            ("code_challenge_method", "S256"),
+            ("state", "st-1"),
+        ])
+        .finish();
+    format!("{base}/authorize?{query}")
+}
+
+/// A host's redirect on loopback: its URL, and the request line of the first request it gets. A
+/// browser may open a connection it sends nothing on (a preconnect) and close it, so a connection
+/// counts only once a whole request line arrives on it.
+pub fn redirect_listener() -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead, Write};
+    let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let redirect = format!("http://{}/callback", host.local_addr().unwrap());
+    let (got, arrived) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for conn in host.incoming() {
+            let Ok(mut conn) = conn else { continue };
+            // A preconnect may also stay open, idle, while the request comes on another one.
+            let reader = conn.try_clone().unwrap();
+            let got = got.clone();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                if std::io::BufReader::new(reader).read_line(&mut line).is_ok()
+                    && line.ends_with('\n')
+                {
+                    let _ = conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\ndone");
+                    let _ = got.send(line.trim_end().to_owned());
+                }
+            });
+        }
+    });
+    (redirect, arrived)
+}
+
 pub fn tc_token(session: &str) -> String {
     let hex: String = session.bytes().map(|b| format!("{b:02x}")).collect();
     format!("00000000-0000-4000-8000-{hex:0>12.12}")
@@ -462,8 +536,9 @@ async fn serve(
 ///
 /// [`FakeMcp::log`] records what it saw: `initialize s1`, `refused initialize`, `GET s1`,
 /// `resumed s1`, `DELETE s2`, `404 s1`, `early s1`, `notified <method>`, `answered <id>`,
-/// `listed tools`, `started wait`, `closed wait`, and `stray <method>` for a 2025-11-25 POST
-/// without the session or version.
+/// `listed tools`, `started wait`, `closed wait`, `stray <method>` for a 2025-11-25 POST
+/// without the session or version, and `got ssoxy-sign-in` for a request carrying ssoxy's own
+/// header, which the proxy must keep from the site.
 pub struct FakeMcp {
     pub port: u16,
     state: McpShared,
@@ -487,6 +562,8 @@ struct McpState {
     /// How many new sessions to refuse, and whether the next one is slow (`forget`).
     refuse: u64,
     slow: bool,
+    /// Every request gets a 401, as from a site that ended the browser's session.
+    out: bool,
 }
 
 impl FakeMcp {
@@ -496,6 +573,16 @@ impl FakeMcp {
 
     pub fn log(&self) -> Vec<String> {
         self.state.lock().unwrap().log.clone()
+    }
+
+    /// Refuse the next `n` new sessions with a 503.
+    pub fn refuse(&self, n: u64) {
+        self.state.lock().unwrap().refuse = n;
+    }
+
+    /// Answer every request 401 while `out` is set, as a site that ended the session does.
+    pub fn sign_out(&self, out: bool) {
+        self.state.lock().unwrap().out = out;
     }
 }
 
@@ -608,6 +695,9 @@ async fn mcp(
 ) -> Result<Response<McpBody>, std::convert::Infallible> {
     use serde_json::{Value, json};
     let log = |line: String| state.lock().unwrap().log.push(line);
+    if req.headers().contains_key("ssoxy-sign-in") {
+        log("got ssoxy-sign-in".into());
+    }
     let path = req.uri().path().to_owned();
     if !matches!(
         path.as_str(),
@@ -618,7 +708,9 @@ async fn mcp(
     if path == "/flaky/mcp" && !std::mem::replace(&mut state.lock().unwrap().flaky, true) {
         return Ok(reply(401, "text/plain", "log in"));
     }
-    if !h(&req, header::COOKIE).contains(&format!("sid={SESSION_VALUE}")) {
+    if state.lock().unwrap().out
+        || !h(&req, header::COOKIE).contains(&format!("sid={SESSION_VALUE}"))
+    {
         return Ok(reply(401, "text/plain", "log in"));
     }
     let headers = req.headers().clone();
@@ -874,4 +966,27 @@ async fn mcp(
             reply(200, "application/json", e.to_string())
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::time::Duration;
+
+    #[test]
+    fn the_redirect_waits_past_connections_that_send_nothing() {
+        let (redirect, arrived) = super::redirect_listener();
+        let addr = redirect
+            .strip_prefix("http://")
+            .and_then(|r| r.strip_suffix("/callback"))
+            .unwrap();
+        // A preconnect closed unused, and one left open and idle.
+        drop(std::net::TcpStream::connect(addr).unwrap());
+        let _idle = std::net::TcpStream::connect(addr).unwrap();
+        let mut real = std::net::TcpStream::connect(addr).unwrap();
+        real.write_all(b"GET /callback?code=c HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let line = arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(line, "GET /callback?code=c HTTP/1.1");
+    }
 }

@@ -438,9 +438,12 @@ fn e2e(test_args: &[String]) -> Result<i32> {
             && sha256(&linux, &chrome)? == consts::CHROME_MSI_SHA256;
         if !cached_ok {
             let partial = format!("{chrome}.partial");
+            // dl.google.com sometimes resets the HTTP/2 stream mid-download (curl exit 92), which
+            // plain --retry does not count as transient. curl truncates the file before each retry.
             linux
                 .cmd("curl")
                 .args(["--fail", "--location", "--silent", "--show-error"])
+                .args(["--retry", "5", "--retry-all-errors"])
                 .args(["--output", &partial, consts::CHROME_MSI_URL])
                 .run()?;
             let got = sha256(&linux, &partial)?;

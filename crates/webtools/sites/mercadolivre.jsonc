@@ -1,0 +1,40 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  // Mercado Livre sends every browser without its session to account-verification.
+  "challenges": { "signin": { "paths": ["account-verification"] } },
+  "sites": [
+    {
+      "id": "mercadolivre",
+      "name": "Mercado Livre",
+      "kind": "shop",
+      "currency": "BRL",
+      "decimal": ",",
+      "units": { "mil": 1000, "mi": 1000000 },
+      "url": "https://lista.mercadolivre.com.br/{query:slug}",
+      // Its listings and product pages are on other hosts of the domain.
+      "session": ["*.mercadolivre.com.br"],
+      "wait": ".poly-card, .ui-search-result, .ui-search-rescue",
+      "scroll": 1,
+      "items": ".poly-card, .ui-search-result__wrapper",
+      "fields": {
+        "title": ".poly-component__title, .ui-search-item__title",
+        "url": { "select": "a.poly-component__title, a.ui-search-link, h3 a", "attr": "href" },
+        // The amount from its whole and cents parts ("1.274" and "15"); whole reais have no cents.
+        "price": [
+          { "template": "{.poly-price__current .andes-money-amount__fraction},{.poly-price__current .andes-money-amount__cents}" },
+          ".poly-price__current .andes-money-amount__fraction"
+        ],
+        "original_price": [
+          { "template": "{.andes-money-amount--previous .andes-money-amount__fraction},{.andes-money-amount--previous .andes-money-amount__cents}" },
+          ".andes-money-amount--previous .andes-money-amount__fraction"
+        ],
+        "seller": { "select": ".poly-component__seller", "matches": "^(?:Por )?(.+)$" },
+        "rating": ".poly-reviews__rating",
+        "reviews": ".poly-reviews__total",
+        "shipping": ".poly-component__shipping",
+        "installments": ".poly-price__installments",
+        "sponsored": { "select": ".poly-component__ads-promotions", "matches": "Patrocinado" }
+      }
+    }
+  ]
+}

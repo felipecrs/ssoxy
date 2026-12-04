@@ -1,6 +1,8 @@
 //! The native messaging host. The browser starts it when the extension connects and stops it when
 //! the extension disconnects. It sends the extension `{ready}` once it listens, or `{error}` when it
 //! cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
+//! A request from ssoxy-webtools adds `read`, and the extension answers with the page it read in a
+//! background tab.
 use crate::{encode, frame_len};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -21,6 +23,8 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
 /// How long a request waits for the extension before the host answers with an error.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
+/// The same for a page read in a background tab: the extension waits up to 25 s for it to load.
+const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
 
 const ALREADY_SERVED: &str = "another browser or browser profile is already serving ssoxy (or \
     another program holds its endpoint). Only one can at a time: close the other one, then click \
@@ -118,16 +122,23 @@ async fn relay(
 }
 
 async fn ask(body: &[u8], id: u64, pending: &Pending, out: &mpsc::Sender<Value>) -> Value {
-    let url = serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|v| Some(v.get("url")?.as_str()?.to_owned()));
-    let Some(url) = url else {
+    let request = serde_json::from_slice::<Value>(body).unwrap_or_default();
+    let Some(url) = request.get("url").and_then(Value::as_str) else {
         return json!({ "error": "the request has no url" });
+    };
+    let mut message = json!({ "id": id, "url": url });
+    // ssoxy-webtools asks for the page itself, which takes as long as a page takes to load.
+    let wait = match request.get("read").filter(|r| r.is_object()) {
+        Some(read) => {
+            message["read"] = read.clone();
+            PAGE_TIMEOUT
+        }
+        None => ANSWER_TIMEOUT,
     };
     let (answer, answered) = oneshot::channel();
     pending.lock().unwrap().insert(id, answer);
-    if out.send(json!({ "id": id, "url": url })).await.is_ok()
-        && let Ok(Ok(answer)) = timeout(ANSWER_TIMEOUT, answered).await
+    if out.send(message).await.is_ok()
+        && let Ok(Ok(answer)) = timeout(wait, answered).await
     {
         return answer;
     }

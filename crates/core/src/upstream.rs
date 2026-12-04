@@ -30,11 +30,11 @@ use url::Url;
 pub type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 pub type RespBody = BoxBody<Bytes, BoxErr>;
 
-/// A reqwest client builder with rustls' ring provider installed, which reqwest needs before it
+/// A reqwest client builder with rustls' aws-lc-rs provider installed, which reqwest needs before it
 /// builds any client (see the note on `rustls` in Cargo.toml).
 pub fn http_client() -> reqwest::ClientBuilder {
     // Fails only if a provider is installed already, which can only be this one.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let builder = reqwest::Client::builder();
     // The Windows and macOS system proxy, with the bypass rules reqwest's `system-proxy` skips.
     // TODO: remove once the hyper-util that reqwest uses has https://github.com/hyperium/hyper-util/pull/349 (macOS bypass list), https://github.com/hyperium/hyper-util/pull/280 (Windows `<local>` and loopback, keeping 0.1.21's `10.*` wildcards), macOS simple host names and loopback, Windows' per-protocol `ProxyServer` (one upstream issue drafted for these three), and `ALL_PROXY` over the system proxy (another upstream issue drafted); the owner files both.
@@ -99,6 +99,31 @@ pub trait Upstream: Send + Sync + 'static {
     fn reread(&self) -> impl Future<Output = Refresh> + Send {
         async { Refresh::Renewed }
     }
+
+    /// The least time between two reads of the session ([`CookieSource::reread_after`]): more than
+    /// [`REREAD_AFTER`] where a read costs the user something.
+    fn reread_after(&self) -> Duration {
+        REREAD_AFTER
+    }
+
+    /// Whether a read of the session shows and starts nothing ([`CookieSource::reads_silently`]).
+    fn reads_silently(&self) -> bool {
+        false
+    }
+
+    /// Whether [`send`](Self::send) opens no window or dialog and needs no screen. An HTTP request
+    /// is such; so is a live browser's `fetch`, though it may open a background tab on the site in
+    /// that browser and, once a run, notify that the browser needs a restart. Only such an
+    /// upstream gets a request a page sent with the session.
+    fn sends_silently(&self) -> bool {
+        true
+    }
+
+    /// How many times [`refresh`](Self::refresh) and [`reread`](Self::reread) have read the
+    /// session, to tell a read from an outcome they reused.
+    fn reads(&self) -> u64 {
+        0
+    }
 }
 
 /// What [`Upstream::refresh`] found, which decides what the proxy does about an expired session.
@@ -112,7 +137,8 @@ pub enum Refresh {
     /// next one in `.0`: a login since then shows only from that read on.
     Stale(Duration),
     /// Reading it failed for another reason (a locked keychain, a dialog to allow, a browser to
-    /// quit), which the login page would not fix. Holds the error's first line, which names the fix.
+    /// quit), which the login page would not fix. Holds the error's first line, which names the
+    /// fix.
     Failed(String),
     /// The read needed the screen and the user said no ([`Declined`]); holds why.
     Declined(String),
@@ -130,12 +156,14 @@ pub struct CookieReplayUpstream {
     source: Arc<dyn CookieSource>,
     /// Single-flight gate for [`refresh`](Self::refresh): the time and outcome of the last one.
     last_refresh: Arc<tokio::sync::Mutex<Option<(Instant, Refresh)>>>,
-    /// The cookies the source gave last. A read after the user signed in must find others.
-    seen: Arc<Mutex<Vec<Cookie>>>,
+    /// What the source gave last.
+    seen: Arc<Mutex<Seen>>,
     /// Where the sign-in lock is: `--state-dir`, or the cache dir.
     state_dir: Option<PathBuf>,
     /// `--quiet`: a read that works prints nothing.
     quiet: bool,
+    /// How many reads [`Self::read`] has started.
+    reads: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl CookieReplayUpstream {
@@ -156,13 +184,17 @@ impl CookieReplayUpstream {
         Ok(Self {
             target,
             target_origin,
-            seen: Arc::new(Mutex::new(seed.clone())),
+            seen: Arc::new(Mutex::new(Seen {
+                cookies: seed.clone(),
+                failure: None,
+            })),
             jar: Arc::new(Mutex::new(Jar::new(seed))),
             client,
             source,
             last_refresh: Arc::new(tokio::sync::Mutex::new(Some((Instant::now(), startup)))),
             state_dir: None,
             quiet: false,
+            reads: Default::default(),
         })
     }
 
@@ -304,6 +336,18 @@ impl Upstream for CookieReplayUpstream {
         let last = Arc::clone(&self.last_refresh).lock_owned().await;
         self.read(last, true).await
     }
+
+    fn reread_after(&self) -> Duration {
+        self.source.reread_after()
+    }
+
+    fn reads_silently(&self) -> bool {
+        self.source.reads_silently()
+    }
+
+    fn reads(&self) -> u64 {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl CookieReplayUpstream {
@@ -319,6 +363,7 @@ impl CookieReplayUpstream {
         // has. If the request that triggered it is cancelled mid-read (hyper drops the handler
         // once the client hangs up), the read still finishes, and the next caller waits for it and
         // reuses its real outcome instead of starting a second browser read and Allow dialog.
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (source, target) = (self.source.clone(), self.target.clone());
         let (jar, origin) = (self.jar.clone(), self.target_origin.clone());
         let (seen, quiet) = (self.seen.clone(), self.quiet);
@@ -347,6 +392,15 @@ pub(crate) fn streamed(resp: reqwest::Response) -> UpstreamResponse {
     }
 }
 
+/// What a [`CookieSource`] gave last.
+struct Seen {
+    /// The cookies of the last read that worked. A read after the user signed in must find others.
+    cookies: Vec<Cookie>,
+    /// Why the reads since then failed, printed once: a client that retries, or `serve`'s sign-in
+    /// page, reads every few seconds.
+    failure: Option<String>,
+}
+
 /// Reads the session from `source` again and reseeds `jar` with it. `seen` holds what the source
 /// gave last; with `new_only`, getting the same again counts as logged out. `quiet` says nothing
 /// when it works.
@@ -354,7 +408,7 @@ async fn read_session(
     source: Arc<dyn CookieSource>,
     target: Url,
     jar: &Mutex<Jar>,
-    seen: &Mutex<Vec<Cookie>>,
+    seen: &Mutex<Seen>,
     new_only: bool,
     origin: &str,
     quiet: bool,
@@ -362,11 +416,12 @@ async fn read_session(
     match tokio::task::spawn_blocking(move || source.load(&target)).await {
         Ok(Ok(found)) => {
             let mut seen = seen.lock().unwrap();
-            if new_only && found.cookies == *seen {
+            seen.failure = None;
+            if new_only && found.cookies == seen.cookies {
                 eprintln!("ssoxy: the browser still holds the session for {origin} that expired");
                 return Refresh::LoggedOut;
             }
-            seen.clone_from(&found.cookies);
+            seen.cookies.clone_from(&found.cookies);
             drop(seen);
             let n = found.cookies.len();
             jar.lock().unwrap().reseed(found.cookies);
@@ -379,7 +434,13 @@ async fn read_session(
             Refresh::Renewed
         }
         Ok(Err(e)) => {
-            eprintln!("ssoxy: could not re-read the session for {origin}: {e:#}");
+            let why = format!("could not re-read the session for {origin}: {e:#}");
+            let mut seen = seen.lock().unwrap();
+            if seen.failure.as_ref() != Some(&why) {
+                eprintln!("ssoxy: {why}");
+                seen.failure = Some(why);
+            }
+            drop(seen);
             if e.is::<NoCookies>() {
                 Refresh::LoggedOut
             } else if e.is::<Declined>() {
@@ -417,6 +478,9 @@ mod tests {
         let logged_out = upstream(|| NoCookies("log in".into()).into()).unwrap();
         forget_startup(&logged_out).await;
         assert_eq!(logged_out.refresh(Instant::now()).await, Refresh::LoggedOut);
+        // Kept, so the same failure on the next read is not printed again.
+        let failure = logged_out.seen.lock().unwrap().failure.clone();
+        assert!(failure.is_some_and(|f| f.ends_with(": log in")));
     }
 
     #[tokio::test]
