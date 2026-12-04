@@ -1445,7 +1445,7 @@ fn dump_to(
         "status": page.status,
         "via": via,
         "found": found,
-        "main_letters": crate::page::main_letters(&page.html),
+        "main_characters": crate::page::main_characters(&page.html),
         "refusal": verdict.as_ref().err().map(ToString::to_string),
     });
     let wrote = std::fs::create_dir_all(dir)
@@ -2588,7 +2588,7 @@ pub(crate) mod tests {
         assert_eq!(about["url"], "https://shop.test/s?q=x");
         assert_eq!(about["via"], "user");
         assert_eq!(about["found"], false);
-        assert_eq!(about["main_letters"], 6);
+        assert_eq!(about["main_characters"], 6);
         assert!(about["refusal"].as_str().unwrap().contains("slow down"));
     }
 

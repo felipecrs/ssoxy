@@ -1,12 +1,13 @@
 //! A page as the browser rendered it, and the ways a site turns an agent away.
 use url::Url;
 
-/// The letters of `main` or `article` text, forms left out, that make a page its own content.
+/// The characters (spaces aside) of `main` or `article` text, forms left out, that make a page its
+/// own content.
 const ARTICLE: usize = 200;
-/// The letters of `main` or `article` text that make a page its content even with a captcha's
-/// widget outside any form: a check's whole page says far less (Google's 1,069 letters, in
+/// The characters of `main` or `article` text that make a page its content even with a captcha's
+/// widget outside any form: a check's whole page says far less (Google's about 1,000, in
 /// tests/fixtures/google-sorry.html), and Mercado Livre's signed-in search, with a stray
-/// reCAPTCHA element, says 26,936.
+/// reCAPTCHA element, about 27,000.
 const PAGE: usize = 2_000;
 
 /// What a tab showed once the page had loaded.
@@ -236,18 +237,23 @@ fn readable(html: &str) -> dom_query::Document {
     doc
 }
 
-/// The letters of the outermost `main` and `article` elements of a [`readable`] page: nested
-/// ones are in their text already.
-fn letters(doc: &dom_query::Document) -> usize {
+/// The characters, spaces aside, of the outermost `main` and `article` elements of a
+/// [`readable`] page: nested ones are in their text already.
+fn characters(doc: &dom_query::Document) -> usize {
     (doc.select("main, article").nodes().iter())
         .filter(|n| !n.ancestors_it(None).any(|a| a.is("main, article")))
-        .map(|n| n.text().split_whitespace().map(str::len).sum::<usize>())
+        .map(|n| {
+            n.text()
+                .split_whitespace()
+                .map(|w| w.chars().count())
+                .sum::<usize>()
+        })
         .sum()
 }
 
-/// [`letters`] of `html`: how much main or article text the captcha test sees.
-pub(crate) fn main_letters(html: &str) -> usize {
-    letters(&readable(html))
+/// [`characters`] of `html`: how much main or article text the captcha test sees.
+pub(crate) fn main_characters(html: &str) -> usize {
+    characters(&readable(html))
 }
 
 impl Mark {
@@ -276,16 +282,19 @@ impl Mark {
         }
         let m = self.html.iter().find(|m| page.html.contains(m.as_str()))?;
         let doc = readable(&page.html);
-        let letters = letters(&doc);
-        if letters >= PAGE {
+        let chars = characters(&doc);
+        if chars >= PAGE {
             return None;
         }
-        let shown = || self.html.iter().find(|m| doc.html().contains(m.as_str()));
-        match letters < ARTICLE {
+        let shown = || {
+            let html = doc.html();
+            self.html.iter().find(|m| html.contains(m.as_str()))
+        };
+        match chars < ARTICLE {
             true => Some(m),
             false => shown(),
         }
-        .map(|m| format!("HTML {m:?} beside {letters} letters of main or article text"))
+        .map(|m| format!("HTML {m:?} beside {chars} characters of main or article text"))
     }
 
     fn add(&mut self, other: Mark) {
@@ -600,10 +609,10 @@ mod tests {
         assert_eq!(by(&sorry), "path \"/sorry/\"");
         assert_eq!(
             by(&cf),
-            "HTML \"cf-turnstile\\\"\" beside 0 letters of main or article text"
+            "HTML \"cf-turnstile\\\"\" beside 0 characters of main or article text"
         );
         assert!(check(&cf, false).unwrap_err().to_string().contains(
-            "(https://shop.test/, by its HTML \"cf-turnstile\\\"\" beside 0 letters of main or \
+            "(https://shop.test/, by its HTML \"cf-turnstile\\\"\" beside 0 characters of main or \
              article text)"
         ));
         // Google's own challenge page, read by its widget alone.
@@ -611,7 +620,7 @@ mod tests {
         let google = page("https://shop.test/check", sorry_html);
         assert_eq!(
             by(&google),
-            "HTML \"g-recaptcha\\\"\" beside 0 letters of main or article text"
+            "HTML \"g-recaptcha\\\"\" beside 0 characters of main or article text"
         );
         assert!(matches!(check(&ddg, false), Err(Refusal::Challenge { .. })));
         assert!(matches!(check(&cf, false), Err(Refusal::Challenge { .. })));
@@ -684,6 +693,12 @@ mod tests {
             ),
             Ok(())
         );
+        // Characters, not bytes: 1,500 accented letters are 3,000 bytes of UTF-8, still too short.
+        let accents = format!(
+            "<main><p>{}</p><div class=\"g-recaptcha\"></div></main>",
+            "é".repeat(1_500)
+        );
+        assert!(check(&page("https://blog.test/bread", &accents), false).is_err());
         // Nested `main` and `article` count their text once: half the post is too short.
         let half = text.split_inclusive(". ").take(2).collect::<String>();
         let nested = format!(

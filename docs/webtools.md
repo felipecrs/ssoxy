@@ -168,7 +168,7 @@ To see what ssoxy judged when a refusal looks wrong, set `SSOXY_WEBTOOLS_DUMP` t
 page that ends refused, or without what the tool looked for, is written there as it was read:
 `<time>-<n>-<host>.html` with its HTML, and a `.json` beside it with the URL, title, HTTP status,
 the browser that loaded it (`dedicated` or `user`), whether the site's reader found anything,
-the letters of main or article text the captcha test counted, and the refusal. A page from a
+the characters of main or article text the captcha test counted, and the refusal. A page from a
 signed-in session holds what that session shows you: keep the folder to yourself, and delete it
 when done.
 
@@ -304,11 +304,11 @@ page's HTML contains one) and `titles` (its title, in lowercase, contains one). 
 `html` mark inside a form, or in the script or stylesheet that loads it, doesn't count on a page
 whose main or article content stands on its own, such as an article with a reCAPTCHA or
 Turnstile on its comment form. Nor does one anywhere on a page whose main or article content
-runs past 2,000 letters, which a check's page never says. ssoxy checks that on the whole page,
-also while it waits for you to answer one. Write a widget's class with what follows it
+runs past 2,000 characters (spaces aside), which a check's page never says. ssoxy checks that
+on the whole page, also while it waits for you to answer one. Write a widget's class with what follows it
 (`g-recaptcha"`, `g-recaptcha `), so the hidden `g-recaptcha-response` field an invisible check
 leaves on ordinary pages doesn't match. A refusal names the mark that told it and how much main
-or article text stood beside it, such as `by its HTML "g-recaptcha\"" beside 0 letters of main
+or article text stood beside it, such as `by its HTML "g-recaptcha\"" beside 0 characters of main
 or article text`.
 
 With no definition at all, `search_site` still works on any site that publishes an OpenSearch
