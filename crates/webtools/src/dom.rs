@@ -344,6 +344,13 @@ mod tests {
         ("9,99 € 4,5 4,5 von 5 Sternen", Some(9.99), Some(9.99)),
         // Limit: the label goes on after 305, as after a quantity.
         ("4,75 R$ 305 à vista", Some(4.75), Some(4.75)),
+        // Limit: cents on both sides, or on neither, leave the number after the sign.
+        ("7,99 € 0,75 l", Some(0.75), Some(0.75)),
+        ("1,49 € 0,33 l", Some(0.33), Some(0.33)),
+        ("199 € 4,5 von 5 Sternen", Some(4.5), Some(4.5)),
+        ("49 € 12 Monate", Some(12.0), Some(12.0)),
+        // Limit: a sign between euros and cents.
+        ("29€99", Some(99.0), Some(99.0)),
         // A space joins thousands only where the site says so. Where it does, it also joins a
         // number before the price, as the shopper reading `2 199,00 €` there would (limit).
         ("R$ 49,90 100 vendidos", Some(49.9), Some(49.9)),
@@ -368,7 +375,7 @@ mod tests {
         ("1\u{202f}099,00 €", Some(99.0), Some(1099.0)),
         ("€ 12 345 678,50", Some(12.0), Some(12_345_678.5)),
         ("€ 12\u{a0}345\u{a0}678,50", Some(12.0), Some(12_345_678.5)),
-        // No sign it knows: the first number.
+        // No sign it knows: the first number, so by default its first group (limit).
         ("1 099 EUR", Some(1.0), Some(1099.0)),
         ("ab 1 099 EUR", Some(1.0), Some(1099.0)),
         ("1 099 kr", Some(1.0), Some(1099.0)),
