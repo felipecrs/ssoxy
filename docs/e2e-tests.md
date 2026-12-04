@@ -195,7 +195,10 @@ VM). After every merge to master they run again for any change they exercise, th
 the merge instead of its pull request. The VM run takes about 21 minutes, longer than any other
 check, and held every review round of a core pull request for 5 to 10 minutes after ci had finished.
 Each can also be started by hand (`gh workflow run e2e-windows-vm.yml --ref <branch>`) before
-merging a risky core change.
+merging a risky core change. A change to ci.yaml alone runs none of the four suites, e2e-sso
+included, so a pull request that changes the `changes` job or the calls to the suites should start
+them by hand. Adding ci.yaml to their paths would run the VM suite on about a quarter of pull
+requests.
 
 ## macOS
 
