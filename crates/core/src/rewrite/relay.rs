@@ -510,6 +510,8 @@ fn follow(pid: libc::pid_t, following: Following, wrote: Arc<Notify>) {
         && let Err(e) = own.pass_keys()
     {
         no_keys(&e);
+        // Raw with nothing reading it, the terminal would leave Ctrl-C doing nothing.
+        pty::restore();
     }
     tokio::spawn(async move {
         let _tstp = tstp;
