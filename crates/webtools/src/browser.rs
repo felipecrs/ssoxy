@@ -86,6 +86,8 @@ pub trait Browse: Send + Sync {
     fn unreachable(&self) -> Option<String>;
     /// Adds `cookies`, the user's session on a site, to ssoxy's own profile.
     fn seed(&self, cookies: Vec<Cookie>) -> impl Future<Output = Result<()>> + Send;
+    /// Opens `url` in a tab of the user's browser, in front, for them to answer, and leaves it.
+    fn show(&self, url: &Url) -> impl Future<Output = Result<()>> + Send;
 }
 
 pub struct Browser {
@@ -233,6 +235,14 @@ impl Browse for Browser {
             COMMAND,
         )
         .await?;
+        Ok(())
+    }
+
+    async fn show(&self, url: &Url) -> Result<()> {
+        let mux = self.mux(Via::User).await?;
+        let params = json!({ "url": url.as_str(), "background": false });
+        mux.call("Target.createTarget", params, None, COMMAND)
+            .await?;
         Ok(())
     }
 }

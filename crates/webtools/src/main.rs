@@ -110,6 +110,10 @@ struct BrowserArgs {
     /// your browser. Your browser asks you to click Allow once per run.
     #[arg(long, value_enum, default_value = "auto")]
     devtools: Mode,
+    /// When a captcha, sign-in or consent page stops a page in your own browser, open it there
+    /// in a tab of its own for you to answer. ssoxy never answers one. Off: it only tells you.
+    #[arg(long, env = "SSOXY_SHOW_CHALLENGES")]
+    show_challenges: bool,
     /// Desktop notifications, such as the one asking to click Allow for `--devtools running`.
     /// `auto` turns them off when `CI` is set.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
@@ -226,7 +230,8 @@ fn web(b: &BrowserArgs) -> Result<Web<Browser>> {
         // The user's own sites: `webtools.jsonc` next to ssoxy's config file.
         Sites::load(Some(&paths.config.with_file_name("webtools.jsonc")))?,
         Memory::load(paths.data.join("webtools").join("browsers.json")),
-    );
+    )
+    .showing_challenges(b.show_challenges);
     // With the extension method, ssoxy's profile can take the user's session on a site that
     // shows it a sign-in wall, without asking them anything. The other methods either ask (a
     // DevTools approval) or read the browser's cookie store, which only `ssoxy-cookies` links.

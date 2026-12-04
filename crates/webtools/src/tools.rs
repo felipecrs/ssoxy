@@ -44,6 +44,10 @@ pub struct Web<B> {
     cookies: Option<Arc<dyn CookieSource>>,
     /// Sites whose cookies were copied this run.
     seeded: Mutex<std::collections::HashSet<String>>,
+    /// Whether a refusal in the user's browser opens there for them to answer.
+    show_challenges: bool,
+    /// Sites the user was told about this run.
+    told: Mutex<std::collections::HashSet<String>>,
     pages: Mutex<Pages>,
     /// Each site's search URL template, from its OpenSearch description, by host.
     searches: Mutex<HashMap<String, String>>,
@@ -152,6 +156,8 @@ impl<B: Browse> Web<B> {
             memory,
             cookies: None,
             seeded: Mutex::default(),
+            show_challenges: false,
+            told: Mutex::default(),
             pages: Mutex::default(),
             searches: Mutex::default(),
             http,
@@ -162,6 +168,13 @@ impl<B: Browse> Web<B> {
     /// cookies from `source` (the extension method: their running browser, with no prompt).
     pub fn with_cookies(mut self, source: Arc<dyn CookieSource>) -> Self {
         self.cookies = Some(source);
+        self
+    }
+
+    /// Opens a captcha, sign-in or consent page that the user's own browser showed in a tab there,
+    /// for them to answer. Off by default: nothing appears on their screen unasked.
+    pub fn showing_challenges(mut self, show: bool) -> Self {
+        self.show_challenges = show;
         self
     }
 
@@ -281,10 +294,17 @@ impl<B: Browse> Web<B> {
                     }
                     refused = Some(e);
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => {
+                    let shown = self.tell_user(url, &e, via).await;
+                    return Err(match shown {
+                        Some(tab) => anyhow::anyhow!("{e:#} {tab}"),
+                        None => e.into(),
+                    });
+                }
             }
         }
         let e = refused.expect("every plan has a browser, and only a refusal goes on");
+        self.tell_user(url, &e, Via::Dedicated).await;
         Err(match (self.mode, self.browser.unreachable()) {
             (Mode::Dedicated, _) => anyhow::anyhow!(
                 "{e:#} ssoxy-webtools runs with `--devtools dedicated`, so it does not try the \
@@ -294,6 +314,34 @@ impl<B: Browse> Web<B> {
                 "{e:#} ssoxy can load {host} in the user's own browser instead: {why}"
             ),
             _ => e.into(),
+        })
+    }
+
+    /// Tells the user, once per site and run, that `url` needs them: a captcha, a sign-in or a
+    /// consent page that ssoxy never answers for them. A line on stderr and a desktop
+    /// notification. With `--show-challenges`, a page their own browser showed opens there in a
+    /// tab of its own for them to answer; the sentence that says so for the agent, if it did.
+    // TODO: ask through the MCP host with URL elicitation (-32042) once
+    // https://github.com/felipecrs/ssoxy/pull/86 is merged; it reaches the user where the agent runs.
+    async fn tell_user(&self, url: &Url, e: &Refusal, via: Via) -> Option<String> {
+        if !matches!(
+            e,
+            Refusal::Challenge { .. } | Refusal::SignIn { .. } | Refusal::Consent { .. }
+        ) || !lock(&self.told).insert(url.host_str().unwrap_or_default().to_owned())
+        {
+            return None;
+        }
+        ssoxy_core::notify::tell("needs you", &format!("{e:#}"));
+        // Only the user's own browser has a window to show it in, and only a real refusal opens
+        // one: never a page that answered.
+        if !(self.show_challenges && via == Via::User) {
+            return None;
+        }
+        let shown = self.browser.show(url).await;
+        Some(match shown {
+            Ok(()) => "ssoxy opened it in a tab of the user's browser for them to answer                        themselves; once they have, try again."
+                .to_owned(),
+            Err(e) => format!("ssoxy could not open it in the user's browser: {e:#}"),
         })
     }
 
@@ -798,6 +846,8 @@ mod tests {
         seeded: HashMap<&'static str, Page>,
         /// How many cookies were copied into ssoxy's profile.
         cookies: Mutex<usize>,
+        /// Pages opened for the user to answer.
+        shown: Mutex<Vec<String>>,
         loads: Mutex<Vec<(String, Via)>>,
     }
 
@@ -826,6 +876,11 @@ mod tests {
 
         async fn seed(&self, cookies: Vec<ssoxy_core::cookie::Cookie>) -> Result<()> {
             *lock(&self.cookies) += cookies.len();
+            Ok(())
+        }
+
+        async fn show(&self, url: &Url) -> Result<()> {
+            lock(&self.shown).push(url.to_string());
             Ok(())
         }
     }
@@ -996,6 +1051,38 @@ mod tests {
             loads(&w),
             [(host.clone(), Via::Dedicated), (host, Via::Dedicated)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_captcha_in_the_users_browser_opens_there_only_when_asked() {
+        let sorry = || {
+            fixture(
+                "google-sorry.html",
+                "https://www.google.com/sorry/index?continue=x",
+            )
+        };
+        for show in [false, true] {
+            let fake = Fake {
+                pages: [("www.google.com", sorry())].into(),
+                ..Fake::default()
+            };
+            let w = web_with(Mode::Running, fake).showing_challenges(show);
+            let e = w.search("x", Some("google"), 1).await.err().unwrap();
+            let e = format!("{e:#}");
+            assert!(e.contains("captcha"), "{e}");
+            assert_eq!(e.contains("opened it in a tab"), show, "{e}");
+            // Once per site and run.
+            w.search("y", Some("google"), 1).await.err().unwrap();
+            assert_eq!(lock(&w.browser.shown).len(), usize::from(show));
+        }
+        // A page that answered never opens.
+        let fake = Fake {
+            pages: [("www.bing.com", fixture("bing.html", "about:blank"))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        w.search("x", Some("bing"), 1).await.unwrap();
+        assert!(lock(&w.browser.shown).is_empty());
     }
 
     #[tokio::test]
