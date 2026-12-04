@@ -30,6 +30,7 @@ bytes = "1.12.2"
 serde_json = "1.0.154"
 
 [dev-dependencies]
+ssoxy-core = { path = "../core", features = ["schema"] }
 tempfile = "3.27.0"
 
 # The screen method drives the address bar and reads the raw body back. On Windows:

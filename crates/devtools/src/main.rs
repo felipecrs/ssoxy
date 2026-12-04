@@ -136,3 +136,14 @@ fn dispatch(cli: Cli) -> Result<u8> {
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every flag of `run` and `mcp` is a key a site can hold, and none has a short form.
+    #[test]
+    fn a_site_can_hold_every_flag() {
+        ssoxy_core::settings::check_cli(&Cli::command());
+    }
+}

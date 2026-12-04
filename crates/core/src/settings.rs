@@ -79,12 +79,21 @@ pub struct Config {
     #[serde(default, skip_serializing)]
     #[cfg_attr(
         feature = "schema",
-        schemars(extend("propertyNames" = {"pattern": "^(?!ssoxy)[A-Za-z0-9_-][A-Za-z0-9._-]*$"}))
+        schemars(extend("propertyNames" = {"pattern": "^(?!ssoxy)[A-Za-z0-9_][A-Za-z0-9._-]*$"}))
     )]
     pub sites: BTreeMap<String, Site>,
     /// The file this was read from, for messages.
     #[serde(skip)]
     pub path: PathBuf,
+    /// Whether the file was there to read.
+    #[serde(skip)]
+    pub found: bool,
+    /// What it holds, to say where a value is.
+    #[serde(skip)]
+    text: String,
+    /// The keys skipped reading it, each with where it is, for [`Config::warn`].
+    #[serde(skip)]
+    warnings: Vec<String>,
 }
 
 /// A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of
@@ -118,7 +127,15 @@ pub struct Site {
     /// the per-run secret, `{url}` the local proxy's origin, and `{proxy}` ssoxy as the command's
     /// HTTP proxy, for a command that reaches the site at `http://ssoxy.invalid`. Keep the
     /// command's own token out of this file: the command reads it from its config or environment.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "env",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("propertyNames" = {"pattern": "^[^=]+$"}))
+    )]
     pub env: BTreeMap<String, String>,
     /// The page to open when you need to log in (default: the URL, or for `mcp` its origin).
     #[serde(
@@ -126,6 +143,7 @@ pub struct Site {
         deserialize_with = "url",
         skip_serializing_if = "Option::is_none"
     )]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub login_url: Option<String>,
     /// Pass on requests that carry no `Authorization`, without your session.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -160,6 +178,7 @@ pub struct Site {
         deserialize_with = "url",
         skip_serializing_if = "Option::is_none"
     )]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub capture_url: Option<String>,
     /// `ssoxy-ui` and `ssoxy-capture`: seconds to wait for each step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -178,12 +197,6 @@ pub struct Site {
     /// through ssoxy. `<method> shim sync` makes it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub shim: bool,
-    /// Test hook: put `name=value` in the jar instead of reading a browser.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub seed_cookie: Vec<String>,
-    /// Test hook: never open a browser on expiry.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub no_open: bool,
 }
 
 impl Site {
@@ -265,6 +278,45 @@ fn command<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
         }
     }
     d.deserialize_seq(Seq)
+}
+
+/// A site's `env`, each name one that `--env NAME=VALUE` can set: not empty, without `=`.
+fn env<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    struct Vars;
+    impl<'de> serde::de::Visitor<'de> for Vars {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object of strings")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some(name) = map.next_key_seed(Name)? {
+                out.insert(name, map.next_value()?);
+            }
+            Ok(out)
+        }
+    }
+    struct Name;
+    impl<'de> serde::de::DeserializeSeed<'de> for Name {
+        type Value = String;
+
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<String, D::Error> {
+            d.deserialize_str(Checked(|name: &str| {
+                match name.is_empty() || name.contains('=') {
+                    true => Err(format!(
+                        "{name:?} can't name a variable: `--env NAME=VALUE` can't set it"
+                    )),
+                    false => Ok(name.to_owned()),
+                }
+            }))
+        }
+    }
+    d.deserialize_map(Vars)
 }
 
 /// The program `p` names, checked: a bare name, which `PATH` finds, a full path, or one under `~/`,
@@ -378,14 +430,8 @@ pub struct Paths {
 
 impl Paths {
     pub fn get() -> Result<Self> {
-        let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-        let home = var("SSOXY_HOME").map(PathBuf::from);
-        let config = match (var("SSOXY_CONFIG"), &home) {
-            (Some(file), _) => PathBuf::from(file),
-            (None, Some(home)) => home.join(FILE),
-            (None, None) => config_dir()?.join("ssoxy").join(FILE),
-        };
-        let data = match home {
+        let config = config_file()?.context("no home directory for this user: set SSOXY_HOME")?;
+        let data = match full_path("SSOXY_HOME")? {
             Some(home) => home,
             None => data_dir()?.join("ssoxy"),
         };
@@ -405,71 +451,117 @@ impl Paths {
     }
 }
 
+/// The config file, [`Paths::config`]; none without `SSOXY_CONFIG`, `SSOXY_HOME` or a home
+/// directory.
+fn config_file() -> Result<Option<PathBuf>> {
+    if let Some(file) = full_path("SSOXY_CONFIG")? {
+        return Ok(Some(file));
+    }
+    if let Some(home) = full_path("SSOXY_HOME")? {
+        return Ok(Some(home.join(FILE)));
+    }
+    Ok(config_dir().map(|dir| dir.join("ssoxy").join(FILE)))
+}
+
+/// The path in the variable `name`, when set. A relative one is refused: it would name another
+/// file in each directory a shim runs from.
+fn full_path(name: &str) -> Result<Option<PathBuf>> {
+    let Some(path) = std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    else {
+        return Ok(None);
+    };
+    if !path.is_absolute() {
+        bail!(
+            "{name} is {}, a relative path: give a full one",
+            path.display()
+        );
+    }
+    Ok(Some(path))
+}
+
 /// `XDG_CONFIG_HOME` when it is absolute, as the XDG spec says, else `~/.config`: on Windows and
 /// macOS too, as mise and starship do.
-fn config_dir() -> Result<PathBuf> {
+fn config_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
         && dir.is_absolute()
     {
-        return Ok(dir);
+        return Some(dir);
     }
-    let home = dirs::home_dir().context("no home directory for this user")?;
-    Ok(home.join(".config"))
+    Some(dirs::home_dir()?.join(".config"))
 }
 
 /// The OS's local data dir, except on macOS, whose `Application Support` has a space that every
 /// `PATH` line in a shell profile would have to quote. There it is `~/.local/share`, as mise's.
 fn data_dir() -> Result<PathBuf> {
     if cfg!(target_os = "macos") {
-        let home = dirs::home_dir().context("no home directory for this user")?;
+        let home = dirs::home_dir().context("no home directory for this user: set SSOXY_HOME")?;
         return Ok(home.join(".local").join("share"));
     }
-    dirs::data_local_dir().context("no local data directory for this user")
+    dirs::data_local_dir().context("no local data directory for this user: set SSOXY_HOME")
 }
 
 impl Config {
-    /// The config at `path`, or the defaults when there is no file. Warns about the keys it skips.
+    /// The config at `path`, or the defaults when there is no file. A link to a file that isn't
+    /// there is an error: an empty config would hide that the dotfiles are missing.
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => Self::read(path, &text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
-                path: path.to_owned(),
-                ..Self::default()
-            }),
+            Ok(text) => Self::read(path, text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                resolve(path)?;
+                Ok(Self {
+                    path: path.to_owned(),
+                    ..Self::default()
+                })
+            }
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
     }
 
-    /// The config in `text`, read from `path`. Warns about the keys it skips.
-    fn read(path: &Path, text: &str) -> Result<Self> {
-        let (mut config, unknown) =
-            Self::parse(text).with_context(|| path.display().to_string())?;
-        for key in unknown {
-            crate::eprintln!("ssoxy: {}: {key}", path.display());
-        }
+    /// The config in `text`, read from `path`.
+    fn read(path: &Path, text: String) -> Result<Self> {
+        let mut config = Self::parse(&text).with_context(|| path.display().to_string())?;
         config.path = path.to_owned();
+        config.found = true;
+        // Without the byte order mark, as `parse` read it, so that `Places` counts the same.
+        config.text = match text.strip_prefix('\u{feff}') {
+            Some(rest) => rest.to_owned(),
+            None => text,
+        };
         Ok(config)
     }
 
-    /// The config in `text`, and what to say about each key it skipped.
-    fn parse(text: &str) -> Result<(Self, Vec<String>)> {
+    /// The config in `text`, with a warning for each key it skipped.
+    fn parse(text: &str) -> Result<Self> {
         // Windows editors may start the file with a byte order mark; `update` keeps it.
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let read: Option<Tracked> =
             jsonc_parser::parse_to_serde_value(text, &JSONC).map_err(|e| anyhow!("{e}"))?;
-        let Tracked(config, unknown) = read.unwrap_or_default();
+        let Tracked(mut config, unknown) = read.unwrap_or_default();
+        let places = Places::new(text);
         for name in config.sites.keys() {
-            check_name(name).with_context(|| format!("site {name:?}"))?;
+            let at = places.at(&["sites", name]);
+            check_name(name).with_context(|| format!("site {name:?}{at}"))?;
         }
-        let unknown = unknown.iter().map(|keys| {
-            let at = position(text, keys)
-                .map_or(String::new(), |(l, c)| format!(" on line {l} column {c}"));
-            format!(
-                "unknown key `{}`{at}, skipped: a typo, or a key from a newer ssoxy",
-                keys.join(".")
-            )
-        });
-        Ok((config, unknown.collect()))
+        config.warnings = unknown
+            .iter()
+            .map(|keys| {
+                format!(
+                    "unknown key `{}`{}, skipped: a typo, or a key from a newer ssoxy",
+                    keys.join("."),
+                    places.at(keys)
+                )
+            })
+            .collect();
+        Ok(config)
+    }
+
+    /// Say on stderr which keys reading the file skipped.
+    pub fn warn(&self) {
+        for warning in &self.warnings {
+            crate::eprintln!("ssoxy: {}: {warning}", self.path.display());
+        }
     }
 
     /// The site called `name`: on Windows and macOS, whose filesystems ignore case, in any case.
@@ -534,30 +626,55 @@ fn path_keys(path: &serde_ignored::Path, out: &mut Vec<String>) {
     }
 }
 
-/// The line and column, from 1, of the key that `keys` lead to in `text`. jsonc-parser's serde
-/// errors give a key no place of its own, so its syntax tree is read for it.
-fn position(text: &str, keys: &[String]) -> Option<(usize, usize)> {
-    use jsonc_parser::ast::Value as V;
-    let options = jsonc_parser::CollectOptions::default();
-    let mut value = jsonc_parser::parse_to_ast(text, &options, &JSONC)
-        .ok()?
-        .value?;
-    let mut start = None;
-    for key in keys {
-        value = match value {
-            V::Object(o) => {
-                let prop = o.properties.into_iter().find(|p| p.name.as_str() == key)?;
-                start = Some(prop.range.start);
-                prop.value
-            }
-            V::Array(a) => a.elements.into_iter().nth(key.parse().ok()?)?,
-            _ => return None,
-        };
+/// Where the keys of `text` are: its syntax tree, parsed once. jsonc-parser's serde errors give a
+/// key no place of its own.
+struct Places<'a> {
+    text: &'a str,
+    root: Option<jsonc_parser::ast::Value<'a>>,
+}
+
+impl<'a> Places<'a> {
+    fn new(text: &'a str) -> Self {
+        let options = jsonc_parser::CollectOptions::default();
+        let root = jsonc_parser::parse_to_ast(text, &options, &JSONC).ok();
+        Self {
+            text,
+            root: root.and_then(|r| r.value),
+        }
     }
-    let start = start?;
-    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
-    let line = text[..start].matches('\n').count() + 1;
-    Some((line, text[line_start..start].chars().count() + 1))
+
+    /// ` on line L column C`, from 1, of the key that `keys` lead to, or nothing.
+    fn at(&self, keys: &[impl AsRef<str>]) -> String {
+        use jsonc_parser::ast::Value as V;
+        let mut value = self.root.as_ref();
+        let mut start = None;
+        for key in keys {
+            let key = key.as_ref();
+            value = match value {
+                Some(V::Object(o)) => {
+                    o.properties
+                        .iter()
+                        .find(|p| p.name.as_str() == key)
+                        .map(|p| {
+                            start = Some(p.range.start);
+                            &p.value
+                        })
+                }
+                Some(V::Array(a)) => key.parse().ok().and_then(|i: usize| a.elements.get(i)),
+                _ => None,
+            };
+        }
+        let (Some(start), Some(_)) = (start, value) else {
+            return String::new();
+        };
+        let before = &self.text[..start];
+        let line = before.matches('\n').count() + 1;
+        let column = before[before.rfind('\n').map_or(0, |i| i + 1)..]
+            .chars()
+            .count()
+            + 1;
+        format!(" on line {line} column {column}")
+    }
 }
 
 fn members(v: &impl Serialize) -> Map<String, Value> {
@@ -571,14 +688,14 @@ fn members(v: &impl Serialize) -> Map<String, Value> {
 /// `ssoxy` (a binary started under its own name is no shim).
 pub fn check_name(name: &str) -> Result<()> {
     let command_name = !name.is_empty()
-        && !name.starts_with('.')
+        && !name.starts_with(['.', '-'])
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if !command_name || name.starts_with("ssoxy") {
         bail!(
             "a site's name is a command's, such as teamcity: letters, digits, `-`, `_` and `.`, \
-             not starting with ssoxy"
+             not starting with `.`, `-` or ssoxy"
         );
     }
     Ok(())
@@ -597,23 +714,39 @@ const EITHER: [[&str; 2]; 1] = [["attach", "launch"]];
 /// starts.
 pub fn argv(own: &str, cli: fn() -> clap::Command) -> Vec<OsString> {
     let args = (|| {
-        let paths = Paths::get()?;
-        let (args, config) = crate::shim::argv(own, &paths)?;
+        let (args, config) = crate::shim::argv(own)?;
         // Only these and shims read the file: a broken one leaves `--help` and `shim` working.
         let sub = args.get(1).and_then(|a| a.to_str());
         if !sub.is_some_and(|s| BY_SITE.contains(&s)) {
             return Ok(args);
         }
-        let config = match config {
-            Some(config) => config,
-            None => Config::load(&paths.config)?,
+        let config = match (config, config_file()?) {
+            (Some(config), _) => config,
+            (None, Some(file)) => Config::load(&file)?,
+            // No home directory: a URL still works.
+            (None, None) => Config::default(),
         };
-        expand(own, &cli(), args, &config)
+        let expanded = expand(own, &cli(), args, &config);
+        if expanded.as_ref().map_or(true, |args| !quiet(args)) {
+            config.warn();
+        }
+        expanded
     })();
     args.unwrap_or_else(|e: anyhow::Error| {
         crate::eprintln!("ssoxy: {e:#}");
         std::process::exit(70);
     })
+}
+
+/// Whether the run `args` prints only errors: `--quiet` before any `--`, or a `SSOXY_QUIET` that
+/// isn't false, as `--quiet`'s parser reads it.
+fn quiet(args: &[OsString]) -> bool {
+    let quiet = std::env::var("SSOXY_QUIET").map(|v| v.to_ascii_lowercase());
+    let off = ["", "n", "no", "f", "false", "off", "0"];
+    args.iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--quiet")
+        || quiet.is_ok_and(|v| !off.contains(&v.as_str()))
 }
 
 /// `args` with the settings of `config` that the subcommand has flags for: a site's when its name
@@ -642,11 +775,17 @@ pub fn expand(
         None
     } else {
         let Some(site) = config.site(&first) else {
-            bail!(
-                "no site named {first} in {}: add it under \"sites\", or give the URL, such as \
-                 https://{first}",
-                config.path.display()
-            );
+            let url = format!("give the URL, such as https://{first}");
+            match config.path.as_os_str().is_empty() {
+                true => bail!(
+                    "no site named {first}: with no home directory, set SSOXY_CONFIG for the config \
+                     file, or {url}"
+                ),
+                false => bail!(
+                    "no site named {first} in {}: add it under \"sites\", or {url}",
+                    config.path.display()
+                ),
+            }
         };
         Some(site)
     };
@@ -706,17 +845,20 @@ pub fn expand(
                 .collect();
             let (file, names) = (config.path.display(), names.join(", "));
             let takes = format!("`{own} {sub} --{flag}` takes {names}");
+            let places = Places::new(&config.text);
+            let top = places.at(&[flag]);
             bail!(match site {
                 Some((name, _)) if own_keys.contains_key(flag) => {
-                    format!("{file}: the site {name} has \"{flag}\": \"{s}\", but {takes}")
+                    let at = places.at(&["sites", name, flag]);
+                    format!("{file}: the site {name} has \"{flag}\": \"{s}\"{at}, but {takes}")
                 }
                 Some((name, _)) => format!(
-                    "{file}: the site {name} gets \"{flag}\": \"{s}\" from the top of the file, but \
-                     {takes}: give the site its own \"{flag}\""
+                    "{file}: the site {name} gets \"{flag}\": \"{s}\"{top} from the top of the file, \
+                     but {takes}: give the site its own \"{flag}\""
                 ),
                 None => format!(
-                    "{file}: \"{flag}\": \"{s}\" at the top of the file doesn't suit {own} {sub}: \
-                     {takes}"
+                    "{file}: \"{flag}\": \"{s}\"{top} at the top of the file doesn't suit {own} \
+                     {sub}: {takes}"
                 ),
             });
         }
@@ -739,6 +881,15 @@ pub fn expand(
             Value::Bool(false) | Value::Null => {}
         }
     }
+    // The site's shim, if its command starts it, runs the real program: this is its run.
+    let guard = crate::shim::GUARD;
+    if let Some((name, s)) = site
+        && s.shim
+        && takes_command(cmd)
+        && !shadowed(guard)
+    {
+        out.extend(["--env".into(), format!("{guard}={name}").into()]);
+    }
     let command = site.filter(|_| end == user.len() && takes_command(cmd));
     if let Some((_, site)) = site {
         user[at] = site.url.clone().into();
@@ -749,6 +900,39 @@ pub fn expand(
         out.extend(site.command(name).into_iter().map(Into::into));
     }
     Ok(out)
+}
+
+/// For each method binary's tests, given its parser: every flag of `run` and `mcp` is a key of a
+/// site, so the file can hold it (ADR 0015), and no argument has a short flag, which
+/// [`positional`] and [`expand`] read as a value they don't know.
+#[cfg(feature = "schema")]
+pub fn check_cli(cli: &clap::Command) {
+    let schema = schemars::schema_for!(Site);
+    let keys = schema.get("properties").and_then(Value::as_object).unwrap();
+    fn each(cmd: &clap::Command, f: &mut impl FnMut(&clap::Command, &clap::Arg)) {
+        for arg in cmd.get_arguments() {
+            f(cmd, arg);
+        }
+        for sub in cmd.get_subcommands() {
+            each(sub, f);
+        }
+    }
+    each(cli, &mut |cmd, arg| {
+        let name = cmd.get_name();
+        assert!(
+            arg.get_short().is_none(),
+            "`{name} --{}` has a short flag",
+            arg.get_id()
+        );
+        if let Some(long) = arg.get_long().filter(|_| !arg.is_hide_set())
+            && ["run", "mcp"].contains(&name)
+        {
+            assert!(
+                keys.contains_key(long),
+                "`{name} --{long}` has no key in a site"
+            );
+        }
+    });
 }
 
 /// Where the first positional argument of `cmd` is in `args`, which end before any `--`.
@@ -820,7 +1004,16 @@ pub fn site_from(cmd: &clap::Command, m: &clap::ArgMatches) -> Result<Site> {
         // The flag's name: clap's id is the field's, `login_url` for `--login-url`.
         site.insert(key.replace('_', "-"), value);
     }
-    serde_json::from_value(Value::Object(site)).map_err(|e| anyhow!("{e}"))
+    let mut unknown = Vec::new();
+    let site = serde_ignored::deserialize(Value::Object(site), |path| {
+        unknown.push(format!("--{path}"));
+    });
+    let site = site.map_err(|e| anyhow!("{e}"))?;
+    if !unknown.is_empty() {
+        unknown.sort(); // the same in every binary (see `Config::settings`)
+        bail!("a site has no key for {}: leave it out", unknown.join(", "));
+    }
+    Ok(site)
 }
 
 /// The program `p`, typed in a `run`, as a site saves it. A path like `bin/tool` would name another
@@ -861,9 +1054,16 @@ pub fn update(
 ) -> Result<Config> {
     let old = match std::fs::read_to_string(path) {
         Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            resolve(path)?;
+            None
+        }
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
+    // The file as it is: its own errors and unknown keys, and where they are, before the change's.
+    if let Some(old) = &old {
+        Config::read(path, old.clone())?.warn();
+    }
     let (bom, text) = match &old {
         Some(old) => match old.strip_prefix('\u{feff}') {
             Some(text) => ("\u{feff}", text),
@@ -891,7 +1091,8 @@ pub fn update(
         new.push('\n');
     }
     let new = format!("{bom}{new}");
-    let config = Config::read(path, &new).context("the change")?;
+    let config = Config::read(path, new.clone())
+        .with_context(|| format!("the change would break {}", path.display()))?;
     check(&config)?;
     if old.as_deref().unwrap_or_default() != new {
         write(path, &new)?;
@@ -919,7 +1120,7 @@ pub fn set(obj: &CstObject, key: &str, value: &Value) {
             for name in gone {
                 unset(&child, &name);
             }
-            for (k, v) in want {
+            for (k, v) in ordered(want) {
                 set(&child, k, v);
             }
         }
@@ -973,13 +1174,17 @@ fn input(v: &Value) -> CstInputValue {
         Value::String(s) => CstInputValue::String(s.clone()),
         Value::Array(a) => CstInputValue::Array(a.iter().map(input).collect()),
         Value::Object(o) => {
-            // `url` first, as a person writes a site, then by name (see `Config::settings`).
-            let (url, mut rest): (Vec<_>, Vec<_>) = o.iter().partition(|(k, _)| *k == "url");
-            rest.sort_by_key(|(k, _)| *k);
-            let members = url.into_iter().chain(rest);
-            CstInputValue::Object(members.map(|(k, v)| (k.clone(), input(v))).collect())
+            CstInputValue::Object(ordered(o).map(|(k, v)| (k.clone(), input(v))).collect())
         }
     }
+}
+
+/// The members of `o` in the order an edit adds them, the same in every binary: `url` first, as a
+/// person writes a site, then by name (see `Config::settings`).
+fn ordered(o: &Map<String, Value>) -> impl Iterator<Item = (&String, &Value)> {
+    let (url, mut rest): (Vec<_>, Vec<_>) = o.iter().partition(|(k, _)| *k == "url");
+    rest.sort_by_key(|(k, _)| *k);
+    url.into_iter().chain(rest)
 }
 
 /// Write `text` to `path`, or to the file it links to: a config file is often a link into a
@@ -988,7 +1193,27 @@ fn input(v: &Value) -> CstInputValue {
 /// finds the old file or the new, never half of one, and a crash leaves one or the other.
 fn write(path: &Path, text: &str) -> Result<()> {
     use std::io::Write;
-    let file = linked_file(path)?;
+    let file = resolve(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(link) = &file.foreign {
+            bail!(
+                "{} is a link that another user owns: ssoxy doesn't write through it",
+                link.display()
+            );
+        }
+        // Under sudo, a file root wrote over would no longer be the user's.
+        if let Ok(meta) = std::fs::metadata(&file.path)
+            && meta.uid() != euid()
+        {
+            bail!(
+                "{} belongs to another user: ssoxy doesn't write it",
+                file.path.display()
+            );
+        }
+    }
+    let file = file.path;
     let dir = file.parent().context("no directory")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let name = file.file_name().context("no file name")?.to_string_lossy();
@@ -1025,35 +1250,92 @@ fn write(path: &Path, text: &str) -> Result<()> {
         .with_context(|| format!("writing {}", file.display()))
 }
 
-/// The file `path` names once links are followed. On Unix a link must belong to the user ssoxy
-/// runs as: one someone else planted must not steer a write, say under sudo, to another file.
-fn linked_file(path: &Path) -> Result<PathBuf> {
-    let mut file = path.to_owned();
-    for _ in 0..40 {
-        match std::fs::symlink_metadata(&file) {
-            Ok(meta) if meta.is_symlink() => {
+#[cfg(unix)]
+fn euid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// A path with every link along it followed.
+struct Resolved {
+    /// The file the path names, which may not exist, with no link left in it.
+    path: PathBuf,
+    /// On Unix, the first link followed that neither the user ssoxy runs as nor root owns: whoever
+    /// owns a link chooses which file a write lands in, say under sudo.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    foreign: Option<PathBuf>,
+}
+
+/// `path` with every link along it followed, the directories' as well as the file's: dotfiles link
+/// `~/.config/ssoxy` as often as the file. A link to nothing is an error, so that a missing
+/// repository is not taken for no file, and no directory is made through it.
+fn resolve(path: &Path) -> Result<Resolved> {
+    use std::path::Component;
+    // A full path as what starts it (a prefix, a root) and the names after it, last first.
+    fn split(path: &Path) -> (PathBuf, Vec<OsString>) {
+        let (root, names): (Vec<_>, Vec<_>) = path
+            .components()
+            .partition(|c| matches!(c, Component::Prefix(_) | Component::RootDir));
+        let names = names.iter().rev().map(|c| c.as_os_str().to_owned());
+        (root.iter().collect(), names.collect())
+    }
+    let full = std::path::absolute(path).with_context(|| format!("finding {}", path.display()))?;
+    let (mut done, mut rest) = split(&full);
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut foreign = None;
+    let mut hops = 0;
+    while let Some(name) = rest.pop() {
+        match name.to_str() {
+            Some("..") => _ = done.pop(),
+            Some(".") => {}
+            _ => {
+                let next = done.join(&name);
+                let Ok(meta) = std::fs::symlink_metadata(&next) else {
+                    // Missing, with no link in the way: the rest is what a write makes.
+                    done = next;
+                    done.extend(rest.iter().rev());
+                    break;
+                };
+                if !meta.is_symlink() {
+                    done = next;
+                    continue;
+                }
+                hops += 1;
+                if hops > 40 {
+                    bail!("{} is a loop of links", path.display());
+                }
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::MetadataExt;
-                    // SAFETY: geteuid has no preconditions and cannot fail.
-                    if meta.uid() != unsafe { libc::geteuid() } {
-                        bail!(
-                            "{} is a link that another user owns: ssoxy doesn't write through it",
-                            file.display()
-                        );
+                    if foreign.is_none() && ![0, euid()].contains(&meta.uid()) {
+                        foreign = Some(next.clone());
                     }
                 }
                 // shortcut: no owner check on Windows, where making a link takes Developer Mode or
                 // an administrator; add one (GetSecurityInfo) if a config path outside the user's
                 // profile is ever supported.
-                let to = std::fs::read_link(&file)
-                    .with_context(|| format!("reading the link {}", file.display()))?;
-                file = file.parent().context("no directory")?.join(to);
+                let to = std::fs::read_link(&next)
+                    .with_context(|| format!("reading the link {}", next.display()))?;
+                if let Err(e) = std::fs::metadata(&next)
+                    && e.kind() == std::io::ErrorKind::NotFound
+                {
+                    bail!(
+                        "{} links to {}, which doesn't exist",
+                        next.display(),
+                        to.display()
+                    );
+                }
+                // From its start again: the target may be relative, and hold links of its own.
+                let (root, names) = split(&done.join(&to));
+                done = root;
+                rest.extend(names);
             }
-            _ => return Ok(file),
         }
     }
-    bail!("{} is a loop of links", path.display())
+    Ok(Resolved {
+        path: done,
+        foreign,
+    })
 }
 
 #[cfg(test)]
@@ -1085,7 +1367,7 @@ mod tests {
         let want = "// My ssoxy config, linked from dotfiles.\n{\n    \"$schema\": \"x\",\n    // Brave at home.\n    \"browser\": \"brave\",\n    \"sites\": {\n        // TeamCity at work.\n        \"teamcity\": {\n            \"url\": \"https://tc.example.org\", // the cloud one\n            \"env\": {\n                \"TEAMCITY_URL\": \"{url}\",\n                \"TEAMCITY_TOKEN\": \"{token}\"\n            },\n            \"shim\": true,\n        },\n    },\n}\n";
         assert_eq!(out, want);
         // Setting what is there already changes nothing.
-        let (site, _) = Config::parse(&out).unwrap();
+        let site = Config::parse(&out).unwrap();
         assert!(site.sites["teamcity"].shim);
         let again = edit(&out, |top| {
             let sites = top.object_value("sites").unwrap();
@@ -1173,7 +1455,7 @@ mod tests {
                 "{{\"sites\": {{\"a\": {{\"url\": \"https://a.test\", \"command\": [{}, \"x\"]}}}}}}",
                 serde_json::to_string(program).unwrap()
             );
-            Config::parse(&text).map(|(c, _)| c.sites["a"].command.clone())
+            Config::parse(&text).map(|c| c.sites["a"].command.clone())
         };
         assert_eq!(parse("tool").unwrap(), ["tool", "x"]);
         let full = if cfg!(windows) {
@@ -1301,10 +1583,10 @@ mod tests {
         // An unknown key is skipped with a warning that says where: the file may be shared with a
         // newer ssoxy.
         let text = "{\n  \"sites\": {\n    \"a\": {\"url\": \"https://a.test\", \"browsr\": \"brave\"}\n  },\n  \"new\": [1]\n}";
-        let (config, unknown) = Config::parse(text).unwrap();
+        let config = Config::parse(text).unwrap();
         assert_eq!(config.sites["a"].url, "https://a.test");
         assert_eq!(
-            unknown,
+            config.warnings,
             [
                 "unknown key `sites.a.browsr` on line 3 column 36, skipped: a typo, or a key from a \
                  newer ssoxy",
@@ -1329,13 +1611,93 @@ mod tests {
             e.contains("nope is not a URL") && e.contains("column 56"),
             "{e}"
         );
-        let e = Config::parse("{\"sites\": {\"ssoxy-a\": {\"url\": \"https://a.test\"}}}");
-        assert!(format!("{:#}", e.unwrap_err()).contains("site \"ssoxy-a\""));
+        // A value of the wrong type.
+        let text = "{\"sites\": {\"a\": {\"url\": \"https://a.test\",
+  \"port\": \"x\"}}}";
+        let e = Config::parse(text).unwrap_err().to_string();
+        assert!(e.contains("line 2"), "{e}");
+        // A name `--env` can't set, at its object: jsonc-parser places a key's error there.
+        let text = "{\"sites\": {\"a\": {\"url\": \"https://a.test\",\n  \"env\": {\"\": \"x\"}}}}";
+        let e = Config::parse(text).unwrap_err().to_string();
         assert!(
-            Config::parse("").unwrap().0.sites.is_empty(),
+            e.contains("\"\" can't name a variable") && e.contains("line 2 column 10"),
+            "{e}"
+        );
+        // A site's name that is no command's, which a shim would need.
+        for name in ["ssoxy-a", "-a", ".a"] {
+            let text = format!("{{\n\"sites\": {{\"{name}\": {{\"url\": \"https://a.test\"}}}}}}");
+            let e = format!("{:#}", Config::parse(&text).unwrap_err());
+            assert!(
+                e.starts_with(&format!("site \"{name}\" on line 2 column 11: ")),
+                "{e}"
+            );
+        }
+        assert!(
+            Config::parse("").unwrap().sites.is_empty(),
             "an empty file is no config"
         );
         assert!(Config::parse("{'a': 1}").is_err(), "JSONC, not JSON5");
+    }
+
+    #[test]
+    fn errors_in_the_file_as_it_is_name_it_and_not_the_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, "{\n  \"browser\": \"brve\"\n}").unwrap();
+        let e = update(&path, |_| Ok(()), |_| Ok(())).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(
+            e.starts_with(&format!("{}: ", path.display())) && e.contains("line 2 column 14"),
+            "{e}"
+        );
+        assert!(!e.contains("change"), "{e}");
+    }
+
+    #[test]
+    fn a_link_to_nothing_is_an_error_and_makes_no_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        // `~/.config/ssoxy` linked into a dotfiles checkout that isn't there.
+        let gone = dir.path().join("dotfiles").join("ssoxy");
+        let link = dir.path().join("ssoxy");
+        if let Err(e) = dir_link(&gone, &link) {
+            eprintln!("no directory links here (Developer Mode is off): {e}");
+            return;
+        }
+        let path = link.join(FILE);
+        // The link's own path, which macOS may spell through /private.
+        let dangling = |e: anyhow::Error| {
+            let e = e.to_string();
+            let want = format!("ssoxy links to {}, which doesn't exist", gone.display());
+            assert!(e.ends_with(&want), "{e}");
+        };
+        dangling(Config::load(&path).unwrap_err());
+        let add = |top: &CstObject| {
+            set(top, "browser", &Value::String("brave".into()));
+            Ok(())
+        };
+        dangling(update(&path, add, |_| Ok(())).unwrap_err());
+        dangling(write(&path, "{}").unwrap_err());
+        assert!(
+            !dir.path().join("dotfiles").exists(),
+            "made through the link"
+        );
+
+        // Once the checkout is there, a write goes into it, through the directory's link.
+        std::fs::create_dir_all(&gone).unwrap();
+        update(&path, add, |_| Ok(())).unwrap();
+        assert!(gone.join(FILE).is_file());
+        assert!(Config::load(&path).unwrap().found);
+        // No file at all is no config.
+        let none = Config::load(&dir.path().join("none").join(FILE)).unwrap();
+        assert!(!none.found && none.sites.is_empty());
+    }
+
+    /// A link at `link` to the directory `to`, which may not exist.
+    fn dir_link(to: &Path, link: &Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(to, link);
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_dir(to, link);
     }
 
     /// The schema editors use is the one these types make. `SSOXY_WRITE_SCHEMA=1` writes it.
@@ -1417,13 +1779,13 @@ mod tests {
 
     #[test]
     fn a_site_s_name_stands_for_its_url_and_settings() {
-        let (config, _) = Config::parse(
+        let config = Config::parse(
             r#"{
               "browser": "brave", "notify": "never",
               "sites": {
                 "tc": {"url": "https://tc.test", "method": "cookies", "browser": "edge",
                        "env": {"T": "{token}", "U": "{url}"}, "login-url": "https://tc.test/login",
-                       "seed-cookie": ["a=1"], "command": ["teamcity", "--x"]},
+                       "port": 8080, "command": ["teamcity", "--x"]},
                 "mcp": {"url": "https://mcp.test/mcp", "env": {"T": "{token}"}}
               }
             }"#,
@@ -1441,7 +1803,7 @@ mod tests {
             w.extend(strings(&["--env", "T={token}", "--env", "U={url}"]));
             w.extend(strings(&["--login-url", "https://tc.test/login"]));
             w.extend(strings(notify));
-            w.extend(strings(&["--seed-cookie", "a=1"]));
+            w.extend(strings(&["--port", "8080"]));
             w.extend(strings(rest));
             w
         };
@@ -1466,6 +1828,9 @@ mod tests {
         assert_eq!(got, w);
         let got = run(&["ssoxy-cookies", "run", "tc", "--env=U=y"]).unwrap();
         assert!(got.contains(&"T={token}".into()) && !got.contains(&"U={url}".into()));
+        // On Windows, whose variables ignore case, in any case.
+        let got = run(&["ssoxy-cookies", "run", "tc", "--env", "t=x"]).unwrap();
+        assert_eq!(got.contains(&"T={token}".into()), !cfg!(windows), "{got:?}");
 
         // `mcp` has no `--env` or `--browser` and takes the rest; a URL gets the defaults.
         let got = run(&["ssoxy-cookies", "mcp", "mcp"]).unwrap();
@@ -1504,6 +1869,38 @@ mod tests {
     }
 
     #[test]
+    fn a_run_of_a_shim_s_site_runs_the_real_program_and_not_the_shim() {
+        let config = Config::parse(
+            r#"{"sites": {"tc": {"url": "https://tc.test", "shim": true},
+                          "jira": {"url": "https://jira.test"}}}"#,
+        )
+        .unwrap();
+        let run = |args: &[&str]| expand("ssoxy-cookies", &cli(), strings(args), &config).unwrap();
+        let guard = OsString::from("SSOXY_SHIM=tc");
+        // Its command is the shim's name: met again under SSOXY_SHIM, the shim runs the real one.
+        let got = run(&["ssoxy-cookies", "run", "tc"]);
+        let at = got.iter().position(|a| *a == guard).expect("SSOXY_SHIM=tc");
+        assert_eq!(got[at - 1], "--env");
+        assert!(
+            got.ends_with(&strings(&["https://tc.test", "--", "tc"])),
+            "{got:?}"
+        );
+        // Not twice for the shim's own run, nor for another site, nor for `mcp`.
+        let own = run(&[
+            "ssoxy-cookies",
+            "run",
+            "tc",
+            "--env",
+            "SSOXY_SHIM=tc",
+            "--",
+            "tc",
+        ]);
+        assert_eq!(own.iter().filter(|a| **a == guard).count(), 1, "{own:?}");
+        assert!(!run(&["ssoxy-cookies", "run", "jira"]).contains(&"--env".into()));
+        assert!(!run(&["ssoxy-cookies", "mcp", "tc"]).contains(&guard));
+    }
+
+    #[test]
     fn a_value_the_subcommand_refuses_names_the_file_and_a_typed_flag_wins() {
         use clap::{Arg, ArgAction};
         let run = clap::Command::new("run")
@@ -1517,17 +1914,39 @@ mod tests {
             .arg(Arg::new("launch").long("launch").action(ArgAction::SetTrue))
             .arg(Arg::new("command").last(true).num_args(1..));
         let cli = clap::Command::new("ssoxy-ui").subcommand(run);
-        let (mut config, _) = Config::parse(
-            r#"{"browser": "firefox", "sites": {"a": {"url": "https://a.test", "attach": true}}}"#,
-        )
-        .unwrap();
-        config.path = PathBuf::from("config.jsonc");
+        let text = "{\"browser\": \"firefox\",\n \"sites\": {\"a\": {\"url\": \"https://a.test\", \"attach\": true,\n  \"browser\": \"chrome\"},\n \"b\": {\"url\": \"https://b.test\"}}}";
+        let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
         let expand = |args: &[&str]| expand("ssoxy-ui", &cli, strings(args), &config);
-        let e = expand(&["ssoxy-ui", "run", "a"]).unwrap_err().to_string();
+        let e = expand(&["ssoxy-ui", "run", "b"]).unwrap_err().to_string();
         assert_eq!(
             e,
-            "config.jsonc: the site a gets \"browser\": \"firefox\" from the top of the file, but \
-             `ssoxy-ui run --browser` takes chrome, edge: give the site its own \"browser\""
+            "config.jsonc: the site b gets \"browser\": \"firefox\" on line 1 column 2 from the top \
+             of the file, but `ssoxy-ui run --browser` takes chrome, edge: give the site its own \
+             \"browser\""
+        );
+        let e = expand(&["ssoxy-ui", "run", "https://c.test"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("\"firefox\" on line 1 column 2 at the top"),
+            "{e}"
+        );
+        let chrome = Config::read(
+            Path::new("config.jsonc"),
+            text.replace("\"chrome\"", "\"brave\""),
+        )
+        .unwrap();
+        let e = super::expand(
+            "ssoxy-ui",
+            &cli,
+            strings(&["ssoxy-ui", "run", "a"]),
+            &chrome,
+        );
+        assert!(
+            e.unwrap_err()
+                .to_string()
+                .contains("\"brave\" on line 3 column 3, but"),
+            "the site's own"
         );
         let got = expand(&["ssoxy-ui", "run", "a", "--browser", "edge"]).unwrap();
         assert_eq!(
@@ -1559,24 +1978,10 @@ mod tests {
         );
     }
 
-    /// ADR 0015: every flag of `run` and `mcp` is a key of a site, so the file can hold it.
     #[cfg(feature = "schema")]
     #[test]
-    fn every_run_and_mcp_flag_is_a_site_s_key() {
-        let schema = schemars::schema_for!(Site);
-        let keys = schema.get("properties").and_then(Value::as_object).unwrap();
-        let cli = cli();
-        for sub in ["run", "mcp"] {
-            for arg in cli.find_subcommand(sub).unwrap().get_arguments() {
-                let Some(long) = arg.get_long().filter(|_| !arg.is_hide_set()) else {
-                    continue;
-                };
-                assert!(
-                    keys.contains_key(long),
-                    "`{sub} --{long}` has no key in a site"
-                );
-            }
-        }
+    fn the_flags_core_gives_run_and_mcp_are_a_site_s_keys() {
+        check_cli(&cli());
     }
 
     #[test]
@@ -1592,9 +1997,6 @@ mod tests {
             "T={token}",
             "--port",
             "8080",
-            "--seed-cookie",
-            "a=1",
-            "--no-open",
             "--ask",
             "on",
             "--",
@@ -1608,8 +2010,24 @@ mod tests {
             serde_json::json!({
                 "url": "https://tc.test", "browser": "brave", "env": {"T": "{token}"},
                 "port": 8080, "ask": "always", "command": ["teamcity"],
-                "seed-cookie": ["a=1"], "no-open": true,
             })
+        );
+        // A test hook has no key: a site would drop it without a word.
+        let argv = [
+            "x",
+            "run",
+            "https://tc.test",
+            "--seed-cookie",
+            "a=1",
+            "--no-open",
+            "--",
+            "t",
+        ];
+        let m = cli.clone().try_get_matches_from(argv).unwrap();
+        let e = site_from(run, m.subcommand_matches("run").unwrap()).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "a site has no key for --no-open, --seed-cookie: leave it out"
         );
     }
 }
