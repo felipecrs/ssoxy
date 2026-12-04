@@ -14,7 +14,9 @@
         // Bing's click links carry the target as "a1" and the URL in base64url.
         "url": { "select": "h2 a[href]", "attr": "href", "unwrap": { "param": "u", "decode": "base64", "skip": 2 } },
         "snippet": ".b_caption p, p.b_lineclamp2, p.b_lineclamp3, p"
-      }
+      },
+      // Its click links, which forward to any site: never followed with the session.
+      "redirects": ["/ck/a"]
     }
   ]
 }

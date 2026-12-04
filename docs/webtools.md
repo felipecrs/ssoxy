@@ -58,10 +58,14 @@ loads in a private browser context with no cookies, like a private window, so a 
 picks can't read what you see signed in. With `--devtools running` that private context is in
 your browser.
 
-A redirect or a script navigation that leaves the site's hosts is stopped before the request
-goes out, and the target loads in a private context. The extension can't stop it in time: your
-browser follows a redirect before the extension sees it, so the target gets one request with
-your cookies for it. ssoxy then closes that tab unread and loads the page in a private context.
+A site's own redirect links, such as Google's `/goto` results and Bing's `/ck/a`, could forward
+to any site, so they never load with your session: ssoxy goes straight to the target when the
+link carries it, and otherwise loads the link in a private context and lets the redirect follow
+there. Any other redirect or script navigation that leaves the site's hosts is stopped before
+the request goes out, and the target loads in a private context. The extension can't stop that
+in time: your browser follows a redirect before the extension sees it, so the target of a
+server-side redirect the site's definition doesn't list gets one request with your cookies for
+it. ssoxy then closes that tab unread and loads the page in a private context.
 
 To let more hosts use your session, list them in ssoxy's config file:
 
@@ -208,6 +212,7 @@ A site file looks like this:
 | `page` | Fields of the whole page, such as the store a cashback page is about. |
 | `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |
 | `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains). Default: the `url`'s host. |
+| `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), matched as whole segments. A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
 | `currency`, `decimal` | For a `shop`: its prices' currency (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `default` | `false` to search it only when named. |

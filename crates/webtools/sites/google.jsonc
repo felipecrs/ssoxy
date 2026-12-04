@@ -22,7 +22,9 @@
         "snippet": { "closest": "[data-rpos], .tF2Cxc, .MjjYud", "select": "[data-sncf], .VwiC3b" }
       },
       // Google answers an automated browser with a captcha (ADR 0017).
-      "browser": "user"
+      "browser": "user",
+      // Its result links, which forward to any site: never followed with the session.
+      "redirects": ["/goto", "/url"]
     }
   ]
 }

@@ -6,7 +6,11 @@
 //! keep separate cookies. Each holds a `secret` cookie, and the lab records the cookies of every
 //! request, so a test sees what each host was sent, not only what the page shows.
 use ssoxy_core::config::BrowserKind;
-use ssoxy_webtools::browser::{Browse, Browser, Load, Scope, Via};
+use ssoxy_webtools::browser::{Browse, Browser, Load, Mode, Scope, Via};
+use ssoxy_webtools::markdown::Extract;
+use ssoxy_webtools::memory::Memory;
+use ssoxy_webtools::sites::Sites;
+use ssoxy_webtools::tools::Web;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -109,7 +113,7 @@ fn answer(mut conn: TcpStream, seen: &Seen, slow_closed: &AtomicUsize) {
             &format!("<title>echo</title><main>cookie=[{cookie}]</main>"),
         ),
         "/redir" => {
-            let to = path.split_once("?to=").map(|(_, t)| t).unwrap_or("/");
+            let to = path.split_once("to=").map(|(_, t)| t).unwrap_or("/");
             format!(
                 "HTTP/1.1 302 Found\r\nLocation: {to}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
             )
@@ -248,6 +252,30 @@ async fn the_session_stays_on_its_hosts() {
     assert_eq!(page.url.host_str(), Some("localhost"));
     assert!(page.html.contains("cookie=[]"), "{}", page.html);
     assert_eq!(lab.sent("localhost", "/echo?via=redirect"), [""]);
+
+    // A redirect path the site lists loads without the session from the first request, so not
+    // even the session's host sees its cookie on it.
+    let lab_site = format!(
+        r#"{{"sites": [{{"id": "lab", "name": "Lab", "kind": "site", "items": "li",
+            "url": "http://127.0.0.1:{}/echo?q={{query}}", "redirects": ["/redir"]}}]}}"#,
+        lab.port
+    );
+    let web = Web::new(
+        browser.clone(),
+        Mode::Dedicated,
+        Sites::parse(&lab_site).unwrap(),
+        Memory::default(),
+        &[],
+    );
+    let to = lab.url("localhost", "/echo?via=listed");
+    let listed = lab.url("127.0.0.1", &format!("/redir?via=listed&to={to}"));
+    let got = web
+        .fetch(listed.as_str(), Extract::Page, 0, 1000)
+        .await
+        .unwrap();
+    assert_eq!(Url::parse(&got.url).unwrap().host_str(), Some("localhost"));
+    assert_eq!(lab.sent("127.0.0.1", "/redir?via=listed"), [""]);
+    assert_eq!(lab.sent("localhost", "/echo?via=listed"), [""]);
 
     // A load given up on closes its tab: the browser hangs up on the request.
     let slow = lab.url("127.0.0.1", "/slow");

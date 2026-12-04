@@ -129,6 +129,16 @@ before the extension sees the tab, so the target gets one GET with the user's co
 extension then closes the tab unread, and the target loads in a private context, over DevTools when
 the user lets ssoxy in, else in ssoxy's profile.
 
+The known open redirects on catalog hosts close that gap with data. Google's `/goto` and `/url`
+and Bing's `/ck/a` forward to any URL, and search results hand them to the agent, so an injected
+agent could otherwise make the user's browser send a cookie-carrying GET anywhere. A definition
+lists its redirect paths (`"redirects"`, matched as whole segments). A URL on one goes straight to
+the target the site's `unwrap` rules read, scoped as usual; one they can't read (Google's opaque
+`/goto`) loads isolated, and the redirect follows in the private context. That also saves the
+stopped hop and the second load over DevTools. Blocking the hop in the extension
+(`declarativeNetRequest`) was rejected: it needs the "Block content on any page" install warning,
+and a new store review, to stop a GET whose response ssoxy never reads.
+
 `--devtools dedicated` and `--devtools running` keep one browser each.
 
 **The user's session, copied on a wall.** When a site sends ssoxy's profile to a sign-in page (or
@@ -273,8 +283,8 @@ make it do with the user's browser.
   against a local cookie lab in real headless Chrome checks both. When a host is missing, the
   agent is told to ask the user, who adds it to `webtools.allow`; `"*"` there turns the private
   context off, and the docs say so. What stays: a page on a catalog host that shows account
-  data, such as a store's order history, and with the extension, the one request a redirect
-  target gets before the tab closes. The host's own approval of tool calls is the other check;
+  data, such as a store's order history, and with the extension, the one request that the
+  target of a server-side redirect the catalog doesn't list gets before the tab closes. The host's own approval of tool calls is the other check;
   the hints don't replace it.
 - **The user's account flagged for automation.** Loads in the user's browser come from their
   account. ssoxy keeps them to what a person would do: one page per site every 1.5 seconds, four

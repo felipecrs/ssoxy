@@ -345,10 +345,25 @@ impl<B: Browse> Web<B> {
         if !matches!(url.scheme(), "http" | "https") {
             bail!("ssoxy-webtools loads only http and https pages, not {url}");
         }
+        // A catalog site's own redirect (Google's `/goto`) could take the user's cookies to any
+        // host: straight to its target when the site's rules read it, else without the session.
+        let mut url = url.clone();
+        let mut redirect = false;
+        for _ in 0..4 {
+            match self.sites.redirect(&url) {
+                Some(Some(target)) => url = target,
+                Some(None) => {
+                    redirect = true;
+                    break;
+                }
+                None => break,
+            }
+        }
+        let url = &url;
         let host = url.host_str().unwrap_or_default();
         // A host outside the catalog and `webtools.allow` never sees the user's session: its
         // tab gets a browser context of its own, without the profile's cookies.
-        let isolated = !self.session(host);
+        let isolated = redirect || !self.session(host);
         let load = Load {
             hold: true,
             marks: self.marks.clone(),
@@ -356,7 +371,7 @@ impl<B: Browse> Web<B> {
             scope: self.session.clone(),
             ..load
         };
-        let mut plan: VecDeque<Via> = self.plan(host, backend).await.into();
+        let mut plan: VecDeque<Via> = self.plan(host, backend, !isolated).await.into();
         // What went wrong in each browser tried, in order.
         let mut failed: Vec<(Via, String)> = Vec::new();
         let mut refused = None;
@@ -422,7 +437,7 @@ impl<B: Browse> Web<B> {
                     // A sign-in wall in ssoxy's profile: once, the user's session from their own
                     // browser, then ssoxy's profile again.
                     let wall = matches!(e, Refusal::SignIn { .. } | Refusal::Denied { .. });
-                    if via == Via::Dedicated && wall && self.session(host) && self.seed(url).await {
+                    if via == Via::Dedicated && wall && !isolated && self.seed(url).await {
                         plan.push_front(Via::Dedicated);
                     }
                     // A rate limit is the site's answer to any browser: the next would only add
@@ -572,10 +587,9 @@ impl<B: Browse> Web<B> {
         !found.cookies.is_empty() && self.browser.seed(&host, found.cookies).await.is_ok()
     }
 
-    /// The browsers to try for `host`, in order. Only the catalog's hosts and those the config
-    /// allows load with the user's session (ADR 0017's threat model).
-    async fn plan(&self, host: &str, backend: Backend) -> Vec<Via> {
-        let session = self.session(host);
+    /// The browsers to try for `host`, in order, for a load that may carry the user's session or
+    /// not: only the catalog's hosts and those the config allows do (ADR 0017's threat model).
+    async fn plan(&self, host: &str, backend: Backend, session: bool) -> Vec<Via> {
         let user = session && self.browser.unreachable().await.is_none();
         match (self.mode, backend) {
             (Mode::Dedicated, _) | (Mode::Auto, Backend::Dedicated) => vec![Via::Dedicated],
@@ -1602,6 +1616,35 @@ pub(crate) mod tests {
         assert_eq!(loads(&w), [("intranet.example".to_owned(), Via::User)]);
         assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
         assert!(lock(&w.browser.fronted).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_catalog_sites_redirect_never_carries_the_session() {
+        let page = |url: &str| Page::from_html(url, "<main><p>A page.</p></main>");
+        let fake = Fake {
+            pages: [
+                ("docs.rs", page("about:blank")),
+                ("www.google.com", page("https://example.org/landing")),
+            ]
+            .into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        // Bing's target is in the link: straight there, as any page outside the catalog.
+        let bing = "https://www.bing.com/ck/a?!&&p=x&u=a1aHR0cHM6Ly9kb2NzLnJzL21hcmtkb3duLw&ntb=1";
+        let got = w.fetch(bing, Extract::Auto, 0, 100).await.unwrap();
+        assert_eq!(got.url, "https://docs.rs/markdown/");
+        // Google's isn't: its redirect loads without the session, and follows from there.
+        let goto = "https://www.google.com/goto?url=CAESWAHEIkXX";
+        w.fetch(goto, Extract::Auto, 0, 100).await.unwrap();
+        assert_eq!(*lock(&w.browser.isolated), ["docs.rs", "www.google.com"]);
+        assert_eq!(
+            loads(&w),
+            [
+                ("docs.rs".to_owned(), Via::Dedicated),
+                ("www.google.com".to_owned(), Via::Dedicated)
+            ]
+        );
     }
 
     #[tokio::test]

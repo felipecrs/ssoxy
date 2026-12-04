@@ -110,6 +110,11 @@ pub struct Site {
     /// Default: the host of `url`.
     #[serde(default)]
     pub session: Vec<String>,
+    /// Paths of the site's own redirects, such as Google's `/goto`, matched as whole segments:
+    /// a link through one goes to its target (read by an `unwrap` rule) or loads without the
+    /// session, so the redirect can't send the user's cookies elsewhere.
+    #[serde(default)]
+    pub redirects: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -442,6 +447,21 @@ impl Sites {
         self.0.iter().flat_map(Site::session)
     }
 
+    /// Whether `url` is one of its site's `redirects` and, if so, the target that the site's
+    /// `unwrap` rules read from it, when they can.
+    pub fn redirect(&self, url: &Url) -> Option<Option<Url>> {
+        let host = url.host_str()?;
+        let site = self.0.iter().find(|s| {
+            s.session().iter().any(|p| browser::matches(p, host))
+                && s.redirects
+                    .iter()
+                    .any(|r| crate::page::at_path(r, url.path()))
+        })?;
+        let unwraps = site.fields.values().chain(site.page.values());
+        let unwraps = unwraps.flat_map(|r| &r.0).flat_map(|r| &r.unwrap);
+        Some(unwraps.into_iter().find_map(|u| target(url, u)))
+    }
+
     /// Which browser the site at `host` wants, by its definition; `auto` with none.
     pub fn backend(&self, host: &str) -> Backend {
         self.0
@@ -518,6 +538,13 @@ impl Site {
         let url = self.url("x", 1)?;
         if !matches!(url.scheme(), "http" | "https") {
             bail!("`url` must be http or https");
+        }
+        if self
+            .redirects
+            .iter()
+            .any(|r| r.split('/').all(str::is_empty))
+        {
+            bail!("`redirects` are paths, such as \"/goto\"");
         }
         if self.scroll > browser::SCROLLS {
             bail!("`scroll` is at most {} screens", browser::SCROLLS);
@@ -996,6 +1023,25 @@ mod tests {
     fn site(json: &str) -> Site {
         let mut s = Sites::parse(&format!("{{\"sites\": [{json}]}}")).unwrap();
         s.0.remove(0)
+    }
+
+    #[test]
+    fn redirect_paths_are_known() {
+        let sites = Sites::built_in().unwrap();
+        let at = |u: &str| sites.redirect(&Url::parse(u).unwrap());
+        assert_eq!(
+            at("https://www.google.com/url?q=https://docs.rs/x&sa=U"),
+            Some(Some(Url::parse("https://docs.rs/x").unwrap()))
+        );
+        assert_eq!(at("https://www.google.com/goto?url=CAES"), Some(None));
+        assert_eq!(at("https://www.google.com/search?q=goto"), None);
+        assert_eq!(at("https://www.google.com/gotocha"), None);
+        assert!(matches!(
+            at("https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9kb2NzLnJzLw"),
+            Some(Some(_))
+        ));
+        // The same path on a host of no site with it.
+        assert_eq!(at("https://example.org/goto"), None);
     }
 
     #[test]
