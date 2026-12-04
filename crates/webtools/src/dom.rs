@@ -157,13 +157,13 @@ fn cents(n: &str, how: Style) -> bool {
 }
 
 /// Where the amount in `s` starts, and the currency its sign names. Each sign, first to last,
-/// takes the number right after it (`R$ 206,99`), else the one right before it (`9,99 €`). With
-/// numbers on both sides, the one in cents wins when the other isn't (`4,99 € 100 g`, `Kit 2 €
-/// 9,99`). Otherwise a
-/// label that writes its signs after their numbers (some sign has a number before it and none
-/// after) takes the one before (`2,49 € 1 kg = 4,98 €`), and a sign skips the number after it
-/// when that is the next sign's (`€ 12,99 € statt`). So the first amount wins: `R$ 199,90 R$
-/// 149,90` reads 199,90, and a site's `matches` picks another. A product label such as
+/// takes the number right after it (`R$ 206,99`), else the one right before it (`9,99 €`). A
+/// sign skips the number after it when that is the next sign's (`29 € 4,99 € Versand`). With
+/// numbers on both sides, the one in cents wins when the other isn't: the one after (`Kit 2 €
+/// 9,99`), or the one before when the one after is a quantity, followed by a word (`4,99 € 100
+/// g`). Otherwise a label that writes its signs after their numbers (some sign has a number
+/// before it and none after) takes the one before (`2,49 € 1 kg = 4,98 €`). So the first
+/// amount wins: `R$ 199,90 R$ 149,90` reads 199,90, and a site's `matches` picks another. A product label such as
 /// `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price. Without a sign, the first
 /// number; with signs but no number at any (a label cut short), none.
 fn amount<'a>(s: &str, how: Style<'a>) -> Option<(usize, Option<&'a str>)> {
@@ -197,16 +197,17 @@ fn amount<'a>(s: &str, how: Style<'a>) -> Option<(usize, Option<&'a str>)> {
     let in_cents = |at: usize| cents(&s[at..at + number_len(&s[at..], how)], how);
     let suffix = (signs.iter()).any(|&(i, end, _)| before(i).is_some() && after(end).is_none());
     signs.iter().find_map(|&(i, end, iso)| {
-        let start = match (before(i), after(end)) {
-            (Some(b), Some((at, _))) if in_cents(b) != in_cents(at) => {
-                Some(if in_cents(b) { b } else { at })
-            }
+        // The number after the sign, unless the next sign, with none after it, ends it.
+        let after = after(end).filter(|&(_, to)| {
+            let next = s.len() - s[to..].trim_start().len();
+            !(signs.iter()).any(|&(j, e, _)| j == next && after(e).is_none())
+        });
+        let quantity = |to: usize| s[to..].trim_start().starts_with(char::is_alphabetic);
+        let start = match (before(i), after) {
+            (Some(b), Some((at, _))) if in_cents(at) && !in_cents(b) => Some(at),
+            (Some(b), Some((at, to))) if in_cents(b) && !in_cents(at) && quantity(to) => Some(b),
             (Some(b), Some(_)) if suffix => Some(b),
-            (b, Some((at, to))) => {
-                let next = s.len() - s[to..].trim_start().len();
-                let theirs = (signs.iter()).any(|&(j, e, _)| j == next && after(e).is_none());
-                if theirs { b } else { Some(at) }
-            }
+            (_, Some((at, _))) => Some(at),
             (b, None) => b,
         };
         start.map(|start| (start, iso))
@@ -323,6 +324,15 @@ mod tests {
         ("49,90 € 100 verkauft", Some(49.9), Some(49.9)),
         ("1,29 € 1 l", Some(1.29), Some(1.29)),
         ("Kit 2 € 9,99 (4,99 €/Stück)", Some(9.99), Some(9.99)),
+        // Not the next sign's amount, nor a price before the sign when the number after it is
+        // no quantity.
+        ("29 € 4,99 € Versand", Some(29.0), Some(29.0)),
+        ("5 € 1,25 €/100 g", Some(5.0), Some(5.0)),
+        ("19 € 2,49 €/kg", Some(19.0), Some(19.0)),
+        ("199 € 9,99 € Versand", Some(199.0), Some(199.0)),
+        ("199 € 4,50 € Versand", Some(199.0), Some(199.0)),
+        ("ab 49 € 12,99 €/Monat", Some(49.0), Some(49.0)),
+        ("4,75 R$ 305", Some(305.0), Some(305.0)),
         // A space joins thousands only where the site says so. Where it does, it also joins a
         // number before the price, as the shopper reading `2 199,00 €` there would (limit).
         ("R$ 49,90 100 vendidos", Some(49.9), Some(49.9)),
