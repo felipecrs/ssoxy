@@ -27,6 +27,10 @@ use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(300);
+/// How long a context menu gets to show after `AXShowMenu`. On the runner, all 225 menus that
+/// opened in probes showed by the second look (within about 0.35 s); the one that never did was on
+/// a row that had scrolled away, which the next attempt walks back to.
+const MENU_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
     // Without the Accessibility grant macOS drops synthetic input silently, so stop here.
@@ -75,14 +79,22 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
 fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     let name = opts.browser.name();
     let step = Duration::from_secs(opts.timeout.max(1));
-    // focus_launched_app saw this window a moment ago. Its absence was seen once on the runner and
-    // never reproduced since, so the error says what the AX tree showed instead.
-    let window = focused_window(front.pid).ok_or_else(|| {
-        anyhow!(
-            "{name} has no window to drive ({})",
+    // The browser was just brought to the front (in launch mode, once its window showed). It once
+    // had no focused window here on the runner, which probes never reproduced, so the error says
+    // what the AX API answered instead.
+    let window = match attr(&app(front.pid), "AXFocusedWindow") {
+        Ok(Some(v)) => v
+            .downcast::<AXUIElement>()
+            .map_err(|_| anyhow!("{name}'s AXFocusedWindow is not a window"))?,
+        asked => bail!(
+            "{name} has no window to drive (AXFocusedWindow answered {}; {})",
+            match asked {
+                Err(e) => format!("error {}", e.0),
+                _ => "no value".into(),
+            },
             windows_seen(front.pid)
-        )
-    })?;
+        ),
+    };
 
     let before = title(&window).unwrap_or_default();
     front.ensure()?;
@@ -133,29 +145,14 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     let find_rows = || {
         let mut names = vec![request_name(&opts.capture_url)];
         names.extend(page_url(&window).map(|u| request_name(&u)));
-        let rows = texts_reading(&devtools, &names);
-        if !rows.is_empty() {
-            return rows;
-        }
-        // Chrome can replace DevTools' web area as well, after which the old one has no rows
-        // (seen on the runner), so look in the ones DevTools has now.
-        devtools_areas(front.pid, &window)
-            .iter()
-            .map(|area| texts_reading(area, &names))
-            .find(|rows| !rows.is_empty())
-            .unwrap_or_default()
+        texts_reading(&devtools, &names)
     };
-    let deadline = Instant::now() + step;
-    while find_rows().is_empty() {
-        if Instant::now() >= deadline {
-            bail!(
-                "found no request in DevTools' Network panel for {} within {}s",
-                opts.capture_url,
-                opts.timeout
-            );
-        }
-        show_more_of_the_log(front, &devtools)?;
-        std::thread::sleep(POLL);
+    if row_on_screen(front, &devtools, &find_rows, Instant::now() + step)?.is_none() {
+        bail!(
+            "found no request in DevTools' Network panel for {} within {}s",
+            opts.capture_url,
+            opts.timeout
+        );
     }
 
     // The command holds the session cookies: the guard clears the clipboard however this ends.
@@ -217,6 +214,9 @@ fn copy_first_row(
     // What each menu that opened started with, for the error if no row's menu turns up.
     let mut seen: Vec<String> = Vec::new();
     let mut attempts = 0;
+    let mut any_menu = false;
+    // One deadline for every attempt, so the keys tapped to walk the log stay within one step.
+    let deadline = Instant::now() + step;
     loop {
         front
             .ensure()
@@ -231,35 +231,32 @@ fn copy_first_row(
         // which on Windows opened the row's own menu even with another row selected. On the runner the AX frames of DevTools'
         // content were about 24 px above where it was drawn, so a click at them missed the row.
         attempts += 1;
-        // None while no row was on screen to ask.
-        let mut shown = None;
         // On a page that keeps sending requests the log keeps growing and scrolling to its newest
         // one, so the row found a moment ago can scroll off screen, where DevTools drops its
         // element (on the runner the busy page's row was gone and the log showed only later
         // requests): AXShowMenu then answers kAXErrorInvalidUIElement, or opens nothing. A stale
-        // row is looked up again, and a row off screen is brought back as before the reload.
-        let deadline = Instant::now() + step;
-        loop {
-            match rows().into_iter().next() {
-                Some(e) => {
-                    // SAFETY: a plain action call on a live element.
-                    let menu =
-                        unsafe { e.perform_action(&CFString::from_static_str("AXShowMenu")) };
-                    shown = Some(menu);
-                    if menu != AXError::InvalidUIElement || Instant::now() >= deadline {
-                        break;
-                    }
-                }
-                None if Instant::now() < deadline => {
-                    show_more_of_the_log(front, devtools)?;
-                    std::thread::sleep(POLL);
-                }
-                None => break,
+        // row is looked up again, and a row off screen is walked back to, as after the reload.
+        let mut shown = None;
+        while let Some(row) = row_on_screen(front, devtools, rows, deadline)? {
+            // SAFETY: a plain action call on a live element.
+            let menu = unsafe { row.perform_action(&CFString::from_static_str("AXShowMenu")) };
+            shown = Some(menu);
+            if menu != AXError::InvalidUIElement || Instant::now() >= deadline {
+                break;
             }
+            std::thread::sleep(POLL);
         }
-        let items = (shown == Some(AXError::Success))
-            .then(|| wait_for(Instant::now() + step, || menu_items(&app)))
+        let Some(shown) = shown else {
+            bail!(
+                "lost the request's row in DevTools' Network panel: it went off screen, and \
+                 walking down the log did not bring it back within {}s",
+                opts.timeout
+            );
+        };
+        let items = (shown == AXError::Success)
+            .then(|| wait_for(Instant::now() + MENU_WAIT, || menu_items(&app)))
             .flatten();
+        any_menu |= items.is_some();
         // Only a request row's menu has a "Copy" submenu holding "Copy as cURL"; a text field's
         // "Copy" is a plain item, and an Elements node's "Copy" submenu has no cURL. A closed
         // submenu's items are already in the AX tree, so this is known before opening it.
@@ -283,10 +280,7 @@ fn copy_first_row(
                     .take(3)
                     .collect::<Vec<_>>()
                     .join("/"),
-                None => match shown {
-                    Some(menu) => format!("AXShowMenu {menu:?}"),
-                    None => "no row on screen".into(),
-                },
+                None => format!("AXShowMenu {shown:?}"),
             });
             if let Some(items) = &items {
                 // Close it through AX: Escape with no menu open would toggle DevTools' drawer.
@@ -295,6 +289,12 @@ fn copy_first_row(
             if attempts < 3 {
                 std::thread::sleep(Duration::from_millis(500));
                 continue;
+            }
+            if !any_menu {
+                bail!(
+                    "the request row's context menu did not open: [{}]",
+                    seen.join("; ")
+                );
             }
             bail!(
                 "the request row's context menu had no Copy submenu (is DevTools in English?); \
@@ -340,30 +340,43 @@ fn copy_first_row(
     }
 }
 
-/// Walk down DevTools' Network log one row. DevTools builds elements only for the rows on screen and
-/// keeps the log scrolled to its newest request, so the page's row can be off screen: on a page that
-/// keeps sending requests, or when the log keeps earlier requests ("Preserve log"). With the grid
-/// focused, ArrowDown selects the first row when nothing is selected, else the next one, and scrolls
-/// to it, so repeated calls walk down the log until the row is on screen (as on Windows).
-fn show_more_of_the_log(front: Front, devtools: &AXUIElement) -> Result<()> {
-    let Some(grid) = with_classes(devtools, &["network-log-grid"])
-        .into_iter()
-        .next()
-    else {
-        return Ok(());
-    };
-    // SAFETY: AXFocused takes a CFBoolean.
-    let focused = unsafe {
-        grid.set_attribute_value(
-            &CFString::from_static_str("AXFocused"),
-            CFBoolean::new(true),
-        )
-    };
-    if focused == AXError::Success {
-        front.ensure()?;
-        tap(Key::DownArrow)?;
+/// The request's row, walking down DevTools' Network log while `rows` finds none on screen, or
+/// `None` once `deadline` passes. DevTools builds elements only for the rows on screen and, until a
+/// row is selected, keeps the log scrolled to its newest request, so the page's row can be off
+/// screen: on a page that keeps sending requests, or when the log keeps earlier requests ("Preserve
+/// log"). With the grid focused, ArrowDown selects the first row when nothing is selected, else the
+/// next one, and scrolls to it, so each poll walks one row further down (as on Windows).
+fn row_on_screen(
+    front: Front,
+    devtools: &AXUIElement,
+    rows: &dyn Fn() -> Vec<CFRetained<AXUIElement>>,
+    deadline: Instant,
+) -> Result<Option<CFRetained<AXUIElement>>> {
+    loop {
+        if let Some(row) = rows().into_iter().next() {
+            return Ok(Some(row));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        if let Some(grid) = with_classes(devtools, &["network-log-grid"])
+            .into_iter()
+            .next()
+        {
+            // SAFETY: AXFocused takes a CFBoolean.
+            let focused = unsafe {
+                grid.set_attribute_value(
+                    &CFString::from_static_str("AXFocused"),
+                    CFBoolean::new(true),
+                )
+            };
+            if focused == AXError::Success {
+                front.ensure()?;
+                tap(Key::DownArrow)?;
+            }
+        }
+        std::thread::sleep(POLL);
     }
-    Ok(())
 }
 
 /// The items of the context menus the browser has open, or `None` if it has none. They are not
@@ -390,11 +403,6 @@ fn menu_items(app: &AXUIElement) -> Option<Vec<CFRetained<AXUIElement>>> {
 /// DevTools' web area, in the capture window when docked, or in a window titled "DevTools" when
 /// not.
 fn find_devtools(pid: i32, window: &AXUIElement) -> Option<CFRetained<AXUIElement>> {
-    devtools_areas(pid, window).into_iter().next()
-}
-
-/// Every web area [`find_devtools`] would take, in its order.
-fn devtools_areas(pid: i32, window: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {
     let windows = copy_attr(&app(pid), "AXWindows")
         .and_then(|v| v.downcast::<CFArray>().ok())
         .map(|a| unsafe { a.cast_unchecked::<AXUIElement>() }.to_vec())
@@ -402,8 +410,7 @@ fn devtools_areas(pid: i32, window: &AXUIElement) -> Vec<CFRetained<AXUIElement>
     windows
         .into_iter()
         .filter(|w| **w == *window || title(w).is_some_and(|t| t.starts_with("DevTools")))
-        .flat_map(|w| web_areas(&w).into_iter().filter(is_devtools))
-        .collect()
+        .find_map(|w| web_areas(&w).into_iter().find(is_devtools))
 }
 
 fn is_devtools(area: &CFRetained<AXUIElement>) -> bool {
@@ -699,27 +706,27 @@ fn focused_window(pid: i32) -> Option<CFRetained<AXUIElement>> {
         .ok()
 }
 
-/// What app `pid` showed of its windows, for the error when it has no focused one: the AX error
-/// for `AXFocusedWindow`, the titles of `AXWindows`, and whether the app is frontmost.
+/// What app `pid` showed of its windows, for the error when it has no focused one: how many it
+/// lists, each one's role, subrole and whether it is minimized, and whether the app is frontmost.
+/// No titles: the error reaches the AI client, and titles would show the user's pages.
 fn windows_seen(pid: i32) -> String {
-    let mut value: *const CFType = std::ptr::null();
-    // SAFETY: as in `copy_attr`; a value returned is released at once.
-    let focused = unsafe {
-        app(pid).copy_attribute_value(
-            &CFString::from_static_str("AXFocusedWindow"),
-            NonNull::from(&mut value),
-        )
-    };
-    if let Some(v) = NonNull::new(value.cast_mut()) {
-        drop(unsafe { CFRetained::from_raw(v) });
-    }
-    let titles: Vec<String> = windows_of(pid)
+    let windows: Vec<String> = windows_of(pid)
         .iter()
-        .map(|w| title(w).unwrap_or_default())
+        .map(|w| {
+            let minimized = copy_attr(w, "AXMinimized")
+                .and_then(|v| v.downcast::<CFBoolean>().ok())
+                .is_some_and(|v| v.as_bool());
+            format!(
+                "{}/{}{}",
+                role(w).unwrap_or_default(),
+                string_attr(w, "AXSubrole").unwrap_or_default(),
+                if minimized { " minimized" } else { "" }
+            )
+        })
         .collect();
     format!(
-        "AXFocusedWindow answered {}, AXWindows {titles:?}, frontmost: {}",
-        focused.0,
+        "{} window(s) listed {windows:?}, frontmost: {}",
+        windows.len(),
         is_frontmost(pid)
     )
 }
@@ -738,6 +745,11 @@ fn wait_for_new_stable_title(window: &AXUIElement, before: &str, deadline: Insta
 
 /// An attribute's value, or `None` when the element has no such attribute or no value for it.
 fn copy_attr(element: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
+    attr(element, name).ok().flatten()
+}
+
+/// An attribute's value, or the AX error that asking for it answered.
+fn attr(element: &AXUIElement, name: &str) -> Result<Option<CFRetained<CFType>>, AXError> {
     let mut value: *const CFType = std::ptr::null();
     // SAFETY: `value` is a valid out-pointer; on success it holds a +1 reference that `from_raw`
     // takes ownership of.
@@ -745,9 +757,9 @@ fn copy_attr(element: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
         element.copy_attribute_value(&CFString::from_str(name), NonNull::from(&mut value))
     };
     if err != AXError::Success {
-        return None;
+        return Err(err);
     }
-    NonNull::new(value.cast_mut()).map(|v| unsafe { CFRetained::from_raw(v) })
+    Ok(NonNull::new(value.cast_mut()).map(|v| unsafe { CFRetained::from_raw(v) }))
 }
 
 fn children(element: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {

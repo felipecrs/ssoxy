@@ -411,9 +411,10 @@ and a copy without cookies is treated as not logged in, never as success.
 - After a capture it waits a minute before driving the browser again, so for that minute an expired
   session answers 401 even if you have just logged in. Past that minute, a session that stays logged
   out is captured again, one capture a minute, while the tool keeps getting 401s.
-- On macOS, with DevTools' "Preserve log" on, a page that sends requests many times a second can
-  make the capture fail: the requests from before the reload pile up above the page's row faster
-  than ssoxy walks down to it, one row at a time ([Verification](#verification)).
+- On macOS, with DevTools' "Preserve log" on, a page that sent many requests before the capture can
+  make it fail: those requests sit above the page's row, and ssoxy walks down to it one row per
+  poll (300 ms plus a look through DevTools' tree), so it passes fewer than 100 of them within the
+  step's 30 seconds ([Verification](#verification)).
 - Attach mode needs `--user-data-dir` when the running browser was started on a profile directory
   other than its default. Without it the browser starts a second instance, which ssoxy notices,
   closes and reports.
