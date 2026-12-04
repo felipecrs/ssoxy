@@ -1,9 +1,9 @@
-//! The MCP server: the four tools over stdio. Each answers with `structuredContent` and its
+//! The MCP server: the tools over stdio. Each answers with `structuredContent` and its
 //! `outputSchema`, the same JSON as text (MCP 2025-11-25), and `isError` with what to do next when
 //! a site refused.
 use crate::browser::Browse;
 use crate::markdown::Extract;
-use crate::tools::{Cashback, Fetched, Searched, Shopped, Sort, Web};
+use crate::tools::{Cashback, Fetched, Searched, Shopped, SiteSearched, Sort, Web};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
@@ -28,7 +28,8 @@ impl<B: Browse + 'static> Clone for Server<B> {
 pub struct SearchArgs {
     /// What to search for, as you would type it into the engine.
     pub query: String,
-    /// `google`, `bing` or `duckduckgo`. Leave it out to try them in that order until one answers.
+    /// `google`, `bing`, `duckduckgo`, or another engine the user defined. Leave it out to try
+    /// the default engines in turn until one answers.
     pub engine: Option<String>,
     /// The results page, from 1.
     #[serde(default = "one")]
@@ -55,8 +56,8 @@ pub struct FetchArgs {
 pub struct ProductArgs {
     /// The product, as you would search for it in a store: "ssd nvme 1tb", "air fryer 5l".
     pub query: String,
-    /// Stores to search: `mercadolivre`, `amazon`, `aliexpress`, `google_shopping`. Leave it out
-    /// to search all of them.
+    /// Stores to search: `mercadolivre`, `amazon`, `aliexpress`, `google_shopping`, or another
+    /// store the user defined. Leave it out to search the default stores.
     #[serde(default)]
     pub stores: Vec<String>,
     /// `relevance` (each store's order, taking turns) or `price` (cheapest first).
@@ -65,6 +66,18 @@ pub struct ProductArgs {
     /// The most products from each store.
     #[serde(default = "per_store")]
     pub per_store: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SiteArgs {
+    /// The site: its domain (`en.wikipedia.org`, `github.com`) or URL, or the id of a site the
+    /// user defined.
+    pub site: String,
+    /// What to search for on it.
+    pub query: String,
+    /// The results page, from 1.
+    #[serde(default = "one")]
+    pub page: u32,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -122,7 +135,8 @@ impl<B: Browse + 'static> Server<B> {
     #[tool(
         description = "Read a web page as Markdown, loaded and rendered by a real browser, with \
                        the sign-ins of the profile ssoxy uses. Long pages come in parts: call again with \
-                       `start_index` set to the last answer's `next_start_index`.",
+                       `start_index` set to the last answer's `next_start_index`. A store's product \
+                       page also gives its products' price, rating and seller.",
         annotations(
             title = "Fetch a page",
             read_only_hint = true,
@@ -164,6 +178,26 @@ impl<B: Browse + 'static> Server<B> {
     }
 
     #[tool(
+        description = "Search one website with its own search box: any site that describes its \
+                       search (OpenSearch), such as most wikis, or a site the user defined. \
+                       Returns its results, its products when it is a store, or else the results \
+                       page as Markdown.",
+        annotations(
+            title = "Search a site",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn search_site(
+        &self,
+        Parameters(a): Parameters<SiteArgs>,
+    ) -> Result<Json<SiteSearched>, String> {
+        answer(self.web.search_site(&a.site, &a.query, a.page.max(1)).await)
+    }
+
+    #[tool(
         description = "What each cashback site (Méliuz, Cuponomia, Inter, ...) and points program \
                        (Livelo, Esfera, Smiles, ...) pays at a store in Brazil, best first, from \
                        CompareMania.",
@@ -190,7 +224,8 @@ impl<B: Browse + 'static> Server<B> {
                     user's browser, or the user's running browser. Pages load at a person's pace, \
                     a few seconds each. When a site shows a captcha or a sign-in page, the tool \
                     says so and what to do; ssoxy never solves captchas. Search for pages with \
-                    `search`, read one with `fetch`, compare products across stores with \
-                    `search_products`, and check cashback with `cashback`."
+                    `search`, read one with `fetch`, search inside one website with \
+                    `search_site`, compare products across stores with `search_products`, and \
+                    check cashback with `cashback`."
 )]
 impl<B: Browse + 'static> ServerHandler for Server<B> {}

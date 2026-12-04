@@ -341,6 +341,7 @@ impl Site {
                 Items::State(p) => Some(p.clone()),
                 _ => None,
             },
+            ..Load::default()
         }
     }
 
@@ -397,14 +398,7 @@ impl Site {
             Kind::Search | Kind::Site => ARTICLE,
             Kind::Cashback => &[],
         };
-        let mut item: Item = defaults
-            .iter()
-            .filter(|(k, _)| !self.fields.contains_key(*k))
-            .filter_map(|(k, paths)| {
-                let v = paths.iter().find_map(|p| text(lookup(v, p)?))?;
-                Some((k.to_string(), v))
-            })
-            .collect();
+        let mut item = schema_item(v, defaults);
         for (k, r) in &self.fields {
             if let Some(got) = r.on_json(v, ctx) {
                 item.insert(k.clone(), got);
@@ -412,6 +406,43 @@ impl Site {
         }
         item
     }
+}
+
+/// What any page says about itself in schema.org, with no definition: its products, and the
+/// entries of its lists (as a search results page may list its results).
+pub fn described(page: &Page) -> (Vec<Item>, Vec<Item>) {
+    let doc = Document::from(page.html.as_str());
+    let read = |v: &Value, fields| {
+        let mut item = schema_item(v, fields);
+        if let Some(u) = item.get_mut("url") {
+            *u = link(u, &page.url, None);
+        }
+        item
+    };
+    // A product page's product often gives no URL: it is the page's.
+    let product = |v: &Value| {
+        let mut item = read(v, PRODUCT);
+        item.entry("url".into())
+            .or_insert_with(|| page.url.to_string());
+        item
+    };
+    let products = schema::objects(&doc, "Product");
+    let listed = schema::listed(&doc);
+    (
+        products.iter().map(product).collect(),
+        listed.iter().map(|v| read(v, ARTICLE)).collect(),
+    )
+}
+
+/// The fields of schema.org item `v` at their usual places.
+fn schema_item(v: &Value, fields: &[(&str, &[&str])]) -> Item {
+    fields
+        .iter()
+        .filter_map(|(k, paths)| {
+            let v = paths.iter().find_map(|p| text(lookup(v, p)?))?;
+            Some((k.to_string(), v))
+        })
+        .collect()
 }
 
 /// Where a schema.org Product keeps each field of a product.

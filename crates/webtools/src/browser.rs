@@ -45,6 +45,9 @@ pub struct Load {
     /// A global's path, such as `window.__NEXT_DATA__.props`, to read as JSON: the page's own
     /// app state. Checked by `sites` to be a path, never code.
     pub state: Option<String>,
+    /// A CSS selector for a `<link>` or `<a>` whose target the page fetches, as its own scripts
+    /// would, for a file the browser would download rather than show (an OpenSearch description).
+    pub linked: Option<String>,
 }
 
 /// Something that loads pages. [`Browser`] in use; a fake in tests.
@@ -264,8 +267,20 @@ impl<'a> Tab<'a> {
             }
             None => Value::Null,
         };
+        let linked = match &load.linked {
+            Some(sel) => {
+                let read = format!(
+                    "(async () => {{ try {{ const l = document.querySelector({sel:?}); \
+                     if (!l?.href) return null; const r = await fetch(l.href); \
+                     return r.ok ? await r.text() : null }} catch {{ return null }} }})()"
+                );
+                self.eval(&read).await?
+            }
+            None => Value::Null,
+        };
         Ok(Page {
             state: (!state.is_null()).then_some(state),
+            linked: linked.as_str().map(str::to_owned),
             url: v["url"]
                 .as_str()
                 .and_then(|u| Url::parse(u).ok())

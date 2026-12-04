@@ -4,7 +4,7 @@ use crate::browser::{Browse, Load};
 use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
 use crate::page::{self, Page};
-use crate::sites::{Backend, Item, Kind, Site, Sites};
+use crate::sites::{self, Backend, Item, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use serde::Serialize;
@@ -18,8 +18,19 @@ const CACHE: Duration = Duration::from_secs(600);
 /// Pages kept in the cache at most.
 const CACHED: usize = 16;
 
-/// Pages read lately, by URL and extract mode: when, the Markdown, and where the page ended up.
-type Pages = HashMap<(String, Extract), (Instant, Arc<markdown::Doc>, Url)>;
+/// Pages read lately, by URL and extract mode, and when.
+type Pages = HashMap<(String, Extract), (Instant, Arc<Rendered>)>;
+
+/// A page read for `fetch` or `search_site`.
+struct Rendered {
+    /// Where the page ended up, after redirects.
+    url: Url,
+    doc: markdown::Doc,
+    /// The schema.org products the page describes.
+    products: Vec<Product>,
+    /// The entries of its schema.org lists.
+    listed: Vec<Hit>,
+}
 
 pub struct Web<B> {
     browser: Arc<B>,
@@ -27,6 +38,8 @@ pub struct Web<B> {
     automated: bool,
     sites: Sites,
     pages: Mutex<Pages>,
+    /// Each site's search URL template, from its OpenSearch description, by host.
+    searches: Mutex<HashMap<String, String>>,
     http: reqwest::Client,
 }
 
@@ -56,6 +69,27 @@ pub struct Fetched {
     pub next_start_index: Option<usize>,
     /// The whole page's length in characters.
     pub total_length: usize,
+    /// The products the page describes in schema.org (a store's product page), with price,
+    /// rating and seller.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub products: Vec<Product>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct SiteSearched {
+    /// The site searched.
+    pub site: String,
+    /// The results page, which `fetch` reads in full.
+    pub url: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub results: Vec<Hit>,
+    /// Products, when the site is a store that describes them in schema.org.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub products: Vec<Product>,
+    /// The results page as Markdown, when the site lists its results in no structured form.
+    /// Up to 20,000 characters; `fetch` the `url` with `start_index` for the rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -109,6 +143,7 @@ impl<B: Browse> Web<B> {
             automated,
             sites,
             pages: Mutex::default(),
+            searches: Mutex::default(),
             http,
         }
     }
@@ -196,25 +231,26 @@ impl<B: Browse> Web<B> {
                 url.scheme()
             );
         }
-        let (doc, final_url) = self.rendered(&url, extract).await?;
-        let total = doc.markdown.chars().count();
-        let (content, next) = markdown::window(&doc.markdown, start_index, max_length.max(1));
+        let r = self.rendered(&url, extract).await?;
+        let total = r.doc.markdown.chars().count();
+        let (content, next) = markdown::window(&r.doc.markdown, start_index, max_length.max(1));
         Ok(Fetched {
-            url: final_url.into(),
-            title: doc.title.clone(),
+            url: r.url.to_string(),
+            title: r.doc.title.clone(),
             content: content.to_owned(),
             start_index,
             next_start_index: next,
             total_length: total,
+            products: r.products.clone(),
         })
     }
 
-    async fn rendered(&self, url: &Url, extract: Extract) -> Result<(Arc<markdown::Doc>, Url)> {
+    async fn rendered(&self, url: &Url, extract: Extract) -> Result<Arc<Rendered>> {
         let key = (url.to_string(), extract);
-        if let Some((at, doc, to)) = lock(&self.pages).get(&key)
+        if let Some((at, r)) = lock(&self.pages).get(&key)
             && at.elapsed() < CACHE
         {
-            return Ok((doc.clone(), to.clone()));
+            return Ok(r.clone());
         }
         let page = self.browser.open(url, Load::default()).await?;
         if page.content_type.starts_with("application/pdf") {
@@ -225,7 +261,13 @@ impl<B: Browse> Web<B> {
         if matches!(page.status, 404 | 410) {
             bail!("{url} does not exist (HTTP {})", page.status);
         }
-        let doc = Arc::new(doc);
+        let (products, listed) = sites::described(&page);
+        let r = Arc::new(Rendered {
+            products: items::products(products, page.host()),
+            listed: items::hits(listed),
+            url: page.url,
+            doc,
+        });
         let mut pages = lock(&self.pages);
         pages.retain(|_, (at, ..)| at.elapsed() < CACHE);
         if pages.len() >= CACHED
@@ -236,8 +278,67 @@ impl<B: Browse> Web<B> {
         {
             pages.remove(&oldest);
         }
-        pages.insert(key, (Instant::now(), doc.clone(), page.url.clone()));
-        Ok((doc, page.url))
+        pages.insert(key, (Instant::now(), r.clone()));
+        Ok(r)
+    }
+
+    /// Searches one site with its own search: a `site` definition called `site`, or else the
+    /// site at that domain or URL through its OpenSearch description.
+    pub async fn search_site(&self, site: &str, query: &str, page: u32) -> Result<SiteSearched> {
+        if let Some(s) = self.sites.of(Kind::Site).find(|s| s.id == site) {
+            let url = s.url(query, page)?;
+            let (items, _) = self.read(s, &url, query).await?;
+            return Ok(SiteSearched {
+                site: s.id.clone(),
+                url: url.into(),
+                results: items::hits(items),
+                products: Vec::new(),
+                content: None,
+            });
+        }
+        let home = home(site)?;
+        let template = self.opensearch(&home).await?;
+        let url = opensearch_url(&template, query, page)?;
+        let r = self.rendered(&url, Extract::Auto).await?;
+        let structured = !(r.listed.is_empty() && r.products.is_empty());
+        Ok(SiteSearched {
+            site: home.host_str().unwrap_or_default().to_owned(),
+            url: r.url.to_string(),
+            results: r.listed.clone(),
+            products: r.products.clone(),
+            content: (!structured)
+                .then(|| markdown::window(&r.doc.markdown, 0, 20_000).0.to_owned()),
+        })
+    }
+
+    /// The search URL template `home`'s site describes in its OpenSearch description, linked
+    /// from its home page (`<link rel="search" type="application/opensearchdescription+xml">`).
+    async fn opensearch(&self, home: &Url) -> Result<String> {
+        let host = home.host_str().unwrap_or_default().to_owned();
+        if let Some(t) = lock(&self.searches).get(&host) {
+            return Ok(t.clone());
+        }
+        let load = Load {
+            linked: Some(OPENSEARCH.into()),
+            ..Load::default()
+        };
+        let page = self.browser.open(home, load).await?;
+        page::check(&page, true)?;
+        let link = opensearch_link(&page).with_context(|| {
+            format!(
+                "{host} does not describe its search (no OpenSearch link on {}). Describe it \
+                     as a `site` in webtools.jsonc (docs/webtools.md), or use `search` with \
+                     `site:{host}` in the query.",
+                page.url
+            )
+        })?;
+        // The page fetches it: a browser tab would download the file, and Wikipedia, for one,
+        // turns plain HTTP clients away (403).
+        let description = page.linked.as_deref().unwrap_or_default();
+        let template = opensearch_template(description)
+            .with_context(|| format!("{link} has no search URL for web pages"))?;
+        lock(&self.searches).insert(host, template.clone());
+        Ok(template)
     }
 
     /// Searches `stores` (every store when empty) side by side for `query`.
@@ -349,44 +450,37 @@ impl Fetched {
                 self.start_index, self.total_length
             );
         }
+        if !self.products.is_empty() {
+            out += "\n\n---\nProducts on this page:\n\n";
+            out += &products_markdown(&self.products);
+        }
+        out
+    }
+}
+
+impl SiteSearched {
+    pub fn markdown(&self) -> String {
+        let mut out = format!("Results from {} ({}):\n", self.site, self.url);
+        for (i, h) in self.results.iter().enumerate() {
+            out += &format!("\n{}. [{}]({})", i + 1, h.title, h.url);
+            if let Some(s) = &h.snippet {
+                out += &format!("\n   {s}");
+            }
+        }
+        if !self.products.is_empty() {
+            out += "\n";
+            out += &products_markdown(&self.products);
+        }
+        if let Some(c) = &self.content {
+            out += &format!("\n{c}");
+        }
         out
     }
 }
 
 impl Shopped {
     pub fn markdown(&self) -> String {
-        let mut out = String::new();
-        for (i, p) in self.products.iter().enumerate() {
-            out += &format!("{}. [{}]({})", i + 1, p.title, p.url);
-            let mut facts = vec![p.store.clone()];
-            if let Some(price) = p.price {
-                let cur = p.currency.as_deref().unwrap_or("");
-                let mut f = format!("{cur} {price:.2}");
-                if let Some(was) = p.original_price {
-                    f += &format!(" (was {was:.2})");
-                }
-                facts.insert(0, f.trim().to_owned());
-            }
-            if let Some(s) = &p.seller {
-                facts.push(format!("seller {s}"));
-            }
-            if let Some(r) = p.rating {
-                let n = p
-                    .reviews
-                    .map(|n| format!(", {n} reviews"))
-                    .unwrap_or_default();
-                facts.push(format!("rated {r}/5{n}"));
-            }
-            if let Some(n) = p.sold {
-                facts.push(format!("{n}+ sold"));
-            }
-            facts.extend(p.shipping.clone());
-            facts.extend(p.installments.clone());
-            if p.sponsored {
-                facts.push("sponsored".into());
-            }
-            out += &format!(": {}\n", facts.join(" · "));
-        }
+        let mut out = products_markdown(&self.products);
         out += "\nStores:";
         for s in &self.stores {
             match &s.error {
@@ -398,6 +492,43 @@ impl Shopped {
     }
 }
 
+/// Products as a numbered list, one line each.
+fn products_markdown(products: &[Product]) -> String {
+    let mut out = String::new();
+    for (i, p) in products.iter().enumerate() {
+        out += &format!("{}. [{}]({})", i + 1, p.title, p.url);
+        let mut facts = vec![p.store.clone()];
+        if let Some(price) = p.price {
+            let cur = p.currency.as_deref().unwrap_or("");
+            let mut f = format!("{cur} {price:.2}");
+            if let Some(was) = p.original_price {
+                f += &format!(" (was {was:.2})");
+            }
+            facts.insert(0, f.trim().to_owned());
+        }
+        if let Some(s) = &p.seller {
+            facts.push(format!("seller {s}"));
+        }
+        if let Some(r) = p.rating {
+            let n = p
+                .reviews
+                .map(|n| format!(", {n} reviews"))
+                .unwrap_or_default();
+            facts.push(format!("rated {r}/5{n}"));
+        }
+        if let Some(n) = p.sold {
+            facts.push(format!("{n}+ sold"));
+        }
+        facts.extend(p.shipping.clone());
+        facts.extend(p.installments.clone());
+        if p.sponsored {
+            facts.push("sponsored".into());
+        }
+        out += &format!(": {}\n", facts.join(" · "));
+    }
+    out
+}
+
 impl Cashback {
     pub fn markdown(&self) -> String {
         let mut out = format!("Cashback and points at {} ({}):\n", self.store, self.url);
@@ -406,6 +537,71 @@ impl Cashback {
         }
         out
     }
+}
+
+/// The home page of `site`, given as a domain or a URL.
+fn home(site: &str) -> Result<Url> {
+    let url = match Url::parse(site) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => u,
+        _ => Url::parse(&format!("https://{site}/"))
+            .ok()
+            .filter(|u| u.host_str().is_some_and(|h| h.contains('.')))
+            .with_context(|| {
+                format!("`{site}` is neither a site defined in webtools.jsonc nor a domain")
+            })?,
+    };
+    Ok(url.join("/")?)
+}
+
+/// The link to a site's OpenSearch description.
+const OPENSEARCH: &str = "link[rel~=search][type='application/opensearchdescription+xml'][href]";
+
+/// Where `page` links its OpenSearch description.
+fn opensearch_link(page: &Page) -> Option<Url> {
+    let doc = dom_query::Document::from(page.html.as_str());
+    let href = doc.select(OPENSEARCH).attr("href")?;
+    page.url.join(&href).ok()
+}
+
+/// The search URL template for web pages in an OpenSearch description.
+fn opensearch_template(xml: &str) -> Option<String> {
+    let doc = dom_query::Document::from(xml);
+    let url = doc.select("url[template]");
+    let html = url.nodes().iter().find(|u| {
+        u.attr("type")
+            .is_some_and(|t| t.contains("html") && !t.contains("suggest"))
+    })?;
+    html.attr("template").map(|t| t.to_string())
+}
+
+/// An OpenSearch URL template filled in: `{searchTerms}` with the query, `{startPage}` with the
+/// page, and optional parameters (`{count?}`) left empty.
+fn opensearch_url(template: &str, query: &str, page: u32) -> Result<Url> {
+    let terms: String = url::form_urlencoded::byte_serialize(query.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let close = open
+            + rest[open..]
+                .find('}')
+                .context("an unclosed `{` in the template")?;
+        out.push_str(&rest[..open]);
+        let name = &rest[open + 1..close];
+        let name = name.rsplit(':').next().unwrap_or(name);
+        match name.trim_end_matches('?') {
+            "searchTerms" => out.push_str(&terms),
+            "startPage" => out.push_str(&page.to_string()),
+            "inputEncoding" | "outputEncoding" => out.push_str("UTF-8"),
+            "language" => out.push('*'),
+            _ if name.ends_with('?') => {}
+            other => bail!("the site's search needs `{other}`, which ssoxy cannot fill"),
+        }
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    Ok(Url::parse(&out)?)
 }
 
 /// One list from per-store lists: by price, or taking turns so each store's best come first.
@@ -592,6 +788,79 @@ mod tests {
         assert!(w.search("x", Some("google"), 1).await.is_err());
         // Bing, three stores, then Google.
         assert_eq!(*lock(&w.browser.loads), 5);
+    }
+
+    #[tokio::test]
+    async fn fetch_reads_the_products_a_store_page_describes() {
+        let html = r#"<html><head><script type="application/ld+json">{"@type": "Product",
+            "name": "Kettle", "offers": {"price": 99.9, "priceCurrency": "BRL"}}</script></head>
+            <body><article><h1>Kettle</h1><p>Boils water.</p></article></body></html>"#;
+        let w = web(vec![(
+            "store.test",
+            Page::from_html("https://store.test/p/kettle", html),
+        )]);
+        let got = w
+            .fetch("https://store.test/p/kettle", Extract::Auto, 0, 1000)
+            .await
+            .unwrap();
+        let p = &got.products[0];
+        assert_eq!((p.title.as_str(), p.price), ("Kettle", Some(99.9)));
+        assert_eq!(p.store, "store.test");
+        // No URL of its own: the page it is on.
+        assert_eq!(p.url, "https://store.test/p/kettle");
+    }
+
+    #[tokio::test]
+    async fn search_site_uses_a_defined_site() {
+        let mut w = web(vec![(
+            "docs.test",
+            Page::from_html(
+                "about:blank",
+                r#"<li><a href="/a">Alpha</a><p>First</p></li><li><a href="/b">Beta</a></li>"#,
+            ),
+        )]);
+        w.sites = Sites::parse(
+            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
+                "url": "https://docs.test/search?q={query}", "items": "li",
+                "fields": {"title": "a", "url": {"select": "a", "attr": "href"}, "snippet": "p"}}]}"#,
+        )
+        .unwrap();
+        let got = w.search_site("docs", "alpha", 1).await.unwrap();
+        assert_eq!(got.results.len(), 2);
+        assert_eq!(got.results[0].url, "https://docs.test/a");
+        assert_eq!(got.results[0].snippet.as_deref(), Some("First"));
+    }
+
+    #[test]
+    fn reads_opensearch_descriptions() {
+        let page = Page::from_html(
+            "https://en.wikipedia.org/wiki/Main_Page",
+            r#"<link rel="search" type="application/opensearchdescription+xml" href="/w/rest.php/v1/search" title="Wikipedia (en)">"#,
+        );
+        assert_eq!(
+            opensearch_link(&page).unwrap().as_str(),
+            "https://en.wikipedia.org/w/rest.php/v1/search"
+        );
+        let xml = r#"<?xml version="1.0"?><OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+            <Url type="application/x-suggestions+json" template="https://x.test/suggest?q={searchTerms}"/>
+            <Url type="text/html" method="get" template="https://x.test/s?q={searchTerms}&amp;p={startPage?}&amp;n={count?}"/>
+            </OpenSearchDescription>"#;
+        let t = opensearch_template(xml).unwrap();
+        assert_eq!(
+            t,
+            "https://x.test/s?q={searchTerms}&p={startPage?}&n={count?}"
+        );
+        assert_eq!(
+            opensearch_url(&t, "rust & go", 2).unwrap().as_str(),
+            "https://x.test/s?q=rust%20%26%20go&p=2&n="
+        );
+        assert!(opensearch_url("https://x.test/{geo:box}", "a", 1).is_err());
+        assert_eq!(home("github.com").unwrap().as_str(), "https://github.com/");
+        assert_eq!(
+            home("https://en.wikipedia.org/wiki/X").unwrap().as_str(),
+            "https://en.wikipedia.org/"
+        );
+        assert!(home("docs").is_err());
     }
 
     #[test]

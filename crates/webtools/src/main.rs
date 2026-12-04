@@ -28,7 +28,8 @@ enum Command {
     /// Search the web.
     Search {
         query: String,
-        /// google, bing or duckduckgo. Without it, the first of them that answers.
+        /// google, bing, duckduckgo or one defined in webtools.jsonc. Without it, the first
+        /// default engine that answers.
         #[arg(long)]
         engine: Option<String>,
         /// The results page, from 1.
@@ -55,8 +56,8 @@ enum Command {
     /// Search stores for a product.
     Shop {
         query: String,
-        /// A store to search: mercadolivre, amazon, aliexpress, google_shopping. Repeatable.
-        /// Without it, all of them.
+        /// A store to search: mercadolivre, amazon, aliexpress, google_shopping or one defined in
+        /// webtools.jsonc. Repeatable. Without it, the default stores.
         #[arg(long = "store")]
         stores: Vec<String>,
         /// Sort by price, cheapest first, instead of each store's own order.
@@ -65,6 +66,17 @@ enum Command {
         /// The most products from each store.
         #[arg(long, default_value_t = 10)]
         per_store: usize,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Search one website with its own search: a domain or URL, or a site defined in
+    /// webtools.jsonc.
+    Site {
+        site: String,
+        query: String,
+        /// The results page, from 1.
+        #[arg(long, default_value_t = 1)]
+        page: u32,
         #[command(flatten)]
         out: Out,
     },
@@ -180,6 +192,17 @@ async fn async_dispatch(command: Command) -> Result<u8> {
             };
             let got = web(&out.browser)?
                 .shop(&query, &stores, sort, per_store.max(1))
+                .await?;
+            print(&out, &got, got.markdown())
+        }
+        Command::Site {
+            site,
+            query,
+            page,
+            out,
+        } => {
+            let got = web(&out.browser)?
+                .search_site(&site, &query, page.max(1))
                 .await?;
             print(&out, &got, got.markdown())
         }

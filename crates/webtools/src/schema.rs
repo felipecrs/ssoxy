@@ -23,6 +23,21 @@ pub fn objects(doc: &Document, ty: &str) -> Vec<Value> {
     out
 }
 
+/// The entries of the page's schema.org lists (`ItemList`) that are not products: a site's
+/// search results, its articles.
+pub fn listed(doc: &Document) -> Vec<Value> {
+    objects(doc, "ItemList")
+        .iter()
+        .filter_map(|l| l.get("itemListElement")?.as_array().cloned())
+        .flatten()
+        .map(|e| match e.get("item") {
+            Some(item @ Value::Object(_)) => item.clone(),
+            _ => e,
+        })
+        .filter(|e| !is_type(e.get("@type"), "Product"))
+        .collect()
+}
+
 fn walk(v: &Value, ty: &str, out: &mut Vec<Value>) {
     match v {
         Value::Object(o) if is_type(o.get("@type"), ty) => out.push(v.clone()),
@@ -109,6 +124,20 @@ mod tests {
             .map(|p| p["name"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(names, ["A", "B"]);
+        assert!(listed(&doc).is_empty(), "products are not list entries");
+    }
+
+    #[test]
+    fn reads_list_entries() {
+        let doc = Document::from(
+            r#"<script type="application/ld+json">{"@type": "ItemList", "itemListElement": [
+                 {"@type": "ListItem", "position": 1, "url": "/a", "name": "A"},
+                 {"@type": "ListItem", "item": {"@type": "Article", "headline": "B", "url": "/b"}}]}
+               </script>"#,
+        );
+        let got = listed(&doc);
+        assert_eq!(got[0]["name"], "A");
+        assert_eq!(got[1]["headline"], "B");
     }
 
     #[test]

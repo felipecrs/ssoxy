@@ -15,6 +15,8 @@ pub struct Page {
     pub html: String,
     /// The app state [`Load::state`](crate::browser::Load) asked for, when the page had it.
     pub state: Option<serde_json::Value>,
+    /// The text of [`Load::linked`](crate::browser::Load)'s target, when the page fetched it.
+    pub linked: Option<String>,
 }
 
 impl Page {
@@ -27,6 +29,7 @@ impl Page {
             content_type: "text/html".into(),
             html: html.into(),
             state: None,
+            linked: None,
         }
     }
 
