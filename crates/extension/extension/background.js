@@ -371,8 +371,10 @@ function probe(ready, stop) {
       return want.length > 0 && have.some((_, i) => want.every((w, j) => have[i + j] === w));
     }),
     complete: document.readyState === "complete",
+    // Guarded: a page may replace `window.performance`.
     arrived:
-      document.readyState !== "loading" || (performance.getEntriesByType("navigation")[0]?.responseEnd ?? 0) > 0,
+      document.readyState !== "loading" ||
+      (globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseEnd ?? 0) > 0,
     len: document.body?.innerText.length ?? 0,
     // Only once the page is parsed: while it streams in, `ready` can match its first result.
     ready: !!ready && document.readyState !== "loading" && !!document.querySelector(ready),
@@ -387,7 +389,7 @@ function check(marks) {
   return {
     url: location.href,
     title: document.title,
-    status: performance.getEntriesByType("navigation")[0]?.responseStatus ?? 0,
+    status: globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseStatus ?? 0,
     type: document.contentType,
     // Changes while the page fills in: the server reads it whole again then.
     state: `${document.readyState} ${document.body?.innerText.length ?? 0}`,
@@ -409,7 +411,7 @@ async function snapshot(linked, ms) {
     url: location.href,
     title: document.title,
     html: document.documentElement.outerHTML,
-    status: performance.getEntriesByType("navigation")[0]?.responseStatus ?? 0,
+    status: globalThis.performance?.getEntriesByType?.("navigation")?.[0]?.responseStatus ?? 0,
     type: document.contentType,
     linked: text,
   };
