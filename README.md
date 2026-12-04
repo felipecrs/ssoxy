@@ -236,11 +236,17 @@ on stdio that sends every message on to the remote one, with your session attach
 ```
 
 It takes the method's own flags, as `run` does, with no command and no token. When your session
-expires, the call fails with an error that says to log in, and ssoxy opens the login page and asks
-you to sign in. Once ssoxy sees your new login (right away when you click Continue in its dialog,
-otherwise [how soon](#how-it-works) depends on the method), the next call works. It
-speaks MCP's Streamable HTTP transport, in the versions with sessions (2025-03-26 to 2025-11-25) and
-in stateless 2026-07-28, and starts a new MCP session when the server drops one. It does not speak
+expires, the call fails with an error that asks the host to open ssoxy's sign-in page, which takes
+you through logging in to the site. A host that shows such pages (MCP's URL elicitation) shows it
+for a tool call, a prompt or a resource. For anything else, such as a start while you're signed
+out, and for any other host, ssoxy asks you to sign in itself, as for `run`. Claude Code 2.1.334
+shows the page only for a tool call, so ssoxy's dialog is what you see when it starts the server
+signed out. The page answers only browsers running as you, on the same side of WSL as ssoxy. Once
+ssoxy sees your new login (right away when you click Continue in its dialog, otherwise
+[how soon](#how-it-works) depends on the method), the next call works. A server that starts while
+you're signed out starts anyway, and lists its tools once you've signed in. It speaks MCP's
+Streamable HTTP transport, in the versions with sessions (2025-03-26 to 2025-11-25) and in stateless
+2026-07-28, and starts a new MCP session when the server drops one. It does not speak
 the deprecated HTTP+SSE transport. Every method has `mcp` except `ssoxy-ui`, which can only make GET
 requests. With `ssoxy-browser`, streamed answers such as progress notifications reach the host only
 when the call ends, and the server cannot send anything between calls. A server on a 2025 version
@@ -296,8 +302,8 @@ sign in:
   says. One dialog per site, however many ssoxy processes need it. In a terminal, the requests of
   the process that shows the dialog wait for it and go on once Continue finds your session, so the
   command carries on. Under an MCP host, or in another ssoxy process, a request gets a `401` at once
-  that says to sign in as the dialog asks. An [`mcp`](#remote-mcp-servers) server that starts signed out notifies you instead: an MCP
-  host stops a server whose start fails, which would close the dialog as it opens.
+  that says to sign in as the dialog asks. For an [`mcp`](#remote-mcp-servers) server whose host
+  shows ssoxy's sign-in page, the host guides the sign-in for a tool call instead.
 
 Turn them off with `--ask never` or `SSOXY_ASK=never` (`off`, `false` and `0` work too), for example
 to run a screen method unattended. They are off when `CI` is set, unless you pass `--ask always`, and

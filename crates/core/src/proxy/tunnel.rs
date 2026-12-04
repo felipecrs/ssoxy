@@ -134,6 +134,7 @@ pub(super) fn connect<U: Upstream>(
     state: Arc<State<U>>,
     req: Request<Incoming>,
     json: Json,
+    peer: std::net::SocketAddr,
 ) -> Response<RespBody> {
     let authorized = req
         .headers()
@@ -187,7 +188,7 @@ pub(super) fn connect<U: Upstream>(
         };
         let svc = service_fn(move |mut req: Request<Incoming>| {
             req.extensions_mut().insert(Tunneled);
-            super::handle(state.clone(), req)
+            super::handle(state.clone(), req, peer)
         });
         let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
             .serve_connection(TokioIo::new(tls), svc)

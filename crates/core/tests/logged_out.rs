@@ -195,8 +195,10 @@ async fn starts_the_command_before_the_browser() {
     assert_eq!(code, 0, "the command's request got another answer");
 }
 
+/// Only the host's `initialize` says whether it shows ssoxy's sign-in page itself, so `mcp` opens
+/// nothing at start: its first request does, for a host that doesn't.
 #[tokio::test]
-async fn an_mcp_server_started_signed_out_opens_the_login_page() {
+async fn an_mcp_server_started_signed_out_opens_nothing_at_start() {
     /// A method the user is signed out of, which counts the login pages it opened.
     struct SignedOut(Arc<AtomicUsize>);
     impl Upstream for SignedOut {
@@ -218,8 +220,7 @@ async fn an_mcp_server_started_signed_out_opens_the_login_page() {
         .await
         .unwrap();
     assert_eq!(code, 0);
-    // With no dialog to guide the user, as for every other method.
-    assert_eq!(opened.load(Ordering::SeqCst), 1);
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
 }
 
 /// The command `starts_the_command_before_the_browser` runs: a request through ssoxy, whose 401
