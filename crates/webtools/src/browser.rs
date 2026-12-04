@@ -94,6 +94,10 @@ pub struct Load {
     pub hold: bool,
     /// The marks of pages that need the user. Their paths also end the wait for content.
     pub marks: Arc<Marks>,
+    /// Load it in a browser context of its own, with no cookies or storage, closed with the
+    /// tab: for a page whose host may not see the user's session. Never through the extension,
+    /// whose tabs share the user's profile, and never held.
+    pub isolated: bool,
 }
 
 /// Something that loads pages. [`Browser`] in use; a fake in tests.
@@ -360,8 +364,8 @@ impl Browse for Browser {
         self.pace(url.host_str().unwrap_or_default()).await;
         let _tab = self.tabs.acquire().await?;
         *lock(&self.last_use) = Instant::now();
-        let hold = load.hold && load.via == Via::User;
-        if load.via == Via::User && extension_reachable() {
+        let hold = load.hold && load.via == Via::User && !load.isolated;
+        if load.via == Via::User && !load.isolated && extension_reachable() {
             match extension(url, read_args(&load, json!({ "keep": hold }))).await {
                 Ok(v) => {
                     let mut page = page_from(&v, url);
@@ -385,7 +389,7 @@ impl Browse for Browser {
             }
         }
         let mux = self.mux(load.via).await?;
-        let tab = Tab::open(mux, load.via).await?;
+        let tab = Tab::open(mux, load.via, load.isolated).await?;
         let page = tab.load(url, &load).await;
         *lock(&self.last_use) = Instant::now();
         match page {
@@ -588,33 +592,64 @@ struct Tab {
     mux: Arc<Mux>,
     target: String,
     session: String,
+    /// The browser context the tab has to itself, when isolated.
+    context: Option<String>,
 }
 
 impl Tab {
-    async fn open(mux: Arc<Mux>, via: Via) -> Result<Tab> {
-        // In the user's browser, a background tab, so their window keeps its focus.
-        let params = json!({ "url": "about:blank", "background": via == Via::User });
-        let made = mux
+    /// A new tab. `isolated` puts it in a new browser context, like a private window: no
+    /// cookies, storage or cache from the profile, and disposed with the tab.
+    async fn open(mux: Arc<Mux>, via: Via, isolated: bool) -> Result<Tab> {
+        let context = match isolated {
+            true => {
+                let params = json!({ "disposeOnDetach": true });
+                let made = mux
+                    .call("Target.createBrowserContext", params, None, COMMAND)
+                    .await?;
+                made["browserContextId"].as_str().map(str::to_owned)
+            }
+            false => None,
+        };
+        // In the user's browser, a background tab, so their window keeps its focus; an isolated
+        // one also stays out of their tab strip.
+        let mut params = json!({ "url": "about:blank", "background": via == Via::User });
+        if let Some(id) = &context {
+            params["browserContextId"] = json!(id);
+            params["hidden"] = json!(via == Via::User);
+        }
+        let tab = Tab {
+            mux,
+            target: String::new(),
+            session: String::new(),
+            context,
+        };
+        let made = tab
+            .mux
             .call("Target.createTarget", params, None, COMMAND)
-            .await?;
-        let target = made["targetId"].as_str().unwrap_or_default().to_owned();
-        let params = json!({ "targetId": target, "flatten": true });
-        let attached = mux
-            .call("Target.attachToTarget", params, None, COMMAND)
             .await;
-        let session = match attached {
-            Ok(v) => v["sessionId"].as_str().unwrap_or_default().to_owned(),
+        let target = match made {
+            Ok(v) => v["targetId"].as_str().unwrap_or_default().to_owned(),
             Err(e) => {
-                let params = json!({ "targetId": target });
-                let _ = mux.call("Target.closeTarget", params, None, COMMAND).await;
+                tab.close().await;
                 return Err(e);
             }
         };
-        Ok(Tab {
-            mux,
-            target,
-            session,
-        })
+        let tab = Tab { target, ..tab };
+        let params = json!({ "targetId": tab.target, "flatten": true });
+        let attached = tab
+            .mux
+            .call("Target.attachToTarget", params, None, COMMAND)
+            .await;
+        match attached {
+            Ok(v) => {
+                let session = v["sessionId"].as_str().unwrap_or_default().to_owned();
+                Ok(Tab { session, ..tab })
+            }
+            Err(e) => {
+                tab.close().await;
+                Err(e)
+            }
+        }
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -730,11 +765,20 @@ impl Tab {
     }
 
     async fn close(&self) {
-        let params = json!({ "targetId": self.target });
-        let _ = self
-            .mux
-            .call("Target.closeTarget", params, None, COMMAND)
-            .await;
+        if !self.target.is_empty() {
+            let params = json!({ "targetId": self.target });
+            let _ = self
+                .mux
+                .call("Target.closeTarget", params, None, COMMAND)
+                .await;
+        }
+        if let Some(id) = &self.context {
+            let params = json!({ "browserContextId": id });
+            let _ = self
+                .mux
+                .call("Target.disposeBrowserContext", params, None, COMMAND)
+                .await;
+        }
     }
 }
 

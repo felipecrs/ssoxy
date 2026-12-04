@@ -53,8 +53,8 @@ page, or fails, the same page loads in your browser, and ssoxy remembers it (in
 such a site then fails in your browser or is turned away there, ssoxy's profile gets a try too.
 
 Only the sites in the catalog load with your session, in your browser or with your cookies copied
-into ssoxy's profile. Any other page loads only in ssoxy's profile, so a page an agent picks can't
-read what you see signed in. To let more hosts use your session, list them in ssoxy's config file:
+into ssoxy's profile. Any other page loads in a private browser context with no cookies, like a
+private window, so a page an agent picks can't read what you see signed in. To let more hosts use your session, list them in ssoxy's config file:
 
 ```jsonc
 {

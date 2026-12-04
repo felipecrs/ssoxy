@@ -350,19 +350,16 @@ impl<B: Browse> Web<B> {
             bail!("ssoxy-webtools loads only http and https pages, not {url}");
         }
         let host = url.host_str().unwrap_or_default();
+        // A host outside the catalog and `webtools.allow` never sees the user's session: its
+        // tab gets a browser context of its own, without the profile's cookies.
+        let isolated = !self.session(host);
         let load = Load {
             hold: true,
             marks: self.marks.clone(),
+            isolated,
             ..load
         };
         let mut plan: VecDeque<Via> = self.plan(host, backend).into();
-        if plan.is_empty() {
-            bail!(
-                "{host} is not a site in ssoxy's catalog, so ssoxy-webtools loads it only in its \
-                 own profile, and it runs with `--devtools running`. To let it load in the \
-                 user's browser, add it to `webtools.allow` in ssoxy's config file."
-            );
-        }
         // What went wrong in each browser tried, in order.
         let mut failed: Vec<(Via, String)> = Vec::new();
         let mut refused = None;
@@ -459,16 +456,16 @@ impl<B: Browse> Web<B> {
         };
         // Where else the page might load.
         let tried_user = failed.iter().any(|(via, _)| *via == Via::User);
-        if !tried_user && refused.as_ref().is_some_and(switches) {
+        if (!tried_user || isolated) && refused.as_ref().is_some_and(switches) {
             let hint = match (self.mode, self.browser.unreachable()) {
                 (Mode::Dedicated, _) => format!(
                     " ssoxy-webtools runs with `--devtools dedicated`, so it does not try the \
                      user's own browser, where {host} may answer."
                 ),
-                _ if !self.session(host) => format!(
-                    " {host} is not a site in ssoxy's catalog, so it loads only in ssoxy's own \
-                     profile, without the user's session. To let it load in the user's browser, \
-                     add it to `webtools.allow` in ssoxy's config file."
+                _ if isolated => format!(
+                    " {host} is not a site in ssoxy's catalog, so it loads in a private browser \
+                     context, without the user's session. To let it use the user's browser and \
+                     session, add it to `webtools.allow` in ssoxy's config file."
                 ),
                 (_, Some(why)) => {
                     format!(" ssoxy can load {host} in the user's own browser instead: {why}")
@@ -560,7 +557,6 @@ impl<B: Browse> Web<B> {
         let user = session && self.browser.unreachable().is_none();
         match (self.mode, backend) {
             (Mode::Dedicated, _) | (Mode::Auto, Backend::Dedicated) => vec![Via::Dedicated],
-            (Mode::Running, _) if !session => Vec::new(),
             (Mode::Auto, _) if !session => vec![Via::Dedicated],
             (Mode::Running, _) | (Mode::Auto, Backend::User) => vec![Via::User],
             (Mode::Auto, Backend::Auto) if !user => vec![Via::Dedicated],
@@ -1062,12 +1058,17 @@ pub(crate) mod tests {
         released: Mutex<Vec<u64>>,
         notice: Mutex<Option<String>>,
         loads: Mutex<Vec<(String, Via)>>,
+        /// The hosts loaded in a private browser context.
+        isolated: Mutex<Vec<String>>,
     }
 
     impl Browse for Fake {
         async fn open(&self, url: &Url, load: Load) -> Result<Page> {
             let host = url.host_str().unwrap_or_default();
             lock(&self.loads).push((host.to_owned(), load.via));
+            if load.isolated {
+                lock(&self.isolated).push(host.to_owned());
+            }
             if self.broken && load.via == Via::User {
                 bail!("the user's browser crashed");
             }
@@ -1083,7 +1084,8 @@ pub(crate) mod tests {
             if page.url.as_str() == "about:blank" {
                 page.url = url.clone();
             }
-            if load.hold && load.via == Via::User && load.marks.needs_user(&page) {
+            if load.hold && load.via == Via::User && !load.isolated && load.marks.needs_user(&page)
+            {
                 let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
                 lock(&self.held).insert(id, (host.to_owned(), 0));
                 page.held = Some(id);
@@ -1462,6 +1464,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(loads(&w)[1], ("www.google.com".to_owned(), Via::User));
+        assert!(lock(&w.browser.isolated).is_empty());
     }
 
     #[tokio::test]
@@ -1512,6 +1515,8 @@ pub(crate) mod tests {
         let e = format!("{e:#}");
         assert!(e.contains("add it to `webtools.allow`"), "{e}");
         assert_eq!(loads(&w), [("intranet.example".to_owned(), Via::Dedicated)]);
+        // In a private browser context, so cookies copied for another site can't reach it.
+        assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
         assert_eq!(*lock(&w.browser.cookies), 0);
         // Allowed in the config, it may.
         let w = Web::new(
@@ -1526,11 +1531,14 @@ pub(crate) mod tests {
             .err()
             .unwrap();
         assert_eq!(loads(&w)[1], ("intranet.example".to_owned(), Via::User));
-        // In `running` mode it doesn't load at all.
-        let w = web_with(Mode::Running, fake());
+        assert!(lock(&w.browser.isolated).is_empty());
+        // In `running` mode, the user's browser, in a private context: never held for them.
+        let w = web_with(Mode::Running, fake()).showing_challenges(true);
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
         assert!(format!("{:#}", e.await.err().unwrap()).contains("`webtools.allow`"));
-        assert!(loads(&w).is_empty());
+        assert_eq!(loads(&w), [("intranet.example".to_owned(), Via::User)]);
+        assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
+        assert!(lock(&w.browser.fronted).is_empty());
     }
 
     #[tokio::test]
