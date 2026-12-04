@@ -1327,14 +1327,21 @@ fn shell_line(cmd: &Command) -> String {
         .join(" ")
 }
 
-/// A shell with job control, as the user's, running `script` on `terminal`. macOS's bash 3.2 turns
-/// off the `-m` given to a shell that isn't interactive, so the script turns it on.
+/// A shell with job control, as the user's, running `script` on `terminal`. It isn't interactive,
+/// so it leaves the terminal's modes as a job left them, for the test to see. macOS's bash 3.2
+/// learns that a job stopped only when interactive (its `waitchld` asks `waitpid` for `WUNTRACED`
+/// only then), so there it is, and it puts back the modes itself when a job stops or dies of a
+/// signal.
 #[cfg(unix)]
 fn job_control_shell(terminal: &Terminal, script: &str) -> Child {
     let mut bash = Command::new("bash");
-    bash.args(["-c", &format!("set -m; {script}")])
-        .env("SSOXY_NOTIFY", "never")
-        .env("SSOXY_ASK", "never");
+    if cfg!(target_os = "macos") {
+        bash.args(["--norc", "-i", "-c", script])
+            .env("BASH_SILENCE_DEPRECATION_WARNING", "1");
+    } else {
+        bash.args(["-m", "-c", script]);
+    }
+    bash.env("SSOXY_NOTIFY", "never").env("SSOXY_ASK", "never");
     terminal.start(bash)
 }
 
@@ -1373,8 +1380,8 @@ fn a_terminal_of_its_own_follows_the_user_s_size() {
 }
 
 /// On a terminal of its own, Ctrl-Z stops the command, and ssoxy with it, the user's terminal put
-/// back for the shell; `fg` continues both; Ctrl-C ends the command and ssoxy dies of it, so the
-/// shell stops what it was running, with the terminal put back again.
+/// back for the shell; `fg` continues both; Ctrl-C ends the command and ssoxy dies of it, with the
+/// terminal put back again.
 #[cfg(unix)]
 #[test]
 fn ctrl_z_fg_and_ctrl_c_on_a_terminal_of_its_own() {
@@ -1383,24 +1390,21 @@ fn ctrl_z_fg_and_ctrl_c_on_a_terminal_of_its_own() {
     let before = terminal.modes();
     let command = r#"trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#;
     let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
-    // A shell with job control stops a list only when its job dies of SIGINT, as without ssoxy.
+    // `fg` last: after a job dies of SIGINT, bash 5 stops the list and bash 3.2 goes on, each with
+    // a status of its own, but neither ends well.
     let script = format!(
-        r#"before=$(stty -g); {ssoxy}; echo "STOPPED $?"; [ "$(stty -g)" = "$before" ] && echo "MODES BACK"; fg; echo "WENT ON $?""#
+        r#"before=$(stty -g); {ssoxy}; echo "STOPPED $?"; [ "$(stty -g)" = "$before" ] && echo "MODES BACK"; fg"#
     );
     let mut shell = job_control_shell(&terminal, &script);
     terminal.wait_for("READY", &mut shell);
     terminal.type_keys(b"\x1a");
-    terminal.wait_for("STOPPED 148", &mut shell);
+    terminal.wait_for(&format!("STOPPED {}", 128 + libc::SIGTSTP), &mut shell);
     terminal.wait_for("MODES BACK", &mut shell);
-    terminal.wait_for("CONTINUED", &mut shell);
+    // Not the command line `fg` shows, which names it too.
+    terminal.wait_for("CONTINUED\r\n", &mut shell);
     terminal.type_keys(b"\x03");
     let (status, _) = exits_within_10s(&mut shell, "Ctrl-C");
-    assert!(!status.success());
-    assert!(
-        !terminal.shown().contains("WENT ON"),
-        "{:?}",
-        terminal.shown()
-    );
+    assert!(!status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
 
