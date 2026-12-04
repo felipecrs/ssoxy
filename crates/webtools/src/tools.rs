@@ -2509,7 +2509,7 @@ pub(crate) mod tests {
         // The look holds a captcha's marker (in a script) throughout, with the same address and
         // title, and the first whole-page read comes before the results do.
         let results = fixture("google-search.html", "https://www.google.com/search?q=x");
-        let script = "<script>var widget = 'g-recaptcha';</script>";
+        let script = "<script>var widget = \"g-recaptcha\";</script>";
         let url = results.url.as_str();
         let partial = Page::from_html(url, format!("<html><body>{script}</body></html>"));
         let full = Page::from_html(

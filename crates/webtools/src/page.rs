@@ -269,7 +269,7 @@ impl Mark {
             true => Some(m),
             false => shown(),
         }
-        .map(|m| format!("HTML {m:?}"))
+        .map(|m| format!("HTML {m:?} beside {letters} letters of main or article text"))
     }
 
     fn add(&mut self, other: Mark) {
@@ -582,12 +582,20 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(by(&sorry), "path \"/sorry/\"");
-        assert_eq!(by(&cf), "HTML \"cf-turnstile\"");
-        assert!(
-            check(&cf, false)
-                .unwrap_err()
-                .to_string()
-                .contains("(https://shop.test/, by its HTML \"cf-turnstile\")")
+        assert_eq!(
+            by(&cf),
+            "HTML \"cf-turnstile\\\"\" beside 0 letters of main or article text"
+        );
+        assert!(check(&cf, false).unwrap_err().to_string().contains(
+            "(https://shop.test/, by its HTML \"cf-turnstile\\\"\" beside 0 letters of main or \
+             article text)"
+        ));
+        // Google's own challenge page, read by its widget alone.
+        let sorry_html = include_str!("../tests/fixtures/google-sorry.html");
+        let google = page("https://shop.test/check", sorry_html);
+        assert_eq!(
+            by(&google),
+            "HTML \"g-recaptcha\\\"\" beside 0 letters of main or article text"
         );
         assert!(matches!(check(&ddg, false), Err(Refusal::Challenge { .. })));
         assert!(matches!(check(&cf, false), Err(Refusal::Challenge { .. })));
@@ -609,7 +617,7 @@ mod tests {
 
     #[test]
     fn a_page_with_its_content_is_not_a_challenge() {
-        let article = page("https://blog.test/captchas", "<p>about g-recaptcha</p>");
+        let article = page("https://blog.test/captchas", "<p>about g-recaptcha widgets</p>");
         assert_eq!(check(&article, true), Ok(()));
         assert!(check(&article, false).is_err());
         // A short article with a comment form's reCAPTCHA.
@@ -637,6 +645,22 @@ mod tests {
         assert_eq!(
             check(
                 &page("https://lista.mercadolivre.com.br/notebook", &ml),
+                false
+            ),
+            Ok(())
+        );
+        // A short results page with only the hidden field an invisible check leaves behind,
+        // and its frame: no widget shows, so it's no check either.
+        let cards = "Notebook 15,6 polegadas, 16 GB, R$ 3.299. ".repeat(4);
+        let hidden = format!(
+            "<main><ol><li>{cards}</li></ol></main><div><textarea id=\"g-recaptcha-response\" \
+             name=\"g-recaptcha-response\" class=\"g-recaptcha-response\" \
+             style=\"display: none;\"></textarea><iframe width=\"0\" height=\"0\" \
+             src=\"https://www.google.com/recaptcha/api2/anchor\"></iframe></div>"
+        );
+        assert_eq!(
+            check(
+                &page("https://lista.mercadolivre.com.br/notebook", &hidden),
                 false
             ),
             Ok(())

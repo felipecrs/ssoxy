@@ -6,10 +6,19 @@
     // Fastly, Akamai and plain "robot check" pages.
     "captcha": {
       "paths": ["/captcha", "/challenge"],
+      // A widget's class, alone or first in a list: not the hidden `g-recaptcha-response`,
+      // `h-captcha-response` or `cf-turnstile-response` field an invisible check leaves on
+      // every page that uses it.
       "html": [
-        "g-recaptcha",
-        "h-captcha",
-        "cf-turnstile",
+        "g-recaptcha\"",
+        "g-recaptcha'",
+        "g-recaptcha ",
+        "h-captcha\"",
+        "h-captcha'",
+        "h-captcha ",
+        "cf-turnstile\"",
+        "cf-turnstile'",
+        "cf-turnstile ",
         "challenges.cloudflare.com",
         "cf-chl-",
         "_px-captcha",

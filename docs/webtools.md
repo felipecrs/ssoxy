@@ -293,8 +293,11 @@ page's HTML contains one) and `titles` (its title, in lowercase, contains one). 
 whose main or article content stands on its own, such as an article with a reCAPTCHA or
 Turnstile on its comment form. Nor does one anywhere on a page whose main or article content
 runs past 2,000 letters, which a check's page never says. ssoxy checks that on the whole page,
-also while it waits for you to answer one. A refusal names the mark that told it, such as
-`by its HTML "g-recaptcha"`.
+also while it waits for you to answer one. Write a widget's class with what follows it
+(`g-recaptcha"`, `g-recaptcha `), so the hidden `g-recaptcha-response` field an invisible check
+leaves on ordinary pages doesn't match. A refusal names the mark that told it and how much main
+or article text stood beside it, such as `by its HTML "g-recaptcha\"" beside 0 letters of main
+or article text`.
 
 With no definition at all, `search_site` still works on any site that publishes an OpenSearch
 description (its home page links one), and `fetch` reads schema.org products from any page.
