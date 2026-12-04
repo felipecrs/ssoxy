@@ -429,9 +429,9 @@ jobs:
           pick macos '^(crates/(core|ui|capture)/|e2e/|Cargo\.lock$|\.github/workflows/e2e-macos\.yml$)' <<< "$screen"
           pick wayland '^(crates/(core|ui|capture)/|e2e/|xtask/|Cargo\.lock$|\.github/workflows/e2e-wayland\.yml$)' <<< "$screen"
           pick sso '^(crates/(core|cookies)/|e2e/sso/|xtask/|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"
-          # The code that writes and removes the store entries, and where it finds the browsers'
-          # folders.
-          pick store '^(crates/extension/(src/store|src/install|tests/store)\.rs$|crates/core/src/browser\.rs$|\.github/workflows/e2e-store\.yml$)' <<< "$changed"
+          # The code that writes and removes the store entries, where it finds the browsers'
+          # folders, and how the test starts them.
+          pick store '^(crates/extension/(src/(store|install|win)|tests/store)\.rs$|crates/core/src/(browser|policy)\.rs$|crates/cdp/|Cargo\.lock$|\.github/workflows/e2e-store\.yml$)' <<< "$changed"
 
   e2e-windows-vm:
     needs: changes
