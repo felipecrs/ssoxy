@@ -133,23 +133,14 @@ fn strings<'a>(entry: Option<&'a Map<String, Value>>, name: &str) -> Vec<&'a str
         .collect()
 }
 
-/// A list field of the `ExtensionSettings` entries that apply to the extension `id`: its own and
-/// its store's update URL entry, `by_url`, together, or `*`'s when neither applies
-/// ([`GetBlockedAPIPermissions`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/chrome/browser/extensions/extension_management.cc#L587-L613)).
-/// Chromium reads only `blocked_permissions` from an update URL's entry, so the others pass `None`.
-fn field<'a>(
-    p: &Policies,
-    ours: Option<&'a Map<String, Value>>,
-    by_url: Option<&'a Map<String, Value>>,
-    star: Option<&'a Map<String, Value>>,
-    id: &str,
-    name: &str,
-) -> Vec<&'a str> {
-    if named(p, ours, id) || by_url.is_some() {
-        [strings(ours, name), strings(by_url, name)].concat()
-    } else {
-        strings(star, name)
-    }
+/// The permissions an `ExtensionSettings` entry blocks: its `blocked_permissions` but for its own
+/// `allowed_permissions` ([`IndividualSettings::Parse`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/chrome/browser/extensions/extension_management_internal.cc#L160-L181)).
+fn blocked_permissions(entry: Option<&Map<String, Value>>) -> Vec<&str> {
+    let allowed = strings(entry, "allowed_permissions");
+    strings(entry, "blocked_permissions")
+        .into_iter()
+        .filter(|p| !allowed.contains(p))
+        .collect()
 }
 
 /// What `browser`'s policies say about the extension `id`, one sentence each, naming the policy and
@@ -164,8 +155,8 @@ pub(crate) struct Problems {
 
 /// What `browser`'s policies block for the extension `id`. `store` is the extension's page in the
 /// store the browser has it from and the update URL that store gives it, `None` when it is loaded
-/// unpacked. `entry` says whether `install` just wrote an entry for the browser to add it from
-/// there. `system_host` says whether a machine-wide host is registered, and `cloud` whether the
+/// unpacked. `entry` says whether `install` has the browser add it from there through an entry: one
+/// it just wrote, or with `--system` the one each user's `install` writes. `system_host` says whether a machine-wide host is registered, and `cloud` whether the
 /// browser also takes policies from its vendor's cloud, which ssoxy can't read.
 pub(crate) fn problems(
     p: &Policies,
@@ -194,11 +185,11 @@ pub(crate) fn problems(
     let named = named(p, ours.as_ref(), id);
     let url_mode = by_url.as_ref().filter(|_| !named);
     let blocked_by_default = default_block(p, url_mode, star.as_ref()).filter(|_| !forced);
-    let hidden = named
+    let hides = named
         && by_url
             .as_ref()
             .is_some_and(|(_, e)| installation_mode(Some(e)) == Some("allowed"));
-    let hidden = if hidden {
+    let hidden = if hides {
         format!(
             " The entry for {id} takes \"*\"'s installation_mode, so the store's update URL entry \
              doesn't apply to it."
@@ -208,8 +199,8 @@ pub(crate) fn problems(
     };
     match (blocked_by_default, store) {
         // Chromium refuses every unpacked load when extensions are blocked by default, allowlisted
-        // or not: it cannot know the ID before loading
-        // (https://chromium.googlesource.com/chromium/src/+/main/extensions/browser/unpacked_installer.cc).
+        // or not: it cannot know the ID before loading ([`IsLoadingUnpackedAllowed`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/extensions/browser/unpacked_installer.cc#L346-L356)).
+        // CloudExtensionRequestEnabled alone blocks them by default too ([`Refresh`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/chrome/browser/extensions/extension_management.cc#L747-L750)).
         (Some((why, _)), None) => out.sure.push(format!(
             "{browser}'s policy blocks extensions by default ({why}), and then {browser} loads no \
              unpacked extension, even one on ExtensionInstallAllowlist. Only a packed copy that IT \
@@ -271,43 +262,44 @@ pub(crate) fn problems(
             types.join(", ")
         ));
     }
-    let url_entry = by_url.as_ref().map(|(_, e)| e);
-    let fields = field(
-        p,
-        ours.as_ref(),
-        url_entry,
-        star.as_ref(),
-        id,
-        "blocked_permissions",
-    );
+    // The entries whose blocked_permissions apply, by key: the extension's own and its store's
+    // update URL's, which add up, or else `*`'s, `None`, which an entry of its own replaces
+    // ([`GetBlockedAPIPermissions`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/chrome/browser/extensions/extension_management.cc#L587-L613)).
+    let lists: Vec<(Option<String>, Vec<&str>)> = if named || by_url.is_some() {
+        let url = by_url
+            .iter()
+            .map(|(key, e)| (Some(format!("\"{key}\"")), blocked_permissions(Some(e))));
+        std::iter::once((Some(id.to_owned()), blocked_permissions(ours.as_ref())))
+            .chain(url)
+            .collect()
+    } else {
+        vec![(None, blocked_permissions(star.as_ref()))]
+    };
     let blocked: Vec<_> = permissions()
         .into_iter()
-        .filter(|perm| fields.contains(&perm.as_str()))
+        .filter(|perm| lists.iter().any(|(_, l)| l.contains(&perm.as_str())))
         .collect();
     if !blocked.is_empty() {
-        // Take each off the entry that holds it: the extension's own and the update URL's add up,
-        // and an entry of its own replaces `*`'s.
-        let off = |e: Option<&Map<String, Value>>, key: &str| {
-            let theirs = strings(e, "blocked_permissions");
-            let held: Vec<_> = blocked
-                .iter()
-                .map(String::as_str)
-                .filter(|b| theirs.contains(b))
-                .collect();
-            (!held.is_empty())
-                .then(|| format!("take {} off the entry for {key}", held.join(" and ")))
-        };
-        let fixes: Vec<_> = if named || by_url.is_some() {
-            let url = by_url
-                .as_ref()
-                .and_then(|(key, e)| off(Some(e), &format!("\"{key}\"")));
-            off(ours.as_ref(), id).into_iter().chain(url).collect()
-        } else {
-            vec![format!(
-                "give {id} an entry of its own without them, with \"installation_mode\": \
-                 \"allowed\", since it would otherwise take \"*\"'s"
-            )]
-        };
+        let fixes: Vec<_> = lists
+            .iter()
+            .filter_map(|(key, list)| {
+                let held: Vec<_> = blocked
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|b| list.contains(b))
+                    .collect();
+                if held.is_empty() {
+                    return None;
+                }
+                Some(match key {
+                    Some(key) => format!("take {} off the entry for {key}", held.join(" and ")),
+                    None => format!(
+                        "give {id} an entry of its own without them, with \"installation_mode\": \
+                         \"allowed\", since it would otherwise take \"*\"'s"
+                    ),
+                })
+            })
+            .collect();
         out.sure.push(format!(
             "{browser}'s policy blocks the {} permission the ssoxy extension needs \
              (blocked_permissions in ExtensionSettings). IT can {}.",
@@ -363,12 +355,15 @@ fn developer_mode_off(p: &Policies) -> Option<String> {
     }
 }
 
-/// The policy that keeps the extension from `host`'s cookies, if one does: `runtime_blocked_hosts`
-/// without a `runtime_allowed_hosts` exception.
+/// The policy that keeps the extension from `host`'s cookies, if one does, and the change that
+/// would let it through: `runtime_blocked_hosts` without a `runtime_allowed_hosts` exception, in
+/// the extension's own `ExtensionSettings` entry if a policy names it, or else in `*`'s.
 pub(crate) fn blocked_host(p: &Policies, host: &str, id: &str) -> Option<String> {
     let (ours, star) = settings(p, id);
+    let named = named(p, ours.as_ref(), id);
+    let entry = if named { ours.as_ref() } else { star.as_ref() };
     let matches = |name| {
-        field(p, ours.as_ref(), None, star.as_ref(), id, name)
+        strings(entry, name)
             .into_iter()
             .find(|pattern| host_matches(pattern, host))
     };
@@ -376,14 +371,25 @@ pub(crate) fn blocked_host(p: &Policies, host: &str, id: &str) -> Option<String>
     if matches("runtime_allowed_hosts").is_some() {
         return None;
     }
-    let scope = if named(p, ours.as_ref(), id) {
-        id
+    // An entry of its own would take `*`'s installation_mode, and IT may force-install the
+    // extension in the one it has, so suggest a new one only in place of `*`'s.
+    let (scope, fix) = if named {
+        (
+            id,
+            format!("adding {host} to runtime_allowed_hosts in the entry for {id}"),
+        )
     } else {
-        "\"*\""
+        (
+            "\"*\"",
+            format!(
+                "giving {id} an ExtensionSettings entry of its own, with \"installation_mode\": \
+                 \"allowed\" since it would otherwise take \"*\"'s"
+            ),
+        )
     };
     Some(format!(
         "runtime_blocked_hosts in ExtensionSettings has {pattern} for {scope}, which keeps \
-         extensions away from {host}'s cookies"
+         extensions away from {host}'s cookies. IT can exempt the ssoxy extension by {fix}"
     ))
 }
 
@@ -751,6 +757,59 @@ mod tests {
             "ExtensionSettings": {"*": {"runtime_blocked_hosts": ["<all_urls>"]}},
         }));
         assert!(blocked_host_of(&exempt, "ci.corp.example").is_none());
+    }
+
+    #[test]
+    fn runtime_blocked_hosts_fixes_keep_the_extension_s_own_entry() {
+        let star = policies(json!({"ExtensionSettings": {"*": {
+            "runtime_blocked_hosts": ["*://*.corp.example"],
+        }}}));
+        assert_eq!(
+            blocked_host_of(&star, "ci.corp.example").unwrap(),
+            format!(
+                "runtime_blocked_hosts in ExtensionSettings has *://*.corp.example for \"*\", which \
+                 keeps extensions away from ci.corp.example's cookies. IT can exempt the ssoxy \
+                 extension by giving {EXTENSION_ID} an ExtensionSettings entry of its own, with \
+                 \"installation_mode\": \"allowed\" since it would otherwise take \"*\"'s"
+            )
+        );
+        // Its own entry may force-install it, so the fix stays in that entry.
+        let forced = policies(json!({"ExtensionSettings": {EXTENSION_ID: {
+            "installation_mode": "force_installed",
+            "update_url": "https://clients2.google.com/service/update2/crx",
+            "runtime_blocked_hosts": ["*://*.corp.example"],
+        }}}));
+        let why = blocked_host_of(&forced, "ci.corp.example").unwrap();
+        assert!(
+            why.ends_with(&format!(
+                "for {EXTENSION_ID}, which keeps extensions away from ci.corp.example's cookies. \
+                 IT can exempt the ssoxy extension by adding ci.corp.example to \
+                 runtime_allowed_hosts in the entry for {EXTENSION_ID}"
+            )),
+            "{why}"
+        );
+        assert!(!why.contains("installation_mode"), "{why}");
+    }
+
+    #[test]
+    fn an_entry_s_allowed_permissions_lift_its_own_blocked_permissions() {
+        let own = json!({"ExtensionSettings": {"storeid": {
+            "blocked_permissions": ["cookies", "nativeMessaging"],
+            "allowed_permissions": ["cookies", "nativeMessaging"],
+        }}});
+        assert_eq!(store(&policies(own), false), Problems::default());
+        // Only within one entry: the update URL's still blocks what it lists.
+        let across = json!({"ExtensionSettings": {
+            "storeid": {"allowed_permissions": ["nativeMessaging"]},
+            "update_url:https://store.example/crx": {"blocked_permissions": ["nativeMessaging"]},
+        }});
+        let found = store(&policies(across), false);
+        assert!(
+            found.sure[0].contains(
+                "IT can take nativeMessaging off the entry for \"update_url:https://store.example/crx\"."
+            ),
+            "{found:?}"
+        );
     }
 
     #[test]

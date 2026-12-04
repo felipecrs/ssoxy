@@ -139,6 +139,12 @@ pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
 
 /// Opens `url` in the profile at `dir`, in a window, and waits until the user closes it.
 pub fn login_at(browser: BrowserKind, dir: &Path, url: &Url) -> Result<()> {
+    if ssoxy_core::browser::no_open() {
+        bail!(
+            "not opening {url}: {} is set",
+            ssoxy_core::browser::NO_OPEN_ENV
+        );
+    }
     let name = browser.name();
     let mut cmd = Command::new(executable(browser)?);
     cmd.args(login_args(dir, url)?)
@@ -150,6 +156,14 @@ pub fn login_at(browser: BrowserKind, dir: &Path, url: &Url) -> Result<()> {
         dir.display()
     );
     let status = cmd.status().with_context(|| format!("starting {name}"))?;
+    if status.code() == Some(cdp::PROFILE_IN_USE) {
+        bail!(
+            "{name} quit at once: another program holds this profile ({}), most likely ssoxy \
+             using it without a window (ssoxy-webtools closes it 5 minutes after its last \
+             page). Stop that program, or wait for it, then run this again.",
+            dir.display()
+        );
+    }
     if !status.success() {
         bail!("{name} exited with {status}");
     }

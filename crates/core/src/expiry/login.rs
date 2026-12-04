@@ -189,7 +189,7 @@ pub fn guide(
         }
         // Not over another ssoxy process's takeover, where it could catch the keys it types.
         #[cfg(not(test))]
-        drop(takeover::lock());
+        drop(takeover::lock(dir));
         let answer = ask::question(&Question {
             heading: &heading,
             text: &text,

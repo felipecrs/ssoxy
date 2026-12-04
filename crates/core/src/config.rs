@@ -195,8 +195,8 @@ pub struct RunArgs {
         env = "SSOXY_SEED_COOKIE"
     )]
     pub seed_cookie: Vec<String>,
-    /// Test hook: never open a real browser on expiry. Hidden.
-    #[arg(long, hide = true, env = crate::browser::NO_OPEN_ENV, value_parser = clap::builder::FalseyValueParser::new())]
+    /// Test hook: open no login page, as `SSOXY_NO_OPEN` does. Hidden.
+    #[arg(long, hide = true, env = crate::browser::NO_OPEN_ENV, value_parser = crate::browser::no_open_parser())]
     pub no_open: bool,
     /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
     #[arg(long, hide = true, env = crate::expiry::login::STATE_DIR_ENV)]

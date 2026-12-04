@@ -81,25 +81,26 @@ jobs:
             --user-data-dir="$RUNNER_TEMP/chrome-once" --dump-dom about:blank > /dev/null
       # One run: the normal suite plus the #[ignore] browser e2e (a real browser on throwaway
       # profiles against the fake upstream), minus the policy tests, which need an enterprise policy
-      # set and run in the next step. Linux needs a virtual display for the test that opens a
-      # window. `-noreset` stops Xvfb resetting whenever its last client leaves: a headless Chrome's
-      # GPU process is a client too, and a windowed Chrome that connects during a reset is dropped
-      # ("Missing X server or $DISPLAY"; 6 of 120 starts in a probe, none with `-noreset`). `-s`
-      # replaces xvfb-run's server arguments, so its default screen is repeated. No `--workspace`:
-      # the default members are the shipping crates, so this skips the Windows-VM harness
-      # (`e2e`/`xtask`), which `mise run e2e` drives instead.
+      # set and run in the next step. Through `mise run test`, as a developer runs them: its env
+      # (mise.toml) is every test's own endpoint and folders, and no login page opens. Linux needs a
+      # virtual display for the test that opens a window. `-noreset` stops Xvfb resetting whenever
+      # its last client leaves: a headless Chrome's GPU process is a client too, and a windowed
+      # Chrome that connects during a reset is dropped ("Missing X server or $DISPLAY"; 6 of 120
+      # starts in a probe, none with `-noreset`). `-s` replaces xvfb-run's server arguments, so its
+      # default screen is repeated. No `--workspace`: the default members are the shipping crates,
+      # so this skips the Windows-VM harness (`e2e`/`xtask`), which `mise run e2e` drives instead.
       - if: runner.os == 'Linux'
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
-          mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
+          mise run test -- -- --include-ignored --skip policy_disallowing --skip firefox_tab
       # Firefox's test is built first, so the time limit below covers only the test.
-      - run: mise exec -- cargo test --locked -p ssoxy-cookies --test firefox --no-run
+      - run: mise run test -- -p ssoxy-cookies --test firefox --no-run
       # Firefox's test on its own, with its output: how long Firefox takes to save each cookie where
       # ssoxy-cookies reads it while Firefox runs, and what it stores for a container tab and a
       # frame under another site.
       - name: Read a running Firefox
         timeout-minutes: 5
-        run: mise exec -- cargo test --locked -p ssoxy-cookies --test firefox -- --include-ignored --nocapture
+        run: mise run test -- -p ssoxy-cookies --test firefox -- --include-ignored --nocapture
       # The browsers' throwaway profiles go to TEMP, which Windows keeps on C:, the runner's slow OS
       # disk (actions/runner-images#8755). There a new profile's first cookie read took up to 8.2 s
       # on probed runners, and over 60 s in the failed runs; in the job's temp directory, on the
@@ -108,7 +109,7 @@ jobs:
         env:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
+        run: mise run test -- -- --include-ignored --skip policy_disallowing --skip firefox_tab
       # The policy tests, one policy at a time, so the run above and each test see only their own.
       # Google Chrome reads machine policies at every start from this directory on Linux
       # (https://www.chromium.org/administrators/linux-quick-start/) and from managed preferences on
@@ -144,7 +145,7 @@ jobs:
           fi
           with_policy() {
             set_policy "$1" "$4"
-            mise exec -- cargo test --locked --tests -- --include-ignored "$2" | tee "$RUNNER_TEMP/policy.out"
+            mise run test -- --tests -- --include-ignored "$2" | tee "$RUNNER_TEMP/policy.out"
             clear_policy
             # The number of tests of that name ($3): a renamed test must not pass unrun.
             test "$(grep -c "^test $2.* ok$" "$RUNNER_TEMP/policy.out")" -eq "$3"
