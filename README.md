@@ -114,6 +114,9 @@ CA made for the run can't answer, so it needs `--ssl-revoke-best-effort`; other 
 ssoxy-cookies run https://en.wikipedia.org --browser brave --env 'HTTPS_PROXY={proxy}' -- curl -s --ssl-revoke-best-effort --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
 ```
 
+[docs/scrapers.md](docs/scrapers.md) has tested recipes for Python, Node.js, Scrapy, Playwright,
+Crawlee and open-source Apify actors.
+
 ssoxy sets `http_proxy` to the same value, or `HTTP_PROXY` for `http_proxy={proxy}`, unless
 `--env` sets it too: curl, Python and Node.js prefer the lowercase name and Go the uppercase one,
 so a proxy your shell sets in the other spelling would get the command's requests, its own token
