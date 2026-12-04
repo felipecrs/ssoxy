@@ -8,8 +8,10 @@
 //!   clicks anything. `ssoxy-webtools login <url>` opens it in a window to sign in to a site once.
 //!   It is an automated browser and says so (`navigator.webdriver`): ssoxy does not hide that, so
 //!   sites that turn automated browsers away, Google among them, refuse it.
-//! - [`Via::User`]: the user's running browser and everyday profile, through its "Allow remote
-//!   debugging?" dialog, answered once per run. Pages open in background tabs there.
+//! - [`Via::User`]: the user's running browser and everyday profile, in a background tab that
+//!   closes once read. Through the ssoxy browser extension when it runs there, for the sites the
+//!   user allowed in it (no dialog, no remote debugging); else over DevTools, through the browser's
+//!   "Allow remote debugging?" dialog, answered once per run.
 //!
 //! [`Mode`] says which of them ssoxy-webtools may use; `tools` picks one per site.
 //! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
@@ -208,6 +210,14 @@ impl Browse for Browser {
         self.pace(url.host_str().unwrap_or_default()).await;
         let _tab = self.tabs.acquire().await?;
         *lock(&self.last_use) = Instant::now();
+        if load.via == Via::User && extension_reachable() {
+            match from_extension(url, &load).await {
+                Ok(page) => return Ok(page),
+                // A site not allowed in the extension: DevTools, when the browser takes it.
+                Err(e) if cdp::endpoint(self.kind).is_err() => return Err(e),
+                Err(_) => {}
+            }
+        }
         let mux = self.mux(load.via).await?;
         let tab = Tab::open(&mux, load.via).await?;
         let page = tab.load(url, load).await;
@@ -217,7 +227,15 @@ impl Browse for Browser {
     }
 
     fn unreachable(&self) -> Option<String> {
-        cdp::endpoint(self.kind).err().map(|e| e.to_string())
+        if extension_reachable() {
+            return None;
+        }
+        cdp::endpoint(self.kind).err().map(|e| {
+            format!(
+                "{e} Or install the ssoxy browser extension there (`ssoxy-extension install`) and \
+                 allow the site in it."
+            )
+        })
     }
 
     async fn seed(&self, cookies: Vec<Cookie>) -> Result<()> {
@@ -244,6 +262,41 @@ impl Browse for Browser {
         mux.call("Target.createTarget", params, None, COMMAND)
             .await?;
         Ok(())
+    }
+}
+
+/// Whether the ssoxy extension's host listens, in a browser the user runs.
+fn extension_reachable() -> bool {
+    ssoxy_extension::reachable().is_ok()
+}
+
+/// `url` read by the ssoxy extension in a background tab of the user's browser.
+async fn from_extension(url: &Url, load: &Load) -> Result<Page> {
+    let read = json!({
+        "ready": load.ready,
+        "scroll": load.scroll,
+        "state": load.state,
+        "linked": load.linked,
+    });
+    let target = url.clone();
+    let v =
+        tokio::task::spawn_blocking(move || ssoxy_extension::read_page(&target, &read)).await??;
+    Ok(page_from(&v, url, v["state"].clone(), v["linked"].clone()))
+}
+
+/// The [`Page`] a tab read, as `{url, title, html, status, type}`.
+fn page_from(v: &Value, asked: &Url, state: Value, linked: Value) -> Page {
+    Page {
+        state: (!state.is_null()).then_some(state),
+        linked: linked.as_str().map(str::to_owned),
+        url: v["url"]
+            .as_str()
+            .and_then(|u| Url::parse(u).ok())
+            .unwrap_or_else(|| asked.clone()),
+        status: v["status"].as_u64().unwrap_or_default() as u16,
+        title: v["title"].as_str().unwrap_or_default().to_owned(),
+        content_type: v["type"].as_str().unwrap_or("text/html").to_owned(),
+        html: v["html"].as_str().unwrap_or_default().to_owned(),
     }
 }
 
@@ -370,18 +423,7 @@ impl<'a> Tab<'a> {
             }
             None => Value::Null,
         };
-        Ok(Page {
-            state: (!state.is_null()).then_some(state),
-            linked: linked.as_str().map(str::to_owned),
-            url: v["url"]
-                .as_str()
-                .and_then(|u| Url::parse(u).ok())
-                .unwrap_or_else(|| url.clone()),
-            status: v["status"].as_u64().unwrap_or_default() as u16,
-            title: v["title"].as_str().unwrap_or_default().to_owned(),
-            content_type: v["type"].as_str().unwrap_or("text/html").to_owned(),
-            html: v["html"].as_str().unwrap_or_default().to_owned(),
-        })
+        Ok(page_from(&v, url, state, linked))
     }
 
     /// Waits until the page has its content: `load.ready` matches, or, without one, the page's

@@ -81,9 +81,20 @@ away gets a refusal the agent can act on: what happened, to leave the site alone
 minutes, and the other engines or stores to try.
 
 **Two browsers, chosen per site.** ssoxy's own profile, started over the pipe without a window,
-needs nothing from the user. The user's running browser, reached over its debugging port after
-they turn remote debugging on and click Allow, is a person's browser and not marked as automated;
-that is the way to Google. `--devtools auto`, the default, uses both:
+needs nothing from the user. The user's running browser is a person's browser and not marked as
+automated; that is the way to Google. ssoxy reaches it two ways, in this order:
+
+- The ssoxy extension (ADR 0002), for sites the user allowed in it. Over the same owner-checked
+  native host pipe as cookies, ssoxy-webtools asks for a page; the extension opens it in a
+  background tab (`active: false`), waits for it as ssoxy's own browser would, reads the HTML
+  with `chrome.scripting` (and the page's app state, when a definition asks, in the page's world),
+  and closes the tab. Nothing is clicked or typed. It needs the `scripting` permission and nothing
+  else new: `tabs.create` and `tabs.remove` need no `tabs` permission, and the optional host
+  permission the user grants per site already bounds which pages it can read. No dialog, no
+  remote debugging. Measured in headless Chrome on a local page: 2.2 s, tab closed after, a site
+  not allowed refused with how to allow it.
+- DevTools over the browser's debugging port, after the user turns remote debugging on and clicks
+  Allow once per run. It covers every site, allowed or not. `--devtools auto`, the default, uses both:
 
 - A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping, from the measurement
   above) loads in the user's browser only. ssoxy never asks Google only to get its captcha.
@@ -175,9 +186,6 @@ The rest:
   cover the built-ins, and capturing responses means holding every body a page fetches until it
   is read. A definition key (`"items": {"response": "/api/search"}`) can add it without changing
   the others.
-- **The extension as a backend.** The ssoxy extension could load a page in the user's browser
-  without remote debugging or the Allow click. It needs a new message in the extension and its
-  native host, which [#82](https://github.com/felipecrs/ssoxy/pull/82) is changing.
 
 ## Alternatives
 

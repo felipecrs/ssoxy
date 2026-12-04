@@ -63,7 +63,7 @@ release of ssoxy, which has to accept the item's ID first:
 | Field | Value |
 | --- | --- |
 | Name | ssoxy, from the manifest |
-| Summary | The manifest's `description` (132 characters at most, fixed at upload): Gives ssoxy on this computer the cookies of the sites you allow, while the browser runs. |
+| Summary | The manifest's `description` (132 characters at most, fixed at upload): Gives ssoxy on this computer the cookies and pages of the sites you allow, while the browser runs. |
 | Category | Developer Tools (Chrome Web Store), Developer tools (Edge Add-ons) |
 | Language | English |
 | Website | https://github.com/felipecrs/ssoxy |
@@ -98,7 +98,7 @@ the Chrome Web Store asks for
 Single purpose:
 
 ```text
-Give the ssoxy command-line program on the same computer the cookies of the sites the user has allowed, so local tools the user runs can call those sites with the user's session.
+Give the ssoxy command-line program on the same computer the user's session on the sites the user has allowed (their cookies, or a page of the site read in a background tab), so local tools the user runs can use those sites as the user.
 ```
 
 Permission justifications:
@@ -108,12 +108,14 @@ Permission justifications:
 | `cookies` | Reads the cookies of a site the user allowed, when the ssoxy program on this computer asks for that site. This is the extension's only function. |
 | `nativeMessaging` | Talks to the ssoxy program on this computer, which the user installs and runs. It is the only channel the extension sends anything through. |
 | `activeTab` | Reads the current tab's address when the user clicks the extension's icon, so the popup can offer to allow or remove that site. |
+| `scripting` | Reads a page of a site the user allowed, when the ssoxy program on this computer asks for it: the extension opens it in a background tab, reads its HTML once it has loaded, and closes the tab. It never clicks, types or changes anything on the page. Works only on sites granted through the host permission below. |
 | `alarms` | Reconnects to the ssoxy program once a minute when it isn't connected, for example after the user installs or restarts it. |
 | Host permission `*://*/*` (optional) | Never granted at install. The popup asks for one site at a time (that site or a parent domain) when the user clicks Allow, and the user can remove it again. Cookies can only be read for sites granted this way. |
 
-Data usage, in the Chrome Web Store: tick Authentication information and Web history. The
+Data usage, in the Chrome Web Store: tick Authentication information, Web history and Website
+content. The
 extension reads the cookies of the sites the user allows, which include session cookies, and hands
-them to the ssoxy program on the same computer. It also handles addresses: the current tab's, to
+them, or the HTML of a page of those sites, to the ssoxy program on the same computer. It also handles addresses: the current tab's, to
 label the popup's buttons, and the site the ssoxy program asks about. Chrome's user data FAQ counts
 authentication cookies as user data, and "the domains or URLs the browser interacts with" as web
 browsing activity. It says the disclosure applies even when the data never leaves the device, and

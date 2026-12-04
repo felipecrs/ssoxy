@@ -41,9 +41,10 @@ There are two, and by default (`--devtools auto`) ssoxy picks one per site:
   closed after five idle minutes. Nothing shows on screen. It is an automated browser and ssoxy
   does not hide that, so some sites (Google, DuckDuckGo) answer it with a captcha.
 - **Your running browser**, your everyday profile, in background tabs that close once read.
-  Sites work here as they do for you. Turn on remote debugging once at
-  `chrome://inspect/#remote-debugging` (`edge://`, `brave://`, ...); then your browser asks you to
-  click Allow once each time the server starts.
+  Sites work here as they do for you. Two ways in, tried in this order:
+  - the [ssoxy browser extension](../README.md), for the sites you allowed in it: nothing to click;
+  - DevTools: turn on remote debugging once at `chrome://inspect/#remote-debugging` (`edge://`,
+    `brave://`, ...); then your browser asks you to click Allow once each time the server starts.
 
 A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping) always loads in your
 browser. Any other site loads in ssoxy's profile first; if that one gets a captcha or a sign-in
