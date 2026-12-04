@@ -1,6 +1,7 @@
 //! The command's stdout and stderr reach ssoxy's through a [`Rewrite`]. A stream that goes to a
 //! pipe or a file gets a pipe. On Linux and macOS, a command run from a terminal, ssoxy's stdin
-//! and stdout both on it, gets a pseudo-terminal of its own, as `ssh -t` and `script` give one:
+//! and stdout both on it and ssoxy's job in front, gets a pseudo-terminal of its own, as `ssh -t`
+//! and `script` give one:
 //! ssoxy passes the keys on and shows what it prints. A stream that goes to a terminal otherwise
 //! gets a pseudo-terminal for that output alone. A Windows console stays the command's own: there
 //! a pseudo-console takes the keyboard's Ctrl-C from the shell, which ADR 0016 weighs. With `--mcp`,
@@ -149,7 +150,7 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
     // With `--mcp`, stdin is the host's, read by `to_server`.
     #[cfg(unix)]
     let own = !args.mcp
-        && std::io::stdin().is_terminal()
+        && pty::in_front()
         && std::io::stdout().is_terminal()
         && relay
             .run_on_own_terminal(cmd, &rewrite)
@@ -425,14 +426,15 @@ fn follow(pid: libc::pid_t, job: Job, wrote: Arc<Notify>) {
         Job::Shared => signal(SignalKind::from_raw(libc::SIGTSTP)).ok(),
         _ => None,
     };
-    let mut winch = match &job {
+    let (mut winch, mut cont) = match &job {
         Job::Own(own) => {
             if let Err(e) = own.start() {
                 crate::eprintln!("ssoxy: the command gets no keys: {e}");
             }
-            signal(SignalKind::window_change()).ok()
+            let cont = signal(SignalKind::from_raw(libc::SIGCONT));
+            (signal(SignalKind::window_change()).ok(), cont.ok())
         }
-        _ => None,
+        _ => (None, None),
     };
     tokio::spawn(async move {
         let _tstp = tstp;
@@ -442,6 +444,13 @@ fn follow(pid: libc::pid_t, job: Job, wrote: Arc<Notify>) {
                 Some(()) = async { winch.as_mut()?.recv().await } => {
                     if let Job::Own(own) = &job {
                         own.resize();
+                    }
+                    continue;
+                }
+                // Such as a `fg` after a `bg`.
+                Some(()) = async { cont.as_mut()?.recv().await } => {
+                    if let Job::Own(own) = &job {
+                        own.continued();
                     }
                     continue;
                 }
@@ -455,7 +464,7 @@ fn follow(pid: libc::pid_t, job: Job, wrote: Arc<Notify>) {
                 async { while tokio::time::timeout(QUIET, wrote.notified()).await.is_ok() {} };
             let _ = tokio::time::timeout(DRAIN, quiet).await;
             match &job {
-                Job::Own(own) => own.stop(pid),
+                Job::Own(own) => own.stop(pid, cont.as_mut()).await,
                 // SAFETY: a plain call with no pointers. ssoxy carries on here once continued.
                 _ => unsafe {
                     libc::raise(libc::SIGSTOP);
@@ -705,9 +714,19 @@ mod pty {
     /// The modes of the user's terminal, ssoxy's stdin, before ssoxy made it raw, while it is.
     static SAVED: Mutex<Option<libc::termios>> = Mutex::new(None);
 
-    /// Makes the user's terminal raw: every key reaches the command's pseudo-terminal as typed, and
-    /// the bytes its output processing made reach the terminal as they are.
+    /// Whether ssoxy's job is the one in front of its terminal, stdin: only that job may read the
+    /// keys and set the terminal's modes, and one in the background, or in a process group of its
+    /// own as `timeout` runs it, would stop at that. False when stdin isn't a terminal.
+    pub(super) fn in_front() -> bool {
+        // SAFETY: plain calls with no pointers.
+        unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) == libc::getpgrp() }
+    }
+
+    /// Makes the user's terminal raw, unless it is already: every key reaches the command's
+    /// pseudo-terminal as typed, and the bytes its output processing made reach the terminal as
+    /// they are.
     fn raw() -> std::io::Result<()> {
+        // Release builds abort on a panic, which runs no Drop: this puts the terminal back.
         static RESTORE_ON_PANIC: std::sync::Once = std::sync::Once::new();
         RESTORE_ON_PANIC.call_once(|| {
             let previous = std::panic::take_hook();
@@ -716,12 +735,15 @@ mod pty {
                 previous(info);
             }));
         });
+        let mut saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+        if saved.is_some() {
+            return Ok(());
+        }
         let fd = libc::STDIN_FILENO;
         let was = modes(fd)?;
         let mut t = was;
         // SAFETY: `t` is a termios that tcgetattr filled.
         unsafe { libc::cfmakeraw(&mut t) };
-        let mut saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: as above.
         check(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &t) })?;
         *saved = Some(was);
@@ -739,23 +761,34 @@ mod pty {
         }
     }
 
+    /// How long ssoxy waits for the continue after it stopped its job. None comes when the kernel
+    /// let the stop pass, for a job no shell could continue; else ssoxy stops long before this.
+    const STOPPING: std::time::Duration = std::time::Duration::from_millis(100);
+
     /// The command's own pseudo-terminal, once it runs there.
     pub(super) struct Own {
         keys: File,
         size: Size,
+        /// Wakes the keys, waiting in the background, once ssoxy is in front again.
+        front: std::sync::Arc<tokio::sync::Notify>,
     }
 
     impl Own {
         pub(super) fn new(keys: File, size: Size) -> Self {
-            Self { keys, size }
+            let front = std::sync::Arc::default();
+            Self { keys, size, front }
         }
 
-        /// Makes the user's terminal raw and passes on what is typed there.
+        /// Makes the user's terminal raw and passes on what is typed there. From the background,
+        /// after a `bg`, a read fails with EIO, SIGTTIN blocked, where it would stop ssoxy and the
+        /// command's output with it: the keys then wait until ssoxy is in front again.
         pub(super) fn start(&self) -> std::io::Result<()> {
             let mut typed = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
             let mut keys = self.keys.try_clone()?;
+            let (front, runtime) = (self.front.clone(), tokio::runtime::Handle::current());
             raw()?;
             std::thread::spawn(move || {
+                block(libc::SIGTTIN);
                 let mut buf = [0; 4096];
                 loop {
                     match typed.read(&mut buf) {
@@ -766,6 +799,9 @@ mod pty {
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(e) if e.raw_os_error() == Some(libc::EIO) && !in_front() => {
+                            runtime.block_on(front.notified());
+                        }
                         Err(_) => break,
                     }
                 }
@@ -778,25 +814,43 @@ mod pty {
             self.size.copy();
         }
 
-        /// The command, run by `leader`, stopped: ssoxy puts the user's terminal back and stops
-        /// its own job, as the terminal's Ctrl-Z would have, such as a script that runs ssoxy.
-        /// Once continued, it makes the terminal raw again and continues the command.
-        pub(super) fn stop(&self, leader: libc::pid_t) {
-            restore();
-            // SIGTSTP's default action, which ssoxy keeps here, stops the job unless no shell
-            // could continue it: the kernel then lets it pass, and the command goes on, as it
-            // would in that job without ssoxy. raise() stops ssoxy before it returns, where the
-            // kill may reach another of its threads first.
-            // SAFETY: plain calls with no pointers.
-            unsafe {
-                libc::kill(0, libc::SIGTSTP);
-                libc::raise(libc::SIGTSTP);
-            }
-            // From the background, after a `bg`, this stops ssoxy again until a `fg`.
-            if let Err(e) = raw() {
-                crate::eprintln!("ssoxy: could not take the terminal back: {e}");
+        /// ssoxy goes on. In front, it makes the terminal raw again, if a stop put it back, and
+        /// takes the keys; after a `bg`, it leaves both to the job in front.
+        pub(super) fn continued(&self) {
+            if in_front() {
+                if let Err(e) = raw() {
+                    crate::eprintln!("ssoxy: could not take the terminal back: {e}");
+                }
+                self.front.notify_one();
             }
             self.size.copy();
+        }
+
+        /// The command, run by `leader`, stopped: ssoxy puts the user's terminal back and stops
+        /// its own job, as the terminal's Ctrl-Z would have, such as a script that runs ssoxy.
+        /// Once continued, in front or not, the command goes on. `cont` hears of SIGCONT.
+        pub(super) async fn stop(
+            &self,
+            leader: libc::pid_t,
+            mut cont: Option<&mut tokio::signal::unix::Signal>,
+        ) {
+            use tokio::time::{Duration, timeout};
+            restore();
+            // Only a continue from this stop on counts.
+            if let Some(cont) = cont.as_mut() {
+                while let Ok(Some(())) = timeout(Duration::ZERO, cont.recv()).await {}
+            }
+            // Sent once: macOS stops the sender inside kill(), and a second stop would take a
+            // second `fg`. Linux may stop ssoxy only after kill() returns, through another thread,
+            // so ssoxy waits for the continue. SIGTSTP's default action, which ssoxy keeps here,
+            // stops the job unless no shell could continue it: the kernel then lets it pass, and
+            // the command goes on, as it would in that job without ssoxy.
+            // SAFETY: a plain call with no pointers.
+            unsafe { libc::kill(0, libc::SIGTSTP) };
+            if let Some(cont) = cont {
+                let _ = timeout(STOPPING, cont.recv()).await;
+            }
+            self.continued();
             // SAFETY: as above; `leader` is ssoxy's child, stopped, so not reaped.
             unsafe { libc::kill(leader, libc::SIGCONT) };
         }

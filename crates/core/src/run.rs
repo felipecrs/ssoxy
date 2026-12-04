@@ -31,6 +31,8 @@ static WIDE_CODE: OnceLock<i32> = OnceLock::new();
 /// has to reach the rest of ssoxy's job, such as a script that runs ssoxy. Unix only: on Windows
 /// every process on the console gets the Ctrl-C, the shell too, so no shell reads it from an exit
 /// status.
+/// shortcut: a `kill -INT` sent to the command itself, not to ssoxy, counts as a typed Ctrl-C; tell
+/// them apart by the keys ssoxy passed on if a script ever does that.
 #[cfg(unix)]
 static INTERRUPTED: OnceLock<bool> = OnceLock::new();
 
@@ -272,6 +274,8 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     let mut relay = rewrite::relay(&args, &local_url, &mut cmd);
     #[cfg(unix)]
     let own_terminal = relay.own_terminal();
+    #[cfg(windows)]
+    let own_terminal = false;
     let spawned = cmd.spawn();
     // The command holds its ends of the relay's pipes now: without ssoxy's copies, the relay sees
     // them close when it exits.
@@ -284,7 +288,9 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     // Wait for the child to exit, or for Ctrl-C/SIGTERM to stop it.
     let (status, stopped) = tokio::select! {
         status = child.wait() => (status.context("waiting on child")?, false),
-        signal = shutdown.recv() => (stop(&mut child, signal, &mut shutdown).await?, true),
+        signal = shutdown.recv() => {
+            (stop(&mut child, signal, &mut shutdown, own_terminal).await?, true)
+        }
     };
     // Whoever reads ssoxy's output may stop reading it and keep it open, as an MCP host that stops
     // its server can. A stop signal, before the command exited or after, leaves what the command
@@ -303,12 +309,14 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     // The child exited on its own: on Windows ssoxy only ever waits for it (see `stop`).
     #[cfg(windows)]
     job.release();
-    // Checked here, not in `stop`: the command can die of the Ctrl-C before ssoxy takes it.
+    // Checked here, not in `stop`: the command can die of the Ctrl-C before ssoxy takes it. On a
+    // terminal of its own, a SIGINT that ssoxy got came from elsewhere, and reached the command
+    // alone.
     #[cfg(unix)]
     if std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGINT)
         && from_terminal(libc::SIGINT)
     {
-        let _ = INTERRUPTED.set(own_terminal);
+        let _ = INTERRUPTED.set(own_terminal && !stopped);
     }
     Ok(exit_code(status))
 }
@@ -317,13 +325,15 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
 /// ([`from_terminal`]), so ssoxy waits for it, however long its cleanup takes, as the terminal
 /// would without ssoxy, through more Ctrl-Cs. Any other signal, then or now, such as the SIGTERM
 /// MCP hosts stop a stdio server with, ssoxy passes on, gives the child [`STOP_GRACE`] to exit,
-/// then kills it.
+/// then kills it. On its `own_terminal`, the command gets the terminal's Ctrl-C there, and not
+/// through ssoxy.
 async fn stop(
     child: &mut tokio::process::Child,
     mut signal: Signal,
     shutdown: &mut Shutdown,
+    own_terminal: bool,
 ) -> Result<ExitStatus> {
-    while from_terminal(signal) {
+    while !own_terminal && from_terminal(signal) {
         tokio::select! {
             status = child.wait() => return status.context("waiting on child after Ctrl-C"),
             next = shutdown.recv() => signal = next,
@@ -334,6 +344,12 @@ async fn stop(
         // SAFETY: kill(2) takes no pointers. The pid is our own child, not reaped yet (id() is
         // Some until wait() reaps it), so it cannot name another process.
         unsafe { libc::kill(pid as libc::pid_t, signal) };
+        // The session's leader stops with the command, as on a Ctrl-Z, and passes the signal on
+        // only once continued: a `kill %1` continues ssoxy's job, not the command's.
+        if own_terminal {
+            // SAFETY: as above.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) };
+        }
     }
     if let Ok(status) = tokio::time::timeout(STOP_GRACE, child.wait()).await {
         return status.context("waiting on child after signal");

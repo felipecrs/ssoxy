@@ -59,8 +59,8 @@ letter or digit is another host or an explicit port. Those stay as printed. Noth
 | The command's streams | The command gets |
 |-----------------------|------------------|
 | stdout or stderr to a pipe or a file | a pipe for it, which ssoxy reads, rewrites and writes to its own stdout or stderr |
-| stdin and stdout both the terminal, on Linux and macOS | a pseudo-terminal of its own, as under `script`, `ssh -t` or `docker run -t` |
-| only stdout or stderr the terminal, on Linux and macOS | a pseudo-terminal of the same size for that output, which ssoxy reads |
+| stdin and stdout both the terminal, ssoxy's job in front of it, on Linux and macOS | a pseudo-terminal of its own, as under `script`, `ssh -t` or `docker run -t` |
+| otherwise stdout or stderr the terminal, on Linux and macOS | a pseudo-terminal of the same size for that output, which ssoxy reads |
 | a Windows console | the console itself, untouched |
 
 ssoxy uses `posix_openpt`, which every libc has, rather than `openpty`, which glibc 2.28 (the
@@ -68,9 +68,10 @@ release builds' floor) keeps in `libutil`.
 
 #### A terminal of its own
 
-When the command's stdin and stdout are both the terminal, as when a user runs it by hand, the
-command runs on a pseudo-terminal of its own: its stdin, stdout and controlling terminal, and its
-stderr when that is the terminal too, in a session of its own. The pseudo-terminal starts with the
+When the command's stdin and stdout are both the terminal and ssoxy's job is the one in front of
+it (`tcgetpgrp`), as when a user runs it by hand, the command runs on a pseudo-terminal of its
+own: its stdin, stdout and controlling terminal, and its stderr when that is the terminal too, in
+a session of its own. The pseudo-terminal starts with the
 real terminal's modes and size. ssoxy sets the real terminal raw, passes every key to the
 pseudo-terminal as typed, and copies the size on every `SIGWINCH`. Everything the command does to
 its terminal stays there: `stty`, a curses program's modes, the jobs of a shell in the command and
@@ -81,15 +82,28 @@ which of them is in front. Nothing has to be copied back to the real terminal.
 - When the command's job stops, ssoxy waits until its output pauses for 100 ms (500 ms at most),
   which gives a full-screen program time to leave the alternate screen. Then it puts the real
   terminal back and stops its own job, and the shell that started ssoxy, or the script around it,
-  sees the stop. On `fg`, ssoxy sets the terminal raw again, copies the size, and continues the
-  command.
+  sees the stop. ssoxy sends that stop once and waits for the continue: macOS stops the sender
+  inside `kill()`, so a second stop would take a second `fg`. For a job no shell could continue,
+  orphaned, the kernel lets the stop pass; no continue comes, and after 100 ms the command goes on.
+- On `fg`, ssoxy sets the terminal raw again, copies the size, and continues the command. On `bg`,
+  it continues the command and leaves the terminal to the job in front: its thread for the keys
+  blocks `SIGTTIN`, so a read in the background fails with `EIO` where it would stop ssoxy, and
+  waits for a `fg`. The command's output still shows.
+- `kill %1` on the stopped job sends `SIGTERM` and then `SIGCONT` to ssoxy's job. ssoxy passes the
+  `SIGTERM` on and continues the command's session leader, which is stopped with the command in a
+  session of its own, so the command gets it.
 - When the command dies of a Ctrl-C, ssoxy puts the terminal back and dies of `SIGINT` itself,
   after sending it to its own job: a script that runs ssoxy then stops, as it would without ssoxy
   ([#78](https://github.com/felipecrs/ssoxy/pull/78)).
 - ssoxy's own messages on stderr end in `\r\n` while the terminal is raw.
-- ssoxy puts the terminal back however it ends: the command's exit, an error, a panic, a stop or a
-  signal it can catch. A `SIGKILL` leaves the terminal raw, as it does `script` and `ssh`; `reset`
-  or `stty sane` fixes it.
+- ssoxy puts the terminal back when the command exits, on an error, a panic (release builds abort
+  on one, so a panic hook does it), a stop, `SIGINT` or `SIGTERM`. A signal it doesn't catch, such
+  as `SIGKILL`, `SIGQUIT` or `SIGHUP`, leaves the terminal raw, as `SIGKILL` does `script` and
+  `ssh`; `reset` or `stty sane` fixes it.
+- Only the job in front of a terminal may set its modes and read its keys. ssoxy started with `&`,
+  or under `timeout` in a script, which runs it in a process group of its own, would stop at
+  either, so the command then gets the terminal for its output only, as below. With `--mcp`,
+  stdin is the host's, and the command never gets a terminal of its own.
 
 The command doesn't lead its session itself. Its parent, ssoxy, is in another session, so a
 session leader's process group is orphaned, and Linux discards the terminal's stop signals for an
@@ -97,7 +111,7 @@ orphaned group: in WSL, `sleep 30` and vim run as session leaders on a pseudo-te
 after Ctrl-Z. So the child that ssoxy starts leads the session and forks the command into a process
 group of its own, the pseudo-terminal's foreground job, whose parent is now in the same session.
 That leader waits for the command, stops when it stops so that ssoxy sees it, passes on the
-`SIGHUP`, `SIGINT` and `SIGTERM` ssoxy sends, and then dies the way the command died. On Linux the
+`SIGHUP`, `SIGINT` and `SIGTERM` it gets, and then dies the way the command died. On Linux the
 command gets `SIGKILL` if the leader dies; on macOS the kernel sends it `SIGHUP`.
 
 Before this, the command shared the real terminal and got a pseudo-terminal for its output alone.
@@ -121,11 +135,12 @@ directly, under that design (f43a07b) and under this one:
 
 #### Output only
 
-When stdin isn't a terminal but stdout or stderr is, as in `cat x | ssoxy run -- cmd`, the command
-can't have a terminal of its own: the keyboard, if it reads one, is the real terminal, through
-`/dev/tty`. It gets a pseudo-terminal for its output only, and its controlling terminal and process
-group stay the real terminal's. Output processing is off on that pseudo-terminal, so `\n` reaches
-the real terminal as written and gets its `\r` there once.
+When stdin isn't a terminal, or ssoxy's job isn't in front of it, but stdout or stderr is, as in
+`cat x | ssoxy run -- cmd`, the command can't have a terminal of its own: the keyboard, if it
+reads one, is the real terminal, through `/dev/tty`. It gets a pseudo-terminal for its output
+only, and its controlling terminal and process group stay the real terminal's. Output processing
+is off on that pseudo-terminal, so `\n` reaches the real terminal as written and gets its `\r`
+there once.
 
 - ssoxy copies the real terminal's size to the pseudo-terminal at start and on every `SIGWINCH` or
   `SIGCONT`, and then sends a `SIGWINCH` to its own job, since no session has that pseudo-terminal
@@ -169,15 +184,16 @@ which is how an MCP host or a script reads it, is rewritten on every OS.
 - ssoxy finds `http` with a vectorized substring search, and looks further only where `:` or `%`
   follows, as in every form. Text full of `h`s and other URLs costs little: the search alone took
   0.07 s for 256 MiB of log lines, against 0.94 s when it stopped at every `h`.
-- A URL starts a word: `http` after a letter or digit is part of another word, and stays.
-- What may still become a match at the end of a read waits for the next read: from an `h` that
-  starts a word up to a whole local origin, until the byte after it shows whether the host or port
-  goes on. A digit after the port, or a letter, digit, `-` or `_` after `ssoxy.invalid`, goes on,
-  and so does `.` or `:` before a letter or digit. Anything else ends the match at once, so a URL
-  followed by a newline, a space, `/` or `"` doesn't wait. If no read comes within 20 ms, what
-  waits goes out as is, so a prompt that ends in `h` still shows. A URL that the command writes in
-  two parts more than 20 ms apart stays local: in the measurement below, a 5 ms gap was rewritten
-  and a 200 ms gap was not.
+- A URL is rewritten whatever comes before it: an escape sequence (`ESC[36m`), a JSON `\n`, an
+  encoded space (`%20`), or a letter.
+- What may still become a match at the end of a read waits for the next read: from an `h` up to a
+  whole local origin, but for an `h` that ends an escape sequence (`ESC[?25h`), until the byte after
+  it shows whether the host or port goes on. A digit after the port, or a letter, digit, `-` or `_`
+  after `ssoxy.invalid`, goes on, and so does `.` or `:` before a letter or digit. Anything else
+  ends the match at once, so a URL followed by a newline, a space, `/` or `"` doesn't wait. If no
+  read comes within 20 ms, what waits goes out as is, so a prompt that ends in `h` still shows. A
+  URL that the command writes in two parts more than 20 ms apart stays local: in the measurement
+  below, a 5 ms gap was rewritten and a 200 ms gap was not.
 - When the command exits, ssoxy copies all it wrote, however slowly ssoxy's own output is read
   (`| less`), and returns the command's exit code, as before. A process the command left running
   may hold the pipe open, or write on. ssoxy stops once nothing has come for 100 ms, or 500 ms

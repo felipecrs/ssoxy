@@ -71,8 +71,8 @@ MCP server gets a link it returned in a tool's arguments, or you paste a printed
 Called with the site's URL, the command skips ssoxy and may send the site the secret as its
 credentials. With `--mcp`, ssoxy maps the site's URLs in what an MCP host sends back to the
 address the command was given, so a stdio server's calls still go through ssoxy. A URL you type or
-paste into a command goes as it is. The site then gets a credential that means nothing to it: the secret
-is valid only for that run and only on `127.0.0.1`, and it goes only to the site you named.
+paste into a command goes as it is. The site then gets a credential that means nothing to it: the
+secret is valid only for that run and only on `127.0.0.1`, and it goes only to the site you named.
 
 As the command's HTTP proxy, ssoxy answers only for `http://ssoxy.invalid`, which stands for the
 site, and refuses any other host without naming the site, so it can't be used to reach other sites.

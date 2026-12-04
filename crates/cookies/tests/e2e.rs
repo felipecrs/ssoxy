@@ -1429,6 +1429,145 @@ fn ctrl_z_fg_and_ctrl_c_on_a_terminal_of_its_own() {
     assert_eq!(terminal.modes(), before);
 }
 
+/// Waits up to 10 s until `terminal` is raw, as ssoxy makes it in front; past that, kills `leader`
+/// and fails the test.
+#[cfg(unix)]
+fn wait_until_raw(terminal: &Terminal, leader: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while terminal.modes().2 & libc::ISIG != 0 {
+        if Instant::now() > deadline {
+            let _ = leader.kill();
+            panic!("the terminal didn't turn raw: {:?}", terminal.shown());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// On a terminal of its own, after a Ctrl-Z, `bg` runs the command on in the background, its output
+/// shown and the user's terminal left to the shell; `fg` gives ssoxy the keys again.
+#[cfg(unix)]
+#[test]
+fn bg_and_fg_on_a_terminal_of_its_own() {
+    let up = common::start();
+    let mut terminal = Terminal::new();
+    let before = terminal.modes();
+    let command = r#"trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#;
+    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    let script = format!(
+        r#"{ssoxy}; echo "STOPPED $?"; bg; sleep 1; echo "STILL IN THE BACKGROUND"; sleep 1; fg"#
+    );
+    let mut shell = job_control_shell(&terminal, &script);
+    terminal.wait_for("READY", &mut shell);
+    terminal.type_keys(b"\x1a");
+    terminal.wait_for("STILL IN THE BACKGROUND", &mut shell);
+    let shown = terminal.shown();
+    // Not the command line `bg` shows, which names it too. The command's terminal ends the line
+    // with "\r\n", which the user's, out of raw mode, makes "\r\r\n".
+    let continued = shown.find("CONTINUED\r");
+    assert!(
+        continued.is_some_and(|at| at < shown.find("STILL IN THE BACKGROUND").unwrap()),
+        "{shown:?}"
+    );
+    assert_eq!(terminal.modes(), before);
+    wait_until_raw(&terminal, &mut shell);
+    terminal.type_keys(b"\x03");
+    let (status, _) = exits_within_10s(&mut shell, "Ctrl-C");
+    assert!(!status.success(), "{:?}", terminal.shown());
+    assert_eq!(terminal.modes(), before);
+}
+
+/// `kill %1` ends a stopped ssoxy job: the shell continues ssoxy, which passes the SIGTERM on and
+/// continues the command, there in a job of its own.
+#[cfg(unix)]
+#[test]
+fn kill_ends_a_stopped_job_on_a_terminal_of_its_own() {
+    let up = common::start();
+    let mut terminal = Terminal::new();
+    let before = terminal.modes();
+    let command = r#"trap "echo TERMINATED; exit 3" TERM; echo READY; while :; do sleep 0.1; done"#;
+    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    // bash's `wait` skips a job it still takes for stopped: `kill -0` sees ssoxy go.
+    let script = format!(
+        r#"{ssoxy}; echo "STOPPED $?"; pid=$(jobs -p %1); kill %1; while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done; echo "ALL DONE""#
+    );
+    let mut shell = job_control_shell(&terminal, &script);
+    terminal.wait_for("READY", &mut shell);
+    terminal.type_keys(b"\x1a");
+    terminal.wait_for("ALL DONE", &mut shell);
+    let shown = terminal.shown();
+    // Not the command line the shell may show, which names it too.
+    let terminated = shown.find("TERMINATED\r");
+    assert!(
+        terminated.is_some_and(|at| at < shown.find("ALL DONE").unwrap()),
+        "{shown:?}"
+    );
+    let (status, _) = exits_within_10s(&mut shell, "the script's end");
+    assert!(status.success(), "{:?}", terminal.shown());
+    assert_eq!(terminal.modes(), before);
+}
+
+/// On a terminal of its own, a SIGINT sent to ssoxy from elsewhere goes on to the command alone:
+/// ssoxy dies of it as the command did, and the script that runs ssoxy goes on, as after a
+/// `kill -INT` of the command without ssoxy.
+#[cfg(unix)]
+#[test]
+fn a_sigint_from_elsewhere_reaches_the_command_alone() {
+    let up = common::start();
+    let terminal = Terminal::new();
+    // ssoxy is the parent of the command's session leader.
+    let command = r#"echo "SSOXY $(ps -o ppid= -p $PPID) READY"; exec sleep 30"#;
+    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    let mut sh = Command::new("sh");
+    sh.args(["-c", &format!(r#"{ssoxy}; echo "SCRIPT WENT ON $?""#)])
+        .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_ASK", "never");
+    let mut script = terminal.start(sh);
+    terminal.wait_for(" READY", &mut script);
+    let shown = terminal.shown();
+    let ssoxy: libc::pid_t = shown
+        .split("SSOXY ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no pid in {shown:?}"));
+    // SAFETY: a plain call with no pointers.
+    unsafe { libc::kill(ssoxy, libc::SIGINT) };
+    terminal.wait_for(
+        &format!("SCRIPT WENT ON {}", 128 + libc::SIGINT),
+        &mut script,
+    );
+    let (status, _) = exits_within_10s(&mut script, "the script's end");
+    assert!(status.success(), "{:?}", terminal.shown());
+}
+
+/// ssoxy out of the terminal's front, in the background or under `timeout` in a script, which runs
+/// it in a process group of its own, leaves the terminal alone, where taking it would stop ssoxy:
+/// the command gets the terminal for its output only.
+#[cfg(unix)]
+#[test]
+fn out_of_the_terminal_s_front_ssoxy_leaves_it_alone() {
+    let up = common::start();
+    let terminal = Terminal::new();
+    let before = terminal.modes();
+    let in_background = shell_line(&run_command(&up, &["sh", "-c", "echo RAN"]));
+    let under_timeout = shell_line(&run_command(&up, &["sh", "-c", "echo UNDER WAY; sleep 1"]));
+    // `set +m`, as in a script: `timeout` leaves the shell's job, which is in front. macOS has no
+    // `timeout`; perl does what it does with the process group.
+    let script = format!(
+        r#"command -v timeout >/dev/null || timeout() {{ shift; perl -e 'setpgrp; exec @ARGV' -- "$@"; }}
+{in_background} & wait $!; echo "IN THE BACKGROUND $?"
+set +m; timeout 20 {under_timeout}; echo "UNDER TIMEOUT $?""#
+    );
+    let mut shell = job_control_shell(&terminal, &script);
+    terminal.wait_for("IN THE BACKGROUND 0", &mut shell);
+    terminal.wait_for("UNDER WAY", &mut shell);
+    assert_eq!(terminal.modes(), before, "{:?}", terminal.shown());
+    terminal.wait_for("UNDER TIMEOUT 0", &mut shell);
+    let (status, _) = exits_within_10s(&mut shell, "the script's end");
+    assert!(status.success(), "{:?}", terminal.shown());
+    assert!(terminal.shown().contains("RAN\r\n"));
+    assert_eq!(terminal.modes(), before);
+}
+
 /// Ctrl-C on the command's own terminal reaches the command alone; ssoxy passes it on to its job, so
 /// that a script running ssoxy stops there, as it would without ssoxy.
 #[cfg(unix)]
