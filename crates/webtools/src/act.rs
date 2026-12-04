@@ -209,11 +209,14 @@ impl CdpTab {
 
     async fn read_top(&mut self) -> Result<Snapshot> {
         let mut s = snapshot(&self.on_top(READ, &Value::Null).await?)?;
-        // An error page. Off the hosts, it is the guard's stop: DevTools still lists the address
-        // it was stopped at, which is what the guards and the user need to see. On them, the
-        // page failed to load, which no step may read as an empty page.
+        // An error page. The guard's stop, when it made one: the address it stopped, which is
+        // what the guards and the user need to see (DevTools may list none). Else, on the
+        // hosts, the page failed to load, which no step may read as an empty page.
         if s.url.scheme() == "chrome-error" {
-            let at = crate::actions::run::Tab::url(self).await?;
+            let at = match self.page.stopped() {
+                Some(to) => to,
+                None => crate::actions::run::Tab::url(self).await?,
+            };
             if self.scope.allows(at.host_str().unwrap_or_default()) {
                 bail!("{} did not load", guard::short(&at));
             }
@@ -499,13 +502,21 @@ impl crate::actions::run::Tab for CdpTab {
     }
 
     async fn url(&mut self) -> Result<Url> {
-        let params = json!({ "targetId": self.target });
-        let info = self
-            .mux
-            .call("Target.getTargetInfo", params, None, COMMAND)
-            .await?;
-        let url = info["targetInfo"]["url"].as_str().unwrap_or_default();
-        Url::parse(url).with_context(|| format!("the page has no URL ({url})"))
+        // A tab mid-navigation lists no address for a moment.
+        let end = tokio::time::Instant::now() + COMMIT;
+        loop {
+            let params = json!({ "targetId": self.target });
+            let info = self
+                .mux
+                .call("Target.getTargetInfo", params, None, COMMAND)
+                .await?;
+            let url = info["targetInfo"]["url"].as_str().unwrap_or_default();
+            if url.is_empty() && tokio::time::Instant::now() < end {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            return Url::parse(url).with_context(|| format!("the page has no URL ({url})"));
+        }
     }
 
     async fn enter_frame(&mut self, css: &str) -> Result<()> {
@@ -670,6 +681,7 @@ mod tests {
                 <iframe id="near" src="/frame"></iframe>
                 <a id="open" href="/next" target="_blank">Open</a>
                 <a id="hand" href="/away">Go to the store</a>
+                <button id="jump" onclick="location.href = '{OTHER}/next'">Sign in</button>
                 <button id="under">Under</button>
                 <button id="buy"><span id="in-buy">Buy</span></button>
                 <label id="lbl" for="place">Confirm</label> <button id="place">Place order</button>
@@ -886,6 +898,15 @@ mod tests {
         assert_eq!(tab.click(&at(&hand), pass, false).await.unwrap(), None);
         tokio::time::sleep(Duration::from_secs(1)).await;
         // Stopped: an error page, read as the address it was stopped at, with nothing on it.
+        let stayed = tab.read().await.unwrap();
+        assert_eq!(stayed.url.as_str(), format!("{OTHER}/next"));
+        assert!(stayed.html.is_empty(), "{}", stayed.html);
+
+        // A page's own script sending it off the hosts: stopped, and read the same way.
+        let jump = target("#jump");
+        tab.goto(&home).await.unwrap();
+        assert_eq!(tab.click(&at(&jump), pass, false).await.unwrap(), None);
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let stayed = tab.read().await.unwrap();
         assert_eq!(stayed.url.as_str(), format!("{OTHER}/next"));
         assert!(stayed.html.is_empty(), "{}", stayed.html);

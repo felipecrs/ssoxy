@@ -976,6 +976,8 @@ pub(crate) struct Tab {
     pub(crate) target: String,
     pub(crate) session: String,
     open: Arc<Open>,
+    /// The first address the last [`Tab::guard`] stopped, shared by the tab's copies.
+    stopped: Arc<Mutex<Option<Url>>>,
 }
 
 /// What closing a tab takes: its target, its session's events, and the browser context it has
@@ -1042,6 +1044,7 @@ impl Tab {
             target,
             session,
             open,
+            stopped: Arc::default(),
         }
     }
 
@@ -1100,14 +1103,16 @@ impl Tab {
             target,
             session,
             open,
+            stopped: Arc::default(),
         })
     }
 
     /// Stops the tab's top-level requests to hosts outside `scope` before they go out:
     /// `Fetch` pauses each one, each redirect hop included, and one outside is failed and kept.
-    /// The first host it stopped, once it has.
+    /// The first address it stopped, once it has (also [`Tab::stopped`]).
     pub(crate) async fn guard(&self, scope: &Scope) -> Result<Arc<Mutex<Option<Url>>>> {
-        let left: Arc<Mutex<Option<Url>>> = Arc::default();
+        let left = self.stopped.clone();
+        *lock(&left) = None;
         let mut events = self.mux.events(&self.session);
         let (mux, session, main) = (self.mux.clone(), self.session.clone(), self.target.clone());
         let (scope, out) = (scope.clone(), left.clone());
@@ -1142,6 +1147,11 @@ impl Tab {
         self.call("Fetch.enable", json!({ "patterns": patterns }))
             .await?;
         Ok(left)
+    }
+
+    /// The first address the tab's guard stopped since it was set.
+    pub(crate) fn stopped(&self) -> Option<Url> {
+        lock(&self.stopped).clone()
     }
 
     /// Lets the tab go anywhere again, for the user to drive.
