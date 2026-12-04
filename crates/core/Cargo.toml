@@ -35,6 +35,9 @@ dirs = "7.0.0"
 cookie_store = "0.22.1"
 # Decodes a double-submit CSRF cookie as a page's script would; already in the tree via url.
 percent-encoding = "2.3.2"
+# Finds ssoxy's local URLs in what the command prints (src/rewrite.rs); already in the tree via
+# serde_json.
+memchr = "2.8.3"
 # The `mcp` bridge reads JSON-RPC messages (src/bridge.rs); the proxy answers API clients in JSON,
 # and the `testkit` fake upstream uses it too. Both are already in every binary's tree, through
 # cookie_store.
@@ -85,7 +88,9 @@ hyper-util = { version = "0.1.21", features = ["client-proxy"] }
 
 # Passing a SIGTERM or SIGINT on to the child and telling a terminal's Ctrl-C (tcgetpgrp,
 # tcgetattr) from a `kill -INT` (src/run.rs); on Linux, ending the child and dialogs with ssoxy
-# (PR_SET_PDEATHSIG, src/run.rs and src/ask.rs).
+# (PR_SET_PDEATHSIG, src/run.rs and src/ask.rs); the pseudo-terminals for a command run from a
+# terminal or printing to one, with the raw mode, size, job control and session leader that takes
+# (src/rewrite/relay.rs).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 

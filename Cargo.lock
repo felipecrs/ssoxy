@@ -3084,6 +3084,7 @@ dependencies = [
  "hyper-util",
  "jsonc-parser",
  "libc",
+ "memchr",
  "notify-rust",
  "open",
  "percent-encoding",

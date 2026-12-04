@@ -55,7 +55,7 @@ written need ssoxy 0.5.0 or later.
          "protocol": "stdio",
          "command": "ssoxy-cookies",
          "args": [
-           "run", "https://grafana.example.org", "--browser", "chrome",
+           "run", "https://grafana.example.org", "--mcp", "--browser", "chrome",
            "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
            "--env", "GRAFANA_URL={url}", "--",
            "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
@@ -83,7 +83,7 @@ written need ssoxy 0.5.0 or later.
          "protocol": "stdio",
          "command": "ssoxy-extension",
          "args": [
-           "run", "https://grafana.example.org",
+           "run", "https://grafana.example.org", "--mcp",
            "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
            "--env", "GRAFANA_URL={url}", "--",
            "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"

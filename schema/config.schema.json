@@ -85,6 +85,10 @@
           "description": "The page to open when you need to log in (default: the URL, or for `mcp` its origin).",
           "type": "string"
         },
+        "mcp": {
+          "description": "The command is a stdio MCP server: the site's URLs in what the host sends it go back to the address ssoxy gave it. Without it, the command reads ssoxy's stdin itself.",
+          "type": "boolean"
+        },
         "method": {
           "description": "The method binary that runs this site: `extension` for `ssoxy-extension`, and so on. Another binary refuses the site. A shim needs one, here or at the top of the file.",
           "enum": [
@@ -100,6 +104,10 @@
             "string",
             "null"
           ]
+        },
+        "no-rewrite": {
+          "description": "Give the command ssoxy's own stdin, stdout and stderr, and rewrite no URL either way: for messages that count their bytes, such as a language server's `Content-Length`.",
+          "type": "boolean"
         },
         "no-xhr-header": {
           "description": "Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.",

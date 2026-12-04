@@ -9,7 +9,7 @@ your Jenkins login, for writes as well as reads: it can list jobs and start buil
     "jenkins": {
       "command": "ssoxy-cookies",
       "args": [
-        "run", "https://jenkins.example.org", "--browser", "chrome", "--env", "JENKINS_PASSWORD={token}",
+        "run", "https://jenkins.example.org", "--mcp", "--browser", "chrome", "--env", "JENKINS_PASSWORD={token}",
         "--env", "JENKINS_URL={url}", "--env", "JENKINS_USERNAME=ssoxy", "--",
         "mise", "x", "uv", "pypi:mcp-jenkins", "--", "mcp-jenkins"
       ]
