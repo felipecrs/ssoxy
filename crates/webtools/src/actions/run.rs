@@ -290,11 +290,15 @@ async fn steps<T: Tab>(
                             Expect::Gone(t) => format!("{} to go away", show(t)),
                             Expect::Away => "the page to move on to the next site".into(),
                         };
+                        // Off the action's sites the page is never read: say so, not what it had.
+                        let had = match action.allows(&page.url) {
+                            true => seen(&page),
+                            false => " (off this action's sites, so not read)".into(),
+                        };
                         return failed(format!(
-                            "waited {}s for {what} on {}{}; check the page in your browser",
+                            "waited {}s for {what} on {}{had}; check the page in your browser",
                             WAIT.as_secs(),
                             guard::short(&page.url),
-                            seen(&page)
                         ));
                     }
                 }
@@ -307,7 +311,8 @@ async fn steps<T: Tab>(
 }
 
 enum Want<'a> {
-    Shown(&'a Target),
+    /// Any of them.
+    Shown(&'a [Target]),
     Gone(&'a Target),
     /// Off the action's origins, on a real web page.
     Away,
@@ -376,10 +381,7 @@ fn seen(page: &Snapshot) -> String {
             let Some(u) = n.attr("src").and_then(|s| p.url.join(&s).ok()) else {
                 continue;
             };
-            let at = guard::quote(
-                &format!("{}{}", u.host_str().unwrap_or_default(), u.path()),
-                80,
-            );
+            let at = guard::quote(&u[url::Position::BeforeHost..url::Position::AfterPath], 80);
             if u.has_host() && !frames.contains(&at) {
                 frames.push(at);
             }
