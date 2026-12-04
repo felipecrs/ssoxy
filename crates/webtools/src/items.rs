@@ -111,7 +111,7 @@ pub fn hits(items: Vec<Item>) -> Vec<Hit> {
 }
 
 /// Products with a title and a URL, each URL once, priced as `how` says the store writes money.
-pub fn products(items: Vec<Item>, store: &str, how: dom::Money) -> Vec<Product> {
+pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> Vec<Product> {
     let mut out: Vec<Product> = Vec::new();
     for mut i in items {
         let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
@@ -135,8 +135,8 @@ pub fn products(items: Vec<Item>, store: &str, how: dom::Money) -> Vec<Product> 
             seller: i.remove("seller"),
             url,
             rating: i.get("rating").and_then(|t| dom::rating(t)),
-            reviews: i.get("reviews").and_then(|t| dom::count(t)),
-            sold: i.get("sold").and_then(|t| dom::count(t)),
+            reviews: i.get("reviews").and_then(|t| dom::count(t, how)),
+            sold: i.get("sold").and_then(|t| dom::count(t, how)),
             shipping: i.remove("shipping"),
             installments: i.remove("installments"),
             sponsored: i.contains_key("sponsored"),
@@ -202,7 +202,7 @@ mod tests {
 
     fn shop(id: &str, fixture: &str, url: &str, query: &str) -> Vec<Product> {
         let sites = Sites::built_in().unwrap();
-        let how = sites.get(Kind::Shop, id).unwrap().money();
+        let how = sites.get(Kind::Shop, id).unwrap().style();
         products(read(Kind::Shop, id, fixture, url, query).0, id, how)
     }
 
@@ -215,12 +215,14 @@ mod tests {
         );
         assert_eq!(hits.len(), 10, "{hits:#?}");
         assert_eq!(hits[0].title, "h2m - crates.io: Rust Package Registry");
-        // Google's own redirect, which `resolves` follows over HTTP.
+        // Google's own redirect, whose target only Google knows: fetching it loads the result
+        // in a private context once the redirect leaves Google. `site` says where it leads.
         assert!(
             hits[0].url.starts_with("https://www.google.com/goto?"),
             "{}",
             hits[0].url
         );
+        assert_eq!(hits[0].more["site"], "https://crates.io › crates");
         let snippet = hits[0].snippet.as_deref().unwrap();
         assert!(snippet.contains("HTML-to-Markdown converter"), "{snippet}");
     }

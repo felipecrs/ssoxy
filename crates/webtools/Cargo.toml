@@ -33,7 +33,7 @@ futures-util = { version = "0.3.34", default-features = false }
 # The official MCP SDK: the stdio server, tool routing, and each tool's input and output schemas.
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "schemars", "transport-io", "elicitation"] }
 schemars = "1.2.3"
-# CSS selectors over the rendered page, for the per-site extractors; dom_smoothie's own DOM.
+# CSS selectors over the rendered page, for site definitions; dom_smoothie's own DOM.
 dom_query = "0.30.0"
 # Readability.js's main-content extraction, ported.
 dom_smoothie = "0.20.0"
@@ -44,6 +44,10 @@ base64 = "0.23.1"
 # Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns.
 jsonc-parser = { version = "0.34.0", features = ["serde"] }
 regex = "1.13.2"
+# Accents off for `{query:ascii-slug}`.
+unicode-normalization = "0.1.26"
+# A private folder for the fallback profile.
+tempfile = "3.27.0"
 
 [dev-dependencies]
 # A paused clock, for the five-minute wait for the user.

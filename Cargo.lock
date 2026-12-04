@@ -3523,7 +3523,9 @@ dependencies = [
  "ssoxy-core",
  "ssoxy-devtools",
  "ssoxy-extension",
+ "tempfile",
  "tokio",
+ "unicode-normalization",
  "url",
 ]
 

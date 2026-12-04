@@ -12,6 +12,7 @@ use rmcp::service::{ElicitationMode, RequestContext};
 use rmcp::{Peer, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::Value;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -180,9 +181,7 @@ impl<B: Browse + 'static> Server<B> {
                 "search_products",
                 format!(
                     "Search stores for a product and compare offers side by side: {} by \
-                     default. Stores (`stores`): {}. Each product has its title, price, store, \
-                     URL and, where the store shows them, rating and reviews; `detail: full` \
-                     adds seller, units sold, shipping and installments.",
+                     default. Stores (`stores`): {}.",
                     sites.names(Kind::Shop),
                     sites.ids(Kind::Shop)
                 ),
@@ -200,6 +199,12 @@ impl<B: Browse + 'static> Server<B> {
             if let Some(route) = tool_router.map.get_mut(name) {
                 route.attr.description = Some(text.into());
             }
+        }
+        // Every agent reads these schemas on every turn: keep what tells it something.
+        for route in tool_router.map.values_mut() {
+            let attr = &mut route.attr;
+            attr.input_schema = Arc::new(lean(attr.input_schema.as_ref()));
+            attr.output_schema = attr.output_schema.take().map(|s| Arc::new(lean(&s)));
         }
         Server {
             web: Arc::new(web),
@@ -332,6 +337,34 @@ impl<B: Browse + 'static> Server<B> {
 )]
 impl<B: Browse + 'static> ServerHandler for Server<B> {}
 
+/// `schema` without what an agent gets nothing from: `$schema`, number `format`s (`uint`,
+/// `double`) and the descriptions of a choice's values, which the argument's own describes.
+fn lean(schema: &rmcp::model::JsonObject) -> rmcp::model::JsonObject {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Object(o) => {
+                o.remove("$schema");
+                o.remove("format");
+                if let Some(Value::Array(choices)) = o.get_mut("oneOf") {
+                    for c in choices.iter_mut().filter_map(Value::as_object_mut) {
+                        c.remove("description");
+                    }
+                    o.remove("description");
+                }
+                o.values_mut().for_each(walk);
+            }
+            Value::Array(all) => all.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut v = Value::Object(schema.clone());
+    walk(&mut v);
+    match v {
+        Value::Object(o) => o,
+        _ => unreachable!("an object stays one"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,5 +386,13 @@ mod tests {
                 .contains("CompareMania"),
             "{cashback:?}"
         );
+        // Lean, but every output schema stays.
+        let fetch = tools.iter().find(|t| t.name == "fetch").unwrap();
+        let input = serde_json::to_string(&fetch.input_schema).unwrap();
+        assert!(
+            !input.contains("$schema") && !input.contains("\"format\""),
+            "{input}"
+        );
+        assert!(tools.iter().all(|t| t.output_schema.is_some()));
     }
 }

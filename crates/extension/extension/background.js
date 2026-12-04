@@ -1,9 +1,10 @@
 // Answers ssoxy's requests over native messaging, for the sites the user allowed. The host
 // (`ssoxy` started by the browser) sends {id, url}; we answer {id, cookies} or {id, error}. With
 // `read`, ssoxy-webtools asks for the page itself: it loads in a background tab, is read, and the
-// tab closes ({id, page}). With `read.keep`, the tab stays open, for a page that needs the user (a
-// captcha, a sign-in): ssoxy-webtools then brings it to the front, reads it again, and closes it,
-// by `read.tab` and `read.op`.
+// tab closes ({id, page}). With `read.keep`, a tab whose page is at one of the `read.stop` paths
+// (a captcha, a sign-in) stays open for the user: ssoxy-webtools then brings it to the front,
+// looks at it again, and closes it, by `read.tab` and `read.op`; it closes by itself after
+// KEEP_MS. With `read.scope`, a tab that ended up on a host outside it is closed unread.
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
 
@@ -69,6 +70,10 @@ async function answer(url) {
 
 // How long a page may take to show its content, as ssoxy-webtools waits in its own browser.
 const LOAD_MS = 25000;
+// How long a tab stays kept for the user: past ssoxy-webtools' own five-minute wait.
+const KEEP_MS = 6 * 60 * 1000;
+// The most screens a read scrolls.
+const SCROLLS = 10;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const run = (tabId, func, args = [], world = "ISOLATED") =>
   chrome.scripting
@@ -90,8 +95,9 @@ async function readPage(url, read) {
   let keep = false;
   try {
     const page = await read_(tab.id, read, true);
-    if (read.keep) {
+    if (read.keep && !page.escaped && atStop(read.stop ?? [], new URL(page.url).pathname)) {
       kept.add(tab.id);
+      setTimeout(() => kept.delete(tab.id) && chrome.tabs.remove(tab.id).catch(() => {}), KEEP_MS);
       page.tab = tab.id;
       keep = true;
     }
@@ -118,21 +124,33 @@ async function keptTab(read) {
       await chrome.tabs.remove(id).catch(() => {});
       return { page: {} };
     }
+    if (read.op === "check") return { page: await run(id, check, [read.marks ?? []]) };
+    // Back to the page asked for, when the user's answer led elsewhere.
+    const tab = await chrome.tabs.get(id);
+    if (read.goto && tab.url !== read.goto) await chrome.tabs.update(id, { url: read.goto });
     return { page: await read_(id, read, !!read.settle) };
   } catch (e) {
+    // A tab that can't be read is let go, so none stays behind.
     kept.delete(id);
-    return { error: `could not reach the tab: ${e.message}` };
+    chrome.tabs.remove(id).catch(() => {});
+    return { error: `the ssoxy extension does not keep that tab any more: ${e.message}` };
   }
 }
 
-// Reads tab `tabId`, first waiting for its content as `read` says when `wait`.
+// Reads tab `tabId`, first waiting for its content as `read` says when `wait`. A tab outside
+// `read.scope` is not read: {url, escaped}.
 async function read_(tabId, read, wait) {
   if (wait) {
     await settle(tabId, read.ready ?? null, read.stop ?? []);
-    for (let i = 0; i < (read.scroll ?? 0); i++) {
+    const scrolls = Math.min(Number(read.scroll) || 0, SCROLLS);
+    for (let i = 0; i < scrolls; i++) {
       await run(tabId, () => window.scrollBy(0, innerHeight * 2));
       await sleep(600);
     }
+  }
+  if (read.scope) {
+    const { url } = await chrome.tabs.get(tabId);
+    if (!inScope(read.scope, url)) return { url, escaped: true };
   }
   const page = await run(tabId, snapshot, [read.linked ?? null]);
   // A page's own state is in its JavaScript, which only the page's world sees.
@@ -141,6 +159,28 @@ async function read_(tabId, read, wait) {
 }
 
 chrome.tabs.onRemoved.addListener((id) => kept.delete(id));
+
+// Whether `url`'s host is one of `scope`'s: a host, `*.domain` (with the domain), or `*`. Only
+// web pages count: an error page sends nothing.
+function inScope(scope, url) {
+  const u = new URL(url);
+  if (u.protocol !== "https:" && u.protocol !== "http:") return true;
+  const host = u.hostname.toLowerCase();
+  return scope.some(
+    (p) => p === "*" || p === host || (p.startsWith("*.") && (host === p.slice(2) || host.endsWith(p.slice(1)))),
+  );
+}
+
+// Whether `path` holds one of the `stop` paths as whole segments in a row: "/login" matches
+// "/en/login" but not "/docs/login-flow". As ssoxy-webtools matches them.
+function atStop(stop, path) {
+  const segs = (p) => p.toLowerCase().split("/").filter(Boolean);
+  const have = segs(path);
+  return stop.some((m) => {
+    const want = segs(m);
+    return want.length > 0 && have.some((_, i) => want.every((w, j) => have[i + j] === w));
+  });
+}
 
 // Waits until `ready` matches, or the loaded page's text stops changing, as ssoxy-webtools does.
 // A page at one of the `stop` paths (a captcha, a sign-in) never shows the content: read it at once.
@@ -163,14 +203,33 @@ async function settle(tabId, ready, stop) {
   }
 }
 
+// Runs in the page. `stopped`: the path holds one of the `stop` paths as whole segments in a
+// row, as ssoxy-webtools matches them: "/login" matches "/en/login", not "/docs/login-flow".
 function probe(ready, stop) {
-  const path = location.pathname.toLowerCase();
+  const segs = (p) => p.toLowerCase().split("/").filter(Boolean);
+  const have = segs(location.pathname);
   return {
-    stopped: stop.some((s) => path.includes(s)),
+    stopped: stop.some((m) => {
+      const want = segs(m);
+      return want.length > 0 && have.some((_, i) => want.every((w, j) => have[i + j] === w));
+    }),
     complete: document.readyState === "complete",
     len: document.body?.innerText.length ?? 0,
     ready: !!ready && !!document.querySelector(ready),
     html: document.contentType.includes("html"),
+  };
+}
+
+// Runs in the page: whether it still needs the user, without its HTML: its address, title and
+// status, and the `marks` its HTML holds.
+function check(marks) {
+  const h = document.documentElement.outerHTML;
+  return {
+    url: location.href,
+    title: document.title,
+    status: performance.getEntriesByType("navigation")[0]?.responseStatus ?? 0,
+    type: document.contentType,
+    html: marks.filter((m) => h.includes(m)).join("\n"),
   };
 }
 

@@ -202,15 +202,32 @@ fn read_answer(mut conn: std::os::unix::net::UnixStream) -> Result<Vec<u8>> {
 fn read_answer(conn: std::fs::File) -> Result<Vec<u8>> {
     // A std File on a named pipe has no read timeout, so read on a worker thread and give up after
     // the same window the Unix socket uses, rather than hanging forever on a host that never
-    // answers or closes. ssoxy is short-lived, so a blocked reader thread goes with the process.
-    // shortcut: a timed-out read leaks this worker thread until the process exits; upgrade to
-    // overlapped I/O with a cancellable timeout if ssoxy ever becomes long-lived on Windows.
+    // answers or closes. Then cancel the worker's read, so a long-lived caller (the
+    // ssoxy-webtools MCP server) doesn't collect blocked threads.
+    use std::os::windows::io::AsRawHandle;
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let worker = std::thread::spawn(move || {
         let mut conn = conn;
         let _ = tx.send(read_frame(&mut conn));
     });
-    match rx.recv_timeout(ANSWER_TIMEOUT) {
+    let got = rx.recv_timeout(ANSWER_TIMEOUT);
+    if got.is_err() {
+        // The worker may not be in its read yet when first cancelled: try a few times.
+        for _ in 0..20 {
+            // SAFETY: the handle is the worker's, alive until it is joined below.
+            unsafe {
+                windows_sys::Win32::System::IO::CancelSynchronousIo(worker.as_raw_handle());
+            }
+            if rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+                .is_ok()
+            {
+                let _ = worker.join();
+                break;
+            }
+        }
+    }
+    match got {
         Ok(Ok(Some(body))) => Ok(body),
         Ok(Ok(None)) => {
             anyhow::bail!("the ssoxy native host closed the connection without answering")

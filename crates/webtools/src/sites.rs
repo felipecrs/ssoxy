@@ -3,7 +3,7 @@
 //! (`crates/webtools/sites/`, compiled in), then the user's, in the `sites` folder next to ssoxy's
 //! config file, whose definitions add to them and replace a built-in one with the same `id`.
 //! docs/webtools.md documents the format.
-use crate::browser::Load;
+use crate::browser::{self, Load};
 use crate::dom;
 use crate::page::{Marks, Page};
 use crate::schema;
@@ -71,7 +71,7 @@ pub struct Site {
     pub name: String,
     pub kind: Kind,
     /// The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in
-    /// lowercase ASCII, joined by dashes.
+    /// lowercase, joined by dashes; `{query:ascii-slug}` the same without accents.
     pub url: String,
     /// The query parameter that turns the page, for results past the first page.
     #[serde(default)]
@@ -103,6 +103,13 @@ pub struct Site {
     /// The separator before the decimals in its prices, `,` or `.`.
     #[serde(default)]
     pub decimal: Option<char>,
+    /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
+    #[serde(default)]
+    pub units: BTreeMap<String, u64>,
+    /// The hosts that may load with the user's session for this site: hosts or `*.domain`.
+    /// Default: the host of `url`.
+    #[serde(default)]
+    pub session: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -207,25 +214,74 @@ pub struct Rule {
     /// A path into a JSON item: `offers.price`, `images[0]`. A step into an array takes its
     /// first element.
     path: Option<String>,
-    /// URLs: the link is the site's own redirect, which carries its target in this query
-    /// parameter (or the first of these that has one), plain or in base64url: use the target.
+    /// URLs: the link is the site's own redirect, which carries its target in a query
+    /// parameter (or the first of these that has one): use the target.
     #[serde(default, deserialize_with = "one_or_many")]
-    unwrap: Vec<String>,
+    unwrap: Vec<Unwrap>,
     /// URLs: drop the query, which only tracks the click.
     #[serde(default)]
     strip_query: bool,
 }
 
-fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+/// Where a redirect link carries its target: the query parameter `param`, whose value is the
+/// URL, or with `decode`, the URL encoded, after `skip` characters. A bare string is `param`.
+#[derive(Debug)]
+pub struct Unwrap {
+    param: String,
+    decode: Option<Decode>,
+    skip: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Decode {
+    /// base64url, padded or not.
+    Base64,
+}
+
+impl<'de> Deserialize<'de> for Unwrap {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Full {
+            param: String,
+            decode: Option<Decode>,
+            #[serde(default)]
+            skip: usize,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Either {
+            Param(String),
+            Full(Full),
+        }
+        Ok(match Either::deserialize(d)? {
+            Either::Param(param) => Unwrap {
+                param,
+                decode: None,
+                skip: 0,
+            },
+            Either::Full(f) => Unwrap {
+                param: f.param,
+                decode: f.decode,
+                skip: f.skip,
+            },
+        })
+    }
+}
+
+fn one_or_many<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
-    enum Names {
-        One(String),
-        Many(Vec<String>),
+    enum Either<T> {
+        One(T),
+        Many(Vec<T>),
     }
-    Ok(match Names::deserialize(d)? {
-        Names::One(n) => vec![n],
-        Names::Many(all) => all,
+    Ok(match Either::deserialize(d)? {
+        Either::One(n) => vec![n],
+        Either::Many(all) => all,
     })
 }
 
@@ -284,7 +340,14 @@ impl Sites {
     /// Checks the site file `text`, from `source` (a path or URL, whose file name names it), and
     /// saves it in the catalog `dir`. A file of that name is replaced only with `force`. Where it
     /// went, and its definitions.
-    pub fn install(text: &str, source: &str, dir: &Path, force: bool) -> Result<(PathBuf, Sites)> {
+    /// Saves the site file `text`, from `source`, in the catalog `dir`, once `approve` lets it.
+    pub fn install(
+        text: &str,
+        source: &str,
+        dir: &Path,
+        force: bool,
+        approve: impl FnOnce(&Sites) -> Result<()>,
+    ) -> Result<(PathBuf, Sites)> {
         if text.len() > MAX_FILE {
             bail!(
                 "{source} is over {} KiB: not a site definition",
@@ -310,6 +373,7 @@ impl Sites {
         if path.exists() && !force {
             bail!("{} exists: pass --force to replace it", path.display());
         }
+        approve(&sites)?;
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
         Ok((path, sites))
@@ -375,14 +439,14 @@ impl Sites {
 
     /// The host each site loads.
     pub fn hosts(&self) -> impl Iterator<Item = String> + '_ {
-        self.0.iter().filter_map(Site::host)
+        self.0.iter().flat_map(Site::session)
     }
 
     /// Which browser the site at `host` wants, by its definition; `auto` with none.
     pub fn backend(&self, host: &str) -> Backend {
         self.0
             .iter()
-            .find(|s| s.host().as_deref() == Some(host))
+            .find(|s| s.session().iter().any(|p| browser::matches(p, host)))
             .map_or(Backend::Auto, |s| s.browser)
     }
 
@@ -455,6 +519,18 @@ impl Site {
         if !matches!(url.scheme(), "http" | "https") {
             bail!("`url` must be http or https");
         }
+        if self.scroll > browser::SCROLLS {
+            bail!("`scroll` is at most {} screens", browser::SCROLLS);
+        }
+        for p in &self.session {
+            let domain = p.strip_prefix("*.").unwrap_or(p);
+            if !domain.contains('.') || domain.contains(['*', '/', ':']) {
+                bail!(
+                    "`session` names hosts (`www.example.com`) or a domain and its subdomains \
+                     (`*.example.com`), not {p:?}"
+                );
+            }
+        }
         let css = |s: &str| {
             Matcher::new(s)
                 .map(|_| ())
@@ -488,7 +564,7 @@ impl Site {
                     if let Some(s) = r.select.as_deref().filter(|s| element && *s != ".") {
                         css(s)?;
                     }
-                    if r.unwrap.iter().any(|p| p.is_empty()) {
+                    if r.unwrap.iter().any(|u| u.param.is_empty()) {
                         bail!("`unwrap` names a query parameter, such as \"url\"");
                     }
                     Ok(())
@@ -504,11 +580,20 @@ impl Site {
         self.url("x", 1).ok()?.host_str().map(str::to_owned)
     }
 
-    /// How this site writes its prices.
-    pub fn money(&self) -> dom::Money<'_> {
-        dom::Money {
+    /// The hosts that may load with the user's session for this site.
+    pub fn session(&self) -> Vec<String> {
+        match self.session.is_empty() {
+            true => self.host().into_iter().collect(),
+            false => self.session.clone(),
+        }
+    }
+
+    /// How this site writes its prices and counts.
+    pub fn style(&self) -> dom::Style<'_> {
+        dom::Style {
             currency: self.currency.as_deref(),
             decimal: self.decimal,
+            units: Some(&self.units),
         }
     }
 
@@ -516,7 +601,8 @@ impl Site {
     pub fn url(&self, query: &str, page: u32) -> Result<Url> {
         let filled = self
             .url
-            .replace("{query:slug}", &slug(query))
+            .replace("{query:slug}", &slug(query, false))
+            .replace("{query:ascii-slug}", &slug(query, true))
             .replace("{query}", &encode(query));
         let mut url = Url::parse(&filled).with_context(|| format!("`url` {:?}", self.url))?;
         if let Some(p) = &self.paging
@@ -856,24 +942,28 @@ fn same_site(a: &Url, b: &Url) -> bool {
     under(a, b) || under(b, a) || under(a.trim_start_matches("www."), b.trim_start_matches("www."))
 }
 
-/// The URL a click-tracking link carries in its query parameter `param`, plain or in base64url
-/// (Bing writes it after a two-letter tag).
-fn target(u: &Url, param: &str) -> Option<Url> {
+/// The web URL a click-tracking link carries, where `how` says.
+fn target(u: &Url, how: &Unwrap) -> Option<Url> {
     use base64::Engine as _;
     let web = |s: &str| {
         Url::parse(s)
             .ok()
             .filter(|t| matches!(t.scheme(), "http" | "https"))
     };
-    let b64 = |s: &str| {
-        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(s.trim_end_matches('='))
-            .ok()?;
-        web(&String::from_utf8(bytes).ok()?)
-    };
     u.query_pairs()
-        .filter(|(k, _)| k == param)
-        .find_map(|(_, v)| web(&v).or_else(|| b64(&v)).or_else(|| b64(v.get(2..)?)))
+        .filter(|(k, _)| *k == how.param)
+        .find_map(|(_, v)| {
+            let v = v.get(how.skip..)?;
+            match how.decode {
+                None => web(v),
+                Some(Decode::Base64) => {
+                    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .decode(v.trim_end_matches('='))
+                        .ok()?;
+                    web(&String::from_utf8(bytes).ok()?)
+                }
+            }
+        })
 }
 
 /// The query as a form value: spaces as `+`.
@@ -882,10 +972,16 @@ fn encode(query: &str) -> String {
 }
 
 /// The query's words in lowercase, joined by dashes, URL-encoded: "Cafeteira Elétrica" is
-/// `cafeteira-el%C3%A9trica`, and letters of any script stay.
-pub fn slug(query: &str) -> String {
-    let words: String = query
-        .to_lowercase()
+/// `cafeteira-el%C3%A9trica`, and letters of any script stay. With `ascii`, accents go first
+/// (`cafeteira-eletrica`); letters that have no ASCII form, such as `ß` or `中`, still stay.
+pub fn slug(query: &str, ascii: bool) -> String {
+    use unicode_normalization::{UnicodeNormalization as _, char::is_combining_mark};
+    let lower = query.to_lowercase();
+    let folded: String = match ascii {
+        true => lower.nfd().filter(|c| !is_combining_mark(*c)).collect(),
+        false => lower,
+    };
+    let words: String = folded
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect();
@@ -900,6 +996,35 @@ mod tests {
     fn site(json: &str) -> Site {
         let mut s = Sites::parse(&format!("{{\"sites\": [{json}]}}")).unwrap();
         s.0.remove(0)
+    }
+
+    #[test]
+    fn session_names_hosts_or_domains() {
+        let with = |session: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "t", "name": "T", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "items": "li",
+                    "session": {session}}}]}}"#
+            ))
+        };
+        let s = with(r#"["*.t.example", "auth.other.example"]"#).unwrap();
+        assert_eq!(
+            s.hosts().collect::<Vec<_>>(),
+            ["*.t.example", "auth.other.example"]
+        );
+        for bad in [
+            r#"["*"]"#,
+            r#"["*.example"]"#,
+            r#"["t.example/x"]"#,
+            r#"["a.*.example"]"#,
+            r#"["t.example:8080"]"#,
+        ] {
+            let e = format!("{:#}", with(bad).err().unwrap());
+            assert!(e.contains("`session` names hosts"), "{bad}: {e}");
+        }
+        // Without it, the results page's host.
+        let s = with("[]").unwrap();
+        assert_eq!(s.hosts().collect::<Vec<_>>(), ["www.t.example"]);
     }
 
     #[test]
@@ -953,15 +1078,16 @@ mod tests {
         let text = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
                       "url": "https://d.example/s?q={query}", "items": "li"}]}"#;
         let url = "https://raw.example/catalog/My%20Docs.jsonc?raw=1";
-        let (path, sites) = Sites::install(text, url, &dir, false).unwrap();
+        let (path, sites) = Sites::install(text, url, &dir, false, |_| Ok(())).unwrap();
         assert_eq!(path, dir.join("my-20docs.jsonc"));
         assert_eq!(sites.summary(), "- `docs` (site), loads d.example");
-        assert!(Sites::install(text, url, &dir, false).is_err());
-        assert!(Sites::install(text, url, &dir, true).is_ok());
+        assert!(Sites::install(text, url, &dir, false, |_| Ok(())).is_err());
+        assert!(Sites::install(text, url, &dir, true, |_| Ok(())).is_ok());
         // Nothing is saved that would not load.
-        assert!(Sites::install("{\"sites\": [{}]}", "bad.jsonc", &dir, false).is_err());
+        assert!(Sites::install("{\"sites\": [{}]}", "bad.jsonc", &dir, false, |_| Ok(())).is_err());
         assert!(!dir.join("bad.jsonc").exists());
-        let (bing, _) = Sites::install(BUILT_IN[1].1, "C:\\x\\bing.jsonc", &dir, false).unwrap();
+        let (bing, _) =
+            Sites::install(BUILT_IN[1].1, "C:\\x\\bing.jsonc", &dir, false, |_| Ok(())).unwrap();
         let loaded = Sites::load(&dir).unwrap();
         assert!(loaded.get(Kind::Site, "docs").is_ok());
         assert!(bing.ends_with("bing.jsonc"));
@@ -1078,18 +1204,36 @@ mod tests {
             s.url("a", 3).unwrap().as_str(),
             "https://t.example/s/a?q=a&first=21"
         );
+        assert_eq!(slug("Pão de Açúcar", true), "pao-de-acucar");
+        assert_eq!(slug("Straße 中", true), "stra%C3%9Fe-%E4%B8%AD");
     }
 
     #[test]
     fn unwraps_tracking_links() {
-        let u = |s: &str, p| target(&Url::parse(s).unwrap(), p).map(String::from);
+        let how = |json: &str| serde_json::from_str::<Unwrap>(json).unwrap();
+        let u = |s: &str, p: &str| {
+            let how = match p.starts_with('{') {
+                true => how(p),
+                false => how(&format!("{p:?}")),
+            };
+            target(&Url::parse(s).unwrap(), &how).map(String::from)
+        };
+        let bing = r#"{"param": "u", "decode": "base64", "skip": 2}"#;
         assert_eq!(
             u(
                 "https://www.bing.com/ck/a?!&&p=x&u=a1aHR0cHM6Ly9kb2NzLnJzL21hcmtkb3duLw&ntb=1",
-                "u"
+                bing
             )
             .as_deref(),
             Some("https://docs.rs/markdown/")
+        );
+        // Not decoded unless the definition says so.
+        assert_eq!(
+            u(
+                "https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9kb2NzLnJzL21hcmtkb3duLw",
+                "u"
+            ),
+            None
         );
         assert_eq!(
             u(

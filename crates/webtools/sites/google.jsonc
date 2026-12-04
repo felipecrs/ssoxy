@@ -14,8 +14,11 @@
       "items": "#rso a h3, #search a h3",
       "fields": {
         "title": ".",
-        // A result may link through /url?url= or /url?q=.
+        // A result may link through /url?url= or /url?q=. A /goto link carries no readable
+        // target: fetching it follows Google's redirect, and the result loads without the session.
         "url": { "closest": "a[href]", "attr": "href", "unwrap": ["url", "q"] },
+        // Where the link leads, as Google shows it: "https://crates.io › crates".
+        "site": { "closest": "a[href]", "select": "cite" },
         "snippet": { "closest": "[data-rpos], .tF2Cxc, .MjjYud", "select": "[data-sncf], .VwiC3b" }
       },
       // Google answers an automated browser with a captcha (ADR 0017).

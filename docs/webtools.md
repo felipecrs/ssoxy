@@ -53,19 +53,32 @@ page, or fails, the same page loads in your browser, and ssoxy remembers it (in
 such a site then fails in your browser or is turned away there, ssoxy's profile gets a try too.
 
 Only the sites in the catalog load with your session, in your browser or with your cookies copied
-into ssoxy's profile. Any other page loads in a private browser context with no cookies, like a
-private window, so a page an agent picks can't read what you see signed in. To let more hosts use your session, list them in ssoxy's config file:
+into ssoxy's profile: each site's own host, or the hosts its `session` key lists. Any other page
+loads in a private browser context with no cookies, like a private window, so a page an agent
+picks can't read what you see signed in. With `--devtools running` that private context is in
+your browser.
+
+A redirect or a script navigation that leaves the site's hosts is stopped before the request
+goes out, and the target loads in a private context. The extension can't stop it in time: your
+browser follows a redirect before the extension sees it, so the target gets one request with
+your cookies for it. ssoxy then closes that tab unread and loads the page in a private context.
+
+To let more hosts use your session, list them in ssoxy's config file:
 
 ```jsonc
 {
   "webtools": {
-    // Hosts besides the catalog's that may load with your session: exact, *.example.org, or *.
+    // Hosts besides the catalog's that may load with your session: exact or *.example.org.
     "allow": ["intranet.example.org", "*.example.com"],
     // The language ssoxy's own browser asks sites for. Default: the system's.
     "lang": "pt-BR"
   }
 }
 ```
+
+`"*"` lets every host load with your session and turns the private context off: any page an
+agent opens could then read what you see signed in. An agent that hits a host outside the list
+is told to ask you; it can't change the list itself.
 
 When your browser isn't reachable, or you closed or denied its Allow dialog, ssoxy doesn't ask
 again for ten minutes: one dialog at a time, and every tool call waiting on it shares your answer.
@@ -107,10 +120,15 @@ site: a line on stderr and a desktop notification (`--notify never` turns those 
 When that page showed in your own browser and your MCP host can ask you questions (form
 elicitation), the tool call waits for you, in this order:
 
-1. ssoxy keeps the tab open and brings it to the front.
+1. ssoxy keeps the tab open and brings it to the front. Through the extension, a tab is kept
+   only when its page is at a captcha or sign-in path, and the extension closes it after six
+   minutes in any case.
 2. Your MCP host asks you to answer the page in that tab. Decline, and the tool call ends there.
-3. ssoxy checks the same tab every two seconds, without reloading it, for up to five minutes.
-4. Once the page is past the check, ssoxy reads it there and the tool answers as usual.
+3. ssoxy checks the same tab every two seconds, without reloading it.
+4. Once the page is past the check, ssoxy reads it there, going back to the page it asked for if
+   your answer led elsewhere, and the tool answers as usual.
+
+All of it, the question included, takes at most five minutes.
 
 After five minutes the answer says the page wasn't answered and not to retry right away.
 Cancelling the tool call closes the tab. From the shell, or with a host that can't ask,
@@ -139,8 +157,9 @@ Your sites go in the `sites` folder next to [ssoxy's config file](../README.md#c
 [built-in sites](../crates/webtools/sites/), which are the best examples. A definition with the
 `id` of a built-in one replaces it.
 
-To add a definition someone shared, give its path or https URL. ssoxy checks it, saves it in the
-folder and prints which hosts it will load:
+To add a definition someone shared, give its path or https URL. ssoxy checks it, shows which
+hosts will load with your signed-in session, and asks before saving it in the folder (`--yes`
+skips the question; without a terminal to ask in, it's required):
 
 ```sh
 ssoxy-webtools add https://raw.githubusercontent.com/felipecrs/ssoxy/master/crates/webtools/sites/bing.jsonc
@@ -180,7 +199,7 @@ A site file looks like this:
 |-----|---------|
 | `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it, and its usual name. |
 | `kind` | `search` (for `search`), `shop` (`search_products`), `cashback` or `site` (`search_site`). |
-| `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase ASCII joined by dashes. |
+| `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). |
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). |
 | `wait` | A CSS selector that matches once results are on the page. |
 | `scroll` | Screens to scroll first, for pages that load more as they scroll. |
@@ -188,7 +207,9 @@ A site file looks like this:
 | `fields` | How to read each field of a result (below). |
 | `page` | Fields of the whole page, such as the store a cashback page is about. |
 | `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |
+| `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains). Default: the `url`'s host. |
 | `currency`, `decimal` | For a `shop`: its prices' currency (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
+| `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `default` | `false` to search it only when named. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
@@ -209,7 +230,7 @@ value wins.
 | `template` | Build the value: `{@attr}` an attribute, `{query}` the query, `{selector}` that element's text. |
 | `path` | A path into a JSON item. |
 | `words`, `leaves` | Join separate elements' text with spaces; only elements with no children. |
-| `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. |
+| `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. For an encoded target, an object: `{ "param": "u", "decode": "base64", "skip": 2 }` drops two characters, then decodes base64url. |
 | `strip_query` | For URLs: drop the query, such as tracking parameters. |
 
 ssoxy checks the file when it starts: an unknown key, a bad selector (also inside a template's
@@ -233,7 +254,7 @@ and a site's file can add its own next to its `sites`:
 ```
 
 Each of `captcha`, `signin` and `consent` takes `hosts` (the host starts with one), `paths` (the
-path contains one), `html` (the page's HTML contains one) and `titles` (its title, in lowercase,
+path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the page's HTML contains one) and `titles` (its title, in lowercase,
 contains one).
 
 With no definition at all, `search_site` still works on any site that publishes an OpenSearch

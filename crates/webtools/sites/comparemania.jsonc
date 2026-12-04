@@ -5,7 +5,8 @@
       "id": "comparemania",
       "name": "CompareMania",
       "kind": "cashback",
-      "url": "https://www.comparemania.com.br/cashback-{query:slug}",
+      // Its store pages have no accents: "Pão de Açúcar" is cashback-pao-de-acucar.
+      "url": "https://www.comparemania.com.br/cashback-{query:ascii-slug}",
       "wait": "table",
       "items": "table tbody tr",
       "fields": {
