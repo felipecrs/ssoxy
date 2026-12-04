@@ -84,8 +84,7 @@ pub fn runtime() -> Result<tokio::runtime::Runtime> {
 /// the browser directly; cookie-extracting methods use [`run_with_cookie_source`] instead. Returns
 /// the process exit code.
 pub async fn run<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
-    notify::init(args.notify);
-    ask::init(args.ask);
+    init(&args);
     ensure_target_reachable(&args)?;
     serve(args, upstream, None).await
 }
@@ -98,8 +97,7 @@ pub async fn run_signed_out<U: Upstream>(
     upstream: U,
     why: anyhow::Error,
 ) -> Result<u8> {
-    notify::init(args.notify);
-    ask::init(args.ask);
+    init(&args);
     ensure_target_reachable(&args)?;
     eprintln!("ssoxy: {why:#}. {MEANWHILE}");
     let notice = signed_out_notice(&why, &args);
@@ -121,14 +119,22 @@ fn signed_out_notice(why: &anyhow::Error, args: &RunArgs) -> String {
     format!("{}{opened} {MEANWHILE}", notify::first_line(why))
 }
 
+/// What every run sets up first: how it notifies and asks, and whether it opens login pages.
+fn init(args: &RunArgs) {
+    notify::init(args.notify);
+    ask::init(args.ask);
+    if args.no_open {
+        crate::browser::hold();
+    }
+}
+
 /// Run a command against a loopback proxy that replays the cookies `source` supplies. The startup
 /// read prints which profile was used and the cookie names (never values); with no session it
 /// opens the login page and starts the command anyway, unless the source says not to, and with the
 /// source's browser not running ([`NotReady`]) it starts the command and opens nothing. Returns the
 /// process exit code.
 pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>) -> Result<u8> {
-    notify::init(args.notify);
-    ask::init(args.ask);
+    init(&args);
     // Fail before touching any cookie if the command would never reach the proxy.
     ensure_target_reachable(&args)?;
 

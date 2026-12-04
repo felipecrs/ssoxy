@@ -139,6 +139,12 @@ pub fn login(browser: BrowserKind, url: &Url) -> Result<u8> {
 
 /// Opens `url` in the profile at `dir`, in a window, and waits until the user closes it.
 pub fn login_at(browser: BrowserKind, dir: &Path, url: &Url) -> Result<()> {
+    if ssoxy_core::browser::no_open() {
+        bail!(
+            "not opening {url}: {} is set",
+            ssoxy_core::browser::NO_OPEN_ENV
+        );
+    }
     let name = browser.name();
     let mut cmd = Command::new(executable(browser)?);
     cmd.args(login_args(dir, url)?)
