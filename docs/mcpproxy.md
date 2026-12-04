@@ -230,9 +230,10 @@ about 30 seconds to show.
 
 With `"client_features": ["elicitation"]` in the server's entry, mcpproxy also tells ssoxy that it
 shows such pages, and ssoxy opens no login page, dialog or notification for that server's tool
-calls. At start and for a tool listing, ssoxy still asks you itself, as for any host: hosts don't
-show a refused listing. Without it, you get both on every call: mcpproxy's "Sign-in required" and
-ssoxy's own prompts.
+calls. At start and for a tool listing, ssoxy still asks you itself, since other hosts, such as
+Claude Code, don't show a refused listing. mcpproxy lists the tools again right after a refused
+call, so either way you get both: mcpproxy's "Sign-in required" and ssoxy's own prompt. Both lead
+to the same sign-in.
 
 A tool call made while you're signed out fails with `URL elicitation required` in mcpproxy's
 answer to your agent, which doesn't name the page; sign in from mcpproxy, then call again.
