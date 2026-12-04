@@ -373,6 +373,36 @@ fn a_param_cant_reshape_a_url() {
     }
 }
 
+/// An origin is a host and nothing else: a user name or fragment could make it read as another.
+#[test]
+fn an_origin_is_only_a_host() {
+    let with = |origin: &str| {
+        parse(
+            "shop",
+            &serde_json::json!({"name": "Shop", "actions": {"save": {
+                "title": "Save", "effect": "Saves.", "origins": [origin],
+                "steps": [{"goto": origin}, {"expect": {"shown": "p"}}]}}})
+            .to_string(),
+        )
+        .map(|_| ())
+        .map_err(|e| format!("{e:#}"))
+    };
+    with("https://shop.test").unwrap();
+    for bad in [
+        "https://www.magazineluiza.com.br@evil.example/#www.magazineluiza.com.br",
+        "https://www.magazineluiza.com.br@evil.example/",
+        "https://:pass@shop.test/",
+        "https://shop.test/#x",
+    ] {
+        let got = with(bad);
+        assert!(
+            got.as_ref()
+                .is_err_and(|e| e.contains("no path, user name or fragment")),
+            "{bad}: {got:?}"
+        );
+    }
+}
+
 #[test]
 fn params_are_checked_before_anything_runs() {
     let a = action("meliuz", "activate_cashback");
@@ -673,6 +703,44 @@ async fn an_outcome_is_one_short_plain_line() {
             assert!(why.chars().count() <= 600, "{}", why.len());
         }
         other => panic!("{other:?}"),
+    }
+}
+
+/// The sign-in in ssoxy's own profile, on the longest host with a port and the longest name:
+/// ssoxy's instruction and the `login` command stay whole within an outcome's cap. On a short
+/// host the message names the page too.
+#[tokio::test(start_paused = true)]
+async fn the_login_command_is_never_cut() {
+    let long = format!(
+        "{}.{}.test",
+        "b".repeat(62),
+        vec!["b".repeat(61); 3].join(".")
+    );
+    for (host, names_the_page) in [(long.as_str(), false), ("shop.test", true)] {
+        let origin = format!("https://{host}:65535");
+        let site = parse(
+            "shop",
+            &serde_json::json!({"name": "S".repeat(64), "actions": {"save": {
+                "title": "Save", "effect": "Saves.", "origins": [origin],
+                "steps": [{"goto": format!("{origin}/login")}, {"expect": {"shown": "p"}}]}}})
+            .to_string(),
+        )
+        .unwrap();
+        let (a, p, name) = (&site.actions["save"], no_params(), "S".repeat(64));
+        let cmd = format!("ssoxy-webtools login {origin}");
+        let mut j = job(&name, a, &p, false);
+        j.login = Some(cmd.clone());
+        let page = Url::parse(&format!("{origin}/login")).unwrap();
+        let mut tab = FakeTab::new(&[(page.as_str(), "<p>x</p>".into())], |p| p.to_owned());
+        match run::run(&j, &Item::once(a), &mut tab, &log_ok).await {
+            Outcome::NeedsYou { why, .. } => {
+                assert!(why.chars().count() <= run::SAID, "{} {why}", why.len());
+                assert!(why.contains(&format!("run `{cmd}`")), "{why}");
+                assert!(why.ends_with("then run the action again."), "{why}");
+                assert_eq!(why.contains(&format!("({page})")), names_the_page, "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
 

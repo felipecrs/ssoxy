@@ -276,8 +276,10 @@ impl<B: Acts> Web<B> {
             host,
             built_in: s.source.is_none(),
             // ssoxy's own profile: the user signs in there with `login`, never in their browser.
-            login: (via == Via::Dedicated)
-                .then(|| format!("ssoxy-webtools login {}", recipe.origins[0])),
+            login: (via == Via::Dedicated).then(|| {
+                let origin = recipe.origins[0].origin().ascii_serialization();
+                format!("ssoxy-webtools login {origin}")
+            }),
         };
         let mut tab = self.browser.tab(via, scope(recipe)).await?;
         let log = &acting.log;

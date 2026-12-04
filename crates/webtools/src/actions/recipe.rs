@@ -256,9 +256,15 @@ impl Action {
             "an action needs at least one origin"
         );
         for o in &self.origins {
+            // A user name or fragment can make an origin read as another host.
             ensure!(
-                o.scheme() == "https" && o.path() == "/" && o.query().is_none(),
-                "origin {o} must be https://host with no path"
+                o.scheme() == "https"
+                    && o.path() == "/"
+                    && o.query().is_none()
+                    && o.fragment().is_none()
+                    && o.username().is_empty()
+                    && o.password().is_none(),
+                "origin {o} must be https://host, with no path, user name or fragment"
             );
         }
         for (name, p) in &self.params {

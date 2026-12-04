@@ -140,8 +140,9 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   shadow root, as the click's events go. A closed shadow root can't be read, so neither the
   guards nor the purchase check see inside one: a buy button drawn inside one isn't checked,
   even when its label is slotted in from the page.
-- **Origins are pinned.** A page, frame or `goto` outside the recipe's `origins` stops the run,
-  and a `goto` template can fill in a path but never a host. The run's tab carries the user's
+- **Origins are pinned.** Each origin is `https://host` with no path, user name or fragment, so
+  none can read as another host. A page, frame or `goto` outside the recipe's `origins` stops
+  the run, and a `goto` template can fill in a path but never a host. The run's tab carries the user's
   session only to the origins' hosts: a redirect or a click that would take its page elsewhere
   is stopped over DevTools (`Fetch.requestPaused` on top-level documents) before the request
   goes out, the same guard webtools keeps on every tab with the session. The item then comes

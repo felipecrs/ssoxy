@@ -113,12 +113,21 @@ async fn steps<T: Tab>(
     let halted = |h: Halt, page: &Snapshot| Outcome::NeedsYou {
         why: match (&h, &job.login) {
             // ssoxy's own profile: signing in to the user's browser wouldn't help.
-            (Halt::SignIn, Some(cmd)) => format!(
-                "{site} wants you to sign in ({}), in ssoxy's own browser profile, where this \
-                 action runs. ssoxy never enters passwords or codes: run `{cmd}`, sign in in \
-                 the window it opens, then run the action again.",
-                guard::short(&page.url)
-            ),
+            (Halt::SignIn, Some(cmd)) => {
+                let say = |at: &str| {
+                    format!(
+                        "{site} wants you to sign in{at}, in ssoxy's own browser profile, where \
+                         this action runs. ssoxy never enters passwords or codes: run `{cmd}`, \
+                         sign in in the window it opens, then run the action again."
+                    )
+                };
+                // The page's address gives way (the outcome's `url` has it), never the command.
+                let whole = say(&format!(" ({})", guard::short(&page.url)));
+                match whole.chars().count() <= SAID {
+                    true => whole,
+                    false => say(""),
+                }
+            }
             _ => h.message(site, &page.url),
         },
         url: guard::short(&page.url),

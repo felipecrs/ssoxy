@@ -446,7 +446,7 @@ mod tests {
                 .contains(".evil.example/")
         );
 
-        // The longest host DNS allows, and the longest name and recipe words: every message
+        // The longest host DNS allows, with a port, and the longest name and recipe words: every message
         // keeps ssoxy's own words whole within an outcome's cap.
         let host = format!(
             "{}.{}.test",
@@ -454,7 +454,7 @@ mod tests {
             vec!["b".repeat(61); 3].join(".")
         );
         assert_eq!(host.len(), 253);
-        let url = Url::parse(&format!("https://{host}/{}", "p".repeat(5000))).unwrap();
+        let url = Url::parse(&format!("https://{host}:65535/{}", "p".repeat(5000))).unwrap();
         let site = "S".repeat(64);
         let long = "W".repeat(300);
         for halt in [
