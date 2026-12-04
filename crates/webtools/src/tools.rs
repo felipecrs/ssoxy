@@ -81,6 +81,12 @@ pub(crate) fn note(text: String) {
     let _ = NOTICES.try_with(|n| n.borrow_mut().push(text));
 }
 
+/// The notes made in this tool call so far, taken.
+fn notes() -> Option<String> {
+    let mine = NOTICES.try_with(|n| std::mem::take(&mut *n.borrow_mut()));
+    mine.ok().filter(|n| !n.is_empty()).map(|n| n.join(" "))
+}
+
 /// Runs `wait`, telling the MCP host every [`TICK`] from `first` on, when it asked to hear,
 /// that the request still waits for `what`.
 pub(crate) async fn reporting<T>(what: &str, first: Duration, wait: impl Future<Output = T>) -> T {
@@ -294,11 +300,8 @@ impl<B: Browse> Web<B> {
 
     /// What this answer tells the agent once: the run's notice the browser kept until an
     /// answer could carry it, then the notes made in this tool call. Taken.
-    fn notice(&self) -> Option<String> {
-        let mine = NOTICES.try_with(|n| std::mem::take(&mut *n.borrow_mut()));
-        let all: Vec<String> = (self.browser.notice().into_iter())
-            .chain(mine.unwrap_or_default())
-            .collect();
+    pub(crate) fn notice(&self) -> Option<String> {
+        let all: Vec<String> = (self.browser.notice().into_iter()).chain(notes()).collect();
         (!all.is_empty()).then(|| all.join(" "))
     }
 

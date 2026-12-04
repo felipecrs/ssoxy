@@ -557,6 +557,12 @@ impl Browser {
         }
     }
 
+    /// Lets go of the held tab `id`, which another handle to it closes or keeps: one of an
+    /// action's tabs, which the action closes.
+    pub(crate) fn forget(&self, id: u64) {
+        lock(&self.held).remove(&id);
+    }
+
     /// Why ssoxy can't drive the user's browser over DevTools now, if it can't: actions need
     /// that, where the extension only reads pages.
     pub(crate) fn no_devtools(&self) -> Option<String> {

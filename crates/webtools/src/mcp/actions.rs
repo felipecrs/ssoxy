@@ -132,8 +132,15 @@ impl<B: Acts + 'static> Server<B> {
         Parameters(a): Parameters<RunActionArgs>,
     ) -> Result<CallToolResponse, String> {
         // Waits (the browser's Allow dialog, a page the user answers) go out as progress, and
-        // none after the answer.
-        let call = self.running(ctx.clone(), state, responses, a);
+        // none after the answer. Every answer carries the run's notice: a run's own answer
+        // has it already, and a no, a timeout or a refusal ends with it.
+        let call = async {
+            let answer = self.running(ctx.clone(), state, responses, a).await;
+            answer.map_err(|e| match self.web.notice() {
+                Some(notice) => format!("{e} Note: {notice}"),
+                None => e,
+            })
+        };
         super::progressed(&ctx, call).await
     }
 }
@@ -289,10 +296,11 @@ mod tests {
     use super::*;
     use crate::browser::Mode;
     use crate::tools::actions::Acting;
-    use crate::tools::actions::tests::web;
+    use crate::tools::actions::tests::{Fake, noting, web};
     use rmcp::model::{
         CallToolRequestParams, ErrorData, Implementation, InitializeRequestParams,
-        InitializeResult, ServerCapabilities,
+        InitializeResult, NumberOrString, ProgressNotificationParam, ProgressToken,
+        RequestMetaObject, ServerCapabilities,
     };
     use rmcp::service::{RoleClient, serve_directly};
     use rmcp::{ClientHandler, RoleServer};
@@ -303,6 +311,8 @@ mod tests {
     struct Host {
         version: ProtocolVersion,
         answer: Option<bool>,
+        /// The progress the host heard.
+        heard: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     impl Host {
@@ -319,6 +329,17 @@ mod tests {
     impl ClientHandler for Host {
         fn get_info(&self) -> InitializeRequestParams {
             self.info()
+        }
+
+        async fn on_progress(
+            &self,
+            p: ProgressNotificationParam,
+            _: rmcp::service::NotificationContext<RoleClient>,
+        ) {
+            self.heard
+                .lock()
+                .unwrap()
+                .push(p.message.unwrap_or_default());
         }
 
         async fn create_elicitation(
@@ -345,19 +366,30 @@ mod tests {
     /// Calls `run_action` on Méliuz as a host on `version` that can ask (`ask`) or not, and
     /// returns the result and the audit log.
     async fn run(version: ProtocolVersion, ask: Option<bool>) -> (CallToolResult, String) {
+        let web = web("meliuz-magazine-luiza.html", Mode::Auto);
+        run_on(web, host(version, ask), None).await
+    }
+
+    fn host(version: ProtocolVersion, answer: Option<bool>) -> Host {
+        Host {
+            version,
+            answer,
+            heard: Default::default(),
+        }
+    }
+
+    /// [`run`] with `web`, as `host`, with the request's `meta`.
+    async fn run_on(
+        web: crate::tools::Web<Fake>,
+        host: Host,
+        meta: Option<RequestMetaObject>,
+    ) -> (CallToolResult, String) {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("actions.jsonl");
-        let server = Server::new(
-            web("meliuz-magazine-luiza.html", Mode::Auto),
-            Acting::new(log.clone()),
-        );
-        let host = Host {
-            version: version.clone(),
-            answer: ask,
-        };
+        let server = Server::new(web, Acting::new(log.clone()));
         let info = host.info();
         let mut seen = InitializeResult::new(ServerCapabilities::builder().enable_tools().build());
-        seen.protocol_version = version;
+        seen.protocol_version = host.version.clone();
         let (a, b) = tokio::io::duplex(1 << 20);
         let s = tokio::spawn(async move {
             let _ = serve_directly::<RoleServer, _, _, _, _>(server, a, Some(info))
@@ -369,8 +401,9 @@ mod tests {
             "site": "meliuz", "action": "activate_cashback",
             "params": { "store": "cupom-magazine-luiza" }
         });
-        let call = CallToolRequestParams::new("run_action")
+        let mut call = CallToolRequestParams::new("run_action")
             .with_arguments(serde_json::from_value(args).unwrap());
+        call.meta = meta;
         let got = client.call_tool(call).await.unwrap();
         s.abort();
         (got, std::fs::read_to_string(log).unwrap_or_default())
@@ -403,6 +436,40 @@ mod tests {
             assert!(text(&got).contains("didn't confirm"), "{}", text(&got));
             assert!(log.is_empty());
         }
+    }
+
+    /// A no carries the run's notice (a temporary profile, say) as a run would, and only once.
+    #[tokio::test]
+    async fn a_no_carries_the_runs_notice_once() {
+        for version in [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28] {
+            let notice = Arc::new(std::sync::Mutex::new(Some("A temporary profile.".into())));
+            let fixture = "meliuz-magazine-luiza.html";
+            for noted in [true, false] {
+                let web = noting(fixture, Mode::Auto, notice.clone());
+                let (got, _) = run_on(web, host(version.clone(), Some(false)), None).await;
+                let t = text(&got);
+                assert!(t.contains("didn't confirm"), "{t}");
+                assert_eq!(
+                    t.contains("Note: A temporary profile."),
+                    noted,
+                    "{version:?}: {t}"
+                );
+            }
+        }
+    }
+
+    /// The browser's wait for the user's Allow goes to a host that sent a progress token,
+    /// before the answer.
+    #[tokio::test]
+    async fn run_action_reports_its_waits_as_progress() {
+        let host = host(ProtocolVersion::V_2025_11_25, Some(false));
+        let heard = host.heard.clone();
+        let token = ProgressToken(NumberOrString::Number(1));
+        let meta = RequestMetaObject::with_progress_token(token);
+        let web = web("meliuz-magazine-luiza.html", Mode::Auto);
+        let (got, _) = run_on(web, host, Some(meta)).await;
+        assert!(text(&got).contains("didn't confirm"), "{}", text(&got));
+        assert_eq!(*heard.lock().unwrap(), ["Waiting for Allow"]);
     }
 
     #[tokio::test]

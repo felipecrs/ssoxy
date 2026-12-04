@@ -47,6 +47,9 @@ pub trait Acts: Browse {
     fn hold(&self, tab: &Self::Tab) -> impl Future<Output = Option<u64>> + Send;
     /// Lets go of a held tab and leaves it open: the user's now.
     fn unhold(&self, id: u64);
+    /// Lets go of a held tab that is still one of the run's own, leaving it to
+    /// [`Acts::close_tab`].
+    fn forget(&self, id: u64);
     /// Connects to `via`, asking the user's leave to drive their browser when it is theirs.
     fn ready(&self, via: Via) -> impl Future<Output = Result<()>> + Send;
     /// Why ssoxy can't drive the user's browser over DevTools now, if it can't.
@@ -64,23 +67,7 @@ impl Acts for Browser {
     }
 
     async fn close_tab(&self, tab: CdpTab, hand_over: bool) {
-        if hand_over {
-            tab.page.unguard().await;
-            tab.page.keep();
-        }
-        for target in &tab.opened[1..] {
-            if hand_over && *target == tab.target {
-                continue;
-            }
-            let params = json!({ "targetId": target });
-            let _ = tab
-                .mux
-                .call("Target.closeTarget", params, None, COMMAND)
-                .await;
-        }
-        if !(hand_over && tab.target == tab.own.target) {
-            tab.own.close().await;
-        }
+        tab.close(hand_over).await;
     }
 
     async fn hold(&self, tab: &CdpTab) -> Option<u64> {
@@ -95,6 +82,10 @@ impl Acts for Browser {
 
     fn unhold(&self, id: u64) {
         Browser::unhold(self, id);
+    }
+
+    fn forget(&self, id: u64) {
+        Browser::forget(self, id);
     }
 
     async fn ready(&self, via: Via) -> Result<()> {
@@ -187,6 +178,28 @@ impl CdpTab {
             None => &mut self.top,
         };
         call(&self.mux, doc, js, args).await
+    }
+
+    /// Closes the tab and every tab it followed; with `hand_over`, all but the page it shows,
+    /// which it leaves open for the user, unguarded.
+    async fn close(self, hand_over: bool) {
+        if hand_over {
+            self.page.unguard().await;
+            self.page.keep();
+        }
+        for target in &self.opened[1..] {
+            if hand_over && *target == self.target {
+                continue;
+            }
+            let params = json!({ "targetId": target });
+            let _ = self
+                .mux
+                .call("Target.closeTarget", params, None, COMMAND)
+                .await;
+        }
+        if !(hand_over && self.target == self.own.target) {
+            self.own.close().await;
+        }
     }
 
     /// Runs the function `js` with `args` in the top page.
@@ -898,9 +911,11 @@ mod tests {
         assert_eq!(now.url.as_str(), format!("{OTHER}/next"));
         assert!(now.html.contains("Next"), "{}", now.html);
 
-        // A link to a new tab: the tab follows it, once it has loaded a page.
+        // A link to a new tab: the tab follows it, once it has loaded a page. A hold taken on
+        // the run's own tab before, as a wait for the user takes one, stays with the run.
         let t_open = target("#open");
         tab.goto(&home).await.unwrap();
+        let held = tab.page();
         assert_eq!(tab.click(&at(&t_open), pass, false).await.unwrap(), None);
         let now = tab.read().await.unwrap();
         assert_eq!(now.url.path(), "/next", "{}", now.url);
@@ -925,16 +940,31 @@ mod tests {
             "the control request went out"
         );
 
-        for t in &tab.opened {
-            let _ = mux
-                .call(
-                    "Target.closeTarget",
-                    json!({ "targetId": t }),
-                    None,
-                    COMMAND,
-                )
-                .await;
-        }
+        // The hand-off: the hold let go, the run's own tab closes and the page it handed over
+        // stays open.
+        drop(held);
+        let (own, handed) = (tab.own.target.clone(), tab.target.clone());
+        assert_ne!(own, handed);
+        tab.close(true).await;
+        // A closed target leaves the list once Chrome has destroyed it, a moment later.
+        let started = Instant::now();
+        let open = loop {
+            let targets = mux
+                .call("Target.getTargets", json!({}), None, COMMAND)
+                .await
+                .unwrap();
+            let open: Vec<String> = (targets["targetInfos"].as_array().unwrap().iter())
+                .filter_map(|t| t["targetId"].as_str().map(str::to_owned))
+                .collect();
+            if !open.contains(&own) || started.elapsed() > Duration::from_secs(5) {
+                break open;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert!(!open.contains(&own), "the run's own tab closed");
+        assert!(open.contains(&handed), "the handed tab stays");
+        let params = json!({ "targetId": handed });
+        let _ = mux.call("Target.closeTarget", params, None, COMMAND).await;
         mux.close(Duration::from_secs(5)).await;
     }
 

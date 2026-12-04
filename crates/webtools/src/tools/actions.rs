@@ -227,7 +227,9 @@ impl<B: Acts> Web<B> {
                 .collect(),
             user_browser: via == Via::User,
             source: s.source.as_ref().map(|p| p.display().to_string()),
-            notice: self.notice(),
+            // The call's own notes: the browser's notice goes to whatever answer the run ends
+            // with, a decline included.
+            notice: super::notes(),
         })
     }
 
@@ -303,13 +305,10 @@ impl<B: Acts> Web<B> {
             }
         }
         // A hand-off leaves the user in the tab it took them to, to finish there.
-        let handed =
-            recipe.hands_off() && tab.url().await.is_ok_and(|u| !recipe.allows(&u)) && !leave;
-        // The held tab is the run's own: released, it would close, the store's page with it.
-        match (hold, handed) {
-            (Some(held), true) => self.browser.unhold(held),
-            (Some(held), false) => self.browser.release(held),
-            (None, _) => {}
+        let handed = !leave && results.iter().any(|r| r.handed);
+        // The held tab is one of the run's own: which of them stay open is `close_tab`'s call.
+        if let Some(held) = hold {
+            self.browser.forget(held);
         }
         match leave {
             true => drop(tab),
@@ -368,24 +367,42 @@ impl<B: Acts> Web<B> {
         // Looks at the tab without reloading it: its address and the catalog's markers each
         // time, and the whole page, as the action reads it, only once the markers are clear.
         let deadline = tokio::time::Instant::now() + super::ANSWER_WITHIN;
+        // Judged as webtools judges any wait (`Web::watch`), with the action's own read and
+        // guard in place of the catalog's: a captcha's script with no widget leaves it to the
+        // whole page, and the page is read again only once the look changes.
         let watch = async {
+            let mut read_for: Option<(String, String, String, String)> = None;
             while tokio::time::Instant::now() + super::POLL < deadline {
                 tokio::time::sleep(super::POLL).await;
                 let peeked = self
                     .browser
                     .peek(held, Peek::Check(self.marks.clone()))
                     .await;
-                match peeked {
+                let look = match peeked {
                     Err(e) if e.is::<Gone>() => {
                         return Err(Some("ssoxy lost the tab: the user closed it.".into()));
                     }
                     // A navigation in flight, as the user answers: look again.
                     Err(_) => continue,
-                    Ok(p) if self.marks.needs_user(&p) => continue,
-                    // Off the action's sites: never read there. The user has the tab.
-                    Ok(p) if !recipe.allows(&p.url) => return Ok(()),
-                    Ok(_) => {}
+                    Ok(look) => look,
+                };
+                let marked = self.marks.needs_user(&look);
+                // A widget, a sign-in or a consent page, wherever the user's answer took them.
+                if marked && !self.marks.by_captcha_html(&look) {
+                    continue;
                 }
+                // Off the action's sites: never read there. The user has the tab.
+                if !recipe.allows(&look.url) {
+                    match marked {
+                        true => continue,
+                        false => return Ok(()),
+                    }
+                }
+                let key = (look.url.to_string(), look.title, look.html, look.state);
+                if read_for.as_ref() == Some(&key) {
+                    continue;
+                }
+                read_for = Some(key);
                 if let Ok(p) = tab.read().await
                     && !still(&p)
                 {
@@ -659,11 +676,16 @@ pub(crate) mod tests {
 
     /// Serves one saved page for every URL; the user's browser is reachable. Notes each host
     /// loaded in a private browser context.
-    pub(crate) struct Fake(String, std::sync::Mutex<Vec<String>>);
+    /// The page, the hosts, and the run's notice, which the next answer takes.
+    pub(crate) struct Fake(
+        String,
+        std::sync::Mutex<Vec<String>>,
+        Arc<std::sync::Mutex<Option<String>>>,
+    );
 
     impl Browse for Fake {
         fn notice(&self) -> Option<String> {
-            None
+            self.2.lock().unwrap().take()
         }
         async fn open(&self, url: &Url, load: Load) -> Result<Page> {
             if load.isolated {
@@ -721,7 +743,10 @@ pub(crate) mod tests {
                     None
                 }
                 fn unhold(&self, _: u64) {}
+                fn forget(&self, _: u64) {}
                 async fn ready(&self, _: Via) -> Result<()> {
+                    // As the user's browser reports its Allow dialog, to a host that asked.
+                    let _ = crate::tools::PROGRESS.try_with(|p| p("Waiting for Allow"));
                     Ok(())
                 }
                 fn no_devtools(&self) -> Option<String> {
@@ -734,13 +759,22 @@ pub(crate) mod tests {
     no_tabs!(crate::tools::tests::Fake);
 
     pub(crate) fn web(fixture: &str, mode: Mode) -> Web<Fake> {
+        noting(fixture, mode, Default::default())
+    }
+
+    /// [`web`], whose browser's notice is `notice`.
+    pub(crate) fn noting(
+        fixture: &str,
+        mode: Mode,
+        notice: Arc<std::sync::Mutex<Option<String>>>,
+    ) -> Web<Fake> {
         let path = format!(
             "{}/tests/fixtures/actions/{fixture}",
             env!("CARGO_MANIFEST_DIR")
         );
         let html = std::fs::read_to_string(path).unwrap();
         Web::new(
-            Arc::new(Fake(html, Default::default())),
+            Arc::new(Fake(html, Default::default(), notice)),
             mode,
             Sites::built_in().unwrap(),
             Memory::default(),
@@ -857,6 +891,10 @@ pub(crate) mod tests {
         stops_at: Option<&'static str>,
         /// Whole-page reads, apart from looks at the tab's address.
         reads: Arc<std::sync::atomic::AtomicUsize>,
+        /// The page holds a captcha's script, with no widget.
+        captcha_script: bool,
+        /// The user never signs in.
+        stays_out: bool,
     }
 
     /// Signed in, clicked, where the user leaves the tab once signed in, where a click hands
@@ -929,16 +967,25 @@ pub(crate) mod tests {
         async fn front(&self, id: u64) -> Result<()> {
             self.held.lock().unwrap().push(format!("front {id}"));
             // The user signs in once the tab is in front of them.
-            self.signed_in
-                .store(!self.closes, std::sync::atomic::Ordering::SeqCst);
+            self.signed_in.store(
+                !self.closes && !self.stays_out,
+                std::sync::atomic::Ordering::SeqCst,
+            );
             Ok(())
         }
         async fn peek(&self, _: u64, _: Peek) -> Result<Page> {
             if self.closes {
                 return Err(crate::browser::Gone.into());
             }
-            // The catalog's markers never match the shop: the action's own read decides.
-            Ok(Page::from_html("https://shop.test/", ""))
+            // The catalog's markers, at most a captcha's script, never match the shop: the
+            // action's own read decides.
+            let html = match self.captcha_script {
+                true => {
+                    r#"<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>"#
+                }
+                false => "",
+            };
+            Ok(Page::from_html("https://shop.test/", html))
         }
         fn release(&self, id: u64) {
             self.held.lock().unwrap().push(format!("release {id}"));
@@ -969,6 +1016,9 @@ pub(crate) mod tests {
         }
         fn unhold(&self, id: u64) {
             self.held.lock().unwrap().push(format!("unhold {id}"));
+        }
+        fn forget(&self, id: u64) {
+            self.held.lock().unwrap().push(format!("forget {id}"));
         }
         async fn ready(&self, _: Via) -> Result<()> {
             Ok(())
@@ -1019,7 +1069,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             *w.browser.held.lock().unwrap(),
-            ["front 7", "release 7", "close"]
+            ["front 7", "forget 7", "close"]
         );
         // The page load, the stop, then the run after it (page load, click, outcome) are all in
         // the log.
@@ -1116,6 +1166,115 @@ pub(crate) mod tests {
         );
     }
 
+    /// A hand-off recipe done by its `stop_if` (already claimed) never left the shop: its tab
+    /// closes, as any run's does.
+    #[tokio::test]
+    async fn a_hand_off_done_on_the_shop_closes_its_tab() {
+        let sites = Sites::parse(
+            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"go": {
+            "title": "Go", "effect": "Goes.", "origins": ["https://shop.test"],
+            "signed_out": "#login",
+            "steps": [{"goto": "https://shop.test/"},
+                {"stop_if": {"css": "#go", "outcome": "done", "why": "Already there."}},
+                {"click": "#go"}, {"expect": "away"}]
+            }}}]}"##,
+        )
+        .unwrap();
+        let b = SignsIn {
+            hands_to: Some("https://store.test/"),
+            ..SignsIn::default()
+        };
+        b.signed_in.store(true, std::sync::atomic::Ordering::SeqCst);
+        let w = Web::new(Arc::new(b), Mode::Running, sites, Memory::default(), &[])
+            .showing_challenges(true);
+        let plan = w
+            .plan_action("shop", "go", &BTreeMap::new(), &[])
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let acting = Acting::new(dir.path().join("actions.jsonl"));
+        let stop = CancellationToken::new();
+        let ran = w
+            .act(&plan, &acting, Confirmed::Form, None, &stop)
+            .await
+            .unwrap();
+        match &ran.results[0].outcome {
+            Outcome::Done { detail } => assert_eq!(detail, "Already there."),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(*w.browser.held.lock().unwrap(), ["close"]);
+    }
+
+    /// The page the user signs in on keeps a captcha's script with no widget, as a site with
+    /// Turnstile on its pages does: the action's own read judges it, and the item runs.
+    #[tokio::test(start_paused = true)]
+    async fn a_captchas_script_alone_doesnt_keep_the_wait() {
+        let sites = Sites::parse(
+            r##"{"challenges": {"captcha": {"html": ["challenges.cloudflare.com"]}},
+            "sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
+            "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
+            "signed_out": "#login",
+            "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": {"shown": "#ok"}}]
+            }}}]}"##,
+        )
+        .unwrap();
+        let b = SignsIn {
+            captcha_script: true,
+            ..SignsIn::default()
+        };
+        let reads = b.reads.clone();
+        let w = Web::new(Arc::new(b), Mode::Running, sites, Memory::default(), &[])
+            .showing_challenges(true);
+        let look = w.browser.peek(7, Peek::Snapshot).await.unwrap();
+        assert!(w.marks.needs_user(&look) && w.marks.by_captcha_html(&look));
+        let plan = w
+            .plan_action("shop", "save", &BTreeMap::new(), &[])
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let acting = Acting::new(dir.path().join("actions.jsonl"));
+        let started = tokio::time::Instant::now();
+        let stop = CancellationToken::new();
+        let ran = w
+            .act(&plan, &acting, Confirmed::Form, None, &stop)
+            .await
+            .unwrap();
+        assert!(
+            matches!(ran.results[0].outcome, Outcome::Done { .. }),
+            "{:?}",
+            ran.results
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
+        // The stop's load, one read in the wait, then the run again: goto, the click's read, the
+        // expect.
+        let n = reads.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(n <= 7, "{n}");
+
+        // Never signed in, the look never changes: one read for it, not one every look.
+        let b = SignsIn {
+            captcha_script: true,
+            stays_out: true,
+            ..SignsIn::default()
+        };
+        let reads = b.reads.clone();
+        let w = Web::new(Arc::new(b), Mode::Running, w.sites, Memory::default(), &[])
+            .showing_challenges(true);
+        let ran = w
+            .act(&plan, &acting, Confirmed::Form, None, &stop)
+            .await
+            .unwrap();
+        match &ran.results[0].outcome {
+            Outcome::NeedsYou { why, .. } => assert!(why.contains("minutes"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        let n = reads.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(n <= 3, "{n}");
+    }
+
     /// A run the guard stopped on a sign-in page off the action's origins: nothing there is the
     /// user's to answer, so ssoxy neither waits nor reads that page.
     #[tokio::test(start_paused = true)]
@@ -1196,7 +1355,7 @@ pub(crate) mod tests {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         for (b, held) in [
             (signed_in, &["close all but the page"][..]),
-            (store(), &["front 7", "unhold 7", "close all but the page"]),
+            (store(), &["front 7", "forget 7", "close all but the page"]),
         ] {
             let w = web(b, Mode::Running);
             let plan = w.plan_action("shop", "go", &none, &[]).await.unwrap();

@@ -571,8 +571,13 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
         acts.sort();
         acts.dedup();
         if !acts.is_empty() {
+            // Named here when no session hosts named it above.
+            let whose = match hosts.is_empty() {
+                true => format!("The actions in {source}"),
+                false => "Its actions".to_owned(),
+            };
             eprintln!(
-                "Its actions act for you on these hosts, with your session, each run once you \
+                "{whose} act for you on these hosts, with your session, each run once you \
                  confirm it. Their lists load them without asking you, and what a list picks \
                  from a page goes back to your agent; in ssoxy's own browser profile, your \
                  cookies for them are copied there first. The actions aren't built in to ssoxy, \

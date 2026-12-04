@@ -54,6 +54,9 @@ pub struct Acted {
     pub url: Option<String>,
     #[serde(flatten)]
     pub outcome: Outcome,
+    /// It ended by handing the user to another site, in the tab ssoxy leaves them.
+    #[serde(skip)]
+    pub handed: bool,
 }
 
 /// Runs a confirmed job on `items`, one after another, logging each, under the site's lock.
@@ -80,6 +83,7 @@ pub async fn act<T: Tab>(
     for (n, item) in items.iter().enumerate() {
         // `again`: the first item was counted when it stopped for the user.
         let counted = again && n == 0;
+        let mut handed = false;
         let outcome = match &halt {
             Some(why) => Outcome::Failed { why: why.clone() },
             None if !item.is_open() => Outcome::Failed {
@@ -120,8 +124,13 @@ pub async fn act<T: Tab>(
                 if matches!(o, Outcome::NeedsYou { .. }) {
                     halt = Some("not run: an earlier item needs you first".into());
                 }
-                // The next item would take that tab away from the user.
+                // Done, and off the action's sites right after: the hand-off, not a `stop_if`
+                // done (which stays on them) nor a stop by the guard (which isn't done).
                 if matches!(o, Outcome::Done { .. }) && job.recipe.hands_off() {
+                    handed = tab.url().await.is_ok_and(|u| !job.recipe.allows(&u));
+                }
+                // The next item would take that tab away from the user.
+                if handed {
                     halt = Some(
                         "not run: the item before handed you a tab to finish in; run the action \
                          again for this one"
@@ -136,6 +145,7 @@ pub async fn act<T: Tab>(
             title: item.title.clone(),
             url: item.url.clone(),
             outcome,
+            handed,
         });
     }
     out
