@@ -14,12 +14,7 @@ pub const BROWSER_PATH_ENV: &str = "SSOXY_BROWSER_PATH";
 /// The test hook behind `--no-open`: set, ssoxy opens no page in any browser, whatever asks it to.
 pub const NO_OPEN_ENV: &str = "SSOXY_NO_OPEN";
 
-/// The pages core's own tests had ssoxy open, which it never does in them: a stand-in browser and the
-/// user's own look the same from here.
-#[cfg(test)]
-pub(crate) static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// Set by a test that opens a page for real, in a process of its own.
+/// Set by a test that opens a page or starts a browser for real, in a process of its own.
 #[cfg(test)]
 static OPEN_FOR_REAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -210,9 +205,6 @@ pub fn scheme(browser: BrowserKind) -> &'static str {
 /// ssoxy looks for it or does not start (a stale `SSOXY_BROWSER_PATH`), and says so on stderr when
 /// that fails too.
 pub fn open(browser: impl Into<Browser>, url: &Url, profile: Option<&Path>) {
-    if held_back(url) {
-        return;
-    }
     let mut args = Vec::new();
     if let Some(dir) = profile {
         let mut arg = OsString::from("--user-data-dir=");
@@ -232,8 +224,12 @@ pub fn open(browser: impl Into<Browser>, url: &Url, profile: Option<&Path>) {
 
 /// Starts the browser at `exe` with `args` so that it outlives ssoxy: it is the one the user logs
 /// in with, and a host that stops ssoxy must not close it under them. On Windows it gets
-/// Explorer's working directory, so a path in `args` must be absolute.
+/// Explorer's working directory, so a path in `args` must be absolute. Starts nothing under
+/// [`NO_OPEN_ENV`].
 pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
+    if held_back() {
+        return Ok(());
+    }
     // On Windows Explorer starts it, outside the job an MCP host may run ssoxy in: mcpproxy's job
     // kills everything in it once ssoxy exits, and lets nothing break away. Only an .exe that is
     // there: Explorer would open a console window for a script (a test's stand-in browser), and an
@@ -269,7 +265,7 @@ pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
 
 /// Opens `url` in the system's default browser: through Explorer on Windows, as [`start`] does.
 pub(crate) fn open_default(url: &Url) -> std::io::Result<()> {
-    if held_back(url) {
+    if held_back() {
         return Ok(());
     }
     #[cfg(windows)]
@@ -279,26 +275,20 @@ pub(crate) fn open_default(url: &Url) -> std::io::Result<()> {
     open::that_detached(url.as_str())
 }
 
-/// Whether to leave `url` unopened: under [`NO_OPEN_ENV`], read as `--no-open` reads it, and always
-/// in core's own tests, which note it in [`OPENED`] instead.
-fn held_back(url: &Url) -> bool {
+/// Whether to open nothing: under [`NO_OPEN_ENV`], read as clap's `FalseyValueParser` reads
+/// `--no-open`'s, and always in core's own tests.
+fn held_back() -> bool {
     #[cfg(test)]
     {
-        if OPEN_FOR_REAL.load(std::sync::atomic::Ordering::SeqCst) {
-            return false;
-        }
-        OPENED.lock().unwrap().push(url.to_string());
-        true
+        !OPEN_FOR_REAL.load(std::sync::atomic::Ordering::SeqCst)
     }
     #[cfg(not(test))]
     {
-        use clap::builder::TypedValueParser;
-        let _ = url;
-        std::env::var_os(NO_OPEN_ENV).is_some_and(|v| {
-            let parse = clap::builder::FalseyValueParser::new();
-            parse
-                .parse_ref(&clap::Command::new("ssoxy"), None, &v)
-                .unwrap_or(false)
+        std::env::var(NO_OPEN_ENV).is_ok_and(|v| {
+            !matches!(
+                v.to_ascii_lowercase().as_str(),
+                "" | "n" | "no" | "f" | "false" | "off" | "0"
+            )
         })
     }
 }
@@ -691,6 +681,7 @@ mod tests {
         if let (Some(url), Some(profile)) = (std::env::var_os(URL), std::env::var_os(PROFILE)) {
             // Start the browser and exit, as a logged-out `ssoxy-cookies mcp` does.
             wait_for_the_job();
+            super::OPEN_FOR_REAL.store(true, std::sync::atomic::Ordering::SeqCst);
             let args = headless(Path::new(&profile), url.to_str().unwrap());
             start(&executable(BrowserKind::Chrome).unwrap(), &args).unwrap();
             return;

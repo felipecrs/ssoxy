@@ -296,19 +296,21 @@ pub(crate) fn path(target: &Url, dir: Option<&Path>, what: &str) -> Option<PathB
 /// The test hook behind `--state-dir`: where ssoxy keeps its dedupe files and locks.
 pub const STATE_DIR_ENV: &str = "SSOXY_STATE_DIR";
 
-/// `dir` if given, else [`STATE_DIR_ENV`], else `<cache>/ssoxy`. In core's own tests a folder of the
-/// test run's instead of the user's.
+/// `dir` if given, else [`STATE_DIR_ENV`], else `<cache>/ssoxy`. Core's own tests keep state only
+/// in a folder they name: none in the user's, and none left behind.
 pub(crate) fn cache_base(dir: Option<&Path>) -> Option<PathBuf> {
-    if let Some(d) = dir {
-        return Some(d.to_path_buf());
+    if cfg!(test) && dir.is_none() {
+        return None;
     }
-    if cfg!(test) {
-        let run = format!("ssoxy-tests-{}", std::process::id());
-        return Some(std::env::temp_dir().join(run));
-    }
-    match std::env::var_os(STATE_DIR_ENV).filter(|d| !d.is_empty()) {
-        Some(d) => Some(d.into()),
-        None => Some(dirs::cache_dir()?.join("ssoxy")),
+    base(dir, std::env::var_os(STATE_DIR_ENV))
+}
+
+/// [`cache_base`] with `env` as [`STATE_DIR_ENV`]'s value.
+fn base(dir: Option<&Path>, env: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    match (dir, env.filter(|d| !d.is_empty())) {
+        (Some(d), _) => Some(d.to_path_buf()),
+        (None, Some(d)) => Some(d.into()),
+        (None, None) => Some(dirs::cache_dir()?.join("ssoxy")),
     }
 }
 
@@ -430,9 +432,18 @@ mod tests {
     }
 
     #[test]
-    fn a_test_that_names_no_folder_writes_none_of_the_user_s() {
-        let theirs = dirs::cache_dir().unwrap().join("ssoxy");
-        assert!(!cache_base(None).unwrap().starts_with(theirs));
+    fn a_test_that_names_no_folder_keeps_no_state() {
+        assert_eq!(cache_base(None), None);
+    }
+
+    #[test]
+    fn the_state_dir_is_the_one_named_then_the_env_s_then_the_user_s() {
+        let (named, env) = (Path::new("named"), Some("env".into()));
+        assert_eq!(base(Some(named), env.clone()), Some(named.into()));
+        assert_eq!(base(None, env), Some("env".into()));
+        let theirs = dirs::cache_dir().map(|d| d.join("ssoxy"));
+        assert_eq!(base(None, Some("".into())), theirs);
+        assert_eq!(base(None, None), theirs);
     }
 
     #[test]

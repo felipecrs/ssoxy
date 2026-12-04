@@ -502,8 +502,8 @@ const DIES_OF_SIGINT: &str = r#"trap 'trap - INT; kill -INT $$' INT"#;
 /// The shell for the job-control tests' loops, which a test stops, or stops ssoxy around, and ends
 /// with Ctrl-C. dash, Linux's `sh`, starts each command with vfork, and a stop that lands before
 /// the child's exec stops the child alone: dash waits for it where no stop reaches, so the job
-/// never stops. Under load, on a pseudo-terminal
-/// without ssoxy, a Ctrl-Z left dash running in 4 of 150 loops, and bash, which forks, in none.
+/// never stops. Under load, on a pseudo-terminal without ssoxy, a Ctrl-Z left dash running in 4 of
+/// 150 loops, and bash, which forks, in none.
 #[cfg(unix)]
 const STOPPABLE_SH: &str = "bash";
 
