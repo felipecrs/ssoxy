@@ -84,13 +84,14 @@ Every method binary has the same four commands:
 
 - `shim add <name> [<url> [run options] [-- <command>...]]`. With a URL it writes the site `<name>`
   into the config file: the run options are `run`'s (`--browser`, `--env`, `--login-url`, …),
-  checked by the method's own parser when the shim is added, and saved as the site's keys. Without
-  one it sets `"shim": true` on a site the file has already. The command defaults to `<name>`; one
+  checked by the method's own parser when the shim is added, and only those typed are saved as the
+  site's keys. Without one it sets `"shim": true` on a site the file has already, if this binary
+  runs it. The command defaults to `<name>`; one
   given with a directory, such as `bin/tool`, is saved with its full path, as `~/...` under the
   home directory, or it would name another program in every directory the tool runs from (the
-  config file refuses such a path, ADR 0015). Running `shim add` with a URL again replaces the
-  site, and the members that stay the same keep their comments. Two names that differ only in
-  letter case are refused: on Windows and macOS they are one file.
+  config file refuses such a path, ADR 0015). With a URL it refuses a site the file has already,
+  also one whose name differs only in letter case, which on Windows and macOS is the same shim
+  file: `shim add <name>` makes that site a shim, and an edit of the file changes it.
 - `shim list`: each shim with its method, site and command, and what stops it from working: the shim
   directory is not on `PATH`, another `<name>` comes first on `PATH`, the binary it runs is gone, a
   Windows copy is older than that binary, the shim file is missing, or a shim file has no site.

@@ -102,6 +102,12 @@ fn dispatch(cli: Cli) -> Result<u8> {
 mod tests {
     use super::*;
 
+    /// Every flag of `run` and `mcp` is a key a site can hold, and none has a short form.
+    #[test]
+    fn a_site_can_hold_every_flag() {
+        ssoxy_core::settings::check_cli(&Cli::command());
+    }
+
     /// `ssoxy-cookies run https://a.test --browser chrome --env T={token} <rest>`
     fn run_with(rest: &[&str]) -> Result<Cli, clap::Error> {
         let head = [

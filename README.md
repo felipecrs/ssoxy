@@ -301,9 +301,10 @@ ssoxy-extension shim add teamcity https://teamcity.example.org \
   --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1
 ```
 
-`shim add` takes the arguments of a `run`, without the command, and saves them as the site
-`teamcity` in your [config file](#configuration), with `"shim": true`. For a site the file has
-already, `shim add teamcity` alone does that. It puts a `teamcity` that starts `ssoxy-extension` in
+`shim add` takes the arguments of a `run`, without the command, and saves the ones you type as a new
+site `teamcity` in your [config file](#configuration), with `"shim": true`; a `browser` at the top
+of the file stays there. For a site the file has already, `shim add teamcity` alone makes it a
+shim, and you change the site by editing the file. It puts a `teamcity` that starts `ssoxy-extension` in
 ssoxy's shim directory. Add that directory to `PATH` ahead of the real tool, once: `shim add` prints
 the line for your shell. From then on,
 `teamcity run list` runs that `run` with the real `teamcity`, found further down `PATH`, and passes
@@ -348,7 +349,8 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
       "url": "https://app.example.org/mcp",
       "login-url": "https://app.example.org"
     },
-    // the teamcity shim, and ssoxy-extension run teamcity -- teamcity run list
+    // the teamcity shim, and ssoxy-extension run teamcity -- teamcity run list, which runs the real
+    // teamcity: its shim steps aside inside a run of its own site
     "teamcity": {
       "url": "https://teamcity.example.org",
       "method": "extension",
@@ -372,13 +374,15 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
   refuse it. `command` is what `run <site>` runs when no `--` follows, by default the site's name.
   Its program is a name on `PATH`, a full path, or a path under `~/`; ssoxy refuses another
   relative path, which would run a different program in each directory you call it from.
+  `SSOXY_CONFIG` and `SSOXY_HOME` must be full paths too.
 - It is JSON with comments and trailing commas. Editors check it against the schema `$schema`
   names. ssoxy stops at a wrong value and says where, and skips a key it doesn't know with a
-  warning: on another machine, a newer ssoxy may have added it.
+  warning (a quiet shim keeps it to itself): on another machine, a newer ssoxy may have added it.
 - It can be a link into your dotfiles repository. ssoxy writes it only for `shim add` and
   `shim remove`, changes only the member they add or remove, keeps your comments and layout, and
-  writes through the link. Nothing in it is tied to one machine; `shim sync` makes the shims on a
-  new one. On Windows a symbolic link needs Developer Mode; without it, link the folder with a
+  writes through the link. A link to nothing, such as a repository you haven't cloned yet, stops
+  ssoxy with an error instead of passing for an empty file. Nothing in it is tied to one machine;
+  `shim sync` makes the shims on a new one. On Windows a symbolic link needs Developer Mode; without it, link the folder with a
   junction (`mklink /J %USERPROFILE%\.config\ssoxy <repository>\ssoxy`) or set `SSOXY_CONFIG` to
   the file in your repository.
 - `XDG_CONFIG_HOME` moves it to `$XDG_CONFIG_HOME/ssoxy/config.jsonc`, and `SSOXY_CONFIG` names

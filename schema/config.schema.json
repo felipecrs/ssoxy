@@ -46,10 +46,7 @@
         },
         "capture-url": {
           "description": "`ssoxy-capture`: the page whose request is copied (default: the URL).",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "command": {
           "description": "The command `run` and the shim run, with its leading arguments (default: the site's name). `run <site>` runs it when no `--` follows. The program is a name to find on `PATH`, a full path, or one under `~/`; another relative path would name another program in each directory the shim runs from.",
@@ -75,6 +72,9 @@
             "type": "string"
           },
           "description": "Variables for the command, as `--env KEY=VALUE` sets them, with its placeholders: `{token}` the per-run secret, `{url}` the local proxy's origin, and `{proxy}` ssoxy as the command's HTTP proxy, for a command that reaches the site at `http://ssoxy.invalid`. Keep the command's own token out of this file: the command reads it from its config or environment.",
+          "propertyNames": {
+            "pattern": "^[^=]+$"
+          },
           "type": "object"
         },
         "launch": {
@@ -83,10 +83,7 @@
         },
         "login-url": {
           "description": "The page to open when you need to log in (default: the URL, or for `mcp` its origin).",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "method": {
           "description": "The method binary that runs this site: `extension` for `ssoxy-extension`, and so on. Another binary refuses the site. A shim needs one, here or at the top of the file.",
@@ -103,10 +100,6 @@
             "string",
             "null"
           ]
-        },
-        "no-open": {
-          "description": "Test hook: never open a browser on expiry.",
-          "type": "boolean"
         },
         "no-xhr-header": {
           "description": "Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.",
@@ -148,13 +141,6 @@
             "boolean",
             "null"
           ]
-        },
-        "seed-cookie": {
-          "description": "Test hook: put `name=value` in the jar instead of reading a browser.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "shim": {
           "description": "Put a command named after the site in ssoxy's shim directory, which runs the real command through ssoxy. `<method> shim sync` makes it.",
@@ -267,7 +253,7 @@
       },
       "description": "Sites by name. The name stands in for the URL: `ssoxy-extension mcp atlassian`, `ssoxy-cookies run grafana -- grafanactl ...`. A site with `\"shim\": true` is also a command of that name.",
       "propertyNames": {
-        "pattern": "^(?!ssoxy)[A-Za-z0-9_-][A-Za-z0-9._-]*$"
+        "pattern": "^(?!ssoxy)[A-Za-z0-9_][A-Za-z0-9._-]*$"
       },
       "type": "object"
     }

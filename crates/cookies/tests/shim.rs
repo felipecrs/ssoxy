@@ -42,7 +42,8 @@ impl User {
         std::fs::copy(BIN, to).unwrap();
     }
 
-    /// `program` with the shims first on PATH, then the programs directory.
+    /// `program` with the shims first on PATH, then the programs directory. Every run gets a seeded
+    /// jar, never a browser's, and opens nothing.
     fn cmd(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let rest = std::env::var_os("PATH").unwrap_or_default();
         let mut path: Vec<PathBuf> = vec![self.shims(), self.bin.path().to_owned()];
@@ -53,6 +54,8 @@ impl User {
             .env("SSOXY_NOTIFY", "never")
             .env("SSOXY_ASK", "never")
             .env("SSOXY_STATE_DIR", self.state.path())
+            .env("SSOXY_SEED_COOKIE", "s=1")
+            .env("SSOXY_NO_OPEN", "1")
             .env_remove("SSOXY_CONFIG")
             .env_remove("SSOXY_SHIM")
             .env_remove("SSOXY_QUIET")
@@ -79,8 +82,7 @@ impl User {
     ) -> Output {
         let site = up.origin();
         let mut args = vec!["shim", "add", name, &site, "--browser", "chrome"];
-        args.extend(["--env", "T={token}", "--no-open", "--seed-cookie", "s=1"]);
-        args.extend(["--env", "SSOXY_PROBE_URL={url}"]);
+        args.extend(["--env", "T={token}", "--env", "SSOXY_PROBE_URL={url}"]);
         args.extend_from_slice(extra);
         self.cmd(bin).args(&args).run()
     }
@@ -150,8 +152,18 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
 
     let added = user.add("tool", &up, &["--", "realprobe"]);
     assert!(added.status.success(), "{}", text(&added.stderr));
-    // Again, to change its options: the shim runs this ssoxy already and stays.
-    let again = user.add("tool", &up, &["--", "realprobe"]);
+    // Again with a URL: the file holds the site, and is where it changes.
+    let again = user.add("tool", &up, &["--port", "1", "--", "realprobe"]);
+    let stderr = text(&again.stderr);
+    assert_eq!(again.status.code(), Some(70), "{stderr}");
+    assert!(stderr.contains("a site named tool exists"), "{stderr}");
+    assert!(
+        !std::fs::read_to_string(user.config())
+            .unwrap()
+            .contains("port")
+    );
+    // By name: the shim runs this ssoxy already and stays.
+    let again = user.ssoxy(&["shim", "add", "tool"]);
     assert!(
         text(&again.stderr).contains("already runs"),
         "{}",
@@ -172,7 +184,9 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
     assert!(stdout.contains("s=1"), "through ssoxy: {stdout}");
 
     // Quiet unless SSOXY_QUIET says otherwise: the notice of a CSRF retry is one of the lines it
-    // leaves out.
+    // leaves out, and so is the warning about a key this ssoxy doesn't know.
+    let config = std::fs::read_to_string(user.config()).unwrap();
+    std::fs::write(user.config(), config.replacen('{', "{\"newer\": 1,", 1)).unwrap();
     for (quiet, shown) in [(None, false), (Some("0"), true)] {
         let mut cmd = user.cmd("tool");
         if let Some(q) = quiet {
@@ -188,6 +202,8 @@ fn a_shim_runs_the_real_program_through_ssoxy() {
         );
         let notice = stderr.contains("wants a CSRF token");
         assert_eq!(notice, shown, "SSOXY_QUIET={quiet:?}: {stderr}");
+        let warning = stderr.contains("unknown key `newer`");
+        assert_eq!(warning, shown, "SSOXY_QUIET={quiet:?}: {stderr}");
     }
 
     // What the user types goes as typed: this URL reaches the site itself, without the session,
@@ -505,18 +521,139 @@ fn a_shim_names_its_binary_when_the_file_s_default_is_another() {
     let added = user.add("tool", &up, &[]);
     assert!(added.status.success(), "{}", text(&added.stderr));
     assert!(read().contains("\"method\": \"cookies\""), "{}", read());
-    // An existing site without a method gets this binary's too.
+    // An existing site without a method is the file default's, which takes it.
     let site = format!(
         "{{\"method\": \"extension\", \"sites\": {{\"other\": {{\"url\": \"{}\", \"browser\": \"chrome\"}}}}}}",
         up.origin()
     );
-    std::fs::write(user.config(), site).unwrap();
-    let added = user.ssoxy(&["shim", "add", "other"]);
-    assert!(added.status.success(), "{}", text(&added.stderr));
-    assert!(read().contains("\"method\": \"cookies\""), "{}", read());
+    std::fs::write(user.config(), &site).unwrap();
+    let out = user.ssoxy(&["shim", "add", "other"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(70), "{stderr}");
+    assert!(
+        stderr
+            .contains("other is a site for ssoxy-extension: run `ssoxy-extension shim add other`"),
+        "{stderr}"
+    );
+    assert_eq!(read(), site, "the site stays the extension's");
+    // With no method anywhere, it says to name one.
+    let site = site.replace("\"method\": \"extension\", ", "");
+    std::fs::write(user.config(), &site).unwrap();
+    let out = user.ssoxy(&["shim", "add", "other"]);
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("other: no method"), "{stderr}");
+    assert_eq!(read(), site);
     // A file whose default is this binary needs no method in the site.
     std::fs::write(user.config(), "{\"method\": \"cookies\"}").unwrap();
     let added = user.add("tool", &up, &[]);
     assert!(added.status.success(), "{}", text(&added.stderr));
     assert_eq!(read().matches("\"method\"").count(), 1, "{}", read());
+}
+
+/// `shim add` saves only the flags typed: what the file gives at the top stays there.
+#[test]
+fn shim_add_takes_what_the_file_gives_and_saves_only_what_was_typed() {
+    let up = testkit::start();
+    let user = User::new();
+    let read = || std::fs::read_to_string(user.config()).unwrap();
+    let site = up.origin();
+    let add = [
+        "shim",
+        "add",
+        "tool",
+        &site,
+        "--env",
+        "T={token}",
+        "--",
+        "realprobe",
+    ];
+    // No browser anywhere: refused, and nothing written.
+    let out = user.ssoxy(&add);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(70), "{stderr}");
+    assert!(stderr.contains("--browser"), "{stderr}");
+    assert!(!user.config().exists());
+    // The file's browser does.
+    std::fs::write(user.config(), "{\"browser\": \"chrome\"}").unwrap();
+    let out = user.ssoxy(&add);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(read().matches("\"browser\"").count(), 1, "{}", read());
+    // A test hook would be dropped: refused.
+    let out = user.ssoxy(&["shim", "add", "hook", &site, "--no-open"]);
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("a site has no key for --no-open"),
+        "{stderr}"
+    );
+}
+
+/// No file read, for whatever reason, is no reason to remove the shims; a link to nothing is an
+/// error, not an empty file.
+#[test]
+fn shim_sync_keeps_the_shims_when_it_reads_no_file() {
+    let up = testkit::start();
+    let user = User::new();
+    let added = user.add("tool", &up, &[]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let shim = user.shims().join(format!("tool{EXE}"));
+    let typo = user.home.path().join("confg.jsonc");
+    let out = user
+        .cmd(BIN)
+        .args(["shim", "sync"])
+        .env("SSOXY_CONFIG", &typo)
+        .run();
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("so the shims in"), "{stderr}");
+    assert!(shim.symlink_metadata().is_ok(), "the shim stays");
+
+    // The config file a link into a dotfiles checkout that isn't there.
+    let link = user.home.path().join("linked.jsonc");
+    let gone = user.home.path().join("dotfiles").join("config.jsonc");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&gone, &link);
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&gone, &link);
+    if let Err(e) = linked {
+        eprintln!("no file links here (Developer Mode is off): {e}");
+        return;
+    }
+    for args in [
+        &["shim", "sync"][..],
+        &["shim", "add", "x", &up.origin()],
+        &["run", "tool"],
+    ] {
+        let out = user.cmd(BIN).args(args).env("SSOXY_CONFIG", &link).run();
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(70), "{args:?}: {stderr}");
+        assert!(stderr.contains("which doesn't exist"), "{args:?}: {stderr}");
+    }
+    assert!(shim.symlink_metadata().is_ok(), "the shim stays");
+    assert!(
+        !user.home.path().join("dotfiles").exists(),
+        "nothing made through the link"
+    );
+}
+
+/// A relative SSOXY_CONFIG would name another file in each directory; `--version` doesn't need it.
+#[test]
+fn a_relative_config_path_is_refused_where_it_is_read() {
+    let user = User::new();
+    let version = user
+        .cmd(BIN)
+        .arg("--version")
+        .env("SSOXY_CONFIG", "config.jsonc")
+        .run();
+    assert!(version.status.success(), "{}", text(&version.stderr));
+    let out = user
+        .cmd(BIN)
+        .args(["run", "tool"])
+        .env("SSOXY_CONFIG", "config.jsonc")
+        .run();
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(70), "{stderr}");
+    assert!(
+        stderr.contains("SSOXY_CONFIG is config.jsonc, a relative path"),
+        "{stderr}"
+    );
 }
