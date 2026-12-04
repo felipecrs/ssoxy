@@ -1,0 +1,23 @@
+[package]
+name = "ssoxy-actors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ssoxy: run open-source Apify actors in a local container, with your browser session for one site, and serve them as MCP tools"
+categories = ["command-line-utilities", "web-programming"]
+keywords = ["mcp", "apify", "scraping", "proxy", "browser"]
+
+# Not a cookie-source method: it runs under one (`ssoxy-cookies run ... -- ssoxy-actors ...`) and
+# gets the session as that method's HTTPS proxy, so it links no browser code. See
+# docs/adr/0018-open-source-actors.md.
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+serde_json = "1.0.154"
+dirs = "7.0.0"
+tempfile = "3.27.0"
+# The official MCP SDK: the stdio server. The tools come from each actor's input schema at run
+# time, so the handler lists and routes them itself instead of through `#[tool]` macros.
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-io"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }

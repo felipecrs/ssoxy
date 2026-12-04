@@ -370,6 +370,29 @@ The others ask you or take the keyboard on every run, so they can't make shims.
 Tested lines: [TeamCity](docs/cli/teamcity.md), [Grafana](docs/cli/grafanactl.md) and
 [Vault](docs/cli/vault.md). See [ADR 0012](docs/adr/0012-cli-shims.md).
 
+## Run Apify actors with your session
+
+`ssoxy-actors` runs Apify's open-source actors in a local container and prints their dataset as
+JSON, or serves them to an MCP host as tools whose input schema is the actor's own. `--site` gives
+the actor your session for that one site, through ssoxy's proxy: the container never gets the
+cookies, only a network whose one way out is ssoxy.
+
+```sh
+ssoxy-actors list
+ssoxy-actors run apify/playwright-scraper --input @input.json --site https://www.example.org -- --browser brave
+ssoxy-actors mcp apify/cheerio-scraper apify/rag-web-browser --site https://www.example.org -- --browser brave
+```
+
+- It runs Apify's six actors whose source is out under an open-source license, each pinned to a
+  commit, or an actor's Git URL (`https://github.com/user/repo#ref:dir`) with an open-source
+  license. The rest of the store hides its code, and its terms allow running it only on Apify.
+- `--site` runs the line again under `ssoxy-cookies run SITE`; `--method` picks another method, and
+  arguments after `--` go to it. Without `--site` the actor runs with no session.
+- It needs Git and Docker Engine: on Linux, or in WSL with mirrored networking on Windows. The
+  first run of an actor builds its image, a minute or two.
+
+See [ADR 0018](docs/adr/0018-open-source-actors.md).
+
 ## Configuration
 
 Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every OS
