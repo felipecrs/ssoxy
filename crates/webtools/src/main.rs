@@ -14,7 +14,7 @@ use ssoxy_webtools::mcp::{self, Server};
 use ssoxy_webtools::memory::Memory;
 use ssoxy_webtools::printable;
 use ssoxy_webtools::sites::{MAX_FILE, Sites};
-use ssoxy_webtools::tools::{Sort, Web};
+use ssoxy_webtools::tools::{Sort, Web, netted, netted_error};
 use std::sync::Arc;
 use url::Url;
 
@@ -156,7 +156,7 @@ enum ExtractArg {
 fn main() -> std::process::ExitCode {
     // Errors quote pages and site files: escaped once here, before they reach the terminal.
     let done =
-        dispatch(Cli::parse()).map_err(|e| anyhow::anyhow!("{}", printable(&format!("{e:#}"))));
+        dispatch(Cli::parse()).map_err(|e| anyhow::anyhow!("{}", printable(&netted_error(&e))));
     ssoxy_core::run::exit(done)
 }
 
@@ -209,6 +209,7 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.search(&query, engine.as_deref(), page.max(1)).await?;
+            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Fetch {
@@ -223,6 +224,7 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
                 ExtractArg::Page => Extract::Page,
             };
             let got = web.fetch(&url, extract, start_index, max_length).await?;
+            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Shop {
@@ -242,6 +244,7 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
                 .shop(&query, &stores, sort, per_store.max(1))
                 .await?
                 .at(if full { Detail::Full } else { Detail::Brief });
+            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Site {
@@ -251,10 +254,12 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.search_site(&site, &query, page.max(1)).await?;
+            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Cashback { store, out } => {
             let got = web.cashback(&store).await?;
+            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Add { .. } | Command::Login { .. } => unreachable!("handled before"),

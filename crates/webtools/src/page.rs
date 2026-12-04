@@ -151,7 +151,7 @@ const PATH_MAX: usize = 200;
 /// page can make those megabytes long), and its path cut to [`PATH_MAX`] characters (as can
 /// `pushState`), without the query. The host stays whole, as a cut one could hide the real
 /// domain behind a look-alike start.
-fn short(url: &str) -> String {
+pub(crate) fn short(url: &str) -> String {
     match Url::parse(url) {
         Ok(u) if u.has_host() => {
             let host = &u[url::Position::BeforeHost..url::Position::AfterPort];
@@ -160,6 +160,11 @@ fn short(url: &str) -> String {
         // `data:`, `about:`, or not a URL: all of it is path.
         _ => cut(url.split_once('?').map_or(url, |(u, _)| u), PATH_MAX),
     }
+}
+
+/// `text` on one line, its runs of white space one space each, cut to `max` characters.
+pub(crate) fn line(text: &str, max: usize) -> String {
+    cut(&text.split_whitespace().collect::<Vec<_>>().join(" "), max)
 }
 
 /// The first `max` characters of `text`, and `…` when there were more.

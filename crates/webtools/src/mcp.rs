@@ -141,7 +141,7 @@ impl Ask for Host {
 /// Runs `call` for the request `cx`: it may ask the user through the host when the host can
 /// (form elicitation), reports its waits when the host sent a progress token, and it stops when
 /// the host cancels the request.
-async fn run<T>(
+async fn run<T: serde::Serialize + serde::de::DeserializeOwned>(
     cx: RequestContext<RoleServer>,
     call: impl Future<Output = anyhow::Result<T>>,
 ) -> Result<Json<T>, String> {
@@ -179,7 +179,10 @@ async fn run<T>(
         }
         false => call.await,
     };
-    got.map(Json).map_err(|e| format!("{e:#}"))
+    match got.and_then(crate::tools::netted) {
+        Ok(got) => Ok(Json(got)),
+        Err(e) => Err(crate::tools::netted_error(&e)),
+    }
 }
 
 /// Runs `call` with [`PROGRESS`] sending what it reports through `send`, numbered from 1 and in

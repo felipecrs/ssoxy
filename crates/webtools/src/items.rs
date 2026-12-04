@@ -1,11 +1,38 @@
 //! What the tools return: the fields a site's rules read, typed for each kind of site.
 use crate::dom;
+use crate::page::{address, cut, line};
 use crate::sites::Item;
-use serde::Serialize;
+use crate::tools::{TITLE_MAX, URL_MAX};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use url::Url;
+
+/// The most characters of a result's summary.
+const SNIPPET_MAX: usize = 1_000;
+/// The most characters of any other field a page writes: a seller, a shipping line, a date.
+const FIELD_MAX: usize = 300;
+
+/// `item`'s fields as a page may make them no longer: its `url` without a user name or password
+/// and cut, its `snippet` and every other field on one line, cut.
+fn capped(item: Item) -> Item {
+    (item.into_iter())
+        .map(|(k, v)| {
+            let v = match k.as_str() {
+                "url" => match Url::parse(&v) {
+                    Ok(u) => address(&u, URL_MAX),
+                    Err(_) => cut(&v, URL_MAX),
+                },
+                "title" => line(&v, TITLE_MAX),
+                "snippet" => line(&v, SNIPPET_MAX),
+                _ => line(&v, FIELD_MAX),
+            };
+            (k, v)
+        })
+        .collect()
+}
 
 /// One search result.
-#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
 pub struct Hit {
     pub title: String,
     pub url: String,
@@ -13,12 +40,12 @@ pub struct Hit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
     /// Any other field the site's definition reads, such as a date or a price.
-    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub more: BTreeMap<String, String>,
 }
 
 /// One product as a store's results page shows it.
-#[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
 pub struct Product {
     pub title: String,
     /// The price now, in `currency`.
@@ -51,7 +78,7 @@ pub struct Product {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installments: Option<String>,
     /// A paid placement.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sponsored: bool,
 }
 
@@ -76,7 +103,7 @@ impl Product {
     }
 }
 
-#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
 pub struct Offer {
     /// The rewards site or program, such as Méliuz or Livelo.
     pub program: String,
@@ -92,7 +119,7 @@ pub struct Offer {
 /// Results with a title and a URL, each URL once.
 pub fn hits(items: Vec<Item>) -> Vec<Hit> {
     let mut out: Vec<Hit> = Vec::new();
-    for mut i in items {
+    for mut i in items.into_iter().map(capped) {
         let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
             continue;
         };
@@ -113,7 +140,7 @@ pub fn hits(items: Vec<Item>) -> Vec<Hit> {
 /// Products with a title and a URL, each URL once, priced as `how` says the store writes money.
 pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> Vec<Product> {
     let mut out: Vec<Product> = Vec::new();
-    for mut i in items {
+    for mut i in items.into_iter().map(capped) {
         let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
             continue;
         };
@@ -150,6 +177,7 @@ pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> Vec<Product> 
 pub fn offers(items: Vec<Item>) -> Vec<Offer> {
     let mut out: Vec<Offer> = items
         .into_iter()
+        .map(capped)
         .filter_map(|mut i| {
             let (program, rate) = (i.remove("program")?, i.remove("rate")?);
             Some(Offer {
