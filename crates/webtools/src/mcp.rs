@@ -1,15 +1,13 @@
-//! The MCP server: the four tools over stdio. Each answers with Markdown for the agent to read,
-//! the same answer as `structuredContent` for clients that parse it, and `isError` with what to do
-//! next when a site refused.
+//! The MCP server: the four tools over stdio. Each answers with `structuredContent` and its
+//! `outputSchema`, the same JSON as text (MCP 2025-11-25), and `isError` with what to do next when
+//! a site refused.
 use crate::browser::Browse;
 use crate::markdown::Extract;
 use crate::tools::{Cashback, Fetched, Searched, Shopped, Sort, Web};
-use rmcp::handler::server::common::schema_for_output;
-use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::sync::Arc;
 
 pub struct Server<B: Browse + 'static> {
@@ -85,16 +83,9 @@ fn per_store() -> usize {
     10
 }
 
-/// The answer as Markdown, with the same as `structuredContent`; an error as text with `isError`.
-fn answer<T: Serialize>(got: anyhow::Result<T>, markdown: impl Fn(&T) -> String) -> CallToolResult {
-    match got {
-        Ok(v) => {
-            let mut r = CallToolResult::structured(serde_json::to_value(&v).unwrap_or_default());
-            r.content = vec![ContentBlock::text(markdown(&v))];
-            r
-        }
-        Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("{e:#}"))]),
-    }
+/// The answer, or the error with what to do about it, as `isError` text.
+fn answer<T>(got: anyhow::Result<T>) -> Result<Json<T>, String> {
+    got.map(Json).map_err(|e| format!("{e:#}"))
 }
 
 #[tool_router]
@@ -109,7 +100,6 @@ impl<B: Browse + 'static> Server<B> {
     #[tool(
         description = "Search the web with Google, Bing or DuckDuckGo, in a real browser. \
                        Returns each result's title, URL and snippet.",
-        output_schema = schema_for_output::<Searched>(),
         annotations(
             title = "Web search",
             read_only_hint = true,
@@ -118,19 +108,21 @@ impl<B: Browse + 'static> Server<B> {
             open_world_hint = true
         )
     )]
-    async fn search(&self, Parameters(a): Parameters<SearchArgs>) -> CallToolResult {
+    async fn search(
+        &self,
+        Parameters(a): Parameters<SearchArgs>,
+    ) -> Result<Json<Searched>, String> {
         let got = self
             .web
             .search(&a.query, a.engine.as_deref(), a.page.max(1))
             .await;
-        answer(got, Searched::markdown)
+        answer(got)
     }
 
     #[tool(
         description = "Read a web page as Markdown, loaded and rendered by a real browser, with \
                        the sign-ins of the profile ssoxy uses. Long pages come in parts: call again with \
                        `start_index` set to the last answer's `next_start_index`.",
-        output_schema = schema_for_output::<Fetched>(),
         annotations(
             title = "Fetch a page",
             read_only_hint = true,
@@ -139,12 +131,12 @@ impl<B: Browse + 'static> Server<B> {
             open_world_hint = true
         )
     )]
-    async fn fetch(&self, Parameters(a): Parameters<FetchArgs>) -> CallToolResult {
+    async fn fetch(&self, Parameters(a): Parameters<FetchArgs>) -> Result<Json<Fetched>, String> {
         let got = self
             .web
             .fetch(&a.url, a.extract, a.start_index, a.max_length)
             .await;
-        answer(got, Fetched::markdown)
+        answer(got)
     }
 
     #[tool(
@@ -152,7 +144,6 @@ impl<B: Browse + 'static> Server<B> {
                        Brazil, AliExpress and Google Shopping, side by side. Each product has its \
                        title, price, store, URL and, where the store shows them, rating, reviews, \
                        units sold, shipping and installments.",
-        output_schema = schema_for_output::<Shopped>(),
         annotations(
             title = "Product search",
             read_only_hint = true,
@@ -161,19 +152,21 @@ impl<B: Browse + 'static> Server<B> {
             open_world_hint = true
         )
     )]
-    async fn search_products(&self, Parameters(a): Parameters<ProductArgs>) -> CallToolResult {
+    async fn search_products(
+        &self,
+        Parameters(a): Parameters<ProductArgs>,
+    ) -> Result<Json<Shopped>, String> {
         let got = self
             .web
             .shop(&a.query, &a.stores, a.sort, a.per_store.max(1))
             .await;
-        answer(got, Shopped::markdown)
+        answer(got)
     }
 
     #[tool(
         description = "What each cashback site (Méliuz, Cuponomia, Inter, ...) and points program \
                        (Livelo, Esfera, Smiles, ...) pays at a store in Brazil, best first, from \
                        CompareMania.",
-        output_schema = schema_for_output::<Cashback>(),
         annotations(
             title = "Cashback rates",
             read_only_hint = true,
@@ -182,8 +175,11 @@ impl<B: Browse + 'static> Server<B> {
             open_world_hint = true
         )
     )]
-    async fn cashback(&self, Parameters(a): Parameters<CashbackArgs>) -> CallToolResult {
-        answer(self.web.cashback(&a.store).await, Cashback::markdown)
+    async fn cashback(
+        &self,
+        Parameters(a): Parameters<CashbackArgs>,
+    ) -> Result<Json<Cashback>, String> {
+        answer(self.web.cashback(&a.store).await)
     }
 }
 

@@ -316,6 +316,28 @@ and Linux through your desktop's notification service. On macOS, dismiss a notif
 than click it while `ssoxy-ui` or `ssoxy-capture` runs: clicking opens Script Editor, and ssoxy
 stops rather than type into it. See [ADR 0008](docs/adr/0008-notifications.md).
 
+## Web tools for agents
+
+`ssoxy-webtools` is an MCP server with four tools that load pages in a real browser: web search,
+a page as Markdown, product search across Mercado Livre, Amazon Brazil, AliExpress and Google
+Shopping, and cashback rates from CompareMania. No API key, no sign-up:
+
+```json
+{
+  "mcpServers": {
+    "web": {
+      "command": "mise",
+      "args": ["x", "packslip:github.com/felipecrs/ssoxy/ssoxy-webtools", "--", "ssoxy-webtools", "mcp"]
+    }
+  }
+}
+```
+
+By default it runs ssoxy's own profile of your browser without a window. ssoxy does not hide that
+this browser is automated and never solves a captcha, so a site that turns it away, such as
+Google, gets reported to the agent with what to do; `--devtools running` uses your own browser
+instead. See [docs/webtools.md](docs/webtools.md) and [ADR 0017](docs/adr/0017-web-tools.md).
+
 ## Use it with a CLI
 
 For a command-line tool you type yourself, a shim saves you the `run` line: it is a command of the
@@ -677,6 +699,7 @@ For several, list each one in a `mise.toml`:
 "packslip:github.com/felipecrs/ssoxy/ssoxy-extension" = "latest"
 "packslip:github.com/felipecrs/ssoxy/ssoxy-ui" = "latest"
 "packslip:github.com/felipecrs/ssoxy/ssoxy-capture" = "latest"
+"packslip:github.com/felipecrs/ssoxy/ssoxy-webtools" = "latest"
 ```
 
 `latest` skips a release for its first 24 hours (mise's `minimum_release_age`). To install a newer
