@@ -9,10 +9,12 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
   `https://shop.example.org` as the site, `https://cdn.example.org`,
   `https://lista.shop.example.org` and `http://shop.example.org` get no session.
 - In a browser, another site's page never gets the session: not its fetches or forms, and not a
-  link that opens the site. A frame of the site inside another site gets `403`. Only a page you
-  open yourself, or a command, makes ssoxy open the login page when the session expires. Give the browser `bypass: "ssoxy.invalid"`, as the recipes do,
-  so no page can reach ssoxy's own `http://` name. See
-  [SECURITY.md](../SECURITY.md#https-through-the-proxy).
+  link that opens the site. A frame of the site inside another site gets `403`. When the session
+  expires, only a command's request (no `Sec-Fetch-Site`) or a page you open yourself
+  (`Sec-Fetch-Site: none`) opens the login page. Other requests read the session again silently,
+  at most once every 10 seconds, so sign in and retry. Give the browser
+  `bypass: "ssoxy.invalid"`, as the recipes do, so no page can reach ssoxy's own `http://` name.
+  See [SECURITY.md](../SECURITY.md#https-through-the-proxy).
 - ssoxy passes nothing on to a loopback or private address. Put an internal host the command needs
   in `NO_PROXY`. ssoxy dials other hosts' `CONNECT` directly, past a company proxy
   ([company machines](company-machines.md#proxies-and-tls-inspection)): where only that proxy
@@ -39,8 +41,9 @@ ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={p
 ```
 
 `--ssl-revoke-best-effort` is for Windows' own curl, which checks revocation and can't for a CA made
-for the run. Other builds ignore it. `--cacert` replaces curl's default roots in every build, so a
-curl that needs other HTTPS hosts too reaches them in a second run without it.
+for the run. Other builds ignore it. On Windows, `--cacert` replaces the system's roots, so a curl
+that needs other HTTPS hosts too reaches them in a second run without it. Debian's and Ubuntu's
+curl still check `/etc/ssl/certs` as well.
 
 ## Node.js
 
@@ -188,7 +191,10 @@ Linux and macOS (mode 0644), where it stays if the run is killed. The token is g
 run and only on `127.0.0.1`, but run the actor in a throwaway container or a working directory only
 you can read, and delete `storage/` after. Tested with Cheerio Scraper from
 [apify/actor-scraper](https://github.com/apify/actor-scraper) after `pnpm install` and a build of
-`packages/scraper-tools`. It fetches with got-scraping, which talks to ssoxy itself.
+`packages/scraper-tools`. It fetches with got-scraping, which talks to ssoxy itself and sends
+`Sec-Fetch-Site: same-site` on every request, as a browser on a sibling subdomain would. ssoxy
+takes it at its word: its reads get the session, its writes go without it, and an expired session
+never opens the login page.
 
 Run a browser actor only in a container with its own network namespace, never with
 `--network host` and never with `apify run` on your machine. Web, Playwright, Puppeteer and Camoufox
@@ -197,12 +203,41 @@ take the proxy from their input's `proxyConfiguration`, which Crawlee serves aga
 with no password, as above: inside the container, only the actor can reach it. They also need the
 Chromium flag above or, in that container, Firefox's store from the table above.
 
-Their input takes no Chromium arguments, so they can't leave `ssoxy.invalid` out of the proxy. A
-page such an actor opens on any `http://` site can then send a blind `GET` to
-`http://ssoxy.invalid/<path>`, which reaches the site with your session: the page can't read the
-answer, but a `GET` that changes something still runs. Run them only on sites whose `GET`s change
-nothing, or accept that risk ([SECURITY.md](../SECURITY.md#https-through-the-proxy)). Playwright
-Scraper and RAG Web Browser ran in Docker through an earlier prototype (ADR 0018). RAG Web Browser's
+Their input takes no Chromium arguments, so they can't leave `ssoxy.invalid` out of the proxy. Any
+page such an actor loads can then send a blind `GET` to `http://ssoxy.invalid/<path>`, with a fetch
+or by navigating there, and it reaches the site with your session: the page can't read the answer,
+but a `GET` that changes something still runs. Playwright and Camoufox Scraper block it with this
+`preNavigationHooks` in their input:
+
+```js
+preNavigationHooks: `[async ({ page }) => {
+    await page.context().route((url) => url.hostname === 'ssoxy.invalid', (route) => route.abort());
+}]`,
+```
+
+Web and Puppeteer Scraper block most of it with request interception, except the first request of
+a new window (`window.open`, a form or link with `target="_blank"`), which goes out before the hook
+runs:
+
+```js
+preNavigationHooks: `[async ({ page }) => {
+    const guard = async (p) => {
+        await p.setRequestInterception(true);
+        p.on('request', (r) => new URL(r.url()).hostname === 'ssoxy.invalid' ? r.abort() : r.continue());
+    };
+    await guard(page);
+    page.on('popup', (p) => p && guard(p));
+}]`,
+```
+
+RAG Web Browser takes no hooks. For what the hooks leave open, run these actors only on sites
+whose `GET`s change nothing, or accept that risk
+([SECURITY.md](../SECURITY.md#https-through-the-proxy)). The hooks were tested with Crawlee 4's
+`PlaywrightCrawler` and `PuppeteerCrawler` in Apify's `actor-node-playwright-chrome:22` and
+`actor-node-puppeteer-chrome:22` images, with no network, against a page that fetches, loads an
+image, a frame and a beacon, opens a window, submits a form to a new window and navigates to
+`ssoxy.invalid`. Camoufox Scraper's was not run. Playwright Scraper and RAG Web Browser ran in
+Docker through an earlier prototype (ADR 0018). RAG Web Browser's
 search mode needs Apify Proxy's paid `GOOGLE_SERP` group, so only its URL mode works locally.
 
 Most of Apify's store hides its code, and its terms allow running those actors only on Apify: run

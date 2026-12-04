@@ -52,6 +52,10 @@ pub(crate) const HOST_SIGNS_IN: &str = "ssoxy-sign-in";
 /// shortcut: 16 MiB request-body cap to keep retry-once simple; raise if a target needs big uploads.
 const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
 
+/// The least time between two reads of the session for quiet requests ([`tunnel::quiet`]), which a
+/// page can send in a loop.
+const QUIET_REREAD_AFTER: Duration = Duration::from_secs(10);
+
 /// Shared state cloned into every request handler.
 struct State<U> {
     args: RunArgs,
@@ -69,6 +73,8 @@ struct State<U> {
     rotation: tokio::sync::Mutex<Option<(Instant, bool)>>,
     /// What the proxy knows of the site's session-bound CSRF token.
     csrf: std::sync::Mutex<csrf::Known>,
+    /// When a quiet request last read the session ([`quiet_read`]).
+    quiet_read: std::sync::Mutex<Option<Instant>>,
     /// Whether this process's sign-in dialog is open, from the moment it is claimed: requests
     /// that wait for it ([`hold`]) watch it close.
     signing: tokio::sync::watch::Sender<bool>,
@@ -149,6 +155,7 @@ async fn start_as<U: Upstream>(
         direct,
         rotation: Default::default(),
         csrf: Default::default(),
+        quiet_read: Default::default(),
         signing: tokio::sync::watch::Sender::new(false),
         serve,
         mitm,
@@ -515,6 +522,10 @@ fn challenge(json: Json, msg: &str) -> Response<RespBody> {
 /// none at all when the name doesn't resolve.
 async fn passable(url: &Url) -> Option<Vec<SocketAddr>> {
     #[cfg(test)]
+    if tests::UNRESOLVED.get() && url.host_str() == Some("localhost") {
+        return Some(vec![]);
+    }
+    #[cfg(test)]
     if tests::LOOPBACK.get()
         && let Some(url::Host::Ipv4(ip)) = url.host()
         && ip.is_loopback()
@@ -573,11 +584,21 @@ async fn pass_http<U>(state: &State<U>, req: Request<Incoming>, json: Json) -> R
             *out.headers_mut() = resp.headers;
             out
         }
-        Err(e) if e.is_connect() && addrs.is_empty() => failed(
-            StatusCode::BAD_GATEWAY,
-            "connect_failed",
-            "its name doesn't resolve",
-        ),
+        // With no address, a direct connection fails at once (hyper-util's `NotConnected`); any
+        // other failure is the proxy's that ssoxy's own requests go through.
+        Err(e) if e.is_connect() && addrs.is_empty() => {
+            let direct = std::iter::successors(Some(&e as &dyn std::error::Error), |e| e.source())
+                .filter_map(|e| e.downcast_ref::<std::io::Error>())
+                .any(|e| e.kind() == std::io::ErrorKind::NotConnected);
+            let why = match direct {
+                true => "its name doesn't resolve".to_owned(),
+                false => format!(
+                    "its name doesn't resolve here, and the proxy ssoxy goes through failed: {:#}",
+                    anyhow::Error::from(e)
+                ),
+            };
+            failed(StatusCode::BAD_GATEWAY, "connect_failed", &why)
+        }
         Err(e) => {
             let msg = format!("ssoxy: request failed: {:#}", anyhow::Error::from(e));
             answer(json, StatusCode::BAD_GATEWAY, "upstream_failed", &msg)
@@ -704,10 +725,10 @@ async fn handle<U: Upstream>(
         .get(HOST_SIGNS_IN)
         .filter(|_| state.args.bridge);
     let host_signs_in = state.serve || signs_in.is_some() || quiet;
-    // The bridge's own request: from the last read, where a read costs the user something.
-    let from_last_read = quiet
-        || signs_in.is_some_and(|v| v == "watch")
-            && state.upstream.reread_after() > crate::cookie::REREAD_AFTER;
+    // The bridge's own request, and a quiet one: from the last read, where a read costs the user
+    // something. A quiet one reads at most once every QUIET_REREAD_AFTER ([`quiet_read`]).
+    let costly = state.upstream.reread_after() > crate::cookie::REREAD_AFTER;
+    let from_last_read = (quiet || signs_in.is_some_and(|v| v == "watch")) && costly;
     let path_q = parts
         .uri
         .path_and_query()
@@ -871,7 +892,8 @@ async fn handle<U: Upstream>(
         // The upstream backend re-reads its session once before we give up, but not for the
         // bridge's watch where a read costs the user something. The response waits, unread, and
         // streams through if it is passed on after all.
-        let (failed, next_read) = match retried || from_last_read {
+        let reads = !(retried || from_last_read) && (!quiet || quiet_read(&state));
+        let (failed, next_read) = match !reads {
             true => (None, None),
             false => match state.upstream.refresh(sent).await {
                 Refresh::Renewed => {
@@ -1059,6 +1081,17 @@ async fn handle<U: Upstream>(
         );
         return Ok(retry_after(resp));
     }
+}
+
+/// Whether a quiet request may read the session now, silently: once every [`QUIET_REREAD_AFTER`],
+/// so that a page can't make ssoxy read in a loop, and concurrent ones read once.
+fn quiet_read<U>(state: &State<U>) -> bool {
+    let mut last = state.quiet_read.lock().unwrap();
+    if last.is_some_and(|t| t.elapsed() < QUIET_REREAD_AFTER) {
+        return false;
+    }
+    *last = Some(Instant::now());
+    true
 }
 
 /// Keeps the CSRF token a refused write fetched, and returns it when the write should be retried
@@ -1282,6 +1315,8 @@ mod tests {
         /// Lets {proxy} pass on to a loopback address, where a test's own servers are. Per thread:
         /// a `#[tokio::test]` runs the proxy on its own.
         pub(super) static LOOPBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Has `localhost` resolve to nothing, so a test sees whether the proxy looks it up again.
+        pub(super) static UNRESOLVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     /// A site that answers every request with `status`, `headers` and `body` (cut short with an
@@ -2652,10 +2687,58 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(seen.logins.load(SeqCst), 0);
-        assert_eq!(seen.refreshes.load(SeqCst), 0);
+        // They read the session silently, the second not within QUIET_REREAD_AFTER of the first.
+        assert_eq!(seen.refreshes.load(SeqCst), 1);
         let resp = within(get("none")).await.unwrap();
         assert_eq!(resp.status(), 401);
         logins_reach(&seen, 1).await;
+    }
+
+    /// A site that refuses the session until the source has a fresh one, which its first read
+    /// finds: the user signed in again.
+    #[derive(Clone, Default)]
+    struct SignedInAgain {
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl Upstream for SignedInAgain {
+        async fn send(&self, _: UpstreamRequest) -> Result<UpstreamResponse> {
+            let status = if self.reads.load(SeqCst) > 0 {
+                200
+            } else {
+                401
+            };
+            Ok(UpstreamResponse {
+                status: StatusCode::from_u16(status).unwrap(),
+                headers: HeaderMap::new(),
+                body: BodyExt::boxed(Full::new(Bytes::new()).map_err(|e| -> BoxErr { match e {} })),
+            })
+        }
+
+        async fn refresh(&self, _: Instant) -> Refresh {
+            self.reads.fetch_add(1, SeqCst);
+            Refresh::Renewed
+        }
+
+        fn open_login(&self, _: &Url) {
+            panic!("a quiet request opened the login page");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quiet_request_gets_the_session_the_user_signed_in_to_again() {
+        let site = SignedInAgain::default();
+        let (proxy, _dir) = serve_at("https://app.test", site.clone()).await;
+        let resp = within(
+            tunneled(&proxy)
+                .get("https://app.test/data")
+                .header("sec-fetch-site", "same-site")
+                .send(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(site.reads.load(SeqCst), 1);
     }
 
     #[tokio::test]
@@ -2845,6 +2928,22 @@ mod tests {
         let body = within(resp.text()).await.unwrap();
         assert!(body.contains("doesn't resolve"), "{body}");
         assert_eq!(seen.sent.load(SeqCst), 0);
+        // A name whose check found no address, though a second lookup would: localhost, here.
+        UNRESOLVED.set(true);
+        let (port, got) = elsewhere().await;
+        let resp = within(
+            through(&proxy, "s3cret")
+                .get(format!("http://localhost:{port}/x"))
+                .send(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 502);
+        let body = within(resp.text()).await.unwrap();
+        assert!(body.contains("doesn't resolve"), "{body}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!got.is_finished(), "the request reached localhost");
+        got.abort();
     }
 
     #[test]
