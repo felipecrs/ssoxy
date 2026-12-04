@@ -101,6 +101,10 @@
             "null"
           ]
         },
+        "no-rewrite": {
+          "description": "Give the command ssoxy's own stdin, stdout and stderr, and rewrite no URL either way: for messages that count their bytes, such as a language server's `Content-Length`.",
+          "type": "boolean"
+        },
         "no-xhr-header": {
           "description": "Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.",
           "type": "boolean"

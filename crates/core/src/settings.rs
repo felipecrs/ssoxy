@@ -151,6 +151,10 @@ pub struct Site {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_xhr_header: bool,
+    /// Give the command ssoxy's own stdin, stdout and stderr, and rewrite no URL either way: for
+    /// messages that count their bytes, such as a language server's `Content-Length`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_rewrite: bool,
     /// The local port of the proxy `run` starts (default: a free one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
