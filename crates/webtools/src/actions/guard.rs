@@ -269,13 +269,19 @@ static PURCHASE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Whether a button reading `text` spends money: it says so in [`PURCHASE_VERBS`], or it shows
-/// an amount other than zero ("Rent HD R$ 14,90").
+/// an amount other than zero ("Rent HD R$ 14,90") that isn't a discount ("20 reais OFF").
 pub fn purchase(text: &str) -> bool {
     PURCHASE.is_match(text)
-        || PRICE
-            .find_iter(text)
-            .any(|m| money(m.as_str(), Style::default()).is_some_and(|(v, _)| v > 0.0))
+        || PRICE.find_iter(text).any(|m| {
+            !DISCOUNT.is_match(&text[m.end()..])
+                && money(m.as_str(), Style::default()).is_some_and(|(v, _)| v > 0.0)
+        })
 }
+
+/// What follows an amount taken off a price, not paid: a coupon's "R$ 20 OFF", "20 reais de
+/// desconto".
+static DISCOUNT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(?:off\b|de\s+desconto\b)").expect("discount"));
 
 /// Whether `url` is a payment provider's.
 pub fn payment_host(url: &Url) -> bool {
@@ -562,6 +568,10 @@ mod tests {
             "Place your order",
             "Place bid",
             "Confirm bid",
+            // A charge next to a discount is still a charge.
+            "R$ 99,90 R$ 20 OFF",
+            "Pay R$ 20 OFF",
+            "R$ 20 office chair",
         ] {
             assert!(purchase(b), "{b}");
         }
@@ -576,6 +586,10 @@ mod tests {
             "R$ 0,00",
             "Get game",
             "2 items",
+            // Mercado Livre's coupon buttons, as the click reads them (text and aria-label).
+            "Aplicar Aplicar cupom 20 reais OFF Black Friday Em produtos selecionados",
+            "Aplicar cupom R$ 90 OFF",
+            "R$ 15 de desconto",
         ] {
             assert!(!purchase(b), "{b}");
         }
