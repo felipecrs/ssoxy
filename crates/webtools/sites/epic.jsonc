@@ -108,6 +108,13 @@
                 "why": "This needs its base game first: get that in your browser"
               }
             },
+            // The button shows before its text: the owner's run clicked it while it was still empty.
+            {
+              "wait": {
+                "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
+                "text": "get"
+              }
+            },
             {
               "click": {
                 "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
