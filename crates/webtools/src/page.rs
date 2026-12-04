@@ -152,17 +152,36 @@ const PATH_MAX: usize = 200;
 /// `pushState`), without the query. The host stays whole, as a cut one could hide the real
 /// domain behind a look-alike start.
 fn short(url: &str) -> String {
-    let cut = |p: &str| match p.char_indices().nth(PATH_MAX) {
-        Some((i, _)) => format!("{}…", &p[..i]),
-        None => p.to_owned(),
-    };
     match Url::parse(url) {
         Ok(u) if u.has_host() => {
             let host = &u[url::Position::BeforeHost..url::Position::AfterPort];
-            format!("{}://{host}{}", u.scheme(), cut(u.path()))
+            format!("{}://{host}{}", u.scheme(), cut(u.path(), PATH_MAX))
         }
         // `data:`, `about:`, or not a URL: all of it is path.
-        _ => cut(url.split_once('?').map_or(url, |(u, _)| u)),
+        _ => cut(url.split_once('?').map_or(url, |(u, _)| u), PATH_MAX),
+    }
+}
+
+/// The first `max` characters of `text`, and `…` when there were more.
+pub(crate) fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text.to_owned(),
+    }
+}
+
+/// `url` as an agent is shown where a page ended up: whole, query included, but never its user
+/// name or password, and cut to `max` characters after the host, as a page can make either
+/// megabytes long.
+pub(crate) fn address(url: &Url, max: usize) -> String {
+    match url.has_host() {
+        true => format!(
+            "{}://{}{}",
+            url.scheme(),
+            &url[url::Position::BeforeHost..url::Position::AfterPort],
+            cut(&url[url::Position::AfterPort..], max)
+        ),
+        false => cut(url.as_str(), max),
     }
 }
 
