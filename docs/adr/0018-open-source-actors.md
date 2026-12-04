@@ -1,35 +1,32 @@
-# ADR 0018: Run open-source Apify actors locally, with the session through ssoxy's proxy
+# ADR 0018: Scrapers get the session through `{proxy}` over HTTPS; store actors stay on Apify
 
 Status: proposed (2026-12-04)
 
 ## Context
 
-Agents reach for Apify's store to search Mercado Livre, Google or AliExpress. Each run costs money
-and runs on Apify's machines without the user's session, so a site that wants a signed-in browser
-(Mercado Livre sends one without a session to `/gz/account-verification`, ADR 0017) gives them less
-than the user sees. The question: can ssoxy run those actors on the user's machine, with the
-user's session for the site, and hand them to agents as MCP tools?
+Agents reach for Apify's store to search Mercado Livre, Google or AliExpress, with actors such as
+[karamelo/mercadolivre-scraper-brasil-portugues](https://apify.com/karamelo/mercadolivre-scraper-brasil-portugues).
+Each run costs money and runs on Apify's machines without the user's session, and a site that wants
+a signed-in browser sends it to a sign-in page: Mercado Livre sends a browser without a session to
+`/gz/account-verification` (ADR 0017, and again below). The question: can ssoxy run those actors on
+the user's machine with the user's session, or give any scraper that session?
 
-### What the store lets anyone run elsewhere
+### Which store actors are open source
 
-Apify's public API lists each actor's pricing and whether its source is visible
-(`isSourceCodeHidden`). A survey on 2026-12-04 took the 500 most-used actors plus 380 from searches
-for the sites the owner uses (mercado livre, mercadolibre, google search, google shopping,
-aliexpress, amazon, shopee, magalu, price, ecommerce): 880 actors.
+Apify's public API says whether an actor's source is visible (`isSourceCodeHidden`). On 2026-12-04
+I took the 500 most-used actors and 380 more from store searches for the owner's sites:
 
-| | Actors |
-| --- | --- |
-| Source hidden | 861 (97.8%) |
-| Source visible | 19 |
-| Visible and under an OSI license | 6, all Apache-2.0 and all Apify's own |
-| Priced per event (PAY_PER_EVENT) | 866 |
-| Of the 380 for the owner's sites, open-licensed | 0 |
+| Actors | Source hidden | Visible | Visible under an OSI license |
+| --- | --- | --- | --- |
+| Top 30 by users | 28 | 2: `apify/web-scraper`, `apify/rag-web-browser` | 2 |
+| All 880 | 861 | 19 | 6, all Apache-2.0 and all Apify's own |
+| Top 10 by users for Mercado Livre, AliExpress, Amazon, Google Search, Google Shopping | 50 of 50 | 0 | 0 |
+| All 380 from the searches (Mercado Livre, Mercado Libre, Google Search and Shopping, AliExpress, Amazon, Shopee, Magalu, price, ecommerce) | 379 | 1, no license | 0 |
+| karamelo's four Mercado Livre actors (2,371 users for the Brazilian one) | 4 | 0 | 0 |
 
-The six are Web Scraper, Cheerio Scraper, Playwright Scraper, Puppeteer Scraper and Camoufox
-Scraper (one monorepo, [apify/actor-scraper](https://github.com/apify/actor-scraper)), and
-[RAG Web Browser](https://github.com/apify/rag-web-browser). Most of the other 13 visible actors
-show their files with no license, which grants nothing. Repositories that third-party actors name
-(HarvestAPI's, `apify-store/*`) answer 404: private.
+The six are Web Scraper, Cheerio Scraper, Playwright Scraper, Puppeteer Scraper and Camoufox Scraper
+([apify/actor-scraper](https://github.com/apify/actor-scraper)), and
+[RAG Web Browser](https://github.com/apify/actor-rag-web-browser). 866 of the 880 charge per event.
 
 ### What the terms allow
 
@@ -42,138 +39,124 @@ show their files with no license, which grants nothing. Repositories that third-
 - The [Store Publishing Terms](https://docs.apify.com/legal/store-publishing-terms-and-conditions)
   3.1: an author keeps all rights in their actor's source.
 
-So a store actor may run outside Apify only when its code is out under an OSI license, and then
-its license sets the rules. Copying a hidden actor's code, or a visible one with no license, is not
-allowed, and neither is anything that gets a paid actor's results without paying for it.
+A closed actor may run only on Apify. An open-source one may run anywhere its license allows.
 
-### How an actor runs outside Apify
+### Closed actors with the user's own session
 
-- `apify run` runs the actor as a local process and keeps its storages in `./storage`: the input
-  at `key_value_stores/default/INPUT.json`, the results at `datasets/default/000000001.json`, ...
-  `CRAWLEE_STORAGE_DIR` and `APIFY_LOCAL_STORAGE_DIR` move it. Charging events are only logged
-  there. `apify runtime` (CLI 1.14, experimental) runs a local copy of the platform in Docker.
-- `.actor/actor.json` names the Dockerfile and its build context, both relative to `.actor/`
-  (`"dockerContextDir": "../../../.."` in the scrapers' monorepo), and the input schema (`input`, a
-  path or the schema; else `.actor/INPUT_SCHEMA.json`, else `INPUT_SCHEMA.json`).
-- Apify fills the schema's `default`s into the input before a run; locally nobody does.
-- Every one of the six takes `proxyConfiguration`; five take `initialCookies`. With
-  `proxyUrls`, Crawlee sends every request, the browsers' included, through that proxy.
+- On Apify, under the user's own account: allowed, and it needs nothing from ssoxy. The Free plan
+  includes $5 of usage a month and the MCP server ([pricing](https://apify.com/pricing)), and
+  [Apify's MCP server](https://github.com/apify/apify-mcp-server) already serves store actors as
+  tools. Those runs have no session.
+- Sending a remote actor's traffic back through the user, with ssoxy as its `proxyUrls`: no.
+  Apify allows custom proxies, but ssoxy can add the session to HTTPS only by terminating TLS, and
+  the actor would have to trust ssoxy's CA. The input schemas of the five most-used closed actors
+  for the owner's sites (karamelo's, `junglee/Amazon-crawler`,
+  `piotrv1001/aliexpress-product-details-scraper`, `apify/google-search-scraper`,
+  `epctex/google-shopping-scraper`) have no field for a CA, for ignoring TLS errors or for cookies,
+  and three have no proxy field. Even where it worked, code the user can't read would act as the
+  user on the site from Apify's machines, keep what it saw in Apify's storage, and need ssoxy
+  reachable from the internet.
 
-### How Apify's MCP server shows an actor to an agent
+### Open scrapers that could do the job instead
 
-[apify-mcp-server](https://github.com/apify/apify-mcp-server) (MIT) names a tool `user--name`
-(`.` becomes `-dot-`), takes the actor's input schema, drops `$schema` and `schemaVersion`, turns
-`prefill` into examples, gives `requestListSources` arrays an item shape of `{url}`, and returns a
-summary that points to a second tool for the dataset.
+| Project | License | Stars | Last push | Fit |
+| --- | --- | --- | --- | --- |
+| [Crawlee](https://github.com/apify/crawlee) (and [Python](https://github.com/apify/crawlee-python)) | Apache-2.0 | 26.7k (9.7k) | 2026-12-04 | the framework under Apify's actors; takes `proxyUrls` |
+| [Scrapy](https://github.com/scrapy/scrapy) | BSD-3-Clause | 65.8k | 2026-12-03 | spiders per site; honors `HTTPS_PROXY` |
+| [Scrapling](https://github.com/D4Vinci/Scrapling) | BSD-3-Clause | 107.9k | 2026-12-04 | adaptive selectors; stealth by design |
+| [crawl4ai](https://github.com/unclecode/crawl4ai) | Apache-2.0 | 88.5k | 2026-11-30 | page to Markdown for LLMs |
+| [Firecrawl](https://github.com/firecrawl/firecrawl) | AGPL-3.0 | 216k | 2026-12-04 | page to Markdown or JSON, as a service |
+| [crw](https://github.com/fastcrw/crw) | AGPL-3.0 | 1.3k | 2026-12-04 | Firecrawl-compatible, one Rust binary |
+| [ScrapeGraphAI](https://github.com/ScrapeGraphAI/Scrapegraph-ai) | MIT | 33k | 2026-10-06 | an LLM writes the extraction |
+| [trafilatura](https://github.com/adbar/trafilatura) | Apache-2.0 | 7.3k | 2026-12-02 | main text from a page |
+| [extruct](https://github.com/scrapinghub/extruct), [price-parser](https://github.com/scrapinghub/price-parser), [zyte-common-items](https://github.com/zytedata/zyte-common-items) | BSD-3-Clause | 1k, 0.4k, 10 | 2026-10 to 11 | JSON-LD, microdata and Open Graph; prices; a product schema |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense | 213k | 2026-12-03 | the one large per-site extractor collection, for media |
+
+None ships extractors for the owner's shops. The generic tools read what a page already carries.
+Fetched signed out with a browser's `User-Agent`:
+
+| Page | What came back |
+| --- | --- |
+| KaBuM product | JSON-LD `Product` and `__NEXT_DATA__` |
+| AliExpress search | `_init_data_`, the page's embedded state |
+| Shopee search | a shell page with no data |
+| Mercado Livre search and product | the sign-in wall |
+| Magalu, Casas Bahia | 403 |
+
+So generic extraction (embedded state, JSON-LD, the JSON the page's own scripts fetch) works once a
+real browser with the session has the page. That is ssoxy-webtools' ground (ADR 0017), and is
+proposed there separately.
 
 ## Decision
 
-`ssoxy-actors`, a new binary in `crates/actors`, runs open-source actors in a container and serves
-them as MCP tools. It isn't a method: it runs under one, which gives it the session.
+1. `{proxy}` carries HTTPS. ssoxy answers a `CONNECT` to the site's own host with a certificate
+   from a CA it makes at start. The CA's key stays in memory, and a name constraint limits the CA to
+   that host. The requests inside go through the same handler as any other, with the session; a
+   `CONNECT` to another host passes through untouched. Inside a tunnel a request keeps its own
+   `Origin`, `Referer` and `Sec-Fetch-*`, which a browser there set for the site. `{ca}` names the
+   CA's certificate file, written only when a `run` asks for it and removed after. This is the
+   per-run CA that ADR 0016 set aside for later.
+2. ssoxy runs no actors. Six generic actors, which need a `pageFunction` per site and overlap
+   ssoxy-webtools, don't justify a binary. [Scrapers](../scrapers.md) has recipes for Crawlee,
+   Playwright, Scrapy, Python and Node scripts and open-source actors under `ssoxy-<method> run`.
 
-```sh
-ssoxy-actors run apify/playwright-scraper --input @input.json --site https://www.mercadolivre.com.br -- --browser brave
-ssoxy-actors mcp apify/cheerio-scraper apify/playwright-scraper --site ml
-```
+### Who trusts the CA, and how
 
-`--site` runs the same line again under `ssoxy-<method> run SITE --env SSOXY_PROXY={proxy} --env
-SSOXY_CA={ca}`, `cookies` unless `--method` says another. Without `--site`, the actor gets no
-session.
+ADR 0016 found that runtimes disagree on trusting a CA. `{ca}` is opt-in and per command, so a
+scraper that talks only to the site can trust it in whatever way its runtime offers:
 
-### Which actors
-
-A catalog of the six, each pinned to a commit, or a Git URL (`https://...#ref:dir`, a ref resolved
-to its commit by `git ls-remote`) whose root holds an OSI license. Anything else is refused, and the
-error says why. A store name outside the catalog isn't looked up: the survey found no other actor
-that could run.
-
-### How the session gets in: ssoxy as the actor's HTTPS proxy
-
-| Way | What the actor's code holds | Works for | Cost |
-| --- | --- | --- | --- |
-| ssoxy's proxy, HTTPS through a per-run CA | a per-run token and a CA that vouches only for the site's host | any actor, any HTTP client, the browsers' requests included | ssoxy answers `CONNECT` itself |
-| `initialCookies` in the input | the cookie values | five of six, and only the browsers' first page | the session leaves ssoxy |
-| A CDP endpoint to the user's browser | the user's whole browser | actors written for `connectOverCDP`, none of the six | every site's session |
-
-Only the proxy keeps cookie values away from the actor's code. `{proxy}` was plain HTTP only; core now answers a `CONNECT` to the site's own host with a certificate from a
-CA made at start, kept in memory, and limited by a name constraint to that host, then serves the
-requests inside through the same handler as any other, with the session. A `CONNECT` elsewhere
-passes through untouched. `{ca}` names the CA's certificate file. Inside a tunnel the request keeps
-its own `Origin`, `Referer` and `Sec-Fetch-*`: a browser in the container made them, and ssoxy
-doesn't fake them.
-
-Clients have to trust the CA. Measured in Apify's images:
-
-| Client | Trusts the CA through | Measured |
+| Client | How | Measured |
 | --- | --- | --- |
-| Playwright's headless shell (Chromium 159) | an NSS database at `$HOME/.pki/nssdb`, writable: a read-only one is ignored | Playwright Scraper reached the site; without it `ERR_CERT_AUTHORITY_INVALID` |
-| Google Chrome 158 | the same NSS database, or the `CACertificates` policy in `/etc/opt/chrome/policies/managed/` | the policy alone works; without either `ERR_CERT_AUTHORITY_INVALID` |
-| Node (got-scraping) | `NODE_EXTRA_CA_CERTS` | Cheerio Scraper reached the site |
-| Firefox, with Apify's `system-cert-store` policy | `/etc/ssl/certs/ca-certificates.crt`, the roots plus the CA | RAG Web Browser reached the site |
-| Python, curl | the same file, through `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` | not measured |
-
-### The container
-
-- Nothing is mounted. Input, CA and NSS database go in with `docker cp`, and the dataset comes out
-  the same way, so no directory of the user's is ever visible to the actor. A helper container
-  makes those files writable by the actor's own user, which a copy from the host can't set.
-- `--cap-drop ALL`, `no-new-privileges`, a PID and memory limit, and the image's own non-root user.
-- With a session, its network is `docker network create --internal`: no route out. A relay, pinned
-  BusyBox `tcpsvd` on the host network, listens on that network's gateway and connects to ssoxy on
-  loopback. It listens on a port of its own: WSL's mirrored networking shares ports with Windows,
-  where ssoxy already holds its port, and a relay on the same number was refused. The actor reaches
-  other hosts only through ssoxy's `CONNECT` pass-through, and gets the session only for the site.
-- The image is built from the pinned commit and tagged with it:
-  `ssoxy-actor-apify-web-scraper:52dbdcf49f0c`. A small Debian helper image (pinned digest) makes
-  the NSS database with `certutil`.
-
-The build runs the actor's Dockerfile with network access, as `docker build` always does: it is
-untrusted code too, kept to Docker's build sandbox.
-
-### What it doesn't do
-
-- Stealth. The scrapers ship Crawlee's browser fingerprinting, which ssoxy's own tools don't do
-  (ADR 0017: no hiding automation). ssoxy leaves it as the actor ships it and adds nothing.
-- Subdomains. The CA covers only the site's host: `www.mercadolivre.com.br` gets the session,
-  `lista.mercadolivre.com.br` passes through without it. One host per run, as everywhere in ssoxy.
-- Docker Desktop (not tested): its host network is a VM's, not the host's loopback, so the relay
-  shouldn't reach ssoxy. Docker Engine in WSL works; on Linux it shares the host's loopback the
-  same way.
+| curl | `--cacert {ca}`; Windows' Schannel build also `--ssl-revoke-best-effort` | Windows 11: site with the session, others untouched. ADR 0016 tried `CURL_CA_BUNDLE`, which Schannel ignores |
+| Node.js 24+ `fetch` | `NODE_EXTRA_CA_CERTS={ca}`, `NODE_USE_ENV_PROXY=1`, `HTTPS_PROXY={proxy}` | Windows 11, Node 26: both |
+| Python `requests` | `REQUESTS_CA_BUNDLE={ca}` | the site only: other hosts fail, as the file replaces the roots |
+| Python `ssl` | `create_default_context(cafile=...)` | needs the leaf's Authority Key Identifier (Python 3.13 checks strictly); ssoxy adds it |
+| Scrapy | `HTTPS_PROXY={proxy}`: it doesn't check certificates by default | both |
+| Chromium, any OS (Playwright, Puppeteer, Crawlee) | `--ignore-certificate-errors-spki-list=` the CA key's SHA-256 | Windows 11, Playwright's headless shell: both; without it `ERR_CERT_AUTHORITY_INVALID` |
+| Chromium on Linux | an NSS database at `$HOME/.pki/nssdb`, writable | in Apify's Playwright image |
+| Google Chrome | the `CACertificates` policy | Chrome 158 in Apify's image |
+| Firefox with Apify's `system-cert-store` policy | `/etc/ssl/certs/ca-certificates.crt` with the CA added | RAG Web Browser in its image |
+| Crawlee 4 `CheerioCrawler` | its default client, impit, takes no CA; `FetchHttpClient` with Node's own proxy does | both, with `FetchHttpClient` |
+| Go 1.27 | `SSL_CERT_FILE={ca}` replaces the platform store (ADR 0016) | the site only |
 
 ## Consequences
 
-- Agents get Apify's six open actors as tools, free, on the user's machine, with the session for one
-  site.
-- For the owner's sites, the generic scrapers need a `pageFunction` per site. `ssoxy-webtools`
-  (ADR 0017), whose extractors already know Mercado Livre, Google and AliExpress, stays the better
-  tool there. `ssoxy-actors` is for the long tail and for actors people write and open themselves.
-- Every `{proxy}` user gets HTTPS: `curl --cacert '{ca}'`, `NODE_EXTRA_CA_CERTS='{ca}'`.
+- Any scraper the user trusts gets the session for one site without seeing a cookie, and can use
+  the site's real URL.
+- The CA vouches for one host, so `www.mercadolivre.com.br` gets the session and
+  `lista.mercadolivre.com.br` passes through without it. One host per run, as elsewhere in ssoxy.
+- For the owner's sites, ssoxy-webtools stays the tool. Closed store actors stay on Apify, through
+  Apify's MCP server.
 
 ## Alternatives
 
-- Run actors on Apify with the cookies in the input: the session leaves the machine and lands in
-  Apify's storage; ruled out.
-- Copy store actors' code: the terms forbid it, and 97.8% hide it anyway.
-- Port each site's extraction into ssoxy-webtools: already done for the owner's sites (ADR 0017).
+- `ssoxy-actors`: a binary that fetched open-licensed actors at pinned commits, built them, ran
+  them in Docker on an internal network whose only way out was ssoxy, and served them as MCP tools
+  with their own input schemas. It worked: Cheerio, Playwright and RAG Web Browser got the session
+  through the tunnel, and Mercado Livre without a session went to its sign-in wall. Dropped for
+  what it covers, six generic actors, against what it costs, a container toolchain and a binary.
+- `initialCookies` in an actor's input: the cookie values leave ssoxy, and only the browsers' first
+  page gets them.
+- A CDP endpoint to the user's browser: every site's session, for any code.
+- Copying store actors' code: the terms forbid it, and 98% hide it.
 
 ## Real-world results
 
-Docker Engine 29 in WSL 2 (mirrored networking) on Windows 11, debug build. A seeded test cookie
-(`--seed-cookie`) stands in for the session: reading the real Brave profile needs Brave closed on
-Windows, and it was open.
+Windows 11, with a test cookie seeded in place of a session (`--seed-cookie`); httpbin.org echoes the
+cookies it gets, and example.com stands for every other host.
 
-| Actor | Page | Session | Result | Time |
-| --- | --- | --- | --- | --- |
-| Cheerio Scraper | example.com | none | `Example Domain` | 77 s, clone and build included |
-| Cheerio Scraper | httpbin.org/cookies, example.com | seeded | httpbin got the seeded cookie; example.com passed through with none | 20 s |
-| Playwright Scraper | httpbin.org/cookies | seeded | the same, from Chromium | 150 s, build included |
-| Playwright Scraper | Mercado Livre search | none | sent to `/gz/account-verification` ("Para continuar, acesse sua conta") | 16 s |
-| Playwright Scraper | Mercado Livre search | a cookie that isn't a session | Mercado Livre answered as signed out, and ssoxy's own `session_expired` came back through the tunnel | 21 s |
-| Playwright Scraper | AliExpress search | none | the page loads with `waitUntil: domcontentloaded`; the default, `networkidle`, timed out four times | 16 s |
-| RAG Web Browser | a Google search URL | a cookie that isn't a session | Firefox trusted the CA; Google answered with its "having trouble" page, as ADR 0017 found without a real browser | 17 s |
-| RAG Web Browser | a search query | | searches only through Apify Proxy's `GOOGLE_SERP` group (`src/search.ts`), a paid platform feature, so locally only its URL mode works | |
-| MCP | `tools/list`, then `tools/call` of Cheerio Scraper with `--site` | seeded | the tool's schema comes from the actor's; the call returned the items as `structuredContent` | 60 s |
+| Client | httpbin.org/cookies | example.com |
+| --- | --- | --- |
+| curl 8 (Schannel) | the seeded cookie | untouched |
+| Node 26 `fetch` | the seeded cookie | untouched |
+| Python `requests` | the seeded cookie | TLS error, as expected |
+| Scrapy | the seeded cookie | untouched |
+| Playwright (Python), headless shell | the seeded cookie | untouched |
+| Crawlee 4 `PlaywrightCrawler`, `CheerioCrawler` with `FetchHttpClient` | the seeded cookie | untouched |
+| silkworm | TLS error with wreq's `CertStore`, and its log printed the proxy URL with the token | untouched |
 
-From inside the actor network, `wget http://example.com`, a TCP connect to 1.1.1.1:443 and the
-gateway's port 22 all failed. No container was left behind. The run's token never showed in the
-actors' logs.
+In Docker in WSL, Apify's own images, through the `ssoxy-actors` prototype: Cheerio and Playwright
+Scraper got the seeded cookie; Mercado Livre without a session went to
+`/gz/account-verification`; AliExpress loaded with `waitUntil: domcontentloaded`; RAG Web Browser's
+Firefox trusted the CA, and Google answered with its "having trouble" page. RAG Web Browser
+searches only through Apify Proxy's `GOOGLE_SERP` group, a paid platform feature.
