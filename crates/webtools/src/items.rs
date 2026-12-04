@@ -183,7 +183,7 @@ pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> Vec<Product> 
     out
 }
 
-/// The first [`ITEMS_MAX`] offers with a program and a rate, best first within each kind. A rate
+/// Offers with a program and a rate, best first within each kind, at most [`ITEMS_MAX`]. A rate
 /// in percent is cashback; any other, points or miles per real.
 pub fn offers(items: Vec<Item>) -> Vec<Offer> {
     let mut out: Vec<Offer> = items
@@ -203,7 +203,6 @@ pub fn offers(items: Vec<Item>) -> Vec<Offer> {
                 rate,
             })
         })
-        .take(ITEMS_MAX)
         .collect();
     out.sort_by(|a, b| {
         a.kind.cmp(&b.kind).then(
@@ -212,6 +211,7 @@ pub fn offers(items: Vec<Item>) -> Vec<Offer> {
                 .total_cmp(&a.value.unwrap_or_default()),
         )
     });
+    out.truncate(ITEMS_MAX);
     out
 }
 
@@ -426,6 +426,23 @@ mod tests {
             [202.39]
         );
         assert!(got.iter().all(|p| p.price > Some(100.0)), "{got:#?}");
+    }
+
+    #[test]
+    fn the_best_offers_stay_when_a_page_lists_too_many() {
+        let items = (1..=150)
+            .map(|i| {
+                [
+                    ("program", format!("P{i}")),
+                    ("rate", format!("{i}% de Cashback")),
+                ]
+                .map(|(k, v)| (k.to_owned(), v))
+                .into()
+            })
+            .collect();
+        let got = offers(items);
+        assert_eq!(got.len(), ITEMS_MAX);
+        assert_eq!(got[0].value, Some(150.0));
     }
 
     #[test]
