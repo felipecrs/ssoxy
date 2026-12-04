@@ -9,9 +9,12 @@ use serde_json::{Value, json};
 use ssoxy_cdp as cdp;
 use ssoxy_core::{config::BrowserKind, testkit as common};
 use ssoxy_extension::EXTENSION_ID;
+use std::io::{BufRead, BufReader, Write};
 use std::mem::DropGuard;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-extension");
@@ -65,6 +68,58 @@ fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
         (home.join("profile"), manifest, ssoxy.join("extension"))
     };
     (profile, manifest, extension)
+}
+
+/// A lab on 127.0.0.1 (the site the extension may read) and localhost (one it may not), which
+/// records each request as "host path". `/redir?to=` redirects; `/landing` beacons back every
+/// 100 ms while it is open; `/login` sends itself to localhost after a second; anything else is
+/// a plain page.
+fn lab() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap_or_default();
+                let path = first.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let mut host = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(h) = line.to_ascii_lowercase().strip_prefix("host:") {
+                        host = h.trim().split(':').next().unwrap_or_default().to_owned();
+                    }
+                }
+                log.lock().unwrap().push(format!("{host} {path}"));
+                let body = match path.split('?').next().unwrap_or_default() {
+                    "/redir" => {
+                        let to = path.split_once("to=").map_or("/", |(_, t)| t);
+                        let head = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                        let _ = (&conn).write_all(head.as_bytes());
+                        return;
+                    }
+                    "/landing" => "<main>landing</main><script>setInterval(() => fetch('/beacon'), 100)</script>".to_owned(),
+                    "/login" => format!(
+                        "<main>sign in</main><script>setTimeout(() => location = 'http://localhost:{port}/elsewhere', 1000)</script>"
+                    ),
+                    _ => "<main>page</main>".to_owned(),
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = (&conn).write_all(reply.as_bytes());
+            });
+        }
+    });
+    (port, seen)
 }
 
 fn text(b: &[u8]) -> String {
@@ -224,6 +279,57 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(pages(&mut browser), before, "the background tab stays open");
+
+    // A redirect to a site the extension may not see closes the tab as soon as it gets there,
+    // unread: the target got the navigation and at most the first of its page's requests.
+    let (port, seen) = lab();
+    let from = |path: &str| url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+    let scope = json!(["127.0.0.1"]);
+    let started = Instant::now();
+    let to = format!("http://localhost:{port}/landing");
+    let page = ssoxy_extension::read_page(
+        &from(&format!("/redir?to={to}")),
+        &json!({ "ready": "main", "scope": scope }),
+    )
+    .unwrap_or_else(|e| panic!("{e:#}\nbrowser: {}", browser.stderr_tail()));
+    assert_eq!(page["escaped"], true, "{page}");
+    assert!(page.get("html").is_none(), "read anyway: {page}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let beacons = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.as_str() == "localhost /beacon")
+        .count();
+    assert!(
+        beacons <= 2,
+        "the tab kept running there: {beacons} beacons"
+    );
+    assert_eq!(pages(&mut browser), before, "the escaped tab stays open");
+
+    // A tab kept for the user stays while they go through pages the extension may not see.
+    let login = from("/login");
+    let read = json!({ "keep": true, "stop": ["/login"], "ready": "main", "scope": scope });
+    let page = ssoxy_extension::read_page(&login, &read).unwrap();
+    let tab = page["tab"].as_i64().expect("kept");
+    std::thread::sleep(Duration::from_secs(3));
+    let busy =
+        ssoxy_extension::read_page(&login, &json!({ "tab": tab, "op": "check", "marks": [] }));
+    let e = format!("{:#}", busy.unwrap_err());
+    assert!(e.contains("busy"), "{e}");
+    assert_eq!(pages(&mut browser), before + 1, "the kept tab closed");
+    ssoxy_extension::read_page(&login, &json!({ "tab": tab, "op": "close" })).unwrap();
+    let closed = Instant::now();
+    while pages(&mut browser) > before && closed.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(pages(&mut browser), before);
+
     // A site the user did not allow: no tab, and the error says how to allow it.
     let other = url::Url::parse("http://localhost:9/").unwrap();
     let e = ssoxy_extension::read_page(&other, &json!({})).unwrap_err();

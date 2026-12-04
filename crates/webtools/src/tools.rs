@@ -24,6 +24,8 @@ const CACHED: usize = 16;
 const ANSWER_WITHIN: Duration = Duration::from_secs(300);
 /// How often it looks at that page meanwhile.
 const POLL: Duration = Duration::from_secs(2);
+/// How often it tells the MCP host it's still waiting, when the host asked to hear.
+const TICK: Duration = Duration::from_secs(10);
 /// The most products `fetch` lists from a page: a category page can describe hundreds.
 const PRODUCTS: usize = 10;
 /// The most characters of a results page `search_site` returns when it lists no results.
@@ -50,9 +52,14 @@ pub trait Ask: Send + Sync {
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 }
 
+/// Tells the MCP host how long a wait has gone: seconds so far, of how many, and what for.
+pub type Progress = Arc<dyn Fn(u64, u64, &str) + Send + Sync>;
+
 tokio::task_local! {
     /// How the running tool call asks the user, when its MCP host can.
     pub static ASK: Arc<dyn Ask>;
+    /// How it reports a wait, when its MCP host sent a progress token.
+    pub static PROGRESS: Progress;
 }
 
 pub struct Web<B> {
@@ -78,6 +85,8 @@ pub struct Web<B> {
     pages: Mutex<Pages>,
     /// Each site's search URL template, from its OpenSearch description, by host.
     searches: Mutex<HashMap<String, String>>,
+    /// Something the agent should hear once, besides the browser's: taken by the next answer.
+    notice: Mutex<Option<String>>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -229,6 +238,7 @@ impl<B: Browse> Web<B> {
             told: Mutex::default(),
             pages: Mutex::default(),
             searches: Mutex::default(),
+            notice: Mutex::default(),
         }
     }
 
@@ -245,6 +255,15 @@ impl<B: Browse> Web<B> {
     pub fn showing_challenges(mut self, show: bool) -> Self {
         self.show_challenges = show;
         self
+    }
+
+    /// The run's notices for the next answer: the browser's, then this server's.
+    fn notice(&self) -> Option<String> {
+        let mine = lock(&self.notice).take();
+        match (self.browser.notice(), mine) {
+            (Some(a), Some(b)) => Some(format!("{a} {b}")),
+            (a, b) => a.or(b),
+        }
     }
 
     /// The sites this server reads.
@@ -266,7 +285,7 @@ impl<B: Browse> Web<B> {
                         url: url.into(),
                         results: items::hits(items),
                         skipped,
-                        notice: self.browser.notice(),
+                        notice: self.notice(),
                     });
                 }
                 Ok(_) => skipped.push(format!("{}: no results", e.id)),
@@ -348,22 +367,21 @@ impl<B: Browse> Web<B> {
         // A catalog site's own redirect (Google's `/goto`) could take the user's cookies to any
         // host: straight to its target when the site's rules read it, else without the session.
         let mut url = url.clone();
-        let mut redirect = false;
         for _ in 0..4 {
             match self.sites.redirect(&url) {
                 Some(Some(target)) => url = target,
-                Some(None) => {
-                    redirect = true;
-                    break;
-                }
-                None => break,
+                _ => break,
             }
         }
+        // Still a redirect after that: never followed with the session.
+        let redirect = self.sites.redirect(&url).is_some();
         let url = &url;
         let host = url.host_str().unwrap_or_default();
         // A host outside the catalog and `webtools.allow` never sees the user's session: its
-        // tab gets a browser context of its own, without the profile's cookies.
-        let isolated = redirect || !self.session(host);
+        // tab gets a browser context of its own, without the profile's cookies. Nor does a
+        // catalog host's page outside its `session_paths`.
+        let catalog = self.session(host);
+        let isolated = redirect || !catalog || !self.sites.session_path(url);
         let load = Load {
             hold: true,
             marks: self.marks.clone(),
@@ -427,6 +445,13 @@ impl<B: Browse> Web<B> {
             }
             match verdict {
                 Ok(()) => {
+                    if isolated && catalog && backend == Backend::User && via == Via::Dedicated {
+                        *lock(&self.notice) = Some(format!(
+                            "{host} loaded in ssoxy's own browser, without the user's session: \
+                             the user's browser, which {host} prefers, couldn't be reached over \
+                             DevTools for a private tab."
+                        ));
+                    }
                     // Only where ssoxy picks the browser, and only where it had a choice.
                     if self.mode == Mode::Auto && backend == Backend::Auto {
                         self.memory.note(host, via);
@@ -473,6 +498,11 @@ impl<B: Browse> Web<B> {
                 (Mode::Dedicated, _) => format!(
                     " ssoxy-webtools runs with `--devtools dedicated`, so it does not try the \
                      user's own browser, where {host} may answer."
+                ),
+                _ if isolated && catalog => format!(
+                    " This {host} page loads without the user's session on purpose: it is a \
+                     redirect or a page outside the site's own search, which could forward the \
+                     session anywhere. Adding it to `webtools.allow` would not change that."
                 ),
                 _ if isolated => format!(
                     " {host} is not a site in ssoxy's catalog, so it loads in a private browser \
@@ -531,13 +561,51 @@ impl<B: Browse> Web<B> {
             ANSWER_WITHIN.as_secs() / 60
         );
         ssoxy_core::notify::tell("needs you", &text);
-        if let Some(ask) = ask {
-            match tokio::time::timeout_at(deadline, ask.ask(&text)).await {
-                Ok(true) => {}
-                Ok(false) => return Err(Some("The user chose not to answer it.".into())),
-                Err(_) => return Err(late()),
+        let waiting = async {
+            if let Some(ask) = ask {
+                match tokio::time::timeout_at(deadline, ask.ask(&text)).await {
+                    Ok(true) => {}
+                    Ok(false) => return Err(Some("The user chose not to answer it.".into())),
+                    Err(_) => return Err(late()),
+                }
             }
+            self.watch(tab, url, load, deadline)
+                .await
+                .map_err(|e| match e {
+                    Some(err) => lost(err),
+                    None => late(),
+                })
+        };
+        let Ok(progress) = PROGRESS.try_with(Arc::clone) else {
+            return waiting.await;
+        };
+        let (start, total) = (tokio::time::Instant::now(), ANSWER_WITHIN.as_secs());
+        let what = format!(
+            "Waiting for the user to answer {} on {}",
+            e.what(),
+            e.site()
+        );
+        let ticks = async {
+            loop {
+                progress(start.elapsed().as_secs(), total, &what);
+                tokio::time::sleep(TICK).await;
+            }
+        };
+        tokio::select! {
+            got = waiting => got,
+            () = ticks => unreachable!(),
         }
+    }
+
+    /// The page at `url` in the held tab once it no longer needs the user, looking every
+    /// [`POLL`] until `deadline`: `None` then, or why ssoxy lost the tab.
+    async fn watch(
+        &self,
+        tab: u64,
+        url: &Url,
+        load: &Load,
+        deadline: tokio::time::Instant,
+    ) -> Result<Page, Option<anyhow::Error>> {
         while tokio::time::Instant::now() + POLL < deadline {
             tokio::time::sleep(POLL).await;
             match self
@@ -549,15 +617,15 @@ impl<B: Browse> Web<B> {
                     let page = self
                         .browser
                         .peek(tab, Peek::Read(url.clone(), load.clone()));
-                    return page.await.map_err(lost);
+                    return page.await.map_err(Some);
                 }
                 Ok(_) => {}
-                Err(err) if err.is::<Gone>() => return Err(lost(err)),
+                Err(err) if err.is::<Gone>() => return Err(Some(err)),
                 // A navigation in flight, as the user answers: look again.
                 Err(_) => {}
             }
         }
-        Err(late())
+        Err(None)
     }
 
     /// Tells the user, once per site and run, that `url` needs them: a captcha, a sign-in or a
@@ -593,6 +661,9 @@ impl<B: Browse> Web<B> {
         let user = session && self.browser.unreachable().await.is_none();
         match (self.mode, backend) {
             (Mode::Dedicated, _) | (Mode::Auto, Backend::Dedicated) => vec![Via::Dedicated],
+            // A site that turns automated browsers away, without the session: the user's browser
+            // in a private context, over DevTools when it reaches it, else ssoxy's.
+            (Mode::Auto, Backend::User) if !session => vec![Via::User, Via::Dedicated],
             (Mode::Auto, _) if !session => vec![Via::Dedicated],
             (Mode::Running, _) | (Mode::Auto, Backend::User) => vec![Via::User],
             (Mode::Auto, Backend::Auto) if !user => vec![Via::Dedicated],
@@ -629,7 +700,7 @@ impl<B: Browse> Web<B> {
             products_total: (products.len() < r.products.len() && start_index == 0)
                 .then_some(r.products.len()),
             products: products.to_vec(),
-            notice: self.browser.notice(),
+            notice: self.notice(),
         })
     }
 
@@ -691,7 +762,7 @@ impl<B: Browse> Web<B> {
                 results: items::hits(items),
                 products: Vec::new(),
                 content: None,
-                notice: self.browser.notice(),
+                notice: self.notice(),
             });
         }
         let home = home(site)?;
@@ -709,7 +780,7 @@ impl<B: Browse> Web<B> {
                     .0
                     .to_owned()
             }),
-            notice: self.browser.notice(),
+            notice: self.notice(),
         })
     }
 
@@ -798,7 +869,7 @@ impl<B: Browse> Web<B> {
             products: merge(lists, sort),
             stores,
             skipped,
-            notice: self.browser.notice(),
+            notice: self.notice(),
         })
     }
 
@@ -824,7 +895,7 @@ impl<B: Browse> Web<B> {
             store: about.remove("store").unwrap_or_else(|| store.to_owned()),
             url: url.into(),
             offers,
-            notice: self.browser.notice(),
+            notice: self.notice(),
         })
     }
 }
@@ -1463,11 +1534,29 @@ pub(crate) mod tests {
         let w = web_with(Mode::Running, captcha_then_results());
         let start = tokio::time::Instant::now();
         let ask: Arc<dyn Ask> = Arc::new(Away);
-        let e = ASK.scope(ask, w.search("x", Some("google"), 1)).await;
+        let ticks: Arc<Mutex<Vec<(u64, u64, String)>>> = Arc::default();
+        let heard = ticks.clone();
+        let progress: Progress = Arc::new(move |done, total, what: &str| {
+            lock(&heard).push((done, total, what.to_owned()));
+        });
+        let call = PROGRESS.scope(progress, w.search("x", Some("google"), 1));
+        let e = ASK.scope(ask, call).await;
         let e = format!("{:#}", e.err().unwrap());
         assert!(e.contains("within 5 minutes"), "{e}");
         assert!(start.elapsed() <= ANSWER_WITHIN + Duration::from_secs(1));
         assert_eq!(*lock(&w.browser.released), [1]);
+        // The host heard every ten seconds, the question included, until the wait ended.
+        let ticks = lock(&ticks);
+        assert!(ticks.last().unwrap().0 >= 290, "{ticks:?}");
+        assert_eq!(
+            ticks[0],
+            (
+                0,
+                300,
+                "Waiting for the user to answer a captcha or bot check on google.com".into()
+            )
+        );
+        assert!(ticks.windows(2).all(|t| t[1].0 == t[0].0 + 10), "{ticks:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1638,10 +1727,84 @@ pub(crate) mod tests {
         let goto = "https://www.google.com/goto?url=CAESWAHEIkXX";
         w.fetch(goto, Extract::Auto, 0, 100).await.unwrap();
         assert_eq!(*lock(&w.browser.isolated), ["docs.rs", "www.google.com"]);
+        // In the user's browser, which Google wants, in a private context.
         assert_eq!(
             loads(&w),
             [
                 ("docs.rs".to_owned(), Via::Dedicated),
+                ("www.google.com".to_owned(), Via::User)
+            ]
+        );
+        // Wrapped five deep, still a redirect: never with the session.
+        let mut deep = "https://www.google.com/goto?url=CAES".to_owned();
+        for _ in 0..5 {
+            let inner: String = url::form_urlencoded::byte_serialize(deep.as_bytes()).collect();
+            deep = format!("https://www.google.com/url?q={inner}");
+        }
+        w.fetch(&deep, Extract::Auto, 0, 100).await.unwrap();
+        assert_eq!(lock(&w.browser.isolated).last().unwrap(), "www.google.com");
+        // A site without `session_paths`: only the redirect check holds it.
+        let site = r#"{"sites": [{"id": "t", "name": "T", "kind": "search", "items": "li",
+            "url": "https://www.t.example/s?q={query}", "redirects": ["/r"],
+            "fields": {"url": {"select": "a", "attr": "href", "unwrap": "to"}}}]}"#;
+        let fake = Fake {
+            pages: [("www.t.example", page("about:blank"))].into(),
+            ..Fake::default()
+        };
+        let t = Web::new(
+            Arc::new(fake),
+            Mode::Auto,
+            Sites::parse(site).unwrap(),
+            Memory::default(),
+            &[],
+        );
+        let mut deep = "https://www.t.example/private".to_owned();
+        for _ in 0..5 {
+            let inner: String = url::form_urlencoded::byte_serialize(deep.as_bytes()).collect();
+            deep = format!("https://www.t.example/r?to={inner}");
+        }
+        t.fetch(&deep, Extract::Auto, 0, 100).await.unwrap();
+        assert_eq!(*lock(&t.browser.isolated), ["www.t.example"]);
+        // Four deep, it unwraps to the page itself, with the session.
+        let mut shallow = "https://www.t.example/private".to_owned();
+        for _ in 0..4 {
+            let inner: String = url::form_urlencoded::byte_serialize(shallow.as_bytes()).collect();
+            shallow = format!("https://www.t.example/r?to={inner}");
+        }
+        let got = t.fetch(&shallow, Extract::Auto, 0, 100).await.unwrap();
+        assert_eq!(got.url, "https://www.t.example/private");
+        assert_eq!(lock(&t.browser.isolated).len(), 1);
+        // Paths outside Google's own search, however they're spelled.
+        for path in [
+            "/%67oto?url=x",
+            "/aclk?adurl=https://x.example",
+            "/amp/s/x.example/",
+            "/%73earch?q=x",
+        ] {
+            lock(&w.browser.isolated).clear();
+            w.fetch(
+                &format!("https://www.google.com{path}"),
+                Extract::Auto,
+                0,
+                100,
+            )
+            .await
+            .unwrap();
+            assert_eq!(*lock(&w.browser.isolated), ["www.google.com"], "{path}");
+        }
+        // Without the user's browser: ssoxy's, in a private context, and the answer says so.
+        let fake = Fake {
+            pages: [("www.google.com", page("https://example.org/landing"))].into(),
+            broken: true,
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        let got = w.fetch(goto, Extract::Auto, 0, 100).await.unwrap();
+        assert!(got.notice.unwrap().contains("without the user's session"));
+        assert_eq!(
+            loads(&w),
+            [
+                ("www.google.com".to_owned(), Via::User),
                 ("www.google.com".to_owned(), Via::Dedicated)
             ]
         );

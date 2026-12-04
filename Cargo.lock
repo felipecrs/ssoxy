@@ -2578,6 +2578,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "psl"
+version = "2.1.271"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25275108ac5be41cf3447b3abd2b6235f105947785db0fef91d7bea08cce80b6"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
 name = "psl-types"
 version = "2.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3514,6 +3523,7 @@ dependencies = [
  "futures-util",
  "htmd",
  "jsonc-parser",
+ "psl",
  "regex",
  "rmcp",
  "schemars",

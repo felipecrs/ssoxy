@@ -44,6 +44,8 @@ base64 = "0.23.1"
 # Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns.
 jsonc-parser = { version = "0.34.0", features = ["serde"] }
 regex = "1.13.2"
+# The Public Suffix List, compiled in: `session` never names one (`*.com.br`).
+psl = "2.1.271"
 # Accents off for `{query:ascii-slug}`.
 unicode-normalization = "0.1.26"
 # A private folder for the fallback profile.

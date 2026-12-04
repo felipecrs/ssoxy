@@ -24,7 +24,7 @@ use ssoxy_cdp::{self as cdp, mux::Mux};
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::Cookie;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -125,9 +125,6 @@ pub struct Load {
     pub ready: Option<String>,
     /// Scroll down this many screens before reading, for pages that load more as you scroll.
     pub scroll: u8,
-    /// A global's path, such as `window.__NEXT_DATA__.props`, to read as JSON: the page's own
-    /// app state. Checked by `sites` to be a path, never code.
-    pub state: Option<String>,
     /// A CSS selector for a `<link>` or `<a>` whose target the page fetches, as its own scripts
     /// would, for a file the browser would download rather than show (an OpenSearch description).
     pub linked: Option<String>,
@@ -407,7 +404,7 @@ impl Browser {
                 })
             }
             Via::Dedicated => {
-                let dir = ssoxy_devtools::dedicated_dir(kind)?;
+                let dir = profile_dir(kind)?;
                 match self.launch(&dir).await {
                     Err(e) if e.is::<InUse>() => {
                         // A fresh private folder (0700 on Unix), not a name another user could
@@ -502,6 +499,17 @@ impl Browser {
             .cloned()
             .context("ssoxy no longer holds that tab")
     }
+}
+
+/// ssoxy-webtools' own profile of `kind`, next to ssoxy-devtools' and apart from it
+/// (`<browser>-webtools`): neither locks the other out, and the sessions a user keeps for
+/// ssoxy-devtools stay out of a profile an agent drives. `SSOXY_USER_DATA_DIR` replaces it.
+pub fn profile_dir(kind: BrowserKind) -> Result<PathBuf> {
+    let dir = ssoxy_devtools::dedicated_dir(kind)?;
+    if std::env::var_os(cdp::USER_DATA_DIR_ENV).is_some() {
+        return Ok(dir);
+    }
+    Ok(dir.with_file_name(format!("{}-webtools", kind.id())))
 }
 
 /// ssoxy's own profile is in use by another process.
@@ -733,7 +741,6 @@ fn read_args(load: &Load, extra: Value) -> Value {
     let mut read = json!({
         "ready": load.ready,
         "scroll": load.scroll,
-        "state": load.state,
         "linked": load.linked,
         "stop": load.marks.stops(),
         // Where the tab may be when it is read; the extension reads nothing elsewhere.
@@ -752,10 +759,9 @@ async fn extension(url: &Url, read: Value) -> Result<Value> {
     tokio::task::spawn_blocking(move || ssoxy_extension::read_page(&target, &read)).await?
 }
 
-/// The [`Page`] a tab read, as `{url, title, html, status, type, state, linked}`.
+/// The [`Page`] a tab read, as `{url, title, html, status, type, linked}`.
 fn page_from(v: &Value, asked: &Url) -> Page {
     Page {
-        state: Some(v["state"].clone()).filter(|s| !s.is_null()),
         linked: v["linked"].as_str().map(str::to_owned),
         url: v["url"]
             .as_str()
@@ -822,16 +828,19 @@ struct Tab {
     open: Arc<Open>,
 }
 
-/// What closing a tab takes: its target, and the browser context it has to itself, if any.
+/// What closing a tab takes: its target, its session's events, and the browser context it has
+/// to itself, if any.
 struct Open {
     mux: Arc<Mux>,
     target: String,
+    session: String,
     context: Option<String>,
     closed: std::sync::atomic::AtomicBool,
 }
 
 impl Open {
     async fn close(&self) {
+        self.mux.unlisten(&self.session);
         if !self.closed.swap(true, Ordering::Relaxed) {
             close_target(&self.mux, &self.target, self.context.as_deref()).await;
         }
@@ -840,6 +849,7 @@ impl Open {
 
 impl Drop for Open {
     fn drop(&mut self) {
+        self.mux.unlisten(&self.session);
         if !*self.closed.get_mut()
             && let Ok(rt) = tokio::runtime::Handle::try_current()
         {
@@ -894,23 +904,24 @@ impl Tab {
                 return Err(e);
             }
         };
-        let open = Arc::new(Open {
-            mux: mux.clone(),
-            target: target.clone(),
-            context,
-            closed: Default::default(),
-        });
-        let params = json!({ "targetId": target, "flatten": true });
+        let params = json!({ "targetId": &target, "flatten": true });
         let session = match mux
             .call("Target.attachToTarget", params, None, COMMAND)
             .await
         {
             Ok(v) => v["sessionId"].as_str().unwrap_or_default().to_owned(),
             Err(e) => {
-                open.close().await;
+                close_target(&mux, &target, context.as_deref()).await;
                 return Err(e);
             }
         };
+        let open = Arc::new(Open {
+            mux: mux.clone(),
+            target: target.clone(),
+            session: session.clone(),
+            context,
+            closed: Default::default(),
+        });
         Ok(Tab {
             mux,
             target,
@@ -1056,11 +1067,6 @@ impl Tab {
                   type: document.contentType})",
             )
             .await?;
-        if let Some(path) = &load.state {
-            let read =
-                format!("(() => {{ try {{ return {path} ?? null }} catch {{ return null }} }})()");
-            v["state"] = self.eval(&read).await?;
-        }
         if let Some(sel) = &load.linked {
             let read = format!(
                 "(async () => {{ try {{ const l = document.querySelector({sel:?}); \
@@ -1129,7 +1135,6 @@ impl Tab {
     }
 
     async fn close(&self) {
-        self.mux.unlisten(&self.session);
         self.open.close().await;
     }
 }

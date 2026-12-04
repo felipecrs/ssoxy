@@ -33,7 +33,7 @@ pub const BUILT_IN: &[(&str, &str)] = &[
 ];
 
 /// The largest site file `add` takes: a definition is a few kilobytes.
-const MAX_FILE: usize = 256 * 1024;
+pub const MAX_FILE: usize = 256 * 1024;
 
 /// Which tool a site serves.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -82,8 +82,7 @@ pub struct Site {
     /// Screens to scroll down before reading, for pages that load more as they scroll.
     #[serde(default)]
     pub scroll: u8,
-    /// Each result: a CSS selector, `{"schema": "Product"}` for schema.org items, or
-    /// `{"state": "window.path.to.array"}` for the page's own app state.
+    /// Each result: a CSS selector, or `{"schema": "Product"}` for schema.org items.
     pub items: Items,
     /// How to read each field of a result. Fields left out take the kind's defaults for
     /// schema.org items.
@@ -115,6 +114,11 @@ pub struct Site {
     /// session, so the redirect can't send the user's cookies elsewhere.
     #[serde(default)]
     pub redirects: Vec<String>,
+    /// The only paths on the site's hosts that load with the session, such as `["/search"]`,
+    /// matched from the start, segment by segment, as written. Any other path there loads in a
+    /// private context. Without it, every path does.
+    #[serde(default)]
+    pub session_paths: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -141,7 +145,6 @@ fn ten() -> u32 {
 pub enum Items {
     Css(String),
     Schema(String),
-    State(String),
 }
 
 impl<'de> Deserialize<'de> for Items {
@@ -149,22 +152,14 @@ impl<'de> Deserialize<'de> for Items {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Object {
-            schema: Option<String>,
-            state: Option<String>,
+            schema: String,
         }
         Ok(match Value::deserialize(d)? {
             Value::String(css) => Items::Css(css),
-            v => match serde_json::from_value::<Object>(v).map_err(serde::de::Error::custom)? {
-                Object {
-                    schema: Some(t),
-                    state: None,
-                } => Items::Schema(t),
-                Object {
-                    schema: None,
-                    state: Some(p),
-                } => Items::State(p),
-                _ => return Err(serde::de::Error::custom("give one of `schema` or `state`")),
-            },
+            v => {
+                let o = serde_json::from_value::<Object>(v).map_err(serde::de::Error::custom)?;
+                Items::Schema(o.schema)
+            }
         })
     }
 }
@@ -421,6 +416,7 @@ impl Sites {
         let (sites, marks) = file
             .map(|f| (f.sites, f.challenges.unwrap_or_default()))
             .unwrap_or_default();
+        marks.check_marks()?;
         for s in &sites {
             s.check().with_context(|| format!("site `{}`", s.id))?;
         }
@@ -451,15 +447,27 @@ impl Sites {
     /// `unwrap` rules read from it, when they can.
     pub fn redirect(&self, url: &Url) -> Option<Option<Url>> {
         let host = url.host_str()?;
+        let path = crate::page::decode_unreserved(url.path());
         let site = self.0.iter().find(|s| {
             s.session().iter().any(|p| browser::matches(p, host))
-                && s.redirects
-                    .iter()
-                    .any(|r| crate::page::at_path(r, url.path()))
+                && s.redirects.iter().any(|r| crate::page::at_path(r, &path))
         })?;
         let unwraps = site.fields.values().chain(site.page.values());
         let unwraps = unwraps.flat_map(|r| &r.0).flat_map(|r| &r.unwrap);
         Some(unwraps.into_iter().find_map(|u| target(url, u)))
+    }
+
+    /// Whether `url`'s path may load with the session: none of the sites at its host lists
+    /// `session_paths`, or the path is under one of them.
+    pub fn session_path(&self, url: &Url) -> bool {
+        let host = url.host_str().unwrap_or_default();
+        let mut listed = self
+            .0
+            .iter()
+            .filter(|s| s.session().iter().any(|p| browser::matches(p, host)))
+            .flat_map(|s| &s.session_paths)
+            .peekable();
+        listed.peek().is_none() || listed.any(|p| crate::page::under_path(p, url.path()))
     }
 
     /// Which browser the site at `host` wants, by its definition; `auto` with none.
@@ -539,12 +547,11 @@ impl Site {
         if !matches!(url.scheme(), "http" | "https") {
             bail!("`url` must be http or https");
         }
-        if self
-            .redirects
-            .iter()
+        if (self.redirects.iter())
+            .chain(&self.session_paths)
             .any(|r| r.split('/').all(str::is_empty))
         {
-            bail!("`redirects` are paths, such as \"/goto\"");
+            bail!("`redirects` and `session_paths` are paths, such as \"/goto\"");
         }
         if self.scroll > browser::SCROLLS {
             bail!("`scroll` is at most {} screens", browser::SCROLLS);
@@ -557,6 +564,10 @@ impl Site {
                      (`*.example.com`), not {p:?}"
                 );
             }
+            // A public suffix (`com.br`, `github.io`) is everyone's sites, not one.
+            if psl::suffix_str(domain) == Some(domain) {
+                bail!("`session` names {p:?}, a public suffix: name the site's own domain");
+            }
         }
         let css = |s: &str| {
             Matcher::new(s)
@@ -568,7 +579,6 @@ impl Site {
         }
         match &self.items {
             Items::Css(s) => css(s).context("items")?,
-            Items::State(p) => check_state(p).context("items")?,
             Items::Schema(_) => {}
         }
         // Result fields read elements when the results are elements, else JSON paths; page
@@ -645,10 +655,6 @@ impl Site {
         Load {
             ready: self.wait.clone(),
             scroll: self.scroll,
-            state: match &self.items {
-                Items::State(p) => Some(p.clone()),
-                _ => None,
-            },
             ..Load::default()
         }
     }
@@ -680,10 +686,6 @@ impl Site {
                 .iter()
                 .map(|v| self.json_item(v, &ctx))
                 .collect(),
-            Items::State(path) => match state(page, &doc, path) {
-                Some(Value::Array(all)) => all.iter().map(|v| self.json_item(v, &ctx)).collect(),
-                _ => Vec::new(),
-            },
         };
         let url_rules = self.fields.get("url");
         for item in &mut items {
@@ -907,37 +909,6 @@ fn text(v: &Value) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-/// The value at a state path such as `window.__NEXT_DATA__.props.items`: what the browser read,
-/// or, from saved HTML, the JSON script element named after the first step (as Next.js writes
-/// `<script id="__NEXT_DATA__">`).
-fn state(page: &Page, doc: &Document, path: &str) -> Option<Value> {
-    if let Some(v) = &page.state {
-        return Some(v.clone());
-    }
-    let path = path.strip_prefix("window.").unwrap_or(path);
-    let (id, rest) = path.split_once('.').unwrap_or((path, ""));
-    // By attribute, not as `#id`: a global's name such as `$data` is not a valid CSS id.
-    let script = doc
-        .select("script[type='application/json']")
-        .nodes()
-        .iter()
-        .find(|n| n.attr("id").as_deref() == Some(id))?
-        .text();
-    let v: Value = serde_json::from_str(&script).ok()?;
-    lookup(&v, rest).cloned()
-}
-
-/// A state path is a global's name and property steps, never code.
-fn check_state(path: &str) -> Result<()> {
-    let ok = Regex::new(r#"^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*|\[\d+\])*$"#)
-        .expect("a valid pattern")
-        .is_match(path);
-    if !ok {
-        bail!("{path:?} is not a path such as window.__NEXT_DATA__.props.items");
-    }
-    Ok(())
-}
-
 /// A result link made absolute and final: the redirect it goes through taken off when its rule
 /// says to, and the fragment (which only marks the click) dropped.
 fn link(href: &str, base: &Url, rules: Option<&Rules>) -> String {
@@ -1040,8 +1011,30 @@ mod tests {
             at("https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9kb2NzLnJzLw"),
             Some(Some(_))
         ));
+        assert_eq!(at("https://www.google.com/%67oto?url=CAES"), Some(None));
+        let with_session = |u: &str| sites.session_path(&Url::parse(u).unwrap());
+        assert!(with_session("https://www.google.com/search?q=x&udm=28"));
+        for u in [
+            "/%67oto?url=x",
+            "/aclk?adurl=https://x.example",
+            "/amp/s/x.example/",
+            "/%73earch?q=x",
+        ] {
+            assert!(!with_session(&format!("https://www.google.com{u}")), "{u}");
+        }
+        assert!(with_session("https://www.amazon.com.br/dp/B0"));
         // The same path on a host of no site with it.
         assert_eq!(at("https://example.org/goto"), None);
+    }
+
+    #[test]
+    fn empty_marks_are_refused() {
+        let e = Sites::parse(r#"{"challenges": {"captcha": {"html": [""]}}}"#)
+            .err()
+            .unwrap();
+        assert!(format!("{e:#}").contains("empty mark"), "{e:#}");
+        let s = Sites::parse(r#"{"challenges": {"signin": {"paths": ["/entrar"]}}}"#).unwrap();
+        assert_eq!(s.marks().summary(), [r#"sign-in: paths ["/entrar"]"#]);
     }
 
     #[test]
@@ -1058,6 +1051,10 @@ mod tests {
             s.hosts().collect::<Vec<_>>(),
             ["*.t.example", "auth.other.example"]
         );
+        for suffix in [r#"["*.com.br"]"#, r#"["*.github.io"]"#, r#"["co.uk"]"#] {
+            let e = format!("{:#}", with(suffix).err().unwrap());
+            assert!(e.contains("public suffix"), "{suffix}: {e}");
+        }
         for bad in [
             r#"["*"]"#,
             r#"["*.example"]"#,
@@ -1156,12 +1153,6 @@ mod tests {
             .contains("unknown field `selct`")
         );
         assert!(
-            bad(&format!(
-                r#"{{{base}, "items": {{"state": "fetch('x')"}}}}"#
-            ))
-            .contains("not a path")
-        );
-        assert!(
             bad(r#"{"id": "x", "name": "X", "kind": "shop", "url": "ftp://x", "items": "a"}"#)
                 .contains("http")
         );
@@ -1209,31 +1200,6 @@ mod tests {
         assert_eq!(items[1]["url"], "https://t.example/two");
         // A template with a missing piece gives nothing.
         assert!(!items[1].contains_key("id"));
-    }
-
-    #[test]
-    fn rules_read_app_state() {
-        let s = site(
-            r#"{"id": "t", "name": "T", "kind": "shop", "url": "https://t.example/?q={query}",
-                "items": {"state": "window.__NEXT_DATA__.props.items"},
-                "fields": {"title": "name", "url": {"template": "/p/{sku}"}, "price": "offer.price"}}"#,
-        );
-        let html = r#"<script id="__NEXT_DATA__" type="application/json">
-            {"props": {"items": [{"name": "Kettle", "sku": "k1", "offer": [{"price": 99.9}]}]}}</script>"#;
-        let page = Page::from_html("https://t.example/?q=kettle", html);
-        let (items, _) = s.read(&page, "kettle");
-        assert_eq!(items[0]["title"], "Kettle");
-        assert_eq!(items[0]["url"], "https://t.example/p/k1");
-        assert_eq!(items[0]["price"], "99.9");
-        // An id that isn't a valid CSS identifier still names its script.
-        let s = site(
-            r#"{"id": "t", "name": "T", "kind": "shop", "url": "https://t.example/?q={query}",
-                "items": {"state": "window.$data.items"}, "fields": {"title": "name"}}"#,
-        );
-        let html =
-            r#"<script id="$data" type="application/json">{"items": [{"name": "Pan"}]}</script>"#;
-        let (items, _) = s.read(&Page::from_html("https://t.example/?q=pan", html), "pan");
-        assert_eq!(items[0]["title"], "Pan");
     }
 
     #[test]

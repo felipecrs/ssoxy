@@ -12,7 +12,7 @@ use ssoxy_webtools::items::Detail;
 use ssoxy_webtools::markdown::Extract;
 use ssoxy_webtools::mcp::{self, Server};
 use ssoxy_webtools::memory::Memory;
-use ssoxy_webtools::sites::Sites;
+use ssoxy_webtools::sites::{MAX_FILE, Sites};
 use ssoxy_webtools::tools::{Sort, Web};
 use std::sync::Arc;
 use url::Url;
@@ -158,7 +158,10 @@ fn main() -> std::process::ExitCode {
 
 fn dispatch(cli: Cli) -> Result<u8> {
     if let Command::Login { url, browser } = &cli.command {
-        return ssoxy_devtools::login(pick(*browser)?, url);
+        let kind = pick(*browser)?;
+        ssoxy_devtools::login_at(kind, &ssoxy_webtools::browser::profile_dir(kind)?, url)?;
+        ssoxy_core::eprintln!("ssoxy: done. ssoxy-webtools uses this session from its next start.");
+        return Ok(0);
     }
     ssoxy_core::run::runtime()?.block_on(async_dispatch(cli.command))
 }
@@ -264,16 +267,34 @@ fn catalog(paths: &Paths) -> std::path::PathBuf {
 async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
     let text = if let Some(url) = source.strip_prefix("https://") {
         let url = format!("https://{url}");
-        let r = ssoxy_core::upstream::http_client()
+        let mut r = ssoxy_core::upstream::http_client()
             .build()?
             .get(&url)
             .send()
             .await
             .and_then(|r| r.error_for_status())
             .with_context(|| format!("downloading {url}"))?;
-        r.text()
+        let too_big = || {
+            anyhow::anyhow!(
+                "{url} is over {} KiB: not a site definition",
+                MAX_FILE / 1024
+            )
+        };
+        if r.content_length().is_some_and(|n| n > MAX_FILE as u64) {
+            return Err(too_big());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = r
+            .chunk()
             .await
             .with_context(|| format!("downloading {url}"))?
+        {
+            body.extend_from_slice(&chunk);
+            if body.len() > MAX_FILE {
+                return Err(too_big());
+            }
+        }
+        String::from_utf8(body).with_context(|| format!("{url} is not UTF-8 text"))?
     } else if source.contains("://") {
         bail!("{source}: give an https URL or a path");
     } else {
@@ -289,6 +310,14 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
              cookies copied from it:\n  {}",
             hosts.join("\n  ")
         );
+        let marks = sites.marks().summary();
+        if !marks.is_empty() {
+            eprintln!(
+                "It also adds these marks, which tell for every site when a page is a captcha, \
+                 a sign-in or a consent page:\n  {}",
+                marks.join("\n  ")
+            );
+        }
         if yes {
             return Ok(());
         }

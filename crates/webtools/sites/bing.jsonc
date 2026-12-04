@@ -5,6 +5,8 @@
       "id": "bing",
       "name": "Bing",
       "kind": "search",
+      // Only its results pages get the session: any other path could forward it elsewhere.
+      "session_paths": ["/search"],
       "url": "https://www.bing.com/search?q={query}",
       "paging": { "param": "first", "first": 1 },
       "wait": "#b_results",
