@@ -1,0 +1,477 @@
+//! What the tools return: the fields a site's rules read, typed for each kind of site.
+use crate::dom;
+use crate::page::{address, cut, line};
+use crate::sites::Item;
+use crate::tools::{TITLE_MAX, URL_MAX};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
+use url::Url;
+
+/// The most results, products or offers read from one page: a page can list thousands.
+pub const ITEMS_MAX: usize = 100;
+/// The most characters of a result's summary.
+const SNIPPET_MAX: usize = 1_000;
+/// The most characters of any other field a page writes: a seller, a shipping line, a date.
+const FIELD_MAX: usize = 300;
+
+/// `item`'s fields as a page may make them no longer: its `url` without a user name or password
+/// and cut, its `snippet` and every other field on one line, cut.
+fn capped(item: Item) -> Item {
+    (item.into_iter())
+        .map(|(k, v)| {
+            let v = match k.as_str() {
+                "url" => match Url::parse(&v) {
+                    Ok(u) => address(&u, URL_MAX),
+                    Err(_) => cut(&v, URL_MAX),
+                },
+                "title" => line(&v, TITLE_MAX),
+                "snippet" => line(&v, SNIPPET_MAX),
+                _ => line(&v, FIELD_MAX),
+            };
+            (k, v)
+        })
+        .collect()
+}
+
+/// One search result.
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Hit {
+    pub title: String,
+    pub url: String,
+    /// The site's summary of the page, when it shows one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    /// Any other field the site's definition reads, such as a date or a price.
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    pub more: BTreeMap<String, String>,
+}
+
+/// One product as a store's results page shows it.
+#[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Product {
+    pub title: String,
+    /// The price now, in `currency`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price: Option<f64>,
+    /// ISO 4217 code, such as BRL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// The price before a discount, when the store shows one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_price: Option<f64>,
+    /// The store searched (`stores` argument id), such as `mercadolivre`.
+    pub store: String,
+    /// Who sells it, when the store names a seller or, for Google Shopping, the merchant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seller: Option<String>,
+    pub url: String,
+    /// Out of 5.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f64>,
+    /// How many ratings or reviews.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviews: Option<u64>,
+    /// Units sold, or bought recently, as the store counts them (a lower bound).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sold: Option<u64>,
+    /// Delivery cost or date, as the store words it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installments: Option<String>,
+    /// A paid placement.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sponsored: bool,
+}
+
+/// How much of each product to return.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Detail {
+    /// What compares products: title, price, store, URL, rating, reviews, sponsored.
+    #[default]
+    Brief,
+    /// Also the seller, units sold, shipping and installments.
+    Full,
+}
+
+impl Product {
+    /// Keeps only what [`Detail::Brief`] returns.
+    pub fn brief(&mut self) {
+        self.seller = None;
+        self.sold = None;
+        self.shipping = None;
+        self.installments = None;
+    }
+}
+
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Offer {
+    /// The rewards site or program, such as Méliuz or Livelo.
+    pub program: String,
+    /// `cashback` (money back) or `points` (points or miles per real spent).
+    pub kind: String,
+    /// What it pays, as the comparison site words it: "2% de Cashback", "0,50 pt(s)".
+    pub rate: String,
+    /// The percentage for cashback, or points per real, when the wording holds a number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+}
+
+/// The first [`ITEMS_MAX`] results with a title and a URL, each URL once.
+pub fn hits(items: Vec<Item>) -> Vec<Hit> {
+    let mut out: Vec<Hit> = Vec::new();
+    let mut seen = HashSet::new();
+    for mut i in items.into_iter().map(capped) {
+        if out.len() == ITEMS_MAX {
+            break;
+        }
+        let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
+            continue;
+        };
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        let snippet = i.remove("snippet");
+        out.push(Hit {
+            title,
+            url,
+            snippet,
+            more: i,
+        });
+    }
+    out
+}
+
+/// The first [`ITEMS_MAX`] products with a title and a URL, each URL once, priced as `how`
+/// says the store writes money.
+pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> Vec<Product> {
+    let mut out: Vec<Product> = Vec::new();
+    let mut seen = HashSet::new();
+    for mut i in items.into_iter().map(capped) {
+        if out.len() == ITEMS_MAX {
+            break;
+        }
+        let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
+            continue;
+        };
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        let price = i.get("price").and_then(|t| dom::money(t, how));
+        out.push(Product {
+            title,
+            price: price.as_ref().map(|p| p.0),
+            currency: i
+                .remove("currency")
+                .or_else(|| price.as_ref().and_then(|p| p.1.clone())),
+            original_price: i
+                .get("original_price")
+                .and_then(|t| dom::money(t, how))
+                .map(|p| p.0),
+            store: store.to_owned(),
+            seller: i.remove("seller"),
+            url,
+            rating: i.get("rating").and_then(|t| dom::rating(t)),
+            reviews: i.get("reviews").and_then(|t| dom::count(t, how)),
+            sold: i.get("sold").and_then(|t| dom::count(t, how)),
+            shipping: i.remove("shipping"),
+            installments: i.remove("installments"),
+            sponsored: i.contains_key("sponsored"),
+        });
+    }
+    out
+}
+
+/// The first [`ITEMS_MAX`] offers with a program and a rate, best first within each kind. A rate
+/// in percent is cashback; any other, points or miles per real.
+pub fn offers(items: Vec<Item>) -> Vec<Offer> {
+    let mut out: Vec<Offer> = items
+        .into_iter()
+        .map(capped)
+        .filter_map(|mut i| {
+            let (program, rate) = (i.remove("program")?, i.remove("rate")?);
+            Some(Offer {
+                kind: if rate.contains('%') {
+                    "cashback"
+                } else {
+                    "points"
+                }
+                .into(),
+                value: dom::number(&rate),
+                program,
+                rate,
+            })
+        })
+        .take(ITEMS_MAX)
+        .collect();
+    out.sort_by(|a, b| {
+        a.kind.cmp(&b.kind).then(
+            b.value
+                .unwrap_or_default()
+                .total_cmp(&a.value.unwrap_or_default()),
+        )
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    //! The built-in sites against pages saved from them (`tests/fixtures`).
+    use super::*;
+    use crate::page::Page;
+    use crate::sites::{Kind, Sites};
+
+    fn read(kind: Kind, id: &str, fixture: &str, url: &str, query: &str) -> (Vec<Item>, Item) {
+        let html = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/{fixture}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let sites = Sites::built_in().unwrap();
+        sites
+            .get(kind, id)
+            .unwrap()
+            .read(&Page::from_html(url, html), query)
+    }
+
+    fn search(id: &str, fixture: &str, query: &str) -> Vec<Hit> {
+        let url = format!("https://www.{id}.com/search?q={query}");
+        hits(read(Kind::Search, id, fixture, &url, query).0)
+    }
+
+    fn shop(id: &str, fixture: &str, url: &str, query: &str) -> Vec<Product> {
+        let sites = Sites::built_in().unwrap();
+        let how = sites.get(Kind::Shop, id).unwrap().style();
+        products(read(Kind::Shop, id, fixture, url, query).0, id, how)
+    }
+
+    #[test]
+    fn google() {
+        let hits = search(
+            "google",
+            "google-search.html",
+            "rust html to markdown crate",
+        );
+        assert_eq!(hits.len(), 10, "{hits:#?}");
+        assert_eq!(hits[0].title, "h2m - crates.io: Rust Package Registry");
+        // Google's own redirect, whose target only Google knows: fetching it loads the result
+        // in a private context once the redirect leaves Google. `site` says where it leads.
+        assert!(
+            hits[0].url.starts_with("https://www.google.com/goto?"),
+            "{}",
+            hits[0].url
+        );
+        assert_eq!(hits[0].more["site"], "https://crates.io › crates");
+        let snippet = hits[0].snippet.as_deref().unwrap();
+        assert!(snippet.contains("HTML-to-Markdown converter"), "{snippet}");
+    }
+
+    #[test]
+    fn google_in_portuguese() {
+        let hits = search("google", "google-search-pt.html", "melhor air fryer 2026");
+        assert!(hits.len() >= 6, "{hits:#?}");
+        assert!(hits.iter().any(|h| h.title.contains("Air Fryer")));
+    }
+
+    #[test]
+    fn bing() {
+        let hits = search("bing", "bing.html", "rust html to markdown crate");
+        assert!(hits.len() >= 8, "{hits:#?}");
+        assert_eq!(hits[0].title, "markdown - Rust - Docs.rs");
+        assert!(
+            hits[0].url.starts_with("https://docs.rs/"),
+            "{}",
+            hits[0].url
+        );
+        assert!(hits[0].snippet.as_deref().unwrap().contains("to_html"));
+    }
+
+    #[test]
+    fn duckduckgo() {
+        let html = "https://html.duckduckgo.com/html/?q=rust+html+to+markdown+crate";
+        let (items, _) = read(Kind::Search, "duckduckgo", "duckduckgo.html", html, "x");
+        let hits = hits(items);
+        assert!(hits.len() >= 8, "{hits:#?}");
+        assert_eq!(hits[0].url, "https://docs.rs/markdown/latest/markdown/");
+        assert!(hits[0].snippet.is_some());
+    }
+
+    #[test]
+    fn mercadolivre() {
+        let got = shop(
+            "mercadolivre",
+            "mercadolivre.html",
+            "https://lista.mercadolivre.com.br/ssd-nvme-1tb",
+            "ssd nvme 1tb",
+        );
+        assert_eq!(got.len(), 2);
+        let p = &got[0];
+        assert_eq!(p.title, "SSD Kingston NV3 1TB M.2 NVMe");
+        assert_eq!(p.price, Some(419.9));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.original_price, Some(529.0));
+        assert_eq!(p.seller.as_deref(), Some("Kingston"));
+        assert_eq!(p.rating, Some(4.9));
+        assert_eq!(p.reviews, Some(12_345));
+        assert_eq!(p.shipping.as_deref(), Some("Frete grátis"));
+        assert_eq!(
+            p.url,
+            "https://www.mercadolivre.com.br/ssd-kingston-nv3-1tb-m2-nvme/p/MLB29000001"
+        );
+        assert!(!p.sponsored);
+        assert_eq!(got[1].price, Some(1249.0));
+        assert!(got[1].sponsored);
+    }
+
+    #[test]
+    fn mercadolivre_sign_in_wall_has_no_products() {
+        let url = "https://www.mercadolivre.com.br/gz/account-verification?go=x";
+        let got = shop("mercadolivre", "mercadolivre-signin.html", url, "x");
+        assert!(got.is_empty());
+    }
+
+    #[test]
+    fn amazon() {
+        let url = "https://www.amazon.com.br/s?k=ssd+nvme+1tb";
+        let got = shop("amazon", "amazon.html", url, "ssd nvme 1tb");
+        assert!(got.len() >= 10, "{got:#?}");
+        let p = &got[0];
+        assert!(p.title.starts_with("ADATA Legend 710"), "{}", p.title);
+        assert_eq!(p.url, "https://www.amazon.com.br/dp/B09YRY5MDC");
+        assert_eq!(p.price, Some(1347.5));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.rating, Some(4.7));
+        // As an MCP client gets it: rmcp serializes through `serde_json::to_value`.
+        assert_eq!(
+            serde_json::to_value(p).unwrap()["rating"].to_string(),
+            "4.7"
+        );
+        assert!(p.sponsored);
+        let shipping = p.shipping.as_deref().unwrap();
+        assert!(shipping.starts_with("Entrega GRÁTIS"), "{shipping}");
+        assert!(!shipping.contains("Chega"), "{shipping}");
+        let patriot = got
+            .iter()
+            .find(|p| p.title.contains("PATRIOT P300"))
+            .unwrap();
+        assert_eq!(patriot.reviews, Some(5_546));
+        assert_eq!(patriot.sold, Some(50));
+        assert!(got.iter().all(|p| p.price.is_none_or(|v| v > 1.0)));
+    }
+
+    #[test]
+    fn aliexpress() {
+        let url = "https://www.aliexpress.com/w/wholesale-ssd-nvme-1tb.html";
+        let got = shop("aliexpress", "aliexpress.html", url, "ssd nvme 1tb");
+        assert!(got.len() >= 12, "{got:#?}");
+        let p = &got[0];
+        assert!(p.title.starts_with("SSD CUSU M2 1TB"), "{}", p.title);
+        assert_eq!(
+            p.url,
+            "https://pt.aliexpress.com/item/1005008518479099.html"
+        );
+        assert_eq!(p.price, Some(200.8));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.sold, Some(40_000));
+        assert_eq!(p.rating, Some(4.8));
+        assert_eq!(p.shipping.as_deref(), Some("Frete grátis"));
+        let kingston = got
+            .iter()
+            .find(|p| p.title.contains("Kingston NV3"))
+            .unwrap();
+        assert_eq!(kingston.price, Some(1274.15));
+    }
+
+    #[test]
+    fn google_shopping() {
+        let url = "https://www.google.com/search?q=air+fryer+mondial&udm=28";
+        let got = shop(
+            "google_shopping",
+            "google-shopping.html",
+            url,
+            "air fryer mondial",
+        );
+        assert!(got.len() >= 10, "{got:#?}");
+        let p = &got[0];
+        assert_eq!(
+            p.title,
+            "Fritadeira Sem Óleo Air Fryer 5L Mondial AFN-50-BI"
+        );
+        assert_eq!(p.price, Some(273.6));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.seller.as_deref(), Some("Amazon.com.br - Seller"));
+        assert_eq!(p.rating, Some(4.8));
+        assert_eq!(p.reviews, Some(5_900));
+        assert_eq!(p.installments.as_deref(), Some("6 parcelas de R$ 48"));
+        assert!(
+            p.url.contains("catalogid:14926386233316141604"),
+            "{}",
+            p.url
+        );
+        assert!(got.iter().all(|p| p.price.is_some()), "{got:#?}");
+        // Their labels name a capacity, "3,6L" and "3,5L", before the price.
+        let price = |title: &str| -> Vec<f64> {
+            (got.iter())
+                .filter(|p| p.title == title)
+                .filter_map(|p| p.price)
+                .collect()
+        };
+        assert!(
+            price("Fritadeira Air Fryer Mondial 3,6L").contains(&206.99),
+            "{got:#?}"
+        );
+        assert_eq!(
+            price("Fritadeira Elétrica Air Fryer Mondial 3,5L"),
+            [202.39]
+        );
+        assert!(got.iter().all(|p| p.price > Some(100.0)), "{got:#?}");
+    }
+
+    #[test]
+    fn comparemania() {
+        let url = "https://www.comparemania.com.br/cashback-mercado-livre";
+        let (items, page) = read(
+            Kind::Cashback,
+            "comparemania",
+            "comparemania.html",
+            url,
+            "x",
+        );
+        assert_eq!(page["store"], "Mercado Livre");
+        let rows: Vec<_> = offers(items)
+            .into_iter()
+            .map(|o| (o.program, o.kind, o.rate, o.value))
+            .collect();
+        let row = |p: &str, k: &str, r: &str, v| (p.into(), k.into(), r.into(), Some(v));
+        assert_eq!(
+            rows,
+            [
+                row("Dotz", "cashback", "2% de Cashback", 2.0),
+                row("Cuponomia", "cashback", "1,5% de cashback", 1.5),
+                row("Livelo", "points", "0,50 pt(s)", 0.5),
+            ]
+        );
+    }
+
+    #[test]
+    fn schema_org_products_need_no_rules() {
+        let sites = Sites::parse(
+            r#"{"sites": [{"id": "s", "name": "S", "kind": "shop",
+                 "url": "https://s.example/?q={query}", "items": {"schema": "Product"}}]}"#,
+        )
+        .unwrap();
+        let html = r#"<script type="application/ld+json">{"@type": "Product", "name": "Kettle",
+            "url": "/p/kettle", "offers": {"@type": "Offer", "price": "99.90", "priceCurrency": "BRL"},
+            "aggregateRating": {"ratingValue": 4.5, "reviewCount": 120}}</script>"#;
+        let page = Page::from_html("https://s.example/?q=kettle", html);
+        let (items, _) = sites.get(Kind::Shop, "s").unwrap().read(&page, "kettle");
+        let p = &products(items, "s", Default::default())[0];
+        assert_eq!(p.title, "Kettle");
+        assert_eq!(p.url, "https://s.example/p/kettle");
+        assert_eq!(p.price, Some(99.9));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.rating, Some(4.5));
+        assert_eq!(p.reviews, Some(120));
+    }
+}
