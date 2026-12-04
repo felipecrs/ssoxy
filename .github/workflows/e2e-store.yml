@@ -29,10 +29,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
+      # The target in ./target, where rust-cache finds it, as in ci.yaml's ci job.
+      MBX_TARGET_VIEWS: "0"
+      MBX_SHARE_OUT_DIR: "0"
+      MBX_CACHE_LINKS: "0"
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - uses: jdx/mr-boxington-action@v1
+      # Dependencies only, saved by master's pushes and weekly runs, as in ci.yaml's ci job.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # Chrome and Edge are preinstalled on all three runners, and Chromium on Ubuntu.
       - name: Install Brave
         shell: bash
