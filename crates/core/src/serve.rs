@@ -1490,7 +1490,7 @@ pub(crate) fn from_page(base: &str, req: &Request<Incoming>) -> bool {
 
 /// PKCE's S256: BASE64URL(SHA256(verifier)).
 fn s256(verifier: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes());
     B64.encode(digest)
 }
 
