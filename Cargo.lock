@@ -3785,6 +3785,7 @@ dependencies = [
  "dom_smoothie",
  "futures-util",
  "htmd",
+ "html5ever",
  "jsonc-parser",
  "psl",
  "regex",

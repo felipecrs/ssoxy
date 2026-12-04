@@ -1202,8 +1202,9 @@ impl Tab {
         Ok(page_from(&v, url))
     }
 
-    /// Waits until the page has its content: `load.ready` matches, or, without one, the page's
-    /// text stops growing once it has loaded, or for 3 s while it still loads. A loaded page
+    /// Waits until the page has its content: `load.ready` matches once the page is parsed, or,
+    /// without one, the page's text stops growing once it has loaded, or for 3 s while it still
+    /// loads. A loaded page
     /// whose text has not changed for 3 s is read even when `load.ready` never matched (a
     /// redirect, an empty result): what it waits for is not coming. A page at a path the marks
     /// name (a captcha, a sign-in) is read at once. Gives up after [`LOAD`] and reads what is
@@ -1230,7 +1231,10 @@ impl Tab {
             let len = v[1].as_u64().filter(|&l| l > 0);
             // A PDF or an image has no DOM to wait for.
             let html = v[4].as_str().is_none_or(|t| t.contains("html"));
-            if v[2] == true || v[3] == true || !html {
+            // The probe runs between parser tasks: on a page that still streams in, `ready` can
+            // match its first result, and a read then would get half the page.
+            let ready = v[2] == true && v[0] != "loading";
+            if ready || v[3] == true || !html {
                 return Ok(());
             }
             stable = if len.is_some() && len == last_len {

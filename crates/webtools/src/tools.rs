@@ -138,10 +138,30 @@ impl<T: Clone> Kept<T> {
     }
 }
 
-/// What a page's load ended in, once it has: the error as text, the same for every call.
 /// One load of a page, which every call that needs it meanwhile shares, its error too. When the
 /// call loading it is cancelled, one of those waiting loads it instead.
 type Sharing = Arc<OnceCell<Result<Arc<Rendered>, String>>>;
+
+/// A call's hold on a load in `loading`. Let go, done or cancelled, the last call holding a load
+/// still there takes it out: a load cancelled with no call waiting on it would stay for good.
+struct Holding<'a> {
+    loading: &'a Mutex<HashMap<PageKey, Sharing>>,
+    key: &'a PageKey,
+    sharing: Option<Sharing>,
+}
+
+impl Drop for Holding<'_> {
+    fn drop(&mut self) {
+        let mut loading = lock(self.loading);
+        // Counted and let go under the lock every call takes its hold under: the map's and ours.
+        let ours = self.sharing.take().expect("held until dropped");
+        if Arc::strong_count(&ours) == 2
+            && loading.get(self.key).is_some_and(|s| Arc::ptr_eq(s, &ours))
+        {
+            loading.remove(self.key);
+        }
+    }
+}
 
 /// A page read for `fetch` or `search_site`.
 struct Rendered {
@@ -1062,7 +1082,14 @@ impl<B: Browse> Web<B> {
         if let Some(r) = lock(&self.pages).get(&key) {
             return Ok(r);
         }
-        let sharing = Arc::clone(lock(&self.loading).entry(key.clone()).or_default());
+        let holding = Holding {
+            loading: &self.loading,
+            key: &key,
+            sharing: Some(Arc::clone(
+                lock(&self.loading).entry(key.clone()).or_default(),
+            )),
+        };
+        let sharing = holding.sharing.as_ref().expect("held until dropped");
         let loads = std::sync::atomic::AtomicBool::new(false);
         let got = sharing.get_or_init(|| async {
             loads.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2538,6 +2565,22 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_cancelled_load_leaves_nothing_behind() {
+        let w = web_with(Mode::Auto, Fake::default());
+        let load = || {
+            let key = ("https://a.test/".to_owned(), Reader::Page(Extract::Auto));
+            let never = Box::pin(std::future::pending::<Result<Rendered>>());
+            tokio::time::timeout(Duration::from_millis(50), w.page(key, never))
+        };
+        // Alone, then with a call waiting on it, both cancelled.
+        assert!(load().await.is_err());
+        assert!(lock(&w.loading).is_empty());
+        let (a, b) = tokio::join!(load(), load());
+        assert!(a.is_err() && b.is_err());
+        assert!(lock(&w.loading).is_empty());
+    }
+
+    #[tokio::test]
     async fn a_page_still_loading_is_not_an_empty_result() {
         let amazon = ["amazon".to_owned()];
         let amazon = &amazon;
@@ -2551,10 +2594,13 @@ pub(crate) mod tests {
             got.markdown()
         };
         // Read before its results drew (a background tab can stall them): an empty main part,
-        // or nothing but its footer.
+        // or nothing but the page's header and footer, wherever they are marked as the page's,
+        // or what shows only without scripts.
         for shell in [
             "<main></main><div class=\"spinner\"></div>",
             "<footer><a href=\"/ajuda\">Ajuda</a> Amazon.com.br</footer>",
+            "<main><div role=banner>Loja</div><div id=r></div><p role=contentinfo>(c)</p></main>",
+            "<html><head><noscript>Ative o JavaScript</noscript></head><body><main></main></body>",
         ] {
             let e = error(shell).await;
             assert!(e.contains("may not have finished loading"), "{e}");
@@ -2569,6 +2615,10 @@ pub(crate) mod tests {
             "<main></main><p>Nenhum resultado para ssd.</p>",
             "<article></article><p>Mostrando 0 resultados</p>",
             "<form><p>Nenhum resultado.</p><select><option>Ordenar</option></select></form>",
+            "<div role=region><header>0 resultados para ssd</header></div>",
+            // A header in the main part is that part's, as ARIA has it, whatever it says: the
+            // page may say there are no results there.
+            "<main><header>Loja</header><div id=r></div><footer>(c)</footer></main>",
         ] {
             let e = error(none).await;
             assert!(e.contains("found nothing"), "{e}");
