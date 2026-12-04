@@ -1222,7 +1222,7 @@ fn puts_the_terminal_back_and_stops() {
 struct Terminal {
     /// The emulator's end: what is typed goes in.
     keys: std::fs::File,
-    /// The programs' end, kept for the terminal's modes.
+    /// The programs' end.
     programs: std::fs::File,
     /// What it showed so far.
     shown: std::sync::Arc<std::sync::Mutex<String>>,
@@ -1303,16 +1303,14 @@ impl Terminal {
         );
     }
 
-    /// Its input, output and local modes.
+    /// Its input, output and local modes, read through the emulator's end: once the session's
+    /// leader exits, macOS revokes the programs' end.
     fn modes(&self) -> (libc::tcflag_t, libc::tcflag_t, libc::tcflag_t) {
         use std::os::fd::AsRawFd;
         let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
         // SAFETY: tcgetattr fills `t`, checked before it is read.
         let t = unsafe {
-            assert_eq!(
-                libc::tcgetattr(self.programs.as_raw_fd(), t.as_mut_ptr()),
-                0
-            );
+            assert_eq!(libc::tcgetattr(self.keys.as_raw_fd(), t.as_mut_ptr()), 0);
             t.assume_init()
         };
         (t.c_iflag, t.c_oflag, t.c_lflag)
@@ -1329,11 +1327,12 @@ fn shell_line(cmd: &Command) -> String {
         .join(" ")
 }
 
-/// A shell with job control, as the user's, running `script` on `terminal`.
+/// A shell with job control, as the user's, running `script` on `terminal`. macOS's bash 3.2 turns
+/// off the `-m` given to a shell that isn't interactive, so the script turns it on.
 #[cfg(unix)]
 fn job_control_shell(terminal: &Terminal, script: &str) -> Child {
     let mut bash = Command::new("bash");
-    bash.args(["-m", "-c", script])
+    bash.args(["-c", &format!("set -m; {script}")])
         .env("SSOXY_NOTIFY", "never")
         .env("SSOXY_ASK", "never");
     terminal.start(bash)
@@ -1450,14 +1449,9 @@ fn in_the_background_ssoxy_shows_the_output_and_leaves_the_job_in_front_alone() 
     counter.args(["--exact", "counts_sigwinch", "--ignored", "--nocapture"]);
     let counter = shell_line(&counter);
     let script = format!(
-        r#"stty tostop; {ssoxy} </dev/null & echo "IN THE BACKGROUND $!"; {counter}; wait"#
+        r#"stty tostop; {ssoxy} </dev/null & echo "IN THE BACKGROUND $!"; SSOXY_TEST_COUNT_SIGWINCH=1 {counter}; wait"#
     );
-    let mut bash = Command::new("bash");
-    bash.args(["-m", "-c", &script])
-        .env("SSOXY_NOTIFY", "never")
-        .env("SSOXY_ASK", "never")
-        .env("SSOXY_TEST_COUNT_SIGWINCH", "1");
-    let mut shell = terminal.start(bash);
+    let mut shell = job_control_shell(&terminal, &script);
     // ssoxy follows the size once the command has started.
     terminal.wait_for("STARTED", &mut shell);
     terminal.wait_for("COUNTING", &mut shell);
