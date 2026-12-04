@@ -7,9 +7,9 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | Tool | What it does |
 |------|--------------|
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
-| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (`start_index` reads on). Products described on the page (schema.org) come with it. |
+| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (10,000 by default; `start_index` reads on). Products described on the page (schema.org) come with it. |
 | `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. |
-| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side: price, store, URL, rating, reviews, units sold, shipping, installments. |
+| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews. `detail: full` adds seller, units sold, shipping and installments. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 
 Every site it knows is a few lines of JSON, and you can add your own without writing code: see
