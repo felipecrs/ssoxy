@@ -102,6 +102,9 @@ pub struct Site {
     /// The separator before the decimals in its prices, `,` or `.`.
     #[serde(default)]
     pub decimal: Option<char>,
+    /// ` ` when its prices group thousands with a space, such as `1 099,00 €`.
+    #[serde(default)]
+    pub thousands: Option<char>,
     /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
     #[serde(default)]
     pub units: BTreeMap<String, u64>,
@@ -737,6 +740,9 @@ impl Site {
         {
             bail!("`currency` is an ISO 4217 code such as `BRL`, not {c:?}");
         }
+        if let Some(c) = self.thousands.filter(|&c| c != ' ') {
+            bail!("`thousands` is \" \" for prices such as `1 099,00 €`, not {c:?}");
+        }
         let paths = || self.redirects.iter().chain(&self.session_paths);
         // RFC 3986's path characters, as a URL carries them.
         let path = |p: &str| {
@@ -823,6 +829,7 @@ impl Site {
         dom::Style {
             currency: self.currency.as_deref(),
             decimal: self.decimal,
+            thousands: self.thousands,
             units: Some(&self.units),
         }
     }

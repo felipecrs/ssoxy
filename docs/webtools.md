@@ -12,7 +12,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews. `detail: full` adds seller, units sold, shipping and installments. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 
-A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool reads at most 100 results, products or offers from a page, and `fetch` and `search_site` list the first 10 of a page's schema.org products (and `search_site` of its listed results), saying how many there are.
+A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool keeps at most 100 results, products or offers from a page. `search` lists the first 10 results of the engine's results page that its `page` names, and `fetch` the first 10 products; each says how many the page had when it lists fewer. `search_site` lists 10 results or products per `page`, sliced from the site's results page that holds them, which it keeps for ten minutes so the next ten need no new load, and says where they stand (`Results 11–20 of 48`). A site without `paging`, or an OpenSearch template without `{startPage}`, has one results page: past it, the tools say there are no more results instead of showing it again.
 
 Every site it knows is a few lines of JSON, and you can add your own without writing code: see
 [Add a site](#add-a-site).
@@ -225,7 +225,7 @@ A site file looks like this:
 | `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name (each at most 64 characters; `add` shows both). |
 | `kind` | `search` (for `search`), `shop` (`search_products`), `cashback` or `site` (`search_site`). |
 | `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). |
-| `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). |
+| `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). Without it, the site has one results page. |
 | `wait` | A CSS selector that matches once results are on the page. |
 | `scroll` | Screens to scroll first, for pages that load more as they scroll. |
 | `items` | Each result: a CSS selector, or `{ "schema": "Product" }` for schema.org items. |
@@ -236,6 +236,7 @@ A site file looks like this:
 | `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else), and slashes alone (`"/"`) are refused: leave the key out for every path. Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
 | `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), written as `session_paths` are, matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
 | `currency`, `decimal` | For a `shop`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
+| `thousands` | For a `shop` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `default` | `false` to search it only when named. |
 
@@ -243,6 +244,12 @@ The fields each kind reads: `search` and `site` read `title`, `url` and `snippet
 come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`, `seller`,
 `rating`, `reviews`, `sold`, `shipping`, `installments` and `sponsored`; `cashback` reads
 `program` and `rate` per row and `store` from `page`.
+
+A `price` or `original_price` text may hold more than one amount: the first one wins, read next to
+its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). With a number
+on each side of the sign, the one in cents wins (`4,99 € 100 g` is 4,99). When the price is another,
+pick it with `matches`. A space ends a number unless the site sets `thousands`: then `1 099,00 €` is
+1.099,00, and so is a count right before a price (`Kit 2 199,00 €` reads 2.199,00).
 
 A field is a CSS selector under the result (`.` is the result itself), a path on JSON items
 (`offers.price`), an object with the keys below, or a list of these, where the first that finds a
