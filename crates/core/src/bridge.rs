@@ -1385,8 +1385,12 @@ mod tests {
         host.write_all(format!("{accepted}\n{call}\n").as_bytes())
             .await
             .unwrap();
-        for id in [2, 3] {
-            let again = answer_to_within(&mut answers, id, Duration::from_secs(30)).await;
+        // Both wait at once, so either may answer first.
+        let mut waiting = vec![json!(2), json!(3)];
+        while !waiting.is_empty() {
+            let pick = |v: &Value| waiting.contains(&v["id"]);
+            let again = skip_to(&mut answers, Duration::from_secs(30), pick).await.1;
+            waiting.retain(|id| *id != again["id"]);
             let result = &again["result"];
             assert_eq!(result["resultType"], "input_required", "{again}");
             assert_eq!(result["requestState"], sign_in::SIGN_IN_STATE, "{again}");
@@ -1558,14 +1562,6 @@ mod tests {
         id: u64,
     ) -> Value {
         next_where(answers, |v| v["id"] == id).await
-    }
-
-    async fn answer_to_within(
-        answers: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
-        id: u64,
-        wait: Duration,
-    ) -> Value {
-        skip_to(answers, wait, |v| v["id"] == id).await.1
     }
 
     /// A host that opens URLs (MCP's URL elicitation), signed out from the start: the bridge
