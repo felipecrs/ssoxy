@@ -7,9 +7,30 @@ name: e2e-windows-vm
 # TODO: this relies on GitHub's hosted Linux runners exposing /dev/kvm, which is undocumented and
 # "experimental, at your own risk", and x64-only (arm64 and macOS runners have no KVM). If GitHub
 # drops it, the `test -w /dev/kvm` gate below fails the job; move it to a self-hosted KVM runner then.
+#
+# Pull requests run this only when they touch the screen methods or the parts of core that drive
+# them on screen: takeover.rs (one method at a time, after the user agreed), ask.rs (that dialog)
+# and browser.rs (finding and launching the browser). Every push to master runs it for anything it
+# exercises, core and Cargo.lock included, so a core or dependency change that breaks it shows up
+# right after the merge rather than on its pull request. The trade-off: this run takes ~21 minutes,
+# longer than any other check, so on a pull request that changes only other core code it held every
+# review round for 5 to 10 minutes after ci had finished.
 on:
   pull_request:
-    # Each run rebuilds the ~7 GB Windows image, so gate to the code the read exercises, not every push.
+    paths:
+      - crates/core/src/takeover.rs
+      - crates/core/src/ask.rs
+      - crates/core/src/browser.rs
+      - crates/ui/**
+      - crates/capture/**
+      - e2e/**
+      - '!e2e/sso/**'
+      - .cargo/config.toml
+      - xtask/**
+      - .github/workflows/e2e-windows-vm.yml
+  push:
+    branches: [master]
+    # Each run rebuilds the ~7 GB Windows image, so not for changes the read can't see.
     paths:
       - crates/core/**
       - crates/ui/**
@@ -23,7 +44,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-# A new push to a pull request cancels its running run; each dispatch gets a group of its own.
+# A new push to a pull request cancels its running run; every other run gets a group of its own.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true

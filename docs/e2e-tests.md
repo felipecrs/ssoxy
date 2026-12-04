@@ -181,9 +181,20 @@ VM gets a real console session where the keystrokes land. A Windows runner cross
 binaries (so no Windows-automation crate has to compile for Linux); the Ubuntu job enables KVM, puts
 the VM's disk on the `/mnt` scratch mount (the runner's `/` is too small), and runs `mise run e2e`,
 which takes the prebuilt binaries through `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE_EXE` and
-`SSOXY_E2E_TEST_EXE`. It is gated to changes under `crates/ui/`, `crates/capture/`, `e2e/` and
-`xtask/`, plus manual dispatch, because each run rebuilds the Windows image. The KVM capability is undocumented and x64-only, so the job fails fast if `/dev/kvm` is
-missing.
+`SSOXY_E2E_TEST_EXE`. The KVM capability is undocumented and x64-only, so the job fails fast if
+`/dev/kvm` is missing.
+
+### When the screen-method workflows run
+
+The Windows VM, macOS and Wayland workflows run on a pull request only when it touches
+`crates/ui/`, `crates/capture/`, `e2e/` (not `e2e/sso/`), their own workflow file, or the three
+files of core that drive the methods on screen: `takeover.rs`, `ask.rs` and `browser.rs` (plus
+`xtask/` for the VM and Wayland, and `.cargo/config.toml` for the VM). After every merge to master
+they run again for any change they exercise, the rest of core and `Cargo.lock` included, so a core
+or dependency change that breaks them fails master's run right after the merge instead of its pull
+request. The VM run takes about 21 minutes, longer than any other check, and held every review round
+of a core pull request for 5 to 10 minutes after ci had finished. Each can also be started by hand
+(`gh workflow run e2e-windows-vm.yml --ref <branch>`) before merging a risky core change.
 
 ## macOS
 
@@ -197,8 +208,8 @@ accessibility tree. Neither binary gets a grant of its own: macOS attributes it 
 started it, the runner here and your terminal on your own Mac. The job makes sure Chrome is in
 `/Applications`, builds `ssoxy-ui` and `ssoxy-capture`, and runs `cargo test -p ssoxy-e2e` with
 `SSOXY_UI_BIN` and `SSOXY_CAPTURE_BIN` pointing at them (GitHub sets `CI`). If a case fails, it
-uploads a screenshot of the desktop. It runs only for changes under `crates/core/`, `crates/ui/`,
-`crates/capture/`, `e2e/`, `Cargo.lock` and its own workflow file.
+uploads a screenshot of the desktop. It runs for the changes
+[above](#when-the-screen-method-workflows-run).
 
 The capture's attach case cannot read other apps' window titles there, so it waits a fixed 10
 seconds for its own Chrome to load `/login`, checks that Chrome is still running, and prints the

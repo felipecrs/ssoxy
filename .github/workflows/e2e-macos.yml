@@ -9,8 +9,27 @@ name: e2e-macos
 # image grants Accessibility to the runner agent and /bin/bash in TCC
 # (actions/runner-images: images/macos/scripts/build/configure-tccdb-macos.sh), which is the grant
 # typing into Chrome and reading its window title and accessibility tree need.
+#
+# Pull requests run this only when they touch the screen methods or the parts of core that drive
+# them on screen: takeover.rs (one method at a time, after the user agreed), ask.rs (that dialog)
+# and browser.rs (finding and launching the browser). Every push to master runs it for anything it
+# exercises, core and Cargo.lock included, so a core or dependency change that breaks it shows up
+# right after the merge rather than on its pull request. The trade-off: this run finishes before ci
+# does, so it never held a review round; gating it the same way as the Windows VM's keeps the three
+# screen-method workflows in step and spares unrelated pull requests their runners and flakes.
 on:
   pull_request:
+    paths:
+      - crates/core/src/takeover.rs
+      - crates/core/src/ask.rs
+      - crates/core/src/browser.rs
+      - crates/ui/**
+      - crates/capture/**
+      - e2e/**
+      - '!e2e/sso/**'
+      - .github/workflows/e2e-macos.yml
+  push:
+    branches: [master]
     paths:
       - crates/core/**
       - crates/ui/**
@@ -22,7 +41,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-# A new push to a pull request cancels its running run; each dispatch gets a group of its own.
+# A new push to a pull request cancels its running run; every other run gets a group of its own.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
