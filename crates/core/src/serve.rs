@@ -1283,7 +1283,9 @@ async fn fetch_client(id: &str) -> Result<(Client, Duration), String> {
             && u.password().is_none()
     });
     let url = url.ok_or("the client_id must be an https URL with a path")?;
-    let addrs = public_addrs(&url).await?;
+    let private = "the client's metadata document is on a local or private address, which ssoxy \
+                   does not fetch from";
+    let addrs = public_addrs(&url).await.ok_or(private)?;
     let mut client = http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10));
@@ -1308,10 +1310,11 @@ async fn fetch_client(id: &str) -> Result<(Client, Duration), String> {
     Ok((described(id, &doc)?, keep))
 }
 
-/// The addresses `url`'s host has here, refused if any is not public: a metadata document is never
-/// fetched from loopback, a private network or another special-use address (CIMD §10.7). None is
-/// fine: only a proxy can reach such a host then, and it resolves the name itself.
-async fn public_addrs(url: &Url) -> Result<Vec<SocketAddr>, String> {
+/// The addresses `url`'s host has here, `None` if any is not public: a metadata document is never
+/// fetched from loopback, a private network or another special-use address (CIMD §10.7), and
+/// {proxy} passes nothing on to one. None at all is fine: only a proxy can reach such a host then,
+/// and it resolves the name itself.
+pub(crate) async fn public_addrs(url: &Url) -> Option<Vec<SocketAddr>> {
     let port = url.port_or_known_default().unwrap_or(443);
     let addrs: Vec<SocketAddr> = match url.host() {
         Some(Host::Domain(name)) => tokio::net::lookup_host((name, port))
@@ -1322,12 +1325,7 @@ async fn public_addrs(url: &Url) -> Result<Vec<SocketAddr>, String> {
         Some(Host::Ipv6(ip)) => vec![(ip, port).into()],
         None => Vec::new(),
     };
-    if addrs.iter().any(|a| !public(a.ip())) {
-        let why = "the client's metadata document is on a local or private address, which ssoxy \
-                   does not fetch from";
-        return Err(why.into());
-    }
-    Ok(addrs)
+    addrs.iter().all(|a| public(a.ip())).then_some(addrs)
 }
 
 /// Whether `ip` is a public unicast address: none of RFC 6890's special-use ranges, nor one that

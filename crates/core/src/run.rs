@@ -253,7 +253,13 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     // Listen before the child exists: a signal that lands right after the spawn would otherwise
     // kill ssoxy with its default action and leave the child running.
     let mut shutdown = Shutdown::listen()?;
-    let mut cmd = build_child(&args, &local_url, &secret);
+    let (own, _) = split_typed(&args);
+    let wants_ca = own
+        .iter()
+        .chain(args.env.iter().map(|(_, v)| v))
+        .any(|v| v.contains(CA));
+    let ca = wants_ca.then(|| proxy.ca_file()).transpose()?;
+    let mut cmd = build_child(&args, &local_url, &secret, ca.as_ref().map(|f| f.path()));
     // What the command prints, logs or answers names the site, not ssoxy's local address.
     let mut relay = rewrite::relay(&args, &local_url, &mut cmd);
     #[cfg(unix)]
@@ -528,7 +534,11 @@ pub(crate) const URL: &str = "{url}";
 /// The placeholder for ssoxy as the command's HTTP proxy, `http://ssoxy:<secret>@127.0.0.1:<port>`,
 /// in --env values only, since it holds the secret: for `HTTP_PROXY`, so a command that can't add a
 /// header sends the secret in `Proxy-Authorization` and keeps `Authorization` for its own.
-const PROXY: &str = "{proxy}";
+pub(crate) const PROXY: &str = "{proxy}";
+
+/// The placeholder for the path of a PEM file with the per-run CA that signs the site's certificate
+/// when the command reaches it over HTTPS through {proxy}, as in `NODE_EXTRA_CA_CERTS={ca}`.
+pub(crate) const CA: &str = "{ca}";
 
 /// The --seed-cookie test hook as a [`CookieSource`]: host-scope each `name=value` to the target.
 struct SeedSource(Vec<String>);
@@ -539,6 +549,10 @@ impl CookieSource for SeedSource {
             profile: "seed cookies".to_string(),
             cookies: parse_seed_cookies(&self.0, target),
         })
+    }
+
+    fn reads_silently(&self) -> bool {
+        true
     }
 }
 
@@ -562,11 +576,17 @@ fn parse_seed_cookies(specs: &[String], target: &Url) -> Vec<Cookie> {
         .collect()
 }
 
-fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process::Command {
+fn build_child(
+    args: &RunArgs,
+    local_url: &str,
+    secret: &str,
+    ca: Option<&std::path::Path>,
+) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(&args.command[0]);
     let (own, typed) = split_typed(args);
+    let ca = ca.map(|p| p.to_string_lossy()).unwrap_or_default();
     for arg in own {
-        cmd.arg(arg.replace(URL, local_url));
+        cmd.arg(arg.replace(URL, local_url).replace(CA, &ca));
     }
     cmd.args(typed);
     let proxy = local_url.replacen("://", &format!("://ssoxy:{secret}@"), 1);
@@ -574,11 +594,12 @@ fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process:
         v.replace(PROXY, &proxy)
             .replace(URL, local_url)
             .replace(TOKEN, secret)
+            .replace(CA, &ca)
     };
     for (k, v) in &args.env {
         cmd.env(k, fill(v));
     }
-    for (k, v) in mirrored_http_proxy(&args.env) {
+    for (k, v) in mirrored_proxies(&args.env) {
         cmd.env(k, fill(v));
     }
     for (k, v) in loopback_no_proxy(|name| child_var(args, name)) {
@@ -609,23 +630,24 @@ fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process:
 }
 
 /// `HTTP_PROXY` and `http_proxy`, for each spelling no --env sets, when an --env `http_proxy` in
-/// any case has {proxy}. curl, Python and Node.js prefer the lowercase name and Go the uppercase
-/// one, so a {proxy} in one spelling would hand the command's requests, its own credentials
-/// included, to a proxy it inherits in the other. Nothing on Windows, which has one variable
-/// whatever the case.
-fn mirrored_http_proxy(env: &[(String, String)]) -> Vec<(&'static str, &str)> {
+/// any case has {proxy}, and the same for `https_proxy`. curl, Python and Node.js prefer the
+/// lowercase name and Go the uppercase one, so a {proxy} in one spelling would hand the command's
+/// requests, its own credentials included, to a proxy it inherits in the other. Nothing on
+/// Windows, which has one variable whatever the case.
+fn mirrored_proxies(env: &[(String, String)]) -> Vec<(&'static str, &str)> {
     let same = |k: &str, name: &str| k == name || (cfg!(windows) && k.eq_ignore_ascii_case(name));
-    let Some((_, value)) = env
-        .iter()
-        .rev()
-        .find(|(k, v)| k.eq_ignore_ascii_case("http_proxy") && v.contains(PROXY))
-    else {
-        return Vec::new();
-    };
-    ["HTTP_PROXY", "http_proxy"]
+    [["HTTP_PROXY", "http_proxy"], ["HTTPS_PROXY", "https_proxy"]]
         .into_iter()
-        .filter(|&name| !env.iter().any(|(k, _)| same(k, name)))
-        .map(|name| (name, value.as_str()))
+        .flat_map(|names| {
+            let value = env
+                .iter()
+                .rev()
+                .find(|(k, v)| k.eq_ignore_ascii_case(names[1]) && v.contains(PROXY));
+            names
+                .into_iter()
+                .filter(|&name| !env.iter().any(|(k, _)| same(k, name)))
+                .filter_map(move |name| Some((name, value?.1.as_str())))
+        })
         .collect()
 }
 
@@ -783,6 +805,24 @@ mod tests {
             .run
     }
 
+    /// `{ca}` becomes the CA file's path, in the arguments and --env values.
+    #[test]
+    fn the_ca_placeholder_names_the_file() {
+        let args = run_args(&[
+            "https://app.test",
+            "--env",
+            "C={ca}",
+            "--",
+            "x",
+            "--cacert={ca}",
+        ]);
+        let cmd = build_child(&args, "http://127.0.0.1:1", "s", Some("/t/ca.pem".as_ref()));
+        let env = cmd.as_std().get_envs().find(|(k, _)| *k == "C");
+        assert_eq!(env.and_then(|(_, v)| v).unwrap(), "/t/ca.pem");
+        let arg: Vec<_> = cmd.as_std().get_args().collect();
+        assert_eq!(arg, ["--cacert=/t/ca.pem"]);
+    }
+
     /// Replaces only the placeholders: the site's own URL is left alone, and the token goes into
     /// --env values only, since the command's arguments are visible to every user.
     #[test]
@@ -804,7 +844,7 @@ mod tests {
             "{token}",
             "{proxy}",
         ]);
-        let cmd = build_child(&args, "http://127.0.0.1:1", "s3cret");
+        let cmd = build_child(&args, "http://127.0.0.1:1", "s3cret", None);
         let env = |name: &str| {
             let v = cmd.as_std().get_envs().find(|(k, _)| *k == name);
             v.and_then(|(_, v)| Some(v?.to_str()?.to_owned()))
@@ -881,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn a_proxy_in_one_http_proxy_spelling_goes_in_both() {
+    fn a_proxy_in_one_spelling_goes_in_both() {
         use clap::Parser;
         #[derive(Parser)]
         struct Cli {
@@ -895,7 +935,7 @@ mod tests {
                 .chain(flags)
                 .chain(["--", "x"]);
             let cli = Cli::try_parse_from(argv).unwrap();
-            let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s");
+            let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s", None);
             let envs = cmd.as_std().get_envs();
             envs.filter_map(|(k, v)| Some((k.to_str()?.into(), v?.to_str()?.into())))
                 .collect()
@@ -909,12 +949,17 @@ mod tests {
                 .map(|(_, v)| v.clone())
         };
         let proxy = "http://ssoxy:s@127.0.0.1:1";
-        for given in ["HTTP_PROXY", "http_proxy"] {
-            let envs = child(&[&format!("{given}={{proxy}}")]);
-            for name in ["HTTP_PROXY", "http_proxy"] {
-                assert_eq!(get(&envs, name).as_deref(), Some(proxy), "{given}: {name}");
+        for names in [["HTTP_PROXY", "http_proxy"], ["HTTPS_PROXY", "https_proxy"]] {
+            for given in names {
+                let envs = child(&[&format!("{given}={{proxy}}")]);
+                for name in names {
+                    assert_eq!(get(&envs, name).as_deref(), Some(proxy), "{given}: {name}");
+                }
             }
         }
+        // One scheme's proxy is not the other's.
+        let envs = child(&["https_proxy={proxy}"]);
+        assert_eq!(get(&envs, "http_proxy"), None);
         if cfg!(not(windows)) {
             // The other spelling set by --env too stays as given.
             let envs = child(&["HTTP_PROXY={proxy}", "http_proxy=http://corp:3128"]);
@@ -952,7 +997,7 @@ mod tests {
             "x",
         ])
         .unwrap();
-        let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s");
+        let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s", None);
         // Windows keeps one variable whatever the case, so look it up the way it does.
         let no_proxy = cmd
             .as_std()

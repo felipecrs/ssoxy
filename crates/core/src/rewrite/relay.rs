@@ -194,13 +194,9 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
             Err(e) => untouched("stderr", &e),
         }
     }
-    if args.mcp {
-        // Back to the address the command was given: {url}'s, or {proxy}'s site name.
-        let mut uses_url = args.command.iter().chain(args.env.iter().map(|(_, v)| v));
-        let back = match uses_url.any(|s| s.contains(crate::run::URL)) {
-            true => local.to_owned(),
-            false => FORWARD.to_owned(),
-        };
+    if args.mcp
+        && let Some(back) = back_to(args, local)
+    {
         match std::io::pipe() {
             Ok((from, to)) => {
                 cmd.stdin(from);
@@ -211,6 +207,27 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
         }
     }
     relay
+}
+
+/// Where the site's URLs in what an MCP host sends go back to: the address the command was given,
+/// {url}'s or {proxy}'s site name. Nowhere when it has {ca} or {proxy} as its HTTPS proxy: it then
+/// reaches the site at its own URL, through the tunnel.
+fn back_to(args: &RunArgs, local: &str) -> Option<String> {
+    let uses = |p| {
+        let mut all = args.command.iter().chain(args.env.iter().map(|(_, v)| v));
+        all.any(|s| s.contains(p))
+    };
+    let https_proxy = args
+        .env
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("https_proxy") && v.contains(crate::run::PROXY));
+    if https_proxy || uses(crate::run::CA) {
+        return None;
+    }
+    Some(match uses(crate::run::URL) {
+        true => local.to_owned(),
+        false => FORWARD.to_owned(),
+    })
 }
 
 fn untouched(stream: &str, e: &std::io::Error) {
@@ -1062,6 +1079,35 @@ mod tests {
         let mut got = Vec::new();
         to_server(input.as_bytes(), &mut got, &back);
         String::from_utf8(got).unwrap()
+    }
+
+    #[test]
+    fn through_the_tunnel_the_site_s_urls_go_back_as_they_are() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: crate::config::RunArgs,
+        }
+        let back = |argv: &[&str]| {
+            let all = ["t", "https://app.test", "--mcp"].iter().chain(argv);
+            super::back_to(&Cli::try_parse_from(all).unwrap().run, "http://127.0.0.1:5")
+        };
+        let local = Some("http://127.0.0.1:5".to_string());
+        assert_eq!(back(&["--env", "U={url}", "--", "x"]), local);
+        assert_eq!(back(&["--", "x", "{url}"]), local);
+        let forward = Some("http://ssoxy.invalid".to_string());
+        assert_eq!(back(&["--env", "HTTP_PROXY={proxy}", "--", "x"]), forward);
+        assert_eq!(
+            back(&["--env", "HTTPS_PROXY={proxy}", "--env", "C={ca}", "--", "x"]),
+            None
+        );
+        // Scrapy needs no {ca}, and Windows' curl takes it only in its arguments.
+        assert_eq!(back(&["--env", "https_proxy={proxy}", "--", "x"]), None);
+        assert_eq!(
+            back(&["--env", "P={proxy}", "--", "x", "--ca", "{ca}"]),
+            None
+        );
     }
 
     /// The host's messages, a line each, the last one too, name the site's URLs back as the

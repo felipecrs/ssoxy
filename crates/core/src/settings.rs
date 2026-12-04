@@ -124,9 +124,11 @@ pub struct Site {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devtools: Option<Choice<DevtoolsMode>>,
     /// Variables for the command, as `--env KEY=VALUE` sets them, with its placeholders: `{token}`
-    /// the per-run secret, `{url}` the local proxy's origin, and `{proxy}` ssoxy as the command's
-    /// HTTP proxy, for a command that reaches the site at `http://ssoxy.invalid`. Keep the
-    /// command's own token out of this file: the command reads it from its config or environment.
+    /// the per-run secret, `{url}` the local proxy's origin, `{proxy}` ssoxy as the command's
+    /// proxy, for a command that reaches the site at `http://ssoxy.invalid` or, as its HTTPS
+    /// proxy, at the site's own https:// URL, and `{ca}` the path of the certificate of the CA that
+    /// ssoxy makes for the run, for that command to trust. Keep the command's own token out of this
+    /// file: the command reads it from its config or environment.
     #[serde(
         default,
         deserialize_with = "env",

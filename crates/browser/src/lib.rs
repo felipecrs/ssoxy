@@ -52,6 +52,11 @@ impl BrowserUpstream {
 }
 
 impl Upstream for BrowserUpstream {
+    /// Every request goes through the live browser, so there is nothing to read again.
+    fn reads_silently(&self) -> bool {
+        true
+    }
+
     async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
         let url = format!("{}{}", self.target_origin, req.path_and_query);
         // The browser sets its own Origin, Referer and Host from the tab; the values core added

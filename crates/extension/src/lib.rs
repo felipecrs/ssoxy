@@ -39,6 +39,11 @@ impl CookieSource for ExtensionSource {
     fn load(&self, target: &Url) -> Result<Found> {
         load_for(target)
     }
+
+    /// The running browser's extension answers with `chrome.cookies.getAll`, which shows nothing.
+    fn reads_silently(&self) -> bool {
+        true
+    }
 }
 
 /// Frames `msg` as one native messaging message.

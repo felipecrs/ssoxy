@@ -470,6 +470,10 @@ What ssoxy doesn't do:
   common on company Macs. If the company configures the proxy only with a script, ask IT for the
   proxy's address and the hosts that skip it, or read them from the script, and set `HTTPS_PROXY`
   and `NO_PROXY`.
+- A `CONNECT` through `{proxy}` to a host other than the site
+  ([docs/scrapers.md](scrapers.md)). ssoxy dials those hosts directly, past the company proxy, so
+  they fail with `502` where only the proxy reaches the internet. A command that needs them reaches
+  them in a run without `{proxy}`.
 - NTLM or Kerberos sign-in to the proxy. A proxy that wants a user name and password in plain
   `Basic` takes them in the variable (`http://user:password@proxy:8080`). For Windows sign-in, run a
   local proxy that does it, such as [Px](https://github.com/genotrance/px), and point
