@@ -1678,6 +1678,57 @@ fn ctrl_c_on_a_terminal_of_its_own_stops_the_script_that_runs_ssoxy() {
     assert!(!terminal.shown().contains("SCRIPT WENT ON"));
 }
 
+/// Returns the moment ssoxy makes `terminal` raw, which it does before it starts the command;
+/// past 10 s, kills `leader` and fails the test.
+#[cfg(unix)]
+fn as_it_turns_raw(terminal: &Terminal, leader: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while terminal.modes().2 & libc::ISIG != 0 {
+        if Instant::now() > deadline {
+            let _ = leader.kill();
+            panic!("the terminal didn't turn raw: {:?}", terminal.shown());
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// A Ctrl-C typed as ssoxy starts the command on a terminal of its own reaches the command: ssoxy
+/// passes on the keys only once the command runs there. Before, a Ctrl-C passed on while the
+/// command's process looked for `sleep` on the PATH, still with ssoxy's SIGINT handler, was lost.
+/// A long PATH makes that look take a while.
+#[cfg(unix)]
+#[test]
+fn a_ctrl_c_typed_as_the_command_starts_reaches_it() {
+    use std::os::unix::process::ExitStatusExt;
+    let up = common::start();
+    let mut terminal = Terminal::new();
+    let mut ssoxy = run_command(&up, &["sleep", "30"]);
+    let path = std::env::var("PATH").unwrap();
+    let missing = (0..10_000).map(|n| format!("/n/{n}"));
+    ssoxy.env("PATH", missing.chain([path]).collect::<Vec<_>>().join(":"));
+    let mut ssoxy = terminal.start(ssoxy);
+    as_it_turns_raw(&terminal, &mut ssoxy);
+    terminal.type_keys(b"\x03");
+    let (status, _) = exits_within_10s(&mut ssoxy, terminal.after("Ctrl-C"));
+    assert_eq!(status.signal(), Some(libc::SIGINT), "{status}");
+}
+
+/// A resize as ssoxy starts the command on a terminal of its own reaches the command's terminal,
+/// though it may land before ssoxy listens for resizes.
+#[cfg(unix)]
+#[test]
+fn a_resize_as_the_command_starts_reaches_its_terminal() {
+    let up = common::start();
+    let terminal = Terminal::new();
+    terminal.resize(24, 80);
+    let script = r#"until [ "$(stty size)" = "50 132" ]; do sleep 0.05; done; echo RESIZED"#;
+    let mut ssoxy = terminal.start(run_command(&up, &["sh", "-c", script]));
+    as_it_turns_raw(&terminal, &mut ssoxy);
+    terminal.resize(50, 132);
+    terminal.wait_for("RESIZED", &mut ssoxy);
+    let _ = exits_within_10s(&mut ssoxy, "the command's exit");
+}
+
 /// ssoxy in the background of a terminal, its output on it: under `stty tostop` the command's
 /// output still shows, and when ssoxy finds the terminal resized, as on a SIGCONT, it tells its own
 /// job, not the job in front.
