@@ -47,21 +47,37 @@ fn installation_mode(entry: Option<&Map<String, Value>>) -> Option<&str> {
     entry?.get("installation_mode")?.as_str()
 }
 
-/// The default for extensions without a setting of their own, when that is to block them: the
-/// legacy blocklist's `*`, or `CloudExtensionRequestEnabled`, which has users request each
-/// extension; `ExtensionSettings`' `*` entry overrides both
-/// ([`ExtensionManagement::Refresh`](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/extension_management.cc)).
-fn default_block(p: &Policies, star: Option<&Map<String, Value>>) -> Option<String> {
+/// Why extensions without a setting of their own are blocked, if they are, and whether that is
+/// `CloudExtensionRequestEnabled`, which has users request each extension and IT approve it where
+/// ssoxy can't see. A copy from a store first takes the `ExtensionSettings` entry for its update URL
+/// `url`, `update_url:<url>`, then the `*` entry, which overrides the legacy blocklist's `*` and
+/// `CloudExtensionRequestEnabled`
+/// ([`GetConfiguredInstallationMode` and `Refresh`](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/extension_management.cc)).
+fn default_block(
+    p: &Policies,
+    url: Option<&str>,
+    star: Option<&Map<String, Value>>,
+) -> Option<(String, bool)> {
+    let set = |scope: &str, m: &str| {
+        format!("ExtensionSettings sets \"installation_mode\": \"{m}\" for \"{scope}\"")
+    };
+    if let Some(scope) = url.map(|u| format!("update_url:{u}")) {
+        let all = p.dict("ExtensionSettings").unwrap_or_default();
+        match installation_mode(all.get(&scope).and_then(Value::as_object)) {
+            Some(m @ ("blocked" | "removed")) => return Some((set(&scope, m), false)),
+            Some("allowed") => return None,
+            // An update URL's entry can't install extensions: Chromium ignores one that tries.
+            _ => {}
+        }
+    }
     match installation_mode(star) {
-        Some(m @ ("blocked" | "removed")) => Some(format!(
-            "ExtensionSettings sets \"installation_mode\": \"{m}\" for \"*\""
-        )),
+        Some(m @ ("blocked" | "removed")) => Some((set("*", m), false)),
         Some(_) => None,
         None if p.list("ExtensionInstallBlocklist").contains(&"*") => {
-            Some("ExtensionInstallBlocklist contains \"*\"".to_owned())
+            Some(("ExtensionInstallBlocklist contains \"*\"".to_owned(), false))
         }
         None => (p.bool("CloudExtensionRequestEnabled") == Some(true))
-            .then(|| "CloudExtensionRequestEnabled is true".to_owned()),
+            .then(|| ("CloudExtensionRequestEnabled is true".to_owned(), true)),
     }
 }
 
@@ -114,55 +130,71 @@ fn field<'a>(
         .collect()
 }
 
-/// What `browser`'s policies block for the extension `id`, one sentence each, naming the policy and
-/// the change that would allow it. `store` is the extension's page in the store the browser has it
-/// from, `None` when it is loaded unpacked. `entry` says whether `install` just wrote an entry for
-/// the browser to add it from there. `system_host` says whether a machine-wide host is registered.
+/// What `browser`'s policies say about the extension `id`, one sentence each, naming the policy and
+/// the change that would allow it.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Problems {
+    /// What they block.
+    pub(crate) sure: Vec<String>,
+    /// What they block unless IT allowed it where ssoxy can't see.
+    pub(crate) maybe: Vec<String>,
+}
+
+/// What `browser`'s policies block for the extension `id`. `store` is the extension's page in the
+/// store the browser has it from and the update URL that store gives it, `None` when it is loaded
+/// unpacked. `entry` says whether `install` just wrote an entry for the browser to add it from
+/// there. `system_host` says whether a machine-wide host is registered.
 pub(crate) fn problems(
     p: &Policies,
     browser: &str,
     system_host: bool,
     id: &str,
-    store: Option<&str>,
+    store: Option<(&str, &str)>,
     entry: bool,
-) -> Vec<String> {
-    let mut out = Vec::new();
+) -> Problems {
+    let mut out = Problems::default();
     let (ours, star) = settings(p, id);
     let mode = own_mode(p, ours.as_ref(), id);
     if let Some(Mode::Blocked(why)) = &mode {
-        out.push(format!(
+        out.sure.push(format!(
             "{browser}'s policy blocks the ssoxy extension ({why}). IT can allow it by putting \
              {id} on ExtensionInstallAllowlist and off ExtensionInstallBlocklist, or setting its \
              \"installation_mode\" to \"allowed\" in ExtensionSettings."
         ));
     }
     let forced = mode == Some(Mode::Forced);
-    let blocked_by_default = default_block(p, star.as_ref()).filter(|_| !forced);
+    let url = store.map(|(_, url)| url);
+    let blocked_by_default = default_block(p, url, star.as_ref()).filter(|_| !forced);
     match (blocked_by_default, store) {
         // Chromium refuses every unpacked load when extensions are blocked by default, allowlisted
         // or not: it cannot know the ID before loading
         // (https://chromium.googlesource.com/chromium/src/+/main/extensions/browser/unpacked_installer.cc).
-        (Some(why), None) => out.push(format!(
+        (Some((why, _)), None) => out.sure.push(format!(
             "{browser}'s policy blocks extensions by default ({why}), and then {browser} loads no \
              unpacked extension, even one on ExtensionInstallAllowlist. Only a packed copy that IT \
              force-installs would load; see {DOC}."
         )),
-        (Some(why), Some(_)) if mode.is_none() => out.push(format!(
+        (Some((why, false)), Some(_)) if mode.is_none() => out.sure.push(format!(
             "{browser}'s policy blocks extensions by default ({why}). IT can allow the ssoxy \
              extension by putting {id} on ExtensionInstallAllowlist, or setting its \
              \"installation_mode\" to \"allowed\" in ExtensionSettings."
+        )),
+        (Some((why, true)), Some(_)) if mode.is_none() => out.maybe.push(format!(
+            "{browser}'s policy has users request each extension ({why}), so the ssoxy extension \
+             works only once IT approves the request, which ssoxy can't check. IT can also put \
+             {id} on ExtensionInstallAllowlist."
         )),
         _ => {}
     }
     // The browser reads no registry key or External Extensions folder under this policy
     // (`ExternalProviderImpl::CreateExternalProviders` in
     // https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/external_provider_impl.cc).
-    if let Some(page) = store
+    if let Some((page, _)) = store
         && entry
         && !forced
         && p.bool("BlockExternalExtensions") == Some(true)
     {
-        out.push(format!(
+        out.sure.push(format!(
             "{browser}'s policy keeps other programs from adding extensions \
              (BlockExternalExtensions), so ssoxy can't have {browser} add its extension. Add it \
              from {page} instead."
@@ -181,7 +213,7 @@ pub(crate) fn problems(
             Some((p.list("ExtensionAllowedTypes"), "ExtensionAllowedTypes"))
         });
     if let Some((types, from)) = types.filter(|(t, _)| !t.contains(&"extension")) {
-        out.push(format!(
+        out.sure.push(format!(
             "{browser}'s policy allows only these kinds of extension: {} ({from}). IT can add \
              \"extension\".",
             types.join(", ")
@@ -192,7 +224,7 @@ pub(crate) fn problems(
         .filter(|b| permissions().iter().any(|p| p == b))
         .collect();
     if !blocked.is_empty() {
-        out.push(format!(
+        out.sure.push(format!(
             "{browser}'s policy blocks the {} permission the ssoxy extension needs \
              (blocked_permissions in ExtensionSettings). IT can give {id} an ExtensionSettings \
              entry of its own without them.",
@@ -203,7 +235,7 @@ pub(crate) fn problems(
         && store.is_none()
         && let Some(why) = developer_mode_off(p)
     {
-        out.push(format!(
+        out.sure.push(format!(
             "{browser}'s policy turns off Developer mode ({why}), which loading the extension \
              unpacked needs, and {browser} disables an unpacked extension already loaded. IT can \
              set ExtensionDeveloperModeSettings to 0, which allows Developer mode without \
@@ -218,14 +250,14 @@ pub(crate) fn problems(
         } else {
             HOST_NAME
         };
-        out.push(format!(
+        out.sure.push(format!(
             "{browser}'s policy blocks native messaging hosts (NativeMessagingBlocklist contains \
              {which}), which the extension talks to ssoxy through. IT can add {HOST_NAME} to \
              NativeMessagingAllowlist."
         ));
     }
     if p.bool("NativeMessagingUserLevelHosts") == Some(false) && !system_host {
-        out.push(format!(
+        out.sure.push(format!(
             "{browser}'s policy allows only native messaging hosts registered for the whole \
              machine (NativeMessagingUserLevelHosts is false), and ssoxy's is registered for this \
              user. An administrator can register it machine-wide with `ssoxy-extension install \
@@ -309,7 +341,7 @@ mod tests {
     use serde_json::json;
 
     fn unpacked(p: &Policies, system_host: bool) -> Vec<String> {
-        problems(p, "Chrome", system_host, EXTENSION_ID, None, false)
+        problems(p, "Chrome", system_host, EXTENSION_ID, None, false).sure
     }
 
     fn blocked_host_of(p: &Policies, host: &str) -> Option<String> {
@@ -363,12 +395,12 @@ mod tests {
         assert!(unpacked(&policies(lifted), false).is_empty());
     }
 
+    const STORE: Option<(&str, &str)> =
+        Some(("https://store.example/x", "https://store.example/crx"));
+
     #[test]
     fn from_the_store_the_allowlist_gets_past_a_default_block() {
-        let store = |p: Value| {
-            let page = Some("https://store.example/x");
-            problems(&policies(p), "Chrome", false, "storeid", page, true)
-        };
+        let store = |p: Value| problems(&policies(p), "Chrome", false, "storeid", STORE, true).sure;
         let blocked = store(json!({"ExtensionInstallBlocklist": ["*"]}));
         assert!(
             blocked[0].contains("putting storeid on ExtensionInstallAllowlist"),
@@ -389,9 +421,55 @@ mod tests {
         assert!(store(json!({"ExtensionInstallBlocklist": [EXTENSION_ID]})).is_empty());
         assert!(unpacked(&policies(json!({"BlockExternalExtensions": true})), false).is_empty());
         // Without an entry, as when the store copy is already there, the policy doesn't matter.
-        let page = Some("https://store.example/x");
         let external = policies(json!({"BlockExternalExtensions": true}));
-        assert!(problems(&external, "Chrome", false, "storeid", page, false).is_empty());
+        let none = problems(&external, "Chrome", false, "storeid", STORE, false);
+        assert_eq!(none, Problems::default());
+    }
+
+    #[test]
+    fn the_store_s_update_url_entry_comes_between_the_id_s_and_the_default() {
+        let store = |p: Value| problems(&policies(p), "Chrome", false, "storeid", STORE, true);
+        let allowed = json!({"ExtensionSettings": {
+            "*": {"installation_mode": "blocked"},
+            "update_url:https://store.example/crx": {"installation_mode": "allowed"},
+        }});
+        assert_eq!(store(allowed.clone()), Problems::default());
+        // An unpacked copy has no update URL, so the entry doesn't reach it.
+        assert!(unpacked(&policies(allowed), false)[0].contains("loads no unpacked extension"));
+        let blocked = store(json!({"ExtensionSettings": {
+            "update_url:https://store.example/crx": {"installation_mode": "blocked"},
+        }}));
+        assert!(
+            blocked.sure[0].contains("\"blocked\" for \"update_url:https://store.example/crx\""),
+            "{blocked:?}"
+        );
+        // The ID's own setting wins over the update URL's.
+        let own = json!({
+            "ExtensionInstallAllowlist": ["storeid"],
+            "ExtensionSettings": {
+                "update_url:https://store.example/crx": {"installation_mode": "blocked"},
+            },
+        });
+        assert_eq!(store(own), Problems::default());
+        // An update URL entry may not install extensions, so Chromium ignores it.
+        let forced = json!({"ExtensionSettings": {
+            "*": {"installation_mode": "blocked"},
+            "update_url:https://store.example/crx": {"installation_mode": "force_installed"},
+        }});
+        assert!(store(forced).sure[0].contains("for \"*\""));
+    }
+
+    #[test]
+    fn requested_extensions_may_be_approved_where_ssoxy_can_t_see() {
+        let p = policies(json!({"CloudExtensionRequestEnabled": true}));
+        let found = problems(&p, "Chrome", false, "storeid", STORE, false);
+        assert!(found.sure.is_empty(), "{found:?}");
+        assert!(
+            found.maybe[0].contains("once IT approves the request"),
+            "{found:?}"
+        );
+        // Unpacked, the request policy blocks it like any default block.
+        assert!(!unpacked(&p, false).is_empty());
     }
 
     #[test]

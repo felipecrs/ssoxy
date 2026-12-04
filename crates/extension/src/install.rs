@@ -190,26 +190,20 @@ impl HostBrowser {
         format!(r"Software\{vendor}\NativeMessagingHosts\{HOST_NAME}")
     }
 
-    /// The browser's policies that stop the extension from working, one sentence each: the copy
-    /// from its store, by its ID `store_id`, or the unpacked one when `None`. `entry` says whether
-    /// `install` just wrote an entry for the browser to add it from its store.
+    /// The browser's policies that stop the extension from working: the copy from its store, by
+    /// its ID `store_id`, or the unpacked one when `None`. `entry` says whether `install` just
+    /// wrote an entry for the browser to add it from its store.
     pub(crate) fn policy_problems(
         self,
         policies: &Policies,
         store_id: Option<&str>,
         entry: bool,
-    ) -> Vec<String> {
+    ) -> policy::Problems {
         let system = self.manifest_path(true).is_ok_and(|p| p.exists());
         let page = store_id.map(|id| self.store_page(id));
+        let store = page.as_deref().map(|page| (page, self.update_url()));
         let id = store_id.unwrap_or(EXTENSION_ID);
-        policy::problems(
-            policies,
-            self.kind().name(),
-            system,
-            id,
-            page.as_deref(),
-            entry,
-        )
+        policy::problems(policies, self.kind().name(), system, id, store, entry)
     }
 
     /// The browser's policy files ssoxy found but couldn't read, said as a sentence.
@@ -544,12 +538,13 @@ pub fn install(args: InstallArgs) -> Result<u8> {
     }
     let policies = Policies::read(args.browser.kind());
     let problems = args.browser.policy_problems(&policies, store_id, entry);
-    if !problems.is_empty() {
+    if problems != policy::Problems::default() {
         println!(
-            "\nYour organization's policies for {} stop this from working:",
-            args.browser.kind().name()
+            "\nYour organization's policies for {} {}stop this from working:",
+            args.browser.kind().name(),
+            if problems.sure.is_empty() { "may " } else { "" }
         );
-        for p in problems {
+        for p in problems.sure.iter().chain(&problems.maybe) {
             println!("- {p}");
         }
         println!(

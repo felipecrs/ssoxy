@@ -408,13 +408,18 @@ fn not_connected(e: io::Error) -> anyhow::Error {
     .into()
 }
 
-/// What the policies of the browsers the host is registered for, one list of problems per
-/// browser, say about an extension ssoxy couldn't reach. When they block it in every one, they are
+/// What the policies of the browsers the host is registered for, one set of problems per browser,
+/// say about an extension ssoxy couldn't reach. When they surely block it in every one, they are
 /// the cause: `Err` with the whole message. Otherwise a browser that works may just not be
-/// running: what to add to that message, if they block it in some.
-fn policy_verdict(unreachable: &str, problems: &[Vec<String>]) -> Result<String, String> {
-    let list = problems.concat().join("\n- ");
-    if !problems.is_empty() && problems.iter().all(|p| !p.is_empty()) {
+/// running: what to add to that message, if they may block it in some.
+fn policy_verdict(unreachable: &str, problems: &[policy::Problems]) -> Result<String, String> {
+    let list = problems
+        .iter()
+        .flat_map(|p| p.sure.iter().chain(&p.maybe))
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n- ");
+    if !problems.is_empty() && problems.iter().all(|p| !p.sure.is_empty()) {
         return Err(format!(
             "{unreachable}, and your organization's browser policies stop it from working:\n- \
              {list}\nSee {}.",
@@ -425,7 +430,7 @@ fn policy_verdict(unreachable: &str, problems: &[Vec<String>]) -> Result<String,
         String::new()
     } else {
         format!(
-            ". Your organization's browser policies stop it in some of them:\n- {list}\nSee {}",
+            ". Your organization's browser policies may stop it:\n- {list}\nSee {}",
             policy::DOC
         )
     })
@@ -751,9 +756,12 @@ mod tests {
 
     #[test]
     fn blames_policies_alone_for_an_unreachable_extension_only_when_every_browser_has_one() {
-        let problems = |p: &[&[&str]]| -> Vec<Vec<String>> {
+        let problems = |p: &[&[&str]]| -> Vec<policy::Problems> {
             p.iter()
-                .map(|b| b.iter().map(|s| (*s).to_owned()).collect())
+                .map(|b| policy::Problems {
+                    sure: b.iter().map(|s| (*s).to_owned()).collect(),
+                    maybe: Vec::new(),
+                })
                 .collect()
         };
         let all = policy_verdict(
@@ -770,7 +778,25 @@ mod tests {
             "{all}"
         );
         let some = policy_verdict("down", &problems(&[&["blocked in Chrome"], &[]])).unwrap();
-        assert!(some.starts_with(". Your organization's browser policies stop it in some of them:\n- blocked in Chrome"), "{some}");
+        assert!(
+            some.starts_with(
+                ". Your organization's browser policies may stop it:\n- blocked in Chrome"
+            ),
+            "{some}"
+        );
+        // A policy that may not apply is never the whole cause.
+        let mut maybe = problems(&[&[], &[]]);
+        maybe[0]
+            .maybe
+            .push("needs IT's approval in Chrome".to_owned());
+        maybe[1]
+            .maybe
+            .push("needs IT's approval in Edge".to_owned());
+        let maybe = policy_verdict("down", &maybe).unwrap();
+        assert!(
+            maybe.contains("- needs IT's approval in Chrome\n- needs IT's approval in Edge"),
+            "{maybe}"
+        );
         assert_eq!(
             policy_verdict("down", &problems(&[&[], &[]])),
             Ok(String::new())

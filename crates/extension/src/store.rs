@@ -48,7 +48,9 @@ impl HostBrowser {
         }
     }
 
-    fn update_url(self) -> &'static str {
+    /// The update URL of the store this browser adds the extension from, which a copy from there
+    /// carries in its manifest.
+    pub(crate) fn update_url(self) -> &'static str {
         match self {
             Self::Edge => EDGE_ADD_ONS,
             Self::Chrome | Self::Brave | Self::Chromium => CHROME_WEB_STORE,
