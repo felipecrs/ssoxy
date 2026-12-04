@@ -49,18 +49,22 @@ pub struct Style<'a> {
     /// `,` or `.`: the separator before the decimals. Without it, a lone separator followed by
     /// exactly three digits groups thousands (`1.274`, `1,274`), and any other marks the decimals.
     pub decimal: Option<char>,
+    /// ` ` when the site groups thousands with a space (`1 099,00 €`, a no-break or narrow space
+    /// too). Without it, a space ends a number: in `PS5 499,99 €` or `R$ 305 100 vendidos`, the
+    /// numbers around a price are not its thousands.
+    pub thousands: Option<char>,
     /// Count suffixes and what they multiply by: with `{"mil": 1000}`, `5,9 mil` is 5,900.
     pub units: Option<&'a BTreeMap<String, u64>>,
 }
 
 /// An amount of money as a page shows it: `R$ 1.274,15`, `R$200,8`, `US $12.34`, `€ 9,99`,
-/// `1 099,00 €`. Returns the amount and its ISO currency code: the site's, else the one the sign
+/// and on a site that groups thousands with a space, `1 099,00 €`. Returns the amount and its ISO currency code: the site's, else the one the sign
 /// of that amount names (`$` alone could be any dollar or peso, so it names none).
 pub fn money(s: &str, how: Style) -> Option<(f64, Option<String>)> {
     let s = squash(s);
-    let (start, named) = amount(&s, how.currency)?;
+    let (start, named) = amount(&s, how)?;
     let currency = how.currency.or(named).map(str::to_owned);
-    let num = s[start..start + number_len(&s[start..])].replace(' ', "");
+    let num = s[start..start + number_len(&s[start..], how)].replace(' ', "");
     let num = num.trim_end_matches(['.', ',']);
     let decimal = how.decimal.or_else(|| {
         let last = num.rfind(['.', ','])?;
@@ -90,23 +94,20 @@ const SIGNS: [(&str, Option<&str>); 6] = [
     ("$", None),
 ];
 
-/// Whether `s` starts with a group of three digits that ends a number there: `099` in
-/// `099,00`, `1 099 €` or `1 099`, not `100` in `100+` or `100 vendidos`.
+/// Whether `s` starts with a group of three digits that ends there: `099` in `099,00`, `1 099 €`
+/// or `1 099€`.
 fn group(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 3
         && b[..3].iter().all(u8::is_ascii_digit)
-        && match b.get(3) {
-            None | Some(b'.' | b',') => true,
-            Some(b' ') => !b.get(4).is_some_and(u8::is_ascii_alphabetic),
-            Some(_) => false,
-        }
+        && !b.get(3).is_some_and(u8::is_ascii_digit)
 }
 
-/// How long the number at the start of `s` is: digits, `.` and `,`, and before any of those, a
-/// space between one to three digits and a [`group`] (`1 099,00`, after [`squash`] made a
-/// no-break space one). `49,90 100 vendidos` is `49,90`.
-fn number_len(s: &str) -> usize {
+/// How long the number at the start of `s` is: digits, `.` and `,`, and on a site that groups
+/// thousands with a space, a space between one to three digits and a [`group`] (`1 099,00`, after
+/// [`squash`] made a no-break space one) until a separator comes.
+fn number_len(s: &str, how: Style) -> usize {
+    let spaced = how.thousands == Some(' ');
     let b = s.as_bytes();
     // Digits since the start or the last space, and whether a separator came.
     let (mut i, mut run, mut separated) = (0, 0, false);
@@ -114,7 +115,7 @@ fn number_len(s: &str) -> usize {
         match b[i] {
             b'0'..=b'9' => run += 1,
             b'.' | b',' => separated = true,
-            b' ' if !separated && (1..=3).contains(&run) && group(&s[i + 1..]) => run = 0,
+            b' ' if spaced && !separated && (1..=3).contains(&run) && group(&s[i + 1..]) => run = 0,
             _ => break,
         }
         i += 1;
@@ -123,25 +124,20 @@ fn number_len(s: &str) -> usize {
 }
 
 /// Where the number that ends at `end` of `s` starts, read back as [`number_len`] reads it
-/// forward. The digits before a space join only when they don't end a word (`PS5 499,99`).
-fn number_start(s: &str, end: usize) -> usize {
+/// forward.
+fn number_start(s: &str, end: usize, how: Style) -> usize {
     let b = s.as_bytes();
     let mut i = end;
     while i > 0 && matches!(b[i - 1], b'0'..=b'9' | b'.' | b',') {
         i -= 1;
     }
-    while i > 1 && b[i - 1] == b' ' && group(&s[i..]) {
+    while how.thousands == Some(' ') && i > 1 && b[i - 1] == b' ' && group(&s[i..]) {
         let head = &s[..i - 1];
         let lead = head.len() - head.trim_end_matches(|c: char| c.is_ascii_digit()).len();
-        let j = i - 1 - lead;
-        let glued = j > 0
-            && (b[j - 1].is_ascii_alphanumeric()
-                || !b[j - 1].is_ascii()
-                || b".,".contains(&b[j - 1]));
-        if !(1..=3).contains(&lead) || glued {
+        if !(1..=3).contains(&lead) {
             break;
         }
-        i = j;
+        i -= 1 + lead;
         if lead < 3 {
             break;
         }
@@ -157,9 +153,9 @@ fn number_start(s: &str, end: usize) -> usize {
 /// 149,90` reads 199,90, and a site's `matches` picks another. A product label such as
 /// `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price. Without a sign, the first
 /// number; with signs but no number at any (a label cut short), none.
-fn amount<'a>(s: &str, code: Option<&'a str>) -> Option<(usize, Option<&'a str>)> {
+fn amount<'a>(s: &str, how: Style<'a>) -> Option<(usize, Option<&'a str>)> {
     let mut found: Vec<(usize, usize, Option<&str>)> = (SIGNS.into_iter())
-        .chain(code.map(|c| (c, Some(c))))
+        .chain(how.currency.map(|c| (c, Some(c))))
         .flat_map(|(m, iso)| s.match_indices(m).map(move |(i, _)| (i, i + m.len(), iso)))
         .collect();
     found.sort_by_key(|&(i, end, _)| (i, std::cmp::Reverse(end)));
@@ -178,12 +174,12 @@ fn amount<'a>(s: &str, code: Option<&'a str>) -> Option<(usize, Option<&'a str>)
     let after = |end: usize| {
         let a = s[end..].trim_start();
         let at = s.len() - a.len();
-        a.starts_with(digit).then(|| (at, at + number_len(a)))
+        a.starts_with(digit).then(|| (at, at + number_len(a, how)))
     };
     // Where the number right before the sign at `i` starts.
     let before = |i: usize| {
         let b = s[..i].trim_end();
-        b.ends_with(digit).then(|| number_start(s, b.len()))
+        b.ends_with(digit).then(|| number_start(s, b.len(), how))
     };
     let suffix = (signs.iter()).any(|&(i, end, _)| before(i).is_some() && after(end).is_none());
     signs.iter().find_map(|&(i, end, iso)| {
@@ -253,74 +249,128 @@ pub fn number(s: &str) -> Option<f64> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reads_money_as_stores_write_it() {
-        let m = |s| money(s, Style::default());
-        let brl = |v: f64| Some((v, Some("BRL".to_owned())));
-        assert_eq!(m("R$ 1.274,15"), brl(1274.15));
-        assert_eq!(m("R$200,8"), brl(200.8));
-        assert_eq!(m("R$\u{a0}273,60 agora"), brl(273.6));
-        assert_eq!(m("R$ 1.274"), brl(1274.0));
-        assert_eq!(m("R$ 305"), brl(305.0));
-        assert_eq!(m("US $1,274.15"), Some((1274.15, Some("USD".into()))));
-        assert_eq!(m("$12.34"), Some((12.34, None)));
-        assert_eq!(m("€ 9,99"), Some((9.99, Some("EUR".into()))));
-        assert_eq!(m("grátis"), None);
+    /// Price labels as stores write them, and the amount a shopper reads in each: on a site
+    /// that doesn't group thousands with a space (the default), and on one that does.
+    const LABELS: &[(&str, Option<f64>, Option<f64>)] = &[
+        ("R$ 1.274,15", Some(1274.15), Some(1274.15)),
+        ("R$200,8", Some(200.8), Some(200.8)),
+        ("R$\u{a0}273,60 agora", Some(273.6), Some(273.6)),
+        ("R$ 1.274", Some(1274.0), Some(1274.0)),
+        ("R$ 305", Some(305.0), Some(305.0)),
+        ("US $1,274.15", Some(1274.15), Some(1274.15)),
+        ("1,274.50", Some(1274.5), Some(1274.5)),
+        ("$12.34", Some(12.34), Some(12.34)),
+        ("€ 9,99", Some(9.99), Some(9.99)),
+        ("grátis", None, None),
+        ("US$ 10 (R$ 50)", Some(10.0), Some(10.0)),
         // The number at the currency, not one in the product's name before it.
-        let label =
-            "Fritadeira Air Fryer Mondial 3,6L. R$\u{a0}206,99 agora. 6 parcelas de R$\u{a0}38,34.";
-        assert_eq!(m(label), brl(206.99));
-        assert_eq!(m("Air Fryer 3,5L. R$ 202,39 agora"), brl(202.39));
-        let eur = |v: f64| Some((v, Some("EUR".to_owned())));
-        assert_eq!(m("Kit 2 un. 9,99 €"), eur(9.99));
-        assert_eq!(m("9,99 € 12,99 €"), eur(9.99));
-        assert_eq!(m("9,99 € statt 12,99 €"), eur(9.99));
-        assert_eq!(m("Kit 2 R$ 9,99"), brl(9.99));
-        assert_eq!(m("€ 9,99 statt 12,99 €"), eur(9.99));
-        // The same shape as `9,99 € 12,99 €`: the first amount, as a site's `matches` may not want.
-        assert_eq!(m("UVP 12,99 € 9,99 €"), eur(12.99));
-        assert_eq!(m("$19.99 Save 5$"), Some((19.99, None)));
+        (
+            "Fritadeira Air Fryer Mondial 3,6L. R$\u{a0}206,99 agora. 6 parcelas de R$\u{a0}38,34.",
+            Some(206.99),
+            Some(206.99),
+        ),
+        (
+            "Air Fryer 3,5L. R$ 202,39 agora",
+            Some(202.39),
+            Some(202.39),
+        ),
+        ("Kit 2 un. 9,99 €", Some(9.99), Some(9.99)),
+        ("Kit 2 R$ 9,99", Some(9.99), Some(9.99)),
+        ("Kit 3 un. R$ 29,90", Some(29.9), Some(29.9)),
+        ("Kit 2 99,00 €", Some(99.0), Some(99.0)),
+        ("3 x 100,00 €", Some(100.0), Some(100.0)),
+        ("12x de R$ 91,66", Some(91.66), Some(91.66)),
+        ("R$ 1.099,90 à vista", Some(1099.9), Some(1099.9)),
+        ("R$ 10,00/kg", Some(10.0), Some(10.0)),
+        ("$19.99 Save 5$", Some(19.99), Some(19.99)),
         // A label cut just after its sign has no price, not the capacity in its name.
-        assert_eq!(m("Fritadeira Air Fryer Mondial 3,6L. R$"), None);
-        // Thousands grouped by a space, a no-break space or a narrow one.
-        for space in [" ", "\u{a0}", "\u{202f}"] {
-            assert_eq!(
-                money(&format!("1{space}099,00 €"), Style::default()),
-                eur(1099.0)
-            );
-            assert_eq!(
-                money(&format!("€ 12{space}345{space}678,50"), Style::default()),
-                eur(12_345_678.5)
-            );
-        }
-        assert_eq!(m("Kit 2 99,00 €"), eur(99.0));
+        ("Fritadeira Air Fryer Mondial 3,6L. R$", None, None),
         // The first amount wins, whatever follows it.
-        let usd = |v: f64| Some((v, None));
-        assert_eq!(m("R$ 1.099,90 R$ 91,66 em 12x"), brl(1099.9));
-        assert_eq!(m("R$ 29,90 R$ 10,00/kg"), brl(29.9));
-        assert_eq!(m("$19.99 $24.99"), usd(19.99));
-        assert_eq!(m("2,49 € 1 kg = 4,98 €"), eur(2.49));
-        assert_eq!(m("4,99 € 100 g (4,99 € / 100 g)"), eur(4.99));
-        assert_eq!(m("12,99 € 3 für 30,00 €"), eur(12.99));
-        assert_eq!(m("R$ 199,90 R$ 149,90"), brl(199.9));
-        // A space joins thousands, not the numbers around a price.
-        assert_eq!(m("PS5 499,99 €"), eur(499.99));
-        assert_eq!(m("R$ 49,90 100 vendidos"), brl(49.9));
-        assert_eq!(m("R$ 305 100 vendidos"), brl(305.0));
-        assert_eq!(m("$19 100+ bought"), usd(19.0));
-        assert_eq!(m("1 099 €"), eur(1099.0));
-        assert_eq!(m("(1 099,00 €)"), eur(1099.0));
-        // shortcut: a count before a price joins it (`Kit 2 199,00 €` reads 2,199), as
-        // `ab 1 099,00 €` must; a per-site thousands separator would settle both.
-        assert_eq!(m("Kit 2 199,00 €"), eur(2199.0));
-        // The currency is the sign of the amount read, not the first in the text.
-        assert_eq!(m("US$ 10 (R$ 50)"), Some((10.0, Some("USD".into()))));
-        assert_eq!(m("1,274.50"), Some((1274.5, None)));
+        ("R$ 1.099,90 R$ 91,66 em 12x", Some(1099.9), Some(1099.9)),
+        ("R$ 29,90 R$ 10,00/kg", Some(29.9), Some(29.9)),
+        ("$19.99 $24.99", Some(19.99), Some(19.99)),
+        ("2,49 € 1 kg = 4,98 €", Some(2.49), Some(2.49)),
+        ("4,99 € 100 g (4,99 € / 100 g)", Some(4.99), Some(4.99)),
+        ("12,99 € 3 für 30,00 €", Some(12.99), Some(12.99)),
+        ("9,99 € 12,99 €", Some(9.99), Some(9.99)),
+        ("9,99 € statt 12,99 €", Some(9.99), Some(9.99)),
+        ("€ 9,99 statt 12,99 €", Some(9.99), Some(9.99)),
+        // Limit: the old price comes first here; a site's `matches` picks the other.
+        ("UVP 12,99 € 9,99 €", Some(12.99), Some(12.99)),
+        ("R$ 199,90 R$ 149,90", Some(199.9), Some(199.9)),
+        ("De R$ 199,90 por R$ 149,90", Some(199.9), Some(199.9)),
+        // A space joins thousands only where the site says so. Where it does, it also joins a
+        // number before the price, as the shopper reading `2 199,00 €` there would (limit).
+        ("R$ 49,90 100 vendidos", Some(49.9), Some(49.9)),
+        ("R$ 305 100 vendidos", Some(305.0), Some(305_100.0)),
+        ("R$ 305 200", Some(305.0), Some(305_200.0)),
+        ("$19 100+ bought", Some(19.0), Some(19_100.0)),
+        ("$25 150", Some(25.0), Some(25_150.0)),
+        ("$499 128 · Free shipping", Some(499.0), Some(499_128.0)),
+        ("PS5 499,99 €", Some(499.99), Some(5499.99)),
+        ("PlayStation 5 499,99 €", Some(499.99), Some(5499.99)),
+        ("Nintendo Switch 2 469,99 €", Some(469.99), Some(2469.99)),
+        ("Kit 2 199,00 €", Some(199.0), Some(2199.0)),
+        ("Pack 3 100,00 €", Some(100.0), Some(3100.0)),
+        ("iPhone 15 799,00 €", Some(799.0), Some(15_799.0)),
+        ("iPhone 16 949,00 €", Some(949.0), Some(16_949.0)),
+        ("TV 43 399,00 €", Some(399.0), Some(43_399.0)),
+        // And by default, a price grouped by a space reads only its last group (limit).
+        ("1 099 €", Some(99.0), Some(1099.0)),
+        ("1 099€", Some(99.0), Some(1099.0)),
+        ("(1 099,00 €)", Some(99.0), Some(1099.0)),
+        ("1\u{a0}099,00 €", Some(99.0), Some(1099.0)),
+        ("1\u{202f}099,00 €", Some(99.0), Some(1099.0)),
+        ("€ 12 345 678,50", Some(12.0), Some(12_345_678.5)),
+        ("€ 12\u{a0}345\u{a0}678,50", Some(12.0), Some(12_345_678.5)),
+        // No sign it knows: the first number.
+        ("1 099 EUR", Some(1.0), Some(1099.0)),
+        ("ab 1 099 EUR", Some(1.0), Some(1099.0)),
+        ("1 099 kr", Some(1.0), Some(1099.0)),
+        ("12 990 Kč", Some(12.0), Some(12_990.0)),
+        ("1 099 zł", Some(1.0), Some(1099.0)),
+    ];
+
+    #[test]
+    fn labels_read_as_shoppers_would() {
+        let spaced = Style {
+            thousands: Some(' '),
+            ..Style::default()
+        };
+        let wrong: Vec<String> = (LABELS.iter())
+            .flat_map(|&(label, plain, grouped)| {
+                [(Style::default(), plain), (spaced, grouped)]
+                    .into_iter()
+                    .filter_map(move |(how, want)| {
+                        let got = money(label, how).map(|(v, _)| v);
+                        (got != want).then(|| {
+                            let mode = if how.thousands.is_some() {
+                                "spaced"
+                            } else {
+                                "default"
+                            };
+                            format!("{label:?} ({mode}): {got:?}, not {want:?}")
+                        })
+                    })
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn names_the_currency_of_the_amount_read() {
+        let m = |s| money(s, Style::default()).and_then(|(_, c)| c);
+        assert_eq!(m("R$ 1.274,15").as_deref(), Some("BRL"));
+        assert_eq!(m("US $1,274.15").as_deref(), Some("USD"));
+        assert_eq!(m("€ 9,99").as_deref(), Some("EUR"));
+        assert_eq!(m("$12.34"), None);
+        // The sign of the amount read, not the first in the text.
+        assert_eq!(m("US$ 10 (R$ 50)").as_deref(), Some("USD"));
         // The site's own currency and separator.
         let ars = Style {
             currency: Some("ARS"),
             decimal: Some(','),
-            units: None,
+            ..Style::default()
         };
         assert_eq!(money("$ 1.274", ars), Some((1274.0, Some("ARS".into()))));
         assert_eq!(money("$ 1.274,5", ars), Some((1274.5, Some("ARS".into()))));
@@ -331,7 +381,7 @@ mod tests {
         let usd = Style {
             currency: Some("USD"),
             decimal: Some('.'),
-            units: None,
+            ..Style::default()
         };
         assert_eq!(money("1,274.50", usd), Some((1274.5, Some("USD".into()))));
         assert_eq!(money("$ 1.274", Style::default()), Some((1274.0, None)));

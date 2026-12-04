@@ -236,6 +236,7 @@ A site file looks like this:
 | `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else), and slashes alone (`"/"`) are refused: leave the key out for every path. Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
 | `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), written as `session_paths` are, matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
 | `currency`, `decimal` | For a `shop`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
+| `thousands` | For a `shop` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `default` | `false` to search it only when named. |
 
@@ -245,9 +246,9 @@ come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`,
 `program` and `rate` per row and `store` from `page`.
 
 A `price` or `original_price` text may hold more than one amount: the first one wins, read next to
-its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). When the price
-is another, pick it with `matches`. A space groups thousands (`1 099,00 €`), so a count right before
-a price joins it: `Kit 2 199,00 €` reads 2.199,00.
+its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). When the price is another,
+pick it with `matches`. A space ends a number unless the site sets `thousands`: then `1 099,00 €` is
+1.099,00, and so is a count right before a price (`Kit 2 199,00 €` reads 2.199,00).
 
 A field is a CSS selector under the result (`.` is the result itself), a path on JSON items
 (`offers.price`), an object with the keys below, or a list of these, where the first that finds a
