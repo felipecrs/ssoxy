@@ -289,7 +289,7 @@ impl std::fmt::Display for Escaped {
         write!(
             f,
             "the page went on to {}, outside the hosts that load with the user's session",
-            self.to
+            crate::page::short(self.to.as_str())
         )
     }
 }
@@ -1126,7 +1126,7 @@ impl Tab {
             return Err(escaped(to));
         }
         if let Some(err) = nav?["errorText"].as_str().filter(|e| !e.is_empty()) {
-            bail!("{url} did not load: {err}");
+            bail!("{} did not load: {err}", crate::page::short(url.as_str()));
         }
         self.settle(load).await?;
         if let Some(to) = left() {

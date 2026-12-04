@@ -26,7 +26,9 @@ pub(crate) const TITLE_MAX: usize = 300;
 const NET: usize = 4_000;
 /// `result` with every string but a page's top-level `content` cut to [`NET`] characters: the
 /// net under the caps each field gets where it is read, so a page that reaches a result by a
-/// way those miss still can't send megabytes. A result with nothing to cut comes back as it was.
+/// way those miss still can't send megabytes. How many items a result lists is capped where
+/// they are typed ([`items::ITEMS_MAX`]), not here. A result with nothing to cut comes back as
+/// it was.
 pub fn netted<T: Serialize + serde::de::DeserializeOwned>(result: T) -> Result<T> {
     fn net(v: &mut serde_json::Value) -> bool {
         match v {
@@ -69,6 +71,9 @@ const POLL: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_secs(10);
 /// The most products `fetch` lists from a page: a category page can describe hundreds.
 const PRODUCTS: usize = 10;
+/// The most results, and the most products, `search_site` lists from a page it found through
+/// the site's OpenSearch description.
+const SITE_ITEMS: usize = 10;
 /// The most characters of a results page `search_site` returns when it lists no results.
 const SITE_CONTENT: usize = 5_000;
 
@@ -189,7 +194,8 @@ pub struct Fetched {
     /// price, rating and seller. In the first part only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
-    /// How many products the page describes, when there are more than `products` lists.
+    /// How many products the page describes, counted up to 100, when there are more than
+    /// `products` lists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub products_total: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,9 +210,17 @@ pub struct SiteSearched {
     pub url: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<Hit>,
+    /// How many results the page lists, counted up to 100, when there are more than `results`
+    /// shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub results_total: Option<usize>,
     /// Products, when the site is a store that describes them in schema.org.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
+    /// How many products the page describes, counted up to 100, when there are more than
+    /// `products` shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub products_total: Option<usize>,
     /// The results page as Markdown, when the site lists its results in no structured form.
     /// Up to 5,000 characters; `fetch` the `url` with `start_index` for the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -846,10 +860,17 @@ impl<B: Browse> Web<B> {
             })
             .await?;
         let Some(doc) = doc else {
-            bail!("{url} is a PDF, which ssoxy-webtools cannot read yet");
+            bail!(
+                "{} is a PDF, which ssoxy-webtools cannot read yet",
+                crate::page::short(url.as_str())
+            );
         };
         if matches!(page.status, 404 | 410) {
-            bail!("{url} does not exist (HTTP {})", page.status);
+            bail!(
+                "{} does not exist (HTTP {})",
+                crate::page::short(url.as_str()),
+                page.status
+            );
         }
         let (products, listed) = sites::described(&page);
         let r = Arc::new(Rendered {
@@ -883,7 +904,9 @@ impl<B: Browse> Web<B> {
                     site: s.id.clone(),
                     url: url.into(),
                     results: items::hits(items),
+                    results_total: None,
                     products: Vec::new(),
+                    products_total: None,
                     content: None,
                     notice: self.notice(),
                 });
@@ -896,8 +919,10 @@ impl<B: Browse> Web<B> {
             Ok(SiteSearched {
                 site: home.host_str().unwrap_or_default().to_owned(),
                 url: crate::page::address(&r.url, URL_MAX),
-                results: r.listed.clone(),
-                products: r.products.clone(),
+                results: r.listed[..r.listed.len().min(SITE_ITEMS)].to_vec(),
+                results_total: (r.listed.len() > SITE_ITEMS).then_some(r.listed.len()),
+                products: r.products[..r.products.len().min(SITE_ITEMS)].to_vec(),
+                products_total: (r.products.len() > SITE_ITEMS).then_some(r.products.len()),
                 content: (!structured).then(|| {
                     markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
                         .0
@@ -933,8 +958,12 @@ impl<B: Browse> Web<B> {
         // The page fetches it: a browser tab would download the file, and Wikipedia, for one,
         // turns plain HTTP clients away (403).
         let description = page.linked.as_deref().unwrap_or_default();
-        let template = opensearch_template(description)
-            .with_context(|| format!("{link} has no search URL for web pages"))?;
+        let template = opensearch_template(description).with_context(|| {
+            format!(
+                "{} has no search URL for web pages",
+                crate::page::short(link.as_str())
+            )
+        })?;
         lock(&self.searches).insert(host, template.clone());
         Ok(template)
     }
@@ -1076,9 +1105,7 @@ impl Fetched {
         }
         if !self.products.is_empty() {
             out += "\n\n---\nProducts on this page";
-            if let Some(n) = self.products_total {
-                out += &format!(" (the first {} of {n})", self.products.len());
-            }
+            out += &first_of(self.products.len(), self.products_total);
             out += ":\n\n";
             out += &products_markdown(&self.products);
         }
@@ -1086,9 +1113,23 @@ impl Fetched {
     }
 }
 
+/// " (the first `shown` of `total`)", when there is a total: a list cut short.
+fn first_of(shown: usize, total: Option<usize>) -> String {
+    match total {
+        Some(n) if n >= items::ITEMS_MAX => format!(" (the first {shown} of {n} or more)"),
+        Some(n) => format!(" (the first {shown} of {n})"),
+        None => String::new(),
+    }
+}
+
 impl SiteSearched {
     pub fn markdown(&self) -> String {
-        let mut out = format!("Results from {} ({}):\n", self.site, self.url);
+        let mut out = format!(
+            "Results from {} ({}){}:\n",
+            self.site,
+            self.url,
+            first_of(self.results.len(), self.results_total)
+        );
         for (i, h) in self.results.iter().enumerate() {
             out += &format!("\n{}. [{}]({})", i + 1, h.title, h.url);
             if let Some(s) = &h.snippet {
@@ -1096,7 +1137,10 @@ impl SiteSearched {
             }
         }
         if !self.products.is_empty() {
-            out += "\n";
+            out += &format!(
+                "\nProducts{}:\n",
+                first_of(self.products.len(), self.products_total)
+            );
             out += &products_markdown(&self.products);
         }
         if let Some(c) = &self.content {
@@ -1297,7 +1341,27 @@ pub(crate) mod tests {
             ..Page::from_html(&url, html)
         };
         let bare = Page::from_html(&url.replace("evil", "bare"), "<p>No search here.</p>");
-        let w = web(vec![("evil.test", evil), ("bare.test", bare)]);
+        // An OpenSearch link with no description behind it, and a template to a page that is gone.
+        let link = r#"<link rel="search" type="application/opensearchdescription+xml""#;
+        let nodesc = Page::from_html(
+            "https://nodesc.test/",
+            format!(r#"{link} href="https://u:pw@nodesc.test/os.xml">"#),
+        );
+        let gone = Page {
+            linked: Some(
+                r#"<OpenSearchDescription><Url type="text/html"
+                   template="https://u:pw@gone.test/s?q={searchTerms}"/></OpenSearchDescription>"#
+                    .into(),
+            ),
+            status: 404,
+            ..Page::from_html("https://gone.test/", format!(r#"{link} href="/os.xml">"#))
+        };
+        let w = web(vec![
+            ("evil.test", evil),
+            ("bare.test", bare),
+            ("nodesc.test", nodesc),
+            ("gone.test", gone),
+        ]);
         let fetched = w
             .fetch("https://evil.test/", Extract::Auto, 0, 100)
             .await
@@ -1308,20 +1372,80 @@ pub(crate) mod tests {
         assert!(product.url.starts_with("https://evil.test/p") && product.url.len() < 2_100);
         let fetched = netted(fetched).unwrap();
         let searched = netted(w.search_site("evil.test", "q", 1).await.unwrap()).unwrap();
-        let error = format!(
-            "{:#}",
-            w.search_site("bare.test", "q", 1).await.err().unwrap()
+        let mut errors = Vec::new();
+        for site in ["bare.test", "nodesc.test", "gone.test"] {
+            errors.push(format!(
+                "{:#}",
+                w.search_site(site, "q", 1).await.err().unwrap()
+            ));
+        }
+        assert!(errors[1].contains("has no search URL"), "{}", errors[1]);
+        assert!(
+            errors[2].contains("does not exist (HTTP 404)"),
+            "{}",
+            errors[2]
         );
         for out in [
             serde_json::to_string(&fetched).unwrap(),
             fetched.markdown(),
             serde_json::to_string(&searched).unwrap(),
             searched.markdown(),
-            error,
-        ] {
+        ]
+        .into_iter()
+        .chain(errors)
+        {
             assert!(out.len() < 50_000, "{} bytes: {:.300}", out.len(), out);
             assert!(!out.contains("pw@"), "{:.300}", out);
         }
+
+        // Nor by listing thousands of results and products.
+        let listed: Vec<String> = (0..5_000)
+            .map(|i| format!(r#"{{"name": "Result {i}", "url": "https://flood.test/r{i}"}}"#))
+            .collect();
+        let listed = format!(
+            r#"<script type="application/ld+json">{{"@type": "ItemList",
+              "itemListElement": [{}]}}</script>"#,
+            listed.join(",")
+        );
+        let products: Vec<String> = (0..5_000)
+            .map(|i| {
+                format!(
+                    r#"<script type="application/ld+json">{{"@type": "Product", "name": "Product {i}",
+                      "url": "https://flood.test/p{i}", "offers": {{"price": "{i}"}}}}</script>"#
+                )
+            })
+            .collect();
+        let flood = Page {
+            linked: Some(
+                r#"<OpenSearchDescription><Url type="text/html"
+                   template="https://flood.test/s?q={searchTerms}"/></OpenSearchDescription>"#
+                    .into(),
+            ),
+            ..Page::from_html(
+                "https://flood.test/",
+                format!(
+                    r#"<link rel="search" type="application/opensearchdescription+xml" href="/os.xml">{listed}{}"#,
+                    products.concat()
+                ),
+            )
+        };
+        let w = web(vec![("flood.test", flood)]);
+        let searched = netted(w.search_site("flood.test", "q", 1).await.unwrap()).unwrap();
+        assert_eq!(searched.results.len(), SITE_ITEMS);
+        assert_eq!(searched.results_total, Some(items::ITEMS_MAX));
+        assert_eq!(searched.products.len(), SITE_ITEMS);
+        assert_eq!(searched.products_total, Some(items::ITEMS_MAX));
+        for out in [
+            serde_json::to_string(&searched).unwrap(),
+            searched.markdown(),
+        ] {
+            assert!(out.len() < 50_000, "{} bytes", out.len());
+        }
+        assert!(
+            searched
+                .markdown()
+                .contains("(the first 10 of 100 or more)")
+        );
     }
 
     #[test]
@@ -1344,7 +1468,9 @@ pub(crate) mod tests {
             site: "s".into(),
             url: "https://s.test/".into(),
             results: vec![hit.clone()],
+            results_total: None,
             products: vec![product.clone()],
+            products_total: None,
             content: Some(long.clone()),
             notice: None,
         })

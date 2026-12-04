@@ -70,8 +70,7 @@ pub fn money(s: &str, how: Style) -> Option<(f64, Option<String>)> {
         None
     };
     let currency = how.currency.or(named).map(str::to_owned);
-    // The first run of digits and separators after the symbol.
-    let start = s.find(|c: char| c.is_ascii_digit())?;
+    let start = amount(&s, how.currency)?;
     let num: String = s[start..]
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
@@ -93,6 +92,34 @@ pub fn money(s: &str, how: Style) -> Option<(f64, Option<String>)> {
         })
         .collect();
     plain.parse().ok().map(|v| (v, currency))
+}
+
+/// Where the amount in `s` starts: at the number right after (`R$ 206,99`) or right before
+/// (`9,99 €`) the first currency sign or `code` that has one, else at the first digit. A product
+/// label such as `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price.
+fn amount(s: &str, code: Option<&str>) -> Option<usize> {
+    let mut signs: Vec<(usize, usize)> = ["R$", "US$", "US $", "€", "£", "$"]
+        .into_iter()
+        .chain(code)
+        .flat_map(|m| s.match_indices(m).map(|(i, m)| (i, m.len())))
+        .collect();
+    signs.sort_unstable();
+    let digit = |c: char| c.is_ascii_digit();
+    signs
+        .into_iter()
+        .find_map(|(i, len)| {
+            let after = s[i + len..].trim_start();
+            if after.starts_with(digit) {
+                return Some(s.len() - after.len());
+            }
+            let before = s[..i].trim_end();
+            before.ends_with(digit).then(|| {
+                before
+                    .trim_end_matches(|c: char| digit(c) || c == '.' || c == ',')
+                    .len()
+            })
+        })
+        .or_else(|| s.find(digit))
 }
 
 /// A count as stores write it: `5.546`, `(123)`, and with the site's `units`, `40K+`, `5,9 mil`
@@ -126,10 +153,8 @@ pub fn count(s: &str, how: Style) -> Option<u64> {
 }
 
 /// A rating out of five: `4,8`, `4.5 de 5 estrelas`, `Avaliação: 4,8 de 5`.
-pub fn rating(s: &str) -> Option<f32> {
-    number(s)
-        .map(|r| r as f32)
-        .filter(|r| (0.0..=5.0).contains(r))
+pub fn rating(s: &str) -> Option<f64> {
+    number(s).filter(|r| (0.0..=5.0).contains(r))
 }
 
 /// The first decimal number in `s`, with a comma or a dot before the decimals: `2% de Cashback`
@@ -163,6 +188,12 @@ mod tests {
         assert_eq!(m("$12.34"), Some((12.34, None)));
         assert_eq!(m("€ 9,99"), Some((9.99, Some("EUR".into()))));
         assert_eq!(m("grátis"), None);
+        // The number at the currency, not one in the product's name before it.
+        let label =
+            "Fritadeira Air Fryer Mondial 3,6L. R$\u{a0}206,99 agora. 6 parcelas de R$\u{a0}38,34.";
+        assert_eq!(m(label), brl(206.99));
+        assert_eq!(m("Air Fryer 3,5L. R$ 202,39 agora"), brl(202.39));
+        assert_eq!(m("Kit 2 un. 9,99 €"), Some((9.99, Some("EUR".into()))));
         assert_eq!(m("1,274.50"), Some((1274.5, None)));
         // The site's own currency and separator.
         let ars = Style {
@@ -172,6 +203,10 @@ mod tests {
         };
         assert_eq!(money("$ 1.274", ars), Some((1274.0, Some("ARS".into()))));
         assert_eq!(money("$ 1.274,5", ars), Some((1274.5, Some("ARS".into()))));
+        assert_eq!(
+            money("3 un. ARS 1.500", ars),
+            Some((1500.0, Some("ARS".into())))
+        );
         let usd = Style {
             currency: Some("USD"),
             decimal: Some('.'),

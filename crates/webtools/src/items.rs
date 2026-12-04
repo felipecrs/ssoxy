@@ -4,9 +4,11 @@ use crate::page::{address, cut, line};
 use crate::sites::Item;
 use crate::tools::{TITLE_MAX, URL_MAX};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use url::Url;
 
+/// The most results, products or offers read from one page: a page can list thousands.
+pub const ITEMS_MAX: usize = 100;
 /// The most characters of a result's summary.
 const SNIPPET_MAX: usize = 1_000;
 /// The most characters of any other field a page writes: a seller, a shipping line, a date.
@@ -65,7 +67,7 @@ pub struct Product {
     pub url: String,
     /// Out of 5.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub rating: Option<f32>,
+    pub rating: Option<f64>,
     /// How many ratings or reviews.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reviews: Option<u64>,
@@ -116,14 +118,18 @@ pub struct Offer {
     pub value: Option<f64>,
 }
 
-/// Results with a title and a URL, each URL once.
+/// The first [`ITEMS_MAX`] results with a title and a URL, each URL once.
 pub fn hits(items: Vec<Item>) -> Vec<Hit> {
     let mut out: Vec<Hit> = Vec::new();
+    let mut seen = HashSet::new();
     for mut i in items.into_iter().map(capped) {
+        if out.len() == ITEMS_MAX {
+            break;
+        }
         let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
             continue;
         };
-        if out.iter().any(|h| h.url == url) {
+        if !seen.insert(url.clone()) {
             continue;
         }
         let snippet = i.remove("snippet");
@@ -137,14 +143,19 @@ pub fn hits(items: Vec<Item>) -> Vec<Hit> {
     out
 }
 
-/// Products with a title and a URL, each URL once, priced as `how` says the store writes money.
+/// The first [`ITEMS_MAX`] products with a title and a URL, each URL once, priced as `how`
+/// says the store writes money.
 pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> Vec<Product> {
     let mut out: Vec<Product> = Vec::new();
+    let mut seen = HashSet::new();
     for mut i in items.into_iter().map(capped) {
+        if out.len() == ITEMS_MAX {
+            break;
+        }
         let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
             continue;
         };
-        if out.iter().any(|p| p.url == url) {
+        if !seen.insert(url.clone()) {
             continue;
         }
         let price = i.get("price").and_then(|t| dom::money(t, how));
@@ -172,8 +183,8 @@ pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> Vec<Product> 
     out
 }
 
-/// Offers with a program and a rate, best first within each kind. A rate in percent is
-/// cashback; any other, points or miles per real.
+/// The first [`ITEMS_MAX`] offers with a program and a rate, best first within each kind. A rate
+/// in percent is cashback; any other, points or miles per real.
 pub fn offers(items: Vec<Item>) -> Vec<Offer> {
     let mut out: Vec<Offer> = items
         .into_iter()
@@ -192,6 +203,7 @@ pub fn offers(items: Vec<Item>) -> Vec<Offer> {
                 rate,
             })
         })
+        .take(ITEMS_MAX)
         .collect();
     out.sort_by(|a, b| {
         a.kind.cmp(&b.kind).then(
@@ -330,6 +342,11 @@ mod tests {
         assert_eq!(p.price, Some(1347.5));
         assert_eq!(p.currency.as_deref(), Some("BRL"));
         assert_eq!(p.rating, Some(4.7));
+        // As an MCP client gets it: rmcp serializes through `serde_json::to_value`.
+        assert_eq!(
+            serde_json::to_value(p).unwrap()["rating"].to_string(),
+            "4.7"
+        );
         assert!(p.sponsored);
         let shipping = p.shipping.as_deref().unwrap();
         assert!(shipping.starts_with("Entrega GRÁTIS"), "{shipping}");
@@ -393,6 +410,22 @@ mod tests {
             p.url
         );
         assert!(got.iter().all(|p| p.price.is_some()), "{got:#?}");
+        // Their labels name a capacity, "3,6L" and "3,5L", before the price.
+        let price = |title: &str| -> Vec<f64> {
+            (got.iter())
+                .filter(|p| p.title == title)
+                .filter_map(|p| p.price)
+                .collect()
+        };
+        assert!(
+            price("Fritadeira Air Fryer Mondial 3,6L").contains(&206.99),
+            "{got:#?}"
+        );
+        assert_eq!(
+            price("Fritadeira Elétrica Air Fryer Mondial 3,5L"),
+            [202.39]
+        );
+        assert!(got.iter().all(|p| p.price > Some(100.0)), "{got:#?}");
     }
 
     #[test]
