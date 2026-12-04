@@ -8,6 +8,7 @@ use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind};
 use ssoxy_core::notify::Notify;
 use ssoxy_core::settings::{Config, Method, Paths};
 use ssoxy_webtools::browser::{Browser, Mode};
+use ssoxy_webtools::items::Detail;
 use ssoxy_webtools::markdown::Extract;
 use ssoxy_webtools::mcp::Server;
 use ssoxy_webtools::memory::Memory;
@@ -50,7 +51,7 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         start_index: usize,
         /// The most characters to print.
-        #[arg(long, default_value_t = 20_000)]
+        #[arg(long, default_value_t = 10_000)]
         max_length: usize,
         #[command(flatten)]
         out: Out,
@@ -66,8 +67,11 @@ enum Command {
         #[arg(long)]
         by_price: bool,
         /// The most products from each store.
-        #[arg(long, default_value_t = 10)]
+        #[arg(long, default_value_t = 5)]
         per_store: usize,
+        /// Also print each product's seller, units sold, shipping and installments.
+        #[arg(long)]
+        full: bool,
         #[command(flatten)]
         out: Out,
     },
@@ -199,6 +203,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
             stores,
             by_price,
             per_store,
+            full,
             out,
         } => {
             let sort = if by_price {
@@ -208,7 +213,8 @@ async fn async_dispatch(command: Command) -> Result<u8> {
             };
             let got = web(&out.browser)?
                 .shop(&query, &stores, sort, per_store.max(1))
-                .await?;
+                .await?
+                .at(if full { Detail::Full } else { Detail::Brief });
             print(&out, &got, got.markdown())
         }
         Command::Site {

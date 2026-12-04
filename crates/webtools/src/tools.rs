@@ -142,6 +142,16 @@ pub enum Sort {
     Price,
 }
 
+impl Shopped {
+    /// The products at `detail`.
+    pub fn at(mut self, detail: items::Detail) -> Self {
+        if detail == items::Detail::Brief {
+            self.products.iter_mut().for_each(Product::brief);
+        }
+        self
+    }
+}
+
 impl<B: Browse> Web<B> {
     pub fn new(browser: Arc<B>, mode: Mode, sites: Sites, memory: Memory) -> Self {
         let http = ssoxy_core::upstream::http_client()

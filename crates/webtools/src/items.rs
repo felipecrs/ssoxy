@@ -55,6 +55,27 @@ pub struct Product {
     pub sponsored: bool,
 }
 
+/// How much of each product to return.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Detail {
+    /// What compares products: title, price, store, URL, rating, reviews, sponsored.
+    #[default]
+    Brief,
+    /// Also the seller, units sold, shipping and installments.
+    Full,
+}
+
+impl Product {
+    /// Keeps only what [`Detail::Brief`] returns.
+    pub fn brief(&mut self) {
+        self.seller = None;
+        self.sold = None;
+        self.shipping = None;
+        self.installments = None;
+    }
+}
+
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct Offer {
     /// The rewards site or program, such as Méliuz or Livelo.
