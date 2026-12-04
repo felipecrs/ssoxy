@@ -22,7 +22,8 @@ pub fn items(doc: &Document, pattern: &Regex, path: &str) -> Result<Vec<Value>, 
         while let Some(m) = pattern.search_with(&mut cache, &Input::new(&*text).range(at..)) {
             let rest = &text[m.end()..];
             let mut read = 0;
-            let got = value(&rest[..rest.floor_char_boundary(left)], &mut read);
+            // Up, not down: cut short of a character, the budget would never run out.
+            let got = value(&rest[..rest.ceil_char_boundary(left)], &mut read);
             left = left.saturating_sub(read);
             if let Some(Value::Array(all)) =
                 got.as_ref().and_then(|v| crate::sites::lookup(v, path))
@@ -283,6 +284,15 @@ mod tests {
         );
         let q = Regex::new(r"app\.q\(").unwrap();
         assert_eq!(items(&page(&[script]), &q, "r.list"), Err(Unread::TooLong));
+        // The budget running out inside a character, whichever byte it falls on.
+        for pad in ["", " "] {
+            let script = format!(
+                "app.q({pad}{{\"r\":{{\"list\":[]}}}});app.q([{}",
+                "é".repeat(BUDGET / 2)
+            );
+            let got = items(&page(&[script]), &q, "r.list");
+            assert_eq!(got, Err(Unread::TooLong), "{pad:?}");
+        }
     }
 
     #[test]
