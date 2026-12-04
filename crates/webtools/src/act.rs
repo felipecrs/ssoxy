@@ -260,6 +260,9 @@ impl CdpTab {
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        if self.via == Via::User {
+            crate::browser::show_as_focused(&self.mux, &session).await?;
+        }
         self.page = Tab::borrowed(self.mux.clone(), new.clone(), session.clone());
         if !leaves {
             self.page.guard(&self.scope).await?;
@@ -752,6 +755,10 @@ mod tests {
                     <button class="g-recaptcha" data-sitekey="x">Submit</button>"#
                 )
             }
+            // A store's buy button: the checkout mounts in an animation frame.
+            "/raf" => r#"<button id="get" onclick="requestAnimationFrame(() =>
+                document.body.insertAdjacentHTML('beforeend', '<div id=checkout>Checkout</div>'))">Get</button>"#
+                .into(),
             "/fake" => r#"<p>real</p><script>
                 Object.defineProperty(Element.prototype, 'outerHTML', {get() { return '<html>fake</html>' }});
                 document.querySelectorAll = () => [];</script>"#
@@ -1066,6 +1073,53 @@ mod tests {
         assert!(open.contains(&handed), "the handed tab stays");
         let params = json!({ "targetId": handed });
         let _ = mux.call("Target.closeTarget", params, None, COMMAND).await;
+        mux.close(Duration::from_secs(5)).await;
+    }
+
+    /// A click in a background tab of a headful browser, where a run in the user's own browser
+    /// clicks: Chrome hides that tab, so without focus emulation the click never reaches the page
+    /// and its animation frames never run. Headless tabs are never hidden, so this needs a real
+    /// display: Linux only, with `SSOXY_REQUIRE_HEADFUL` set, under Xvfb (`DISPLAY=:99`, no
+    /// `WAYLAND_DISPLAY`) so no window shows on anyone's desktop.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clicks_land_in_a_background_tab() {
+        if std::env::var_os("SSOXY_REQUIRE_HEADFUL").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_HEADFUL=1 under Xvfb to run it");
+            return;
+        }
+        serve(18853).await;
+        let profile = tempfile::tempdir().unwrap();
+        let exe = ssoxy_cdp::executable(BrowserKind::Chrome).unwrap();
+        let mux = Arc::new(Mux::launch(&exe, profile.path(), &["--ozone-platform=x11"]).unwrap());
+        let permit = Arc::new(tokio::sync::Semaphore::new(1))
+            .acquire_owned()
+            .await
+            .unwrap();
+        let scope = Scope::new(["127.0.0.1".to_owned()]);
+        let mut tab = CdpTab::open(mux.clone(), Via::User, scope, Default::default(), permit)
+            .await
+            .unwrap();
+        let store = Url::parse("http://127.0.0.1:18853/raf").unwrap();
+        tab.goto(&store).await.unwrap();
+        let (get, origins) = (target("#get"), [store.clone()]);
+        let pass: Veto = &|_| None;
+        assert_eq!(
+            tab.click(&locate(&get, &origins), pass, false)
+                .await
+                .unwrap(),
+            None
+        );
+        let started = Instant::now();
+        let mut shown = false;
+        while !shown && started.elapsed() < Duration::from_secs(10) {
+            shown = tab.read().await.unwrap().html.contains("id=\"checkout\"");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(shown, "the click never mounted the checkout");
+        assert_eq!(tab.top_eval("document.visibilityState").await, "visible");
+        eprintln!("checkout shown {:?} after the click", started.elapsed());
+        tab.close(false).await;
         mux.close(Duration::from_secs(5)).await;
     }
 

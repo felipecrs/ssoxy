@@ -1013,6 +1013,23 @@ impl Drop for Open {
     }
 }
 
+/// Has the page in tab `session` run as the window's focused tab, though it is a background tab
+/// of the user's window. A background tab is hidden: Chrome delivers no input to it (a click
+/// sent with `Input.dispatchMouseEvent` never reaches the page) and pauses its animation frames.
+/// Its timers stay throttled to about once a second. Playwright sets the same on every page
+/// (`packages/playwright-core/src/server/chromium/crPage.ts`).
+pub(crate) async fn show_as_focused(mux: &Mux, session: &str) -> Result<()> {
+    let params = json!({ "enabled": true });
+    mux.call(
+        "Emulation.setFocusEmulationEnabled",
+        params,
+        Some(session),
+        COMMAND,
+    )
+    .await
+    .map(drop)
+}
+
 async fn close_target(mux: &Mux, target: &str, context: Option<&str>) {
     if !target.is_empty() {
         let params = json!({ "targetId": target });
@@ -1088,6 +1105,14 @@ impl Tab {
                 return Err(e);
             }
         };
+        // A background tab of the user's window: hidden, so it needs focus emulation to click.
+        if via == Via::User
+            && context.is_none()
+            && let Err(e) = show_as_focused(&mux, &session).await
+        {
+            close_target(&mux, &target, None).await;
+            return Err(e);
+        }
         let open = Arc::new(Open {
             mux: mux.clone(),
             target: target.clone(),
