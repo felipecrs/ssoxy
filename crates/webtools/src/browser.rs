@@ -130,6 +130,10 @@ pub fn check_pattern(p: &str) -> Result<()> {
     if domain != domain.to_ascii_lowercase() {
         bail!("{p:?} has capitals: hosts are written in lowercase");
     }
+    // As a URL carries a host: letters, digits, hyphens and dots (`xn--` for other scripts).
+    if !(domain.chars()).all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+        bail!("{p:?} is not a host: only letters, digits, hyphens and dots");
+    }
     // A public suffix is everyone's sites, not one.
     if psl::suffix_str(domain) == Some(domain) {
         bail!("{p:?} is a public suffix: name the site's own domain");
@@ -832,6 +836,7 @@ fn page_from(v: &Value, asked: &Url) -> Page {
         content_type: v["type"].as_str().unwrap_or("text/html").to_owned(),
         html: v["html"].as_str().unwrap_or_default().to_owned(),
         held: None,
+        state: v["state"].as_str().unwrap_or_default().to_owned(),
     }
 }
 
@@ -1096,7 +1101,8 @@ impl Tab {
     }
 
     /// The tab's address, title and status, and which of `marks`' HTML markers it holds, in
-    /// place of its HTML: enough to tell whether it still needs the user.
+    /// place of its HTML: enough to tell whether it still needs the user. Its ready state and
+    /// text length tell whether it changed since.
     async fn check(&self, marks: &Marks) -> Result<Page> {
         let html = serde_json::to_string(&marks.html()).expect("strings serialize");
         let v = self
@@ -1104,6 +1110,7 @@ impl Tab {
                 "(() => {{ const h = document.documentElement.outerHTML; return {{ \
                  url: location.href, title: document.title, type: document.contentType, \
                  status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0, \
+                 state: `${{document.readyState}} ${{document.body?.innerText.length ?? 0}}`, \
                  html: {html}.filter(m => h.includes(m)).join('\\n') }} }})()"
             ))
             .await?;

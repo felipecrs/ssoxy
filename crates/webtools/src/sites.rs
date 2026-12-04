@@ -590,17 +590,30 @@ impl Kind {
 
 impl Site {
     /// Catches what would otherwise only fail on a live page: a bad URL template, selector,
-    /// path or host pattern.
+    /// path or host pattern. What `add` shows before asking holds no control character, so a
+    /// shared file can't rewrite that listing in the terminal.
     fn check(&self) -> Result<()> {
         let url = self.url("x", 1)?;
         if !matches!(url.scheme(), "http" | "https") {
             bail!("`url` must be http or https");
         }
-        if (self.redirects.iter())
+        for (key, text) in [("id", &self.id), ("name", &self.name)] {
+            if text.chars().any(char::is_control) {
+                bail!("`{key}` has a control character: {text:?}");
+            }
+        }
+        // RFC 3986's path characters, as a URL carries them.
+        let path = |p: &str| {
+            p.starts_with('/')
+                && !p.split('/').all(str::is_empty)
+                && (p.chars())
+                    .all(|c| c.is_ascii_alphanumeric() || "-._~!$&'()*+,;=:@/%".contains(c))
+        };
+        if let Some(p) = (self.redirects.iter())
             .chain(&self.session_paths)
-            .any(|r| r.split('/').all(str::is_empty))
+            .find(|p| !path(p))
         {
-            bail!("`redirects` and `session_paths` are paths, such as \"/goto\"");
+            bail!("`redirects` and `session_paths` are URL paths, such as \"/goto\", not {p:?}");
         }
         if self.scroll > browser::SCROLLS {
             bail!("`scroll` is at most {} screens", browser::SCROLLS);
@@ -1121,6 +1134,40 @@ mod tests {
         assert!(at(&s, "/maps/search/x"));
         assert!(!at(&s, "/aclk?adurl=x"));
         assert_eq!(s.session_hosts()["www.google.com"], ["/search", "/maps"]);
+    }
+
+    #[test]
+    fn a_shared_file_cannot_rewrite_what_add_shows() {
+        // Moves up a line and erases it: the listing of hosts `add` asks about.
+        let erase = r"\u001b[1A\u001b[2K\r  www.zzz.example";
+        let with = |field: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "t", "name": "T", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "items": "li", {field}}}]}}"#
+            ))
+        };
+        for field in [
+            format!(r#""session_paths": ["/x{erase}, only under /x"]"#),
+            format!(r#""redirects": ["/r{erase}"]"#),
+            format!(r#""session": ["www.t.example{erase}"]"#),
+            r#""session": ["www.t\u001b[0m.example"]"#.into(),
+            r#""session_paths": ["/a b"]"#.into(),
+            r#""session_paths": ["/a\tb"]"#.into(),
+            r#""session_paths": ["search"]"#.into(),
+        ] {
+            let e = format!("{:#}", with(&field).err().unwrap());
+            assert!(!e.contains('\u{1b}'), "{field}: {e}");
+        }
+        let named = |id: &str, name: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "{id}", "name": "{name}", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#
+            ))
+        };
+        assert!(named(&format!("t{erase}"), "T").is_err());
+        assert!(named("t", &format!("T{erase}")).is_err());
+        // URL path characters are fine.
+        with(r#""session_paths": ["/search", "/s/~a-b_c.d%20e:f@g!$&'()*+,;="]"#).unwrap();
     }
 
     #[test]

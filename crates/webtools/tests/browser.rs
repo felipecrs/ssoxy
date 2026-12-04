@@ -330,7 +330,9 @@ async fn the_session_stays_on_its_hosts() {
         &["127.0.0.1".to_owned()],
     )
     .showing_challenges(true);
-    // The user closes the captcha's tab a second after it shows.
+    // The user closes the captcha's tab once it shows: served, then past the first look.
+    let before = lab.sent("127.0.0.1", "/captcha").len();
+    let seen = lab.seen.clone();
     let file = std::fs::read_to_string(&port_file).unwrap();
     let (port, path) = file.split_once('\n').unwrap();
     let theirs_cdp =
@@ -339,6 +341,18 @@ async fn the_session_stays_on_its_hosts() {
             .unwrap();
     let closer = tokio::spawn(async move {
         let start = Instant::now();
+        let served = || {
+            let seen = seen.lock().unwrap();
+            seen.iter().filter(|(_, p, _)| p == "/captcha").count()
+        };
+        while served() == before {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "/captcha never served"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
         loop {
             assert!(start.elapsed() < Duration::from_secs(30), "no captcha tab");
             let targets = theirs_cdp
@@ -354,7 +368,6 @@ async fn the_session_stays_on_its_hosts() {
                 t["type"] == "page" && t["url"].as_str().unwrap_or_default().contains("/captcha")
             });
             if let Some(t) = tab {
-                tokio::time::sleep(Duration::from_secs(1)).await;
                 let close = serde_json::json!({ "targetId": t["targetId"] });
                 theirs_cdp
                     .call("Target.closeTarget", close, None, Duration::from_secs(5))

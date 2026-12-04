@@ -280,6 +280,8 @@ function check(marks) {
     title: document.title,
     status: performance.getEntriesByType("navigation")[0]?.responseStatus ?? 0,
     type: document.contentType,
+    // Changes while the page fills in: the server reads it whole again then.
+    state: `${document.readyState} ${document.body?.innerText.length ?? 0}`,
     html: marks.filter((m) => h.includes(m)).join("\n"),
   };
 }

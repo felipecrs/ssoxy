@@ -21,6 +21,9 @@ pub struct Page {
     /// The tab, left open in the user's browser because the page needs them: see
     /// [`Browse::front`](crate::browser::Browse::front).
     pub held: Option<u64>,
+    /// In a look ([`Peek::Check`](crate::browser::Peek::Check)): the document's ready state and
+    /// the length of its text, which change while a page fills in. Empty otherwise.
+    pub state: String,
 }
 
 impl Page {
@@ -34,6 +37,7 @@ impl Page {
             html: html.into(),
             linked: None,
             held: None,
+            state: String::new(),
         }
     }
 
