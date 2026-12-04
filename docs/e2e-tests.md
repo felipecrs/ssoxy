@@ -186,15 +186,16 @@ which takes the prebuilt binaries through `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE
 
 ### When the screen-method workflows run
 
-The Windows VM, macOS and Wayland workflows run on a pull request only when it touches
-`crates/ui/`, `crates/capture/`, `e2e/` (not `e2e/sso/`), their own workflow file, or the three
-files of core that drive the methods on screen: `takeover.rs`, `ask.rs` and `browser.rs` (plus
-`xtask/` for the VM and Wayland, and `.cargo/config.toml` for the VM). After every merge to master
-they run again for any change they exercise, the rest of core and `Cargo.lock` included, so a core
-or dependency change that breaks them fails master's run right after the merge instead of its pull
-request. The VM run takes about 21 minutes, longer than any other check, and held every review round
-of a core pull request for 5 to 10 minutes after ci had finished. Each can also be started by hand
-(`gh workflow run e2e-windows-vm.yml --ref <branch>`) before merging a risky core change.
+ci.yaml calls the Windows VM, macOS and Wayland workflows, and its `changes` job picks which. A pull
+request runs them only when it touches `crates/ui/`, `crates/capture/`, `e2e/` (not `e2e/sso/`),
+their own workflow file, or the three files of core that drive the methods on screen: `takeover.rs`,
+`ask.rs` and `browser.rs` (plus `xtask/` for the VM and Wayland, and `.cargo/config.toml` for the
+VM). After every merge to master they run again for any change they exercise, the rest of core and
+`Cargo.lock` included, so a core or dependency change that breaks them fails master's run right after
+the merge instead of its pull request. The VM run takes about 21 minutes, longer than any other
+check, and held every review round of a core pull request for 5 to 10 minutes after ci had finished.
+Each can also be started by hand (`gh workflow run e2e-windows-vm.yml --ref <branch>`) before
+merging a risky core change.
 
 ## macOS
 
@@ -312,8 +313,8 @@ trixie, 2.41). It starts the lab, runs the client container, and takes the lab d
 afterwards, even when a scenario fails. Runs share the lab, so a second run refuses to start while
 one is running. When one fails, it first saves every container's log to
 `target/e2e-sso-logs/lab.log`, which CI uploads. CI runs the default scenarios in the e2e-sso
-workflow on an Ubuntu runner for pull requests that touch core, `ssoxy-cookies`, the lab or the
-xtask, and the Grafanas' again with Firefox.
+workflow on an Ubuntu runner, which ci.yaml calls for pull requests that touch core,
+`ssoxy-cookies`, the lab or the xtask, and the Grafanas' again with Firefox.
 
 Nothing is published on the host. Every `*.lab.test` name resolves only inside the lab's network, to
 Caddy, which serves TLS from its internal CA. The client trusts that CA the way a user's machine

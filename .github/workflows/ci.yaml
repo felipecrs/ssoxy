@@ -408,6 +408,75 @@ jobs:
       - if: steps.deny.outcome == 'failure'
         run: echo "::warning title=cargo-deny::Not caused by this pull request, which leaves Cargo.lock and deny.toml alone, so it only warns here. A new advisory or yank, or an ignore that no longer matches, fails master's run until deny.toml or Cargo.lock deals with it; see this job's log."
 
+  # The e2e suites, each its own workflow, which ci.yaml calls so that required-checks-passed can
+  # need them. A pull request runs a suite only when it changes a path the suite tests: a
+  # workflow-level `paths` filter can't do this, since a required check from a workflow that never
+  # runs blocks the merge. The Windows VM's rebuilds the ~7 GB Windows image on each run. Each suite
+  # can still be started on its own with `gh workflow run <file> --ref <branch>`.
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows-vm: ${{ steps.paths.outputs.windows-vm }}
+      macos: ${{ steps.paths.outputs.macos }}
+      wayland: ${{ steps.paths.outputs.wayland }}
+      sso: ${{ steps.paths.outputs.sso }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull request's merge commit and its base, for the diff below.
+          fetch-depth: 2
+      - name: Pick the suites the pull request's paths need
+        id: paths
+        shell: bash
+        run: |
+          changed=$(git diff --name-only HEAD^ HEAD)
+          # The screen methods' suites leave the SSO lab out.
+          screen=$(grep -v '^e2e/sso/' <<< "$changed" || true)
+          # Whether a path on stdin matches the extended regex $2.
+          pick() { if grep -qE "$2"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"; }
+          pick windows-vm '^(crates/(core|ui|capture)/|e2e/|xtask/|Cargo\.lock$|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)' <<< "$screen"
+          pick macos '^(crates/(core|ui|capture)/|e2e/|Cargo\.lock$|\.github/workflows/e2e-macos\.yml$)' <<< "$screen"
+          pick wayland '^(crates/(core|ui|capture)/|e2e/|xtask/|Cargo\.lock$|\.github/workflows/e2e-wayland\.yml$)' <<< "$screen"
+          pick sso '^(crates/(core|cookies)/|e2e/sso/|xtask/|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"
+
+  e2e-windows-vm:
+    needs: changes
+    if: needs.changes.outputs.windows-vm == 'true'
+    uses: ./.github/workflows/e2e-windows-vm.yml
+
+  e2e-macos:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    uses: ./.github/workflows/e2e-macos.yml
+
+  e2e-wayland:
+    needs: changes
+    if: needs.changes.outputs.wayland == 'true'
+    uses: ./.github/workflows/e2e-wayland.yml
+
+  e2e-sso:
+    needs: changes
+    if: needs.changes.outputs.sso == 'true'
+    uses: ./.github/workflows/e2e-sso.yml
+
+  # The one check master's ruleset requires: it needs every job a pull request runs, so it passes
+  # only when they all did. `always()`, or it would be skipped when one fails, and a skipped check
+  # counts as passed. A job may be skipped (a suite the pull request doesn't touch); one skipped
+  # because a job it needs failed is caught by that job, which is here too. Release-only jobs are
+  # left out.
+  required-checks-passed:
+    needs: [ci, deny, extension, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that all jobs succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'map_values(.result) | ., all(. == "success" or . == "skipped")' <<<"$NEEDS"
+
   # One release asset per method per target, named `ssoxy-<method>-<target>.<ext>`. The packslip job
   # below signs one manifest per method, from which mise's packslip backend picks the asset for the
   # user's OS and architecture (packslip reads them from the target triple). Adding a method is one
