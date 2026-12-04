@@ -96,7 +96,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function run(tabId, func, args = [], ms = RUN_MS) {
   let timer;
   const late = new Promise((_, no) => {
-    timer = setTimeout(() => no(new Error("the tab stopped answering (frozen?)")), ms);
+    const frozen = Object.assign(new Error("the tab stopped answering (frozen?)"), { frozen: true });
+    timer = setTimeout(() => no(frozen), ms);
   });
   const ran = chrome.scripting.executeScript({ target: { tabId }, func, args });
   return Promise.race([ran, late])
@@ -104,8 +105,9 @@ function run(tabId, func, args = [], ms = RUN_MS) {
     .finally(() => clearTimeout(timer));
 }
 
-// Chrome refuses to edit tabs while the user drags one: try again for a few seconds, as the tabs
+// Chrome refuses to edit tabs while the user drags one: try again for about 4 seconds, as the tabs
 // API docs do (https://developer.chrome.com/docs/extensions/reference/api/tabs#move-the-current-tab-to-the-first-position-when-clicked).
+// A longer drag still fails the edit: a read fails, or its tab stays out of the group.
 async function edit(f) {
   for (let i = 0; ; i++) {
     try {
@@ -141,14 +143,17 @@ let grouping = Promise.resolve();
 function group(tab) {
   grouping = grouping
     .then(async () => {
-      const [g] = await chrome.tabGroups.query({ title: GROUP, windowId: tab.windowId });
+      // Not one the user collapsed (its tabs freeze) or shared (its collaborators see its tabs).
+      // `shared` is only in Chrome 137 and later, so it isn't in the query.
+      const groups = await chrome.tabGroups.query({ title: GROUP, windowId: tab.windowId });
+      const g = groups.find((g) => !g.collapsed && !g.shared);
       // Its last tab may have left it since: then it is gone, and a new one is made.
       if (g && (await edit(() => chrome.tabs.group({ groupId: g.id, tabIds: tab.id })).catch(() => null))) {
         return;
       }
       const createProperties = { windowId: tab.windowId };
       const id = await edit(() => chrome.tabs.group({ tabIds: tab.id, createProperties }));
-      await chrome.tabGroups.update(id, { title: GROUP, color: "grey" });
+      await edit(() => chrome.tabGroups.update(id, { title: GROUP, color: "grey" }));
     })
     .catch(() => {});
   return grouping;
@@ -162,13 +167,6 @@ function closeTab(id) {
     .catch(() => {})
     .then(() => edit(() => chrome.tabs.remove(id)))
     .catch(() => {});
-}
-
-// Closes the tabs of "ssoxy" groups the browser restored: reads cut short when it last closed.
-async function sweep() {
-  for (const g of await chrome.tabGroups.query({ title: GROUP })) {
-    for (const t of await chrome.tabs.query({ groupId: g.id })) closeTab(t.id);
-  }
 }
 
 // Watches tab `tabId` against `scope`: its first address outside the scope, or one this
@@ -201,10 +199,12 @@ async function readPage(url, read) {
   const { url: u, error } = await allowed(url, "pages", read.scope);
   if (error) return { error };
   if (read.tab != null) return keptTab(read);
-  const tab = await chrome.tabs.create({ url: u.href, active: false });
-  const watch = guard(tab.id, read.scope);
+  let tab = null;
+  let watch = null;
   let keep = false;
   try {
+    tab = await edit(() => chrome.tabs.create({ url: u.href, active: false }));
+    watch = guard(tab.id, read.scope);
     watch.look(tab);
     await group(tab);
     const page = await read_(tab.id, read, true, watch);
@@ -216,12 +216,12 @@ async function readPage(url, read) {
     }
     return { page };
   } catch (e) {
-    if (watch.escaped) return { page: { ...watch.escaped, escaped: true } };
+    if (watch?.escaped) return { page: { ...watch.escaped, escaped: true } };
     // The tab went to a site the user didn't allow, such as a sign-in page elsewhere.
     return { error: `could not read ${u.hostname} in a background tab: ${e.message}` };
   } finally {
-    watch.stop();
-    if (!keep) closeTab(tab.id);
+    watch?.stop();
+    if (tab && !keep) closeTab(tab.id);
   }
 }
 
@@ -326,8 +326,10 @@ async function settle(tabId, ready, stop, watch) {
     if (watch.escaped) return;
     let p;
     try {
-      p = await run(tabId, probe, [ready, stop], Math.max(deadline - Date.now(), 1));
-    } catch {
+      // At least a second, so a live page near the deadline still answers.
+      p = await run(tabId, probe, [ready, stop], Math.max(deadline - Date.now(), 1000));
+    } catch (e) {
+      if (e.frozen) throw e; // the read fails at LOAD_MS, not after another RUN_MS
       continue; // a navigation in flight
     }
     if (!p || p.ready || p.stopped || !p.html) return;
@@ -374,7 +376,8 @@ async function snapshot(linked) {
   const l = linked && document.querySelector(linked);
   if (l?.href) {
     try {
-      const r = await fetch(l.href);
+      // Well within RUN_MS: a slow file is left out, and the page is still read.
+      const r = await fetch(l.href, { signal: AbortSignal.timeout(5000) });
       if (r.ok) text = await r.text();
     } catch {}
   }
@@ -390,7 +393,6 @@ async function snapshot(linked) {
 
 // The listeners make the browser start this service worker when the profile opens.
 chrome.runtime.onStartup.addListener(connect);
-chrome.runtime.onStartup.addListener(sweep);
 chrome.runtime.onInstalled.addListener(connect);
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT) connect();

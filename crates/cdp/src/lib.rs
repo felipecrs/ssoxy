@@ -78,35 +78,9 @@ impl Session {
 
     /// Sends one command and waits for its reply, skipping events and other replies.
     pub fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        self.call_to(None, method, params, timeout)
-    }
-
-    /// [`Session::call`] to the target attached as `session` (`Target.attachToTarget` with
-    /// `flatten`).
-    pub fn call_in(
-        &mut self,
-        session: &str,
-        method: &str,
-        params: Value,
-        timeout: Duration,
-    ) -> Result<Value> {
-        self.call_to(Some(session), method, params, timeout)
-    }
-
-    fn call_to(
-        &mut self,
-        session: Option<&str>,
-        method: &str,
-        params: Value,
-        timeout: Duration,
-    ) -> Result<Value> {
         self.next_id += 1;
         let id = self.next_id;
-        let mut msg = json!({ "id": id, "method": method, "params": params });
-        if let Some(s) = session {
-            msg["sessionId"] = json!(s);
-        }
-        let msg = msg.to_string();
+        let msg = json!({ "id": id, "method": method, "params": params }).to_string();
         match &mut self.t {
             Transport::Pipe { tx, .. } => {
                 tx.write_all(msg.as_bytes())

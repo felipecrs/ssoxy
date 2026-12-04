@@ -27,9 +27,9 @@ host that is ssoxy itself. It ships as its own binary, `ssoxy-extension` (ADR 00
 picks it by installing it, and ssoxy never falls back from one source to another.
 
 - The extension asks for `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting` and
-  `tabGroups`, and declares host
-  access to any site as optional. It reads cookies only for the sites the user allowed from
-  its popup, and answers any other site with an error that says how to allow it.
+  `tabGroups`, and declares host access to any site as optional. It reads cookies only for the
+  sites the user allowed from its popup, and answers any other site with an error that says how
+  to allow it.
 - Its service worker connects to the host `io.github.felipecrs.ssoxy` with
   `chrome.runtime.connectNative`, which keeps both alive while the browser runs. The browser
   starts the host as `ssoxy-extension chrome-extension://<id>/`, so the host needs no wrapper script.

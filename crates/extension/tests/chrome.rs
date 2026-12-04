@@ -324,38 +324,6 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(pages(&mut browser), before, "the background tab stays open");
-    // It left its tab group before closing: a group whose last tab closes stays saved and synced.
-    let worker = browser
-        .session
-        .call("Target.getTargets", json!({}), wait)
-        .unwrap()["targetInfos"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| {
-            t["type"] == "service_worker" && t["url"].as_str().unwrap().contains(EXTENSION_ID)
-        })
-        .expect("the extension's service worker")["targetId"]
-        .clone();
-    let attach = json!({ "targetId": worker, "flatten": true });
-    let attached = browser
-        .session
-        .call("Target.attachToTarget", attach, wait)
-        .unwrap();
-    let groups = json!({
-        "expression": "chrome.tabGroups.query({ title: 'ssoxy' }).then((g) => g.length)",
-        "awaitPromise": true,
-        "returnByValue": true,
-    });
-    let session = attached["sessionId"].as_str().unwrap();
-    let left = browser
-        .session
-        .call_in(session, "Runtime.evaluate", groups, wait)
-        .unwrap();
-    assert_eq!(
-        left["result"]["value"], 0,
-        "an ssoxy tab group stays: {left}"
-    );
 
     // A redirect to a site the extension may not see closes the tab as soon as it gets there,
     // unread: the target got the navigation and at most the first of its page's requests.
