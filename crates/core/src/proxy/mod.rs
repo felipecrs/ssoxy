@@ -473,8 +473,9 @@ fn security_reject<U>(
 
 /// What a browser's `User-Agent` names: its engine or itself. A command that names one too gets
 /// the quiet rules at `http://ssoxy.invalid` (no login page, no read of Chromium's cookies after
-/// expiry, and no session from `ssoxy-ui`), the safe side to err on, so the list leans wide;
-/// PowerShell's `Mozilla/`, curl's and a `compatible;` bot's name none.
+/// expiry, and no session from `ssoxy-ui`), the safe side to err on, so the list leans wide.
+/// PowerShell's `Mozilla/`, curl's and a bot's in the classic `Mozilla/5.0 (compatible; …)` form
+/// name none; a crawler's that copies a browser's, as Googlebot's current one does, names one.
 const BROWSER_TOKENS: [&[u8]; 10] = [
     b"AppleWebKit/",
     b"Gecko",

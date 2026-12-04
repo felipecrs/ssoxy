@@ -551,11 +551,13 @@ the proxy; see [Remote MCP servers](#remote-mcp-servers).
 
 ssoxy defends against callers that do not share your access:
 
-- Web pages open in your browser could try to reach the proxy (CSRF, DNS rebinding). ssoxy accepts
-  only a loopback `Host`, or `ssoxy.invalid` as the command's proxy, and rejects any request that
-  carries a browser `Origin` or `Sec-Fetch-Site` header, except inside the HTTPS tunnel to the site,
-  where those headers decide whether a request gets your session. A request another site's page sent
-  never opens the login page or notifies ([SECURITY.md](SECURITY.md#https-through-the-proxy)).
+- Web pages open in your browser could try to reach the proxy (CSRF, DNS rebinding). At ssoxy's own
+  names, a loopback `Host` or `ssoxy.invalid` as the command's proxy, ssoxy rejects any request that
+  carries a browser `Origin` or `Sec-Fetch-Site` header, and it refuses a request for any other host
+  unless it comes through `{proxy}` with the token. Inside the HTTPS tunnel to the site, those
+  headers decide whether a request gets your session, and an `http://` request through `{proxy}` to
+  another host goes out as it came, without your session. A request another site's page sent never
+  opens the login page or notifies ([SECURITY.md](SECURITY.md#https-through-the-proxy)).
 - Other programs and users on the same machine can reach `127.0.0.1` too, so every request
   must carry the random token ssoxy put in place of `{token}`. ssoxy removes it before
   forwarding. With `--allow-anonymous`, a request with no token at all goes to the site

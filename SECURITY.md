@@ -45,12 +45,14 @@ point its own domain at `127.0.0.1` (DNS rebinding).
   A rebinding attack still sends the attacker's host name, and nobody can point `ssoxy.invalid`
   anywhere, so ssoxy rejects it. A request to ssoxy as a proxy for another host needs the token
   and never gets the session.
-- Outside the tunnel to the site (see [HTTPS through the proxy](#https-through-the-proxy)), ssoxy
-  rejects any request that carries an `Origin` or `Sec-Fetch-Site` header. Browsers send these on
-  cross-origin requests and on most same-origin ones; a command usually sends neither, though a tool
-  that imitates a browser may, and then gets `403`. As the command's HTTP proxy, it also rejects a
-  `Referer` from anywhere but `ssoxy.invalid` or the site: a browser sends no `Origin` on a `GET`
-  without CORS, and no `Sec-Fetch-*` to `http://`.
+- At ssoxy's own names, `{url}` and `http://ssoxy.invalid`, ssoxy rejects any request that carries
+  an `Origin` or `Sec-Fetch-Site` header. Browsers send these on cross-origin requests and on most
+  same-origin ones; a command usually sends neither, though a tool that imitates a browser may, and
+  then gets `403` there. Inside the tunnel to the site, those headers decide instead (see
+  [HTTPS through the proxy](#https-through-the-proxy)), and an `http://` request through `{proxy}`
+  to any other host, or to the site's own `http://` URL, goes out as it came, without the session.
+  As the command's HTTP proxy, it also rejects a `Referer` from anywhere but `ssoxy.invalid` or the
+  site: a browser sends no `Origin` on a `GET` without CORS, and no `Sec-Fetch-*` to `http://`.
 - That leaves a page in a browser that uses `{proxy}` and sends no `Referer`: the browser answers
   ssoxy's `407` with the token it holds, so the page's `http://ssoxy.invalid` request gets the
   session. Another site's page still can't make ssoxy open or notify anything, since a request there
@@ -156,21 +158,23 @@ ssoxy acts as for a command: it may open the login page, notify, read Chromium's
 ask for your keychain), or with `ssoxy-ui` use the screen. Bypassing `ssoxy.invalid`, as these docs
 require, prevents it: the browser then can't load that origin at all. Apify's browser actors can't
 bypass it, and three of them can run Firefox: Playwright Scraper (`launcher: firefox`), Camoufox
-Scraper, and RAG Web Browser in its image. The Playwright `route` hook in docs/scrapers.md covers
-the first two; RAG Web Browser takes no hooks. Any other request, the site's own pages' in the
-tunnel included, gets ssoxy's `401` and opens nothing, so another site's page can't make ssoxy open
-windows. A page's request, in the tunnel or at `http://ssoxy.invalid`, reads the session again only
-where a read shows nothing and starts nothing: Firefox's cookie database, the extension,
-`ssoxy-browser`'s live browser. Chromium's cookies are not read for it, since on macOS the read can
-ask for your login password, on Linux to unlock the keyring, and on Windows it can start the
-browser; its `401` says to sign in and run the command again, which reads them, or to use a method
-that reads silently. Those reads come at most once every 10 seconds, and a `401` in between says
-when to retry (`Retry-After`), or repeats the error the last read met. Requests at the same moment
-share one read. `ssoxy-ui` drives the browser on your screen for every request, so only a command's
-request and a page the user opened use it; any other goes to the site without the session.
-`ssoxy-browser` does take a page's requests: its `fetch` opens no window or dialog, though it may
-open a background tab on the site in that browser and, once a run, notify that the browser needs a
-restart. A WebSocket inside the tunnel gets `501`, as at `{url}`.
+Scraper, and RAG Web Browser in its image. The Playwright `route` hook in docs/scrapers.md was
+tested with Crawlee's `PlaywrightCrawler` in Chromium, as Playwright Scraper runs by default; it is
+expected to cover Playwright Scraper on Firefox and Camoufox Scraper, but wasn't run there. RAG Web
+Browser takes no hooks. Any other request, the site's own pages' in the tunnel included, gets
+ssoxy's `401` and opens nothing, so another site's page can't make ssoxy open windows. A page's
+request, in the tunnel or at `http://ssoxy.invalid`, reads the session again only where a read shows
+nothing and starts nothing: Firefox's cookie database, the extension, `ssoxy-browser`'s live
+browser. Chromium's cookies are not read for it, since on macOS the read can ask for your login
+password, on Linux to unlock the keyring, and on Windows it can start the browser; its `401` says to
+sign in and run the command again, which reads them, or to use a method that reads silently. Those
+reads come at most once every 10 seconds, and a `401` in between says when to retry (`Retry-After`),
+or repeats the error the last read met. Requests at the same moment share one read. `ssoxy-ui`
+drives the browser on your screen for every request, so only a command's request and a page the user
+opened use it; any other goes to the site without the session. `ssoxy-browser` does take a page's
+requests: its `fetch` opens no window or dialog, though it may open a background tab on the site in
+that browser and, once a run, notify that the browser needs a restart. A WebSocket inside the tunnel
+gets `501`, as at `{url}`.
 
 ssoxy dials a `CONNECT` to any other host directly, past the proxy that its own requests use
 ([docs/company-machines.md](docs/company-machines.md#proxies-and-tls-inspection)). On a network
@@ -182,11 +186,13 @@ page by navigating there or opening a window (a fetch from it is mixed content, 
 blocks), an `http://` page with a fetch too. The browser answers ssoxy's `407` with the token, so
 that `GET` reaches the site with your session. The page can't read the answer, but a `GET` that
 changes something on the site still runs. Apify's browser actors are such browsers: their input
-takes no Chromium arguments. A `preNavigationHooks` that aborts requests to `ssoxy.invalid` closes
-it for Playwright and Camoufox Scraper, and for Web and Puppeteer Scraper all but what a new window
-sends while it first loads; RAG Web Browser takes no hooks. ssoxy accepts what is left, and
-[docs/scrapers.md](docs/scrapers.md#an-open-source-apify-actor) says so next to their recipe. ssoxy
-can't tell them apart by their headers, which tools that imitate a browser fake.
+takes no Chromium arguments. A `preNavigationHooks` that aborts requests to `ssoxy.invalid` closed
+it in a test with Crawlee's `PlaywrightCrawler` in Chromium, as Playwright Scraper runs by default,
+and is expected to for Camoufox Scraper, where it wasn't run; for Web and Puppeteer Scraper it
+closes all but what a new window sends while it first loads; RAG Web Browser takes no hooks. ssoxy
+accepts what is left, and [docs/scrapers.md](docs/scrapers.md#an-open-source-apify-actor) says so
+next to their recipe. ssoxy can't tell them apart by their headers, which tools that imitate a
+browser fake.
 
 ### Calls without the token
 
