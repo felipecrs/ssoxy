@@ -31,6 +31,10 @@ run = "cargo build --release --frozen"
 [tasks."build:linux"]
 description = "Build the release binaries for an older glibc, with zig as the linker. Pass the target with its glibc version, e.g. --target x86_64-unknown-linux-gnu.2.28"
 tools = { zig = "0.17.1", "aqua:rust-cross/cargo-zigbuild" = "0.24.1" }
+# mbx sets HOST_CC to its compiler shim, and aws-lc-sys prefers HOST_CC over zig's CC_<target>, so
+# its C would build against the host's glibc and fail to link against 2.28 (`__isoc23_sscanf`).
+# TODO: remove once https://github.com/aws/aws-lc-rs/issues/1338 is fixed and released.
+env = { MBX_CC = "0" }
 run = "cargo zigbuild --release --locked"
 
 [tasks.e2e]
