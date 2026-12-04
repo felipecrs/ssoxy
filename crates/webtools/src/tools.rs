@@ -67,6 +67,12 @@ pub fn netted_lines(text: &str) -> String {
     lines.join("\n")
 }
 
+/// `field` cut to [`NET`] characters: the net [`netted`] spreads over a result's JSON, for each
+/// field the Markdown the commands print shows.
+fn net(field: &str) -> String {
+    crate::page::cut(field, NET)
+}
+
 /// `error` as a tool reports it, cut to [`NET`] characters like any result.
 pub fn netted_error(error: &anyhow::Error) -> String {
     crate::page::cut(&format!("{error:#}"), NET)
@@ -82,26 +88,26 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_secs(2);
 /// How often it tells the MCP host it's still waiting, when the host asked to hear.
 const TICK: Duration = Duration::from_secs(10);
-/// The most products `fetch` lists from a page: a category page can describe hundreds.
+/// The most products `fetch` lists from a page, which may describe hundreds; it says how many.
 const PRODUCTS: usize = 10;
-/// The most results, and the most products, `search_site` lists from a page it found through
-/// the site's OpenSearch description.
-const SITE_ITEMS: usize = 10;
+/// The most results or products `search` and `search_site` list per `page`: an engine's first
+/// on each of its pages, and a site's results ten at a time, turning its pages as they run out.
+const RESULTS: usize = 10;
 /// The most characters of a results page `search_site` returns when it lists no results.
 const SITE_CONTENT: usize = 5_000;
 
-/// Pages read lately, by URL and extract mode, and when.
-type Pages = HashMap<(String, Extract), (Instant, Arc<Rendered>)>;
+/// Pages read lately, by URL and extract mode (none: read with the site's definition), and when.
+type Pages = HashMap<(String, Option<Extract>), (Instant, Arc<Rendered>)>;
 
 /// A page read for `fetch` or `search_site`.
 struct Rendered {
     /// Where the page ended up, after redirects.
     url: Url,
     doc: markdown::Doc,
-    /// The schema.org products the page describes.
-    products: Vec<Product>,
-    /// The entries of its schema.org lists.
-    listed: Vec<Hit>,
+    /// The schema.org products the page describes, and how many there are.
+    products: (Vec<Product>, usize),
+    /// The entries of its schema.org lists, and how many there are.
+    listed: (Vec<Hit>, usize),
 }
 
 /// Asks the user something while a tool runs: through the MCP host (elicitation).
@@ -187,6 +193,9 @@ pub struct Searched {
     /// The results page, to open in a browser.
     pub url: String,
     pub results: Vec<Hit>,
+    /// How many results the page lists, when there are more than `results` shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub results_total: Option<usize>,
     /// Engines left out or tried first that refused, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
@@ -213,8 +222,7 @@ pub struct Fetched {
     /// price, rating and seller. In the first part only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
-    /// How many products the page describes, counted up to 100, when there are more than
-    /// `products` lists.
+    /// How many products the page describes, when there are more than `products` lists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub products_total: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -225,21 +233,23 @@ pub struct Fetched {
 pub struct SiteSearched {
     /// The site searched.
     pub site: String,
-    /// The results page, which `fetch` reads in full.
+    /// The site's results page these come from, which `fetch` reads in full.
     pub url: String,
+    /// The number of the first result or product listed, counting from 1 across the site's
+    /// results pages.
+    pub first: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<Hit>,
-    /// How many results the page lists, counted up to 100, when there are more than `results`
-    /// shows.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub results_total: Option<usize>,
+    /// How many results the site lists, up to the end of the results page `url`.
+    pub results_total: usize,
     /// Products, when the site is a store that describes them in schema.org.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
-    /// How many products the page describes, counted up to 100, when there are more than
-    /// `products` shows.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub products_total: Option<usize>,
+    /// How many products the site lists, up to the end of the results page `url`.
+    pub products_total: usize,
+    /// Whether the site may list more than these totals, on its next results page: it turns
+    /// pages, and this one listed some.
+    pub more: bool,
     /// The results page as Markdown, when the site lists its results in no structured form.
     /// Up to 5,000 characters; `fetch` the `url` with `start_index` for the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -387,14 +397,20 @@ impl<B: Browse> Web<B> {
             let named = engine.map(|e| vec![e.to_owned()]);
             let (engines, mut skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
             for e in engines {
+                if page > 1 && e.paging.is_none() {
+                    skipped.push(format!("{}: no more results, it lists one page", e.id));
+                    continue;
+                }
                 let url = e.url(query, page)?;
                 let found = self.read(e, &url, query).await;
                 match found {
                     Ok((items, ..)) if !items.is_empty() || engine.is_some() => {
+                        let (results, total) = first(&items::hits(items), RESULTS);
                         return Ok(Searched {
                             engine: e.id.clone(),
                             url: url.into(),
-                            results: items::hits(items),
+                            results,
+                            results_total: total,
                             skipped,
                             notice: self.notice(),
                         });
@@ -857,9 +873,9 @@ impl<B: Browse> Web<B> {
             let r = self.rendered(&url, extract).await?;
             let total = r.doc.markdown.chars().count();
             let (content, next) = markdown::window(&r.doc.markdown, start_index, max_length.max(1));
-            let products = match start_index {
-                0 => &r.products[..r.products.len().min(PRODUCTS)],
-                _ => &[],
+            let (products, products_total) = match start_index {
+                0 => first(&r.products, PRODUCTS),
+                _ => (Vec::new(), None),
             };
             // A page sets both, as long as it likes.
             Ok(Fetched {
@@ -869,21 +885,40 @@ impl<B: Browse> Web<B> {
                 start_index,
                 next_start_index: next,
                 total_length: total,
-                products_total: (products.len() < r.products.len() && start_index == 0)
-                    .then_some(r.products.len()),
-                products: products.to_vec(),
+                products,
+                products_total,
                 notice: self.notice(),
             })
         })
         .await
     }
 
-    async fn rendered(&self, url: &Url, extract: Extract) -> Result<Arc<Rendered>> {
-        let key = (url.to_string(), extract);
-        if let Some((at, r)) = lock(&self.pages).get(&key)
-            && at.elapsed() < CACHE
+    /// A page read in the last [`CACHE`].
+    fn cached(&self, key: &(String, Option<Extract>)) -> Option<Arc<Rendered>> {
+        let pages = lock(&self.pages);
+        let (_, r) = pages.get(key).filter(|(at, _)| at.elapsed() < CACHE)?;
+        Some(r.clone())
+    }
+
+    /// Keeps `r` for [`CACHE`], making room by dropping the oldest page.
+    fn keep(&self, key: (String, Option<Extract>), r: &Arc<Rendered>) {
+        let mut pages = lock(&self.pages);
+        pages.retain(|_, (at, ..)| at.elapsed() < CACHE);
+        if pages.len() >= CACHED
+            && let Some(oldest) = pages
+                .iter()
+                .min_by_key(|(_, v)| v.0)
+                .map(|(k, _)| k.clone())
         {
-            return Ok(r.clone());
+            pages.remove(&oldest);
+        }
+        pages.insert(key, (Instant::now(), r.clone()));
+    }
+
+    async fn rendered(&self, url: &Url, extract: Extract) -> Result<Arc<Rendered>> {
+        let key = (url.to_string(), Some(extract));
+        if let Some(r) = self.cached(&key) {
+            return Ok(r);
         }
         // A page of a defined site loads in the browser its definition names.
         let backend = self.sites.backend(url.host_str().unwrap_or_default());
@@ -917,55 +952,103 @@ impl<B: Browse> Web<B> {
             url: page.url,
             doc,
         });
-        let mut pages = lock(&self.pages);
-        pages.retain(|_, (at, ..)| at.elapsed() < CACHE);
-        if pages.len() >= CACHED
-            && let Some(oldest) = pages
-                .iter()
-                .min_by_key(|(_, v)| v.0)
-                .map(|(k, _)| k.clone())
-        {
-            pages.remove(&oldest);
+        self.keep(key, &r);
+        Ok(r)
+    }
+
+    /// The results on `site`'s page at `url`, read with its definition and kept as
+    /// [`Web::rendered`] keeps pages, so the next ten of them need no new load.
+    async fn listing(&self, site: &Site, url: &Url, query: &str) -> Result<Arc<Rendered>> {
+        let key = (url.to_string(), None);
+        if let Some(r) = self.cached(&key) {
+            return Ok(r);
         }
-        pages.insert(key, (Instant::now(), r.clone()));
+        let (items, _, at) = self.read(site, url, query).await?;
+        let r = Arc::new(Rendered {
+            url: at,
+            doc: markdown::Doc {
+                title: String::new(),
+                markdown: String::new(),
+            },
+            products: (Vec::new(), 0),
+            listed: items::hits(items),
+        });
+        self.keep(key, &r);
         Ok(r)
     }
 
     /// Searches one site with its own search: a `site` definition called `site`, or else the
-    /// site at that domain or URL through its OpenSearch description.
+    /// site at that domain or URL through its OpenSearch description. Each `page` lists ten
+    /// results: the site's results page that holds them, which stays cached, sliced. A site
+    /// that turns no pages has no more past its first.
     pub async fn search_site(&self, site: &str, query: &str, page: u32) -> Result<SiteSearched> {
         self.in_call(async {
-            if let Some(s) = self.sites.of(Kind::Site).find(|s| s.id == site) {
-                let url = s.url(query, page)?;
-                let (items, ..) = self.read(s, &url, query).await?;
+            let defined = self.sites.of(Kind::Site).find(|s| s.id == site);
+            let (name, template) = match defined {
+                Some(s) => (s.id.clone(), String::new()),
+                None => {
+                    let home = home(site)?;
+                    let template = self.opensearch(&home).await?;
+                    (home.host_str().unwrap_or_default().to_owned(), template)
+                }
+            };
+            // The site's results page `n`, from 1, if it turns to it.
+            let url_of = |n: u32| match defined {
+                Some(s) if n > 1 && s.paging.is_none() => Ok(None),
+                Some(s) => s.url(query, n).map(Some),
+                None => opensearch_url(&template, query, n),
+            };
+            let load = async |url: &Url| match defined {
+                Some(s) => self.listing(s, url, query).await,
+                None => self.rendered(url, Extract::Auto).await,
+            };
+            let one = load(&url_of(1)?.context("a site's first results page")?).await?;
+            // How many results a page of the site holds, as its first one tells.
+            let size = one.listed.0.len().max(one.products.0.len());
+            let per = size.div_ceil(RESULTS).max(1);
+            let at = page.max(1) as usize - 1;
+            let (n, skip) = (at / per, at % per * RESULTS);
+            let r = match n {
+                0 => Some(one.clone()),
+                _ => match url_of(n as u32 + 1)? {
+                    Some(url) => Some(load(&url).await?),
+                    None => None,
+                },
+            };
+            let first = n * size + skip + 1;
+            let Some(r) = r else {
                 return Ok(SiteSearched {
-                    site: s.id.clone(),
-                    url: url.into(),
-                    results: items::hits(items),
-                    results_total: None,
+                    site: name,
+                    url: crate::page::address(&one.url, URL_MAX),
+                    first,
+                    results: Vec::new(),
+                    results_total: one.listed.1,
                     products: Vec::new(),
-                    products_total: None,
+                    products_total: one.products.1,
+                    more: false,
                     content: None,
                     notice: self.notice(),
                 });
-            }
-            let home = home(site)?;
-            let template = self.opensearch(&home).await?;
-            let url = opensearch_url(&template, query, page)?;
-            let r = self.rendered(&url, Extract::Auto).await?;
-            let structured = !(r.listed.is_empty() && r.products.is_empty());
+            };
+            let part = |list: &[Hit]| list.iter().skip(skip).take(RESULTS).cloned().collect();
+            let structured = !(r.listed.0.is_empty() && r.products.0.is_empty());
             Ok(SiteSearched {
-                site: home.host_str().unwrap_or_default().to_owned(),
+                site: name,
                 url: crate::page::address(&r.url, URL_MAX),
-                results: r.listed[..r.listed.len().min(SITE_ITEMS)].to_vec(),
-                results_total: (r.listed.len() > SITE_ITEMS).then_some(r.listed.len()),
-                products: r.products[..r.products.len().min(SITE_ITEMS)].to_vec(),
-                products_total: (r.products.len() > SITE_ITEMS).then_some(r.products.len()),
-                content: (!structured).then(|| {
-                    markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
-                        .0
-                        .to_owned()
-                }),
+                first,
+                results: part(&r.listed.0),
+                results_total: n * size + r.listed.1,
+                products: (r.products.0.iter().skip(skip).take(RESULTS).cloned()).collect(),
+                products_total: n * size + r.products.1,
+                // Until a page comes back empty: a later page may hold fewer than the first.
+                more: url_of(n as u32 + 2)?.is_some() && r.listed.1.max(r.products.1) > 0,
+                content: (!structured)
+                    .then(|| {
+                        markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
+                            .0
+                            .to_owned()
+                    })
+                    .filter(|c| !c.is_empty()),
                 notice: self.notice(),
             })
         })
@@ -1025,7 +1108,7 @@ impl<B: Browse> Web<B> {
                 anyhow::Ok((
                     *s,
                     url,
-                    got.map(|(items, ..)| items::products(items, &s.id, s.style())),
+                    got.map(|(items, ..)| items::products(items, &s.id, s.style()).0),
                 ))
             }))
             .await;
@@ -1105,35 +1188,52 @@ impl<B: Browse> Web<B> {
 /// The answers as Markdown, the text an agent reads; `structuredContent` carries the same as JSON.
 impl Searched {
     pub fn markdown(&self) -> String {
-        let mut out = format!("Results from {} ({}):\n", self.engine, self.url);
-        for (i, h) in self.results.iter().enumerate() {
-            out += &format!("\n{}. [{}]({})", i + 1, h.title, h.url);
-            if let Some(s) = &h.snippet {
-                out += &format!("\n   {s}");
-            }
-        }
+        let mut out = format!(
+            "Results from {} ({}){}:\n",
+            net(&self.engine),
+            net(&self.url),
+            first_of(self.results.len(), self.results_total)
+        );
+        out += &hits_markdown(&self.results, 1);
         if self.results.is_empty() {
             out += "\nNo results.";
         }
         for s in &self.skipped {
-            out += &format!("\n\nSkipped {s}");
+            out += &format!("\n\nSkipped {}", net(s));
         }
-        netted_lines(&noted(out, &self.notice))
+        noted(out, &self.notice)
     }
 }
 
 /// `out`, then the run's notice, if any.
 fn noted(mut out: String, notice: &Option<String>) -> String {
     if let Some(n) = notice {
-        out += &format!("\n\nNote: {n}");
+        out += &format!("\n\nNote: {}", net(n));
+    }
+    out
+}
+
+/// Results as a numbered list, each with its summary.
+fn hits_markdown(hits: &[Hit], from: usize) -> String {
+    let mut out = String::new();
+    for (i, h) in hits.iter().enumerate() {
+        out += &format!("\n{}. [{}]({})", from + i, net(&h.title), net(&h.url));
+        if let Some(s) = &h.snippet {
+            out += &format!("\n   {}", net(s));
+        }
     }
     out
 }
 
 impl Fetched {
     pub fn markdown(&self) -> String {
-        let head = format!("# {}\n<{}>\n\n", self.title, self.url);
-        let mut out = String::new();
+        // The page's text as it is: `max_length` bounds it.
+        let mut out = format!(
+            "# {}\n<{}>\n\n{}",
+            net(&self.title),
+            net(&self.url),
+            self.content
+        );
         let end = self.start_index + self.content.chars().count();
         if let Some(next) = self.next_start_index {
             out += &format!(
@@ -1146,74 +1246,89 @@ impl Fetched {
             out += "\n\n---\nProducts on this page";
             out += &first_of(self.products.len(), self.products_total);
             out += ":\n\n";
-            out += &products_markdown(&self.products);
+            out += &products_markdown(&self.products, 1);
         }
-        // The page's text as it is: `max_length` bounds it.
-        netted_lines(&head) + &self.content + &netted_lines(&noted(out, &self.notice))
+        noted(out, &self.notice)
     }
+}
+
+/// The first `n` of `list`, and its total when there are more.
+fn first<T: Clone>((list, total): &(Vec<T>, usize), n: usize) -> (Vec<T>, Option<usize>) {
+    let shown = list[..list.len().min(n)].to_vec();
+    (shown, (*total > n).then_some(*total))
 }
 
 /// " (the first `shown` of `total`)", when there is a total: a list cut short.
 fn first_of(shown: usize, total: Option<usize>) -> String {
-    match total {
-        Some(n) if n >= items::ITEMS_MAX => format!(" (the first {shown} of {n} or more)"),
-        Some(n) => format!(" (the first {shown} of {n})"),
-        None => String::new(),
-    }
+    total.map_or(String::new(), |n| format!(" (the first {shown} of {n})"))
 }
 
 impl SiteSearched {
     pub fn markdown(&self) -> String {
-        let mut out = format!(
-            "Results from {} ({}){}:\n",
-            self.site,
-            self.url,
-            first_of(self.results.len(), self.results_total)
-        );
-        for (i, h) in self.results.iter().enumerate() {
-            out += &format!("\n{}. [{}]({})", i + 1, h.title, h.url);
-            if let Some(s) = &h.snippet {
-                out += &format!("\n   {s}");
-            }
+        let (site, url) = (net(&self.site), net(&self.url));
+        let more = if self.more { " or more" } else { "" };
+        // "11–20 of 48": where these stand among the site's.
+        let of = |shown: usize, total: usize| {
+            let last = self.first + shown - 1;
+            format!("{}–{last} of {total}{more}", self.first)
+        };
+        if self.results.is_empty() && self.products.is_empty() && self.content.is_none() {
+            let total = self.results_total.max(self.products_total);
+            let out = match self.first {
+                1 => format!("No results from {site} ({url})."),
+                _ => format!("No more results from {site} ({url}): it lists {total}{more}."),
+            };
+            return noted(out, &self.notice);
         }
+        let mut out = match self.results.len() {
+            0 => format!("Results from {site} ({url}):\n"),
+            n => format!(
+                "Results {} from {site} ({url}):\n",
+                of(n, self.results_total)
+            ),
+        };
+        out += &hits_markdown(&self.results, self.first);
         if !self.products.is_empty() {
-            out += &format!(
-                "\nProducts{}:\n",
-                first_of(self.products.len(), self.products_total)
-            );
-            out += &products_markdown(&self.products);
+            let products = of(self.products.len(), self.products_total);
+            out += &format!("\nProducts {products}:\n");
+            out += &products_markdown(&self.products, self.first);
         }
         // The page's text as it is: at most SITE_CONTENT characters.
-        let content = (self.content.as_ref()).map_or(String::new(), |c| format!("\n{c}"));
-        netted_lines(&out) + &content + &netted_lines(&noted(String::new(), &self.notice))
+        if let Some(c) = &self.content {
+            out += &format!("\n{c}");
+        }
+        noted(out, &self.notice)
     }
 }
 
 impl Shopped {
     pub fn markdown(&self) -> String {
-        let mut out = products_markdown(&self.products);
+        let mut out = products_markdown(&self.products, 1);
         out += "\nStores:";
         for s in &self.stores {
             match &s.error {
-                Some(e) => out += &format!("\n- {}: {e}", s.store),
-                None => out += &format!("\n- {}: {} products ({})", s.store, s.found, s.url),
+                Some(e) => out += &format!("\n- {}: {}", net(&s.store), net(e)),
+                None => {
+                    let (store, url) = (net(&s.store), net(&s.url));
+                    out += &format!("\n- {store}: {} products ({url})", s.found);
+                }
             }
         }
         for s in &self.skipped {
-            out += &format!("\n- skipped {s}");
+            out += &format!("\n- skipped {}", net(s));
         }
-        netted_lines(&noted(out, &self.notice))
+        noted(out, &self.notice)
     }
 }
 
 /// Products as a numbered list, one line each.
-fn products_markdown(products: &[Product]) -> String {
+fn products_markdown(products: &[Product], from: usize) -> String {
     let mut out = String::new();
     for (i, p) in products.iter().enumerate() {
-        out += &format!("{}. [{}]({})", i + 1, p.title, p.url);
-        let mut facts = vec![p.store.clone()];
+        out += &format!("{}. [{}]({})", from + i, net(&p.title), net(&p.url));
+        let mut facts = vec![net(&p.store)];
         if let Some(price) = p.price {
-            let cur = p.currency.as_deref().unwrap_or("");
+            let cur = net(p.currency.as_deref().unwrap_or(""));
             let mut f = format!("{cur} {price:.2}");
             if let Some(was) = p.original_price {
                 f += &format!(" (was {was:.2})");
@@ -1221,7 +1336,7 @@ fn products_markdown(products: &[Product]) -> String {
             facts.insert(0, f.trim().to_owned());
         }
         if let Some(s) = &p.seller {
-            facts.push(format!("seller {s}"));
+            facts.push(format!("seller {}", net(s)));
         }
         if let Some(r) = p.rating {
             let n = p
@@ -1233,8 +1348,8 @@ fn products_markdown(products: &[Product]) -> String {
         if let Some(n) = p.sold {
             facts.push(format!("{n}+ sold"));
         }
-        facts.extend(p.shipping.clone());
-        facts.extend(p.installments.clone());
+        facts.extend(p.shipping.as_deref().map(net));
+        facts.extend(p.installments.as_deref().map(net));
         if p.sponsored {
             facts.push("sponsored".into());
         }
@@ -1245,11 +1360,13 @@ fn products_markdown(products: &[Product]) -> String {
 
 impl Cashback {
     pub fn markdown(&self) -> String {
-        let mut out = format!("Cashback and points at {} ({}):\n", self.store, self.url);
+        let (store, url) = (net(&self.store), net(&self.url));
+        let mut out = format!("Cashback and points at {store} ({url}):\n");
         for o in &self.offers {
-            out += &format!("\n- {}: {} ({})", o.program, o.rate, o.kind);
+            let (program, rate, kind) = (net(&o.program), net(&o.rate), net(&o.kind));
+            out += &format!("\n- {program}: {rate} ({kind})");
         }
-        netted_lines(&noted(out, &self.notice))
+        noted(out, &self.notice)
     }
 }
 
@@ -1293,12 +1410,13 @@ fn opensearch_template(xml: &str) -> Option<String> {
 }
 
 /// An OpenSearch URL template filled in: `{searchTerms}` with the query, `{startPage}` with the
-/// page, and optional parameters (`{count?}`) left empty.
-fn opensearch_url(template: &str, query: &str, page: u32) -> Result<Url> {
+/// page, and optional parameters (`{count?}`) left empty. None for a page past the first when
+/// the template has no `{startPage}`: the site would show its first page again.
+fn opensearch_url(template: &str, query: &str, page: u32) -> Result<Option<Url>> {
     let terms: String = url::form_urlencoded::byte_serialize(query.as_bytes())
         .collect::<String>()
         .replace('+', "%20");
-    let mut out = String::new();
+    let (mut out, mut paged) = (String::new(), false);
     let mut rest = template;
     while let Some(open) = rest.find('{') {
         let close = open
@@ -1310,7 +1428,10 @@ fn opensearch_url(template: &str, query: &str, page: u32) -> Result<Url> {
         let name = name.rsplit(':').next().unwrap_or(name);
         match name.trim_end_matches('?') {
             "searchTerms" => out.push_str(&terms),
-            "startPage" => out.push_str(&page.to_string()),
+            "startPage" => {
+                out.push_str(&page.to_string());
+                paged = true;
+            }
             "inputEncoding" | "outputEncoding" => out.push_str("UTF-8"),
             "language" => out.push('*'),
             _ if name.ends_with('?') => {}
@@ -1319,7 +1440,10 @@ fn opensearch_url(template: &str, query: &str, page: u32) -> Result<Url> {
         rest = &rest[close + 1..];
     }
     out.push_str(rest);
-    Ok(Url::parse(&out)?)
+    if page > 1 && !paged {
+        return Ok(None);
+    }
+    Ok(Some(Url::parse(&out)?))
 }
 
 /// One list from per-store lists: by price, or taking turns so each store's best come first.
@@ -1469,17 +1593,26 @@ pub(crate) mod tests {
         };
         let w = web(vec![("flood.test", flood)]);
         let searched = w.search_site("flood.test", "q", 1).await.unwrap();
-        assert_eq!(searched.results.len(), SITE_ITEMS);
-        assert_eq!(searched.results_total, Some(items::ITEMS_MAX));
-        assert_eq!(searched.products.len(), SITE_ITEMS);
-        assert_eq!(searched.products_total, Some(items::ITEMS_MAX));
+        assert_eq!(searched.results.len(), RESULTS);
+        assert_eq!(searched.results_total, 5_000);
+        assert_eq!(searched.products.len(), RESULTS);
+        assert_eq!(searched.products_total, 5_000);
         for out in [netted(&searched).unwrap().to_string(), searched.markdown()] {
-            assert!(out.len() < 50_000, "{} bytes", out.len());
+            assert!(out.len() < 10_000, "{} bytes", out.len());
         }
         assert!(
             searched
                 .markdown()
-                .contains("(the first 10 of 100 or more)")
+                .contains("Results 1–10 of 5000 from flood.test")
+        );
+        // The 100 kept make ten pages; its template turns no pages, so none come after.
+        let tenth = w.search_site("flood.test", "q", 10).await.unwrap();
+        assert_eq!(tenth.results[0].title, "Result 90");
+        let past = w.search_site("flood.test", "q", 11).await.unwrap();
+        assert!(past.results.is_empty() && past.products.is_empty());
+        assert!(
+            past.markdown()
+                .starts_with("No more results from flood.test")
         );
     }
 
@@ -1495,7 +1628,8 @@ pub(crate) mod tests {
                 snippet: None,
                 more: [("date".to_owned(), long.clone())].into(),
             }],
-            results_total: None,
+            first: 1,
+            results_total: 1,
             products: vec![Product {
                 title: "T".into(),
                 seller: Some(long.clone()),
@@ -1503,7 +1637,8 @@ pub(crate) mod tests {
                 sponsored: true,
                 ..Product::default()
             }],
-            products_total: None,
+            products_total: 1,
+            more: false,
             content: Some(long.clone()),
             notice: None,
         };
@@ -1544,6 +1679,7 @@ pub(crate) mod tests {
                 engine: "e".into(),
                 url: long(),
                 results: Vec::new(),
+                results_total: None,
                 skipped: Vec::new(),
                 notice: None,
             },
@@ -1572,10 +1708,12 @@ pub(crate) mod tests {
             SiteSearched {
                 site: "s".into(),
                 url: long(),
+                first: 1,
                 results: Vec::new(),
-                results_total: None,
+                results_total: 0,
                 products: Vec::new(),
-                products_total: None,
+                products_total: 0,
+                more: false,
                 content: None,
                 notice: None,
             },
@@ -1588,7 +1726,7 @@ pub(crate) mod tests {
         )
     }
 
-    /// `got` as the commands print it: its JSON netted, and its Markdown netted line by line.
+    /// `got` as the commands print it: its JSON netted, and its Markdown field by field.
     fn netted_both<T: Serialize>(got: &T, markdown: String) {
         assert!(
             longest(&serde_json::to_value(got).unwrap()) > NET,
@@ -1596,7 +1734,7 @@ pub(crate) mod tests {
         );
         let json = netted(got).unwrap();
         assert_eq!(longest(&json), NET + 1);
-        assert!(markdown.lines().all(|l| l.chars().count() <= NET + 1));
+        assert!(!markdown.contains(&"q".repeat(NET + 1)), "{markdown:.200}");
         assert!(markdown.contains(&"q".repeat(NET / 2)), "{markdown:.200}");
     }
 
@@ -1608,6 +1746,20 @@ pub(crate) mod tests {
         netted_both(&shopped, shopped.markdown());
         netted_both(&site, site.markdown());
         netted_both(&cashback, cashback.markdown());
+
+        // A field of many short lines is cut as a whole, not line by line.
+        let lines = "e".repeat(10) + "\n";
+        let shopped = Shopped {
+            stores: vec![StoreAnswer {
+                store: "s".into(),
+                url: "https://s.test/".into(),
+                found: 0,
+                error: Some(lines.repeat(10 * NET)),
+            }],
+            ..long_results().2
+        };
+        let markdown = shopped.markdown();
+        assert!(markdown.chars().count() < NET + 100, "{}", markdown.len());
     }
 
     #[tokio::test]
@@ -1653,6 +1805,7 @@ pub(crate) mod tests {
     /// load. A page in the user's browser that needs them is held, as the real browser holds it.
     #[derive(Default)]
     pub(crate) struct Fake {
+        /// By host, or by whole URL where a host's pages differ.
         pages: HashMap<&'static str, Page>,
         /// What the user's browser shows, where it differs.
         theirs: HashMap<&'static str, Page>,
@@ -1698,6 +1851,7 @@ pub(crate) mod tests {
                 Via::Dedicated => None,
             };
             let mut page = theirs
+                .or(self.pages.get(url.as_str()))
                 .or(self.pages.get(host))
                 .cloned()
                 .with_context(|| format!("no page for {host}"))?;
@@ -2729,16 +2883,111 @@ pub(crate) mod tests {
                 r#"<li><a href="/a">Alpha</a><p>First</p></li><li><a href="/b">Beta</a></li>"#,
             ),
         )]);
-        w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-                "url": "https://docs.test/search?q={query}", "items": "li",
-                "fields": {"title": "a", "url": {"select": "a", "attr": "href"}, "snippet": "p"}}]}"#,
-        )
-        .unwrap();
+        let docs = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "items": "li",
+            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}, "snippet": "p"}}]}"#;
+        w.sites = Sites::parse(docs).unwrap();
         let got = w.search_site("docs", "alpha", 1).await.unwrap();
         assert_eq!(got.results.len(), 2);
         assert_eq!(got.results[0].url, "https://docs.test/a");
         assert_eq!(got.results[0].snippet.as_deref(), Some("First"));
+        assert_eq!((got.first, got.results_total, got.more), (1, 2, false));
+        assert!(got.markdown().contains("Results 1–2 of 2 from docs"));
+
+        // Ten per tool page, sliced from the site's page of 48, which loads once.
+        let page: String = (0..48)
+            .map(|i| format!(r#"<li><a href="/r{i}">R{i}</a></li>"#))
+            .collect();
+        let mut w = web(vec![("docs.test", Page::from_html("about:blank", page))]);
+        w.sites = Sites::parse(docs).unwrap();
+        let got = w.search_site("docs", "r", 1).await.unwrap();
+        assert_eq!((got.results.len(), got.results_total), (10, 48));
+        assert!(got.markdown().contains("Results 1–10 of 48 from docs"));
+        let got = w.search_site("docs", "r", 2).await.unwrap();
+        assert_eq!((got.first, got.results[0].title.as_str()), (11, "R10"));
+        assert!(got.markdown().contains("Results 11–20 of 48 from docs"));
+        assert!(got.markdown().contains(
+            "
+11. [R10]"
+        ));
+        let got = w.search_site("docs", "r", 5).await.unwrap();
+        assert_eq!((got.first, got.results.len()), (41, 8));
+        // Without `paging` the site has one page: no more past it, not that page again.
+        let got = w.search_site("docs", "r", 6).await.unwrap();
+        assert!(got.results.is_empty());
+        assert!(got.markdown().starts_with("No more results from docs"));
+        assert!(got.markdown().contains("it lists 48."));
+        assert_eq!(loads(&w).len(), 1);
+
+        // With `paging`, tool page 6 is the first ten of the site's second page.
+        let paged = docs.replace(
+            r#""kind": "site","#,
+            r#""kind": "site", "paging": {"param": "p"},"#,
+        );
+        w.sites = Sites::parse(&paged).unwrap();
+        let got = w.search_site("docs", "r", 6).await.unwrap();
+        assert_eq!((got.first, got.results_total, got.more), (49, 96, true));
+        assert!(
+            got.markdown()
+                .contains("Results 49–58 of 96 or more from docs")
+        );
+        // The first page, still cached, tells the size; only the second loads.
+        assert_eq!(loads(&w).len(), 2);
+
+        // A shorter later page still says more may follow; an empty one ends the results.
+        let items = |n: usize| -> String {
+            (0..n)
+                .map(|i| format!(r#"<li><a href="/r{i}">R{i}</a></li>"#))
+                .collect()
+        };
+        let mut w = web(vec![
+            ("docs.test", Page::from_html("about:blank", items(48))),
+            (
+                "https://docs.test/search?q=r&p=2",
+                Page::from_html("about:blank", items(45)),
+            ),
+            (
+                "https://docs.test/search?q=r&p=3",
+                Page::from_html("about:blank", ""),
+            ),
+        ]);
+        let paged = docs.replace(
+            r#""kind": "site","#,
+            r#""kind": "site", "paging": {"param": "p", "first": 1, "step": 1},"#,
+        );
+        w.sites = Sites::parse(&paged).unwrap();
+        let got = w.search_site("docs", "r", 1).await.unwrap();
+        assert_eq!((got.results_total, got.more), (48, true));
+        let got = w.search_site("docs", "r", 10).await.unwrap();
+        assert_eq!((got.first, got.results.len(), got.more), (89, 5, true));
+        assert!(got.markdown().contains("Results 89–93 of 93 or more"));
+        let got = w.search_site("docs", "r", 11).await.unwrap();
+        assert!(!got.more && got.results.is_empty() && got.content.is_none());
+        assert!(got.markdown().starts_with("No more results from docs"));
+
+        // A site page with nothing on it says so.
+        let mut w = web(vec![("docs.test", Page::from_html("about:blank", ""))]);
+        w.sites = Sites::parse(docs).unwrap();
+        let got = w.search_site("docs", "r", 1).await.unwrap();
+        assert!(got.markdown().starts_with("No results from docs"));
+    }
+
+    #[tokio::test]
+    async fn search_has_no_more_past_an_engine_that_turns_no_pages() {
+        let mut w = web(vec![(
+            "docs.test",
+            Page::from_html("about:blank", "<li><a href=/a>A</a></li>"),
+        )]);
+        let engine = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "search",
+            "url": "https://docs.test/search?q={query}", "items": "li",
+            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#;
+        w.sites = Sites::parse(engine).unwrap();
+        assert_eq!(
+            w.search("a", Some("docs"), 1).await.unwrap().results.len(),
+            1
+        );
+        let e = format!("{:#}", w.search("a", Some("docs"), 2).await.err().unwrap());
+        assert!(e.contains("docs: no more results"), "{e}");
     }
 
     #[test]
@@ -2761,10 +3010,17 @@ pub(crate) mod tests {
             "https://x.test/s?q={searchTerms}&p={startPage?}&n={count?}"
         );
         assert_eq!(
-            opensearch_url(&t, "rust & go", 2).unwrap().as_str(),
+            opensearch_url(&t, "rust & go", 2)
+                .unwrap()
+                .unwrap()
+                .as_str(),
             "https://x.test/s?q=rust%20%26%20go&p=2&n="
         );
         assert!(opensearch_url("https://x.test/{geo:box}", "a", 1).is_err());
+        // A template without `{startPage}` has one page.
+        let one = "https://x.test/s?q={searchTerms}";
+        assert!(opensearch_url(one, "a", 1).unwrap().is_some());
+        assert!(opensearch_url(one, "a", 2).unwrap().is_none());
         assert_eq!(home("github.com").unwrap().as_str(), "https://github.com/");
         assert_eq!(
             home("https://en.wikipedia.org/wiki/X").unwrap().as_str(),
