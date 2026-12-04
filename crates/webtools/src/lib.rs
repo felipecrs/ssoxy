@@ -2,6 +2,7 @@
 //! loaded by a real browser. See docs/adr/0017-web-tools.md.
 pub mod browser;
 mod dom;
+mod embedded;
 pub mod items;
 pub mod markdown;
 pub mod mcp;

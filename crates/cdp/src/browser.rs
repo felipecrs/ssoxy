@@ -15,6 +15,10 @@ pub const APPROVAL: Duration = Duration::from_secs(120);
 /// How long a started browser has to come up and answer (cold starts can be slow).
 pub const ANSWER: Duration = Duration::from_secs(60);
 
+/// Chromium's exit code when another process holds the profile
+/// (chrome/common/chrome_result_codes.h, `RESULT_CODE_PROFILE_IN_USE`).
+pub const PROFILE_IN_USE: i32 = 21;
+
 /// Hidden overrides for tests and unusual installs.
 pub const USER_DATA_DIR_ENV: &str = "SSOXY_USER_DATA_DIR";
 pub use ssoxy_core::browser::{BROWSER_PATH_ENV, executable};

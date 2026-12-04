@@ -61,9 +61,13 @@ pub struct Hit {
 #[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct Product {
     pub title: String,
-    /// The price now, in `currency`.
+    /// The price now, in `currency`. Absent when the store shows none, never 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<f64>,
+    /// Whether it can be bought now, as the store says: schema.org's `OutOfStock`, `InStock`,
+    /// or the store's own words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub availability: Option<String>,
     /// ISO 4217 code, such as BRL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
@@ -168,17 +172,27 @@ pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> (Vec<Product>
         let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
             continue;
         };
-        let price = i.get("price").and_then(|t| dom::money(t, how));
+        // A price of 0 is a listing that shows none, as an unavailable one does.
+        let money = |k: &str| {
+            i.get(k)
+                .and_then(|t| dom::money(t, how))
+                .filter(|p| p.0 > 0.0)
+        };
+        let price = money("price");
+        let original_price = money("original_price").map(|p| p.0);
         out.push(Product {
             title,
             price: price.as_ref().map(|p| p.0),
             currency: i
                 .remove("currency")
                 .or_else(|| price.as_ref().and_then(|p| p.1.clone())),
-            original_price: i
-                .get("original_price")
-                .and_then(|t| dom::money(t, how))
-                .map(|p| p.0),
+            original_price,
+            // schema.org's own URL for it, as its short name.
+            availability: i.remove("availability").map(|a| {
+                (a.trim_start_matches("https://schema.org/"))
+                    .trim_start_matches("http://schema.org/")
+                    .to_owned()
+            }),
             store: store.to_owned(),
             seller: i.remove("seller"),
             url,
@@ -243,6 +257,7 @@ mod tests {
             .get(kind, id)
             .unwrap()
             .read(&Page::from_html(url, html), query)
+            .unwrap()
     }
 
     fn search(id: &str, fixture: &str, query: &str) -> Vec<Hit> {
@@ -309,36 +324,54 @@ mod tests {
 
     #[test]
     fn mercadolivre() {
+        // Its loading screen, as a tab in the background shows it: no cards drawn, the results
+        // only in the data its scripts draw them from.
         let got = shop(
             "mercadolivre",
             "mercadolivre.html",
-            "https://lista.mercadolivre.com.br/ssd-nvme-1tb",
-            "ssd nvme 1tb",
+            "https://lista.mercadolivre.com.br/dps-175v-sinalizacao-remota",
+            "dps 175v sinalizacao remota",
         );
-        assert_eq!(got.len(), 2);
-        let p = &got[0];
-        assert_eq!(p.title, "SSD Kingston NV3 1TB M.2 NVMe");
-        assert_eq!(p.price, Some(419.9));
-        assert_eq!(p.currency.as_deref(), Some("BRL"));
-        assert_eq!(p.original_price, Some(529.0));
-        assert_eq!(p.seller.as_deref(), Some("Kingston"));
-        assert_eq!(p.rating, Some(4.9));
-        assert_eq!(p.reviews, Some(12_345));
-        assert_eq!(p.shipping.as_deref(), Some("Frete grátis"));
+        assert_eq!(got.len(), 4, "{got:#?}");
+        let ad = &got[0];
+        assert!(ad.sponsored);
+        assert_eq!(ad.seller.as_deref(), Some("CLAMPER"));
+        assert_eq!(ad.rating, Some(5.0));
+        assert_eq!(ad.sold, Some(500));
+        // Each ad through the click counter, told apart by its query.
+        assert!(ad.url.ends_with("/count?a=x1"), "{}", ad.url);
+        assert!(got[1].url.ends_with("/count?a=x2"), "{}", got[1].url);
+        let p = &got[2];
+        assert_eq!(p.title, "Kit 3 Dps Compact 175v 20ka 0,8kv Azul Embrastec");
         assert_eq!(
             p.url,
-            "https://www.mercadolivre.com.br/ssd-kingston-nv3-1tb-m2-nvme/p/MLB29000001"
+            "https://www.mercadolivre.com.br/kit-3-dps-compact-175v-20ka-08kv-azul-embrastec/up/MLBU5251944165"
         );
+        assert_eq!(p.price, Some(92.0));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.seller.as_deref(), Some("EMBRASTEC"));
+        assert_eq!(p.shipping.as_deref(), Some("Grátis"));
         assert!(!p.sponsored);
-        assert_eq!(got[1].price, Some(1249.0));
-        assert!(got[1].sponsored);
+        let discounted = &got[3];
+        let (now, was) = (
+            discounted.price.unwrap(),
+            discounted.original_price.unwrap(),
+        );
+        assert!(now < was, "{now} {was}");
     }
 
     #[test]
-    fn mercadolivre_sign_in_wall_has_no_products() {
+    fn mercadolivre_sign_in_wall_has_no_results_data() {
         let url = "https://www.mercadolivre.com.br/gz/account-verification?go=x";
-        let got = shop("mercadolivre", "mercadolivre-signin.html", url, "x");
-        assert!(got.is_empty());
+        let html = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/mercadolivre-signin.html",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let sites = Sites::built_in().unwrap();
+        let site = sites.get(Kind::Shop, "mercadolivre").unwrap();
+        // Not an empty result: the page lacks the data results come from (its marks say why).
+        assert!(site.read(&Page::from_html(url, html), "x").is_none());
     }
 
     #[test]
@@ -492,7 +525,11 @@ mod tests {
             "url": "/p/kettle", "offers": {"@type": "Offer", "price": "99.90", "priceCurrency": "BRL"},
             "aggregateRating": {"ratingValue": 4.5, "reviewCount": 120}}</script>"#;
         let page = Page::from_html("https://s.example/?q=kettle", html);
-        let (items, _) = sites.get(Kind::Shop, "s").unwrap().read(&page, "kettle");
+        let (items, _) = sites
+            .get(Kind::Shop, "s")
+            .unwrap()
+            .read(&page, "kettle")
+            .unwrap();
         let p = &products(items, "s", Default::default()).0[0];
         assert_eq!(p.title, "Kettle");
         assert_eq!(p.url, "https://s.example/p/kettle");
@@ -500,5 +537,19 @@ mod tests {
         assert_eq!(p.currency.as_deref(), Some("BRL"));
         assert_eq!(p.rating, Some(4.5));
         assert_eq!(p.reviews, Some(120));
+        assert_eq!(p.availability, None);
+        // An unavailable listing's offer: price 0, which means none.
+        let gone = r#"<script type="application/ld+json">{"@type": "Product", "name": "Kettle",
+            "url": "/p/kettle", "offers": {"@type": "Offer", "price": 0, "priceCurrency": "BRL",
+            "availability": "https://schema.org/OutOfStock"}}</script>"#;
+        let page = Page::from_html("https://s.example/?q=kettle", gone);
+        let (items, _) = sites
+            .get(Kind::Shop, "s")
+            .unwrap()
+            .read(&page, "kettle")
+            .unwrap();
+        let p = &products(items, "s", Default::default()).0[0];
+        assert_eq!(p.price, None);
+        assert_eq!(p.availability.as_deref(), Some("OutOfStock"));
     }
 }
