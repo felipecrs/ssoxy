@@ -211,9 +211,10 @@ MCP host declared form elicitation
 3. ssoxy looks at the same tab every two seconds, without reloading it (its address, title and
    which markers its HTML holds, not the HTML), and stops when the host cancels the request. A
    look that fails, as one does mid-navigation, counts as "not yet". A look that holds only a
-   captcha's HTML marker reads the whole page, once per change of address, title or markers, and
-   decides by the same rule as the first load: the load's own reader says whether the content
-   is there, and a comment form's widget is not a check. A tab that went to a host outside the
+   captcha's HTML marker reads the whole page as it stands (no settling or scrolling), once per
+   change of address, title, markers, ready state or text length, so a page that fills in is read
+   again. The load's own reader then says whether the content is there, with the same marks as
+   the first load: a comment form's widget is not a check. A tab that went to a host outside the
    session's scope is never read whole; it counts as "not yet". When the request carried a
    progress token, the server sends `notifications/progress` every ten seconds meanwhile, the
    question included, so a host that resets its timeout on progress keeps the call open. One

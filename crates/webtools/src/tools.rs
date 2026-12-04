@@ -81,21 +81,6 @@ pub(crate) fn note(text: String) {
     let _ = NOTICES.try_with(|n| n.borrow_mut().push(text));
 }
 
-/// Runs `call` as a tool call of its own: the notes made while it runs go to its answer only,
-/// or, when it fails, to the end of its error.
-async fn in_call<T>(call: impl Future<Output = Result<T>>) -> Result<T> {
-    let call = async {
-        call.await.map_err(|e| {
-            let notes = NOTICES.with(|n| std::mem::take(&mut *n.borrow_mut()));
-            match notes.is_empty() {
-                true => e,
-                false => anyhow::anyhow!("{e:#} Note: {}", notes.join(" ")),
-            }
-        })
-    };
-    NOTICES.scope(Default::default(), call).await
-}
-
 /// Runs `wait`, telling the MCP host every [`TICK`] from `first` on, when it asked to hear,
 /// that the request still waits for `what`.
 pub(crate) async fn reporting<T>(what: &str, first: Duration, wait: impl Future<Output = T>) -> T {
@@ -317,6 +302,19 @@ impl<B: Browse> Web<B> {
         (!all.is_empty()).then(|| all.join(" "))
     }
 
+    /// Runs `call` as a tool call of its own: the notes made while it runs go to its answer
+    /// only. When it fails, they and the run's notice end its error: a fallback profile explains
+    /// a sign-in wall better than the advice to sign in.
+    async fn in_call<T>(&self, call: impl Future<Output = Result<T>>) -> Result<T> {
+        let call = async {
+            call.await.map_err(|e| match self.notice() {
+                Some(notes) => anyhow::anyhow!("{e:#} Note: {notes}"),
+                None => e,
+            })
+        };
+        NOTICES.scope(Default::default(), call).await
+    }
+
     /// The sites this server reads.
     pub fn sites(&self) -> &Sites {
         &self.sites
@@ -324,7 +322,7 @@ impl<B: Browse> Web<B> {
 
     /// Searches with `engine`, or with each default engine in turn until one answers.
     pub async fn search(&self, query: &str, engine: Option<&str>, page: u32) -> Result<Searched> {
-        in_call(async {
+        self.in_call(async {
             let named = engine.map(|e| vec![e.to_owned()]);
             let (engines, mut skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
             for e in engines {
@@ -653,8 +651,9 @@ impl<B: Browse> Web<B> {
         found: &impl Fn(&Page) -> bool,
         deadline: tokio::time::Instant,
     ) -> Result<Page, Option<anyhow::Error>> {
-        // The look the last whole-page read was for: another read only once it changes.
-        let mut read_for: Option<(String, String, String)> = None;
+        // The look the last whole-page read was for: another read only once it changes, a page
+        // that fills in included.
+        let mut read_for: Option<(String, String, String, String)> = None;
         while tokio::time::Instant::now() + POLL < deadline {
             tokio::time::sleep(POLL).await;
             let marks = &load.marks;
@@ -663,7 +662,7 @@ impl<B: Browse> Web<B> {
                 // Only a captcha's widget: the whole page tells, by the same rule as the first
                 // load (`Marks::check` with the load's reader). Never a page outside the scope.
                 Ok(look) if marks.by_captcha_html(&look) => {
-                    let key = (look.url.to_string(), look.title.clone(), look.html.clone());
+                    let key = (look.url.to_string(), look.title, look.html, look.state);
                     let inside = load.scope.allows(look.url.host_str().unwrap_or_default());
                     if inside && read_for.as_ref() != Some(&key) {
                         match self.browser.peek(tab, Peek::Snapshot).await {
@@ -791,7 +790,7 @@ impl<B: Browse> Web<B> {
         start_index: usize,
         max_length: usize,
     ) -> Result<Fetched> {
-        in_call(async {
+        self.in_call(async {
             let url = Url::parse(url).with_context(|| format!("`{url}` is not a URL"))?;
             let r = self.rendered(&url, extract).await?;
             let total = r.doc.markdown.chars().count();
@@ -865,7 +864,7 @@ impl<B: Browse> Web<B> {
     /// Searches one site with its own search: a `site` definition called `site`, or else the
     /// site at that domain or URL through its OpenSearch description.
     pub async fn search_site(&self, site: &str, query: &str, page: u32) -> Result<SiteSearched> {
-        in_call(async {
+        self.in_call(async {
             if let Some(s) = self.sites.of(Kind::Site).find(|s| s.id == site) {
                 let url = s.url(query, page)?;
                 let (items, ..) = self.read(s, &url, query).await?;
@@ -937,7 +936,7 @@ impl<B: Browse> Web<B> {
         sort: Sort,
         per_store: usize,
     ) -> Result<Shopped> {
-        in_call(async {
+        self.in_call(async {
             let (chosen, skipped) = self.chosen(Kind::Shop, Some(stores)).await?;
             if chosen.is_empty() {
                 bail!("no store can be searched now:\n{}", skipped.join("\n"));
@@ -993,7 +992,7 @@ impl<B: Browse> Web<B> {
 
     /// What each cashback site and points program pays at `store`.
     pub async fn cashback(&self, store: &str) -> Result<Cashback> {
-        in_call(async {
+        self.in_call(async {
             let (sites, skipped) = self.chosen(Kind::Cashback, None).await?;
             let source = *sites.first().with_context(|| match skipped.first() {
                 Some(why) => format!("no cashback site can be read now: {why}"),
@@ -1374,6 +1373,7 @@ pub(crate) mod tests {
                     .filter(|m| page.html.contains(m.as_str()))
                     .collect();
                 page.html = held.join("\n");
+                page.state = format!("complete {}", answers[at.min(answers.len() - 1)].html.len());
             }
             page.held = Some(tab);
             Ok(page)
@@ -1724,6 +1724,35 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_page_that_fills_in_is_read_again() {
+        // The look holds a captcha's marker (in a script) throughout, with the same address and
+        // title, and the first whole-page read comes before the results do.
+        let results = fixture("google-search.html", "https://www.google.com/search?q=x");
+        let script = "<script>var widget = 'g-recaptcha';</script>";
+        let url = results.url.as_str();
+        let partial = Page::from_html(url, format!("<html><body>{script}</body></html>"));
+        let full = Page::from_html(
+            url,
+            results.html.replace("</body>", &format!("{script}</body>")),
+        );
+        let fake = Fake {
+            pages: [("www.google.com", sorry())].into(),
+            answers: [("www.google.com", vec![sorry(), partial, full])].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let start = tokio::time::Instant::now();
+        let got = w.search("x", Some("google"), 1).await.unwrap();
+        assert_eq!(got.results.len(), 10);
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(*lock(&w.browser.snapshots), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_whole_page_is_read_once_per_look_and_only_in_scope() {
         let widget = |url: &str| Page::from_html(url, "<div class=\"g-recaptcha\"></div>");
         let url = "https://www.google.com/search?q=x";
@@ -1747,12 +1776,12 @@ pub(crate) mod tests {
         // answers.
         let w = web_with(Mode::Dedicated, Fake::default());
         let (noted, answered) = tokio::sync::oneshot::channel();
-        let first = in_call(async {
+        let first = w.in_call(async {
             note("mine".into());
             answered.await?;
             Ok(w.notice())
         });
-        let second = in_call(async {
+        let second = w.in_call(async {
             tokio::task::yield_now().await;
             let notice = w.notice();
             let _ = noted.send(());
@@ -2121,6 +2150,15 @@ pub(crate) mod tests {
             notice.contains("couldn't be reached over DevTools"),
             "{notice}"
         );
+        // With `--devtools dedicated`, the user's own choice, there is nothing to tell.
+        let fake = Fake {
+            pages: [("www.google.com", page("https://example.org/landing"))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Dedicated, fake);
+        let got = w.fetch(goto, Extract::Auto, 0, 100).await.unwrap();
+        assert_eq!(got.notice, None);
+        assert_eq!(loads(&w), [("www.google.com".to_owned(), Via::Dedicated)]);
         // Turned away in both, the hint says why it loads without the session, not to ask for
         // `webtools.allow`.
         let fake = Fake {
@@ -2286,15 +2324,13 @@ pub(crate) mod tests {
         );
         let again = w.fetch("https://long.test/", Extract::Auto, 0, 10).await;
         assert_eq!(again.unwrap().notice, None);
-        // A call that fails first leaves the run's notice for the next answer.
+        // A call that fails says it too, at the end of its error, and only once.
         *lock(&w.browser.notice) = Some("A temporary profile.".into());
         let failed = w.fetch("https://nope.example/", Extract::Auto, 0, 10).await;
-        assert!(failed.is_err());
+        let failed = format!("{:#}", failed.err().unwrap());
+        assert!(failed.ends_with("Note: A temporary profile."), "{failed}");
         let next = w.fetch("https://long.test/", Extract::Auto, 0, 10).await;
-        assert_eq!(
-            next.unwrap().notice.as_deref(),
-            Some("A temporary profile.")
-        );
+        assert_eq!(next.unwrap().notice, None);
     }
 
     #[tokio::test]
