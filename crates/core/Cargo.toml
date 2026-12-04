@@ -19,11 +19,11 @@ bytes = "1.12.2"
 # Upstream client: rustls with the OS certificate verifier (survives corporate TLS inspection),
 # HTTP/1+2, env proxy (HTTPS_PROXY/NO_PROXY; src/sysproxy.rs adds the Windows and macOS system proxy), and streaming bodies. `query` is for the probe client.
 # Redirects disabled so we can see 3xx. Build every client through `upstream::http_client`.
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "query", "stream", "http2"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "query", "stream", "http2"] }
 # rustls' crypto provider: aws-lc-rs, which rustls recommends since 0.23.48 deprecated ring (no
 # post-quantum key exchange; aws-lc-rs prefers X25519MLKEM768). It costs ~400 KB per binary and
 # ~30 s of C in a clean build; the glibc 2.28 builds need mise.toml's `build:linux` workaround.
-rustls = { version = "0.23.47", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.9"
 open = "5.4.5"
@@ -46,7 +46,7 @@ serde_json = "1.0.154"
 # The config file (src/settings.rs): JSONC read into typed settings with line and column in errors,
 # and edited in place through its CST so comments and layout stay. +122 KB on a size-optimized
 # binary that already has serde_json, against +162 KB for toml_edit (docs/adr/0015-config-file.md).
-jsonc-parser = { version = "0.34.0", features = ["cst", "serde", "serde_json"] }
+jsonc-parser = { version = "0.34.2", features = ["cst", "serde", "serde_json"] }
 # Names the keys of the config file that this version doesn't know, to warn about and skip them, as
 # Cargo does for its manifests: a file shared with a newer ssoxy may hold keys it added.
 serde_ignored = "0.1.14"

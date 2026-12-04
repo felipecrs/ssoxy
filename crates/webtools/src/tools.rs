@@ -93,14 +93,18 @@ const PRODUCTS: usize = 10;
 /// The most results or products `search` and `search_site` list per `page`: an engine's first
 /// on each of its pages, and a site's results ten at a time, turning its pages as they run out.
 const RESULTS: usize = 10;
-/// The most of a site's results pages `search_site` loads anew in one call, to reach a later
-/// `page`; the pages it read lately count none.
+/// The most of a site's results pages `search_site` reads in one call without knowing what
+/// they hold, to reach a later `page`; the pages it read in the last [`CACHE`] count none.
 const WALK: usize = 5;
 /// The most characters of a results page `search_site` returns when it lists no results.
 const SITE_CONTENT: usize = 5_000;
 
+/// Site results pages whose counts are kept at most: a few numbers each.
+const COUNTED: usize = 500;
 /// Pages read lately, by URL and extract mode (none: read with the site's definition), and when.
-type Pages = HashMap<(String, Option<Extract>), (Instant, Arc<Rendered>)>;
+type Pages = HashMap<PageKey, (Instant, Arc<Rendered>)>;
+/// A page's URL and extract mode (none: read with the site's definition).
+type PageKey = (String, Option<Extract>);
 
 /// A page read for `fetch` or `search_site`.
 struct Rendered {
@@ -111,6 +115,34 @@ struct Rendered {
     products: (Vec<Product>, usize),
     /// The entries of its schema.org lists, and how many there are.
     listed: (Vec<Hit>, usize),
+}
+
+/// What a site's results page held, kept for [`CACHE`] apart from the page itself.
+#[derive(Clone)]
+struct Counts {
+    /// Where the page ended up, as answers print it.
+    url: String,
+    /// The results and products kept, the tool pages they fill, and those past the kept.
+    results: usize,
+    products: usize,
+    tools: usize,
+    cut: usize,
+    /// It listed nothing and showed no text: the site's results end before it.
+    empty: bool,
+}
+
+impl Counts {
+    fn of(r: &Rendered) -> Counts {
+        let size = r.listed.0.len().max(r.products.0.len());
+        Counts {
+            url: crate::page::address(&r.url, URL_MAX),
+            results: r.listed.0.len(),
+            products: r.products.0.len(),
+            tools: size.div_ceil(RESULTS).max(1),
+            cut: r.listed.1 - r.listed.0.len() + r.products.1 - r.products.0.len(),
+            empty: size == 0 && r.doc.markdown.is_empty(),
+        }
+    }
 }
 
 /// Asks the user something while a tool runs: through the MCP host (elicitation).
@@ -185,6 +217,9 @@ pub struct Web<B> {
     /// Sites the user was told about this run.
     told: Mutex<HashSet<String>>,
     pages: Mutex<Pages>,
+    /// What each site results page read lately held, keyed as `pages`, so `search_site` can number
+    /// a later page's results without the pages before it.
+    counted: Mutex<HashMap<PageKey, (Instant, Counts)>>,
     /// Each site's search URL template, from its OpenSearch description, by host.
     searches: Mutex<HashMap<String, String>>,
 }
@@ -246,7 +281,8 @@ pub struct SiteSearched {
     pub first: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<Hit>,
-    /// How many results the site lists, up to the end of the results page `url`.
+    /// How many results the site lists up to the end of the results page `url`, of those
+    /// ssoxy keeps (see `cut`).
     pub results_total: usize,
     /// The number of the first product listed, as `first` is of the results.
     pub products_first: usize,
@@ -363,6 +399,7 @@ impl<B: Browse> Web<B> {
             show_challenges: false,
             told: Mutex::default(),
             pages: Mutex::default(),
+            counted: Mutex::default(),
             searches: Mutex::default(),
         }
     }
@@ -922,14 +959,14 @@ impl<B: Browse> Web<B> {
     }
 
     /// A page read in the last [`CACHE`].
-    fn cached(&self, key: &(String, Option<Extract>)) -> Option<Arc<Rendered>> {
+    fn cached(&self, key: &PageKey) -> Option<Arc<Rendered>> {
         let pages = lock(&self.pages);
         let (_, r) = pages.get(key).filter(|(at, _)| at.elapsed() < CACHE)?;
         Some(r.clone())
     }
 
     /// Keeps `r` for [`CACHE`], making room by dropping the oldest page.
-    fn keep(&self, key: (String, Option<Extract>), r: &Arc<Rendered>) {
+    fn keep(&self, key: PageKey, r: &Arc<Rendered>) {
         let mut pages = lock(&self.pages);
         pages.retain(|_, (at, ..)| at.elapsed() < CACHE);
         if pages.len() >= CACHED
@@ -1030,44 +1067,55 @@ impl<B: Browse> Web<B> {
                 Some(s) => self.listing(s, url, query).await,
                 None => self.rendered(url, Extract::Auto).await,
             };
-            let key = |url: &Url| (url.to_string(), defined.is_none().then_some(Extract::Auto));
+            // How the page cache keys this site's pages: read with its definition, or as any page.
+            let mode = defined.is_none().then_some(Extract::Auto);
             let one_page = url_of(2)?.is_none();
             let want = page.max(1) as usize - 1;
             // Tool pages, results and products on the site's pages before `n`, the results past
-            // the ones kept of each, and the pages loaded anew.
+            // the ones kept of each, and the pages whose counts weren't known.
             let (mut tool, mut results, mut products, mut cut, mut fresh) = (0, 0, 0, 0, 0);
             let mut last = None;
             for n in 1.. {
                 let Some(url) = url_of(n)? else { break };
-                if self.cached(&key(&url)).is_none() {
-                    fresh += 1;
-                    if fresh > WALK {
-                        bail!(
-                            "page {page} lies past the {} pages of {name}'s results ssoxy loads \
-                             in one call; ask for page {} first",
-                            WALK,
-                            tool + 1
-                        );
+                // Counts a read of the page could change are trusted only for pages passed
+                // over: one that may hold `want` is read, counted and answered from that read.
+                let key = (url.to_string(), mode);
+                let (mut read, known) = (None, self.counts(&key));
+                let counts = match known {
+                    Some(c) if c.empty || want >= tool + c.tools => c,
+                    _ => {
+                        fresh += usize::from(known.is_none());
+                        if fresh > WALK {
+                            bail!(
+                                "page {page} lies past the {WALK} of {name}'s results pages \
+                                 ssoxy reads anew in one call; ask for page {page} again to \
+                                 read on"
+                            );
+                        }
+                        let r = load(&url).await?;
+                        let c = Counts::of(&r);
+                        self.count(key, c.clone());
+                        read = Some(r);
+                        c
                     }
-                }
-                let r = load(&url).await?;
-                let structured = !(r.listed.0.is_empty() && r.products.0.is_empty());
-                let content = (!structured)
-                    .then(|| {
-                        markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
-                            .0
-                            .to_owned()
-                    })
-                    .filter(|c| !c.is_empty());
-                let size = r.listed.0.len().max(r.products.0.len());
-                if size == 0 && content.is_none() {
-                    last = Some(r);
+                };
+                if counts.empty {
+                    last = Some(counts);
                     break;
                 }
-                cut += r.listed.1 - r.listed.0.len() + r.products.1 - r.products.0.len();
-                let per = size.div_ceil(RESULTS).max(1);
-                if want < tool + per {
+                cut += counts.cut;
+                if let Some(r) = read
+                    && want < tool + counts.tools
+                {
                     let skip = (want - tool) * RESULTS;
+                    let structured = !(r.listed.0.is_empty() && r.products.0.is_empty());
+                    let content = (!structured)
+                        .then(|| {
+                            markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
+                                .0
+                                .to_owned()
+                        })
+                        .filter(|c| !c.is_empty());
                     return Ok(SiteSearched {
                         site: name,
                         url: crate::page::address(&r.url, URL_MAX),
@@ -1085,17 +1133,17 @@ impl<B: Browse> Web<B> {
                     });
                 }
                 (tool, results, products) = (
-                    tool + per,
-                    results + r.listed.0.len(),
-                    products + r.products.0.len(),
+                    tool + counts.tools,
+                    results + counts.results,
+                    products + counts.products,
                 );
-                last = Some(r);
+                last = Some(counts);
             }
             // Past the site's last page: none to turn to, or one with nothing on it.
             let last = last.context("a site's first results page")?;
             Ok(SiteSearched {
                 site: name,
-                url: crate::page::address(&last.url, URL_MAX),
+                url: last.url,
                 first: results + 1,
                 results: Vec::new(),
                 results_total: results,
@@ -1110,6 +1158,28 @@ impl<B: Browse> Web<B> {
             })
         })
         .await
+    }
+
+    /// What the site results page at `key` held, when it was read in the last [`CACHE`].
+    fn counts(&self, key: &PageKey) -> Option<Counts> {
+        let counted = lock(&self.counted);
+        let (_, c) = counted.get(key).filter(|(at, _)| at.elapsed() < CACHE)?;
+        Some(c.clone())
+    }
+
+    /// Keeps what the site results page at `key` held for [`CACHE`], making room by dropping
+    /// the oldest.
+    fn count(&self, key: PageKey, c: Counts) {
+        let mut counted = lock(&self.counted);
+        counted.retain(|_, (at, _)| at.elapsed() < CACHE);
+        if counted.len() >= COUNTED
+            && let Some(oldest) = (counted.iter())
+                .min_by_key(|(_, v)| v.0)
+                .map(|(k, _)| k.clone())
+        {
+            counted.remove(&oldest);
+        }
+        counted.insert(key, (Instant::now(), c));
     }
 
     /// The search URL template `home`'s site describes in its OpenSearch description, linked
@@ -3094,22 +3164,172 @@ pub(crate) mod tests {
         // Each site page loaded once, the empty one included.
         assert_eq!(loads(&w).len(), 5);
 
-        // A later page needs the ones before it; a call loads at most WALK of them anew.
+        // A later page needs what the ones before it hold; a call reads at most WALK of them
+        // anew, and keeps what they held, so asking again reads on.
         let mut w = web(vec![(
             "docs.test",
             Page::from_html("about:blank", items(1, 10)),
         )]);
         w.sites = Sites::parse(&paged).unwrap();
         let e = format!("{:#}", w.search_site("docs", "r", 7).await.err().unwrap());
-        assert!(e.contains("ask for page 6 first"), "{e}");
-        assert_eq!(w.search_site("docs", "r", 6).await.unwrap().first, 51);
+        assert!(e.contains("ask for page 7 again"), "{e}");
         assert_eq!(w.search_site("docs", "r", 7).await.unwrap().first, 61);
+        assert_eq!(loads(&w).len(), 7);
 
         // A site page with nothing on it says so.
         let mut w = web(vec![("docs.test", Page::from_html("about:blank", ""))]);
         w.sites = Sites::parse(docs).unwrap();
         let got = w.search_site("docs", "r", 1).await.unwrap();
         assert!(got.markdown().starts_with("No results from docs"));
+    }
+
+    /// A site page that lists `n` results, `S{page}-{i}`.
+    fn listing_of(page: usize, n: usize) -> Page {
+        let items: String = (0..n)
+            .map(|i| format!(r#"<li><a href="/s{page}-{i}">S{page}-{i}</a></li>"#))
+            .collect();
+        Page::from_html("about:blank", items)
+    }
+
+    /// A site whose first two results pages list `first` and `second` results.
+    fn two_pages(first: usize, second: usize) -> Web<Fake> {
+        let mut w = web(vec![
+            ("https://docs.test/search?q=r", listing_of(1, first)),
+            ("https://docs.test/search?q=r&p=2", listing_of(2, second)),
+            ("https://docs.test/search?q=r&p=3", listing_of(3, 0)),
+        ]);
+        w.sites = Sites::parse(
+            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "items": "li",
+            "paging": {"param": "p", "first": 1, "step": 1},
+            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+        )
+        .unwrap();
+        w
+    }
+
+    fn titles(got: &SiteSearched) -> Vec<String> {
+        got.results.iter().map(|h| h.title.clone()).collect()
+    }
+
+    /// The site's first page lists `n` results from now on, and its whole copy is gone from
+    /// the page cache, as other pages read meanwhile push it out; what it held is still known.
+    fn relist(w: &mut Web<Fake>, n: usize) {
+        lock(&w.pages).clear();
+        let fake = Arc::get_mut(&mut w.browser).unwrap();
+        fake.pages
+            .insert("https://docs.test/search?q=r", listing_of(1, n));
+    }
+
+    #[tokio::test]
+    async fn search_site_answers_from_a_page_that_lists_fewer_now() {
+        // A first page of 30 that now lists 15: page 3 is the second site page's first ten,
+        // not a false end.
+        let mut w = two_pages(30, 15);
+        w.search_site("docs", "r", 1).await.unwrap();
+        relist(&mut w, 15);
+        let got = w.search_site("docs", "r", 3).await.unwrap();
+        assert_eq!((got.first, titles(&got)[0].as_str()), (16, "S2-0"));
+        assert!(got.markdown().contains("Results 16–25 of 30 or more"));
+    }
+
+    #[tokio::test]
+    async fn search_site_answers_from_a_page_that_lists_more_now() {
+        // A first page of 20 that now lists 30: its last ten come before the second page's.
+        let mut w = two_pages(20, 15);
+        w.search_site("docs", "r", 1).await.unwrap();
+        relist(&mut w, 30);
+        let got = w.search_site("docs", "r", 2).await.unwrap();
+        assert_eq!((got.first, got.results_total), (11, 30));
+        let got = w.search_site("docs", "r", 3).await.unwrap();
+        assert_eq!((got.first, titles(&got)[0].as_str()), (21, "S1-20"));
+        let got = w.search_site("docs", "r", 4).await.unwrap();
+        assert_eq!((got.first, titles(&got)[0].as_str()), (31, "S2-0"));
+    }
+
+    #[tokio::test]
+    async fn search_site_counts_a_defined_site_apart_from_opensearch() {
+        // The same results URL, read with a site definition and as an OpenSearch page.
+        let page = |text: &str| Page {
+            linked: Some(
+                r#"<OpenSearchDescription><Url type="text/html"
+                   template="https://docs.test/search?q={searchTerms}&amp;p={startPage}"/>
+                   </OpenSearchDescription>"#
+                    .into(),
+            ),
+            ..Page::from_html(
+                "about:blank",
+                format!(
+                    r#"<link rel="search" type="application/opensearchdescription+xml" href="/os.xml">
+                    <main><p>{text}</p></main>"#
+                ),
+            )
+        };
+        let mut w = web(vec![
+            ("docs.test", page("Home")),
+            ("https://docs.test/search?q=r&p=1", page("Text one")),
+            ("https://docs.test/search?q=r&p=2", page("Text two")),
+        ]);
+        w.sites = Sites::parse(
+            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}&p=1", "items": "li",
+            "paging": {"param": "p", "first": 1, "step": 1},
+            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+        )
+        .unwrap();
+        // The definition finds no results on its first page: that's its end.
+        assert!(
+            w.search_site("docs", "r", 1)
+                .await
+                .unwrap()
+                .results
+                .is_empty()
+        );
+        let got = w.search_site("docs.test", "r", 2).await.unwrap();
+        assert!(got.content.unwrap().contains("Text two"));
+    }
+
+    /// A site that turns its pages, ten results on each, and the site loads so far.
+    fn ten_a_page() -> (Web<Fake>, impl Fn(&Web<Fake>) -> usize) {
+        let items: String = (0..10)
+            .map(|i| format!(r#"<li><a href="/r{i}">R{i}</a></li>"#))
+            .collect();
+        let mut w = web(vec![
+            ("docs.test", Page::from_html("about:blank", items)),
+            ("other.test", Page::from_html("about:blank", "<p>Other</p>")),
+        ]);
+        w.sites = Sites::parse(
+            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "items": "li",
+            "paging": {"param": "p", "first": 1, "step": 1},
+            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+        )
+        .unwrap();
+        let site_loads = |w: &Web<Fake>| loads(w).iter().filter(|(h, _)| h == "docs.test").count();
+        (w, site_loads)
+    }
+
+    #[tokio::test]
+    async fn search_site_reads_each_later_page_once() {
+        // One site page per tool page, well past what the page cache holds.
+        let (w, site_loads) = ten_a_page();
+        for page in 1..=30 {
+            let got = w.search_site("docs", "r", page).await.unwrap();
+            assert_eq!(got.first, (page as usize - 1) * 10 + 1);
+            assert_eq!(site_loads(&w), page as usize, "page {page}");
+        }
+
+        // Other pages read between them leave what the site's pages held.
+        let (w, site_loads) = ten_a_page();
+        for page in 1..=10 {
+            let got = w.search_site("docs", "r", page).await.unwrap();
+            assert_eq!(got.first, (page as usize - 1) * 10 + 1);
+            for i in 0..5 {
+                let url = format!("https://other.test/{page}-{i}");
+                w.fetch(&url, Extract::Auto, 0, 100).await.unwrap();
+            }
+        }
+        assert_eq!(site_loads(&w), 10);
     }
 
     #[tokio::test]
