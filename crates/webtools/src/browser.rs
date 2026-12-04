@@ -116,39 +116,66 @@ pub fn matches(pattern: &str, host: &str) -> bool {
             .is_some_and(|d| host == d || host.ends_with(&format!(".{d}")))
 }
 
-/// Refuses a host pattern that never matches or matches too much: anything but a host
-/// (`www.example.com`) or a domain and its subdomains (`*.example.com`) in lowercase, with no
-/// empty label (a leading, trailing or doubled dot), that is not a public suffix (`*.com.br`,
-/// `github.io`).
+/// Refuses a host pattern that never matches or matches too much. An exact host is written as a
+/// URL writes it (`www.example.com`, `localhost`, `127.0.0.1`, `[::1]`); `*.example.com` is a
+/// domain and its subdomains, never an IP address or a public suffix (`*.com.br`). An error
+/// shows the entry only escaped, and suggests only what passes.
 pub fn check_pattern(p: &str) -> Result<()> {
-    // As cookie domains are written: never matches a host.
-    if p.starts_with('.') && !p.starts_with("..") {
-        bail!("{p:?} is not a host: write `*{p}` for the domain and its subdomains");
-    }
-    let domain = p.strip_prefix("*.").unwrap_or(p);
-    if !domain.contains('.')
-        || domain.contains(['*', '/', ':'])
-        || domain.split('.').any(str::is_empty)
-    {
-        bail!(
+    let not_host = || {
+        anyhow!(
             "{p:?} is not a host (`www.example.com`) or a domain and its subdomains \
              (`*.example.com`)"
-        );
+        )
+    };
+    // `*` belongs only at the start, and every label holds something.
+    let labels_ok = |d: &str| !d.contains('*') && !d.split('.').any(str::is_empty);
+    if let Some(rest) = p.strip_prefix("*.") {
+        let Ok(host) = url::Host::parse(rest) else {
+            return Err(not_host());
+        };
+        let url::Host::Domain(domain) = host else {
+            bail!("{p:?} puts a wildcard on an IP address: name the address itself");
+        };
+        if !labels_ok(&domain) {
+            return Err(not_host());
+        }
+        if domain != rest {
+            bail!("{p:?} is not written as a URL writes it: write `*.{domain}`");
+        }
+        // A public suffix is everyone's sites, not one.
+        if psl::suffix_str(&domain) == Some(&domain) {
+            bail!("{p:?} is a public suffix: name the site's own domain");
+        }
+        return Ok(());
     }
-    if domain != domain.to_ascii_lowercase() {
-        bail!("{p:?} has capitals: hosts are written in lowercase");
+    // As cookie domains are written: never matches a host.
+    if let Some(rest) = p.strip_prefix('.') {
+        let wildcard = format!("*.{rest}");
+        if check_pattern(&wildcard).is_ok() {
+            bail!("{p:?} is not a host: write `{wildcard}` for the domain and its subdomains");
+        }
     }
-    // As a URL carries a host: ASCII letters, digits, hyphens, underscores and dots (`xn--` for
-    // other scripts).
-    if !(domain.chars()).all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-        bail!(
-            "{p:?} is not a host: only ASCII letters, digits, hyphens, underscores and dots \
-             (`xn--` for other scripts)"
-        );
+    let host = match url::Host::parse(p) {
+        Ok(host) => host,
+        Err(_) => {
+            if let Some((host, port)) = p.rsplit_once(':')
+                && !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(host) = url::Host::parse(host)
+            {
+                bail!("{p:?} has a port: drop it, as in `{host}`");
+            }
+            return Err(not_host());
+        }
+    };
+    if let url::Host::Domain(domain) = &host
+        && !labels_ok(domain)
+    {
+        return Err(not_host());
     }
-    // A public suffix is everyone's sites, not one.
-    if psl::suffix_str(domain) == Some(domain) {
-        bail!("{p:?} is a public suffix: name the site's own domain");
+    let written = host.to_string();
+    if written != p {
+        bail!("{p:?} is not written as a URL writes it: write `{written}`");
     }
     Ok(())
 }
@@ -1247,39 +1274,78 @@ mod tests {
     }
 
     #[test]
+    fn every_accepted_pattern_matches_its_hosts() {
+        // As `Url::host_str` and the extension's `URL.hostname` write hosts, alike.
+        for (pattern, url, yes) in [
+            ("[::1]", "http://[::1]:8080/x", true),
+            ("wiki", "http://wiki/", true),
+            ("localhost", "http://localhost:3000/", true),
+            ("127.0.0.1", "http://0x7f.0.0.1/", true),
+            ("xn--caf-dma.com.br", "http://café.com.br/", true),
+            ("*.example.com", "https://Www.Example.com/", true),
+            ("*.example.com", "https://example.com/", true),
+            ("*.example.com", "https://badexample.com/", false),
+            ("wiki", "http://wiki.example.com/", false),
+        ] {
+            check_pattern(pattern).unwrap();
+            let host = Url::parse(url).unwrap().host_str().unwrap().to_owned();
+            let scope = Scope::new([pattern.to_owned()]);
+            assert_eq!(scope.allows(&host), yes, "{pattern} {url}");
+        }
+    }
+
+    #[test]
     fn host_patterns_are_lowercase_hosts_or_domains() {
-        let ok = [
+        for ok in [
             "intranet.example.org",
             "*.example.com",
             "www.google.com",
             "build_srv.corp.example.com",
-        ];
-        for ok in ok {
+            "127.0.0.1",
+            "localhost",
+            "wiki",
+            "[::1]",
+            "xn--caf-dma.com.br",
+            "co.uk",
+        ] {
             check_pattern(ok).unwrap();
         }
-        // `webtools.allow` and `session` alike: a trailing dot would let `evil.com.br.` in, and
-        // capitals never match.
-        for bad in [
-            "*.com.br.",
-            "www.t.example.",
-            "Intranet.example.org",
-            "*.com.br",
-            "co.uk",
-            "www.t\u{1b}[0m.example",
-            "a b.example.com",
-            "*..example.com",
-            "a..example.com",
-            "café.com.br",
+        // `webtools.allow` and `session` alike, with what the error says.
+        for (bad, says) in [
+            ("::1", "is not a host"),
+            ("example.com:8080", "drop it, as in `example.com`"),
+            ("Example.com", "write `example.com`"),
+            ("café.com.br", "write `xn--caf-dma.com.br`"),
+            ("0x7f.0.0.1", "write `127.0.0.1`"),
+            ("10.1", "write `10.0.0.1`"),
+            ("999.999.999.999", "is not a host"),
+            ("*.com", "is a public suffix"),
+            ("*.com.br", "is a public suffix"),
+            ("*.0.0.1", "wildcard on an IP address"),
+            ("*.Example.com", "write `*.example.com`"),
+            (".corp.example.com", "write `*.corp.example.com`"),
+            (".com.br", "is not a host (`"),
+            (".", "is not a host (`"),
+            ("*", "is not a host (`"),
+            ("a.*.example", "is not a host (`"),
+            ("*.com.br.", "is not a host (`"),
+            ("www.t.example.", "is not a host (`"),
+            ("*..example.com", "is not a host (`"),
+            ("a..example.com", "is not a host (`"),
+            ("a b.example.com", "is not a host (`"),
+            ("t.example/x", "is not a host (`"),
+            // Terminal escapes, C0 and C1, never come back raw.
+            ("www.t\u{1b}[0m.example", "is not a host (`"),
+            ("www.t\u{9b}2K.example", "is not a host (`"),
+            (
+                ".t.example\u{1b}[1A\u{1b}[2K\r  www.zzz.example",
+                "is not a host (`",
+            ),
         ] {
-            assert!(check_pattern(bad).is_err(), "{bad}");
+            let e = format!("{:#}", check_pattern(bad).unwrap_err());
+            assert!(e.contains(says), "{bad:?}: {e}");
+            assert!(!e.chars().any(char::is_control), "{bad:?}: {e}");
         }
-        let e = check_pattern(".corp.example.com").unwrap_err().to_string();
-        assert!(e.contains("write `*.corp.example.com`"), "{e}");
-        let e = check_pattern("café.com.br").unwrap_err().to_string();
-        assert!(
-            e.contains("only ASCII letters") && e.contains("`xn--`"),
-            "{e}"
-        );
     }
 
     #[test]

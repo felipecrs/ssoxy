@@ -330,7 +330,8 @@ make it do with the user's browser.
 - **Other local processes.** ssoxy's own browser listens on a pipe, never a port, and the
   extension takes requests only over the owner-checked native host pipe (ADR 0002, ADR 0003).
 - **A shared site definition.** It picks which URLs load and how to read them, never code: it is
-  checked on load (no empty marks; `session` only plain hosts, never a public suffix;
+  checked on load (no empty marks; `session` only hosts as a URL writes them, and wildcards
+  only on a domain that isn't a public suffix;
   `session_paths` and `redirects` only URL paths; no control character in an id or name, so the
   listing `add` shows can't be rewritten in the terminal), and `add` downloads at most
   256 KiB, shows the hosts that get the user's session and the challenge marks it adds for every
