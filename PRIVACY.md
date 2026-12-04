@@ -28,8 +28,9 @@ name, directly or through the proxy server your system is configured with.
   tab's window, and skips one you collapsed or shared; it doesn't read or change your other
   groups. The browser saves every tab group, so each read briefly makes a saved group holding the
   page's address and title, which tab group sync can carry to your account and other devices
-  until the group goes. If the browser or its window closes during a read, that saved ssoxy group
-  can stay; the extension leaves it alone, and you can delete it from the saved groups.
+  until the group goes. If the tab, its window or the browser closes during a read, that saved
+  ssoxy group can stay; the extension leaves it alone, and you can delete it from the saved
+  groups.
 - Addresses: the current tab's, when you click the ssoxy icon, to show the buttons that allow or
   remove that site, and the address of each site the program asks about.
 
