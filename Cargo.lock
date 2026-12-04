@@ -3538,6 +3538,7 @@ dependencies = [
  "ssoxy-extension",
  "tempfile",
  "tokio",
+ "tokio-util",
  "unicode-normalization",
  "url",
 ]

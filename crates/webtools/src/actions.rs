@@ -2,7 +2,7 @@
 //! A recipe, as data, says how to do one thing on one site; ssoxy-webtools keeps recipes in its
 //! site catalog and drives the browser. See docs/adr/0019-agent-actions.md.
 //!
-//! - [`recipe`]: the format, data only: no script, and typing only the agent's declared params.
+//! - [`recipe`]: the format, data only: no script and no typing.
 //! - [`list`]: what an action could be done to now, read-only.
 //! - [`confirm`]: the question the user answers, and the plan the answer binds to.
 //! - [`run`]: the steps, in a [`run::Tab`], with [`guard`]'s checks before every click.
@@ -22,7 +22,7 @@ use recipe::Action;
 use run::{Outcome, Tab};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::pin::Pin;
+pub use tokio_util::sync::CancellationToken;
 
 /// One confirmed run: which action, on which site, with which values, and how the user said yes.
 pub struct Job<'a> {
@@ -37,6 +37,12 @@ pub struct Job<'a> {
     pub confirmed: Confirmed,
     /// The MCP host's name, when it gave one.
     pub host: Option<&'a str>,
+    /// Whether the recipe is ssoxy's own: only then may a purchase button be clicked, and only
+    /// at a total of zero.
+    pub built_in: bool,
+    /// The command that signs the user in to the site where the run happens, when that is
+    /// ssoxy's own profile rather than the user's browser.
+    pub login: Option<String>,
 }
 
 /// What came of one item.
@@ -50,61 +56,57 @@ pub struct Acted {
     pub outcome: Outcome,
 }
 
-/// Completes when the run is cancelled, such as by the MCP client, and at once from then on.
-pub struct Stop<'a> {
-    when: Pin<Box<dyn Future<Output = ()> + Send + 'a>>,
-    stopped: bool,
-}
-
-impl<'a> Stop<'a> {
-    pub fn new(when: impl Future<Output = ()> + Send + 'a) -> Stop<'a> {
-        Stop {
-            when: Box::pin(when),
-            stopped: false,
-        }
-    }
-
-    /// A run nothing cancels, such as one in a terminal.
-    pub fn never() -> Stop<'a> {
-        Stop::new(std::future::pending())
-    }
-
-    pub async fn wait(&mut self) {
-        if !self.stopped {
-            self.when.as_mut().await;
-            self.stopped = true;
-        }
-    }
-}
-
-/// Runs a confirmed job on `items`, one after another, logging each. Stops early at the action's
-/// daily limit, when an item needs the user (the rest would too), when the log can't be written,
-/// and when `stop` completes: the item running then ends where it is.
+/// Runs a confirmed job on `items`, one after another, logging each, under the site's lock.
+/// Stops early at the action's daily limit, when an item needs the user (the rest would too),
+/// when the log can't be written, and when `stop` is cancelled: the item running then ends where
+/// it is, and is logged as stopped.
 pub async fn act<T: Tab>(
     job: &Job<'_>,
     items: &[Item],
     tab: &mut T,
     log: &Log,
-    stop: &mut Stop<'_>,
+    stop: &CancellationToken,
 ) -> Vec<Acted> {
     let mut out = Vec::new();
-    let mut halt: Option<String> = None;
+    // One process at a time counts the day's items and acts: two can't both take the last one.
+    let lock = log.lock(job.site).await;
+    let mut halt: Option<String> = lock
+        .as_ref()
+        .err()
+        .map(|e| format!("not run: the audit log can't be locked ({e:#})"));
+    let per_day = job.recipe.per_day();
+    let mut left = log.left(job.site, Timestamp::now(), per_day);
     for item in items {
         let outcome = match &halt {
             Some(why) => Outcome::Failed { why: why.clone() },
             None if !item.is_open() => Outcome::Failed {
                 why: format!("not run: it is `{}`, not `open`", item.state),
             },
+            None if left == 0 => Outcome::Failed {
+                why: format!(
+                    "this action runs on at most {per_day} items a day on {}; try again tomorrow",
+                    job.name
+                ),
+            },
             None => {
-                let (o, why) = tokio::select! {
+                let o = tokio::select! {
                     biased;
-                    () = stop.wait() => (
-                        Outcome::Failed { why: "stopped: the run was cancelled".into() },
-                        Some("not run: the run was cancelled".to_owned()),
-                    ),
-                    done = one(job, item, tab, log) => done,
+                    () = stop.cancelled() => Outcome::Failed {
+                        why: "stopped: the run was cancelled".into(),
+                    },
+                    o = one(job, item, tab, log) => o,
                 };
-                halt = why;
+                // Every item begun is logged with how it ended, a cancelled one too: it counts.
+                left -= 1;
+                if let Err(e) = log.append(&entry(job, item, &o)) {
+                    halt = Some(format!("not run: the audit log can't be written ({e:#})"));
+                }
+                if stop.is_cancelled() {
+                    halt = Some("not run: the run was cancelled".into());
+                }
+                if matches!(o, Outcome::NeedsYou { .. }) {
+                    halt = Some("not run: an earlier item needs you first".into());
+                }
                 o
             }
         };
@@ -118,15 +120,23 @@ pub async fn act<T: Tab>(
     out
 }
 
-/// Runs the job on one item under the site's lock, within the daily limit, and logs it. Gives
-/// the reason to stop the items after it, if there is one.
-async fn one<T: Tab>(
-    job: &Job<'_>,
-    item: &Item,
-    tab: &mut T,
-    log: &Log,
-) -> (Outcome, Option<String>) {
-    let entry = |outcome: &str, detail: String| Entry {
+/// The log line for `item`, with how it ended.
+fn entry(job: &Job<'_>, item: &Item, o: &Outcome) -> Entry {
+    let (kind, detail) = match o {
+        Outcome::Done { detail } => ("done", detail.clone()),
+        Outcome::NeedsYou { why, .. } => ("needs_you", why.clone()),
+        Outcome::Failed { why } => ("failed", why.clone()),
+    };
+    Entry {
+        outcome: kind.into(),
+        detail,
+        ..acting(job, item, "")
+    }
+}
+
+/// The line written before a page load or click on `item`.
+fn acting(job: &Job<'_>, item: &Item, what: &str) -> Entry {
+    Entry {
         at: Timestamp::now(),
         site: job.site.to_owned(),
         action: job.action.to_owned(),
@@ -135,42 +145,18 @@ async fn one<T: Tab>(
         params: job.params.clone(),
         confirmed: job.confirmed,
         host: job.host.map(str::to_owned),
-        outcome: outcome.into(),
-        detail,
-    };
-    let _lock = match log.lock(job.site).await {
-        Ok(l) => l,
-        Err(e) => {
-            let why = format!("not run: the audit log can't be locked ({e:#})");
-            return (Outcome::Failed { why: why.clone() }, Some(why));
-        }
-    };
-    if log.left(job.site, Timestamp::now(), job.recipe.per_day()) == 0 {
-        let why = format!(
-            "this action runs on at most {} items a day on {}; try again tomorrow",
-            job.recipe.per_day(),
-            job.name
-        );
-        return (Outcome::Failed { why }, None);
+        outcome: ACTING.into(),
+        detail: what.to_owned(),
     }
+}
+
+/// Runs the job on one item, writing each step to the log before it acts.
+async fn one<T: Tab>(job: &Job<'_>, item: &Item, tab: &mut T, log: &Log) -> Outcome {
     let acting = |what: &str| {
-        log.append(&entry(ACTING, what.to_owned()))
+        log.append(&acting(job, item, what))
             .context("not done: the audit log can't be written")
     };
-    let o = run::run(job.name, job.recipe, item, job.params, tab, &acting).await;
-    let (kind, detail) = match &o {
-        Outcome::Done { detail } => ("done", detail.clone()),
-        Outcome::NeedsYou { why, .. } => ("needs_you", why.clone()),
-        Outcome::Failed { why } => ("failed", why.clone()),
-    };
-    let mut next = None;
-    if let Err(e) = log.append(&entry(kind, detail)) {
-        next = Some(format!("not run: the audit log can't be written ({e:#})"));
-    }
-    if matches!(o, Outcome::NeedsYou { .. }) {
-        next = Some("not run: an earlier item needs you first".into());
-    }
-    (o, next)
+    run::run(job, item, tab, &acting).await
 }
 
 #[cfg(test)]

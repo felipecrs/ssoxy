@@ -190,8 +190,8 @@ impl std::error::Error for Gone {}
 /// A tab with the session was about to leave its hosts for `to`, by a redirect or a
 /// navigation: stopped before the request went out. `to` loads isolated, in `via`.
 #[derive(Debug)]
-struct Escaped {
-    to: Url,
+pub(crate) struct Escaped {
+    pub(crate) to: Url,
     via: Via,
 }
 
@@ -241,7 +241,7 @@ pub struct Browser {
     user: tokio::sync::Mutex<Option<Arc<Mux>>>,
     /// Tabs open now. An action's tab holds a permit too, so the idle close waits for it.
     pub(crate) tabs: Arc<Semaphore>,
-    /// When each site's last page load, or an action's last click or fill, started.
+    /// When each site's last page load, or an action's last click, started.
     pub(crate) paced: Arc<Mutex<HashMap<String, Instant>>>,
     last_use: Mutex<Instant>,
     /// Tabs left open in the user's browser for them to answer, by id.

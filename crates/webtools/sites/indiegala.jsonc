@@ -51,11 +51,24 @@
                 "text": "add to library"
               }
             },
+            // The button changing proves nothing (a spinner, "Adding..."): the item is done
+            // once the page, loaded again, shows it in the user's library.
             {
               "expect": {
                 "gone": {
                   "css": ".developer-product-download-button-cont a, .developer-product-download-button-cont button",
                   "text": "add to library"
+                }
+              }
+            },
+            {
+              "goto": "{url}"
+            },
+            {
+              "expect": {
+                "shown": {
+                  "css": ".developer-product-download",
+                  "text": "in library"
                 }
               }
             }

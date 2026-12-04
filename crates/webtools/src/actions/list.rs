@@ -219,11 +219,6 @@ fn scalar(v: &Value) -> Option<String> {
 
 fn holds(c: &Cond, row: &Value, now: Timestamp) -> bool {
     let v = row.pointer(&c.pointer).filter(|v| !v.is_null());
-    if let Some(want) = c.exists
-        && v.is_some() != want
-    {
-        return false;
-    }
     if let Some(want) = &c.equals
         && v != Some(want)
     {

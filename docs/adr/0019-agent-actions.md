@@ -89,13 +89,13 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
 }
 ```
 
-- **`params`** are the agent's values, typed: a title for the user, an optional `enum` and a
+- **`params`** are the agent's values, and they go only into URLs: a title for the user and a
   `max_length` (200 at most). ssoxy refuses a run whose params are missing, unknown, blank, too
   long, or hold control characters, Unicode format characters (bidi overrides, zero-width
   characters) or line and paragraph separators, which would show the user one value and send
   another. In a URL a param is percent-encoded, so `../../conta` or `x?redirect=...` stays one
-  path segment and can't reach another page or host. A value of `.` or `..`, as typed or
-  percent-encoded (`%2e`), is refused: a URL resolves those segments away.
+  path segment and can't reach another page or host. A value of `.` or `..` is refused, since a
+  URL resolves those segments away; `%2e` stays a segment, as its `%` is encoded too.
 - **`list` is optional.** With one, the action runs on the items the list finds: a page (CSS
   fields) or a public JSON endpoint (JSON pointers, with `when` conditions such as "the price is
   0 and the end date is in the future"). Each item has an id, a title, a URL (left out when it is
@@ -103,7 +103,7 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   `open`, or a name the recipe gives (`done`, `no_cashback`) from its `states` mapping. Without a list the action runs once.
   Whether an item counts is the recipe's call: ssoxy's code has no notion of a price, a claim or
   a library.
-- **`steps`** run once per item, with seven kinds: `goto`, `wait`, `click`, `fill`, `frame`
+- **`steps`** run once per item, with six kinds: `goto`, `wait`, `click`, `frame`
   (act inside an iframe, such as Epic's checkout on `payment-website-pci.ol.epicgames.com`),
   `stop_if` (a known outcome, such as "already in your library") and `expect` (what success
   looks like, which every action must have). `expect` is `shown`, `gone`, or `away`: the tab
@@ -112,45 +112,51 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   exists for hand-offs like Méliuz's, where success is being sent to the store, and it must be
   the last step. The guards come before any `expect`: a page that needs the user never counts as
   done. Leaving the origins is the one guard `away` waits through.
-- **`fill` types only a declared param**, as the whole value (`"{q}"`), never a literal. ssoxy
-  refuses to type into a field that takes a password, a one-time code, a PIN or a card
-  (`type=password`, `autocomplete` of `*password`, `one-time-code` or `cc-*`, names, ids, labels
-  or placeholders with words such as `senha`, `otp`, `totp`, `sms`, `2fa`, `pin`, `cvv`, `code`,
-  or ending in `code`, as in `smsCode`). It checks the field that has the focus right before
-  typing, so a page that moves the focus to another field gets nothing, and checks afterwards
-  that the text landed in the field it focused.
-- **No script.** A recipe can run no JavaScript. A recipe added from a URL can't read cookies or
-  send them anywhere. ssoxy reads the page, and finds what it clicks, in an isolated world
+- **No script, no typing.** A recipe can run no JavaScript and type nothing. A recipe added from
+  a URL can't read cookies or send them anywhere. ssoxy reads the page, and finds what it clicks, in an isolated world
   (`Page.createIsolatedWorld`): the page's DOM through ssoxy's own copy of the DOM functions, so
   the page's scripts can't change what ssoxy reads or where it clicks. A click finds its element
   again as it acts, on the action's origins and with the recipe's text, scrolls it into view and
   sends `Input.dispatchMouseEvent` at its centre only when `elementFromPoint` there is the element
   or inside it. In a frame, the frame is scrolled into view first, then its place in the page is
-  measured and hit-tested too. Text goes in with `Input.insertText`, to the frame's own process
-  when the frame is cross-site.
+  measured and hit-tested too. Reads include what each open shadow root holds; a closed shadow
+  root can't be read, so the guards don't see inside one.
 - **Origins are pinned.** A page, frame or `goto` outside the recipe's `origins` stops the run,
   and a `goto` template can fill in a path but never a host. The run's tab carries the user's
   session only to the origins' hosts: a redirect or a click that would take its page elsewhere
   is stopped over DevTools (`Fetch.requestPaused` on top-level documents) before the request
-  goes out, the same guard webtools keeps on every tab with the session. A tab a click opens
-  isn't held to it, since a hand-off to the store is where `away` goes, and the guard is off
-  while the user drives a held tab.
-- **Every click and fill must match exactly one element.** A redesign shows up as "found
+  goes out, the same guard webtools keeps on every tab with the session. The item then comes
+  back as `needs_you` at the address it was stopped at: a sign-in there, or a page off the
+  action's sites. The guard is off while the user drives a held tab.
+- **What isn't stopped.** A page's own frames load where the page sends them; the guards read
+  them with the page. A tab a click opens starts loading before ssoxy sees it, so that first
+  load goes out with the user's cookies for its host as the browser holds them. The run then
+  moves to that tab, and a page there off the origins stops it before anything else is read or
+  clicked.
+- **One hand-off.** The click right before `expect: away` (Méliuz's "Ativar cashback") may take
+  the tab off the origins: ssoxy lifts the guard for that click alone. From then on the run
+  reads only the tab's address, never the store's page, and the item ends there.
+- **Every click must match exactly one element.** A redesign shows up as "found
   nothing" or `needs_you`, never as a click on the wrong thing.
 
 ### Guards that the recipe can't turn off
 
-Before every click and fill, and after every page load, the runner checks the page. It stops
-the run when it finds any of these, and the item comes back as `needs_you`:
+Before every click, and after every page load, the runner checks the page. It stops the run
+when it finds any of these, and the item comes back as `needs_you`:
 
 - **ssoxy never pays.** A page on a payment provider (Stripe, PayPal, Adyen, Braintree,
   Checkout.com, Google Pay, Klarna, Affirm, Mercado Pago, PagSeguro, Pagar.me), or any iframe
-  from one; a card field (`autocomplete="cc-*"`, card number or CVV names); a payment mark the
-  recipe declares; or a recipe's `zero` total that reads anything but zero. A click on a button
-  that reads like a purchase (buy, pay, place order, purchase, subscribe, checkout, comprar,
-  pagar, finalizar compra, assinar, fazer pedido: a list in the code, easy to extend) stops too,
-  unless the recipe declares a `zero` total and the page shows it at zero. That is how Epic's
-  "Place Order" goes through at R$ 0,00 and at nothing else.
+  from one; a card field (`autocomplete="cc-*"`, card number or CVV names); or a recipe's `zero`
+  total that reads anything but zero. A recipe the user added never clicks a button that reads
+  like a purchase: what the click activates (the button or link around the spot it hits, the
+  control a label is for) with its text, image alt text, `aria-label`, `aria-labelledby` and
+  labels. Only a built-in recipe may click one, and only while its `zero` total shows a price
+  of zero and nothing else ("Free", "R$ 0,00"; not "Total: R$ 0,00"). That is how Epic's "Place
+  Order" goes through at R$ 0,00 and at nothing else. The purchase words (buy, pay, place
+  order, order now, pre-order, subscribe, checkout, trial, renew, comprar, pagar, pedido,
+  assinar, renovar, and more) are a heuristic backstop, a list in the code that a page can
+  word around; the hard parts are the payment pages and fields above and the rule that only
+  ssoxy's own reviewed recipes may click such a button at all.
 - a captcha or a challenge (hCaptcha, reCAPTCHA or Turnstile frames, Cloudflare's "Just a
   moment...", Google's `/sorry/`, Amazon's captcha form);
 - a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark;
@@ -158,12 +164,12 @@ the run when it finds any of these, and the item comes back as `needs_you`:
   terms checkbox;
 - something else on top of the element a click would land on, such as a dialog.
 
-Inside a frame, ssoxy checks the top page too: captchas, `needs_you`, payment marks and the
-origins on both, and the sign-in marks on the top page.
+Inside a frame, ssoxy checks the top page too: captchas, `needs_you`, payment pages and fields
+and the origins on both, and the sign-in marks on the top page.
 
 There is no page-wide "a password field means sign-in" check. Méliuz keeps a hidden sign-up form
-with a password field on every page, signed in or not, so that check would stop every run. The
-`fill` check covers what it was for: ssoxy never types into such a field.
+with a password field on every page, signed in or not, so that check would stop every run.
+ssoxy never types, so such a field is never filled.
 
 ssoxy never solves, fills or works around any of them. When the run is in the user's own
 browser and the page is one they can answer there (a captcha, a sign-in, or a `needs_you` page
@@ -172,8 +178,10 @@ needs them: it brings the tab to the front, asks through the host's form (or ope
 `--show-challenges`), and looks at the tab until the guard no longer stops there. Then, if the
 tab is back on the action's origins and no guard stops there, it runs that item and the ones
 after it once more; the user confirmed them already. If the user took the tab anywhere else,
-ssoxy stops, says where it is, and leaves the tab to them as it is. A payment page, a secret
-field or a page off the action's origins is never waited for. Otherwise the result says
+ssoxy stops, says where it is, and leaves the tab to them as it is. A payment page or a page off
+the action's origins is never waited for. While it waits it looks at the tab's address and the
+catalog's markers, and reads the whole page only once those are clear; a tab the user closed
+ends the wait. Otherwise the result says
 which page to open, and the agent runs the action again once the user has dealt with it.
 
 ### Each action is confirmed by the user, not the agent
@@ -232,25 +240,32 @@ comes first, and nothing more is asked once they said yes.
 An action's origins get the user's session only inside the action: while it reads its list and
 while it runs. They are not the catalog's search hosts, so `fetch` loads a page there in a
 private browser context like any page outside the catalog.
+
+In ssoxy's own profile the user may not be signed in. When a list read shows the recipe's
+signed-out mark there, ssoxy copies the origins' cookies from the user's browser, as
+ssoxy-webtools does at any sign-in wall (ADR 0017), and reads again. A run that still meets a
+sign-in tells the user to run `ssoxy-webtools login <origin>` and sign in in the window it
+opens: signing in to their own browser wouldn't reach ssoxy's profile.
+
 A `frame` step attaches to the iframe's own target when it is cross-site and works in an isolated
 world of the frame when it isn't. A click that opens a tab moves the run to that tab, so
 Méliuz's hand-off to the store is followed.
 
 ### Pace, limits and log
 
-- A recipe sets `limits.pace_ms` (time between page loads, clicks and fills on one site, 3 s by
+- A recipe sets `limits.pace_ms` (time between page loads and clicks on one site, 3 s by
   default, never under 1 s, shared with ssoxy-webtools' own page loads there) and
   `limits.per_day` (items per site per day, 20 by default, never over 50). ssoxy refuses a recipe
   outside those bounds. Méliuz uses 10 a day: nobody activates cashback at more stores than
   that. A loop can't keep acting or retrying. The day's count and the run happen under a lock
   file per site (`std::fs::File::lock`), so two ssoxy-webtools can't both take the last one.
-- `webtools/actions.jsonl` in ssoxy's data directory gets an `acting` line before every click
-  or fill, saying which, and a line per item with its outcome: the time, site, action, item,
-  params, how the user confirmed and the host's name. If the `acting` line can't be written,
-  nothing is clicked. No cookies, and no keys or codes a site hands out: those go only to the
-  user, in the result.
-- A run stops when the MCP client cancels the call: the item running ends where it is, the rest
-  don't run, and the tab closes.
+- `webtools/actions.jsonl` in ssoxy's data directory gets an `acting` line before every page
+  load and click, saying which, and a line per item with its outcome: the time, site, action,
+  item, params, how the user confirmed and the host's name. If the `acting` line can't be
+  written, nothing is loaded or clicked. No cookies, and no keys or codes a site hands out:
+  those go only to the user, in the result.
+- A run stops when the MCP client cancels the call: the item running ends where it is, is
+  logged as stopped and counts toward `per_day`, the rest don't run, and the tab closes.
 
 ### What the agent reads
 
@@ -288,8 +303,10 @@ the user then asks their agent, or runs `actions run`.
 ## Consequences
 
 - Built in, each one a site file in the same format any user site file uses:
-  - **GOG, IndieGala, Luna**: claim the free games. Luna's games delivered on Epic need the user
-    to link their accounts once, a step ssoxy only signals.
+  - **GOG, IndieGala, Luna**: claim the free games. A button that changes proves nothing (a
+    spinner, "Adding..."), so each run loads the page again and checks that it shows the game as
+    the user's, as Epic's does. Luna's games delivered on Epic need the user to link their
+    accounts once, a step ssoxy only signals.
   - **Epic**: the list comes from its public JSON. Its pages turn away the dedicated browser
     (measured above), so its entry says `"browser": "user"`. Its checkout's "Place Order" is a
     purchase button, clicked only while the recipe's `zero` total reads zero; the run then waits
@@ -301,13 +318,13 @@ the user then asks their agent, or runs `actions run`.
 - Signed-in flows can't be checked without signing in, and ssoxy's tests never act on a real
   account. Each list is tested against a saved page, and each recipe's steps against saved
   signed-out pages and synthetic signed-in ones.
-- Méliuz's button may open the store in a new tab. The run follows a tab a click opens (a new
-  page in `Target.getTargets` with the page as its opener), once it has loaded a web page,
-  tested in headless Chrome against local pages; if a site opened it some other way, `expect: away` fails
-  safe as "nothing changed". The tab closes once `away` holds: whether closing it then, rather
+- Méliuz's button may open the store in a new tab. The run follows a tab a click opens (a
+  `Target.targetCreated` event with the page as its opener), once it has loaded a web page,
+  tested in headless Chrome against local pages; if a site opened it some other way,
+  `expect: away` fails safe as "nothing changed". The tab closes once `away` holds: whether closing it then, rather
   than later, loses the store's cashback cookie is untested.
 - A third party can add an action, but it can only do what the user confirms, on the origins it
-  names, typing only values the user saw.
+  names, with only values the user saw in its URLs, and never on a purchase button.
 - Later: an agent could draft a recipe for a site that has none, from the page's structure, for
   the user to review and save. Not now: a reviewed built-in is the safe default, and drafting
   needs a review flow of its own.
@@ -320,15 +337,17 @@ the user then asks their agent, or runs `actions run`.
 - **Run free-games-claimer under ssoxy's session**: AGPL, wants the user's passwords and TOTP
   secrets, and hides automation.
 - **Price or claim logic in ssoxy's code**: simpler for free games, but every new kind of action
-  would need a code change. States, payment marks and the `zero` total in the recipe cover both,
-  and the rules in code are generic: ssoxy never pays, and a purchase button needs a total of
-  zero.
+  would need a code change. States and the `zero` total in the recipe cover both, and the rules
+  in code are generic: ssoxy never pays, and a purchase button needs a built-in recipe and a
+  total of zero.
 - **A `confirm: true` argument, or "the host already asked"**: hosts ask about a tool call, not
   about its effect, and a model can set any argument.
 - **Recipes as JavaScript, or Playwright scripts:** shorter for complex flows, but a recipe
   added from a URL could then do anything with the user's session.
-- **`fill` with literal values or free text from the agent:** would let a recipe type anything.
-  Declared params, quoted in the confirmation, keep what is typed visible to the user.
+- **A `fill` step that types declared params:** no built-in action needs typing, and every field
+  it could type into is one more place to tell a password, one-time code, PIN or card field
+  from an ordinary one, and to catch a page moving the focus. An action that needs a value puts
+  it in a URL.
 - **A scheduled runner in ssoxy with standing consent:** saves a click a week, but makes a
   daemon that changes the user's accounts while nobody watches. If it's wanted, a standing
   consent the user writes in the config file can be added later.

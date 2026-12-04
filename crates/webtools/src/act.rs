@@ -1,22 +1,28 @@
 //! The browser side of actions (ADR 0019): a tab that stays open across an action's steps, in the
 //! browser its site runs in, and does only what a recipe may do. It loads pages as
-//! [`browser`](crate::browser) does, and clicks and types with DevTools input events, the way a
-//! person's mouse and keyboard would.
+//! [`browser`](crate::browser) does, and clicks with DevTools input events, the way a person's
+//! mouse would. It never types.
 //!
 //! Every read and every lookup runs in an isolated world: the page's DOM, seen through
 //! ssoxy's own copy of the DOM functions, so the page's scripts can't change what ssoxy reads or
 //! where it clicks. A click finds its element again as it acts, on the action's origins and with
 //! the recipe's text, and lands only where that element is the one on top.
+//!
+//! What the tab doesn't stop: a page's own frames load where the page sends them, and a tab a
+//! click opens starts loading before ssoxy sees it. ssoxy follows that tab and acts in it only
+//! on the action's origins: every click checks the origin first, and every read is checked by
+//! the guards, which hand a page elsewhere to the user.
 use crate::actions::guard::{self, Halt, Snapshot};
 use crate::actions::run::{Locate, Veto};
-use crate::browser::{Browse, Browser, Load, Scope, Tab, Via};
+use crate::browser::{Browse, Browser, Escaped, Load, Scope, Tab, Via};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use ssoxy_cdp::mux::Mux;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::mpsc::UnboundedReceiver;
 use url::Url;
 
 /// How long a DevTools command may take.
@@ -134,6 +140,10 @@ impl CdpTab {
     ) -> Result<CdpTab> {
         // Never isolated: an action acts in the user's session, on its own origins.
         let own = Tab::open(mux.clone(), via, false).await?;
+        // For `Target.targetCreated`, to follow a tab a click opens.
+        let discover = json!({ "discover": true });
+        mux.call("Target.setDiscoverTargets", discover, None, COMMAND)
+            .await?;
         Ok(CdpTab {
             mux,
             via,
@@ -158,19 +168,6 @@ impl CdpTab {
         self.page.clone()
     }
 
-    /// The pages the page opened, by target id.
-    async fn children(&self) -> Result<HashSet<String>> {
-        let v = self
-            .mux
-            .call("Target.getTargets", json!({}), None, COMMAND)
-            .await?;
-        let all = v["targetInfos"].as_array().into_iter().flatten();
-        Ok(all
-            .filter(|t| t["type"] == "page" && t["openerId"] == self.target.as_str())
-            .filter_map(|t| t["targetId"].as_str().map(str::to_owned))
-            .collect())
-    }
-
     /// Runs the function `js` with `args` in the document being read: the frame entered, or
     /// the page.
     async fn here(&mut self, js: &str, args: &Value) -> Result<Value> {
@@ -191,44 +188,37 @@ impl CdpTab {
     }
 
     /// Moves to the tab the last click opened, if it opened one, once it loads a web page: a store
-    /// a cashback site sends the user to opens in a new tab.
-    /// `before`: the pages it had opened before the click.
-    async fn follow(&mut self, before: &HashSet<String>) -> Result<()> {
-        let end = tokio::time::Instant::now() + NEW_TAB;
-        let new = loop {
-            if let Some(id) = self
-                .children()
-                .await?
-                .into_iter()
-                .find(|t| !before.contains(t))
+    /// a cashback site sends the user to opens in a new tab. `created`: the browser's events since
+    /// right before the click.
+    async fn follow(&mut self, mut created: UnboundedReceiver<Value>) -> Result<()> {
+        let mut new: Option<String> = None;
+        let mut end = tokio::time::Instant::now() + NEW_TAB;
+        while let Ok(Some(ev)) = tokio::time::timeout_at(end, created.recv()).await {
+            let info = &ev["params"]["targetInfo"];
+            let id = info["targetId"].as_str().unwrap_or_default();
+            if new.is_none()
+                && ev["method"] == "Target.targetCreated"
+                && info["type"] == "page"
+                && info["openerId"] == self.target.as_str()
             {
-                break id;
+                new = Some(id.to_owned());
+                // A new tab starts at about:blank: wait for it to commit the page it opens.
+                end = tokio::time::Instant::now() + COMMIT;
             }
-            if tokio::time::Instant::now() >= end {
-                return Ok(());
+            let url = info["url"].as_str().unwrap_or_default();
+            if new.as_deref() == Some(id)
+                && (url.starts_with("http://") || url.starts_with("https://"))
+            {
+                break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        };
+        }
+        let Some(new) = new else { return Ok(()) };
         self.opened.push(new.clone());
         let params = json!({ "targetId": new, "flatten": true });
         let attached = self
             .mux
             .call("Target.attachToTarget", params, None, COMMAND)
             .await?;
-        // A new tab starts at about:blank: wait for it to commit the page it opens.
-        let end = tokio::time::Instant::now() + COMMIT;
-        while tokio::time::Instant::now() < end {
-            let params = json!({ "targetId": new });
-            let info = self
-                .mux
-                .call("Target.getTargetInfo", params, None, COMMAND)
-                .await?;
-            let url = info["targetInfo"]["url"].as_str().unwrap_or_default();
-            if url.starts_with("http://") || url.starts_with("https://") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
         let session = attached["sessionId"]
             .as_str()
             .unwrap_or_default()
@@ -348,8 +338,20 @@ fn refused(v: &Value, at: &Locate<'_>) -> Result<Option<Halt>> {
     }
 }
 
-/// The page or frame as it is: `{url, html}`.
-const READ: &str = "() => ({url: location.href, html: document.documentElement.outerHTML})";
+/// The page or frame as it is: `{url, html}`, with what each open shadow root holds appended as a
+/// `div` of its own, so the guards see it too. A closed shadow root can't be read.
+const READ: &str = r#"() => {
+    const shadows = [];
+    const walk = root => {
+        for (const e of root.querySelectorAll('*')) {
+            if (!e.shadowRoot) continue;
+            shadows.push('<div data-ssoxy-shadow>' + e.shadowRoot.innerHTML + '</div>');
+            walk(e.shadowRoot);
+        }
+    };
+    walk(document);
+    return {url: location.href, html: document.documentElement.outerHTML + shadows.join('')};
+}"#;
 
 /// The start of every script that acts on an element `a` locates: on one of `a.origins`, the
 /// only element matching `a.css` whose text contains `a.text`, as `e`.
@@ -368,8 +370,9 @@ macro_rules! find {
     };
 }
 
-/// Scrolls the element into view and gives its centre and its text, when it is what a click
-/// there would hit.
+/// Scrolls the element into view and gives its centre, when it is what a click there would hit,
+/// and the text of what the click activates: the button, link or label around the spot it hits
+/// (a label's control too), with image alt text, `aria-label`, `aria-labelledby` and labels.
 const AIM: &str = concat!(
     find!(),
     r#"
@@ -379,7 +382,17 @@ const AIM: &str = concat!(
         const x = r.left + r.width / 2, y = r.top + r.height / 2;
         const hit = document.elementFromPoint(x, y);
         if (!hit || (hit !== e && !e.contains(hit))) return {why: 'covered', by: hit && name(hit)};
-        const said = [e.textContent, e.value, e.getAttribute('aria-label'), e.getAttribute('title')];
+        const act = hit.closest('button,a,[role=button],input,summary,label') ?? hit;
+        const ctl = act.tagName === 'LABEL' && act.control ? act.control : act;
+        const words = n => [
+            n.textContent, n.value, n.getAttribute('alt'),
+            n.getAttribute('aria-label'), n.getAttribute('title'),
+            ...[...n.querySelectorAll('img[alt]')].map(i => i.getAttribute('alt')),
+            ...(n.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
+                .map(id => document.getElementById(id)?.textContent),
+            ...[...(n.labels ?? [])].map(l => l.textContent),
+        ];
+        const said = [...new Set([ctl, act, hit, e])].flatMap(words);
         return {x, y, text: squash(said.filter(s => typeof s === 'string').join(' '))};
     }"#
 );
@@ -407,34 +420,6 @@ const FRAME_POINT: &str = concat!(
     }"#
 );
 
-/// Focuses the element and selects what it holds, so typing replaces it.
-const FOCUS: &str = concat!(
-    find!(),
-    r#"
-        e.scrollIntoView({block: 'center'});
-        e.focus();
-        if (typeof e.select === 'function') e.select();
-        else getSelection().selectAllChildren(e);
-        globalThis.ssoxyTarget = e;
-        return {};
-    }"#
-);
-
-/// Whether the focus is still on the element [`FOCUS`] focused, with the focused field's
-/// attributes for [`guard::secret`].
-const FOCUSED: &str = r#"() => {
-    const e = globalThis.ssoxyTarget, f = document.activeElement;
-    const keys = ['type', 'autocomplete', 'name', 'id', 'aria-label', 'placeholder'];
-    return {same: !!e && f === e, attrs: f ? Object.fromEntries(keys.map(k => [k, f.getAttribute(k)])) : {}};
-}"#;
-
-/// Whether `a.value` is now in the element [`FOCUS`] focused.
-const TYPED: &str = r#"(a) => {
-    const e = globalThis.ssoxyTarget;
-    if (!e) return false;
-    return 'value' in e ? e.value === a.value : e.textContent.includes(a.value);
-}"#;
-
 impl crate::actions::run::Tab for CdpTab {
     async fn pace(&mut self, host: &str, gap: Duration) {
         crate::browser::pace(&self.paced, host, gap).await;
@@ -447,9 +432,25 @@ impl crate::actions::run::Tab for CdpTab {
             scope: self.scope.clone(),
             ..Load::default()
         };
-        self.page().go(url, &load).await?;
+        if let Err(e) = self.page().go(url, &load).await {
+            // Stopped before it left the action's hosts: the guards say what the page is.
+            return match e.downcast_ref::<Escaped>() {
+                Some(x) => Ok(Snapshot::new(x.to.clone(), "")),
+                None => Err(e),
+            };
+        }
         self.top.world = None;
         self.read().await
+    }
+
+    async fn url(&mut self) -> Result<Url> {
+        let params = json!({ "targetId": self.target });
+        let info = self
+            .mux
+            .call("Target.getTargetInfo", params, None, COMMAND)
+            .await?;
+        let url = info["targetInfo"]["url"].as_str().unwrap_or_default();
+        Url::parse(url).with_context(|| format!("the page has no URL ({url})"))
     }
 
     async fn enter_frame(&mut self, css: &str) -> Result<()> {
@@ -532,7 +533,12 @@ impl crate::actions::run::Tab for CdpTab {
         }
     }
 
-    async fn click(&mut self, at: &Locate<'_>, veto: Veto<'_>) -> Result<Option<Halt>> {
+    async fn click(
+        &mut self,
+        at: &Locate<'_>,
+        veto: Veto<'_>,
+        leaves: bool,
+    ) -> Result<Option<Halt>> {
         let a = args(at);
         let frame = self.frame.as_ref().map(|f| f.css.clone());
         // Inside a frame, the frame's place in the page comes first.
@@ -561,8 +567,13 @@ impl crate::actions::run::Tab for CdpTab {
             }
             (x, y) = (v["x"].clone(), v["y"].clone());
         }
-        let before = self.children().await?;
+        let created = self.mux.browser_events();
         let page = self.page();
+        if leaves {
+            // The hand-off to another site: the page may leave the origins this once. The run
+            // reads only its address from then on, and ends.
+            page.unguard().await;
+        }
         for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
             let mut e = json!({ "type": kind, "x": x, "y": y });
             if kind != "mouseMoved" {
@@ -571,42 +582,7 @@ impl crate::actions::run::Tab for CdpTab {
             }
             page.call("Input.dispatchMouseEvent", e).await?;
         }
-        self.follow(&before).await?;
-        Ok(None)
-    }
-
-    async fn fill(&mut self, at: &Locate<'_>, value: &str) -> Result<Option<Halt>> {
-        let v = self.here(FOCUS, &args(at)).await?;
-        if let Some(h) = refused(&v, at)? {
-            return Ok(Some(h));
-        }
-        // Right before typing: the focus is still on the field, and it is no secret one.
-        let v = self.here(FOCUSED, &Value::Null).await?;
-        if v["same"] != true {
-            bail!(
-                "`{}` didn't keep the focus, so nothing was typed",
-                at.target.css
-            );
-        }
-        if guard::secret(&|k| v["attrs"][k].as_str().map(str::to_owned)) {
-            return Ok(Some(Halt::Secret));
-        }
-        // Replaces the selection, as typing would, in the process the field runs in.
-        let session = self
-            .frame
-            .as_ref()
-            .map_or(&self.top.session, |f| &f.doc.session)
-            .clone();
-        let params = json!({ "text": value });
-        self.mux
-            .call("Input.insertText", params, Some(&session), COMMAND)
-            .await?;
-        if self.here(TYPED, &json!({ "value": value })).await? != true {
-            bail!(
-                "the text didn't land in `{}`: check the page in your browser",
-                at.target.css
-            );
-        }
+        self.follow(created).await?;
         Ok(None)
     }
 }
@@ -627,22 +603,22 @@ mod tests {
         let body = match path {
             "/" => format!(
                 r#"<button id="b" onclick="this.textContent='Clicked'">Add</button>
-                <input id="q" value="old">
                 <iframe id="far" src="{OTHER}/frame" style="margin: 40px; border: 7px solid; padding: 5px"></iframe>
                 <iframe id="near" src="/frame"></iframe>
                 <a id="open" href="/next" target="_blank">Open</a>
+                <a id="hand" href="/away">Go to the store</a>
                 <button id="under">Under</button>
+                <button id="buy"><span id="in-buy">Buy</span></button>
+                <label id="lbl" for="place">Confirm</label> <button id="place">Place order</button>
+                <button id="icon"><img alt="Buy" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></button>
+                <div id="open-root"></div><div id="closed-root"></div>
+                <script>
+                    document.querySelector('#open-root').attachShadow({{mode: 'open'}}).innerHTML = '<p>in an ' + 'open root</p>';
+                    document.querySelector('#closed-root').attachShadow({{mode: 'closed'}}).innerHTML = '<p>in a ' + 'closed root</p>';
+                </script>
                 <div style="position: fixed; inset: 0; background: transparent" id="veil" hidden></div>"#
             ),
-            "/frame" => r#"<button id="c" onclick="this.textContent='Placed'">Place</button>
-                <input id="f" value="">
-                <input id="pin" name="pin" value="">"#
-                .into(),
-            "/trap" => r#"<input id="q" value="">
-                <input id="pw" type="password">
-                <script>document.querySelector('#q').addEventListener('focus',
-                    () => document.querySelector('#pw').focus())</script>"#
-                .into(),
+            "/frame" => r#"<button id="c" onclick="this.textContent='Placed'">Place</button>"#.into(),
             "/fake" => r#"<p>real</p><script>
                 Object.defineProperty(Element.prototype, 'outerHTML', {get() { return '<html>fake</html>' }});
                 document.querySelectorAll = () => [];</script>"#
@@ -693,7 +669,7 @@ mod tests {
         }
     }
 
-    /// Clicks, typing, both kinds of frame, a tab a click opens, and the refusals, in a real
+    /// Clicks, both kinds of frame, a tab a click opens, a hand-off, and the refusals, in a real
     /// headless Chrome on a throwaway profile. Runs only with `SSOXY_REQUIRE_BROWSER` set, as the
     /// other real-browser tests do, so a routine check never starts a browser.
     #[tokio::test(flavor = "multi_thread")]
@@ -724,28 +700,38 @@ mod tests {
         .unwrap();
         let home = Url::parse(&format!("{MAIN}/")).unwrap();
         let origins = [home.clone(), Url::parse(&format!("{OTHER}/")).unwrap()];
-        let (t_c, t_f, t_pin, t_open) =
-            (target("#c"), target("#f"), target("#pin"), target("#open"));
         let at = |t| locate(t, &origins);
         let pass: Veto = &|_| None;
 
-        tab.goto(&home).await.unwrap();
+        let read = tab.goto(&home).await.unwrap();
+        // An open shadow root is read with the page; a closed one can't be.
+        assert!(read.html.contains("in an open root"), "{}", read.html);
+        assert!(!read.html.contains("in a closed root"));
         let b = target("#b");
-        assert_eq!(tab.click(&at(&b), pass).await.unwrap(), None);
+        assert_eq!(tab.click(&at(&b), pass, false).await.unwrap(), None);
         assert!(tab.read().await.unwrap().html.contains("Clicked"));
 
-        // The veto sees the button's text and stops the click.
+        // The veto sees the text of what the click activates: the button around a span, the
+        // button a label is for, an image's alt text.
+        let buy: Veto = &|t| guard::purchase(t).then(|| Halt::Payment(t.into()));
+        for (css, says) in [
+            ("#in-buy", "Buy"),
+            ("#lbl", "Place order"),
+            ("#icon", "Buy"),
+        ] {
+            let t = target(css);
+            match tab.click(&locate(&t, &origins), buy, false).await {
+                Ok(Some(Halt::Payment(t))) => assert!(t.contains(says), "{css}: {t}"),
+                other => panic!("{css}: {other:?}"),
+            }
+        }
         let under = target("#under");
-        let no: Veto = &|t| (t == "Under").then(|| Halt::Payment(t.into()));
-        assert!(matches!(
-            tab.click(&at(&under), no).await,
-            Ok(Some(Halt::Payment(_)))
-        ));
+        assert_eq!(tab.click(&at(&under), buy, false).await.unwrap(), None);
 
         // Something on top of the button: no click.
         tab.top_eval("document.querySelector('#veil').hidden = false")
             .await;
-        let covered = tab.click(&at(&under), pass).await.unwrap();
+        let covered = tab.click(&at(&under), pass, false).await.unwrap();
         assert!(
             matches!(covered, Some(Halt::Covered(ref by)) if by.contains("#veil")),
             "{covered:?}"
@@ -759,58 +745,27 @@ mod tests {
             target: &b,
             origins: &elsewhere,
         };
-        let err = tab.click(&away, pass).await.unwrap_err().to_string();
+        let err = tab.click(&away, pass, false).await.unwrap_err().to_string();
         assert!(err.contains("off this action's sites"), "{err}");
 
-        let q = target("#q");
-        assert_eq!(tab.fill(&at(&q), "ssd nvme").await.unwrap(), None);
-        assert_eq!(
-            tab.top_eval("document.querySelector('#q').value").await,
-            "ssd nvme"
-        );
-
         // Another site's frame: its own process, placed by the frame's position, border and
-        // padding; typing goes to the frame's process.
+        // padding.
+        let t_c = target("#c");
         tab.enter_frame("#far").await.unwrap();
         let far = tab.frame.as_ref().unwrap();
         assert_ne!(far.doc.session, tab.top.session, "a session of its own");
         let read = tab.read().await.unwrap();
         assert_eq!(read.url.host_str(), Some("localhost"));
         assert!(read.top.as_ref().unwrap().html.contains("id=\"far\""));
-        assert_eq!(tab.click(&at(&t_c), pass).await.unwrap(), None);
+        assert_eq!(tab.click(&at(&t_c), pass, false).await.unwrap(), None);
         assert!(tab.read().await.unwrap().html.contains("Placed"));
-        assert_eq!(tab.fill(&at(&t_f), "in frame").await.unwrap(), None);
-        assert_eq!(
-            tab.here("() => document.querySelector('#f').value", &Value::Null)
-                .await
-                .unwrap(),
-            "in frame"
-        );
-        assert_eq!(
-            tab.fill(&at(&t_pin), "1234").await.unwrap(),
-            Some(Halt::Secret)
-        );
 
         // The same site's frame: a world in the page's own process.
         tab.goto(&home).await.unwrap();
         tab.enter_frame("#near").await.unwrap();
         assert_eq!(tab.frame.as_ref().unwrap().doc.session, tab.top.session);
-        assert_eq!(tab.click(&at(&t_c), pass).await.unwrap(), None);
+        assert_eq!(tab.click(&at(&t_c), pass, false).await.unwrap(), None);
         assert!(tab.read().await.unwrap().html.contains("Placed"));
-
-        // A page that moves the focus to a password field as soon as a field gets it.
-        tab.goto(&Url::parse(&format!("{MAIN}/trap")).unwrap())
-            .await
-            .unwrap();
-        let typed = tab.fill(&at(&q), "x").await;
-        assert!(
-            typed.is_err() || typed.as_ref().unwrap() == &Some(Halt::Secret),
-            "{typed:?}"
-        );
-        assert_eq!(
-            tab.top_eval("document.querySelector('#pw').value").await,
-            ""
-        );
 
         // A page that fakes its DOM functions: ssoxy's world reads the real page.
         let fake = tab
@@ -819,16 +774,39 @@ mod tests {
             .unwrap();
         assert!(fake.html.contains("<p>real</p>"), "{}", fake.html);
 
-        // A redirect off the action's hosts: stopped before it goes out.
-        let err = tab
+        // A redirect off the action's hosts: stopped before it goes out, and the page comes
+        // back at the address it was stopped at, with nothing read.
+        let stopped = tab
             .goto(&Url::parse(&format!("{MAIN}/away")).unwrap())
             .await
-            .unwrap_err();
-        assert!(format!("{err:#}").contains("localhost"), "{err:#}");
+            .unwrap();
+        assert_eq!(stopped.url.as_str(), format!("{OTHER}/next"));
+        assert!(stopped.html.is_empty());
+
+        // A click whose page redirects off the hosts: stopped too, unless it is the hand-off.
+        let hand = target("#hand");
+        tab.goto(&home).await.unwrap();
+        assert_eq!(tab.click(&at(&hand), pass, false).await.unwrap(), None);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        // Stopped: an error page, which DevTools lists at the address it was stopped at.
+        let stayed = tab.read().await.unwrap();
+        assert_ne!(stayed.url.host_str(), Some("localhost"), "{}", stayed.url);
+        tab.goto(&home).await.unwrap();
+        assert_eq!(tab.click(&at(&hand), pass, true).await.unwrap(), None);
+        let mut now = tab.url().await.unwrap();
+        for _ in 0..20 {
+            if now.host_str() == Some("localhost") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            now = tab.url().await.unwrap();
+        }
+        assert_eq!(now.as_str(), format!("{OTHER}/next"));
 
         // A link to a new tab: the tab follows it, once it has loaded a page.
+        let t_open = target("#open");
         tab.goto(&home).await.unwrap();
-        assert_eq!(tab.click(&at(&t_open), pass).await.unwrap(), None);
+        assert_eq!(tab.click(&at(&t_open), pass, false).await.unwrap(), None);
         let now = tab.read().await.unwrap();
         assert_eq!(now.url.path(), "/next", "{}", now.url);
         assert_eq!(tab.opened.len(), 2);

@@ -366,7 +366,8 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
                     return Ok(1);
                 }
             };
-            let stop = &mut ssoxy_webtools::actions::Stop::never();
+            // Nobody cancels it: Ctrl+C ends the process, and the log has each acting line.
+            let stop = &ssoxy_webtools::actions::CancellationToken::new();
             let ran = web.act(&plan, &acting()?, confirmed, None, stop).await?;
             print(&out, &ran, outcomes(&ran))?;
             Ok(u8::from(ran.needs_user()))

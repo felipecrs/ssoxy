@@ -1,8 +1,9 @@
-//! The checks every action passes after each page load and before each click or fill, whatever
-//! its recipe says. Each one hands the action to the user instead of going on: ssoxy never pays,
-//! solves a captcha, signs in, or types a password, code, PIN or card number for the user.
+//! The checks every action passes after each page load and before each click, whatever its
+//! recipe says. Each one hands the action to the user instead of going on: ssoxy never pays,
+//! solves a captcha or signs in for the user, and never types at all.
 use crate::actions::list::squash;
 use crate::actions::recipe::{Action, Target};
+use crate::dom::{Style, money};
 use dom_query::{Document, Selection};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -72,14 +73,12 @@ pub enum Halt {
     Challenge,
     /// The site wants the user to sign in.
     SignIn,
-    /// Money is involved: a card field, a payment provider's page, or what the recipe marks.
+    /// Money is involved: a card field, a payment provider's page or frame, a purchase button.
     Payment(String),
     /// The page moved off the action's origins.
     Offsite,
     /// A page the recipe says only the user may deal with.
     Wall(String),
-    /// The field to fill is one only the user fills in.
-    Secret,
     /// Something else is on top of the element at the point a click would land.
     Covered(String),
 }
@@ -106,10 +105,6 @@ impl Halt {
                  done: open it in your browser if it's expected."
             ),
             Halt::Wall(why) => format!("{why} ({at}), then run the action again."),
-            Halt::Secret => format!(
-                "The action was about to type into a password, code, PIN or card field on {at}. \
-                 ssoxy never does: nothing was typed."
-            ),
             Halt::Covered(by) => format!(
                 "{by} sits on top of what the action would click on {at}, so nothing was \
                  clicked: deal with it in your browser, then run the action again."
@@ -161,21 +156,37 @@ const CARD_FIELDS: &str = "input[autocomplete^='cc-'], input[name*='cardnumber']
                            input[name*='card_number'], input[name*='card-number'], \
                            input[name*='cvv'], input[name*='cvc'], input[id*='cardnumber']";
 
-/// What a button that spends money says, as whole words in any case. A click on one halts
-/// unless the recipe's `zero` total reads zero. Add a language's words here.
+/// What a button that spends money, or will, says, as whole words in any case. A click on one
+/// halts, unless a built-in recipe's `zero` total reads zero. A heuristic backstop: the payment
+/// providers, card fields and totals above are the hard part. Add a language's words here.
 const PURCHASE_VERBS: &[&str] = &[
     "buy",
     "pay",
     "place order",
+    "order now",
+    "pre-order",
+    "preorder",
     "purchase",
     "subscribe",
     "checkout",
     "check out",
+    "renew",
+    // A trial turns into a charge.
+    "trial",
+    "start free trial",
+    "compra",
     "comprar",
     "pagar",
     "finalizar compra",
-    "assinar",
+    "confirmar compra",
+    "pedido",
     "fazer pedido",
+    "finalizar pedido",
+    "concluir pedido",
+    "confirmar pedido",
+    "assinar",
+    "assine",
+    "renovar",
 ];
 
 static PURCHASE: LazyLock<Regex> = LazyLock::new(|| {
@@ -268,11 +279,6 @@ fn what_it_shows(action: &Action, page: &Snapshot, doc: &Document) -> Option<Hal
             return Some(Halt::Payment(format!("a payment form ({host})")));
         }
     }
-    for m in &action.payment {
-        if let Some(n) = hits(&root, m).next() {
-            return Some(Halt::Payment(format!("\"{}\"", squash(&n.text()))));
-        }
-    }
     if let Some(z) = &action.zero
         && let Some(text) = hits(&root, z)
             .map(|n| squash(&n.text()))
@@ -299,35 +305,6 @@ pub fn zero_total(action: &Action, p: &Parsed) -> bool {
     !totals.is_empty() && totals.iter().all(|t| is_zero(t))
 }
 
-/// Whether the field a `fill` would type into is one only the user fills in: a password, a
-/// one-time code, a PIN or a card. `attr` reads the field's attributes.
-pub fn secret(attr: &dyn Fn(&str) -> Option<String>) -> bool {
-    /// Whole words in a field's name, id, label or placeholder.
-    const WORDS: &[&str] = &[
-        "password", "passwd", "senha", "otp", "totp", "pin", "cvv", "cvc", "card", "cartao",
-        "cartão", "token", "2fa", "mfa", "sms", "code", "codigo", "código",
-    ];
-    /// Word endings, for names run together: `smsCode`, `verificationcode`.
-    const ENDS: &[&str] = &["code", "codigo", "código", "password", "senha"];
-    let get = |a: &str| attr(a).unwrap_or_default().to_lowercase();
-    let auto = get("autocomplete");
-    let named = ["name", "id", "aria-label", "placeholder"]
-        .map(get)
-        .join(" ");
-    get("type") == "password"
-        || auto.contains("password")
-        || auto.contains("one-time-code")
-        || auto.split_whitespace().any(|t| t.starts_with("cc-"))
-        || named
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .any(|w| {
-                WORDS.contains(&w)
-                    || ENDS.iter().any(|e| w.ends_with(e))
-                    || WORDS.iter().any(|s| w.contains(&format!("{s}number")))
-            })
-}
-
 /// The elements under `root` that match the target.
 fn hits<'a>(root: &Selection<'a>, t: &'a Target) -> impl Iterator<Item = dom_query::NodeRef<'a>> {
     root.select(&t.css)
@@ -346,23 +323,33 @@ pub fn matches(root: &Selection, t: &Target) -> usize {
         .count()
 }
 
-/// "Free", "Grátis", "R$ 0,00", "$0.00", "0": a price of zero. Any other digit is a price.
+/// A price of zero, and nothing else: a lone free word ("Free", "Grátis"), or a lone amount
+/// ("R$ 0,00", "$0.00", "0") with at most a currency sign or code. Anything with other words or
+/// numbers ("Total: R$ 0,00", "Items in cart: 0", "Free trial") is not.
 pub fn is_zero(text: &str) -> bool {
-    let t = text.to_lowercase();
-    let digits: Vec<char> = t.chars().filter(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return [
-            "free",
-            "grátis",
-            "gratis",
-            "gratuito",
-            "kostenlos",
-            "gratuit",
-        ]
-        .iter()
-        .any(|w| t.contains(w));
+    const FREE: &[&str] = &[
+        "free",
+        "grátis",
+        "gratis",
+        "gratuito",
+        "gratuita",
+        "kostenlos",
+        "gratuit",
+    ];
+    const CURRENCY: &[&str] = &[
+        "", "$", "r$", "us$", "€", "£", "¥", "brl", "usd", "eur", "gbp", "ars", "mxn",
+    ];
+    let t = squash(text).to_lowercase();
+    if FREE.contains(&t.as_str()) {
+        return true;
     }
-    digits.iter().all(|&d| d == '0')
+    let sign: String = t
+        .chars()
+        .filter(|c| !(c.is_ascii_digit() || matches!(c, '.' | ',' | ' ')))
+        .collect();
+    CURRENCY.contains(&sign.as_str())
+        && t.chars().any(|c| c.is_ascii_digit())
+        && money(&t, Style::default()).is_some_and(|(v, _)| v == 0.0)
 }
 
 fn has_text(text: &str, want: Option<&str>) -> bool {
@@ -375,10 +362,30 @@ mod tests {
 
     #[test]
     fn zero_prices() {
-        for z in ["Free", "R$ 0,00", "$0.00", "0", "GRÁTIS", "Total: €0,00"] {
+        for z in [
+            "Free",
+            "R$ 0,00",
+            "$0.00",
+            "0",
+            "GRÁTIS",
+            "€ 0,00",
+            "$0",
+            " 0,00 BRL ",
+        ] {
             assert!(is_zero(z), "{z}");
         }
-        for p in ["R$ 46,99", "$0.01", "Buy now", "", "Total 10"] {
+        for p in [
+            "R$ 46,99",
+            "$0.01",
+            "Buy now",
+            "",
+            "Total 10",
+            "Total: €0,00",
+            "Items in cart: 0",
+            "Free trial",
+            "0 of 3",
+            "R$ 0,00 + R$ 5,00",
+        ] {
             assert!(!is_zero(p), "{p}");
         }
     }
@@ -393,6 +400,13 @@ mod tests {
             "Finalizar compra",
             "Checkout",
             "Subscribe",
+            "Start free trial",
+            "Pre-order",
+            "Order now",
+            "Concluir pedido",
+            "Confirmar compra",
+            "Assine já",
+            "Renovar",
         ] {
             assert!(purchase(b), "{b}");
         }
@@ -419,39 +433,6 @@ mod tests {
         }
         for u in ["https://notstripe.com/", "https://store.epicgames.com/"] {
             assert!(!payment_host(&Url::parse(u).unwrap()), "{u}");
-        }
-    }
-
-    #[test]
-    fn secret_fields_are_never_filled() {
-        let field = |html: &str| {
-            let doc = Document::from(format!("<html><body>{html}</body></html>").as_str());
-            let n = doc.select("input").nodes()[0];
-            secret(&|a| n.attr(a).map(|v| v.to_string()))
-        };
-        for f in [
-            r#"<input type="password" name="q">"#,
-            r#"<input autocomplete="one-time-code">"#,
-            r#"<input autocomplete="cc-number">"#,
-            r#"<input name="parental-pin">"#,
-            r#"<input id="otpCode">"#,
-            r#"<input name="cardNumber">"#,
-            r#"<input aria-label="Senha">"#,
-            r#"<input name="verification_code">"#,
-            r#"<input name="smsCode">"#,
-            r#"<input name="sms">"#,
-            r#"<input id="totp">"#,
-            r#"<input placeholder="2FA">"#,
-            r#"<input aria-label="Código de verificação">"#,
-        ] {
-            assert!(field(f), "{f}");
-        }
-        for f in [
-            r#"<input type="search" name="q" placeholder="Buscar lojas">"#,
-            r#"<input name="shipping-option">"#,
-            r#"<input name="spinner">"#,
-        ] {
-            assert!(!field(f), "{f}");
         }
     }
 }

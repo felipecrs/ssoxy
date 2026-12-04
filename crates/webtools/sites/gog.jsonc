@@ -63,11 +63,24 @@
                 "text": "Add to library"
               }
             },
+            // The button changing proves nothing (a spinner, "Adding..."): the item is done
+            // once the page, loaded again, shows it in the user's library.
             {
               "expect": {
                 "gone": {
                   "css": "[selenium-id=giveawayButton]",
                   "text": "Add to library"
+                }
+              }
+            },
+            {
+              "goto": "https://www.gog.com/en/"
+            },
+            {
+              "expect": {
+                "shown": {
+                  "css": "[selenium-id=giveawayButton]",
+                  "text": "in library"
                 }
               }
             }

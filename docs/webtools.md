@@ -183,16 +183,19 @@ could run `ssoxy-webtools actions run` and answer its prompt: give such an agent
 would do yourself. The confirmation names the sites the action acts on and the browser it runs
 in, and says so when the action isn't built in but added by you, with the file it is in.
 
-ssoxy stops before paying, at a captcha, at a sign-in page and at any password, code, PIN or card
-field, and hands that page to you. A button that reads like a purchase ("Buy", "Place order",
-"Comprar") is clicked only on a page whose order total, as the recipe marks it, reads zero.
-When it's a captcha or a sign-in in your own browser, it waits for you there as for [a site
-that says no](#when-a-site-says-no), then carries on with the items you confirmed, if you left
-the tab on that site. Actions run in your own browser, where you are signed in, when ssoxy can
-drive it over DevTools, else in ssoxy's profile; `--devtools` and the site's `browser` key
-override that. ssoxy connects to that browser before it asks you. Before each click or fill,
-and after each item, a line goes to `webtools/actions.jsonl` under ssoxy's data folder.
-Cancelling the tool call stops the run where it is and closes the tab.
+An action clicks and reads pages; it never types. ssoxy stops before paying, at a captcha, at
+a sign-in page and at a card field, and hands that page to you. An action you added never
+clicks a button that reads like a purchase ("Buy", "Place order", "Comprar"); a built-in one
+clicks it only on a page whose order total, as the recipe marks it, reads zero. When it's a
+captcha or a sign-in in your own browser, it waits for you there as for [a site that says
+no](#when-a-site-says-no), then carries on with the items you confirmed, if you left the tab
+on that site. Actions run in your own browser, where you are signed in, when ssoxy can drive it
+over DevTools, else in ssoxy's profile; `--devtools` and the site's `browser` key override
+that. In ssoxy's profile, a sign-in it meets tells you to run `ssoxy-webtools login <site>`.
+ssoxy connects to that browser before it asks you. Before each page load and click, and after
+each item, a line goes to `webtools/actions.jsonl` under ssoxy's data folder. Cancelling the
+tool call stops the run where it is and closes the tab; the stopped item counts toward the
+action's daily limit.
 
 From the shell, `run` asks you to type `yes`:
 

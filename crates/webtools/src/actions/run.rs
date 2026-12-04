@@ -1,11 +1,11 @@
 //! Runs a confirmed action's steps on one item, in a browser tab, with the guards of
-//! [`crate::actions::guard`] after every page load and before every click or fill.
+//! [`crate::actions::guard`] after every page load and before every click.
+use crate::actions::Job;
 use crate::actions::guard::{self, Halt, Parsed, Snapshot};
 use crate::actions::list::Item;
 use crate::actions::recipe::{Action, Expect, Step, Stop, Target, fill_url};
 use anyhow::Result;
 use serde::Serialize;
-use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::time::Instant;
 use url::Url;
@@ -14,8 +14,8 @@ use url::Url;
 pub const WAIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(500);
 
-/// The element a click or fill acts on: the only one in the document read that matches
-/// `target`, on a page at one of `origins`. The tab finds it again, live, as it acts.
+/// The element a click acts on: the only one in the document read that matches `target`, on a
+/// page at one of `origins`. The tab finds it again, live, as it acts.
 pub struct Locate<'a> {
     pub target: &'a Target,
     pub origins: &'a [Url],
@@ -25,31 +25,30 @@ pub struct Locate<'a> {
 pub type Veto<'a> = &'a (dyn Fn(&str) -> Option<Halt> + Sync);
 
 /// A browser tab the steps drive: ssoxy-webtools' DevTools tab in use, a scripted fake in tests.
-/// It does only what a recipe may do: load a page, read the DOM, click an element, type a value.
+/// It does only what a recipe may do: load a page, read the DOM, click an element.
 pub trait Tab: Send {
-    /// Waits until `host` has had `gap` since its last page load, click or fill.
+    /// Waits until `host` has had `gap` since its last page load or click.
     fn pace(&mut self, host: &str, gap: Duration) -> impl Future<Output = ()> + Send;
     /// Loads `url` in the tab's main frame, reads the main frame from then on, and returns it.
+    /// A redirect off the action's hosts is stopped before it goes out: the page comes back
+    /// at the address it was stopped at, with nothing read.
     fn goto(&mut self, url: &Url) -> impl Future<Output = Result<Snapshot>> + Send;
     /// Reads from then on the iframe that `css` matches in the document read now.
     fn enter_frame(&mut self, css: &str) -> impl Future<Output = Result<()>> + Send;
     /// The document being read, and the top page when that is a frame.
     fn read(&mut self) -> impl Future<Output = Result<Snapshot>> + Send;
+    /// The address of the page the tab shows now, without reading the page.
+    fn url(&mut self) -> impl Future<Output = Result<Url>> + Send;
     /// Clicks the element `at` locates with real input events at its centre, after scrolling it
-    /// into view, unless `veto` refuses its text or something else covers it there. Fails when
-    /// the element isn't the only one, or the page left the origins.
+    /// into view, unless `veto` refuses the text of what the click activates, or something else
+    /// covers it there. Fails when the element isn't the only one, or the page left the
+    /// origins. `leaves`: the click hands the user off to another site, so the page may leave
+    /// the action's hosts once.
     fn click(
         &mut self,
         at: &Locate<'_>,
         veto: Veto<'_>,
-    ) -> impl Future<Output = Result<Option<Halt>>> + Send;
-    /// Focuses the element `at` locates, clears it, and types `value` as text input, so the
-    /// page sees what a person typing would; [`Halt::Secret`] instead, without typing, when the
-    /// focused field is a password, code, PIN or card field.
-    fn fill(
-        &mut self,
-        at: &Locate<'_>,
-        value: &str,
+        leaves: bool,
     ) -> impl Future<Output = Result<Option<Halt>>> + Send;
 }
 
@@ -65,18 +64,15 @@ pub enum Outcome {
     Failed { why: String },
 }
 
-/// Runs `action`'s steps on `item`, with the params the user confirmed. `site` names the site
-/// in messages. `acting` is told each click or fill before it happens, and an error from it
-/// stops the item there.
+/// Runs the job's steps on `item`. `acting` is told each page load and click before it happens,
+/// and an error from it stops the item there.
 pub async fn run<T: Tab>(
-    site: &str,
-    action: &Action,
+    job: &Job<'_>,
     item: &Item,
-    params: &BTreeMap<String, String>,
     tab: &mut T,
     acting: &(dyn Fn(&str) -> Result<()> + Sync),
 ) -> Outcome {
-    match steps(site, action, item, params, tab, acting).await {
+    match steps(job, item, tab, acting).await {
         Ok(o) => o,
         Err(e) => Outcome::Failed {
             why: format!("{e:#}"),
@@ -85,24 +81,32 @@ pub async fn run<T: Tab>(
 }
 
 async fn steps<T: Tab>(
-    site: &str,
-    action: &Action,
+    job: &Job<'_>,
     item: &Item,
-    params: &BTreeMap<String, String>,
     tab: &mut T,
     acting: &(dyn Fn(&str) -> Result<()> + Sync),
 ) -> Result<Outcome> {
+    let (site, action) = (job.name, job.recipe);
     let halted = |h: Halt, page: &Snapshot| Outcome::NeedsYou {
-        why: h.message(site, &page.url),
+        why: match (&h, &job.login) {
+            // ssoxy's own profile: signing in to the user's browser wouldn't help.
+            (Halt::SignIn, Some(cmd)) => format!(
+                "{site} wants you to sign in ({}), in ssoxy's own browser profile, where this \
+                 action runs. ssoxy never enters passwords or codes: run `{cmd}`, sign in in \
+                 the window it opens, then run the action again.",
+                guard::short(&page.url)
+            ),
+            _ => h.message(site, &page.url),
+        },
         url: guard::short(&page.url),
     };
     let failed = |why: String| Ok(Outcome::Failed { why });
     // One pace for the whole site, shared with ssoxy's page loads there.
     let host = action.origins[0].host_str().unwrap_or_default();
-    for step in &action.steps {
+    for (n, step) in action.steps.iter().enumerate() {
         match step {
             Step::Goto(t) => {
-                let url = fill_url(t, &item.fields, params)?;
+                let url = fill_url(t, &item.fields, job.params)?;
                 if !action.allows(&url) {
                     return failed(format!(
                         "{} is outside this action's sites",
@@ -110,6 +114,7 @@ async fn steps<T: Tab>(
                     ));
                 }
                 tab.pace(host, action.pace()).await;
+                acting(&format!("goto {}", guard::short(&url)))?;
                 let page = tab.goto(&url).await?;
                 if let Some(h) = guard::check(action, &page) {
                     return Ok(halted(h, &page));
@@ -164,7 +169,7 @@ async fn steps<T: Tab>(
                     });
                 }
             }
-            Step::Click(t) | Step::Fill(crate::actions::recipe::Fill { target: t, .. }) => {
+            Step::Click(t) => {
                 // Pace first, so the page is read right before acting on it.
                 tab.pace(host, action.pace()).await;
                 let page = tab.read().await?;
@@ -179,24 +184,23 @@ async fn steps<T: Tab>(
                     target: t,
                     origins: &action.origins,
                 };
-                let refused = if let Step::Fill(f) = step {
-                    let name = f.value.trim_matches(['{', '}']);
-                    let Some(value) = params.get(name) else {
-                        return failed(format!("no value for param `{name}`"));
-                    };
-                    acting(&format!("fill {} with {name}", show(t)))?;
-                    tab.fill(&at, value).await?
-                } else {
-                    let veto = move |text: &str| {
-                        (guard::purchase(text) && !zero).then(|| {
-                            let text: String = text.chars().take(60).collect();
-                            Halt::Payment(format!("a \"{text}\" button and no total of zero"))
-                        })
-                    };
-                    acting(&format!("click {}", show(t)))?;
-                    tab.click(&at, &veto).await?
+                let built_in = job.built_in;
+                let veto = move |said: &str| {
+                    let text: String = said.chars().take(60).collect();
+                    match guard::purchase(said) {
+                        false => None,
+                        true if built_in && zero => None,
+                        true if built_in => Some(Halt::Payment(format!(
+                            "a \"{text}\" button and no total of zero"
+                        ))),
+                        true => Some(Halt::Payment(format!(
+                            "a \"{text}\" button, which an action you added never clicks"
+                        ))),
+                    }
                 };
-                if let Some(h) = refused {
+                let leaves = matches!(action.steps.get(n + 1), Some(Step::Expect(Expect::Away)));
+                acting(&format!("click {}", show(t)))?;
+                if let Some(h) = tab.click(&at, &veto, leaves).await? {
                     return Ok(halted(h, &page));
                 }
             }
@@ -246,12 +250,19 @@ enum Wait {
 /// Reads the page until `want` holds, a guard halts, or [`WAIT`] runs out. The guards come
 /// first: a page that needs the user never counts as done. Leaving the origins is what `Away`
 /// waits for, so it holds once the tab rests on an http(s) page: the same URL two reads in a
-/// row, past the hand-off's redirects.
+/// row, past the hand-off's redirects. Off the origins it reads only the address, never the
+/// page: the store's page is the user's.
 async fn until<T: Tab>(action: &Action, tab: &mut T, want: Want<'_>) -> Result<Wait> {
     let end = Instant::now() + WAIT;
     let mut last: Option<Url> = None;
     loop {
-        let page = tab.read().await?;
+        let page = match want {
+            Want::Away => match tab.url().await? {
+                u if action.allows(&u) => tab.read().await?,
+                u => Snapshot::new(u, ""),
+            },
+            _ => tab.read().await?,
+        };
         let verdict = {
             let p = Parsed::new(&page);
             match (guard::check_in(action, &p), &want) {

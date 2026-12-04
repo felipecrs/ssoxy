@@ -1,9 +1,9 @@
 //! The recipe format: one thing an agent may do in the user's signed-in session on one site, as
 //! data. See docs/adr/0019-agent-actions.md.
 //!
-//! A recipe can't run script. It reads pages and public JSON, clicks what matches a selector, types
-//! only the values of its declared `params`, and checks what the page says. Everything it does
-//! happens on its own `origins`.
+//! A recipe can't run script or type. It reads pages and public JSON, clicks what matches a
+//! selector, and checks what the page says. Everything it does happens on its own `origins`; its
+//! `params` only go into URLs.
 use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -16,9 +16,9 @@ pub type Actions = BTreeMap<String, Action>;
 pub const PER_DAY_MAX: u32 = 50;
 /// Items per site per day when a recipe doesn't say.
 pub const PER_DAY: u32 = 20;
-/// The least time between two clicks or fills on one site, whatever a recipe asks for.
+/// The least time between two clicks on one site, whatever a recipe asks for.
 pub const PACE_MIN_MS: u64 = 1000;
-/// The time between two clicks or fills on one site when a recipe doesn't say.
+/// The time between two clicks on one site when a recipe doesn't say.
 pub const PACE_MS: u64 = 3000;
 /// The longest value a param may take.
 pub const PARAM_MAX_LEN: usize = 200;
@@ -45,12 +45,9 @@ pub struct Action {
     /// Pages only the user may deal with: linking an account, an age gate, a parental PIN.
     #[serde(default)]
     pub needs_you: Vec<Wall>,
-    /// Signs on the site's pages that money is involved, on top of ssoxy's own (card fields, a
-    /// payment provider's page or frame).
-    #[serde(default)]
-    pub payment: Vec<Target>,
-    /// The order total, which must read zero: any other amount halts, and a button that reads
-    /// like a purchase ("Place order", "Comprar") is clicked only while it shows zero.
+    /// The order total, which must read zero: any other amount halts. In a built-in recipe, a
+    /// button that reads like a purchase ("Place order", "Comprar") is clicked only while it
+    /// shows zero; a recipe the user added never clicks one.
     #[serde(default)]
     pub zero: Option<Target>,
     /// What the action could be done to now, read-only. Without one, the action runs once.
@@ -68,9 +65,6 @@ pub struct Action {
 pub struct Param {
     /// Said to the agent and shown to the user.
     pub title: String,
-    /// The only values allowed, when the recipe knows them.
-    #[serde(default, rename = "enum")]
-    pub one_of: Option<Vec<String>>,
     /// At most this many characters ([`PARAM_MAX_LEN`] when left out, and never more).
     #[serde(default)]
     pub max_length: Option<usize>,
@@ -152,9 +146,6 @@ pub struct Cond {
     /// The value equals this.
     #[serde(default)]
     pub equals: Option<serde_json::Value>,
-    /// The value is there (true) or not (false).
-    #[serde(default)]
-    pub exists: Option<bool>,
     /// The value is a date already past (true) or still ahead (false).
     #[serde(default)]
     pub past: Option<bool>,
@@ -218,22 +209,10 @@ pub enum Step {
     /// Wait until the target is on the page.
     Wait(Target),
     Click(Target),
-    /// Type a param's value into a field. Never into a password, one-time code, PIN or card
-    /// field: those are the user's to fill in.
-    Fill(Fill),
     /// What success looks like: wait until it holds, or the item failed.
     Expect(Expect),
     /// A known end: when the target is on the page, the item ends here with `outcome`.
     StopIf(StopIf),
-}
-
-// No `deny_unknown_fields`: serde does not support it next to `flatten`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct Fill {
-    #[serde(flatten)]
-    pub target: Target,
-    /// `{name}` of one of the action's params, and nothing else.
-    pub value: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -329,18 +308,6 @@ impl Action {
                     "goto {{url}} needs a list whose items have a url"
                 ),
                 Step::Goto(t) => self.template_on_origins(t, "goto")?,
-                Step::Fill(f) => {
-                    let name = f
-                        .value
-                        .strip_prefix('{')
-                        .and_then(|v| v.strip_suffix('}'))
-                        .filter(|v| self.params.contains_key(*v));
-                    ensure!(
-                        name.is_some(),
-                        "fill may only type a declared param, as `{{name}}`, not `{}`",
-                        f.value
-                    );
-                }
                 Step::Expect(Expect::Away) => ensure!(
                     n + 1 == self.steps.len(),
                     "`expect: away` must be the last step"
@@ -374,7 +341,6 @@ impl Action {
                 .iter()
                 .map(|w| ("needs_you", w.target.css.as_str())),
         );
-        all.extend(self.payment.iter().map(|t| ("payment", t.css.as_str())));
         if let Some(List::Page(p)) = &self.list {
             all.extend(p.ready.iter().map(|r| ("list.ready", r.as_str())));
             all.push(("list.each", &p.each));
@@ -392,7 +358,6 @@ impl Action {
             let css = match s {
                 Step::Frame(css) => css,
                 Step::Wait(t) | Step::Click(t) => &t.css,
-                Step::Fill(f) => &f.target.css,
                 Step::StopIf(s) => &s.target.css,
                 Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => &t.css,
                 Step::Goto(_) | Step::Expect(Expect::Away) => continue,
@@ -430,7 +395,7 @@ impl Action {
 
     /// Checks the agent's values against the declared params: each one given, no others, no
     /// control or invisible formatting characters, no `.` or `..` that a URL would resolve away,
-    /// within its length and its `enum`.
+    /// within its length.
     pub fn check_params(&self, given: &BTreeMap<String, String>) -> Result<()> {
         for k in given.keys() {
             ensure!(
@@ -458,13 +423,6 @@ impl Action {
                 v.chars().count() <= max,
                 "param `{name}` is over {max} characters"
             );
-            if let Some(one_of) = &p.one_of {
-                ensure!(
-                    one_of.contains(v),
-                    "param `{name}` must be one of {}",
-                    one_of.join(", ")
-                );
-            }
         }
         Ok(())
     }
@@ -492,10 +450,10 @@ pub fn fill(template: &str, fields: &BTreeMap<String, String>) -> String {
 static INVISIBLE: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{Cf}\p{Zl}\p{Zp}]").expect("a valid regex"));
 
-/// A path segment `.` or `..`, as is or percent-encoded, which a URL resolves away.
+/// A path segment `.` or `..`, which a URL resolves away. Percent-encoding leaves dots as they
+/// are, and encodes the `%` of a `%2e`.
 fn dot_segment(v: &str) -> bool {
-    let d = v.to_ascii_lowercase().replace("%2e", ".");
-    d == "." || d == ".."
+    v == "." || v == ".."
 }
 
 /// Fills a URL template: params are percent-encoded, so a value can't add a path, a query or

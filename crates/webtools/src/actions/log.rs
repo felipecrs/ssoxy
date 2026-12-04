@@ -1,7 +1,8 @@
 //! The audit log, in a file the caller names (`actions.jsonl` in ssoxy-webtools' data folder):
-//! an `acting` line before each click or fill, and one line per item an action ran on, whatever
-//! came of it. It holds no cookies and none of the keys or codes a store hands out: those go
-//! only to the user, in the result.
+//! an `acting` line before each page load and click, and one line per item an action ran on,
+//! whatever came of it (a cancelled one too: it counts toward the daily limit). It holds no
+//! cookies and none of the keys or codes a store hands out: those go only to the user, in the
+//! result.
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -35,12 +36,12 @@ pub struct Entry {
     /// The MCP host's name, when it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    /// `done`, `needs_you` or `failed`; [`ACTING`] before a click or fill.
+    /// `done`, `needs_you` or `failed`; [`ACTING`] before a page load or click.
     pub outcome: String,
     pub detail: String,
 }
 
-/// The outcome of a line written before a click or fill, saying which.
+/// The outcome of a line written before a page load or click, saying which.
 pub const ACTING: &str = "acting";
 
 pub struct Log {

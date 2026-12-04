@@ -10,8 +10,8 @@ use crate::actions::list::{self, Item, Listed};
 use crate::actions::log::{Confirmed, Log};
 use crate::actions::recipe::{Action, List};
 use crate::actions::run::{Outcome, Tab};
-use crate::actions::{Acted, Job, Stop};
-use crate::browser::{Load, Mode, Scope, Via};
+use crate::actions::{Acted, CancellationToken, Job};
+use crate::browser::{Gone, Load, Mode, Peek, Scope, Via};
 use crate::page::Page;
 use crate::sites::{Backend, Site};
 use anyhow::{Context, Result, bail};
@@ -71,9 +71,6 @@ pub struct ActionView {
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct ParamView {
     pub title: String,
-    /// The only values it takes.
-    #[serde(rename = "enum", skip_serializing_if = "Option::is_none")]
-    pub one_of: Option<Vec<String>>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -197,7 +194,7 @@ impl<B: Acts> Web<B> {
         acting: &Acting,
         confirmed: Confirmed,
         host: Option<&str>,
-        stop: &mut Stop<'_>,
+        stop: &CancellationToken,
     ) -> Result<Ran> {
         let s = self.action_site(&plan.site)?;
         let recipe = s
@@ -216,6 +213,10 @@ impl<B: Acts> Web<B> {
             params: &plan.params,
             confirmed,
             host,
+            built_in: s.source.is_none(),
+            // ssoxy's own profile: the user signs in there with `login`, never in their browser.
+            login: (via == Via::Dedicated)
+                .then(|| format!("ssoxy-webtools login {}", recipe.origins[0])),
         };
         let mut tab = self.browser.tab(via, scope(recipe)).await?;
         let log = &acting.log;
@@ -262,7 +263,7 @@ impl<B: Acts> Web<B> {
         tab: &mut B::Tab,
         site: &Site,
         recipe: &Action,
-        stop: &mut Stop<'_>,
+        stop: &CancellationToken,
     ) -> Result<u64, Unanswered> {
         let page = tab.read().await.map_err(Unanswered::said)?;
         let name = &site.name;
@@ -286,12 +287,25 @@ impl<B: Acts> Web<B> {
             let halt = guard::check(recipe, p);
             matches!(halt, Some(Halt::Challenge | Halt::SignIn | Halt::Wall(_)))
         };
-        // Looks at the tab as the action does, with the whole page, without reloading it.
+        // Looks at the tab without reloading it: its address and the catalog's markers each
+        // time, and the whole page, as the action reads it, only once the markers are clear.
         let deadline = tokio::time::Instant::now() + super::ANSWER_WITHIN;
         let watch = async {
             while tokio::time::Instant::now() + super::POLL < deadline {
                 tokio::time::sleep(super::POLL).await;
-                // A read that fails is a navigation in flight, as the user answers: look again.
+                let peeked = self
+                    .browser
+                    .peek(held, Peek::Check(self.marks.clone()))
+                    .await;
+                match peeked {
+                    Err(e) if e.is::<Gone>() => {
+                        return Err(Some("ssoxy lost the tab: the user closed it.".into()));
+                    }
+                    // A navigation in flight, as the user answers: look again.
+                    Err(_) => continue,
+                    Ok(p) if self.marks.needs_user(&p) => continue,
+                    Ok(_) => {}
+                }
                 if let Ok(p) = tab.read().await
                     && !still(&p)
                 {
@@ -304,7 +318,7 @@ impl<B: Acts> Web<B> {
         let wait = self.wait_for_user(held, &what, &waiting, deadline, watch);
         let waited = tokio::select! {
             w = wait => w,
-            () = stop.wait() => Err(Some("The run was cancelled.".into())),
+            () = stop.cancelled() => Err(Some("The run was cancelled.".into())),
         };
         if let Err(why) = waited {
             self.browser.release(held);
@@ -420,7 +434,20 @@ impl<B: Acts> Web<B> {
                     (got, found)
                 };
                 let own = Some(scope(action));
-                let (got, _) = self.visit_as(&url, load, backend, read, own).await?;
+                let (got, _) = self
+                    .visit_as(&url, load.clone(), backend, &read, own.clone())
+                    .await?;
+                // Signed out in ssoxy's own profile: copy the origins' session from the user's
+                // browser, as a sign-in wall does for any page, and read once more.
+                if backend == Backend::Dedicated && got.signed_in == Some(false) {
+                    let mut seeded = false;
+                    for o in &action.origins {
+                        seeded |= self.seed(o).await;
+                    }
+                    if seeded {
+                        return Ok(self.visit_as(&url, load, backend, &read, own).await?.0);
+                    }
+                }
                 Ok(got)
             }
         }
@@ -472,7 +499,6 @@ fn view(site: &Site, id: &str, a: &Action) -> ActionView {
             .map(|(k, p)| {
                 let v = ParamView {
                     title: p.title.clone(),
-                    one_of: p.one_of.clone(),
                 };
                 (k.clone(), v)
             })
@@ -591,10 +617,10 @@ pub(crate) mod tests {
         async fn read(&mut self) -> Result<Snapshot> {
             bail!("no browser in tests")
         }
-        async fn click(&mut self, _: &Locate<'_>, _: Veto<'_>) -> Result<Option<Halt>> {
+        async fn url(&mut self) -> Result<Url> {
             bail!("no browser in tests")
         }
-        async fn fill(&mut self, _: &Locate<'_>, _: &str) -> Result<Option<Halt>> {
+        async fn click(&mut self, _: &Locate<'_>, _: Veto<'_>, _: bool) -> Result<Option<Halt>> {
             bail!("no browser in tests")
         }
     }
@@ -772,12 +798,12 @@ pub(crate) mod tests {
                 shop_page(signed_in, self.1),
             ))
         }
-        async fn click(&mut self, _: &Locate<'_>, _: Veto<'_>) -> Result<Option<Halt>> {
+        async fn url(&mut self) -> Result<Url> {
+            Ok(self.read().await?.url)
+        }
+        async fn click(&mut self, _: &Locate<'_>, _: Veto<'_>, _: bool) -> Result<Option<Halt>> {
             self.1 = true;
             Ok(None)
-        }
-        async fn fill(&mut self, _: &Locate<'_>, _: &str) -> Result<Option<Halt>> {
-            bail!("nothing to fill")
         }
     }
 
@@ -799,7 +825,8 @@ pub(crate) mod tests {
             Ok(())
         }
         async fn peek(&self, _: u64, _: Peek) -> Result<Page> {
-            bail!("an action's wait reads its own tab")
+            // The catalog's markers never match the shop: the action's own read decides.
+            Ok(Page::from_html("https://shop.test/", ""))
         }
         fn release(&self, id: u64) {
             self.held.lock().unwrap().push(format!("release {id}"));
@@ -856,7 +883,13 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let acting = Acting::new(dir.path().join("actions.jsonl"));
         let ran = w
-            .act(&plan, &acting, Confirmed::Form, None, &mut Stop::never())
+            .act(
+                &plan,
+                &acting,
+                Confirmed::Form,
+                None,
+                &CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert!(
@@ -868,9 +901,10 @@ pub(crate) mod tests {
             *w.browser.held.lock().unwrap(),
             ["front 7", "release 7", "close"]
         );
-        // The stop, the click and the run after it are all in the log.
+        // The page load, the stop, then the run after it (page load, click, outcome) are all in
+        // the log.
         let log = std::fs::read_to_string(dir.path().join("actions.jsonl")).unwrap();
-        assert_eq!(log.lines().count(), 3, "{log}");
+        assert_eq!(log.lines().count(), 5, "{log}");
 
         // Without a way to ask the user, it stops and says so, as before.
         let mut w = Web::new(
@@ -881,7 +915,13 @@ pub(crate) mod tests {
             &[],
         );
         let ran = w
-            .act(&plan, &acting, Confirmed::Form, None, &mut Stop::never())
+            .act(
+                &plan,
+                &acting,
+                Confirmed::Form,
+                None,
+                &CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert!(matches!(ran.results[0].outcome, Outcome::NeedsYou { .. }));
@@ -902,7 +942,13 @@ pub(crate) mod tests {
         )
         .showing_challenges(true);
         let ran = w
-            .act(&plan, &acting, Confirmed::Form, None, &mut Stop::never())
+            .act(
+                &plan,
+                &acting,
+                Confirmed::Form,
+                None,
+                &CancellationToken::new(),
+            )
             .await
             .unwrap();
         match &ran.results[0].outcome {

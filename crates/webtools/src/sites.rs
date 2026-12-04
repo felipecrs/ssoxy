@@ -348,6 +348,18 @@ impl Sites {
         files.sort();
         for path in files {
             // One bad file leaves out its own sites, not the catalog.
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if !safe_name(stem) {
+                eprintln!(
+                    "ssoxy-webtools: left out {}: a site file's name is lowercase letters, \
+                     digits, `-` and `_`",
+                    path.display()
+                );
+                continue;
+            }
             let read = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading {}", path.display()))
                 .and_then(|text| Sites::parse(&text).with_context(|| path.display().to_string()));
@@ -562,6 +574,14 @@ impl Sites {
 }
 
 /// `stem` as a catalog file name: lowercase letters, digits, `-` and `_`.
+/// Whether `name` is a safe id or file name: lowercase ASCII letters, digits, `-` and `_`.
+fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+}
+
 fn file_name(stem: &str) -> Option<String> {
     let name: String = stem
         .to_ascii_lowercase()
@@ -590,18 +610,24 @@ impl Site {
     /// Catches what would otherwise only fail on a live page: a bad URL template, selector,
     /// or state path.
     fn check(&self) -> Result<()> {
+        // It names an audit log's lock file, and a file in the user's catalog.
+        if !safe_name(&self.id) {
+            bail!("`id` is lowercase letters, digits, `-` and `_`");
+        }
         for (name, a) in &self.actions {
             a.validate().with_context(|| format!("action `{name}`"))?;
         }
         match (self.kind, &self.url, &self.items) {
-            (Some(_), Some(_), Some(_)) => {}
-            (None, None, None) if !self.actions.is_empty() => return Ok(()),
+            (Some(_), Some(_), Some(_)) => {
+                let url = self.url("x", 1)?;
+                if !matches!(url.scheme(), "http" | "https") {
+                    bail!("`url` must be http or https");
+                }
+            }
+            // A site with only actions: the checks below still hold for it.
+            (None, None, None) if !self.actions.is_empty() => {}
             (None, None, None) => bail!("give `kind`, `url` and `items`, or `actions`"),
             _ => bail!("`kind`, `url` and `items` go together"),
-        }
-        let url = self.url("x", 1)?;
-        if !matches!(url.scheme(), "http" | "https") {
-            bail!("`url` must be http or https");
         }
         if (self.redirects.iter())
             .chain(&self.session_paths)
@@ -1222,7 +1248,31 @@ mod tests {
         assert!(loaded.get(Kind::Site, "docs").is_ok());
         let gog = loaded.with_actions().find(|s| s.id == "gog").unwrap();
         assert!(gog.source.as_ref().unwrap().ends_with("gog.jsonc"));
+        // A file whose name could reach outside the folder in a lock file's name: left out.
+        std::fs::write(dir.join("Not Safe.jsonc"), gog_with("\"id\": \"other\"")).unwrap();
+        let loaded = Sites::load(&dir).unwrap();
+        assert!(!loaded.with_actions().any(|s| s.id == "other"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// GOG's built-in file, with `id` in place of its own, and nothing else changed.
+    fn gog_with(id: &str) -> String {
+        let gog = BUILT_IN.iter().find(|(n, _)| *n == "gog").unwrap().1;
+        gog.replacen("\"id\": \"gog\"", id, 1)
+    }
+
+    #[test]
+    fn a_site_with_only_actions_is_checked_like_any() {
+        // Every host in its `session` would get the user's session.
+        let all = gog_with("\"id\": \"gog\", \"session\": [\"*\"]");
+        let e = format!("{:#}", Sites::parse(&all).unwrap_err());
+        assert!(e.contains("`session` names hosts"), "{e}");
+        // Its id names files: a path in it is refused.
+        for id in ["../../evil", "GOG", "a b", ""] {
+            let bad = gog_with(&format!("\"id\": {id:?}"));
+            let e = format!("{:#}", Sites::parse(&bad).unwrap_err());
+            assert!(e.contains("`id` is lowercase letters"), "{id}: {e}");
+        }
     }
 
     #[test]

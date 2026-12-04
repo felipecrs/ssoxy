@@ -2,7 +2,8 @@
 //! its id, so concurrent callers (one per tab) share one connection. Over a running browser's
 //! WebSocket, where every connection costs the user an "Allow remote debugging?" click, or over
 //! the private pipe of a browser ssoxy starts. A tab's events go to whoever listens to its session
-//! ([`Mux::events`]); the rest are dropped.
+//! ([`Mux::events`]), and the browser's own (no session) to every [`Mux::browser_events`]
+//! listener.
 use crate::{ConnectError, Stop, start};
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -33,8 +34,14 @@ impl std::fmt::Display for ProtocolError {
 impl std::error::Error for ProtocolError {}
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
-/// Who listens to each tab session's events.
-type Listeners = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<Value>>>>;
+/// Who listens to the events of each tab session, and to the browser's own.
+type Listeners = Arc<Mutex<Routes>>;
+
+#[derive(Default)]
+struct Routes {
+    sessions: HashMap<String, mpsc::UnboundedSender<Value>>,
+    browser: Vec<mpsc::UnboundedSender<Value>>,
+}
 
 pub struct Mux {
     out: mpsc::UnboundedSender<String>,
@@ -226,14 +233,25 @@ impl Mux {
         let mut listeners = lock(&self.listeners);
         // A connection that already ended sends nothing: the channel closes at once.
         if !self.is_closed() {
-            listeners.insert(session.to_owned(), tx);
+            listeners.sessions.insert(session.to_owned(), tx);
+        }
+        rx
+    }
+
+    /// The browser's own events (those of no tab session, such as `Target.targetCreated`) from
+    /// now on, until the receiver is dropped or the connection ends. Any number may listen.
+    pub fn browser_events(&self) -> mpsc::UnboundedReceiver<Value> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut listeners = lock(&self.listeners);
+        if !self.is_closed() {
+            listeners.browser.push(tx);
         }
         rx
     }
 
     /// Stops sending the tab `session`'s events: its receiver sees the end.
     pub fn unlisten(&self, session: &str) {
-        lock(&self.listeners).remove(session);
+        lock(&self.listeners).sessions.remove(session);
     }
 
     /// Asks a browser ssoxy started to quit, so it saves its profile (cookies included), and
@@ -263,8 +281,8 @@ impl Drop for Mux {
     }
 }
 
-/// Hands a reply to the caller waiting for its id, and an event (no id) to its session's
-/// listener, if any.
+/// Hands a reply to the caller waiting for its id, an event (no id) to its session's listener,
+/// if any, and a browser event to every browser listener still there.
 fn dispatch(pending: &Pending, listeners: &Listeners, text: &str) {
     let Ok(v) = serde_json::from_str::<Value>(text) else {
         return;
@@ -275,11 +293,15 @@ fn dispatch(pending: &Pending, listeners: &Listeners, text: &str) {
         }
     } else if let Some(session) = v["sessionId"].as_str() {
         let mut listeners = lock(listeners);
-        if let Some(tx) = listeners.get(session)
+        if let Some(tx) = listeners.sessions.get(session)
             && tx.send(v.clone()).is_err()
         {
-            listeners.remove(session);
+            listeners.sessions.remove(session);
         }
+    } else {
+        lock(listeners)
+            .browser
+            .retain(|tx| tx.send(v.clone()).is_ok());
     }
 }
 
@@ -289,7 +311,7 @@ fn end(pending: &Pending, listeners: &Listeners, closed: &AtomicBool) {
     let mut p = lock(pending);
     closed.store(true, Ordering::Relaxed);
     p.clear();
-    lock(listeners).clear();
+    *lock(listeners) = Routes::default();
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -322,6 +344,7 @@ mod tests {
         // Answered out of order, with an event in between.
         let d = |text: &str| dispatch(&mux.pending, &mux.listeners, text);
         let mut events = mux.events("s");
+        let mut browser = mux.browser_events();
         d(&json!({"id": ids["B"], "result": {"v": "b"}}).to_string());
         d(r#"{"method":"Page.loadEventFired"}"#);
         d(r#"{"method":"Fetch.requestPaused","sessionId":"s","params":{"requestId":"1"}}"#);
@@ -332,10 +355,15 @@ mod tests {
         let e = first.await.unwrap().unwrap_err();
         assert_eq!(e.downcast_ref::<ProtocolError>().unwrap().code, -32001);
 
-        // Only the session's own events reach its listener.
+        // Only the session's own events reach its listener, and the browser's own the others.
         let ev = events.recv().await.unwrap();
         assert_eq!(ev["params"]["requestId"], "1");
         assert!(events.try_recv().is_err());
+        assert_eq!(
+            browser.recv().await.unwrap()["method"],
+            "Page.loadEventFired"
+        );
+        assert!(browser.try_recv().is_err());
 
         end(&mux.pending, &mux.listeners, &mux.closed);
         assert!(events.recv().await.is_none());

@@ -6,7 +6,7 @@ use crate::actions::list::{self, Item, OPEN};
 use crate::actions::log::{Confirmed, Log};
 use crate::actions::recipe::{Action, List, fill_url};
 use crate::actions::run::{self, Locate, Outcome, Tab, Veto};
-use crate::actions::{Job, Stop, act};
+use crate::actions::{CancellationToken, Job, act};
 use crate::sites::{BUILT_IN, Sites};
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
@@ -81,9 +81,29 @@ fn snap(url: &str, html: &str) -> Snapshot {
     Snapshot::new(Url::parse(url).unwrap(), html)
 }
 
-/// Lets every click and fill go ahead, as a log that can be written does.
+/// Lets every page load and click go ahead, as a log that can be written does.
 fn log_ok(_: &str) -> Result<()> {
     Ok(())
+}
+
+/// A job for `recipe`, confirmed in a form, as a built-in recipe's or not.
+fn job<'a>(
+    name: &'a str,
+    recipe: &'a Action,
+    params: &'a BTreeMap<String, String>,
+    built_in: bool,
+) -> Job<'a> {
+    Job {
+        site: "test",
+        name,
+        action: "test",
+        recipe,
+        params,
+        confirmed: Confirmed::Form,
+        host: None,
+        built_in,
+        login: None,
+    }
 }
 
 fn listed(a: &Action, page: &str, html: &str) -> list::Listed {
@@ -233,12 +253,22 @@ fn a_param_cant_reshape_a_url() {
         assert_eq!(u.path().matches('/').count(), 2, "{u}");
         assert!(u.query().is_none() && u.fragment().is_none(), "{u}");
     }
-    // A whole segment of dots would resolve the path away: refused, encoded or not.
+    // A whole segment of dots would resolve the path away: refused.
     let a = action("meliuz", "activate_cashback");
-    for dots in [".", "..", "%2e", "%2E%2e", ".%2e"] {
+    for dots in [".", ".."] {
         let p = params(&[("store", dots)]);
         assert!(fill_url(t, &BTreeMap::new(), &p).is_err(), "{dots}");
         assert!(a.check_params(&p).is_err(), "{dots}");
+    }
+    // Encoded dots stay a segment: their `%` is encoded too.
+    for dots in ["%2e", "%2E%2e", ".%2e"] {
+        let p = params(&[("store", dots)]);
+        let u = fill_url(t, &BTreeMap::new(), &p).unwrap();
+        assert!(
+            u.path().starts_with("/desconto/") && u.path().contains("%25"),
+            "{u}"
+        );
+        assert_eq!(u.path().matches('/').count(), 2, "{u}");
     }
 }
 
@@ -359,7 +389,6 @@ struct FakeTab {
     /// Where a click sends the tab, if anywhere.
     redirect: Option<&'static str>,
     clicks: Vec<String>,
-    typed: Vec<(String, String)>,
     paced: Arc<Mutex<HashMap<String, std::time::Instant>>>,
 }
 
@@ -377,7 +406,6 @@ impl FakeTab {
             on_frame_click: str::to_owned,
             redirect: None,
             clicks: vec![],
-            typed: vec![],
             paced: Default::default(),
         }
     }
@@ -387,9 +415,9 @@ impl FakeTab {
         Snapshot::new(self.url.clone(), html.unwrap_or_default())
     }
 
-    /// The only element `at` locates in the document read, as the browser tab finds it: its
-    /// text and attributes.
-    fn find(&self, at: &Locate<'_>) -> Result<(String, HashMap<String, String>)> {
+    /// The text of the only element `at` locates in the document read, as the browser tab
+    /// finds it. What a real click activates, and its text, the real-browser test covers.
+    fn find(&self, at: &Locate<'_>) -> Result<String> {
         let page = match &self.frame {
             Some((u, h)) => Snapshot::new(u.clone(), h.clone()),
             None => self.top(),
@@ -407,20 +435,7 @@ impl FakeTab {
                 want.as_ref()
                     .is_none_or(|w| list::squash(&n.text()).to_lowercase().contains(w))
             })
-            .map(|n| {
-                let attrs = [
-                    "type",
-                    "autocomplete",
-                    "name",
-                    "id",
-                    "aria-label",
-                    "placeholder",
-                ]
-                .iter()
-                .filter_map(|a| Some((a.to_string(), n.attr(a)?.to_string())))
-                .collect();
-                (list::squash(&n.text()), attrs)
-            })
+            .map(|n| list::squash(&n.text()))
             .collect();
         match <[_; 1]>::try_from(found) {
             Ok([one]) => Ok(one),
@@ -455,8 +470,11 @@ impl Tab for FakeTab {
             None => top,
         })
     }
-    async fn click(&mut self, at: &Locate<'_>, veto: Veto<'_>) -> Result<Option<Halt>> {
-        let (text, _) = self.find(at)?;
+    async fn url(&mut self) -> Result<Url> {
+        Ok(self.url.clone())
+    }
+    async fn click(&mut self, at: &Locate<'_>, veto: Veto<'_>, _: bool) -> Result<Option<Halt>> {
+        let text = self.find(at)?;
         if let Some(h) = veto(&text) {
             return Ok(Some(h));
         }
@@ -471,14 +489,6 @@ impl Tab for FakeTab {
             self.url = Url::parse(to)?;
             self.frame = None;
         }
-        Ok(None)
-    }
-    async fn fill(&mut self, at: &Locate<'_>, value: &str) -> Result<Option<Halt>> {
-        let (_, attrs) = self.find(at)?;
-        if guard::secret(&|a| attrs.get(a).cloned()) {
-            return Ok(Some(Halt::Secret));
-        }
-        self.typed.push((at.target.css.clone(), value.to_owned()));
         Ok(None)
     }
 }
@@ -496,15 +506,8 @@ fn gog_item() -> Item {
 }
 
 async fn run_gog(tab: &mut FakeTab) -> Outcome {
-    run::run(
-        "GOG",
-        &claim("gog"),
-        &gog_item(),
-        &no_params(),
-        tab,
-        &log_ok,
-    )
-    .await
+    let (a, p) = (claim("gog"), no_params());
+    run::run(&job("GOG", &a, &p, true), &gog_item(), tab, &log_ok).await
 }
 
 #[tokio::test(start_paused = true)]
@@ -597,16 +600,9 @@ fn epic_tab(total: &str) -> FakeTab {
 }
 
 async fn run_epic(tab: &mut FakeTab) -> Outcome {
-    let item = epic_item();
-    run::run(
-        "Epic Games Store",
-        &claim("epic"),
-        &item,
-        &no_params(),
-        tab,
-        &log_ok,
-    )
-    .await
+    let (a, p) = (claim("epic"), no_params());
+    let j = job("Epic Games Store", &a, &p, true);
+    run::run(&j, &epic_item(), tab, &log_ok).await
 }
 
 #[tokio::test(start_paused = true)]
@@ -637,7 +633,7 @@ async fn meliuz_hands_off_to_the_store() {
     let mut tab = FakeTab::new(&[(MELIUZ_MAGALU, page)], |p| p.to_owned());
     tab.redirect = Some("https://www.magazineluiza.com.br/?partner_id=meliuz");
     let p = params(&[("store", "cupom-magazine-luiza")]);
-    let out = run::run("Méliuz", &a, &item, &p, &mut tab, &log_ok).await;
+    let out = run::run(&job("Méliuz", &a, &p, true), &item, &mut tab, &log_ok).await;
     assert_eq!(
         out,
         Outcome::Done {
@@ -651,12 +647,12 @@ async fn meliuz_hands_off_to_the_store() {
     let url = "https://www.meliuz.com.br/desconto/amazon";
     let mut tab = FakeTab::new(&[(url, page)], |p| p.to_owned());
     let p = params(&[("store", "amazon")]);
-    let out = run::run("Méliuz", &a, &item, &p, &mut tab, &log_ok).await;
+    let out = run::run(&job("Méliuz", &a, &p, true), &item, &mut tab, &log_ok).await;
     assert!(matches!(out, Outcome::Done { detail } if detail.contains("no cashback")));
     assert!(tab.clicks.is_empty());
 }
 
-/// A recipe with no list and a typed param, as a site file would hold one.
+/// A recipe with no list, as a site file would hold one: its param goes into a URL.
 const SEARCH: &str = r##"{
   "name": "Shop",
   "actions": {
@@ -666,8 +662,7 @@ const SEARCH: &str = r##"{
       "origins": ["https://shop.test"],
       "params": { "q": { "title": "What to search for", "max_length": 40 } },
       "steps": [
-        { "goto": "https://shop.test/searches" },
-        { "fill": { "css": "input[name=q]", "value": "{q}" } },
+        { "goto": "https://shop.test/searches?q={q}" },
         { "click": { "css": "button", "text": "Save" } },
         { "expect": { "shown": { "css": ".saved", "text": "saved" } } }
       ]
@@ -675,67 +670,55 @@ const SEARCH: &str = r##"{
   }
 }"##;
 
+const SEARCHES: &str = "https://shop.test/searches?q=ssd%20nvme";
+
 #[tokio::test(start_paused = true)]
-async fn a_single_action_types_only_its_params_and_never_a_secret() {
+async fn a_recipe_the_user_added_never_clicks_a_purchase_button() {
     let shop = parse("shop", SEARCH).unwrap();
     let a = &shop.actions["save_search"];
     assert!(a.list.is_none());
     let item = Item::once(a);
-    let p = params(&[("q", "ssd nvme 1tb")]);
-    let form = r#"<html><body><input name="q"><button>Save</button></body></html>"#;
-    let mut tab = FakeTab::new(&[("https://shop.test/searches", form.into())], |p| {
+    let p = params(&[("q", "ssd nvme")]);
+    let added = job("Shop", a, &p, false);
+    let form = r#"<html><body><button>Save</button></body></html>"#;
+    let mut tab = FakeTab::new(&[(SEARCHES, form.into())], |p| {
         p.replace("</body>", "<p class=saved>Search saved</p></body>")
     });
-    let out = run::run("Shop", a, &item, &p, &mut tab, &log_ok).await;
+    let out = run::run(&added, &item, &mut tab, &log_ok).await;
     assert_eq!(
         out,
         Outcome::Done {
             detail: "done".into()
         }
     );
-    assert_eq!(
-        tab.typed,
-        [("input[name=q]".to_owned(), "ssd nvme 1tb".to_owned())]
-    );
+    assert_eq!(tab.clicks, ["button"]);
 
-    for secret in [
-        r#"<input name="q" type="password">"#,
-        r#"<input name="q" autocomplete="one-time-code">"#,
+    // A button that reads like a purchase: never clicked by a recipe the user added, and by a
+    // built-in one only at a total of zero, which this page doesn't show.
+    let form = r#"<html><body><button>Save and buy</button></body></html>"#;
+    for (j, why) in [
+        (&added, "never clicks"),
+        (&job("Shop", a, &p, true), "no total of zero"),
     ] {
-        let form = format!("<html><body>{secret}<button>Save</button></body></html>");
-        let mut tab = FakeTab::new(&[("https://shop.test/searches", form)], |p| p.to_owned());
-        let out = run::run("Shop", a, &item, &p, &mut tab, &log_ok).await;
+        let mut tab = FakeTab::new(&[(SEARCHES, form.into())], |p| p.to_owned());
+        let out = run::run(j, &item, &mut tab, &log_ok).await;
         assert!(
-            matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("nothing was typed")),
+            matches!(&out, Outcome::NeedsYou { why: w, .. } if w.contains(why)),
             "{out:?}"
         );
-        assert!(tab.typed.is_empty() && tab.clicks.is_empty());
+        assert!(tab.clicks.is_empty());
     }
 
-    // A button that reads like a purchase, and no total of zero on the page: no click.
-    let form = r#"<html><body><input name="q"><button>Save and buy</button></body></html>"#;
-    let mut tab = FakeTab::new(&[("https://shop.test/searches", form.into())], |p| {
-        p.to_owned()
-    });
-    let out = run::run("Shop", a, &item, &p, &mut tab, &log_ok).await;
-    assert!(
-        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("never pays")),
-        "{out:?}"
-    );
-    assert!(tab.clicks.is_empty());
-
-    // The audit log can't be written: nothing is typed.
-    let form = r#"<html><body><input name="q"><button>Save</button></body></html>"#;
-    let mut tab = FakeTab::new(&[("https://shop.test/searches", form.into())], |p| {
-        p.to_owned()
-    });
+    // The audit log can't be written: nothing is loaded or clicked.
+    let form = r#"<html><body><button>Save</button></body></html>"#;
+    let mut tab = FakeTab::new(&[(SEARCHES, form.into())], |p| p.to_owned());
     let broken = |_: &str| -> Result<()> { bail!("not done: the audit log can't be written") };
-    let out = run::run("Shop", a, &item, &p, &mut tab, &broken).await;
+    let out = run::run(&added, &item, &mut tab, &broken).await;
     assert!(
         matches!(&out, Outcome::Failed { why } if why.contains("audit log")),
         "{out:?}"
     );
-    assert!(tab.typed.is_empty());
+    assert!(tab.clicks.is_empty());
 }
 
 #[test]
@@ -762,12 +745,14 @@ fn recipes_cant_leave_their_origins_or_run_script() {
     assert!(parse("gog", &base.to_string()).is_ok());
 
     let search: serde_json::Value = serde_json::from_str(SEARCH).unwrap();
-    let edits: [(&str, serde_json::Value); 7] = [
-        ("/steps/1/fill/css", "input[".into()),
-        ("/steps/2/click/css", "button:nope(".into()),
-        ("/steps/1/fill/value", "hello".into()),
-        ("/steps/1/fill/value", "{password}".into()),
-        ("/steps/1/fill/value", "{q} and more".into()),
+    let edits: [(&str, serde_json::Value); 5] = [
+        ("/steps/1/click/css", "button:nope(".into()),
+        // Recipes never type.
+        (
+            "/steps/1",
+            serde_json::json!({ "fill": { "css": "input", "value": "{q}" } }),
+        ),
+        ("/steps/0/goto", "https://{q}.shop.test/".into()),
         ("/limits", serde_json::json!({ "per_day": 500 })),
         ("/limits", serde_json::json!({ "pace_ms": 10 })),
     ];
@@ -819,12 +804,19 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
         params: &no_params(),
         confirmed: Confirmed::Form,
         host: Some("test-host"),
+        built_in: true,
+        login: None,
     };
-    let out = act(&job, &items, &mut tab, &log, &mut Stop::never()).await;
+    let never = CancellationToken::new();
+    let out = act(&job, &items, &mut tab, &log, &never).await;
     assert!(matches!(out[0].outcome, Outcome::NeedsYou { .. }));
     assert!(matches!(&out[1].outcome, Outcome::Failed { why } if why.contains("earlier item")));
     let logged = std::fs::read_to_string(log.path()).unwrap();
-    assert_eq!(logged.lines().count(), 1);
+    assert_eq!(
+        logged.lines().count(),
+        2,
+        "the page load, then how it ended"
+    );
     assert!(logged.contains("\"outcome\":\"needs_you\""));
     assert!(logged.contains("\"host\":\"test-host\""));
 
@@ -833,7 +825,7 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
     let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| {
         p.replace("Add to library", "In library")
     });
-    act(&job, &items[..1], &mut tab, &log, &mut Stop::never()).await;
+    act(&job, &items[..1], &mut tab, &log, &never).await;
     let logged = std::fs::read_to_string(log.path()).unwrap();
     let outcomes: Vec<&str> = logged
         .lines()
@@ -845,7 +837,11 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
             }
         })
         .collect();
-    assert_eq!(outcomes, ["acting", "outcome"], "{logged}");
+    assert_eq!(
+        outcomes,
+        ["acting", "acting", "acting", "outcome"],
+        "goto, click, goto again: {logged}"
+    );
     assert!(
         logged.contains("click `[selenium-id=giveawayButton]`"),
         "{logged}"
@@ -870,9 +866,16 @@ async fn a_cancelled_run_stops_where_it_is() {
         params: &no_params(),
         confirmed: Confirmed::Form,
         host: None,
+        built_in: true,
+        login: None,
     };
-    let mut stop = Stop::new(tokio::time::sleep(Duration::from_secs(8)));
-    let out = act(&job, &items, &mut tab, &log, &mut stop).await;
+    let stop = CancellationToken::new();
+    let cancel = stop.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        cancel.cancel();
+    });
+    let out = act(&job, &items, &mut tab, &log, &stop).await;
     assert!(matches!(&out[0].outcome, Outcome::Failed { why } if why.contains("cancelled")));
     assert!(matches!(&out[1].outcome, Outcome::Failed { why } if why.starts_with("not run")));
     assert_eq!(

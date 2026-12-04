@@ -66,11 +66,24 @@
                 "text": "get game"
               }
             },
+            // The button changing proves nothing (a spinner, "Adding..."): the item is done
+            // once the page, loaded again, shows it in the user's library.
             {
               "expect": {
                 "gone": {
                   "css": "[data-a-target=buy-box_call-to-action]",
                   "text": "get game"
+                }
+              }
+            },
+            {
+              "goto": "{url}"
+            },
+            {
+              "expect": {
+                "shown": {
+                  "css": "[data-a-target=buy-box]",
+                  "text": "collected"
                 }
               }
             }

@@ -3,7 +3,7 @@
 //! 2026-07-28), else in ssoxy's own dialog, else the tool refuses and says how to confirm.
 use super::{Host, Server, run};
 use crate::act::Acts;
-use crate::actions::Stop;
+use crate::actions::CancellationToken;
 use crate::actions::confirm::{self, Plan};
 use crate::actions::log::Confirmed;
 use crate::tools::actions::{Actions, Ran, ask_in_dialog};
@@ -142,7 +142,7 @@ impl<B: Acts + 'static> Server<B> {
             let answered = responses
                 .and_then(|mut r| r.remove(CONFIRM))
                 .and_then(|v| serde_json::from_value::<ElicitResult>(v).ok());
-            let stop = Stop::new(ctx.ct.clone().cancelled_owned());
+            let stop = ctx.ct.clone();
             return self
                 .answered(plan, answered, host.as_deref(), None, stop)
                 .await;
@@ -170,14 +170,14 @@ impl<B: Acts + 'static> Server<B> {
                 .await
                 .ok();
             let peer = Some(ctx.peer.clone());
-            let stop = Stop::new(ctx.ct.clone().cancelled_owned());
+            let stop = ctx.ct.clone();
             return self
                 .answered(plan, asked, host.as_deref(), peer, stop)
                 .await;
         }
         match ask_in_dialog(&plan).await {
             Some(true) => {
-                let stop = Stop::new(ctx.ct.clone().cancelled_owned());
+                let stop = ctx.ct.clone();
                 self.act(plan, Confirmed::Dialog, host.as_deref(), None, stop)
                     .await
             }
@@ -202,7 +202,7 @@ impl<B: Acts + 'static> Server<B> {
         answer: Option<ElicitResult>,
         host: Option<&str>,
         peer: Option<Peer<RoleServer>>,
-        stop: Stop<'static>,
+        stop: CancellationToken,
     ) -> Result<CallToolResponse, String> {
         let Some(ElicitResult {
             action: ElicitationAction::Accept,
@@ -230,11 +230,9 @@ impl<B: Acts + 'static> Server<B> {
         confirmed: Confirmed,
         host: Option<&str>,
         peer: Option<Peer<RoleServer>>,
-        mut stop: Stop<'static>,
+        stop: CancellationToken,
     ) -> Result<CallToolResponse, String> {
-        let call = self
-            .web
-            .act(&plan, &self.acting, confirmed, host, &mut stop);
+        let call = self.web.act(&plan, &self.acting, confirmed, host, &stop);
         let ran = match peer {
             Some(peer) => ASK.scope(Arc::new(Host(peer)) as Arc<dyn Ask>, call).await,
             None => call.await,
@@ -376,7 +374,8 @@ mod tests {
                 .clone()
                 .unwrap_or_else(|| panic!("{}", text(&got)));
             assert_eq!(v["results"][0]["outcome"], "failed", "{v}");
-            assert_eq!(log.lines().count(), 1, "{version:?}");
+            // The page load it tried, then the outcome.
+            assert_eq!(log.lines().count(), 2, "{version:?}");
             assert!(log.contains(r#""confirmed":"form""#) && log.contains("test-host"));
 
             // No: nothing runs.
