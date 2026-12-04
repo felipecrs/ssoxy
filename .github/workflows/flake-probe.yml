@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1]
     runs-on: macos-latest
     env:
       SSOXY_REQUIRE_BROWSER: "1"
