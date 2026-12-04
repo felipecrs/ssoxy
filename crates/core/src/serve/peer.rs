@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 /// Whether the connection from `peer` to `serve`'s port `ours` on 127.0.0.1 is a process of this
 /// user's. False whenever that can't be told.
-pub(super) fn same_user(peer: SocketAddr, ours: u16) -> bool {
+pub(crate) fn same_user(peer: SocketAddr, ours: u16) -> bool {
     match peer {
         // Only 127.0.0.1, where `serve` listens. A socket on another loopback address, such as
         // another user's on 127.0.0.2, can share a port with one of this user's connections, so the
