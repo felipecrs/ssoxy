@@ -33,8 +33,19 @@ each store give its item an ID of its own:
   `allowed_origins`
   ([Edge docs](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
 
+The stores assigned these IDs, which `crates/extension/src/lib.rs` and the table in
+[company-machines.md](company-machines.md#the-extension-method) list:
+
+| Store | ID | In `lib.rs` |
+| --- | --- | --- |
+| Chrome Web Store | `bmebbacmkblggiimciojidobpipgoedi` | `CHROME_WEB_STORE_ID` |
+| Edge Add-ons | `jiblljakhldaophnamgbdkkalifdfgnj` | `EDGE_ADD_ONS_ID` |
+
 The native messaging host answers only the IDs in its `allowed_origins`, so a store's copy of the
-extension reaches ssoxy only from a release that lists that store's ID.
+extension reaches ssoxy only from a release that lists that store's ID. The host accepts both store
+copies, and `run`'s diagnostics and `uninstall` recognize them. `install` still writes the extension
+to load unpacked until `INSTALL_FROM_STORE`, in the same file, is on: turn it on once both listings
+are public, and `ssoxy-extension install` then has the browser add the extension from its store.
 
 ## The first version, by hand
 
@@ -52,9 +63,8 @@ release of ssoxy, which has to accept the item's ID first:
    - Edge Add-ons: [Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/overview),
      Create new extension ([steps](https://learn.microsoft.com/en-us/microsoft-edge/extensions/publish/publish-extension)).
      The extension's Extension identity page lists its ID (the CRX ID) next to its product ID
-     ([microsoft/MicrosoftEdge-Extensions#696](https://github.com/microsoft/MicrosoftEdge-Extensions/issues/696)).
-     Nobody here has checked yet whether it shows the CRX ID before the first publish. If it
-     doesn't, Edge's reviewers can't test the first version against ssoxy.
+     ([microsoft/MicrosoftEdge-Extensions#696](https://github.com/microsoft/MicrosoftEdge-Extensions/issues/696)),
+     already before the first publish.
 2. Release a version of ssoxy that accepts those IDs.
 3. Submit each item, with the test instructions below naming that release.
 
@@ -111,6 +121,10 @@ Permission justifications:
 | `scripting` | Reads a page of a site the user allowed, when the ssoxy program on this computer asks for it: the extension opens it in a background tab, reads its HTML once it has loaded, and closes the tab. When the page is at a captcha or sign-in address, it keeps that tab, brings it to the front for the user to answer, reads it again and then closes it; it closes a kept tab after six minutes in any case. A tab that a redirect took to another site is closed unread. It never clicks, types or changes anything on the page. Works only on sites granted through the host permission below. |
 | `alarms` | Reconnects to the ssoxy program once a minute when it isn't connected, for example after the user installs or restarts it, and closes a tab kept for the user to answer a captcha or sign-in after six minutes. |
 | Host permission `*://*/*` (optional) | Never granted at install. The popup asks for one site at a time (that site or a parent domain) when the user clicks Allow, and the user can remove it again. Cookies can only be read for sites granted this way. |
+
+The Chrome Web Store asks for no justification of the optional host permission: on 2026-12-04 its
+Privacy tab showed no box for `optional_host_permissions`. Keep the last row for a reviewer who
+asks.
 
 Data usage, in the Chrome Web Store: tick Authentication information, Web history and Website
 content. The

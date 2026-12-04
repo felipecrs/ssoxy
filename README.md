@@ -831,32 +831,37 @@ binaries and how a method plugs in.
 
 `ssoxy-extension` gets the cookies from your running browser through a small companion extension,
 so it works while the browser is open, including Chrome and Edge on Windows, whose cookie store
-`ssoxy-cookies` cannot read. The extension is not in a web store yet, so you load it unpacked, once
-per browser profile:
+`ssoxy-cookies` cannot read. You add the extension once per browser profile:
 
 1. Install `ssoxy-extension` as shown in [Install](#install).
-2. Write the extension and register the native messaging host, the part of `ssoxy-extension` that
-   the browser starts to talk to the extension. `--browser` takes `chrome`, `edge`, `brave` or
-   `chromium`:
+2. Register the native messaging host, the part of `ssoxy-extension` that the browser starts to
+   talk to the extension, and have the browser add the extension. `--browser` takes `chrome`,
+   `edge`, `brave` or `chromium`:
 
    ```sh
    ssoxy-extension install --browser chrome
    ```
 
-   It writes the extension to `%LOCALAPPDATA%\ssoxy\extension` on Windows,
-   `~/Library/Application Support/ssoxy/extension` on macOS and `~/.local/share/ssoxy/extension` on
-   Linux, and prints the steps below with the exact folder. A snap or Flatpak browser starts the
-   host in its sandbox: `install` registers it for Chromium's Flatpak too, and Ubuntu's Chromium
-   snap needs a few more steps, in
+   Until the extension is listed in the Chrome Web Store and Edge Add-ons
+   ([web-store.md](docs/web-store.md)), `install` writes it for you to load unpacked and prints the
+   steps, which [Load it unpacked](#load-it-unpacked) also has. Once it is listed, the browser adds
+   it from its store, the Chrome Web Store or Edge Add-ons in Edge:
+
+   - On Windows the browser adds the extension within a minute, and elsewhere the next time it
+     starts. On Windows and macOS it adds the extension turned off and asks first: open the
+     browser's menu, click "New extension added (ssoxy)" and enable it. On Windows, Chrome, Brave
+     and Chromium read the same entry, so each of them that is installed offers the extension.
+   - Google Chrome on Linux adds extensions only from folders root owns, and a snap browser keeps
+     its profile in `~/snap`, so for those `install` prints the extension's store page, where you
+     click "Add to Chrome".
+
+   A snap or Flatpak browser starts the host in its sandbox: `install` registers it for Chromium's
+   Flatpak too, and Ubuntu's Chromium snap needs a few more steps, in
    [Company machines](docs/company-machines.md#snap-and-flatpak-browsers).
-3. Open `chrome://extensions` (`edge://extensions` in Edge, `brave://extensions` in Brave), turn on
-   Developer mode, click "Load unpacked" and choose that folder. The folder picker may hide it:
-   paste the path into its address bar (Cmd+Shift+G on macOS). The extension shows up as ssoxy, ID
-   `mgdfnbnppokoknjioeopghebffgomfjk`.
-4. Open the site in that browser, click the ssoxy icon in the toolbar (it starts under the puzzle
+3. Open the site in that browser, click the ssoxy icon in the toolbar (it starts under the puzzle
    piece) and allow the site. If the site keeps its session cookie on a parent domain, allow that
    domain too; the popup lists them.
-5. Run your command as with any other method:
+4. Run your command as with any other method:
 
    ```sh
    ssoxy-extension run https://app.example.org --mcp --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
@@ -871,14 +876,47 @@ nothing. Until the browser is up, the command's requests get `401` with a messag
 the first request after that reads your session, with no restart. An MCP host that starts its
 servers when you sign in, before your browser, keeps the server.
 
-To update the extension after an upgrade, run `ssoxy-extension install --browser <browser>` again
-and click the extension's reload button on the extensions page. The host itself keeps working
+Once the extension comes from its store, the store keeps it up to date. The host keeps working
 across mise upgrades, because the registration points at mise's `global` or `latest` link and not
-at one version's folder. If the program the browser starts is gone, `ssoxy-extension run` says so and
-prints the command that repairs it. `ssoxy-extension uninstall --browser <browser>` removes the
-registration, and the extension's folder once no browser is registered.
+at one version's folder. If the program the browser starts is gone, `ssoxy-extension run` says so
+and prints the command that repairs it. `ssoxy-extension uninstall --browser <browser>` removes the
+registration, and the entry that adds the store's copy, which the browser then removes the next
+time it starts. If you remove the store's copy in the browser instead, the browser won't add it
+again by itself: add it from its store page, which `install` prints.
 
-Companies can turn this method off by policy: Developer mode on the extensions page
+If you loaded the extension unpacked before, remove that copy on the extensions page once the
+store's copy is there, and allow your sites again in the store's copy. The two copies have
+different IDs, so each keeps its own list of allowed sites. While both are installed, only one
+serves ssoxy at a time, and the other's popup says to close or turn off the copy that is.
+
+### Load it unpacked
+
+Until the extension is in the stores, and later where the browser can't add it from its store, for
+example because IT blocks extensions that other programs add, load it unpacked in Developer mode:
+
+1. Write the extension and register the host:
+
+   ```sh
+   ssoxy-extension install --browser chrome --unpacked
+   ```
+
+   It writes the extension to `%LOCALAPPDATA%\ssoxy\extension` on Windows,
+   `~/Library/Application Support/ssoxy/extension` on macOS and `~/.local/share/ssoxy/extension` on
+   Linux, and prints the steps below with the exact folder.
+2. Open `chrome://extensions` (`edge://extensions` in Edge, `brave://extensions` in Brave), turn on
+   Developer mode, click "Load unpacked" and choose that folder. The folder picker may hide it:
+   paste the path into its address bar (Cmd+Shift+G on macOS). The extension shows up as ssoxy, ID
+   `mgdfnbnppokoknjioeopghebffgomfjk`.
+
+After an upgrade, run `ssoxy-extension install --browser <browser> --unpacked` again and click the
+extension's reload button on the extensions page. `uninstall` removes the extension's folder once no
+browser is registered.
+
+### Company policies
+
+Companies can turn this method off by policy: extensions that other programs add
+([`BlockExternalExtensions`](https://chromeenterprise.google/policies/#BlockExternalExtensions)),
+Developer mode for unpacked extensions
 ([`ExtensionDeveloperModeSettings`](https://chromeenterprise.google/policies/#ExtensionDeveloperModeSettings)),
 user-level native messaging hosts
 ([`NativeMessagingUserLevelHosts`](https://chromeenterprise.google/policies/#NativeMessagingUserLevelHosts)),

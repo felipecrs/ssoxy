@@ -14,10 +14,12 @@
 pub mod host;
 mod install;
 mod policy;
+#[doc(hidden)]
+pub mod store;
 #[cfg(windows)]
 mod win;
 
-pub use install::{HostArgs, install, uninstall};
+pub use install::{HostArgs, HostBrowser, InstallArgs, install, uninstall};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -27,8 +29,19 @@ use url::Url;
 
 /// The native messaging host name the extension connects to.
 pub const HOST_NAME: &str = "io.github.felipecrs.ssoxy";
-/// Derived from the `key` in `extension/manifest.json`, so it is the same wherever it is loaded.
+/// The ID of the extension loaded unpacked, derived from the `key` in `extension/manifest.json`.
 pub const EXTENSION_ID: &str = "mgdfnbnppokoknjioeopghebffgomfjk";
+/// The extension's ID in the Chrome Web Store, which Chrome, Brave and Chromium add it from. The
+/// host accepts it before the listing is public, so the store's reviewers can test the extension
+/// against a release.
+pub const CHROME_WEB_STORE_ID: &str = "bmebbacmkblggiimciojidobpipgoedi";
+/// The extension's ID in Edge Add-ons (its CRX ID), which Edge adds it from.
+pub const EDGE_ADD_ONS_ID: &str = "jiblljakhldaophnamgbdkkalifdfgnj";
+/// Whether `install` has the browser add the extension from its store, rather than writing it for
+/// the user to load unpacked.
+// TODO: turn on once both stores list the extension publicly:
+// https://github.com/felipecrs/ssoxy/blob/master/docs/web-store.md#extension-ids
+pub const INSTALL_FROM_STORE: bool = false;
 /// Largest message accepted in either direction (what Chrome allows towards a host).
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 
@@ -266,19 +279,21 @@ fn policy_blocks(host: &str) -> Option<Blocked> {
         .iter()
         .map(|b| {
             let p = ssoxy_core::policy::Policies::read(b.kind());
-            (b.kind().name(), policy::blocked_host(&p, host))
+            let id = b.store_copy().map_or(EXTENSION_ID, store::Store::id);
+            (b.kind().name(), id, policy::blocked_host(&p, host, id))
         })
         .collect();
     blocked(host, &rules)
 }
 
-/// [`policy_blocks`] from each registered browser's name and the rule that blocks `host` there.
-fn blocked(host: &str, rules: &[(&str, Option<String>)]) -> Option<Blocked> {
+/// [`policy_blocks`] from each registered browser's name, the extension's ID there, and the rule
+/// that blocks `host` there.
+fn blocked(host: &str, rules: &[(&str, &str, Option<String>)]) -> Option<Blocked> {
     let blocking: Vec<_> = rules
         .iter()
-        .filter_map(|(name, why)| Some((name, why.as_ref()?)))
+        .filter_map(|(name, id, why)| Some((name, id, why.as_ref()?)))
         .collect();
-    let (name, why) = blocking.first()?;
+    let (name, id, why) = blocking.first()?;
     let everywhere = blocking.len() == rules.len();
     let lead = if everywhere {
         "your organization".to_owned()
@@ -289,8 +304,9 @@ fn blocked(host: &str, rules: &[(&str, Option<String>)]) -> Option<Blocked> {
         everywhere,
         why: format!(
             "{lead} keeps browser extensions away from {host}: {name}'s {why}. IT can exempt the \
-             ssoxy extension by adding {host} to runtime_allowed_hosts, or by giving \
-             {EXTENSION_ID} an ExtensionSettings entry of its own. See {}",
+             ssoxy extension by adding {host} to runtime_allowed_hosts, or by giving {id} an \
+             ExtensionSettings entry of its own, with \"installation_mode\": \"allowed\" since it \
+             would otherwise take \"*\"'s. See {}",
             policy::DOC
         ),
     })
@@ -307,8 +323,8 @@ fn not_connected(e: io::Error) -> anyhow::Error {
             .collect();
         return anyhow::anyhow!(
             "the ssoxy native messaging host is not installed. Run `ssoxy-extension install \
-             --browser <{}>` once, load the extension it writes into the browser as it says, then \
-             try again ({e})",
+             --browser <{}>` once, add the extension to the browser as it says, then try again \
+             ({e})",
             browsers.join("|")
         );
     }
@@ -337,25 +353,56 @@ fn not_connected(e: io::Error) -> anyhow::Error {
     browsers.dedup();
     let read: Vec<_> = browsers
         .iter()
-        .map(|&b| (b, ssoxy_core::policy::Policies::read(b.kind())))
+        .map(|&b| {
+            (
+                b,
+                ssoxy_core::policy::Policies::read(b.kind()),
+                b.store_copy(),
+            )
+        })
         .collect();
-    let problems: Vec<_> = read.iter().map(|(b, p)| b.policy_problems(p)).collect();
+    let problems: Vec<_> = read
+        .iter()
+        .map(|(b, p, copy)| b.policy_problems(p, *copy, false))
+        .collect();
     let blocked = match policy_verdict(&unreachable, &problems) {
         Ok(blocked) => blocked,
         Err(cause) => return anyhow::anyhow!("{cause}"),
     };
-    let gone = gone.iter().map(|g| format!(". Also, {g}"));
+    let stale = registered.iter().filter_map(|r| {
+        let (.., copy) = read.iter().find(|(b, ..)| *b == r.browser)?;
+        r.rejects(copy.map_or(EXTENSION_ID, store::Store::id))
+    });
+    let gone = gone
+        .iter()
+        .cloned()
+        .chain(stale)
+        .map(|g| format!(". Also, {g}"));
+    // Windows and macOS add a store copy turned off, with no icon until the user enables it.
+    let off = read
+        .iter()
+        .filter(|_| !cfg!(target_os = "linux"))
+        .find_map(|(b, _, copy)| Some((b, (*copy)?)))
+        .map(|(b, copy)| {
+            format!(
+                ". If {0} shows no ssoxy icon, the extension it added from {1} may still be off: \
+                 open {0}'s menu and click \"New extension added (ssoxy)\"",
+                b.kind().name(),
+                copy.name()
+            )
+        });
     let cloud = read
         .iter()
-        .any(|(b, p)| ssoxy_core::policy::cloud_enrolled(b.kind(), p))
+        .any(|(b, p, _)| ssoxy_core::policy::cloud_enrolled(b.kind(), p))
         .then_some(
             ". Chrome is enrolled in Chrome Enterprise Core, whose policies ssoxy can't read: \
              chrome://policy lists them",
         );
-    let unread = read.iter().filter_map(|(b, p)| b.unread_policies(p));
+    let unread = read.iter().filter_map(|(b, p, _)| b.unread_policies(p));
     NotReady(format!(
         "{unreachable}. Start the browser that has the ssoxy extension. If it is already running, \
-         click the extension's icon: it reconnects and shows what went wrong{}{}{}{blocked}",
+         click the extension's icon: it reconnects and shows what went wrong{}{}{}{}{blocked}",
+        off.unwrap_or_default(),
         gone.collect::<String>(),
         cloud.unwrap_or_default(),
         unread.map(|u| format!(". {u}")).collect::<String>(),
@@ -363,13 +410,18 @@ fn not_connected(e: io::Error) -> anyhow::Error {
     .into()
 }
 
-/// What the policies of the browsers the host is registered for, one list of problems per
-/// browser, say about an extension ssoxy couldn't reach. When they block it in every one, they are
+/// What the policies of the browsers the host is registered for, one set of problems per browser,
+/// say about an extension ssoxy couldn't reach. When they surely block it in every one, they are
 /// the cause: `Err` with the whole message. Otherwise a browser that works may just not be
-/// running: what to add to that message, if they block it in some.
-fn policy_verdict(unreachable: &str, problems: &[Vec<String>]) -> Result<String, String> {
-    let list = problems.concat().join("\n- ");
-    if !problems.is_empty() && problems.iter().all(|p| !p.is_empty()) {
+/// running: what to add to that message, if they may block it in some.
+fn policy_verdict(unreachable: &str, problems: &[policy::Problems]) -> Result<String, String> {
+    let list = problems
+        .iter()
+        .flat_map(|p| p.sure.iter().chain(&p.maybe))
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n- ");
+    if !problems.is_empty() && problems.iter().all(|p| !p.sure.is_empty()) {
         return Err(format!(
             "{unreachable}, and your organization's browser policies stop it from working:\n- \
              {list}\nSee {}.",
@@ -380,7 +432,7 @@ fn policy_verdict(unreachable: &str, problems: &[Vec<String>]) -> Result<String,
         String::new()
     } else {
         format!(
-            ". Your organization's browser policies stop it in some of them:\n- {list}\nSee {}",
+            ". Your organization's browser policies may stop it:\n- {list}\nSee {}",
             policy::DOC
         )
     })
@@ -674,10 +726,22 @@ mod tests {
     #[test]
     fn blames_a_blocking_policy_alone_only_when_every_browser_has_it() {
         let rule = || Some("runtime_blocked_hosts lists *.example.com".to_owned());
-        let all = blocked("ci.example.com", &[("Chrome", rule()), ("Edge", rule())]).unwrap();
+        let all = blocked(
+            "ci.example.com",
+            &[
+                ("Chrome", EXTENSION_ID, rule()),
+                ("Edge", EXTENSION_ID, rule()),
+            ],
+        )
+        .unwrap();
         assert!(all.everywhere);
         assert!(all.why.starts_with("your organization keeps browser extensions away from ci.example.com: Chrome's runtime_blocked_hosts"), "{}", all.why);
-        let some = blocked("ci.example.com", &[("Chrome", None), ("Edge", rule())]).unwrap();
+        let some = blocked(
+            "ci.example.com",
+            &[("Chrome", EXTENSION_ID, None), ("Edge", "edgeid", rule())],
+        )
+        .unwrap();
+        assert!(some.why.contains("by giving edgeid an"), "{}", some.why);
         assert!(!some.everywhere);
         assert!(
             some.why
@@ -685,15 +749,21 @@ mod tests {
             "{}",
             some.why
         );
-        assert_eq!(blocked("ci.example.com", &[("Chrome", None)]), None);
+        assert_eq!(
+            blocked("ci.example.com", &[("Chrome", EXTENSION_ID, None)]),
+            None
+        );
         assert_eq!(blocked("ci.example.com", &[]), None);
     }
 
     #[test]
     fn blames_policies_alone_for_an_unreachable_extension_only_when_every_browser_has_one() {
-        let problems = |p: &[&[&str]]| -> Vec<Vec<String>> {
+        let problems = |p: &[&[&str]]| -> Vec<policy::Problems> {
             p.iter()
-                .map(|b| b.iter().map(|s| (*s).to_owned()).collect())
+                .map(|b| policy::Problems {
+                    sure: b.iter().map(|s| (*s).to_owned()).collect(),
+                    maybe: Vec::new(),
+                })
                 .collect()
         };
         let all = policy_verdict(
@@ -710,7 +780,25 @@ mod tests {
             "{all}"
         );
         let some = policy_verdict("down", &problems(&[&["blocked in Chrome"], &[]])).unwrap();
-        assert!(some.starts_with(". Your organization's browser policies stop it in some of them:\n- blocked in Chrome"), "{some}");
+        assert!(
+            some.starts_with(
+                ". Your organization's browser policies may stop it:\n- blocked in Chrome"
+            ),
+            "{some}"
+        );
+        // A policy that may not apply is never the whole cause.
+        let mut maybe = problems(&[&[], &[]]);
+        maybe[0]
+            .maybe
+            .push("needs IT's approval in Chrome".to_owned());
+        maybe[1]
+            .maybe
+            .push("needs IT's approval in Edge".to_owned());
+        let maybe = policy_verdict("down", &maybe).unwrap();
+        assert!(
+            maybe.contains("- needs IT's approval in Chrome\n- needs IT's approval in Edge"),
+            "{maybe}"
+        );
         assert_eq!(
             policy_verdict("down", &problems(&[&[], &[]])),
             Ok(String::new())
