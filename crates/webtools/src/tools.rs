@@ -179,6 +179,10 @@ pub struct Searched {
     /// Engines left out or tried first that refused, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// ssoxy can't turn this engine's results pages (its definition has no `paging`), so a
+    /// `page` past the first lists nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_page: bool,
     /// Something to know about this run, said once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
@@ -390,7 +394,18 @@ impl<B: Browse> Web<B> {
             let (engines, mut skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
             for e in engines {
                 if page > 1 && e.paging.is_none() {
-                    skipped.push(format!("{}: no more results, it lists one page", e.id));
+                    if engine.is_some() {
+                        return Ok(Searched {
+                            engine: e.id.clone(),
+                            url: e.url(query, 1)?.into(),
+                            results: Vec::new(),
+                            results_total: None,
+                            skipped,
+                            one_page: true,
+                            notice: self.notice(),
+                        });
+                    }
+                    skipped.push(format!("{}: ssoxy can't turn its results pages", e.id));
                     continue;
                 }
                 let url = e.url(query, page)?;
@@ -404,6 +419,7 @@ impl<B: Browse> Web<B> {
                             results,
                             results_total: total,
                             skipped,
+                            one_page: false,
                             notice: self.notice(),
                         });
                     }
@@ -1187,6 +1203,13 @@ impl<B: Browse> Web<B> {
 /// The answers as Markdown, the text an agent reads; `structuredContent` carries the same as JSON.
 impl Searched {
     pub fn markdown(&self) -> String {
+        if self.one_page && self.results.is_empty() {
+            let (engine, url) = (net(&self.engine), net(&self.url));
+            let out = format!(
+                "No more results from {engine} ({url}): ssoxy can't turn its results pages."
+            );
+            return noted(out, &self.notice);
+        }
         let mut out = format!(
             "Results from {} ({}){}:\n",
             net(&self.engine),
@@ -1715,6 +1738,7 @@ pub(crate) mod tests {
                 results: Vec::new(),
                 results_total: None,
                 skipped: Vec::new(),
+                one_page: false,
                 notice: None,
             },
             Fetched {
@@ -3129,8 +3153,13 @@ pub(crate) mod tests {
             w.search("a", Some("docs"), 1).await.unwrap().results.len(),
             1
         );
-        let e = format!("{:#}", w.search("a", Some("docs"), 2).await.err().unwrap());
-        assert!(e.contains("docs: no more results"), "{e}");
+        let got = w.search("a", Some("docs"), 2).await.unwrap();
+        assert!(got.one_page && got.results.is_empty());
+        assert_eq!(
+            got.markdown(),
+            "No more results from docs (https://docs.test/search?q=a): ssoxy can't turn its \
+             results pages."
+        );
     }
 
     #[test]
