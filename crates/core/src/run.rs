@@ -538,7 +538,7 @@ const PROXY: &str = "{proxy}";
 
 /// The placeholder for the path of a PEM file with the per-run CA that signs the site's certificate
 /// when the command reaches it over HTTPS through {proxy}, as in `NODE_EXTRA_CA_CERTS={ca}`.
-const CA: &str = "{ca}";
+pub(crate) const CA: &str = "{ca}";
 
 /// The --seed-cookie test hook as a [`CookieSource`]: host-scope each `name=value` to the target.
 struct SeedSource(Vec<String>);
@@ -595,7 +595,7 @@ fn build_child(
     for (k, v) in &args.env {
         cmd.env(k, fill(v));
     }
-    for (k, v) in mirrored_http_proxy(&args.env) {
+    for (k, v) in mirrored_proxies(&args.env) {
         cmd.env(k, fill(v));
     }
     for (k, v) in loopback_no_proxy(|name| child_var(args, name)) {
@@ -626,23 +626,24 @@ fn build_child(
 }
 
 /// `HTTP_PROXY` and `http_proxy`, for each spelling no --env sets, when an --env `http_proxy` in
-/// any case has {proxy}. curl, Python and Node.js prefer the lowercase name and Go the uppercase
-/// one, so a {proxy} in one spelling would hand the command's requests, its own credentials
-/// included, to a proxy it inherits in the other. Nothing on Windows, which has one variable
-/// whatever the case.
-fn mirrored_http_proxy(env: &[(String, String)]) -> Vec<(&'static str, &str)> {
+/// any case has {proxy}, and the same for `https_proxy`. curl, Python and Node.js prefer the
+/// lowercase name and Go the uppercase one, so a {proxy} in one spelling would hand the command's
+/// requests, its own credentials included, to a proxy it inherits in the other. Nothing on
+/// Windows, which has one variable whatever the case.
+fn mirrored_proxies(env: &[(String, String)]) -> Vec<(&'static str, &str)> {
     let same = |k: &str, name: &str| k == name || (cfg!(windows) && k.eq_ignore_ascii_case(name));
-    let Some((_, value)) = env
-        .iter()
-        .rev()
-        .find(|(k, v)| k.eq_ignore_ascii_case("http_proxy") && v.contains(PROXY))
-    else {
-        return Vec::new();
-    };
-    ["HTTP_PROXY", "http_proxy"]
+    [["HTTP_PROXY", "http_proxy"], ["HTTPS_PROXY", "https_proxy"]]
         .into_iter()
-        .filter(|&name| !env.iter().any(|(k, _)| same(k, name)))
-        .map(|name| (name, value.as_str()))
+        .flat_map(|names| {
+            let value = env
+                .iter()
+                .rev()
+                .find(|(k, v)| k.eq_ignore_ascii_case(names[1]) && v.contains(PROXY));
+            names
+                .into_iter()
+                .filter(|&name| !env.iter().any(|(k, _)| same(k, name)))
+                .filter_map(move |name| Some((name, value?.1.as_str())))
+        })
         .collect()
 }
 
@@ -916,7 +917,7 @@ mod tests {
     }
 
     #[test]
-    fn a_proxy_in_one_http_proxy_spelling_goes_in_both() {
+    fn a_proxy_in_one_spelling_goes_in_both() {
         use clap::Parser;
         #[derive(Parser)]
         struct Cli {
@@ -944,12 +945,17 @@ mod tests {
                 .map(|(_, v)| v.clone())
         };
         let proxy = "http://ssoxy:s@127.0.0.1:1";
-        for given in ["HTTP_PROXY", "http_proxy"] {
-            let envs = child(&[&format!("{given}={{proxy}}")]);
-            for name in ["HTTP_PROXY", "http_proxy"] {
-                assert_eq!(get(&envs, name).as_deref(), Some(proxy), "{given}: {name}");
+        for names in [["HTTP_PROXY", "http_proxy"], ["HTTPS_PROXY", "https_proxy"]] {
+            for given in names {
+                let envs = child(&[&format!("{given}={{proxy}}")]);
+                for name in names {
+                    assert_eq!(get(&envs, name).as_deref(), Some(proxy), "{given}: {name}");
+                }
             }
         }
+        // One scheme's proxy is not the other's.
+        let envs = child(&["https_proxy={proxy}"]);
+        assert_eq!(get(&envs, "http_proxy"), None);
         if cfg!(not(windows)) {
             // The other spelling set by --env too stays as given.
             let envs = child(&["HTTP_PROXY={proxy}", "http_proxy=http://corp:3128"]);

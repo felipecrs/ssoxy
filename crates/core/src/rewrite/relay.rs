@@ -192,13 +192,9 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
             Err(e) => untouched("stderr", &e),
         }
     }
-    if args.mcp {
-        // Back to the address the command was given: {url}'s, or {proxy}'s site name.
-        let mut uses_url = args.command.iter().chain(args.env.iter().map(|(_, v)| v));
-        let back = match uses_url.any(|s| s.contains(crate::run::URL)) {
-            true => local.to_owned(),
-            false => FORWARD.to_owned(),
-        };
+    if args.mcp
+        && let Some(back) = back_to(args, local)
+    {
         match std::io::pipe() {
             Ok((from, to)) => {
                 cmd.stdin(from);
@@ -209,6 +205,21 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
         }
     }
     relay
+}
+
+/// Where the site's URLs in what an MCP host sends go back to: the address the command was given,
+/// {url}'s or {proxy}'s site name. Nowhere with {ca}: the command then reaches the site at its own
+/// URL, through the tunnel.
+fn back_to(args: &RunArgs, local: &str) -> Option<String> {
+    let uses = |p| {
+        let mut all = args.command.iter().chain(args.env.iter().map(|(_, v)| v));
+        all.any(|s| s.contains(p))
+    };
+    match (uses(crate::run::CA), uses(crate::run::URL)) {
+        (true, _) => None,
+        (false, true) => Some(local.to_owned()),
+        (false, false) => Some(FORWARD.to_owned()),
+    }
 }
 
 fn untouched(stream: &str, e: &std::io::Error) {
@@ -1022,6 +1033,33 @@ mod tests {
 
     /// The host's messages, a line each, the last one too, name the site's URLs back as the
     /// address the command was given.
+    #[test]
+    fn with_ca_the_site_s_urls_go_back_as_they_are() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            run: crate::config::RunArgs,
+        }
+        let back = |argv: &[&str]| {
+            let all = ["t", "https://app.test", "--mcp"].iter().chain(argv);
+            super::back_to(&Cli::try_parse_from(all).unwrap().run, "http://127.0.0.1:5")
+        };
+        let local = Some("http://127.0.0.1:5".to_string());
+        assert_eq!(back(&["--env", "U={url}", "--", "x"]), local);
+        assert_eq!(back(&["--", "x", "{url}"]), local);
+        let forward = Some("http://ssoxy.invalid".to_string());
+        assert_eq!(back(&["--env", "HTTP_PROXY={proxy}", "--", "x"]), forward);
+        assert_eq!(
+            back(&["--env", "HTTPS_PROXY={proxy}", "--env", "C={ca}", "--", "x"]),
+            None
+        );
+        assert_eq!(
+            back(&["--env", "P={proxy}", "--", "x", "--ca", "{ca}"]),
+            None
+        );
+    }
+
     #[test]
     fn maps_back_what_an_mcp_host_sends() {
         let call = r#"{"jsonrpc":"2.0","id":1,"params":{"uri":"https://app.test/x"}}"#;
