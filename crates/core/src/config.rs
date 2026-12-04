@@ -199,7 +199,7 @@ pub struct RunArgs {
     #[arg(long, hide = true, env = "SSOXY_NO_OPEN", value_parser = clap::builder::FalseyValueParser::new())]
     pub no_open: bool,
     /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
-    #[arg(long, hide = true, env = "SSOXY_STATE_DIR")]
+    #[arg(long, hide = true, env = crate::expiry::login::STATE_DIR_ENV)]
     pub state_dir: Option<std::path::PathBuf>,
     /// The command to run, after `--`. ssoxy replaces `{url}` in its arguments with the local
     /// proxy's URL, `http://127.0.0.1:<port>`: put it where the command takes the site's URL, such

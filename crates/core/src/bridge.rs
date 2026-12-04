@@ -97,7 +97,7 @@ pub struct McpArgs {
     #[arg(long, hide = true, env = "SSOXY_NO_OPEN", value_parser = clap::builder::FalseyValueParser::new())]
     pub no_open: bool,
     /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
-    #[arg(long, hide = true, env = "SSOXY_STATE_DIR")]
+    #[arg(long, hide = true, env = crate::expiry::login::STATE_DIR_ENV)]
     pub state_dir: Option<PathBuf>,
 }
 
@@ -1385,8 +1385,12 @@ mod tests {
         host.write_all(format!("{accepted}\n{call}\n").as_bytes())
             .await
             .unwrap();
-        for id in [2, 3] {
-            let again = answer_to_within(&mut answers, id, Duration::from_secs(30)).await;
+        // Both wait at once, so either may answer first.
+        let mut waiting = vec![json!(2), json!(3)];
+        while !waiting.is_empty() {
+            let pick = |v: &Value| waiting.contains(&v["id"]);
+            let again = skip_to(&mut answers, Duration::from_secs(30), pick).await.1;
+            waiting.retain(|id| *id != again["id"]);
             let result = &again["result"];
             assert_eq!(result["resultType"], "input_required", "{again}");
             assert_eq!(result["requestState"], sign_in::SIGN_IN_STATE, "{again}");
@@ -1560,14 +1564,6 @@ mod tests {
         next_where(answers, |v| v["id"] == id).await
     }
 
-    async fn answer_to_within(
-        answers: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
-        id: u64,
-        wait: Duration,
-    ) -> Value {
-        skip_to(answers, wait, |v| v["id"] == id).await.1
-    }
-
     /// A host that opens URLs (MCP's URL elicitation), signed out from the start: the bridge
     /// answers `initialize` itself, refuses a request with ssoxy's sign-in page, and once the user
     /// signs in there, starts the server's session and tells the host.
@@ -1647,6 +1643,18 @@ mod tests {
         // A browser that sends no Origin on it still says where the post came from.
         let same = web.post(&button).header("sec-fetch-site", "same-origin");
         assert_eq!(same.send().await.unwrap().status(), 204);
+        // Each press asks the method to open the login page, off the request's task; none reaches
+        // the user's browser.
+        let start = std::time::Instant::now();
+        while login.2.load(SeqCst) < 2 && start.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(login.2.load(SeqCst), 2);
+        let opened = crate::browser::OPENED.lock().unwrap().clone();
+        assert!(
+            !opened.iter().any(|u| u.starts_with(&running.0.origin())),
+            "{opened:?}"
+        );
 
         login.0.store(true, SeqCst);
         let done = next_where(&mut answers, |v| {

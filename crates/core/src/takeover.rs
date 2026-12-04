@@ -31,7 +31,7 @@ pub struct Screen(#[cfg_attr(not(test), expect(dead_code))] Option<File>);
 /// Waits for any other ssoxy process to finish with the screen, and holds it. Without a cache
 /// directory to lock in, it goes ahead unlocked, as ssoxy did before it locked.
 pub fn lock() -> anyhow::Result<Screen> {
-    let Some(dir) = dirs::cache_dir().map(|d| d.join("ssoxy")) else {
+    let Some(dir) = crate::expiry::login::cache_base(None) else {
         return Ok(Screen(None));
     };
     let _ = std::fs::create_dir_all(&dir);
