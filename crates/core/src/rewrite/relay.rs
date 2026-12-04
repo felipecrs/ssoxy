@@ -444,10 +444,13 @@ struct Following {
     _tstp: Option<tokio::signal::unix::Signal>,
     winch: Option<tokio::signal::unix::Signal>,
     cont: Option<tokio::signal::unix::Signal>,
+    /// The user's terminal is raw, for [`follow`] to pass on the keys.
+    raw: bool,
 }
 
 /// Starts listening for what [`follow`] acts on, and on the command's own terminal makes the
-/// user's raw and passes on the keys, which the pseudo-terminal keeps until the command reads them.
+/// user's raw: a key typed before the command is in front of its own waits there, where cooked,
+/// a Ctrl-C would reach ssoxy's job or no job at all.
 #[cfg(unix)]
 fn listen(job: Job) -> Option<Following> {
     use tokio::signal::unix::{SignalKind, signal};
@@ -461,15 +464,13 @@ fn listen(job: Job) -> Option<Following> {
         Job::Shared => signal(SignalKind::from_raw(libc::SIGTSTP)).ok(),
         _ => None,
     };
-    let (winch, cont) = match &job {
+    let (winch, cont, raw) = match &job {
         Job::Own(own) => {
-            if let Err(e) = own.start() {
-                crate::eprintln!("ssoxy: the command gets no keys: {e}");
-            }
+            let raw = own.start().inspect_err(no_keys).is_ok();
             let cont = signal(SignalKind::from_raw(libc::SIGCONT));
-            (signal(SignalKind::window_change()).ok(), cont.ok())
+            (signal(SignalKind::window_change()).ok(), cont.ok(), raw)
         }
-        _ => (None, None),
+        _ => (None, None, false),
     };
     Some(Following {
         job,
@@ -477,7 +478,13 @@ fn listen(job: Job) -> Option<Following> {
         _tstp: tstp,
         winch,
         cont,
+        raw,
     })
+}
+
+#[cfg(unix)]
+fn no_keys(e: &std::io::Error) {
+    crate::eprintln!("ssoxy: the command gets no keys: {e}");
 }
 
 /// On each change of the command's state: when it stopped, ssoxy stops too, once what it wrote
@@ -492,7 +499,15 @@ fn follow(pid: libc::pid_t, following: Following, wrote: Arc<Notify>) {
         _tstp: tstp,
         mut winch,
         mut cont,
+        raw,
     } = following;
+    // The command is in front of its own terminal now: the keys typed so far reach it.
+    if raw
+        && let Job::Own(own) = &job
+        && let Err(e) = own.pass_keys()
+    {
+        no_keys(&e);
+    }
     tokio::spawn(async move {
         let _tstp = tstp;
         loop {
@@ -897,14 +912,19 @@ mod pty {
             Self { keys, size }
         }
 
-        /// Makes the user's terminal raw and passes on what is typed there. From the background,
-        /// after a `bg`, a read fails with EIO, SIGTTIN blocked, where it would stop ssoxy and the
-        /// command's output with it: the keys then wait until ssoxy is in front again.
+        /// Makes the user's terminal raw: what is typed there waits for [`Own::pass_keys`].
         pub(super) fn start(&self) -> std::io::Result<()> {
+            raw()
+        }
+
+        /// Passes on what is typed on the user's terminal, once the command is in front of its
+        /// own. From the background, after a `bg`, a read fails with EIO, SIGTTIN blocked, where
+        /// it would stop ssoxy and the command's output with it: the keys then wait until ssoxy
+        /// is in front again.
+        pub(super) fn pass_keys(&self) -> std::io::Result<()> {
             let mut typed = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
             let mut keys = self.keys.try_clone()?;
             let size = self.size.clone();
-            raw()?;
             std::thread::spawn(move || {
                 block(libc::SIGTTIN);
                 let mut buf = [0; 4096];
