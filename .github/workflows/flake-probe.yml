@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     runs-on: macos-latest
     env:
       SSOXY_REQUIRE_BROWSER: "1"
@@ -31,20 +31,10 @@ jobs:
         shell: bash
         run: |
           fails=0
-          for i in $(seq 1 40); do
+          for i in $(seq 1 15); do
             if ! mise exec -- cargo test --locked -p ssoxy-cookies --test e2e > out.txt 2>&1; then
               fails=$((fails+1)); echo "=== iteration $i failed"
-              grep -A60 -- "^---- " out.txt | head -200
+              sed -n "/^---- /,/^failures:/p" out.txt
             fi
           done
-          echo "E2E FAILS $fails of 40"
-      - name: Stress the Allow button test
-        shell: bash
-        run: |
-          fails=0
-          for i in $(seq 1 30); do
-            if ! mise exec -- cargo test --locked -p ssoxy-browser --test browser -- --include-ignored serve_s_allow_button > out.txt 2>&1; then
-              fails=$((fails+1)); echo "=== iteration $i failed"; grep -A30 -- "^---- " out.txt | head -60
-            fi
-          done
-          echo "ALLOW FAILS $fails of 30"
+          echo "E2E FAILS $fails of 15"

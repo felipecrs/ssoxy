@@ -338,7 +338,7 @@ fn signal_ssoxy(signal: libc::c_int, command: &[&str]) -> (std::process::ExitSta
     let lines = lines_of(&mut ssoxy);
     wait_for(&lines, "SLEEPING", &mut ssoxy);
     unsafe { libc::kill(ssoxy.id() as i32, signal) };
-    exits_within_10s(&mut ssoxy, &format!("signal {signal}"))
+    exits_within_10s(&mut ssoxy, format!("signal {signal}"))
 }
 
 /// What ssoxy's piped stdout prints, line by line, read on a thread so that a test waits for a line
@@ -394,28 +394,15 @@ fn exits_within_10s(
         }
         if since.elapsed() > Duration::from_secs(10) {
             // PROBE: what runs, and in which state, at the hang.
-            let ps = Command::new("ps")
-                .args(["-axo", "pid,ppid,pgid,sess,tpgid,stat,wchan,tt,command"])
+            let dump = "ps -eo pid,ppid,pgid,sid,tpgid,stat,wchan:20,args ww 2>/dev/null || ps -axo pid,ppid,pgid,sess,tpgid,stat,wchan,command -ww;                 for p in $(pgrep -f 'ssoxy-cookies run'); do echo \"== $p\"; grep -E 'State|Sig(Blk|Ign|Cgt|Pnd)|ShdPnd' /proc/$p/status 2>/dev/null; sample $p 1 2>/dev/null | sed -n '/Call graph/,/Total number/p' | grep -v '^ *$' | cut -c1-200 | head -120; done;                 for t in $(ps -axo tt= 2>/dev/null | sort -u | grep '^s0'); do echo \"== /dev/tty$t\"; stty -a -f /dev/tty$t 2>&1 | head -3; done";
+            let ps = Command::new("sh")
+                .args(["-c", dump])
                 .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                 .unwrap_or_default();
-            let ps: Vec<&str> = ps
-                .lines()
-                .filter(|l| {
-                    l.contains("PID")
-                        || l.contains("ssoxy")
-                        || l.contains("sleep")
-                        || l.contains(" sh ")
-                        || l.contains("bash")
-                })
-                .collect();
             eprintln!(
-                "PROBE ps at the hang:
-{}",
-                ps.join(
-                    "
-"
-                )
+                "PROBE ps at the hang ({what}):
+{ps}"
             );
             let _ = ssoxy.kill();
             let _ = ssoxy.wait();
@@ -1336,7 +1323,15 @@ impl Terminal {
         struct After<'a>(&'a Terminal, &'a str);
         impl std::fmt::Display for After<'_> {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                write!(f, "{}; the terminal showed {:?}", self.1, self.0.shown())
+                let lflag = self.0.modes().2;
+                write!(
+                    f,
+                    "{}; ISIG {} ECHO {}; the terminal showed {:?}",
+                    self.1,
+                    lflag & libc::ISIG != 0,
+                    lflag & libc::ECHO != 0,
+                    self.0.shown()
+                )
             }
         }
         After(self, what)
