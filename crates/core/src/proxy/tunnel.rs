@@ -79,7 +79,7 @@ impl Mitm {
             return Ok(None);
         };
         let (ca_pem, chain, key) = certify(&host.to_owned())?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
             .with_no_client_auth()
@@ -416,7 +416,7 @@ mod tests {
             .clone();
         let mut roots = RootCertStore::empty();
         roots.add(CertificateDer::from(ca_der.to_vec())).unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
             .build()
             .unwrap();
