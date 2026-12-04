@@ -2484,13 +2484,14 @@ pub(crate) mod tests {
     async fn a_page_without_its_results_data_is_not_an_empty_result() {
         let host = "lista.mercadolivre.com.br";
         let ml = ["mercadolivre".to_owned()];
+        let ml = &ml;
         let error = |html: String| async move {
             let fake = Fake {
                 theirs: [(host, Page::from_html("about:blank", html))].into(),
                 ..Fake::default()
             };
             let w = web_with(Mode::Running, fake);
-            let got = w.shop("dps", &ml, Sort::Relevance, 5).await.unwrap();
+            let got = w.shop("dps", ml, Sort::Relevance, 5).await.unwrap();
             got.stores[0].error.clone().unwrap()
         };
         let data = |json: &str| {

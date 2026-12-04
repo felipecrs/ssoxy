@@ -962,7 +962,7 @@ impl Site {
                 *u = link(u, &page.url, url_rules);
             }
         }
-        (items, about)
+        Some((items, about))
     }
 }
 

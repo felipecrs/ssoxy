@@ -361,10 +361,17 @@ mod tests {
     }
 
     #[test]
-    fn mercadolivre_sign_in_wall_has_no_products() {
+    fn mercadolivre_sign_in_wall_has_no_results_data() {
         let url = "https://www.mercadolivre.com.br/gz/account-verification?go=x";
-        let got = shop("mercadolivre", "mercadolivre-signin.html", url, "x");
-        assert!(got.is_empty());
+        let html = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/mercadolivre-signin.html",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let sites = Sites::built_in().unwrap();
+        let site = sites.get(Kind::Shop, "mercadolivre").unwrap();
+        // Not an empty result: the page lacks the data results come from (its marks say why).
+        assert!(site.read(&Page::from_html(url, html), "x").is_none());
     }
 
     #[test]
