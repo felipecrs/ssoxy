@@ -1011,6 +1011,12 @@ async fn handle<U: Upstream>(
                     state.target_origin,
                     page.url(&state.local_url)
                 ),
+                // An MCP host signs in through serve's or the bridge's own sign-in; a browser
+                // request in the tunnel is a scraper's, whose user signs in to the site.
+                None if state.serve || signs_in.is_some() => format!(
+                    "ssoxy: the session for {} expired; sign in again from your MCP host",
+                    state.target_origin
+                ),
                 None => format!(
                     "ssoxy: the session for {0} expired; sign in to {0} again, then retry",
                     state.target_origin
@@ -2638,6 +2644,11 @@ mod tests {
         for fetch_site in ["same-origin", "same-site"] {
             let resp = within(get(fetch_site)).await.unwrap();
             assert_eq!(resp.status(), 401, "{fetch_site}");
+            let body = within(resp.text()).await.unwrap();
+            assert!(
+                body.contains("sign in to https://app.test again, then retry"),
+                "{body}"
+            );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(seen.logins.load(SeqCst), 0);
