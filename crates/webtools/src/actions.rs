@@ -153,14 +153,15 @@ pub async fn act<T: Tab>(
 
 /// The log line for `item`, with how it ended.
 fn entry(job: &Job<'_>, item: &Item, o: &Outcome) -> Entry {
-    let (kind, detail) = match o {
-        Outcome::Done { detail } => ("done", detail.clone()),
-        Outcome::NeedsYou { why, .. } => ("needs_you", why.clone()),
-        Outcome::Failed { why } => ("failed", why.clone()),
+    let (kind, detail, cause) = match o {
+        Outcome::Done { detail } => ("done", detail.clone(), None),
+        Outcome::NeedsYou { why, cause, .. } => ("needs_you", why.clone(), cause.clone()),
+        Outcome::Failed { why } => ("failed", why.clone(), None),
     };
     Entry {
         outcome: kind.into(),
         detail,
+        cause,
         ..acting(job, item, "")
     }
 }
@@ -178,6 +179,7 @@ fn acting(job: &Job<'_>, item: &Item, what: &str) -> Entry {
         host: job.host.map(str::to_owned),
         outcome: ACTING.into(),
         detail: what.to_owned(),
+        cause: None,
         again: false,
     }
 }

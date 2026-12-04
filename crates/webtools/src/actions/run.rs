@@ -73,7 +73,13 @@ pub enum Outcome {
     Done { detail: String },
     /// The user has to do something on the page first: nothing more was clicked. `page` is its
     /// address, apart from the item's own `url`.
-    NeedsYou { why: String, page: String },
+    NeedsYou {
+        why: String,
+        page: String,
+        /// What the guard matched on the page, for the audit log only.
+        #[serde(skip)]
+        cause: Option<String>,
+    },
     /// The page didn't do what the recipe expects. Nothing more was clicked.
     Failed { why: String },
 }
@@ -117,9 +123,10 @@ pub async fn run<T: Tab>(
         Ok(Outcome::Done { detail }) => Outcome::Done {
             detail: said(detail),
         },
-        Ok(Outcome::NeedsYou { why, page }) => Outcome::NeedsYou {
+        Ok(Outcome::NeedsYou { why, page, cause }) => Outcome::NeedsYou {
             why: said(why),
             page: said(page),
+            cause: cause.map(said),
         },
         Ok(Outcome::Failed { why }) => Outcome::Failed { why: said(why) },
         Err(e) => Outcome::Failed {
@@ -136,6 +143,9 @@ async fn steps<T: Tab>(
 ) -> Result<Outcome> {
     let (site, action) = (job.name, job.recipe);
     let halted = |h: Halt, page: &Snapshot| Outcome::NeedsYou {
+        cause: matches!(h, Halt::Challenge | Halt::SignIn)
+            .then(|| guard::cause(action, page))
+            .flatten(),
         why: match h {
             Halt::SignIn => sign_in(site, &page.url, job.login.as_deref()),
             _ => h.message(site, &page.url),

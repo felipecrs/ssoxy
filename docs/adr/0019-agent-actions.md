@@ -205,7 +205,9 @@ when it finds any of these, and the item comes back as `needs_you`:
   até R$ 30 de cashback", a game named "Rent-a-Hero" or "Book of Hours"), and the user sees
   the halt.
 - a captcha or a challenge (hCaptcha, reCAPTCHA or Turnstile frames, Cloudflare's "Just a
-  moment...", Google's `/sorry/`, Amazon's captcha form);
+  moment...", Google's `/sorry/`, Amazon's captcha form), counted only while the browser renders
+  it: sites keep a captcha's frames in the page, hidden, until they need one, and an invisible
+  reCAPTCHA (`size=invisible`, a `.g-recaptcha` submit button) is no challenge;
 - a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark. A `signed_out`
   mark stops the run as soon as it shows. A missing `signed_in` mark counts only once the page
   has had its time (right before a click, when a wait runs out, while the user is asked), since
@@ -319,7 +321,9 @@ Méliuz's hand-off to the store is followed.
   file per site (`std::fs::File::lock`), so two ssoxy-webtools can't both take the last one.
 - `webtools/actions.jsonl` in ssoxy's data directory gets an `acting` line before every page
   load and click, saying which, and a line per item with its outcome: the time, site, action,
-  item, params, how the user confirmed and the host's name. If the `acting` line can't be
+  item, params, how the user confirmed and the host's name. When a captcha or sign-in stopped
+  the item, its line says what matched (`cause`: the element, a frame's host and path, a path or
+  title, or the recipe's sign-in mark, and the page). If the `acting` line can't be
   written, nothing is loaded or clicked. No cookies, and no keys or codes a site hands out:
   those go only to the user, in the result.
 - A run stops when the MCP client cancels the call: the item running ends where it is, is

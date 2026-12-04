@@ -436,6 +436,61 @@ fn params_are_checked_before_anything_runs() {
     );
 }
 
+/// A captcha counts once the browser sees it rendered; read without a browser, only a frame or
+/// widget that shows a challenge does, never an invisible reCAPTCHA or its button.
+#[test]
+fn only_a_shown_captcha_is_a_challenge() {
+    const STORE: &str = "https://store.epicgames.com/p/x";
+    let hc = r#"<div style="visibility: hidden"><iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge"></iframe></div>"#;
+    let seen = |html: &str, rendered: &[&str]| Snapshot {
+        challenges: Some(rendered.iter().map(|s| s.to_string()).collect()),
+        ..snap(STORE, html)
+    };
+    let epic = claim("epic");
+    assert_eq!(guard::check(&epic, &seen(hc, &[])), None);
+    let frame = "iframe newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html";
+    let shown = seen(hc, &[frame]);
+    assert_eq!(guard::check(&epic, &shown), Some(Halt::Challenge));
+    // The log says what matched, and where.
+    let cause = guard::cause(&epic, &shown).unwrap();
+    assert_eq!(cause, format!("{frame} on {STORE}"));
+
+    let invisible = r#"<iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=invisible"></iframe>
+        <button class="g-recaptcha" data-sitekey="x">Submit</button>
+        <button class="h-captcha" data-sitekey="x">Send</button>
+        <iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox-invisible"></iframe>"#;
+    assert_eq!(guard::check(&epic, &snap(STORE, invisible)), None);
+    for shows in [
+        r#"<iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=normal"></iframe>"#,
+        r#"<iframe src="https://www.google.com/recaptcha/enterprise/bframe?k=x"></iframe>"#,
+        hc,
+    ] {
+        let page = snap(STORE, shows);
+        assert_eq!(guard::check(&epic, &page), Some(Halt::Challenge), "{shows}");
+        let cause = guard::cause(&epic, &page).unwrap();
+        assert!(
+            cause.starts_with("iframe www.google.com/recaptcha/") || cause.contains("hcaptcha"),
+            "{cause}"
+        );
+    }
+
+    // A sign-in says which path or mark: the store's accounts host, or its own signed-out mark.
+    let login = snap("https://www.epicgames.com/id/login?redirect=x", "");
+    assert_eq!(
+        guard::cause(&epic, &login).unwrap(),
+        "sign-in path `/login` at https://www.epicgames.com/id/login"
+    );
+    let out = snap(
+        STORE,
+        "<egs-navigation isloggedin=\"false\"></egs-navigation>",
+    );
+    assert_eq!(guard::check(&epic, &out), Some(Halt::SignIn));
+    assert_eq!(
+        guard::cause(&epic, &out).unwrap(),
+        format!("the `signed_out` mark `egs-navigation[isloggedin=false]` on {STORE}")
+    );
+}
+
 #[test]
 fn the_guards_read_the_saved_pages() {
     let epic = snap(
@@ -481,6 +536,9 @@ fn the_guards_read_the_saved_pages() {
         "<html></html>",
     );
     assert_eq!(guard::check(&claim("epic"), &login), Some(Halt::SignIn));
+    // The store's session refresh passes through Epic's accounts host and back.
+    let refresh = Url::parse("https://www.epicgames.com/id/api/login?redirect=x").unwrap();
+    assert!(claim("epic").allows(&refresh));
     let card = snap(
         "https://www.gog.com/en/checkout",
         r#"<html><body><input autocomplete="cc-number"></body></html>"#,
@@ -713,6 +771,7 @@ fn a_needs_you_keeps_the_items_url() {
         outcome: Outcome::NeedsYou {
             why: "Sign in.".into(),
             page: "https://shop.test/login".into(),
+            cause: Some("no `signed_in` mark `#me` on https://shop.test/login".into()),
         },
         handed: false,
     };
@@ -721,6 +780,8 @@ fn a_needs_you_keeps_the_items_url() {
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["url"], "https://shop.test/a");
     assert_eq!(v["page"], "https://shop.test/login");
+    // What the guard matched goes to the audit log, not to the agent.
+    assert!(v.get("cause").is_none(), "{json}");
 }
 
 /// Whatever a step's error carries from the page, the outcome says it in one bounded line.
@@ -828,7 +889,7 @@ fn a_missing_signed_in_mark_counts_once_the_page_settled() {
 async fn signed_out_hands_over_without_a_click() {
     let mut tab = FakeTab::new(&[(GOG_HOME, fixture("gog-home.html"))], |p| p.to_owned());
     match run_gog(&mut tab).await {
-        Outcome::NeedsYou { why, page } => {
+        Outcome::NeedsYou { why, page, .. } => {
             assert!(why.contains("sign in"), "{why}");
             assert_eq!(page, GOG_HOME);
         }
@@ -1476,6 +1537,14 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
     );
     assert!(logged.contains("\"outcome\":\"needs_you\""));
     assert!(logged.contains("\"host\":\"test-host\""));
+    // What stopped it, in the log: GOG's own signed-out mark, on its page.
+    let ended = logged.lines().last().unwrap();
+    let cause: serde_json::Value = serde_json::from_str(ended).unwrap();
+    let cause = cause["cause"].as_str().unwrap_or_default();
+    assert!(
+        cause.contains("mark `") && cause.contains(GOG_HOME),
+        "{ended}"
+    );
 
     // Signed in, the click is logged before it happens, then what came of it.
     std::fs::remove_file(log.path()).unwrap();

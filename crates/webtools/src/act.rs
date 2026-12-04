@@ -208,12 +208,15 @@ impl CdpTab {
     }
 
     async fn read_top(&mut self) -> Result<Snapshot> {
-        let mut s = snapshot(&self.on_top(READ, &Value::Null).await?)?;
-        // An error page. Off the hosts, it is the guard's stop: DevTools still lists the address
-        // it was stopped at, which is what the guards and the user need to see. On them, the
-        // page failed to load, which no step may read as an empty page.
+        let mut s = snapshot(&self.on_top(READ, &read_args()).await?)?;
+        // An error page. The guard's stop, when it made one: the address it stopped, which is
+        // what the guards and the user need to see (DevTools may list none). Else, on the
+        // hosts, the page failed to load, which no step may read as an empty page.
         if s.url.scheme() == "chrome-error" {
-            let at = crate::actions::run::Tab::url(self).await?;
+            let at = match self.page.stopped() {
+                Some(to) => to,
+                None => crate::actions::run::Tab::url(self).await?,
+            };
             if self.scope.allows(at.host_str().unwrap_or_default()) {
                 bail!("{} did not load", guard::short(&at));
             }
@@ -330,7 +333,15 @@ fn snapshot(v: &Value) -> Result<Snapshot> {
         .as_str()
         .and_then(|u| Url::parse(u).ok())
         .context("the page has no URL")?;
-    Ok(Snapshot::new(url, v["html"].as_str().unwrap_or_default()))
+    let challenges = v["challenges"].as_array().map(|a| {
+        (a.iter())
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect()
+    });
+    Ok(Snapshot {
+        challenges,
+        ..Snapshot::new(url, v["html"].as_str().unwrap_or_default())
+    })
 }
 
 /// `at` as the scripts below take it.
@@ -385,18 +396,44 @@ fn refused(v: &Value, at: &Locate<'_>) -> Result<Option<Halt>> {
 
 /// The page or frame as it is: `{url, html}`, with what each open shadow root holds appended as a
 /// `div` of its own, so the guards see it too. A closed shadow root can't be read.
-const READ: &str = r#"() => {
-    const shadows = [];
+const READ: &str = r#"(a) => {
+    const shadows = [], roots = [document];
     const walk = root => {
         for (const e of root.querySelectorAll('*')) {
             if (!e.shadowRoot) continue;
+            roots.push(e.shadowRoot);
             shadows.push('<div data-ssoxy-shadow>' + e.shadowRoot.innerHTML + '</div>');
             walk(e.shadowRoot);
         }
     };
     walk(document);
-    return {url: location.href, html: document.documentElement.outerHTML + shadows.join('')};
+    // A captcha counts only once the user could see it: sites keep one ready, hidden.
+    const shown = e => e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
+        && (r => r.width > 0 && r.height > 0)(e.getBoundingClientRect());
+    const what = e => {
+        const src = e.getAttribute('src');
+        if (src) {
+            try {
+                const u = new URL(src, location.href);
+                return e.localName + ' ' + u.host + u.pathname;
+            } catch {}
+        }
+        return e.localName + (e.id ? '#' + e.id : '')
+            + [...e.classList].slice(0, 2).map(c => '.' + c).join('');
+    };
+    const challenges = roots.flatMap(r => [...r.querySelectorAll(a.challenge)])
+        .filter(shown).map(what);
+    return {
+        url: location.href,
+        html: document.documentElement.outerHTML + shadows.join(''),
+        challenges,
+    };
 }"#;
+
+/// [`READ`]'s argument.
+fn read_args() -> Value {
+    json!({ "challenge": guard::CHALLENGE })
+}
 
 /// The start of every script that acts on an element `a` locates: on one of `a.origins`, the
 /// only element matching `a.css` whose text contains `a.text`, as `e`. With `a.row`, only inside
@@ -510,13 +547,21 @@ impl crate::actions::run::Tab for CdpTab {
     }
 
     async fn url(&mut self) -> Result<Url> {
-        let params = json!({ "targetId": self.target });
-        let info = self
-            .mux
-            .call("Target.getTargetInfo", params, None, COMMAND)
-            .await?;
-        let url = info["targetInfo"]["url"].as_str().unwrap_or_default();
-        Url::parse(url).with_context(|| format!("the page has no URL ({url})"))
+        // A tab mid-navigation lists no address for a moment.
+        let end = tokio::time::Instant::now() + COMMIT;
+        loop {
+            let params = json!({ "targetId": self.target });
+            let info = self
+                .mux
+                .call("Target.getTargetInfo", params, None, COMMAND)
+                .await?;
+            let url = info["targetInfo"]["url"].as_str().unwrap_or_default();
+            if url.is_empty() && tokio::time::Instant::now() < end {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            return Url::parse(url).with_context(|| format!("the page has no URL ({url})"));
+        }
     }
 
     async fn enter_frame(&mut self, css: &str) -> Result<()> {
@@ -577,7 +622,7 @@ impl crate::actions::run::Tab for CdpTab {
             return self.read_top().await;
         };
         let css = f.css.clone();
-        let inside = call(&self.mux, &mut f.doc, READ, &Value::Null).await;
+        let inside = call(&self.mux, &mut f.doc, READ, &read_args()).await;
         let top = self.read_top().await?;
         match inside {
             Ok(v) => {
@@ -682,6 +727,7 @@ mod tests {
                 <iframe id="near" src="/frame"></iframe>
                 <a id="open" href="/next" target="_blank">Open</a>
                 <a id="hand" href="/away">Go to the store</a>
+                <button id="jump" onclick="location.href = '{OTHER}/next'">Sign in</button>
                 <button id="under">Under</button>
                 <button id="buy"><span id="in-buy">Buy</span></button>
                 <label id="lbl" for="place">Confirm</label> <button id="place">Place order</button>
@@ -701,6 +747,21 @@ mod tests {
                 <div style="position: fixed; inset: 0; background: transparent" id="veil" hidden></div>"#
             ),
             "/frame" => r#"<button id="c" onclick="this.textContent='Placed'">Place</button>"#.into(),
+            // Captchas kept ready, none of them showing: as `*.localhost`, their frames load from
+            // the lab server.
+            "/ready" => {
+                let hc = "http://newassets.hcaptcha.com.localhost:18852/captcha/v1/x/static/hcaptcha.html#frame=challenge";
+                let rc = "http://www.recaptcha.localhost:18852/recaptcha/api2";
+                format!(
+                    r#"<div id="hc" style="visibility: hidden; position: absolute; top: -10000px"><iframe src="{hc}"></iframe></div>
+                    <div style="opacity: 0"><iframe src="{hc}"></iframe></div>
+                    <iframe style="display: none" src="{hc}"></iframe>
+                    <iframe style="width: 0; height: 0; border: 0" src="{hc}"></iframe>
+                    <iframe src="{rc}/anchor?k=x&size=invisible"></iframe>
+                    <div style="visibility: hidden"><iframe src="{rc}/bframe?k=x"></iframe></div>
+                    <button class="g-recaptcha" data-sitekey="x">Submit</button>"#
+                )
+            }
             "/fake" => r#"<p>real</p><script>
                 Object.defineProperty(Element.prototype, 'outerHTML', {get() { return '<html>fake</html>' }});
                 document.querySelectorAll = () => [];</script>"#
@@ -903,6 +964,24 @@ mod tests {
         assert_eq!(tab.click(&at(&t_c), pass, false).await.unwrap(), None);
         assert!(tab.read().await.unwrap().html.contains("Placed"));
 
+        // Captchas a page keeps hidden, an invisible reCAPTCHA and its button: none counts.
+        // Once one shows, it does, as its tag and frame address.
+        let ready = tab
+            .goto(&Url::parse(&format!("{MAIN}/ready")).unwrap())
+            .await
+            .unwrap();
+        assert!(ready.html.contains("hcaptcha.com"), "{}", ready.html);
+        assert_eq!(ready.challenges, Some(vec![]));
+        tab.top_eval(
+            "Object.assign(document.querySelector('#hc').style, {visibility: 'visible', top: '0'})",
+        )
+        .await;
+        let shown = tab.read().await.unwrap().challenges.unwrap();
+        assert_eq!(
+            shown,
+            ["iframe newassets.hcaptcha.com.localhost:18852/captcha/v1/x/static/hcaptcha.html"]
+        );
+
         // A page that fakes its DOM functions: ssoxy's world reads the real page.
         let fake = tab
             .goto(&Url::parse(&format!("{MAIN}/fake")).unwrap())
@@ -925,6 +1004,15 @@ mod tests {
         assert_eq!(tab.click(&at(&hand), pass, false).await.unwrap(), None);
         tokio::time::sleep(Duration::from_secs(1)).await;
         // Stopped: an error page, read as the address it was stopped at, with nothing on it.
+        let stayed = tab.read().await.unwrap();
+        assert_eq!(stayed.url.as_str(), format!("{OTHER}/next"));
+        assert!(stayed.html.is_empty(), "{}", stayed.html);
+
+        // A page's own script sending it off the hosts: stopped, and read the same way.
+        let jump = target("#jump");
+        tab.goto(&home).await.unwrap();
+        assert_eq!(tab.click(&at(&jump), pass, false).await.unwrap(), None);
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let stayed = tab.read().await.unwrap();
         assert_eq!(stayed.url.as_str(), format!("{OTHER}/next"));
         assert!(stayed.html.is_empty(), "{}", stayed.html);

@@ -19,6 +19,9 @@ pub struct Snapshot {
     pub html: String,
     /// The tab's top page, when the document read is a frame in it.
     pub top: Option<Box<Snapshot>>,
+    /// The [`CHALLENGE`] matches the browser saw rendered, each as its tag and its frame's
+    /// address or its classes. `None` when nothing judged that: the HTML is matched instead.
+    pub challenges: Option<Vec<String>>,
 }
 
 impl Snapshot {
@@ -27,6 +30,7 @@ impl Snapshot {
             url,
             html: html.into(),
             top: None,
+            challenges: None,
         }
     }
 }
@@ -150,12 +154,17 @@ pub fn short(url: &Url) -> String {
 
 /// A captcha or bot check on the page: the challenge's frame or widget, not a script that a site
 /// may load on every page in case it needs one. reCAPTCHA, hCaptcha, Cloudflare Turnstile and its
-/// challenge page, PerimeterX, DataDome, Arkose, Amazon.
-const CHALLENGE: &str = "iframe[src*='recaptcha'], iframe[src*='hcaptcha.com'], \
-                         iframe[src*='challenges.cloudflare.com'], \
-                         iframe[src*='captcha-delivery.com'], iframe[src*='arkoselabs.com'], \
-                         .g-recaptcha, .h-captcha, .cf-turnstile, #challenge-form, \
-                         #challenge-stage, #px-captcha, form[action*='validateCaptcha']";
+/// challenge page, PerimeterX, DataDome, Arkose, Amazon. A browser counts a match only while it
+/// is rendered: sites keep a captcha's frames in the page, hidden, until they need one. An
+/// invisible reCAPTCHA (`size=invisible`, a `.g-recaptcha` submit button) or hCaptcha
+/// (`checkbox-invisible`, an `.h-captcha` button) is no challenge until its challenge frame shows.
+pub(crate) const CHALLENGE: &str = "iframe[src*='recaptcha'][src*='bframe'], \
+                                    iframe[src*='recaptcha'][src*='anchor']:not([src*='size=invisible']), \
+                                    iframe[src*='hcaptcha.com']:not([src*='checkbox-invisible']), \
+                                    iframe[src*='challenges.cloudflare.com'], \
+                                    iframe[src*='captcha-delivery.com'], iframe[src*='arkoselabs.com'], \
+                                    .cf-turnstile, #challenge-form, #challenge-stage, #px-captcha, \
+                                    form[action*='validateCaptcha']";
 
 const CHALLENGE_TITLE: &[&str] = &["just a moment", "attention required", "robot check"];
 const CHALLENGE_PATH: &[&str] = &["/sorry/", "/captcha", "/challenge"];
@@ -299,6 +308,23 @@ pub fn check(action: &Action, page: &Snapshot) -> Option<Halt> {
 
 /// [`check`] on a page already parsed. Inside a frame, both the frame and the top page.
 pub fn check_in(action: &Action, p: &Parsed) -> Option<Halt> {
+    judge(action, p, false).map(|(h, _)| h)
+}
+
+/// [`check`], for a page that has had its time to draw itself: right before a click, once a
+/// wait runs out, while the user is asked. A recipe's `signed_in` mark that still isn't there
+/// then means the user is signed out.
+pub fn settled(action: &Action, page: &Snapshot) -> Option<Halt> {
+    judge(action, &Parsed::new(page), true).map(|(h, _)| h)
+}
+
+/// What made [`check`] or [`settled`] stop at `page`, for the audit log: the element, path or
+/// title, and the page or frame it was on.
+pub fn cause(action: &Action, page: &Snapshot) -> Option<String> {
+    judge(action, &Parsed::new(page), true).map(|(_, why)| why)
+}
+
+fn judge(action: &Action, p: &Parsed, settled: bool) -> Option<(Halt, String)> {
     if let Some(h) = p
         .all()
         .find_map(|(page, doc)| where_it_is(action, page, doc))
@@ -306,53 +332,60 @@ pub fn check_in(action: &Action, p: &Parsed) -> Option<Halt> {
         return Some(h);
     }
     // A `signed_in` mark that isn't there yet proves nothing: a page's script may draw it after
-    // the load. [`settled`] judges it once the page has had its time.
+    // the load. Only once the page has had its time ([`settled`]) does its absence count.
     let root = p.main().select("html");
-    if (action.signed_out.as_ref()).is_some_and(|t| matches(&root, t) > 0) {
-        return Some(Halt::SignIn);
+    let shown = |t: &Target| matches(&root, t) > 0;
+    let mark = match (&action.signed_out, &action.signed_in) {
+        (Some(t), _) if shown(t) => Some(format!("the `signed_out` mark `{}`", t.css)),
+        (_, Some(t)) if settled && !shown(t) => Some(format!("no `signed_in` mark `{}`", t.css)),
+        _ => None,
+    };
+    if let Some(mark) = mark {
+        let at = short(&p.top.as_ref().map_or(p.page, |(t, _)| *t).url);
+        return Some((Halt::SignIn, format!("{mark} on {at}")));
     }
     p.all()
         .find_map(|(page, doc)| what_it_shows(action, page, doc))
+        .map(|h| (h, format!("on {}", short(&p.page.url))))
 }
 
-/// [`check`], for a page that has had its time to draw itself: right before a click, once a
-/// wait runs out, while the user is asked. A recipe's `signed_in` mark that still isn't there
-/// then means the user is signed out.
-pub fn settled(action: &Action, page: &Snapshot) -> Option<Halt> {
-    let p = Parsed::new(page);
-    check_in(action, &p).or_else(|| {
-        (crate::actions::list::signed_in(action, p.main()) == Some(false)).then_some(Halt::SignIn)
-    })
-}
-
-/// A payment provider, another site, a captcha, a sign-in page.
-fn where_it_is(action: &Action, page: &Snapshot, doc: &Document) -> Option<Halt> {
+/// A payment provider, another site, a captcha, a sign-in page, with what showed it.
+fn where_it_is(action: &Action, page: &Snapshot, doc: &Document) -> Option<(Halt, String)> {
     let path = page.url.path().to_ascii_lowercase();
+    let at = short(&page.url);
     if payment_host(&page.url) {
-        return Some(Halt::Payment(format!(
-            "a payment page ({})",
-            page.url.host_str().unwrap_or_default()
-        )));
+        let host = page.url.host_str().unwrap_or_default();
+        return Some((Halt::Payment(format!("a payment page ({host})")), at));
     }
+    let signin = SIGNIN_PATH.iter().find(|p| path.contains(*p));
     if !action.allows(&page.url) {
         // A store's own sign-in, on its accounts domain, is still a sign-in.
-        return Some(if SIGNIN_PATH.iter().any(|p| path.contains(p)) {
-            Halt::SignIn
-        } else {
-            Halt::Offsite
+        return Some(match signin {
+            Some(p) => (Halt::SignIn, format!("sign-in path `{p}` at {at}")),
+            None => (Halt::Offsite, at),
         });
     }
     let title = squash(&doc.select("title").text()).to_ascii_lowercase();
-    if CHALLENGE_PATH.iter().any(|p| path.contains(p))
-        || CHALLENGE_TITLE.iter().any(|t| title.contains(t))
-        || doc.select(CHALLENGE).exists()
-    {
-        return Some(Halt::Challenge);
+    let challenge = match (
+        CHALLENGE_PATH.iter().find(|p| path.contains(*p)),
+        &page.challenges,
+    ) {
+        (Some(p), _) => Some(format!("path `{p}`")),
+        _ if CHALLENGE_TITLE.iter().any(|t| title.contains(t)) => Some(format!("title {title:?}")),
+        (None, Some(seen)) => seen.first().cloned(),
+        (None, None) => doc.select(CHALLENGE).nodes().first().map(|n| {
+            let src = n.attr("src").and_then(|s| page.url.join(&s).ok());
+            let what = src.map_or_else(
+                || n.attr("class").map(|c| format!(".{c}")).unwrap_or_default(),
+                |u| format!(" {}{}", u.host_str().unwrap_or_default(), u.path()),
+            );
+            format!("{}{what}", n.node_name().unwrap_or_default())
+        }),
+    };
+    if let Some(what) = challenge {
+        return Some((Halt::Challenge, format!("{what} on {at}")));
     }
-    SIGNIN_PATH
-        .iter()
-        .any(|p| path.contains(p))
-        .then_some(Halt::SignIn)
+    signin.map(|p| (Halt::SignIn, format!("sign-in path `{p}` at {at}")))
 }
 
 /// What only the user may deal with, and signs of money.
