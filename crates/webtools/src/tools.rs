@@ -761,7 +761,20 @@ impl<B: Browse> Web<B> {
                         Some(why) => format!("{e:#} {why}"),
                         None => format!("{e:#}"),
                     };
-                    failed.push((via, text));
+                    // The same browser again, now with the user's session: one entry for both.
+                    match failed.last_mut() {
+                        Some((v, first)) if *v == via && *first == text => {
+                            *first += " The same happened also with the user's session from \
+                                       their browser."
+                        }
+                        Some((v, first)) if *v == via => {
+                            *first = format!(
+                                "{first} Then, also with the user's session from their \
+                                 browser: {text}"
+                            )
+                        }
+                        _ => failed.push((via, text)),
+                    }
                     refused = Some(e);
                 }
             }
@@ -2384,6 +2397,24 @@ pub(crate) mod tests {
             loads(&w),
             [(host.clone(), Via::Dedicated), (host, Via::Dedicated)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_again_with_the_users_session_is_said_once() {
+        let mut refused = Page::from_html("https://lista.mercadolivre.com.br/ssd", "");
+        refused.status = 403;
+        let fake = Fake {
+            pages: [("lista.mercadolivre.com.br", refused)].into(),
+            unreachable: Some(OFF.into()),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake).with_cookies(Arc::new(Session));
+        let ml = ["mercadolivre".to_owned()];
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        assert_eq!(loads(&w).len(), 2);
+        let e = got.stores[0].error.clone().unwrap();
+        assert_eq!(e.matches("refused the request").count(), 1, "{e}");
+        assert!(e.contains("also with the user's session"), "{e}");
     }
 
     /// Google shows a captcha in the user's browser, twice more while they answer it, then the
