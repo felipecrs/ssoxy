@@ -331,11 +331,11 @@ fn sends_what_a_normal_firefox_tab_sends_while_firefox_runs() {
     assert!(after.unwrap().contains(&"keep".to_owned()));
 }
 
-/// `serve`'s sign-in page in Firefox, signed in: Allow sends the host its code. The browser crate
-/// has the same test for Chrome; the form's POST must pass the page's Origin check in both.
+/// `serve`'s sign-in page in a Firefox tab, signed in: Allow sends the host its code. The browser
+/// crate has the same test for Chrome; the form's POST must pass the page's Origin check in both.
 #[test]
 #[ignore = "needs Firefox; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
-fn serve_s_allow_button_sends_the_host_its_code_from_firefox() {
+fn serve_s_allow_button_works_in_a_firefox_tab() {
     let Some(exe) = firefox() else { return };
     let up = common::start();
     let (redirect, arrived) = common::redirect_listener();
