@@ -48,8 +48,10 @@
           ],
           "signed_in": ".nav-header-user-myml",
           // The coupons on the landing page. A coupon has no page of its own, so the steps act
-          // inside its card. The cards carry no id: a coupon is known by its title, stable
-          // across states, and cards titled alike are one item, acted on in the first of them.
+          // inside its card. The cards carry no id, and two coupons can share a title ("8% OFF
+          // INTERNACIONAL" on products and on electronics, 2026-12-04): a coupon is known by its
+          // title and its first subtitle, what it applies to, both stable across states. Cards
+          // alike in both are one item, acted on in the first of them.
           "list": {
             "page": {
               "url": "https://www.mercadolivre.com.br/cupons",
@@ -57,12 +59,12 @@
               "each": ".coupon-card",
               "fields": {
                 "id": {
-                  "css": ".title",
-                  "attr": "title"
+                  "css": ".title > span:first-child, .subtitles > .subtitle:first-child",
+                  "join": " · "
                 },
                 "title": {
-                  "css": ".title",
-                  "attr": "title"
+                  "css": ".title > span:first-child, .subtitles > .subtitle:first-child",
+                  "join": " · "
                 }
               },
               // A screen reader's line for the card: "Cupom 10% OFF ..." until it is active.

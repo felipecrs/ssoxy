@@ -112,7 +112,8 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   show alike runs nothing. A message names a page by its whole origin and a cut path, never
   its query, so a long host can't push its real domain out of view.
 - **`list` is optional.** With one, the action runs on the items the list finds: a page (CSS
-  fields) or a public JSON endpoint (JSON pointers, with `when` conditions such as "the price is
+  fields, each the first element it matches, or with `join` every one, joined) or a public JSON
+  endpoint (JSON pointers, with `when` conditions such as "the price is
   0 and the end date is in the future"). Each item has an id, a title, a URL (left out when it is
   the id), an end date, notes (the site's own words about what acting implies) and a **state**:
   `open`, or a name the recipe gives (`done`, `no_cashback`) from its `states` mapping. Without a list the action runs once.
@@ -388,8 +389,10 @@ in at a sign-in wall as for any read.
     (`in_item`). Only a card's "Aplicar cupom" button is clicked, never "Conferir" (an active
     coupon's products), "Inserir código" or a store's follow button, and a coupon counts as
     active once the page, loaded again, says "ativado" in its card. Mercado Livre then applies
-    it by itself at checkout. Cards carry no id, so a coupon is known by its title; cards
-    titled alike are one item, activated in the first of them. The page shows about 80 cards
+    it by itself at checkout. Cards carry no id, and two coupons can share a title ("8% OFF
+    INTERNACIONAL" for products and for electronics), so a coupon is known by its title and its
+    first subtitle, what it applies to (`join`); cards alike in both are one item, activated in
+    the first of them. The page shows about 80 cards
     and a list keeps 50, so the rest wait for a later run, within the daily limit like any
     action. Its aria-labels read "Aplicar cupom 20 reais OFF", so the purchase check takes an
     amount followed by "OFF" or "de desconto" as a discount, not a price.

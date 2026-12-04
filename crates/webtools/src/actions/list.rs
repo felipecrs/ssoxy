@@ -235,15 +235,25 @@ pub fn one_line(s: &str) -> String {
 }
 
 fn read(node: &NodeRef, f: &Field, base: &Url) -> Option<String> {
-    let (css, attr, strip) = match f {
-        Field::Text(css) => (Some(css.as_str()), None, None),
-        Field::Full { css, attr, strip } => (css.as_deref(), attr.as_deref(), strip.as_deref()),
+    let (css, attr, strip, join) = match f {
+        Field::Text(css) => (Some(css.as_str()), None, None, None),
+        Field::Full {
+            css,
+            attr,
+            strip,
+            join,
+        } => (
+            css.as_deref(),
+            attr.as_deref(),
+            strip.as_deref(),
+            join.as_deref(),
+        ),
     };
     let found: Vec<NodeRef> = match css {
         None => vec![*node],
         Some(css) => Selection::from(*node).select(css).nodes().to_vec(),
     };
-    found.iter().find_map(|n| {
+    let mut values = found.iter().filter_map(|n| {
         let v = match attr {
             Some(a) => {
                 let v = n.attr(a)?.trim().to_owned();
@@ -259,7 +269,11 @@ fn read(node: &NodeRef, f: &Field, base: &Url) -> Option<String> {
             .map_or(v.as_str(), |s| v.strip_suffix(s).unwrap_or(&v))
             .trim();
         (!v.is_empty()).then(|| v.to_owned())
-    })
+    });
+    match join {
+        None => values.next(),
+        Some(j) => Some(values.collect::<Vec<_>>().join(j)).filter(|v| !v.is_empty()),
+    }
 }
 
 /// Text with runs of whitespace collapsed to one space.

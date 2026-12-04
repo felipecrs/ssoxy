@@ -173,6 +173,10 @@ pub enum Field {
         /// Words to cut from the end, like " giveaway" after GOG's game names.
         #[serde(default)]
         strip: Option<String>,
+        /// Read every element `css` matches, in page order, and join their values with this:
+        /// for an id no one element holds, like a coupon's title and what it applies to.
+        #[serde(default)]
+        join: Option<String>,
     },
 }
 
@@ -359,6 +363,13 @@ impl Action {
                         .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_')),
                 "state {n:?} must be lowercase letters, digits and _"
             );
+        }
+        if let Some(List::Page(p)) = &self.list {
+            for f in p.fields.values() {
+                if let Field::Full { join: Some(j), .. } = f {
+                    line("a field's `join`", j, 20)?;
+                }
+            }
         }
         ensure!(!self.steps.is_empty(), "an action needs steps");
         for w in &self.needs_you {

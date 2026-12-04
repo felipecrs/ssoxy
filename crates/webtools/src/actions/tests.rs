@@ -954,7 +954,7 @@ fn coupons() -> Action {
 }
 
 /// The owner's signed-in coupons page on 2026-12-04, cut to four cards: one to activate, one
-/// active, and two titled alike.
+/// active, and two titled alike, for different products.
 fn ml_page() -> String {
     fixture("mercadolivre-cupons.html")
 }
@@ -964,13 +964,21 @@ fn ml_item(title: &str) -> Item {
     got.items.into_iter().find(|i| i.title == title).unwrap()
 }
 
-/// The page once the first card titled `title` is active, as an active card shows on it.
-fn ml_activated(page: &str, title: &str) -> String {
-    let at = page.find(&format!("title=\"{title}\"")).unwrap();
-    let start = page[..at].rfind("<div class=\"coupon-card").unwrap();
-    let end = page[at..]
-        .find("<div class=\"coupon-card")
-        .map_or(page.len(), |e| at + e);
+/// The page once the card of the coupon `item` (its title, " · ", what it applies to) is active,
+/// as an active card shows on it.
+fn ml_activated(page: &str, item: &str) -> String {
+    let (title, scope) = item.split_once(" · ").unwrap();
+    let cards: Vec<usize> = page
+        .match_indices("<div class=\"coupon-card")
+        .map(|(i, _)| i)
+        .collect();
+    let (start, end) = (0..cards.len())
+        .map(|n| (cards[n], cards.get(n + 1).copied().unwrap_or(page.len())))
+        .find(|(s, e)| {
+            let c = &page[*s..*e];
+            c.contains(&format!("title=\"{title}\"")) && c.contains(&format!(">{scope}<"))
+        })
+        .unwrap();
     let card = page[start..end]
         .replace(
             &format!(">Cupom {title}<"),
@@ -1001,11 +1009,20 @@ fn mercadolivre_lists_its_coupons_once_each() {
     assert_eq!(
         seen,
         [
-            ("10% OFF Itens de construção", "open"),
-            ("5% OFF Seguidor", "done"),
-            ("8% OFF INTERNACIONAL", "open"),
+            (
+                "10% OFF Itens de construção · Em produtos selecionados",
+                "open"
+            ),
+            ("5% OFF Seguidor · Em produtos de Loja Exemplo", "done"),
+            ("8% OFF INTERNACIONAL · Em produtos internacionais", "open"),
+            (
+                "8% OFF INTERNACIONAL · Em eletrônicos internacionais",
+                "open"
+            ),
         ]
     );
+    // The id is what the list reads, and what a run finds the card by again.
+    assert!(got.items.iter().all(|i| i.id == i.title));
     let out = ml_page().replace("nav-header-user-myml", "nav-header-guest");
     assert_eq!(listed(&coupons(), ML_CUPONS, &out).signed_in, Some(false));
 }
@@ -1014,9 +1031,9 @@ fn mercadolivre_lists_its_coupons_once_each() {
 /// card, and the coupon is active once the page, loaded again, says so in that card.
 #[tokio::test(start_paused = true)]
 async fn a_coupon_is_activated_in_its_own_card() {
-    let title = "10% OFF Itens de construção";
+    let title = "10% OFF Itens de construção · Em produtos selecionados";
     let mut tab = FakeTab::new(&[(ML_CUPONS, ml_page())], |p| {
-        ml_activated(p, "10% OFF Itens de construção")
+        ml_activated(p, "10% OFF Itens de construção · Em produtos selecionados")
     });
     let out = run_ml(&mut tab, &ml_item(title)).await;
     assert_eq!(
@@ -1038,24 +1055,30 @@ async fn a_coupon_is_activated_in_its_own_card() {
     assert_eq!(tab.clicks.len(), 1);
 }
 
-/// Cards titled alike are one item, activated in the first of them.
+/// Two coupons titled alike, for different products, are two items, each activated in its own
+/// card: the second one too.
 #[tokio::test(start_paused = true)]
-async fn coupons_titled_alike_are_activated_in_the_first_card() {
+async fn coupons_titled_alike_are_each_activated_in_their_own_card() {
+    let second = "8% OFF INTERNACIONAL · Em eletrônicos internacionais";
     let mut tab = FakeTab::new(&[(ML_CUPONS, ml_page())], |p| {
-        ml_activated(p, "8% OFF INTERNACIONAL")
+        ml_activated(p, "8% OFF INTERNACIONAL · Em eletrônicos internacionais")
     });
-    let out = run_ml(&mut tab, &ml_item("8% OFF INTERNACIONAL")).await;
+    let out = run_ml(&mut tab, &ml_item(second)).await;
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
     let after = &tab.pages[ML_CUPONS];
-    assert!(after.contains("Aplicar cupom 8 por cento OFF INTERNACIONAL Em eletrônicos"));
-    assert!(!after.contains("Aplicar cupom 8 por cento OFF INTERNACIONAL Em produtos"));
+    assert!(!after.contains("Aplicar cupom 8 por cento OFF INTERNACIONAL Em eletrônicos"));
+    assert!(after.contains("Aplicar cupom 8 por cento OFF INTERNACIONAL Em produtos"));
 }
 
 /// An active coupon's card offers "Conferir" (its products): never clicked.
 #[tokio::test(start_paused = true)]
 async fn an_active_coupon_is_done_without_a_click() {
     let mut tab = FakeTab::new(&[(ML_CUPONS, ml_page())], |p| p.to_owned());
-    let out = run_ml(&mut tab, &ml_item("5% OFF Seguidor")).await;
+    let out = run_ml(
+        &mut tab,
+        &ml_item("5% OFF Seguidor · Em produtos de Loja Exemplo"),
+    )
+    .await;
     assert!(
         matches!(&out, Outcome::Done { detail } if detail.contains("already")),
         "{out:?}"
@@ -1066,7 +1089,7 @@ async fn an_active_coupon_is_done_without_a_click() {
 /// A coupon no longer on the page: nothing else is clicked in its place.
 #[tokio::test(start_paused = true)]
 async fn a_coupon_gone_from_the_page_is_not_clicked() {
-    let item = ml_item("10% OFF Itens de construção");
+    let item = ml_item("10% OFF Itens de construção · Em produtos selecionados");
     let page = ml_page().replace("10% OFF Itens de construção", "12% OFF Outra coisa");
     let mut tab = FakeTab::new(&[(ML_CUPONS, page)], |p| p.to_owned());
     let out = run_ml(&mut tab, &item).await;
