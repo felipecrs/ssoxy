@@ -47,7 +47,7 @@ No account was signed in, nothing was claimed and no cashback was activated.
 | Epic | `store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions` (plain GET) | 200, 45 KB of JSON: 12 offers, one free now (Strange Antiquities, R$0 from R$46.99, until 2026-12-10). TerraScape also has a current promotion, at 70% off: "free" has to mean a price of 0, not "on promotion" |
 | Epic | `store.epicgames.com/en-US/free-games`, `/p/<slug>` | Cloudflare's "Just a moment..." both times: the store turns away a browser marked as automated |
 | GOG | `www.gog.com/en/` | The giveaway banner (`selenium-id="giveawaySection"`): Overclocked: A History of Violence, 33 h left, "Add to library". The text under the button: clicking it agrees to marketing email from GOG and its partners |
-| IndieGala | `freebies.indiegala.com`, a product page | 9 free games. Signed out, "ADD TO LIBRARY" only sends you to sign in (`loginRedirectAnchor`). Signed in (the owner's browser, 2026-12-04), the page has no claim button at all: an icon links to the library, and the text says the game is in its "Showcase" section. There is nothing to claim, so IndieGala has no built-in action |
+| IndieGala | `freebies.indiegala.com`, a product page | 9 free games. Signed out, "ADD TO LIBRARY" only sends you to sign in (`loginRedirectAnchor`). Signed in (the owner's browser, 2026-12-04), the page has no claim button at all: an icon links to the library, and the text says the game is in its "Showcase" section. There is nothing to claim, so IndieGala's built-in action is its daily Wheel of Fortune instead |
 | Prime Gaming | `gaming.amazon.com/home` | Redirects to `luna.amazon.com/claims/home`: Prime Gaming is now Amazon Luna. 11 games (`data-a-target="FGWPOffer"`); a game delivered on Epic says "Link your Epic Games Store account to get this game" |
 | Méliuz | `www.meliuz.com.br/desconto/cupom-magazine-luiza`, `.../cupom-desconto-amazon`, `.../cupom-aliexpress` | Each store's page has one hero section with `data-has-cashback` and a button "Ativar até 10% de cashback" whose `data-redirect-url` is `meliuz.com.br/redirecionar2/oferta/<id>`: activating means following Méliuz's redirect to the store. Amazon shows `data-has-cashback="false"`. Every page also holds a hidden sign-up form with a password field |
 
@@ -382,6 +382,12 @@ in at a sign-in wall as for any read.
     and a list keeps 50, so the rest wait for a later run, within the daily limit like any
     action. Its aria-labels read "Aplicar cupom 20 reais OFF", so the purchase check takes an
     amount followed by "OFF" or "de desconto" as a discount, not a price.
+  - **IndieGala**: spin the daily Wheel of Fortune. Its free games need no claim (above), but
+    the wheel is free once a day: its one button sends `POST /ajax/fortune-wheel-redeem` with
+    nothing in it, and IndieGala picks the prize. The account menu shows whether a spin is due
+    (a "Wheel of Fortune ready!" link) once the page's script has the user's data, so the list
+    reads that entry and `actions check` can say when a spin is due. A due wheel opens by itself;
+    one the user closed unspun today stays closed, and the run then fails with nothing clicked.
   - **Méliuz**: activate cashback at a store, an action that isn't a claim and takes a param.
     It shows that the language covers more than free games: a param, a state the recipe names
     and a hand-off to another site. Tests use saved pages only: ssoxy's tests never activate

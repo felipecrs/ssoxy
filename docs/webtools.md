@@ -178,7 +178,8 @@ ssoxy-webtools cashback "Magazine Luiza"
 
 An action is one thing ssoxy can do for you on one site, written as data in the site's catalog
 entry. Built in: claim the free games on Epic, GOG and Luna (Prime Gaming), turn on
-Méliuz cashback at a store, and activate Mercado Livre's coupons. Why it works this way is in
+Méliuz cashback at a store, activate Mercado Livre's coupons, and spin IndieGala's daily
+Wheel of Fortune. Why it works this way is in
 [ADR 0019](adr/0019-agent-actions.md).
 
 The agent finds what it can do with `list_actions`, then asks for a run with `run_action`. ssoxy

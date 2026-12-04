@@ -1017,6 +1017,7 @@ pub(crate) mod tests {
                 "mercadolivre/activate_coupons",
                 "epic/claim_free_games",
                 "gog/claim_free_games",
+                "indiegala/spin_wheel",
                 "luna/claim_free_games",
                 "meliuz/activate_cashback"
             ]

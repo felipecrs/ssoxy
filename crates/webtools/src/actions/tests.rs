@@ -132,7 +132,10 @@ fn params(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 #[test]
 fn every_builtin_recipe_is_valid() {
     let ids: Vec<String> = builtin().into_iter().map(|s| s.id).collect();
-    assert_eq!(ids, ["mercadolivre", "epic", "gog", "luna", "meliuz"]);
+    assert_eq!(
+        ids,
+        ["mercadolivre", "epic", "gog", "indiegala", "luna", "meliuz"]
+    );
 }
 
 /// A title from the site that tries to add a line of ssoxy's own to the user's confirmation,
@@ -807,6 +810,20 @@ async fn a_claimed_gog_game_is_done() {
     assert!(tab.clicks.is_empty());
 }
 
+/// A `signed_out` mark stops a run as soon as it shows; a missing `signed_in` mark only once
+/// the page has had its time, since a page's script may draw it after the load.
+#[test]
+fn a_missing_signed_in_mark_counts_once_the_page_settled() {
+    let a = wheel();
+    let bare = snap(IG_SHOWCASE, "<html><body>Showcase</body></html>");
+    assert_eq!(guard::check(&a, &bare), None);
+    assert_eq!(guard::settled(&a, &bare), Some(Halt::SignIn));
+    let drawn = snap(IG_SHOWCASE, &ig_page(false, false));
+    assert_eq!(guard::settled(&a, &drawn), None);
+    let gog = snap(GOG_HOME, &fixture("gog-home.html"));
+    assert_eq!(guard::check(&claim("gog"), &gog), Some(Halt::SignIn));
+}
+
 #[tokio::test(start_paused = true)]
 async fn signed_out_hands_over_without_a_click() {
     let mut tab = FakeTab::new(&[(GOG_HOME, fixture("gog-home.html"))], |p| p.to_owned());
@@ -968,6 +985,113 @@ async fn a_coupon_gone_from_the_page_is_not_clicked() {
         matches!(&out, Outcome::Failed { why } if why.contains("no longer on")),
         "{out:?}"
     );
+    assert!(tab.clicks.is_empty());
+}
+
+const IG_SHOWCASE: &str = "https://www.indiegala.com/showcase";
+const IG_SPIN: &str = ".popup-time-prize:not(.display-none-important) .fortune-wheel-outer button";
+
+fn wheel() -> Action {
+    action("indiegala", "spin_wheel")
+}
+
+/// IndieGala's page once its script has the user's data, as the owner's signed-in page and
+/// IndieGala's public scripts showed on 2026-12-04: the menu's wheel entry, and, while a spin is
+/// due, the wheel's popup (open, unless `open` is false: it was closed unspun today). The
+/// popup's inner markup is synthetic, from the selectors the scripts use.
+fn ig_page(due: bool, open: bool) -> String {
+    let entry = match due {
+        true => {
+            r##"<a href="#"><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune ready!</a><span class="display-none"><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune</span>"##
+        }
+        false => r#"<span><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune</span>"#,
+    };
+    let popup = match (due, open) {
+        (false, _) => "",
+        (true, true) => r#"<div class="popup-time-prize">"#,
+        (true, false) => r#"<div class="popup-time-prize display-none-important">"#,
+    };
+    let wheel = match due {
+        true => {
+            r#"<div class="fortune-wheel-cont"><div class="fortune-wheel-outer"><ul class="fortune-wheel"><li><span>50<br><span>GalaSilver</span></span></li><li><span>10%<br><span>coupon</span></span></li></ul><button>Spin</button></div><div class="fortune-wheel-results display-none opacity-0"><h4><span>You won</span><span></span></h4><p></p><button>Close</button></div><button class="fortune-wheel-dismiss">Not now</button></div></div>"#
+        }
+        false => "",
+    };
+    format!(
+        r#"<html><body><div class="right header-top-user"><ul><li><a class="logout bg-gradient-red" href="/library">My library</a></li><li class="menu-fortune-wheel">{entry}</li><li><a class="logout bg-gradient-grey" href="/logout">Logout</a></li></ul></div>
+        <div class="main-container-fixed-bg">Showcase</div>{popup}{wheel}</body></html>"#
+    )
+}
+
+/// What IndieGala's script does once the wheel stops: the prize shows and the link goes.
+fn ig_spun(page: &str) -> String {
+    page.replace(
+        r##"<a href="#"><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune ready!</a><span class="display-none">"##,
+        "<span>",
+    )
+    .replace(
+        r#"<div class="fortune-wheel-results display-none opacity-0"><h4><span>You won</span><span></span>"#,
+        r#"<div class="fortune-wheel-results"><h4><span>You won</span><span>50 GalaSilver</span>"#,
+    )
+}
+
+async fn run_wheel(tab: &mut FakeTab) -> Outcome {
+    let (a, p) = (wheel(), no_params());
+    let item = listed(&a, IG_SHOWCASE, &ig_page(true, true))
+        .items
+        .remove(0);
+    run::run(&job("IndieGala", &a, &p, true), &item, tab, &log_ok).await
+}
+
+#[test]
+fn indiegala_lists_its_wheel_while_a_spin_is_due() {
+    let due = listed(&wheel(), IG_SHOWCASE, &ig_page(true, true));
+    assert_eq!(due.items.len(), 1);
+    assert_eq!(
+        (due.items[0].title.as_str(), due.items[0].state.as_str()),
+        ("Wheel of Fortune", "open")
+    );
+    let spun = listed(&wheel(), IG_SHOWCASE, &ig_page(false, false));
+    assert_eq!(spun.items[0].state, "done");
+    assert_eq!(spun.items[0].id, due.items[0].id);
+}
+
+/// One click on the open wheel's own button; the menu, loaded again, has no spin left.
+#[tokio::test(start_paused = true)]
+async fn indiegala_spins_its_wheel_once() {
+    let mut tab = FakeTab::new(&[(IG_SHOWCASE, ig_page(true, true))], ig_spun);
+    let out = run_wheel(&mut tab).await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            detail: "done".into()
+        }
+    );
+    assert_eq!(tab.clicks, [IG_SPIN]);
+    let out = run_wheel(&mut tab).await;
+    assert!(matches!(out, Outcome::Done { detail } if detail.contains("already")));
+    assert_eq!(tab.clicks.len(), 1);
+}
+
+/// Signed out, IndieGala's page keeps its "Login" menu, the same page a signed-in user gets
+/// before its script runs: the run says to sign in once its wait runs out, and clicks nothing.
+#[tokio::test(start_paused = true)]
+async fn a_signed_out_wheel_asks_to_sign_in_after_the_wait() {
+    let out = r#"<html><body><li class="main-menu-link" id="main-menu-user"><div class="not-logged"><a href="/login"><span>LOGIN</span></a></div></li></body></html>"#;
+    let mut tab = FakeTab::new(&[(IG_SHOWCASE, out.to_owned())], ig_spun);
+    match run_wheel(&mut tab).await {
+        Outcome::NeedsYou { why, .. } => assert!(why.contains("sign in"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(tab.clicks.is_empty());
+}
+
+/// A wheel closed unspun today stays closed: the run waits for it and clicks nothing.
+#[tokio::test(start_paused = true)]
+async fn a_closed_wheel_is_not_clicked() {
+    let mut tab = FakeTab::new(&[(IG_SHOWCASE, ig_page(true, false))], ig_spun);
+    let out = run_wheel(&mut tab).await;
+    assert!(matches!(out, Outcome::Failed { .. }), "{out:?}");
     assert!(tab.clicks.is_empty());
 }
 
