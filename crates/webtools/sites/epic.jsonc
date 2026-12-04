@@ -88,9 +88,14 @@
             // The page's classes are hashed and carry no test id: the main button ("Get", "In
             // Library", "Requires Base Game") is the buy button in the sidebar, whose other
             // buttons (an icon-only "Add to Cart", Wishlist, Share, Report) don't read "get".
-            // The editions further down have buttons of their own, outside the sidebar.
+            // The editions further down have buttons of their own, outside the sidebar. The button
+            // shows before its text: wait for one of the texts the next steps read.
             {
-              "wait": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']"
+              "wait": [
+                { "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']", "text": "get" },
+                { "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']", "text": "in library" },
+                { "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']", "text": "requires base game" }
+              ]
             },
             {
               "stop_if": {
@@ -106,13 +111,6 @@
                 "text": "requires base game",
                 "outcome": "needs_you",
                 "why": "This needs its base game first: get that in your browser"
-              }
-            },
-            // The button shows before its text: the owner's run clicked it while it was still empty.
-            {
-              "wait": {
-                "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
-                "text": "get"
               }
             },
             {

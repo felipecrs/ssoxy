@@ -211,12 +211,14 @@ async fn steps<T: Tab>(
                     return Ok(halted(h, &page));
                 }
             }
-            Step::Wait(t) => match until(action, tab, Want::Shown(t)).await? {
+            Step::Wait(w) => match until(action, tab, Want::Shown(&w.0)).await? {
                 Wait::Held => {}
                 Wait::Halted(h, page) => return Ok(halted(h, &page)),
                 Wait::Timeout(page) => {
                     let at = guard::short(&page.url);
-                    return failed(format!("{} never showed on {at}{}", show(t), seen(&page)));
+                    let what: Vec<String> = w.0.iter().map(show).collect();
+                    let what = what.join(" or ");
+                    return failed(format!("{what} never showed on {at}{}", seen(&page)));
                 }
             },
             Step::StopIf(s) => {
@@ -265,7 +267,7 @@ async fn steps<T: Tab>(
             }
             Step::Expect(e) => {
                 let want = match e {
-                    Expect::Shown(t) => Want::Shown(t),
+                    Expect::Shown(t) => Want::Shown(std::slice::from_ref(t)),
                     Expect::Gone(t) => Want::Gone(t),
                     Expect::Away => Want::Away,
                 };
@@ -342,7 +344,7 @@ async fn until<T: Tab>(action: &Action, tab: &mut T, want: Want<'_>) -> Result<W
                     (real && last.as_ref() == Some(&page.url)).then_some(None)
                 }
                 (Some(h), _) => Some(Some(h)),
-                (None, Want::Shown(t)) => p.shows(t).then_some(None),
+                (None, Want::Shown(ts)) => ts.iter().any(|t| p.shows(t)).then_some(None),
                 (None, Want::Gone(t)) => (!p.shows(t)).then_some(None),
                 (None, Want::Away) => None,
             }
