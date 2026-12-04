@@ -1560,7 +1560,8 @@ fn fg_after_a_stop_from_elsewhere_on_a_terminal_of_its_own() {
     let up = common::start();
     let mut terminal = Terminal::new();
     let before = terminal.modes();
-    let command = r#"echo "SSOXY $(ps -o ppid= -p $PPID) READY"; while :; do sleep 0.1; done"#;
+    // PROBE: how sh gets the Ctrl-C, and how its sleep ended.
+    let command = r#"trap 'echo "GOT INT after $?"; exit 3' INT; echo "SSOXY $(ps -o ppid= -p $PPID) READY"; while :; do sleep 0.1; done"#;
     let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
     let script = format!(r#"before=$(stty -g); {ssoxy}; echo "STOPPED $?"; stty "$before"; fg"#);
     let mut shell = job_control_shell(&terminal, &script);
