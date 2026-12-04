@@ -158,7 +158,8 @@ fn cents(n: &str, how: Style) -> bool {
 
 /// Where the amount in `s` starts, and the currency its sign names. Each sign, first to last,
 /// takes the number right after it (`R$ 206,99`), else the one right before it (`9,99 €`). A
-/// sign skips the number after it when that is the next sign's (`29 € 4,99 € Versand`). With
+/// sign skips the number after it when that is the next sign's (`29 € 4,99 € Versand`, and
+/// in a label that writes its signs after their numbers, `199 € 249,99 € 4,99 €`). With
 /// numbers on both sides, the one in cents wins when the other isn't: the one after (`Kit 2 €
 /// 9,99`), or the one before when the one after is a quantity, followed by a word (`4,99 € 100
 /// g`). Otherwise a label that writes its signs after their numbers (some sign has a number
@@ -197,10 +198,11 @@ fn amount<'a>(s: &str, how: Style<'a>) -> Option<(usize, Option<&'a str>)> {
     let in_cents = |at: usize| cents(&s[at..at + number_len(&s[at..], how)], how);
     let suffix = (signs.iter()).any(|&(i, end, _)| before(i).is_some() && after(end).is_none());
     signs.iter().find_map(|&(i, end, iso)| {
-        // The number after the sign, unless the next sign, with none after it, ends it.
+        // The number after the sign, unless the next sign ends it and has none after it, or
+        // the label writes its signs after their numbers.
         let after = after(end).filter(|&(_, to)| {
             let next = s.len() - s[to..].trim_start().len();
-            !(signs.iter()).any(|&(j, e, _)| j == next && after(e).is_none())
+            !(signs.iter()).any(|&(j, e, _)| j == next && (suffix || after(e).is_none()))
         });
         let quantity = |to: usize| s[to..].trim_start().starts_with(char::is_alphabetic);
         let start = match (before(i), after) {
@@ -333,6 +335,7 @@ mod tests {
         ("199 € 4,50 € Versand", Some(199.0), Some(199.0)),
         ("ab 49 € 12,99 €/Monat", Some(49.0), Some(49.0)),
         ("4,75 R$ 305", Some(305.0), Some(305.0)),
+        ("199 € 249,99 € 4,99 € Versand", Some(199.0), Some(199.0)),
         // A space joins thousands only where the site says so. Where it does, it also joins a
         // number before the price, as the shopper reading `2 199,00 €` there would (limit).
         ("R$ 49,90 100 vendidos", Some(49.9), Some(49.9)),
