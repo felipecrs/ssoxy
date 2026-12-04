@@ -71,15 +71,18 @@ An action is a new capability kind in a site's catalog file (the site catalog of
 - **`list`** is read-only. It reads a page, or a public JSON endpoint where the store has one, and
   returns the items: an id, title, URL, end date and terms (the site's own text about what the
   change implies), plus a state. Free means a price of 0 where the source states one.
-- **`steps`** run once per confirmed item, with five kinds: `goto`, `wait`, `click`, `expect`
-  (what success looks like) and `stop_if` (a known outcome, such as "already in your library").
+- **`steps`** run once per confirmed item, with six kinds: `goto`, `wait`, `click`, `frame`
+  (read and click inside an iframe, such as Epic's checkout on
+  `payment-website-pci.ol.epicgames.com`), `expect` (what success looks like, which every
+  action must have) and `stop_if` (a known outcome, such as "already in your library"). A click
+  can name a `free` element, which must show a price of 0 before the click.
 - **No script and no `fill`.** A recipe can run no JavaScript, and it can type nothing. A
   recipe added from a URL can't read cookies or send them anywhere, and every field
   these flows have is something only the user may enter: a credential, a code, a PIN, a birth
   date or a card. Selectors are read by ssoxy against the page's DOM; ssoxy does the clicks
   through DevTools input events, the way Playwright does.
-- **Origins are pinned.** A `goto` or a click that would leave the recipe's `origins` stops the
-  run.
+- **Origins are pinned.** A page, frame or `goto` outside the recipe's `origins` stops the
+  run, and a `goto` template can fill in a path but never a host.
 
 ### Guards that the recipe can't turn off
 
@@ -160,7 +163,7 @@ tasks) or the OS's (cron, Task Scheduler). It is read-only: it sends one desktop
   on a real account. Each recipe's list is tested against a saved page. Its steps are tested
   against saved signed-out pages and synthetic signed-in ones, and a store's redesign shows up
   as "found nothing" or `needs_you`, never as a wrong click: every click must match exactly one
-  visible element.
+  element.
 - A third party can add an action, but it can only click what the user confirms, on the origins
   it names.
 
