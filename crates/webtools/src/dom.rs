@@ -94,9 +94,10 @@ pub fn money(s: &str, how: Style) -> Option<(f64, Option<String>)> {
     plain.parse().ok().map(|v| (v, currency))
 }
 
-/// Where the amount in `s` starts: at the number right after (`R$ 206,99`) or right before
-/// (`9,99 €`) the first currency sign or `code` that has one, else at the first digit. A product
-/// label such as `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price.
+/// Where the amount in `s` starts: at the number right after the first currency sign or `code`
+/// that has one (`R$ 206,99`), or right before it when the text writes the sign after its
+/// amounts (`9,99 € statt 12,99 €`), else at the first digit. A product label such as
+/// `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price.
 fn amount(s: &str, code: Option<&str>) -> Option<usize> {
     let mut signs: Vec<(usize, usize)> = ["R$", "US$", "US $", "€", "£", "$"]
         .into_iter()
@@ -105,20 +106,23 @@ fn amount(s: &str, code: Option<&str>) -> Option<usize> {
         .collect();
     signs.sort_unstable();
     let digit = |c: char| c.is_ascii_digit();
-    signs
-        .into_iter()
-        .find_map(|(i, len)| {
-            let after = s[i + len..].trim_start();
-            if after.starts_with(digit) {
-                return Some(s.len() - after.len());
-            }
-            let before = s[..i].trim_end();
-            before.ends_with(digit).then(|| {
-                before
-                    .trim_end_matches(|c: char| digit(c) || c == '.' || c == ',')
-                    .len()
-            })
-        })
+    let after = |(i, len): (usize, usize)| {
+        let after = s[i + len..].trim_start();
+        after.starts_with(digit).then(|| s.len() - after.len())
+    };
+    let before = |(i, _): (usize, usize)| {
+        let before = s[..i].trim_end();
+        let num = |c: char| digit(c) || c == '.' || c == ',';
+        before
+            .ends_with(digit)
+            .then(|| before.trim_end_matches(num).len())
+    };
+    // Suffix style: some sign follows a number and has none after it.
+    let suffix = signs
+        .iter()
+        .any(|&m| before(m).is_some() && after(m).is_none());
+    (signs.into_iter())
+        .find_map(|m| if suffix { before(m) } else { after(m) })
         .or_else(|| s.find(digit))
 }
 
@@ -193,7 +197,11 @@ mod tests {
             "Fritadeira Air Fryer Mondial 3,6L. R$\u{a0}206,99 agora. 6 parcelas de R$\u{a0}38,34.";
         assert_eq!(m(label), brl(206.99));
         assert_eq!(m("Air Fryer 3,5L. R$ 202,39 agora"), brl(202.39));
-        assert_eq!(m("Kit 2 un. 9,99 €"), Some((9.99, Some("EUR".into()))));
+        let eur = |v: f64| Some((v, Some("EUR".to_owned())));
+        assert_eq!(m("Kit 2 un. 9,99 €"), eur(9.99));
+        assert_eq!(m("9,99 € 12,99 €"), eur(9.99));
+        assert_eq!(m("9,99 € statt 12,99 €"), eur(9.99));
+        assert_eq!(m("Kit 2 R$ 9,99"), brl(9.99));
         assert_eq!(m("1,274.50"), Some((1274.5, None)));
         // The site's own currency and separator.
         let ars = Style {

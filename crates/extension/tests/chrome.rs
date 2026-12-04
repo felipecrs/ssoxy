@@ -370,8 +370,9 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     }
     assert_eq!(pages(&mut browser), before);
 
-    // A tab that leaves the scope while its page is being read is not kept, though what was read
-    // shows the page from before: the page goes elsewhere while the read waits on its link.
+    // A tab that leaves the scope while its page is being read is not kept: the page goes
+    // elsewhere while the snapshot waits on its link, so the snapshot's frame goes away and the
+    // read ends through its catch.
     let read =
         json!({ "keep": true, "stop": ["/trap"], "ready": "main", "linked": "a", "scope": scope });
     let reading = {
