@@ -3658,6 +3658,7 @@ dependencies = [
  "jsonc-parser",
  "psl",
  "regex",
+ "regex-automata",
  "rmcp",
  "schemars",
  "serde",

@@ -336,9 +336,11 @@ make it do with the user's browser.
   `session_paths` and `redirects` only URL paths; no control or invisible character in an id or
   name (a name keeps ZWJ, ZWNJ and the emoji and text style selectors; each is at most 64
   characters), and a currency only as an ISO code,
-  so the listing `add` shows can't be rewritten in the terminal; at most 64 `matches`, each
-  compiling to at most 256 KiB with at most 4 groups and a 256 KiB lazy DFA cache each way, so a
-  rule measured at most about 1.2 MB after searching a hostile page, and a file about 80 MB), and
+  so the listing `add` shows can't be rewritten in the terminal; at most 64 `matches`, each with
+  at most 4 groups and NFAs of at most 256 KiB, built with nothing else, and searched with
+  caches each read makes and drops; the largest rules measured 0.4 MB each compiled, 25 MB a
+  file, nothing kept after searching from any number of threads, and at most 10 MB more while
+  one read runs), and
   `add` downloads at most
   256 KiB, shows the hosts that get the user's session and the challenge marks it adds for every
   site, and asks before saving it. Site-specific parsing is data too: count suffixes (`units`), encoded redirect targets

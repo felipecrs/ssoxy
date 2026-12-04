@@ -9,7 +9,7 @@ use crate::page::{Marks, Page};
 use crate::schema;
 use anyhow::{Context, Result, anyhow, bail};
 use dom_query::{Document, Matcher, NodeRef, Selection};
-use regex::Regex;
+use regex_automata::meta::{self, Regex};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -287,23 +287,21 @@ fn one_or_many<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     })
 }
 
-/// The compiled size of one `matches`: the built-ins need at most 7 KB, one Unicode `\w` takes
-/// 58 KB, and `(\w+)\s(\w+)\s(\w+)\s(\w+)` fits. It bounds the NFA, not the caches a search
-/// fills: with [`GROUPS`] and [`DFA_SIZE`], a rule measured at most about 1.2 MB once it has
-/// searched a hostile page.
+/// The size of each of one `matches`' NFAs (forward and reverse): the built-ins need at most
+/// 7 KB, one Unicode `\w` takes 58 KB, and `(\w+)\s(\w+)\s(\w+)\s(\w+)` fits. The largest
+/// rule kept 0.4 MB compiled (crates/webtools/tests/regex_memory.rs measures it).
 const REGEX_SIZE: usize = 256 * 1024;
 
-/// The `matches` one site file may hold: the built-in files hold at most 5. At about 1.2 MB a
-/// rule, a file takes about 80 MB at most, whatever it holds.
+/// The `matches` one site file may hold: the built-in files hold at most 5. Compiled, a file of
+/// the largest rules kept 25 MB, and nothing more once it had searched, from any thread.
 const REGEXES: usize = 64;
 
-/// The groups one `matches` may hold: only the first is read, and a search keeps a table of NFA
-/// states × groups for each rule, for the life of the process. The built-ins use at most 1, and
-/// 15 groups doubled a file's worst case.
+/// The groups one `matches` may hold: only the first is read, and a search's cache holds a table
+/// of NFA states × groups. The built-ins use at most 1.
 const GROUPS: usize = 4;
 
-/// The lazy DFA's cache for each direction of one `matches`: the regex crate's default of 2 MiB
-/// took a file to 222 MB on hostile text, 256 KiB to 35 MB, and it searched faster.
+/// The lazy DFA's cache for each direction of one search: the regex crate's default is 2 MiB.
+/// With it, the largest rule's search cache peaked at about 2.5 MB.
 const DFA_SIZE: usize = 256 << 10;
 
 thread_local! {
@@ -324,20 +322,29 @@ fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Err
 }
 
 /// One `matches`, within the bounds that keep its memory small when it compiles and when it
-/// searches.
+/// searches. The regex crate can't bound it: it builds a one-pass DFA of up to 1 MiB for any rule
+/// with a group and keeps a search cache per thread for the life of the process. Here nothing
+/// is built but the NFAs, and each [`Site::read`] makes the search caches it needs and drops them.
 fn compile(s: &str) -> Result<Regex, String> {
-    let r = match (regex::RegexBuilder::new(s).size_limit(REGEX_SIZE))
-        .dfa_size_limit(DFA_SIZE)
-        .build()
-    {
+    let config = meta::Config::new()
+        .nfa_size_limit(Some(REGEX_SIZE))
+        .onepass(false)
+        .dfa(false)
+        .hybrid_cache_capacity(DFA_SIZE);
+    let r = match meta::Builder::new().configure(config).build(s) {
         Ok(r) => r,
-        Err(regex::Error::CompiledTooBig(_)) => {
+        Err(e) if e.size_limit().is_some() => {
             return Err(format!(
                 r"`matches` compiles to more than {} KiB: ASCII classes such as `(?-u:\w)` are far smaller",
                 REGEX_SIZE / 1024
             ));
         }
-        Err(e) => return Err(e.to_string()),
+        // The syntax error quotes the pattern and points at the fault.
+        Err(e) => {
+            return Err(e
+                .syntax_error()
+                .map_or_else(|| e.to_string(), |e| e.to_string()));
+        }
     };
     // The whole match is group 0.
     let groups = r.captures_len() - 1;
@@ -848,30 +855,48 @@ impl Site {
     /// The results on `page`, and the page's own fields.
     pub fn read(&self, page: &Page, query: &str) -> (Vec<Item>, Item) {
         let doc = Document::from(page.html.as_str());
-        let ctx = Ctx { query };
+        let ctx = Ctx {
+            query,
+            caches: Default::default(),
+        };
         let root = doc.root();
         let about = self
             .page
             .iter()
             .filter_map(|(k, r)| Some((k.clone(), r.on_node(&root, &ctx)?)))
             .collect();
+        // Field by field, so each rule's search cache serves every result before the next.
         let mut items: Vec<Item> = match &self.items {
-            Items::Css(sel) => doc
-                .try_select(sel)
-                .map(|s| s.nodes().to_vec())
-                .unwrap_or_default()
-                .iter()
-                .map(|n| {
-                    self.fields
-                        .iter()
-                        .filter_map(|(k, r)| Some((k.clone(), r.on_node(n, &ctx)?)))
-                        .collect()
-                })
-                .collect(),
-            Items::Schema(ty) => schema::objects(&doc, ty)
-                .iter()
-                .map(|v| self.json_item(v, &ctx))
-                .collect(),
+            Items::Css(sel) => {
+                let nodes = (doc.try_select(sel)).map_or_else(Vec::new, |s| s.nodes().to_vec());
+                let mut items = vec![Item::new(); nodes.len()];
+                for (k, r) in &self.fields {
+                    for (item, n) in items.iter_mut().zip(&nodes) {
+                        if let Some(v) = r.on_node(n, &ctx) {
+                            item.insert(k.clone(), v);
+                        }
+                    }
+                }
+                items
+            }
+            Items::Schema(ty) => {
+                let objects = schema::objects(&doc, ty);
+                let defaults: &[(&str, &[&str])] = match self.kind {
+                    Kind::Shop => PRODUCT,
+                    Kind::Search | Kind::Site => ARTICLE,
+                    Kind::Cashback => &[],
+                };
+                let mut items: Vec<Item> =
+                    objects.iter().map(|v| schema_item(v, defaults)).collect();
+                for (k, r) in &self.fields {
+                    for (item, v) in items.iter_mut().zip(&objects) {
+                        if let Some(v) = r.on_json(v, &ctx) {
+                            item.insert(k.clone(), v);
+                        }
+                    }
+                }
+                items
+            }
         };
         let url_rules = self.fields.get("url");
         for item in &mut items {
@@ -880,21 +905,6 @@ impl Site {
             }
         }
         (items, about)
-    }
-
-    fn json_item(&self, v: &Value, ctx: &Ctx) -> Item {
-        let defaults: &[(&str, &[&str])] = match self.kind {
-            Kind::Shop => PRODUCT,
-            Kind::Search | Kind::Site => ARTICLE,
-            Kind::Cashback => &[],
-        };
-        let mut item = schema_item(v, defaults);
-        for (k, r) in &self.fields {
-            if let Some(got) = r.on_json(v, ctx) {
-                item.insert(k.clone(), got);
-            }
-        }
-        item
     }
 }
 
@@ -965,7 +975,17 @@ const ARTICLE: &[(&str, &[&str])] = &[
 
 struct Ctx<'a> {
     query: &'a str,
+    /// The search caches of the last [`CACHES`] `matches` this read used, by the rule's address:
+    /// made on first use and dropped with the read, so nothing is kept per thread (see
+    /// [`compile`]).
+    caches: std::cell::RefCell<std::collections::VecDeque<(*const Regex, meta::Cache)>>,
 }
+
+/// The search caches one read keeps: a cache takes up to about 2.5 MB, and as a read goes field
+/// by field, a field's rules rarely need more. A read of 64 of the largest rules peaked 10 MB
+/// over the compiled rules; the built-ins and ordinary rules read as fast as with the regex
+/// crate's own caches.
+const CACHES: usize = 4;
 
 impl Rules {
     fn on_node(&self, node: &NodeRef, ctx: &Ctx) -> Option<String> {
@@ -1000,7 +1020,7 @@ impl Rule {
                     (None, None) if self.words => dom::words(n),
                     (None, None) => dom::text(n),
                 };
-                self.finish(&raw)
+                self.finish(&raw, ctx)
             })
     }
 
@@ -1010,16 +1030,35 @@ impl Rule {
             (None, Some(p)) => text(lookup(v, p)?)?,
             (None, None) => text(v)?,
         };
-        self.finish(&raw)
+        self.finish(&raw, ctx)
     }
 
-    fn finish(&self, raw: &str) -> Option<String> {
+    fn finish(&self, raw: &str, ctx: &Ctx) -> Option<String> {
         let s = dom::squash(raw);
         let s = match &self.matches {
-            Some(re) => match re.captures(&s)?.get(1) {
-                Some(group) => group.as_str().trim().to_owned(),
-                None => s,
-            },
+            Some(re) => {
+                let mut caches = ctx.caches.borrow_mut();
+                let at = match caches.iter().position(|(r, _)| std::ptr::eq(*r, re)) {
+                    Some(at) => at,
+                    None => {
+                        if caches.len() == CACHES {
+                            caches.pop_front();
+                        }
+                        caches.push_back((re, re.create_cache()));
+                        caches.len() - 1
+                    }
+                };
+                let mut caps = re.create_captures();
+                let input = regex_automata::Input::new(&s);
+                re.search_captures_with(&mut caches[at].1, &input, &mut caps);
+                if !caps.is_match() {
+                    return None;
+                }
+                match caps.get_group(1) {
+                    Some(group) => s[group.range()].trim().to_owned(),
+                    None => s,
+                }
+            }
             None => s,
         };
         (!s.is_empty()).then_some(s)
