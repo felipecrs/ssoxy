@@ -26,9 +26,10 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
 /// The same for a page read in a background tab: the extension waits up to 25 s for it to load.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
 
-const ALREADY_SERVED: &str = "another browser or browser profile is already serving ssoxy (or \
-    another program holds its endpoint). Only one can at a time: close the other one, then click \
-    the ssoxy extension icon here to reconnect";
+const ALREADY_SERVED: &str = "another browser, browser profile or copy of the ssoxy extension is \
+    already serving ssoxy (or another program holds its endpoint). Only one can at a time: close \
+    the other one, or turn the other copy off on the extensions page, then click the ssoxy \
+    extension icon here to reconnect";
 
 /// Entry point when the browser starts `ssoxy-extension chrome-extension://<id>/`. Stdout carries
 /// the protocol, so diagnostics go to stderr, which the browser writes to its own log.

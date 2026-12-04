@@ -179,7 +179,10 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
 
     let (profile, host_manifest, extension) = paths(home.path());
     let hidden = host_manifest.with_extension("hidden");
-    let out = ssoxy(home.path(), &["install", "--browser", "chrome"]);
+    let out = ssoxy(
+        home.path(),
+        &["install", "--browser", "chrome", "--unpacked"],
+    );
     // Undoes `install` when the test ends, also when it fails: first the host manifest the test
     // hides at `hidden`, then the rest.
     let _uninstall = DropGuard::new((), |()| {
