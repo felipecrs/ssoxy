@@ -600,9 +600,13 @@ impl<B: Browse> Web<B> {
     async fn read(&self, site: &Site, url: &Url, query: &str) -> Result<(Vec<Item>, Item, Url)> {
         let ((items, about), page) = self
             .visit(url, site.load(), site.browser, |p| {
-                let got = site.read(p, query);
-                let found = !got.0.is_empty();
-                (got, found)
+                match site.read(p, query) {
+                    Some(got) => {
+                        let found = !got.0.is_empty();
+                        (got, Ok(found))
+                    }
+                    None => (Default::default(), Err(crate::page::unfinished(p, None))),
+                }
             })
             .await?;
         Ok((items, about, page.url))
@@ -619,7 +623,7 @@ impl<B: Browse> Web<B> {
         given: &Url,
         load: Load,
         backend: Backend,
-        read: impl Fn(&Page) -> (T, bool),
+        read: impl Fn(&Page) -> (T, Result<bool, Refusal>),
     ) -> Result<(T, Page)> {
         // Every page any tool loads comes through here: a site definition's, a search
         // template's, a link an agent passes.
@@ -697,21 +701,26 @@ impl<B: Browse> Web<B> {
                 }
             };
             // A refusal, or a page that never showed what its site waits for.
-            let judge = |p: &Page, found: bool| {
-                (self.marks.check(p, found))
-                    .and_then(|()| crate::page::finished(p, found, load.ready.as_deref()))
+            let judge = |p: &Page, found: &Result<bool, Refusal>| {
+                let has = found == &Ok(true);
+                (self.marks.check(p, has))
+                    .and_then(|()| found.clone().map(drop))
+                    .and_then(|()| crate::page::finished(p, has, load.ready.as_deref()))
             };
             let (mut got, mut found) = read(&page);
-            let mut verdict = judge(&page, found);
+            let mut verdict = judge(&page, &found);
             let mut waited = None;
             if let Some(tab) = page.held.take() {
                 match &verdict {
                     Err(e) if e.page().is_some() => {
-                        match self.answered(tab, url, e, &load, |p| read(p).1).await {
+                        match self
+                            .answered(tab, url, e, &load, |p| read(p).1 == Ok(true))
+                            .await
+                        {
                             Ok(answered) => {
                                 page = answered;
                                 (got, found) = read(&page);
-                                verdict = judge(&page, found);
+                                verdict = judge(&page, &found);
                             }
                             Err(why) => waited = why,
                         }
@@ -719,8 +728,8 @@ impl<B: Browse> Web<B> {
                     _ => self.browser.release(tab),
                 }
             }
-            if !found || verdict.is_err() {
-                dump(&page, via, found, &verdict);
+            if found != Ok(true) || verdict.is_err() {
+                dump(&page, via, found == Ok(true), &verdict);
             }
             match verdict {
                 Ok(()) => {
@@ -1083,11 +1092,11 @@ impl<B: Browse> Web<B> {
         let (doc, page) = self
             .visit(url, Load::default(), backend, |p| {
                 if p.content_type.starts_with("application/pdf") {
-                    return (None, true);
+                    return (None, Ok(true));
                 }
                 let doc = markdown::convert(&p.html, &p.url, extract);
                 let found = doc.markdown.chars().count() > 1500;
-                (Some(doc), found)
+                (Some(doc), Ok(found))
             })
             .await?;
         let Some(doc) = doc else {
@@ -1274,7 +1283,7 @@ impl<B: Browse> Web<B> {
             ..Load::default()
         };
         let backend = self.sites.backend(&host);
-        let ((), page) = self.visit(home, load, backend, |_| ((), true)).await?;
+        let ((), page) = self.visit(home, load, backend, |_| ((), Ok(true))).await?;
         let link = opensearch_link(&page).with_context(|| {
             format!(
                 "{host} does not describe its search (no OpenSearch link on {}). Describe it \
@@ -2460,6 +2469,40 @@ pub(crate) mod tests {
             loads(&w),
             [(host.clone(), Via::Dedicated), (host, Via::Dedicated)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_without_its_results_data_is_not_an_empty_result() {
+        let host = "lista.mercadolivre.com.br";
+        let ml = ["mercadolivre".to_owned()];
+        let error = |html: String| async move {
+            let fake = Fake {
+                theirs: [(host, Page::from_html("about:blank", html))].into(),
+                ..Fake::default()
+            };
+            let w = web_with(Mode::Running, fake);
+            let got = w.shop("dps", &ml, Sort::Relevance, 5).await.unwrap();
+            got.stores[0].error.clone().unwrap()
+        };
+        let data = |json: &str| {
+            let literal = serde_json::to_string(&format!("0:{json}")).unwrap();
+            format!(
+                "<title>Dps | Mercado Livre</title><script>_n.ctx.s[\"nr\"].q({literal})</script>"
+            )
+        };
+        // Its footer and title, without the data the results come from; or the data without the
+        // list: the page didn't finish.
+        for html in [
+            "<title>Dps | Mercado Livre</title><footer>Mercado Livre</footer>".to_owned(),
+            data(r#"{"optimizedResponse":{}}"#),
+        ] {
+            let e = error(html).await;
+            assert!(e.contains("came without the data ssoxy reads"), "{e}");
+            assert!(!e.contains("found nothing"), "{e}");
+        }
+        // The data with an empty list is an empty result.
+        let e = error(data(r#"{"optimizedResponse":{"results":[]}}"#)).await;
+        assert!(e.contains("found nothing"), "{e}");
     }
 
     #[tokio::test]

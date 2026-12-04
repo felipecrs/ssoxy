@@ -903,8 +903,9 @@ impl Site {
         }
     }
 
-    /// The results on `page`, and the page's own fields.
-    pub fn read(&self, page: &Page, query: &str) -> (Vec<Item>, Item) {
+    /// The results on `page`, and the page's own fields. `None` when the page lacks the data its
+    /// results come from (an `items` `script` that isn't there), which is not an empty result.
+    pub fn read(&self, page: &Page, query: &str) -> Option<(Vec<Item>, Item)> {
         let doc = Document::from(page.html.as_str());
         let ctx = Ctx {
             query,
@@ -932,7 +933,7 @@ impl Site {
             }
             Items::Schema(_) | Items::Script { .. } => {
                 let (objects, defaults): (_, &[(&str, &[&str])]) = match &self.items {
-                    Items::Script { script, path } => (embedded::items(&doc, script, path), &[]),
+                    Items::Script { script, path } => (embedded::items(&doc, script, path)?, &[]),
                     Items::Schema(ty) => (
                         schema::objects(&doc, ty),
                         match self.kind {
@@ -1809,7 +1810,7 @@ mod tests {
               <span><b>Note: no</b></span><span>Note: kept</span></div>
             <div class="r"><h2>Two</h2><a href="/two#frag">x</a></div></section>"#;
         let page = Page::from_html("https://t.example/?q=cats", html);
-        let (items, about) = s.read(&page, "big cats");
+        let (items, about) = s.read(&page, "big cats").unwrap();
         assert_eq!(about["heading"], "cats");
         assert_eq!(items[0]["url"], "https://one.example/");
         assert_eq!(items[0]["snippet"], "kept");

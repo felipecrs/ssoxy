@@ -70,12 +70,13 @@ pub enum Refusal {
     Denied { site: String, status: u16 },
     /// The site has to be signed in to.
     SignIn { site: String, url: String },
-    /// Read with nothing found, and without what its site waits for (`wait`): the page hadn't
-    /// finished, or shows something else. Never an empty result.
+    /// Read with nothing found, and without what its site waits for (`wait`), or without the
+    /// data its results come from (no `wait`): the page hadn't finished, or shows something
+    /// else. Never an empty result.
     Unfinished {
         site: String,
         url: String,
-        wait: String,
+        wait: Option<String>,
     },
 }
 
@@ -121,14 +122,27 @@ impl std::fmt::Display for Refusal {
                 short(url),
                 sign_in(site)
             ),
-            Refusal::Unfinished { site, url, wait } => write!(
-                f,
-                "{site}'s page ({}) showed none of what ssoxy waits for there ({wait:?}) when it \
-                 was read, so it may not have finished loading: a page in a background tab can \
-                 stall. This is not an empty result. Try again in a moment, or use another \
-                 source.",
-                short(url)
-            ),
+            Refusal::Unfinished { site, url, wait } => {
+                let short = short(url);
+                match wait {
+                    Some(wait) => write!(
+                        f,
+                        "{site}'s page ({short}) showed none of what ssoxy waits for there \
+                         ({wait:?}) when it was read"
+                    )?,
+                    None => write!(
+                        f,
+                        "{site}'s page ({short}) came without the data ssoxy reads its results \
+                         from"
+                    )?,
+                }
+                write!(
+                    f,
+                    ", so it may not have finished loading: a page in a background tab can \
+                     stall. This is not an empty result. Try again in a moment, or use another \
+                     source."
+                )
+            }
         }
     }
 }
@@ -477,11 +491,16 @@ pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refu
     if doc.try_select(wait).is_some() {
         return Ok(());
     }
-    Err(Refusal::Unfinished {
+    Err(unfinished(page, Some(wait.to_owned())))
+}
+
+/// [`Refusal::Unfinished`] for `page`: without `wait`, it lacked the data its results come from.
+pub fn unfinished(page: &Page, wait: Option<String>) -> Refusal {
+    Refusal::Unfinished {
         site: page.host().trim_start_matches("www.").to_owned(),
         url: page.url.to_string(),
-        wait: wait.to_owned(),
-    })
+        wait,
+    }
 }
 
 /// Whether `path` holds the segments of the mark `mark` in a row, case aside: `/sorry/` matches
