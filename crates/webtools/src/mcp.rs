@@ -22,6 +22,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 mod actions;
@@ -359,14 +360,20 @@ impl<B: Acts + 'static> Server<B> {
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<ProductArgs>,
     ) -> Result<CallToolResult, String> {
+        let failed = AtomicBool::new(false);
         let call = async {
             let shopped = self
                 .web
                 .shop(&a.query, &a.stores, a.sort, a.per_store.max(1))
                 .await?;
+            failed.store(shopped.failed(), Ordering::Relaxed);
             Ok(shopped.at(a.detail))
         };
-        run(cx, call).await
+        let mut got = run(cx, call).await?;
+        // Every store failed: still their answers, flagged as an error the agent can act on.
+        // MCP 2025-11-25 ("Tools": "Error Handling", "Output Schema") lets a result carry both.
+        got.is_error = Some(failed.into_inner());
+        Ok(got)
     }
 
     #[tool(

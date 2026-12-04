@@ -6,6 +6,7 @@
 //! search or alone.
 use crate::browser::{self, Load};
 use crate::dom;
+use crate::embedded;
 use crate::page::{Marks, Page};
 use crate::schema;
 use anyhow::{Context, Result, anyhow, bail};
@@ -167,6 +168,18 @@ fn ten() -> u32 {
 pub enum Items {
     Css(String),
     Schema(String),
+    /// The entries at `path` in the data one of the page's scripts holds, found by `script`.
+    Script {
+        script: Regex,
+        path: String,
+    },
+}
+
+impl Items {
+    /// Whether the results are JSON values, which write their numbers as JSON does.
+    fn json(&self) -> bool {
+        !matches!(self, Items::Css(_))
+    }
 }
 
 impl<'de> Deserialize<'de> for Items {
@@ -174,14 +187,34 @@ impl<'de> Deserialize<'de> for Items {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Object {
-            schema: String,
+            schema: Option<String>,
+            script: Option<String>,
+            path: Option<String>,
         }
+        use serde::de::Error;
         Ok(match Value::deserialize(d)? {
             Value::String(css) => Items::Css(css),
-            v => {
-                let o = serde_json::from_value::<Object>(v).map_err(serde::de::Error::custom)?;
-                Items::Schema(o.schema)
-            }
+            v => match serde_json::from_value::<Object>(v).map_err(D::Error::custom)? {
+                Object {
+                    schema: Some(ty),
+                    script: None,
+                    path: None,
+                } => Items::Schema(ty),
+                Object {
+                    schema: None,
+                    script: Some(re),
+                    path: Some(path),
+                } if !path.is_empty() => Items::Script {
+                    script: counted(&re).map_err(D::Error::custom)?,
+                    path,
+                },
+                _ => {
+                    return Err(D::Error::custom(
+                        "`items` is a CSS selector, {\"schema\": type} or {\"script\": pattern, \
+                         \"path\": to the array}",
+                    ));
+                }
+            },
         })
     }
 }
@@ -331,14 +364,17 @@ thread_local! {
 
 fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Error> {
     let s = String::deserialize(d)?;
+    counted(&s).map(Some).map_err(serde::de::Error::custom)
+}
+
+/// [`compile`], counted toward the file's [`REGEXES`]: an `items` `script` is one too.
+fn counted(s: &str) -> Result<Regex, String> {
     let n = COMPILED.get() + 1;
     COMPILED.set(n);
     if n > REGEXES {
-        return Err(serde::de::Error::custom(format!(
-            "a site file holds at most {REGEXES} `matches`"
-        )));
+        return Err(format!("a site file holds at most {REGEXES} `matches`"));
     }
-    compile(&s).map(Some).map_err(serde::de::Error::custom)
+    compile(s)
 }
 
 /// One `matches`, within the bounds that keep its memory small when it compiles and when it
@@ -918,12 +954,14 @@ impl Site {
         }
     }
 
-    /// How this site writes its prices and counts.
+    /// How this site writes its prices and counts. Results read from JSON write numbers as
+    /// JSON does, whatever the site shows: `261.81`.
     pub fn style(&self) -> dom::Style<'_> {
+        let json = self.items.as_ref().is_some_and(Items::json);
         dom::Style {
             currency: self.currency.as_deref(),
-            decimal: self.decimal,
-            thousands: self.thousands,
+            decimal: if json { Some('.') } else { self.decimal },
+            thousands: if json { None } else { self.thousands },
             units: Some(&self.units),
         }
     }
@@ -983,12 +1021,20 @@ impl Site {
                 }
                 items
             }
-            Some(Items::Schema(ty)) => {
-                let objects = schema::objects(&doc, ty);
-                let defaults: &[(&str, &[&str])] = match self.kind {
-                    Some(Kind::Shop) => PRODUCT,
-                    Some(Kind::Search | Kind::Site) => ARTICLE,
-                    Some(Kind::Cashback) | None => &[],
+            Some(Items::Schema(_) | Items::Script { .. }) => {
+                let (objects, defaults): (_, &[(&str, &[&str])]) = match &self.items {
+                    Some(Items::Script { script, path }) => {
+                        (embedded::items(&doc, script, path), &[])
+                    }
+                    Some(Items::Schema(ty)) => (
+                        schema::objects(&doc, ty),
+                        match self.kind {
+                            Some(Kind::Shop) => PRODUCT,
+                            Some(Kind::Search | Kind::Site) => ARTICLE,
+                            Some(Kind::Cashback) | None => &[],
+                        },
+                    ),
+                    Some(Items::Css(_)) | None => unreachable!("read above"),
                 };
                 let mut items: Vec<Item> =
                     objects.iter().map(|v| schema_item(v, defaults)).collect();
@@ -1062,6 +1108,7 @@ const PRODUCT: &[(&str, &[&str])] = &[
         ],
     ),
     ("currency", &["offers.priceCurrency"]),
+    ("availability", &["offers.availability"]),
     ("rating", &["aggregateRating.ratingValue"]),
     (
         "reviews",
