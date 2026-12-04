@@ -1,8 +1,9 @@
 //! The MCP server: the tools over stdio. Each answers with `structuredContent` and its
 //! `outputSchema`, the same JSON as text (MCP 2025-11-25), and `isError` with what to do next when
 //! a site refused.
-use crate::browser::Browse;
+use crate::act::Acts;
 use crate::markdown::Extract;
+use crate::tools::actions::Acting;
 use crate::tools::{Cashback, Fetched, NeedsUser, Searched, Shopped, SiteSearched, Sort, Web};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::ElicitationAction;
@@ -12,15 +13,19 @@ use serde::Deserialize;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub struct Server<B: Browse + 'static> {
+mod actions;
+
+pub struct Server<B: Acts + 'static> {
     web: Arc<Web<B>>,
+    acting: Arc<Acting>,
     tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
 }
 
-impl<B: Browse + 'static> Clone for Server<B> {
+impl<B: Acts + 'static> Clone for Server<B> {
     fn clone(&self) -> Self {
         Server {
             web: self.web.clone(),
+            acting: self.acting.clone(),
             tool_router: self.tool_router.clone(),
         }
     }
@@ -144,11 +149,12 @@ async fn asking<T, F: Future<Output = anyhow::Result<T>>>(
 }
 
 #[tool_router]
-impl<B: Browse + 'static> Server<B> {
-    pub fn new(web: Web<B>) -> Self {
+impl<B: Acts + 'static> Server<B> {
+    pub fn new(web: Web<B>, acting: Acting) -> Self {
         Server {
             web: Arc::new(web),
-            tool_router: Self::tool_router(),
+            acting: Arc::new(acting),
+            tool_router: Self::tool_router() + Self::action_router(),
         }
     }
 
@@ -277,6 +283,8 @@ impl<B: Browse + 'static> Server<B> {
                     says so and what to do; ssoxy never solves captchas. Search for pages with \
                     `search`, read one with `fetch`, search inside one website with \
                     `search_site`, compare products across stores with `search_products`, and \
-                    check cashback with `cashback`."
+                    check cashback with `cashback`. To act for the user on a site (claim a free \
+                    game, turn on cashback), find the action with `list_actions` and run it with \
+                    `run_action`: the user confirms each run themselves."
 )]
-impl<B: Browse + 'static> ServerHandler for Server<B> {}
+impl<B: Acts + 'static> ServerHandler for Server<B> {}

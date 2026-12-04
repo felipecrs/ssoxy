@@ -60,8 +60,10 @@ its own.
 
 ### Recipes are data, in the site catalog
 
-An action is a capability kind in a site's catalog file (ADR 0017), next to its extractors. The
-built-in Méliuz action:
+An action lives in a site's entry in the catalog of ADR 0017, next to its extractors: the
+built-in `sites.jsonc`, or the user's `webtools.jsonc` in the same format. There is one catalog,
+not a second one for actions. A site can have only actions, with no search. The built-in Méliuz
+action:
 
 ```jsonc
 "actions": {
@@ -107,7 +109,7 @@ built-in Méliuz action:
   `senha`, `otp`, `pin`, `cvv`).
 - **No script.** A recipe can run no JavaScript. A recipe added from a URL can't read cookies or
   send them anywhere. ssoxy reads selectors against the page's DOM and clicks through DevTools
-  input events, the way Playwright does.
+  input events (`Input.dispatchMouseEvent` at the element's centre), the way Playwright does.
 - **Origins are pinned.** A page, frame or `goto` outside the recipe's `origins` stops the run,
   and a `goto` template can fill in a path but never a host.
 - **Every click and fill must match exactly one element.** A redesign shows up as "found
@@ -173,13 +175,23 @@ random id. Then it asks the user:
 There is no `confirm` argument: anything the model can set, a prompt injection can set too. An
 answer of decline, cancel or no time changes nothing, and the tool says so.
 
+### Which browser runs it
+
+ssoxy-webtools runs the steps over the same DevTools connection as its other tools: one tab in
+the browser ssoxy picks, opened and closed per run. Actions run in the user's own browser when it
+is reachable, since that is where they are signed in, and in ssoxy's profile otherwise.
+`--devtools` and a site's `browser` key override that, as for reads; Epic says `"browser": "user"`.
+A `frame` step attaches to the iframe's own target when it is cross-site and works in an isolated
+world of the frame when it isn't. A click that opens a tab moves the run to that tab, so
+Méliuz's hand-off to the store is followed.
+
 ### Pace, limits and log
 
 - A recipe sets `limits.pace_ms` (time between clicks on one site, 3 s by default, never under
   1 s) and `limits.per_day` (items per site per day, 20 by default, never over 50). ssoxy refuses
   a recipe outside those bounds. Méliuz uses 10 a day: nobody activates cashback at more stores
   than that. A loop can't keep acting or retrying.
-- Every confirmed item is appended to `actions.jsonl` in ssoxy's local data directory, as it
+- Every confirmed item is appended to `webtools/actions.jsonl` in ssoxy's data directory, as it
   runs and with its outcome: the time, site, action, item, params, how the user confirmed and the
   host's name. A failure is logged too, and a run stops if the log can't be written. No cookies,
   and no keys or codes a site hands out: those go only to the user, in the result.
@@ -211,18 +223,18 @@ never needs a second read to act.
 
 ssoxy runs no scheduler. An unattended action would mean acting without the user, and the steps
 that change an account are where sites put captchas (Epic's checkout, free-games-claimer's
-issues #183 and #2). A periodic check is `ssoxy-webtools actions check --notify`, from the
+issues #183 and #2). A periodic check is `ssoxy-webtools actions check`, from the
 host's own scheduler (Claude Code's scheduled tasks) or the OS's (cron, Task Scheduler). It is
 read-only: it sends one desktop notification (ADR 0008) when an action has new `open` items, and
 the user then asks their agent, or runs `actions run`.
 
 ## Consequences
 
-- Built in, each one a site file in the same format any site file uses:
+- Built in, each one a catalog entry in the same format any user site uses:
   - **GOG, IndieGala, Luna**: claim the free games. Luna's games delivered on Epic need the user
     to link their accounts once, a step ssoxy only signals.
   - **Epic**: the list comes from its public JSON. Its pages turn away the dedicated browser
-    (measured above), so the claim needs the user's own browser, the backend #89 adds.
+    (measured above), so its entry says `"browser": "user"`.
   - **Méliuz**: activate cashback at a store, an action that isn't a claim and takes a param.
     It shows that the language covers more than free games: a param, a state the recipe names
     and a hand-off to another site. Tests use saved pages only: ssoxy's tests never activate
@@ -230,9 +242,9 @@ the user then asks their agent, or runs `actions run`.
 - Signed-in flows can't be checked without signing in, and ssoxy's tests never act on a real
   account. Each list is tested against a saved page, and each recipe's steps against saved
   signed-out pages and synthetic signed-in ones.
-- Méliuz's button may open the store in a new tab. The tab that runs the steps has to follow a
-  tab opened by a click, or `expect: away` fails safe as "nothing changed". This is checked when
-  the browser side lands.
+- Méliuz's button may open the store in a new tab. The run follows a tab a click opens, tested
+  in headless Chrome against local pages; if a site opened it some other way, `expect: away`
+  fails safe as "nothing changed".
 - A third party can add an action, but it can only do what the user confirms, on the origins it
   names, typing only values the user saw.
 - Later: an agent could draft a recipe for a site that has none, from the page's structure, for

@@ -19,6 +19,8 @@ path = "src/main.rs"
 [dependencies]
 ssoxy-core = { path = "../core" }
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
+# Actions (ADR 0019): recipes, their guards, the confirmation and the audit log.
+ssoxy-actions = { path = "../actions" }
 # The dedicated profile and its `login`, shared with `ssoxy-devtools --devtools dedicated`.
 ssoxy-devtools = { path = "../devtools" }
 # The user's cookies for a site, from their running browser, to sign the dedicated profile in.
@@ -46,3 +48,9 @@ reqwest = { version = "0.13.5", default-features = false }
 # Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns.
 jsonc-parser = { version = "0.34.0", features = ["serde"] }
 regex = "1.13.2"
+
+[dev-dependencies]
+# Throwaway browser profiles for the real-browser test of actions' tab.
+tempfile = "3.27.0"
+# A host for `run_action`'s confirmation tests, over an in-memory stream.
+rmcp = { version = "3.12.1", default-features = false, features = ["client", "server", "macros", "schemars", "elicitation"] }

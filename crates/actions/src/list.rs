@@ -14,7 +14,7 @@ use url::Url;
 pub const OPEN: &str = "open";
 
 /// One thing the action could be done to: a game to claim, a store's cashback.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Item {
     pub id: String,
     pub title: String,
@@ -53,7 +53,7 @@ impl Item {
 }
 
 /// What the list read, and whether the user is signed in, where the page tells.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Listed {
     pub items: Vec<Item>,
     #[serde(skip_serializing_if = "Option::is_none")]

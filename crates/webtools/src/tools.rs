@@ -6,6 +6,8 @@ use crate::markdown::{self, Extract};
 use crate::memory::Memory;
 use crate::page::{self, Page, Refusal};
 use crate::sites::{self, Backend, Item, Kind, Site, Sites};
+
+pub mod actions;
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use serde::Serialize;

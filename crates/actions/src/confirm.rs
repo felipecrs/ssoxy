@@ -15,8 +15,9 @@ pub const TTL: Duration = Duration::from_secs(600);
 /// One action, with the agent's params, on some items, waiting for the user's yes.
 #[derive(Debug, Clone)]
 pub struct Plan {
-    /// The site's name as people know it: "GOG".
+    /// The site's catalog id, `gog`, and its name as people know it, "GOG".
     pub site: String,
+    pub name: String,
     /// The action's id in the catalog, and its title.
     pub action: String,
     pub title: String,
@@ -55,7 +56,7 @@ impl Plans {
 
 /// The question, for the elicitation's `message` and the dialog's text.
 pub fn message(plan: &Plan) -> String {
-    let mut m = format!("{} ({})?\n\n{}", plan.title, plan.site, plan.effect);
+    let mut m = format!("{} ({})?\n\n{}", plan.title, plan.name, plan.effect);
     if !plan.params.is_empty() {
         m.push_str("\n\nWith the values your agent gave:");
         for (k, v) in &plan.params {
@@ -69,12 +70,12 @@ pub fn message(plan: &Plan) -> String {
         .collect();
     notes.dedup();
     for n in notes {
-        m.push_str(&format!("\n\n{} says: \"{n}\"", plan.site));
+        m.push_str(&format!("\n\n{} says: \"{n}\"", plan.name));
     }
     m.push_str(&format!(
         "\n\nssoxy will do this in your browser, only on {}. It stops and tells you if the site \
          asks for a payment, a sign-in, a captcha or anything only you should answer.",
-        plan.site
+        plan.name
     ));
     m
 }
@@ -114,7 +115,7 @@ pub fn dialog(plan: &Plan) -> (String, String) {
         })
         .collect();
     let text = format!("{}\n\n{}", list.join("\n"), message(plan));
-    (format!("Let your agent act on {}?", plan.site), text)
+    (format!("Let your agent act on {}?", plan.name), text)
 }
 
 fn key(n: usize) -> String {
@@ -137,7 +138,8 @@ mod tests {
             fields: Default::default(),
         };
         Plan {
-            site: "GOG".into(),
+            site: "gog".into(),
+            name: "GOG".into(),
             action: "claim_free_games".into(),
             title: "Claim the free game on GOG".into(),
             effect: "Adds the game to your GOG library.".into(),

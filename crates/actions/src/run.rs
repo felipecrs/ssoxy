@@ -39,7 +39,7 @@ pub trait Tab: Send {
 }
 
 /// How an item ended.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
     /// It worked, or there was nothing to do.

@@ -1,0 +1,419 @@
+//! `list_actions` and `run_action` (ADR 0019). `run_action` never runs on the agent's word: the
+//! user confirms each run in a form from the host (elicitation, or `input_required` on MCP
+//! 2026-07-28), else in ssoxy's own dialog, else the tool refuses and says how to confirm.
+use super::{Server, answer, asking};
+use crate::act::Acts;
+use crate::tools::actions::{Actions, Ran, ask_in_dialog};
+use rmcp::handler::server::tool::{InputResponses, RequestState};
+use rmcp::handler::server::wrapper::{Json, Parameters};
+use rmcp::model::{
+    CallToolResponse, CallToolResult, ClientCapabilities, ElicitRequestParams, ElicitResult,
+    ElicitationAction, InputRequest, InputRequiredResult, ProtocolVersion,
+};
+use rmcp::service::RequestContext;
+use rmcp::{Peer, RoleServer, tool, tool_router};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::json;
+use ssoxy_actions::confirm::{self, Plan};
+use ssoxy_actions::log::Confirmed;
+use ssoxy_actions::run::Outcome;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+/// How long the user has to answer the confirmation, and the plan stays valid.
+const ANSWER_WITHIN: Duration = confirm::TTL;
+/// The key of the confirmation in an `input_required` result.
+const CONFIRM: &str = "confirm";
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ListActionsArgs {
+    /// A site's id, such as `gog` or `meliuz`. Leave it out to see every site's actions, with
+    /// their params, without loading any page.
+    pub site: Option<String>,
+    /// Only this action of the site.
+    pub action: Option<String>,
+    /// Values for the action's params, such as `{"store": "cupom-magazine-luiza"}`, to read
+    /// what it could be done to.
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct RunActionArgs {
+    /// The site's id, from `list_actions`.
+    pub site: String,
+    /// The action's id, from `list_actions`.
+    pub action: String,
+    /// A value for each of the action's params. The user sees each one as given.
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
+    /// The ids of the items to act on, from `list_actions`. Leave it out for every item that is
+    /// `open` now.
+    #[serde(default)]
+    pub items: Vec<String>,
+}
+
+#[tool_router(router = action_router, vis = "pub(super)")]
+impl<B: Acts + 'static> Server<B> {
+    #[tool(
+        description = "What an agent can do on a site for the user, such as claim a free game \
+                       (Epic, GOG, IndieGala, Amazon Luna) or turn on cashback at a store \
+                       (Méliuz). Without `site`: every action, with its params, and no page \
+                       loaded. With `site`: what each action could be done to now, each item \
+                       with its id and state (`open` when it can be run). Changes nothing.",
+        annotations(
+            title = "List actions",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn list_actions(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<ListActionsArgs>,
+    ) -> Result<Json<Actions>, String> {
+        let Some(site) = a.site.as_deref() else {
+            return answer(self.web.catalog(None));
+        };
+        asking(&peer, || {
+            self.web.list_actions(site, a.action.as_deref(), &a.params)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Do an action from `list_actions` in the user's browser, with their \
+                       sign-ins. The user is asked first and sees every param as given; nothing \
+                       runs unless they say yes, and they may leave items out. ssoxy stops and \
+                       hands the page to the user at any payment, captcha, sign-in, password or \
+                       code, and never pays. Returns each item's outcome: `done`, `needs_you` \
+                       (with the page to open) or `failed`.",
+        annotations(
+            title = "Run an action",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn run_action(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        RequestState(state): RequestState,
+        InputResponses(responses): InputResponses,
+        Parameters(a): Parameters<RunActionArgs>,
+    ) -> Result<CallToolResponse, String> {
+        let host = ctx.client_info().map(|i| i.name);
+        let stateless = ctx
+            .protocol_version()
+            .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28);
+        // The answer to an `input_required` round: the plan it was asked about, once.
+        if let Some(plan) = state.and_then(|id| self.acting.plans.take(&id)) {
+            if (&plan.site, &plan.action, &plan.params) != (&a.site, &a.action, &a.params) {
+                return Err("This answer is for another request: nothing was done.".into());
+            }
+            let answered = responses
+                .and_then(|mut r| r.remove(CONFIRM))
+                .and_then(|v| serde_json::from_value::<ElicitResult>(v).ok());
+            return self.answered(plan, answered, host.as_deref()).await;
+        }
+        let plan = self
+            .web
+            .plan_action(&a.site, &a.action, &a.params, &a.items)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let form = can_ask(ctx.client_capabilities().as_ref());
+        if form && stateless {
+            let request = json!({ "method": "elicitation/create", "params": form_params(&plan) });
+            let request: InputRequest =
+                serde_json::from_value(request).map_err(|e| format!("{e:#}"))?;
+            let id = self.acting.plans.add(plan);
+            let asks = BTreeMap::from([(CONFIRM.to_owned(), request)]);
+            return Ok(InputRequiredResult::new(Some(asks), Some(id)).into());
+        }
+        if form {
+            let params: ElicitRequestParams =
+                serde_json::from_value(form_params(&plan)).map_err(|e| format!("{e:#}"))?;
+            let asked = ctx
+                .peer
+                .create_elicitation_with_timeout(params, Some(ANSWER_WITHIN))
+                .await
+                .ok();
+            return self.answered(plan, asked, host.as_deref()).await;
+        }
+        match ask_in_dialog(&plan).await {
+            Some(true) => {
+                self.run(&ctx.peer, plan, Confirmed::Dialog, host.as_deref())
+                    .await
+            }
+            Some(false) => Err(declined()),
+            None => Err(format!(
+                "{} can't ask the user, and ssoxy can't show its own dialog here, so nothing was \
+                 done: an action runs only after the user says yes. Ask the user to turn on \
+                 elicitation in their MCP host (MCPProxy: `client_features: [\"elicitation\"]`), \
+                 or to run `ssoxy-webtools actions run {} {}` in a terminal.",
+                host.as_deref().unwrap_or("This MCP host"),
+                a.site,
+                a.action
+            )),
+        }
+    }
+}
+
+impl<B: Acts + 'static> Server<B> {
+    /// Runs the items the user kept ticked in the form, if they accepted it.
+    async fn answered(
+        &self,
+        plan: Plan,
+        answer: Option<ElicitResult>,
+        host: Option<&str>,
+    ) -> Result<CallToolResponse, String> {
+        let Some(ElicitResult {
+            action: ElicitationAction::Accept,
+            content: Some(content),
+            ..
+        }) = answer
+        else {
+            return Err(declined());
+        };
+        let items = confirm::chosen(&plan, &content);
+        if items.is_empty() {
+            return Err("The user left every item out: nothing was done.".into());
+        }
+        let plan = Plan { items, ..plan };
+        // A 2026-07-28 host can't be asked anything more within this call.
+        self.run_without_peer(plan, Confirmed::Form, host).await
+    }
+
+    async fn run_without_peer(
+        &self,
+        plan: Plan,
+        confirmed: Confirmed,
+        host: Option<&str>,
+    ) -> Result<CallToolResponse, String> {
+        let ran = self
+            .web
+            .act(&plan, &self.acting, confirmed, host)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        done(&ran)
+    }
+
+    /// Runs `plan`. When an item needs the user and the host can open a page for them (URL
+    /// elicitation), asks it to, and once they say they dealt with it, runs the items left once
+    /// more: they confirmed those already.
+    async fn run(
+        &self,
+        peer: &Peer<RoleServer>,
+        plan: Plan,
+        confirmed: Confirmed,
+        host: Option<&str>,
+    ) -> Result<CallToolResponse, String> {
+        let first = self
+            .web
+            .act(&plan, &self.acting, confirmed, host)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let Some((why, url)) = first.needs_user() else {
+            return done(&first);
+        };
+        let id = format!("ssoxy-action-{}", plan.site);
+        let message = format!("{why} Accept once you have, and ssoxy goes on with the rest.");
+        let asked = peer
+            .elicit_url_with_timeout(message, url, id, Some(ANSWER_WITHIN))
+            .await;
+        if !matches!(asked, Ok(ElicitationAction::Accept)) {
+            return done(&first);
+        }
+        let left: Vec<_> = plan
+            .items
+            .iter()
+            .filter(|i| {
+                !first
+                    .results
+                    .iter()
+                    .any(|r| r.id == i.id && matches!(r.outcome, Outcome::Done { .. }))
+            })
+            .cloned()
+            .collect();
+        let again = Plan {
+            items: left,
+            ..plan
+        };
+        let second = self
+            .web
+            .act(&again, &self.acting, confirmed, host)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        // Each item's last outcome.
+        let mut results = first.results;
+        for r in second.results {
+            match results.iter_mut().find(|o| o.id == r.id) {
+                Some(o) => *o = r,
+                None => results.push(r),
+            }
+        }
+        done(&Ran { results, ..second })
+    }
+}
+
+/// Whether the host can show a form: it declared form elicitation, or elicitation with no mode,
+/// which means form.
+fn can_ask(caps: Option<&ClientCapabilities>) -> bool {
+    caps.and_then(|c| c.elicitation.as_ref())
+        .is_some_and(|e| e.form.is_some() || e.url.is_none())
+}
+
+fn form_params(plan: &Plan) -> serde_json::Value {
+    json!({
+        "mode": "form",
+        "message": confirm::message(plan),
+        "requestedSchema": confirm::form(plan),
+    })
+}
+
+fn declined() -> String {
+    "The user didn't confirm, so nothing was done. Don't ask again unless they want to.".into()
+}
+
+fn done(ran: &Ran) -> Result<CallToolResponse, String> {
+    let v = serde_json::to_value(ran).map_err(|e| e.to_string())?;
+    Ok(CallToolResult::structured(v).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::Mode;
+    use crate::tools::actions::Acting;
+    use crate::tools::actions::tests::web;
+    use rmcp::model::{
+        CallToolRequestParams, ErrorData, Implementation, InitializeRequestParams,
+        InitializeResult, ServerCapabilities,
+    };
+    use rmcp::service::{RoleClient, serve_directly};
+    use rmcp::{ClientHandler, RoleServer};
+
+    /// A host on `version` whose user answers the form with `answer`: yes with every box ticked,
+    /// or no. With no answer, it can't ask at all.
+    #[derive(Clone)]
+    struct Host {
+        version: ProtocolVersion,
+        answer: Option<bool>,
+    }
+
+    impl Host {
+        fn info(&self) -> InitializeRequestParams {
+            let caps = match self.answer {
+                Some(_) => ClientCapabilities::builder().enable_elicitation().build(),
+                None => ClientCapabilities::default(),
+            };
+            InitializeRequestParams::new(caps, Implementation::new("test-host", "0"))
+                .with_protocol_version(self.version.clone())
+        }
+    }
+
+    impl ClientHandler for Host {
+        fn get_info(&self) -> InitializeRequestParams {
+            self.info()
+        }
+
+        async fn create_elicitation(
+            &self,
+            request: ElicitRequestParams,
+            _: rmcp::service::RequestContext<RoleClient>,
+        ) -> Result<ElicitResult, ErrorData> {
+            let ElicitRequestParams::FormElicitationParams { message, .. } = &request else {
+                panic!("a form, not {request:?}");
+            };
+            // The user sees the agent's value as it gave it.
+            assert!(
+                message.contains(r#"store = "cupom-magazine-luiza""#),
+                "{message}"
+            );
+            Ok(match self.answer == Some(true) {
+                true => ElicitResult::new(ElicitationAction::Accept)
+                    .with_content(json!({ "item_0": true })),
+                false => ElicitResult::new(ElicitationAction::Decline),
+            })
+        }
+    }
+
+    /// Calls `run_action` on Méliuz as a host on `version` that can ask (`ask`) or not, and
+    /// returns the result and the audit log.
+    async fn run(version: ProtocolVersion, ask: Option<bool>) -> (CallToolResult, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("actions.jsonl");
+        let server = Server::new(
+            web("meliuz-magazine-luiza.html", Mode::Auto),
+            Acting::new(log.clone()),
+        );
+        let host = Host {
+            version: version.clone(),
+            answer: ask,
+        };
+        let info = host.info();
+        let mut seen = InitializeResult::new(ServerCapabilities::builder().enable_tools().build());
+        seen.protocol_version = version;
+        let (a, b) = tokio::io::duplex(1 << 20);
+        let s = tokio::spawn(async move {
+            let _ = serve_directly::<RoleServer, _, _, _, _>(server, a, Some(info))
+                .waiting()
+                .await;
+        });
+        let client = serve_directly::<RoleClient, _, _, _, _>(host, b, Some(seen.into()));
+        let args = json!({
+            "site": "meliuz", "action": "activate_cashback",
+            "params": { "store": "cupom-magazine-luiza" }
+        });
+        let call = CallToolRequestParams::new("run_action")
+            .with_arguments(serde_json::from_value(args).unwrap());
+        let got = client.call_tool(call).await.unwrap();
+        s.abort();
+        (got, std::fs::read_to_string(log).unwrap_or_default())
+    }
+
+    fn text(r: &CallToolResult) -> String {
+        r.content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn runs_only_after_the_user_says_yes_in_the_hosts_form() {
+        for version in [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28] {
+            // Yes: it runs (the test browser can't load pages, so the item fails) and is logged.
+            let (got, log) = run(version.clone(), Some(true)).await;
+            let v = got
+                .structured_content
+                .clone()
+                .unwrap_or_else(|| panic!("{}", text(&got)));
+            assert_eq!(v["results"][0]["outcome"], "failed", "{v}");
+            assert_eq!(log.lines().count(), 1, "{version:?}");
+            assert!(log.contains(r#""confirmed":"form""#) && log.contains("test-host"));
+
+            // No: nothing runs.
+            let (got, log) = run(version.clone(), Some(false)).await;
+            assert_eq!(got.is_error, Some(true));
+            assert!(text(&got).contains("didn't confirm"), "{}", text(&got));
+            assert!(log.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_cant_ask_gets_a_refusal() {
+        // Tests never show ssoxy's dialog, so the last resort is the refusal.
+        let (got, log) = run(ProtocolVersion::V_2025_11_25, None).await;
+        assert_eq!(got.is_error, Some(true));
+        let t = text(&got);
+        assert!(
+            t.contains("nothing was done") && t.contains("actions run meliuz"),
+            "{t}"
+        );
+        assert!(log.is_empty());
+    }
+}

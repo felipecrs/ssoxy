@@ -1,7 +1,8 @@
 //! Sites as data: where a query goes and how to read the answer, in JSONC, so anyone can add a
 //! site without writing Rust. The built-in sites (`sites.jsonc`, compiled in) use the same format
 //! as the user's own file, `webtools.jsonc` next to ssoxy's config file, whose sites add to them
-//! and replace a built-in with the same `id`. docs/webtools.md documents the format.
+//! and replace a built-in with the same `id`. docs/webtools.md documents the format. A site can
+//! also have actions (ADR 0019), next to its search or alone.
 use crate::browser::Load;
 use crate::dom;
 use crate::page::Page;
@@ -51,10 +52,13 @@ pub struct Site {
     pub id: String,
     /// The name people know it by.
     pub name: String,
-    pub kind: Kind,
+    /// Which tool searches it; none for a site that only has actions.
+    #[serde(default)]
+    pub kind: Option<Kind>,
     /// The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in
     /// lowercase ASCII, joined by dashes.
-    pub url: String,
+    #[serde(default)]
+    pub url: Option<String>,
     /// The query parameter that turns the page, for results past the first page.
     #[serde(default)]
     pub paging: Option<Paging>,
@@ -66,7 +70,8 @@ pub struct Site {
     pub scroll: u8,
     /// Each result: a CSS selector, `{"schema": "Product"}` for schema.org items, or
     /// `{"state": "window.path.to.array"}` for the page's own app state.
-    pub items: Items,
+    #[serde(default)]
+    pub items: Option<Items>,
     /// How to read each field of a result. Fields left out take the kind's defaults for
     /// schema.org items.
     #[serde(default)]
@@ -79,6 +84,9 @@ pub struct Site {
     /// Searched when the agent names no site of this kind.
     #[serde(default = "yes")]
     pub default: bool,
+    /// What an agent can do on the site for the user, each confirmed by them (ADR 0019).
+    #[serde(default)]
+    pub actions: ssoxy_actions::recipe::Actions,
 }
 
 fn yes() -> bool {
@@ -260,7 +268,12 @@ impl Sites {
     }
 
     pub fn of(&self, kind: Kind) -> impl Iterator<Item = &Site> {
-        self.0.iter().filter(move |s| s.kind == kind)
+        self.0.iter().filter(move |s| s.kind == Some(kind))
+    }
+
+    /// The sites that have actions.
+    pub fn with_actions(&self) -> impl Iterator<Item = &Site> {
+        self.0.iter().filter(|s| !s.actions.is_empty())
     }
 
     /// The site of `kind` called `id`, or an error that lists the ones there are.
@@ -287,6 +300,15 @@ impl Site {
     /// Catches what would otherwise only fail on a live page: a bad URL template, selector,
     /// or state path.
     fn check(&self) -> Result<()> {
+        for (name, a) in &self.actions {
+            a.validate().with_context(|| format!("action `{name}`"))?;
+        }
+        match (self.kind, &self.url, &self.items) {
+            (Some(_), Some(_), Some(_)) => {}
+            (None, None, None) if !self.actions.is_empty() => return Ok(()),
+            (None, None, None) => bail!("give `kind`, `url` and `items`, or `actions`"),
+            _ => bail!("`kind`, `url` and `items` go together"),
+        }
         let url = self.url("x", 1)?;
         if !matches!(url.scheme(), "http" | "https") {
             bail!("`url` must be http or https");
@@ -300,11 +322,11 @@ impl Site {
             css(w).context("wait")?;
         }
         match &self.items {
-            Items::Css(s) => css(s).context("items")?,
-            Items::State(p) => check_state(p).context("items")?,
-            Items::Schema(_) => {}
+            Some(Items::Css(s)) => css(s).context("items")?,
+            Some(Items::State(p)) => check_state(p).context("items")?,
+            _ => {}
         }
-        let element = matches!(self.items, Items::Css(_));
+        let element = matches!(self.items, Some(Items::Css(_)));
         for (name, rules) in self.fields.iter().chain(&self.page) {
             for r in &rules.0 {
                 for s in [&r.select, &r.closest].into_iter().flatten() {
@@ -321,9 +343,11 @@ impl Site {
     pub fn url(&self, query: &str, page: u32) -> Result<Url> {
         let filled = self
             .url
+            .as_deref()
+            .context("this site has no search")?
             .replace("{query:slug}", &slug(query))
             .replace("{query}", &encode(query));
-        let mut url = Url::parse(&filled).with_context(|| format!("`url` {:?}", self.url))?;
+        let mut url = Url::parse(&filled).with_context(|| format!("`url` {filled:?}"))?;
         if let Some(p) = &self.paging
             && page > 1
         {
@@ -338,7 +362,7 @@ impl Site {
             ready: self.wait.clone(),
             scroll: self.scroll,
             state: match &self.items {
-                Items::State(p) => Some(p.clone()),
+                Some(Items::State(p)) => Some(p.clone()),
                 _ => None,
             },
             ..Load::default()
@@ -363,7 +387,8 @@ impl Site {
             .filter_map(|(k, r)| Some((k.clone(), r.on_node(&root, &ctx)?)))
             .collect();
         let mut items: Vec<Item> = match &self.items {
-            Items::Css(sel) => doc
+            None => Vec::new(),
+            Some(Items::Css(sel)) => doc
                 .select(sel)
                 .nodes()
                 .iter()
@@ -374,11 +399,11 @@ impl Site {
                         .collect()
                 })
                 .collect(),
-            Items::Schema(ty) => schema::objects(&doc, ty)
+            Some(Items::Schema(ty)) => schema::objects(&doc, ty)
                 .iter()
                 .map(|v| self.json_item(v, &ctx))
                 .collect(),
-            Items::State(path) => match state(page, &doc, path) {
+            Some(Items::State(path)) => match state(page, &doc, path) {
                 Some(Value::Array(all)) => all.iter().map(|v| self.json_item(v, &ctx)).collect(),
                 _ => Vec::new(),
             },
@@ -394,9 +419,9 @@ impl Site {
 
     fn json_item(&self, v: &Value, ctx: &Ctx) -> Item {
         let defaults: &[(&str, &[&str])] = match self.kind {
-            Kind::Shop => PRODUCT,
-            Kind::Search | Kind::Site => ARTICLE,
-            Kind::Cashback => &[],
+            Some(Kind::Shop) => PRODUCT,
+            Some(Kind::Search | Kind::Site) => ARTICLE,
+            Some(Kind::Cashback) | None => &[],
         };
         let mut item = schema_item(v, defaults);
         for (k, r) in &self.fields {
@@ -714,7 +739,12 @@ mod tests {
                 "amazon",
                 "aliexpress",
                 "google_shopping",
-                "comparemania"
+                "comparemania",
+                "epic",
+                "gog",
+                "indiegala",
+                "luna",
+                "meliuz"
             ]
         );
     }

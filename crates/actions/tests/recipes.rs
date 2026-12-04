@@ -1,13 +1,14 @@
-//! The built-in recipes against pages saved signed out on 2026-12-04 (headless Chrome, a throwaway
-//! profile), and their steps against a scripted tab. No test reaches a site.
+//! The built-in recipes, as ssoxy-webtools' site catalog holds them, against pages saved signed
+//! out on 2026-12-04 (headless Chrome, a throwaway profile), and their steps against a scripted
+//! tab. No test reaches a site.
 use anyhow::{Result, bail};
 use jiff::Timestamp;
 use ssoxy_actions::guard::{self, Halt, Snapshot};
 use ssoxy_actions::list::{self, Item, OPEN};
 use ssoxy_actions::log::{Confirmed, Log};
-use ssoxy_actions::recipe::{Action, List, fill_url};
+use ssoxy_actions::recipe::{Action, Actions, List, fill_url};
 use ssoxy_actions::run::{self, Outcome, Pace, Tab};
-use ssoxy_actions::{Site, act, builtin, parse};
+use ssoxy_actions::{Job, act};
 use std::collections::{BTreeMap, HashMap};
 use url::Url;
 
@@ -19,8 +20,55 @@ fn fixture(name: &str) -> String {
     .unwrap()
 }
 
+/// A site's catalog entry, as far as actions go.
+#[derive(serde::Deserialize)]
+struct Site {
+    #[serde(default)]
+    id: String,
+    name: String,
+    #[serde(default)]
+    actions: Actions,
+}
+
+/// Reads a site entry and checks each action, as ssoxy-webtools does when it loads its catalog.
+fn parse(id: &str, json: &str) -> Result<Site> {
+    let mut s: Site = serde_json::from_str(json)?;
+    for a in s.actions.values() {
+        a.validate()?;
+    }
+    s.id = id.to_owned();
+    Ok(s)
+}
+
+/// The entries of ssoxy-webtools' built-in catalog that have actions.
+fn catalog() -> Vec<serde_json::Value> {
+    let text = include_str!("../../webtools/sites.jsonc");
+    let all: Option<serde_json::Value> =
+        jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
+    let all = all.unwrap();
+    all["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s.get("actions").is_some())
+        .cloned()
+        .collect()
+}
+
+fn builtin() -> Vec<Site> {
+    catalog()
+        .iter()
+        .map(|s| parse(s["id"].as_str().unwrap(), &s.to_string()).unwrap())
+        .collect()
+}
+
 fn site(id: &str) -> Site {
     builtin().into_iter().find(|s| s.id == id).unwrap()
+}
+
+/// The GOG entry as a site file would hold it, for tests that break it.
+fn gog_entry() -> serde_json::Value {
+    catalog().into_iter().find(|s| s["id"] == "gog").unwrap()
 }
 
 fn action(id: &str, name: &str) -> Action {
@@ -582,8 +630,7 @@ async fn a_single_action_types_only_its_params_and_never_a_secret() {
 
 #[test]
 fn recipes_cant_leave_their_origins_or_run_script() {
-    let base: serde_json::Value =
-        serde_json::from_str(include_str!("../recipes/gog.json")).unwrap();
+    let base = gog_entry();
     let edits: [(&str, serde_json::Value); 4] = [
         ("/steps/0/goto", "https://evil.example/{id}".into()),
         ("/steps/0/goto", "https://{id}/".into()),
@@ -651,18 +698,16 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
     let gog = site("gog");
     let items = vec![gog_item(), gog_item()];
     let mut tab = FakeTab::new(&[(GOG_HOME, fixture("gog-home.html"))], |p| p.to_owned());
-    let out = act(
-        &gog,
-        "claim_free_games",
-        &items,
-        &no_params(),
-        &mut tab,
-        &Pace::default(),
-        &log,
-        Confirmed::Form,
-        Some("test-host"),
-    )
-    .await;
+    let job = Job {
+        site: &gog.id,
+        name: &gog.name,
+        action: "claim_free_games",
+        recipe: &gog.actions["claim_free_games"],
+        params: &no_params(),
+        confirmed: Confirmed::Form,
+        host: Some("test-host"),
+    };
+    let out = act(&job, &items, &mut tab, &Pace::default(), &log).await;
     assert!(matches!(out[0].outcome, Outcome::NeedsYou { .. }));
     assert!(matches!(&out[1].outcome, Outcome::Failed { why } if why.contains("earlier item")));
     let logged = std::fs::read_to_string(log.path()).unwrap();

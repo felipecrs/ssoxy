@@ -2809,6 +2809,7 @@ dependencies = [
  "sha2 0.11.3",
  "thiserror",
  "tokio",
+ "tokio-stream",
  "tokio-util",
  "tracing",
  "unicode-general-category",
@@ -3328,10 +3329,11 @@ name = "ssoxy-actions"
 version = "0.0.0-development"
 dependencies = [
  "anyhow",
- "dirs",
  "dom_query",
  "getrandom 0.4.3",
  "jiff",
+ "jsonc-parser",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -3535,10 +3537,12 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "ssoxy-actions",
  "ssoxy-cdp",
  "ssoxy-core",
  "ssoxy-devtools",
  "ssoxy-extension",
+ "tempfile",
  "tokio",
  "url",
 ]
@@ -3814,6 +3818,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
+ "tokio",
+]
+
+[[package]]
+name = "tokio-stream"
+version = "0.1.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
  "tokio",
 ]
 

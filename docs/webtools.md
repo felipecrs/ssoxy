@@ -1,6 +1,6 @@
 # Web tools for agents: ssoxy-webtools
 
-`ssoxy-webtools` gives an agent five tools that load pages in a real browser. It needs no API key
+`ssoxy-webtools` gives an agent tools that load pages in a real browser. It needs no API key
 and no sign-up. Why it works the way it does, with the measurements, is in
 [ADR 0017](adr/0017-web-tools.md).
 
@@ -11,6 +11,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. |
 | `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side: price, store, URL, rating, reviews, units sold, shipping, installments. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
+| `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for the user](#act-for-the-user). |
 
 Every site it knows is a few lines of JSON, and you can add your own without writing code: see
 [Add a site](#add-a-site).
@@ -97,6 +98,41 @@ ssoxy-webtools shop "ssd nvme 1tb" --store amazon --store aliexpress --by-price
 ssoxy-webtools cashback "Magazine Luiza"
 ```
 
+## Act for the user
+
+An action is one thing ssoxy can do for you on one site, written as data in the site's catalog
+entry. Built in: claim the free games on Epic, GOG, IndieGala and Luna (Prime Gaming), and turn on
+Méliuz cashback at a store. Why it works this way is in
+[ADR 0019](adr/0019-agent-actions.md).
+
+The agent finds what it can do with `list_actions`, then asks for a run with `run_action`. ssoxy
+reads the page again, and you confirm the run yourself, seeing every value the agent passed:
+
+1. in a form from your MCP host, when it supports elicitation;
+2. else in ssoxy's dialog;
+3. else the tool refuses and says how to confirm. For MCPProxy, add
+   `"client_features": ["elicitation"]`, or run the action from a terminal.
+
+The agent can't confirm for you. ssoxy stops before paying, at a captcha, at a sign-in page and
+at any password, code, PIN or card field, and hands that page to you as it does for
+[a site that says no](#when-a-site-says-no). Actions run in your own browser, where you are
+signed in, when it is reachable, else in ssoxy's profile; `--devtools` and the site's `browser`
+key override that. Each item ssoxy acts on goes to
+`webtools/actions.jsonl` under ssoxy's data folder.
+
+From the shell, `run` asks you to type `yes` (a pipe can't answer for you):
+
+```sh
+ssoxy-webtools actions list
+ssoxy-webtools actions list meliuz --param store=cupom-magazine-luiza
+ssoxy-webtools actions run gog claim_free_games
+ssoxy-webtools actions run meliuz activate_cashback --param store=cupom-magazine-luiza
+```
+
+`ssoxy-webtools actions check` reads every action that takes no params and sends a desktop
+notification when one has something new to do. It changes nothing. Run it from cron, Task
+Scheduler or your agent host's scheduled tasks.
+
 ## Add a site
 
 Put your sites in `webtools.jsonc`, next to [ssoxy's config file](../README.md#configuration). It
@@ -144,6 +180,7 @@ examples. A site with the `id` of a built-in one replaces it.
 | `page` | Fields of the whole page, such as the store a cashback page is about. |
 | `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |
 | `default` | `false` to search it only when named. |
+| `actions` | What ssoxy can do for you on the site (above). A site can have only `actions`, without `kind`, `url` and `items`. The format is in [ADR 0019](adr/0019-agent-actions.md#recipes-are-data-in-the-site-catalog); the built-in ones are examples. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
 come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`, `seller`,

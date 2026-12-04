@@ -94,7 +94,8 @@ pub struct Browser {
     kind: BrowserKind,
     dedicated: tokio::sync::Mutex<Option<Arc<Mux>>>,
     user: tokio::sync::Mutex<Option<Arc<Mux>>>,
-    tabs: Semaphore,
+    /// Tabs open now. An action's tab holds a permit too, so the idle close waits for it.
+    pub(crate) tabs: Arc<Semaphore>,
     /// When each site's last page load started.
     paced: Mutex<HashMap<String, Instant>>,
     last_use: Mutex<Instant>,
@@ -106,7 +107,7 @@ impl Browser {
             kind,
             dedicated: Default::default(),
             user: Default::default(),
-            tabs: Semaphore::new(TABS),
+            tabs: Arc::new(Semaphore::new(TABS)),
             paced: Default::default(),
             last_use: Mutex::new(Instant::now()),
         });
@@ -121,7 +122,7 @@ impl Browser {
     /// The connection to `via`, made on first use and again after the browser went away. The
     /// user's browser stays connected while ssoxy-webtools runs: each new connection would ask
     /// them to click Allow again.
-    async fn mux(&self, via: Via) -> Result<Arc<Mux>> {
+    pub(crate) async fn mux(&self, via: Via) -> Result<Arc<Mux>> {
         let slot = match via {
             Via::Dedicated => &self.dedicated,
             Via::User => &self.user,
@@ -282,14 +283,14 @@ async fn close_when_idle(b: std::sync::Weak<Browser>) {
 }
 
 /// A tab ssoxy opened, and closes when done.
-struct Tab<'a> {
-    mux: &'a Mux,
-    target: String,
-    session: String,
+pub(crate) struct Tab<'a> {
+    pub(crate) mux: &'a Mux,
+    pub(crate) target: String,
+    pub(crate) session: String,
 }
 
 impl<'a> Tab<'a> {
-    async fn open(mux: &'a Mux, via: Via) -> Result<Tab<'a>> {
+    pub(crate) async fn open(mux: &'a Mux, via: Via) -> Result<Tab<'a>> {
         // In the user's browser, a background tab, so their window keeps its focus.
         let params = json!({ "url": "about:blank", "background": via == Via::User });
         let made = mux
@@ -315,13 +316,13 @@ impl<'a> Tab<'a> {
         })
     }
 
-    async fn call(&self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value> {
         self.mux
             .call(method, params, Some(&self.session), COMMAND)
             .await
     }
 
-    async fn eval(&self, expression: &str) -> Result<Value> {
+    pub(crate) async fn eval(&self, expression: &str) -> Result<Value> {
         let params =
             json!({ "expression": expression, "returnByValue": true, "awaitPromise": true });
         let v = self.call("Runtime.evaluate", params).await?;
@@ -331,7 +332,7 @@ impl<'a> Tab<'a> {
         Ok(v["result"]["value"].clone())
     }
 
-    async fn load(&self, url: &Url, load: Load) -> Result<Page> {
+    pub(crate) async fn load(&self, url: &Url, load: Load) -> Result<Page> {
         let nav = self
             .call("Page.navigate", json!({ "url": url.as_str() }))
             .await?;
@@ -431,7 +432,7 @@ impl<'a> Tab<'a> {
         Ok(())
     }
 
-    async fn close(self) {
+    pub(crate) async fn close(self) {
         let params = json!({ "targetId": self.target });
         let _ = self
             .mux

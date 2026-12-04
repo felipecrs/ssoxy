@@ -1,0 +1,543 @@
+//! Actions (ADR 0019), shared by the MCP tools and the command line: what each site's actions
+//! could be done to now, the plan the user confirms, and the confirmed run in a browser tab. The
+//! recipes, guards, confirmation text and audit log are `ssoxy-actions`'; this is where they meet
+//! the site catalog and the browser.
+use super::Web;
+use crate::act::Acts;
+use crate::browser::{Load, Mode, Via};
+use crate::page::Page;
+use crate::sites::{Backend, Site};
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+use ssoxy_actions::confirm::{Plan, Plans};
+use ssoxy_actions::guard::Snapshot;
+use ssoxy_actions::list::{self, Item, Listed};
+use ssoxy_actions::log::{Confirmed, Log};
+use ssoxy_actions::recipe::{Action, List};
+use ssoxy_actions::run::{Outcome, Pace};
+use ssoxy_actions::{Acted, Job};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use url::Url;
+
+/// What one process keeps for actions: plans waiting for the user's answer, the click pace per
+/// site, and the audit log.
+pub struct Acting {
+    pub plans: Plans,
+    pub pace: Pace,
+    pub log: Log,
+}
+
+impl Acting {
+    pub fn new(log: PathBuf) -> Acting {
+        Acting {
+            plans: Plans::default(),
+            pace: Pace::default(),
+            log: Log::new(log),
+        }
+    }
+}
+
+/// One action, and what it could be done to when its list was read.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct ActionView {
+    /// The site's id, for `run_action`.
+    pub site: String,
+    /// The action's id, for `run_action`.
+    pub action: String,
+    pub title: String,
+    /// What it changes on the user's account.
+    pub effect: String,
+    /// The values `run_action` takes in `params`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, ParamView>,
+    /// What it could be done to now. Absent until read: an action with no list runs once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<Item>>,
+    /// Whether the page showed the user signed in, where it tells.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_in: Option<bool>,
+    /// Why the list couldn't be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct ParamView {
+    pub title: String,
+    /// The only values it takes.
+    #[serde(rename = "enum", skip_serializing_if = "Option::is_none")]
+    pub one_of: Option<Vec<String>>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct Actions {
+    pub actions: Vec<ActionView>,
+}
+
+/// What a confirmed run did.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct Ran {
+    pub site: String,
+    pub action: String,
+    pub results: Vec<Acted>,
+}
+
+impl Ran {
+    /// The first item that needs the user, and the page to open.
+    pub fn needs_user(&self) -> Option<(String, Url)> {
+        self.results.iter().find_map(|r| match &r.outcome {
+            Outcome::NeedsYou { why, url } => Some((why.clone(), Url::parse(url).ok()?)),
+            _ => None,
+        })
+    }
+}
+
+impl<B: Acts> Web<B> {
+    /// Every site's actions, or one site's, without loading anything.
+    pub fn catalog(&self, site: Option<&str>) -> Result<Actions> {
+        let sites: Vec<&Site> = match site {
+            Some(id) => vec![self.action_site(id)?],
+            None => self.sites.with_actions().collect(),
+        };
+        let actions = sites
+            .into_iter()
+            .flat_map(|s| s.actions.iter().map(move |(id, a)| view(s, id, a)))
+            .collect();
+        Ok(Actions { actions })
+    }
+
+    /// Reads what `site`'s actions (or only `action`) could be done to now, with `params`.
+    pub async fn list_actions(
+        &self,
+        site: &str,
+        action: Option<&str>,
+        params: &BTreeMap<String, String>,
+    ) -> Result<Actions> {
+        let s = self.action_site(site)?;
+        let mut actions = Vec::new();
+        for (id, a) in &s.actions {
+            if action.is_some_and(|want| want != id) {
+                continue;
+            }
+            let mut v = view(s, id, a);
+            if a.list.is_some() {
+                match a.check_params(params) {
+                    Err(e) => v.error = Some(format!("{e:#}")),
+                    Ok(()) => match self.items(s, a, params).await {
+                        Ok(got) => {
+                            v.items = Some(got.items);
+                            v.signed_in = got.signed_in;
+                        }
+                        Err(e) if e.is::<super::NeedsUser>() => return Err(e),
+                        Err(e) => v.error = Some(format!("{e:#}")),
+                    },
+                }
+            }
+            actions.push(v);
+        }
+        if let Some(want) = action
+            && actions.is_empty()
+        {
+            bail!("{} has no action `{want}`: use {}", s.name, action_ids(s));
+        }
+        Ok(Actions { actions })
+    }
+
+    /// What the user is asked to confirm: the action, the agent's values, and the items in
+    /// `ids` that are open now, read again, or every open item when `ids` is empty.
+    pub async fn plan_action(
+        &self,
+        site: &str,
+        action: &str,
+        params: &BTreeMap<String, String>,
+        ids: &[String],
+    ) -> Result<Plan> {
+        let s = self.action_site(site)?;
+        let a = s.actions.get(action).with_context(|| {
+            format!("{} has no action `{action}`: use {}", s.name, action_ids(s))
+        })?;
+        a.check_params(params)?;
+        let items = match &a.list {
+            None => vec![Item::once(a)],
+            Some(_) => {
+                let listed = self.items(s, a, params).await?.items;
+                pick(listed, ids)?
+            }
+        };
+        Ok(Plan {
+            site: s.id.clone(),
+            name: s.name.clone(),
+            action: action.to_owned(),
+            title: a.title.clone(),
+            effect: a.effect.clone(),
+            params: params.clone(),
+            items,
+        })
+    }
+
+    /// Runs a plan the user confirmed, in a tab of the browser its site's actions run in. Tells
+    /// the user, as for a captcha, when an item needs them.
+    pub async fn act(
+        &self,
+        plan: &Plan,
+        acting: &Acting,
+        confirmed: Confirmed,
+        host: Option<&str>,
+    ) -> Result<Ran> {
+        let s = self.action_site(&plan.site)?;
+        let recipe = s
+            .actions
+            .get(&plan.action)
+            .context("the action left the catalog")?;
+        let via = self.action_via(s);
+        let job = Job {
+            site: &s.id,
+            name: &s.name,
+            action: &plan.action,
+            recipe,
+            params: &plan.params,
+            confirmed,
+            host,
+        };
+        let mut tab = self.browser.tab(via).await?;
+        let results =
+            ssoxy_actions::act(&job, &plan.items, &mut tab, &acting.pace, &acting.log).await;
+        self.browser.close_tab(tab).await;
+        let ran = Ran {
+            site: s.id.clone(),
+            action: plan.action.clone(),
+            results,
+        };
+        if let Some((why, url)) = ran.needs_user() {
+            ssoxy_core::notify::tell("needs you", &why);
+            if self.show_challenges && via == Via::User {
+                let _ = self.browser.show(&url).await;
+            }
+        }
+        Ok(ran)
+    }
+
+    fn action_site(&self, id: &str) -> Result<&Site> {
+        self.sites
+            .with_actions()
+            .find(|s| s.id == id)
+            .with_context(|| {
+                let all: Vec<&str> = self.sites.with_actions().map(|s| s.id.as_str()).collect();
+                format!("no site with actions `{id}`: use {}", all.join(", "))
+            })
+    }
+
+    /// The browser a site's actions run in: the user's own, where their sessions are, unless
+    /// ssoxy may not use it or the site says to use ssoxy's own profile.
+    fn action_via(&self, site: &Site) -> Via {
+        match (self.mode, site.browser) {
+            (Mode::Dedicated, _) | (Mode::Auto, Backend::Dedicated) => Via::Dedicated,
+            (Mode::Running, _) | (Mode::Auto, Backend::User) => Via::User,
+            (Mode::Auto, Backend::Auto) if self.browser.unreachable().is_none() => Via::User,
+            (Mode::Auto, Backend::Auto) => Via::Dedicated,
+        }
+    }
+
+    /// Reads an action's list: a page in the browser its actions run in, which says when it
+    /// needs the user as any page does, or a public JSON endpoint over plain HTTP.
+    async fn items(
+        &self,
+        site: &Site,
+        action: &Action,
+        params: &BTreeMap<String, String>,
+    ) -> Result<Listed> {
+        let list = action.list.as_ref().context("this action has no list")?;
+        let url = list::url(list, params)?;
+        match list {
+            List::Json(j) => {
+                let body = self
+                    .http
+                    .get(url.clone())
+                    .header(reqwest::header::ACCEPT, "application/json")
+                    .send()
+                    .await
+                    .and_then(|r| r.error_for_status())
+                    .with_context(|| format!("reading {url}"))?
+                    .text()
+                    .await?;
+                let body: serde_json::Value =
+                    serde_json::from_str(&body).with_context(|| format!("{url} is not JSON"))?;
+                Ok(list::from_json(j, &body, ssoxy_actions::Timestamp::now()))
+            }
+            List::Page(p) => {
+                let backend = match self.action_via(site) {
+                    Via::User => Backend::User,
+                    Via::Dedicated => Backend::Dedicated,
+                };
+                let load = Load {
+                    ready: p.ready.clone(),
+                    ..Load::default()
+                };
+                let (got, _) = self
+                    .visit(&url, load, backend, |page: &Page| {
+                        let snap = Snapshot {
+                            url: page.url.clone(),
+                            html: page.html.clone(),
+                        };
+                        let got = list::from_page(action, p, &snap);
+                        // A page whose sign-in mark the recipe recognised is the site's own.
+                        let found = !got.items.is_empty() || got.signed_in.is_some();
+                        (got, found)
+                    })
+                    .await?;
+                Ok(got)
+            }
+        }
+    }
+}
+
+fn view(site: &Site, id: &str, a: &Action) -> ActionView {
+    ActionView {
+        site: site.id.clone(),
+        action: id.to_owned(),
+        title: a.title.clone(),
+        effect: a.effect.clone(),
+        params: a
+            .params
+            .iter()
+            .map(|(k, p)| {
+                let v = ParamView {
+                    title: p.title.clone(),
+                    one_of: p.one_of.clone(),
+                };
+                (k.clone(), v)
+            })
+            .collect(),
+        items: None,
+        signed_in: None,
+        error: None,
+    }
+}
+
+fn action_ids(site: &Site) -> String {
+    site.actions.keys().cloned().collect::<Vec<_>>().join(", ")
+}
+
+/// The items `ids` names, all open, or every open item when `ids` is empty.
+fn pick(listed: Vec<Item>, ids: &[String]) -> Result<Vec<Item>> {
+    if ids.is_empty() {
+        let open: Vec<Item> = listed.iter().filter(|i| i.is_open()).cloned().collect();
+        if open.is_empty() {
+            let states: Vec<String> = listed
+                .iter()
+                .map(|i| format!("{} ({})", i.title, i.state))
+                .collect();
+            bail!(
+                "nothing to do right now{}",
+                match states.is_empty() {
+                    true => ": the list is empty".to_owned(),
+                    false => format!(": {}", states.join(", ")),
+                }
+            );
+        }
+        return Ok(open);
+    }
+    ids.iter()
+        .map(|id| match listed.iter().find(|i| &i.id == id) {
+            Some(i) if i.is_open() => Ok(i.clone()),
+            Some(i) => bail!("`{id}` ({}) is {}, not open", i.title, i.state),
+            None => bail!("`{id}` is not in the list now: call list_actions again"),
+        })
+        .collect()
+}
+
+/// Asks in ssoxy's own dialog (ADR 0011), for hosts and terminals that can't ask: all the items
+/// or none, with "Not now" as the default. `None` when no dialog can show.
+pub async fn ask_in_dialog(plan: &Plan) -> Option<bool> {
+    let (heading, text) = ssoxy_actions::confirm::dialog(plan);
+    let asked = tokio::task::spawn_blocking(move || {
+        ssoxy_core::ask::question(&ssoxy_core::ask::Question {
+            heading: &heading,
+            text: &text,
+            yes: "Go ahead",
+            no: "Not now",
+            yes_by_default: false,
+            warning: true,
+            wait: std::time::Duration::from_secs(600),
+            done: || false,
+        })
+    })
+    .await
+    .ok()??;
+    Some(asked == ssoxy_core::ask::Answer::Yes)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::browser::Browse;
+    use crate::memory::Memory;
+    use crate::sites::Sites;
+    use ssoxy_core::cookie::Cookie;
+    use std::sync::Arc;
+
+    /// Serves one saved page for every URL; the user's browser is reachable.
+    pub(crate) struct Fake(String);
+
+    impl Browse for Fake {
+        async fn open(&self, url: &Url, _: Load) -> Result<Page> {
+            Ok(Page::from_html(url.as_str(), self.0.clone()))
+        }
+        fn unreachable(&self) -> Option<String> {
+            None
+        }
+        async fn seed(&self, _: Vec<Cookie>) -> Result<()> {
+            Ok(())
+        }
+        async fn show(&self, _: &Url) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    pub(crate) struct NoTab;
+
+    impl ssoxy_actions::run::Tab for NoTab {
+        async fn goto(&mut self, _: &Url) -> Result<()> {
+            bail!("no browser in tests")
+        }
+        async fn enter_frame(&mut self, _: &str) -> Result<()> {
+            bail!("no browser in tests")
+        }
+        async fn read(&mut self) -> Result<Snapshot> {
+            bail!("no browser in tests")
+        }
+        async fn click(&mut self, _: &str, _: usize) -> Result<()> {
+            bail!("no browser in tests")
+        }
+        async fn fill(&mut self, _: &str, _: usize, _: &str) -> Result<()> {
+            bail!("no browser in tests")
+        }
+    }
+
+    impl Acts for Fake {
+        type Tab = NoTab;
+        async fn tab(&self, _: Via) -> Result<NoTab> {
+            Ok(NoTab)
+        }
+        async fn close_tab(&self, _: NoTab) {}
+    }
+
+    pub(crate) fn web(fixture: &str, mode: Mode) -> Web<Fake> {
+        let path = format!(
+            "{}/../actions/tests/fixtures/{fixture}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let html = std::fs::read_to_string(path).unwrap();
+        Web::new(
+            Arc::new(Fake(html)),
+            mode,
+            Sites::load(None).unwrap(),
+            Memory::default(),
+        )
+    }
+
+    pub(crate) fn store(s: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([("store".to_owned(), s.to_owned())])
+    }
+
+    #[test]
+    fn the_catalog_lists_every_action_without_loading_a_page() {
+        let got = web("meliuz-amazon.html", Mode::Auto).catalog(None).unwrap();
+        let ids: Vec<String> = got
+            .actions
+            .iter()
+            .map(|a| format!("{}/{}", a.site, a.action))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "epic/claim_free_games",
+                "gog/claim_free_games",
+                "indiegala/claim_free_games",
+                "luna/claim_free_games",
+                "meliuz/activate_cashback"
+            ]
+        );
+        let meliuz = got.actions.last().unwrap();
+        assert!(meliuz.params.contains_key("store"));
+        assert!(meliuz.items.is_none());
+    }
+
+    #[tokio::test]
+    async fn lists_and_plans_from_the_saved_pages() {
+        let amazon = web("meliuz-amazon.html", Mode::Auto);
+        let got = amazon
+            .list_actions("meliuz", None, &store("cupom-desconto-amazon"))
+            .await
+            .unwrap();
+        let a = &got.actions[0];
+        assert_eq!(a.signed_in, Some(false));
+        assert_eq!(a.items.as_ref().unwrap()[0].state, "no_cashback");
+        // Nothing there is open, so there is nothing to confirm.
+        let e = amazon
+            .plan_action(
+                "meliuz",
+                "activate_cashback",
+                &store("cupom-desconto-amazon"),
+                &[],
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{e:#}").contains("no_cashback"), "{e:#}");
+
+        let magalu = web("meliuz-magazine-luiza.html", Mode::Auto);
+        let plan = magalu
+            .plan_action(
+                "meliuz",
+                "activate_cashback",
+                &store("cupom-magazine-luiza"),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(plan.name, "Méliuz");
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.params["store"], "cupom-magazine-luiza");
+        let e = magalu
+            .plan_action("meliuz", "activate_cashback", &store("x"), &["nope".into()])
+            .await
+            .unwrap_err();
+        assert!(format!("{e:#}").contains("not in the list"), "{e:#}");
+
+        // Without its param, the list isn't read and the agent is told what's missing.
+        let got = magalu
+            .list_actions("meliuz", None, &BTreeMap::new())
+            .await
+            .unwrap();
+        assert!(got.actions[0].error.as_deref().unwrap().contains("store"));
+        assert!(
+            magalu
+                .list_actions("nowhere", None, &BTreeMap::new())
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn actions_run_in_the_users_browser_unless_told_otherwise() {
+        let w = web("meliuz-amazon.html", Mode::Auto);
+        let site = |id: &str| w.action_site(id).unwrap();
+        assert_eq!(w.action_via(site("gog")), Via::User);
+        assert_eq!(w.action_via(site("epic")), Via::User);
+        let w = web("meliuz-amazon.html", Mode::Dedicated);
+        assert_eq!(w.action_via(w.action_site("epic").unwrap()), Via::Dedicated);
+    }
+
+    #[test]
+    fn a_site_can_have_only_actions() {
+        let only = r#"{"sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
+            "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
+            "steps": [{"goto": "https://shop.test/"}, {"expect": {"shown": "p"}}]}}}]}"#;
+        assert!(Sites::parse(only).is_ok());
+        let half = r#"{"sites": [{"id": "x", "name": "X", "kind": "shop", "items": "li"}]}"#;
+        assert!(format!("{:#}", Sites::parse(half).unwrap_err()).contains("go together"));
+        let bad = only.replace("https://shop.test/\"}", "https://evil.test/\"}");
+        assert!(Sites::parse(&bad).is_err(), "a goto off the origins");
+    }
+}

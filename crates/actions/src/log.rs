@@ -1,5 +1,5 @@
-//! The audit log: one JSON line per item an action ran on, whatever came of it, in
-//! `<local data dir>/ssoxy/actions.jsonl`. It holds no cookies and none of the keys or codes a
+//! The audit log: one JSON line per item an action ran on, whatever came of it, in a file the
+//! caller names (`actions.jsonl` in ssoxy-webtools' data folder). It holds no cookies and none of the keys or codes a
 //! store hands out: those go only to the user, in the result.
 use anyhow::{Context, Result};
 use jiff::Timestamp;
@@ -46,11 +46,6 @@ pub struct Log {
 impl Log {
     pub fn new(path: impl Into<PathBuf>) -> Log {
         Log { path: path.into() }
-    }
-
-    /// The log in ssoxy's local data folder.
-    pub fn default_path() -> Option<PathBuf> {
-        Some(dirs::data_local_dir()?.join("ssoxy").join("actions.jsonl"))
     }
 
     pub fn path(&self) -> &Path {

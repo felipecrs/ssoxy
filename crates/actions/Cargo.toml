@@ -17,9 +17,11 @@ dom_query = "0.30.0"
 jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
 # Plan ids the user's confirmation is bound to.
 getrandom = "0.4.3"
-# Where the audit log lives.
-dirs = "7.0.0"
 tokio = { version = "1.54.1", features = ["time", "sync"] }
+# Output schemas for ssoxy-webtools' MCP tools.
+schemars = "1.2.3"
 
 [dev-dependencies]
+# The built-in recipes live in ssoxy-webtools' site catalog, a JSONC file.
+jsonc-parser = { version = "0.34.0", features = ["serde"] }
 tokio = { version = "1.54.1", features = ["rt", "macros", "time", "test-util"] }
