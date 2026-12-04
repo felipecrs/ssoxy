@@ -747,6 +747,11 @@ fn run_command_with(up: &common::FakeUpstream, flags: &[&str], command: &[&str])
         .args(command)
         .env("SSOXY_NOTIFY", "never")
         .env("SSOXY_ASK", "never") // nor dialogs
+        // Nor the user's own ssoxy folder.
+        .env(
+            "SSOXY_STATE_DIR",
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("state"),
+        )
         .stdin(Stdio::null());
     cmd
 }

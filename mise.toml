@@ -19,7 +19,8 @@ run = "cargo clippy --locked --all-targets --all-features"
 [tasks.test]
 description = "Run tests (unit + integration against the fake upstream)"
 # No test opens a page in the developer's browser, whatever path it takes there.
-env = { SSOXY_NO_OPEN = "1" }
+# Nor writes to the developer's own ssoxy folder: a test that names none gets this one.
+env = { SSOXY_NO_OPEN = "1", SSOXY_STATE_DIR = "{{config_root}}/target/test-state" }
 run = "cargo test --locked"
 
 [tasks.check]
