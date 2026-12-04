@@ -401,8 +401,13 @@ const READ: &str = r#"(a) => {
         }
     };
     walk(document);
-    // A captcha counts only once the user could see it: sites keep one ready, hidden.
-    const shown = e => e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
+    // A captcha counts only once the user could see it: sites keep one ready, hidden. The
+    // option names are current, then their historic aliases for an older Chrome (MDN:
+    // https://developer.mozilla.org/en-US/docs/Web/API/Element/checkVisibility).
+    const shown = e => e.checkVisibility({
+            opacityProperty: true, visibilityProperty: true,
+            checkOpacity: true, checkVisibilityCSS: true,
+        })
         && (r => r.width > 0 && r.height > 0)(e.getBoundingClientRect());
     const what = e => {
         const src = e.getAttribute('src');
