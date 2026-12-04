@@ -220,7 +220,7 @@ A site file looks like this:
 
 | Key | Meaning |
 |-----|---------|
-| `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name. |
+| `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name (at most 64 characters, shown by `add`). |
 | `kind` | `search` (for `search`), `shop` (`search_products`), `cashback` or `site` (`search_site`). |
 | `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). |
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). |
@@ -251,7 +251,7 @@ value wins.
 | `select` | CSS selector; every match is tried in order. |
 | `closest` | Move up to the nearest ancestor matching this first. |
 | `attr` | Read this attribute instead of the text. |
-| `matches` | A regular expression the value must match; its first group, if any, is the value. A site file holds at most 64, each compiling to at most 64 KiB. |
+| `matches` | A regular expression the value must match; its first group, if any, is the value. A site file holds at most 64, each compiling to at most 256 KiB; ASCII classes such as `(?-u:\w)` are far smaller than Unicode `\w`. |
 | `template` | Build the value: `{@attr}` an attribute, `{query}` the query, `{selector}` that element's text. |
 | `path` | A path into a JSON item. |
 | `words`, `leaves` | Join separate elements' text with spaces; only elements with no children. |
