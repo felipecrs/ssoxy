@@ -3515,7 +3515,6 @@ dependencies = [
  "htmd",
  "jsonc-parser",
  "regex",
- "reqwest",
  "rmcp",
  "schemars",
  "serde",

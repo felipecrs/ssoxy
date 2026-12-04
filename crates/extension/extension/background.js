@@ -1,7 +1,9 @@
 // Answers ssoxy's requests over native messaging, for the sites the user allowed. The host
 // (`ssoxy` started by the browser) sends {id, url}; we answer {id, cookies} or {id, error}. With
 // `read`, ssoxy-webtools asks for the page itself: it loads in a background tab, is read, and the
-// tab closes ({id, page}).
+// tab closes ({id, page}). With `read.keep`, the tab stays open, for a page that needs the user (a
+// captcha, a sign-in): ssoxy-webtools then brings it to the front, reads it again, and closes it,
+// by `read.tab` and `read.op`.
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
 
@@ -73,32 +75,76 @@ const run = (tabId, func, args = [], world = "ISOLATED") =>
     .executeScript({ target: { tabId }, func, args, world })
     .then(([r]) => r?.result);
 
-// Loads `url` in a background tab, waits as `read` says ({ready, scroll, state, linked}), reads
-// it, and closes the tab. Read-only: nothing on the page is clicked or typed into.
+// The tabs kept open for the user. Only these can be brought to the front, read again or closed.
+const kept = new Set();
+
+// Loads `url` in a background tab, waits as `read` says ({ready, scroll, state, linked, stop}),
+// reads it, and closes the tab, or keeps it with `read.keep`. With `read.tab`, acts on a kept tab
+// instead: `op` "front", "read" (as it is, or once settled with `read.settle`) or "close".
+// Read-only: nothing on the page is clicked or typed into.
 async function readPage(url, read) {
   const { url: u, error } = await allowed(url, "pages");
   if (error) return { error };
+  if (read.tab != null) return keptTab(read);
   const tab = await chrome.tabs.create({ url: u.href, active: false });
+  let keep = false;
   try {
-    await settle(tab.id, read.ready ?? null);
-    for (let i = 0; i < (read.scroll ?? 0); i++) {
-      await run(tab.id, () => window.scrollBy(0, innerHeight * 2));
-      await sleep(600);
+    const page = await read_(tab.id, read, true);
+    if (read.keep) {
+      kept.add(tab.id);
+      page.tab = tab.id;
+      keep = true;
     }
-    const page = await run(tab.id, snapshot, [read.linked ?? null]);
-    // A page's own state is in its JavaScript, which only the page's world sees.
-    if (read.state) page.state = await run(tab.id, pathValue, [read.state], "MAIN");
     return { page };
   } catch (e) {
     // The tab went to a site the user didn't allow, such as a sign-in page elsewhere.
     return { error: `could not read ${u.hostname} in a background tab: ${e.message}` };
   } finally {
-    chrome.tabs.remove(tab.id).catch(() => {});
+    if (!keep) chrome.tabs.remove(tab.id).catch(() => {});
   }
 }
 
+async function keptTab(read) {
+  const id = read.tab;
+  if (!kept.has(id)) return { error: "the ssoxy extension does not keep that tab" };
+  try {
+    if (read.op === "front") {
+      const tab = await chrome.tabs.update(id, { active: true });
+      await chrome.windows.update(tab.windowId, { focused: true });
+      return { page: {} };
+    }
+    if (read.op === "close") {
+      kept.delete(id);
+      await chrome.tabs.remove(id).catch(() => {});
+      return { page: {} };
+    }
+    return { page: await read_(id, read, !!read.settle) };
+  } catch (e) {
+    kept.delete(id);
+    return { error: `could not reach the tab: ${e.message}` };
+  }
+}
+
+// Reads tab `tabId`, first waiting for its content as `read` says when `wait`.
+async function read_(tabId, read, wait) {
+  if (wait) {
+    await settle(tabId, read.ready ?? null, read.stop ?? []);
+    for (let i = 0; i < (read.scroll ?? 0); i++) {
+      await run(tabId, () => window.scrollBy(0, innerHeight * 2));
+      await sleep(600);
+    }
+  }
+  const page = await run(tabId, snapshot, [read.linked ?? null]);
+  // A page's own state is in its JavaScript, which only the page's world sees.
+  if (read.state) page.state = await run(tabId, pathValue, [read.state], "MAIN");
+  return page;
+}
+
+chrome.tabs.onRemoved.addListener((id) => kept.delete(id));
+
 // Waits until `ready` matches, or the loaded page's text stops changing, as ssoxy-webtools does.
-async function settle(tabId, ready) {
+// A page at one of the `stop` paths (a captcha, a sign-in) never shows the content: read it at once.
+async function settle(tabId, ready, stop) {
   const deadline = Date.now() + LOAD_MS;
   let last = null;
   let stable = 0;
@@ -106,19 +152,21 @@ async function settle(tabId, ready) {
     await sleep(400);
     let p;
     try {
-      p = await run(tabId, probe, [ready]);
+      p = await run(tabId, probe, [ready, stop]);
     } catch {
       continue; // a navigation in flight
     }
-    if (!p || p.ready || !p.html) return;
+    if (!p || p.ready || p.stopped || !p.html) return;
     stable = p.len > 0 && p.len === last ? stable + 1 : 0;
     last = p.len;
     if (stable >= (p.complete ? (ready ? 8 : 1) : 8)) return;
   }
 }
 
-function probe(ready) {
+function probe(ready, stop) {
+  const path = location.pathname.toLowerCase();
   return {
+    stopped: stop.some((s) => path.includes(s)),
     complete: document.readyState === "complete",
     len: document.body?.innerText.length ?? 0,
     ready: !!ready && !!document.querySelector(ready),

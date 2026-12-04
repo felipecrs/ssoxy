@@ -1,5 +1,6 @@
 // A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
 {
+  "challenges": { "captcha": { "html": ["anomaly.js"] } },
   "sites": [
     {
       "id": "duckduckgo",
@@ -12,7 +13,7 @@
       "items": ".result:not(.result--ad)",
       "fields": {
         "title": "a.result__a[href]",
-        "url": { "select": "a.result__a[href]", "attr": "href", "unwrap": true },
+        "url": { "select": "a.result__a[href]", "attr": "href", "unwrap": "uddg" },
         "snippet": ".result__snippet"
       },
       "browser": "user"

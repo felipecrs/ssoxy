@@ -188,57 +188,20 @@ impl Browser {
     /// Starts `exe` on `dir` with the DevTools pipe as its only debugging channel: no port, so no
     /// other local process can connect.
     pub fn launch(exe: &Path, dir: &Path, extra: &[&str]) -> Result<Browser> {
-        let (child_in, our_out) = std::io::pipe()?; // commands to the browser
-        let (our_in, child_out) = std::io::pipe()?; // replies from it
-        let mut cmd = Command::new(exe);
-        cmd.arg(format!("--user-data-dir={}", dir.display()))
-            .args([
-                "--remote-debugging-pipe",
-                "--no-first-run",
-                "--no-default-browser-check",
-                UPDATER_OFF,
-            ])
-            .args(extra)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        pass_pipes(&mut cmd, &child_in, &child_out)?;
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("starting {}", exe.display()))?;
-        // The browser holds its own copies now; ours must go so its exit reads as end of file.
-        drop((child_in, child_out));
-
         let (tx, rx) = mpsc::channel();
-        let stderr = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-        let (err_tx, buf, err) = (tx.clone(), stderr.clone(), child.stderr.take());
-        std::thread::spawn(move || {
-            let Some(err) = err else { return };
-            let mut r = BufReader::new(err);
-            let mut line = Vec::new();
-            // Keep draining even past the cap, so the browser never blocks on a full stderr.
-            while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-                let text = String::from_utf8_lossy(&line);
-                // Printed by Chromium when the RemoteDebuggingAllowed policy is false
-                // (chrome/browser/browser_process_impl.cc).
-                if text.contains("remote debugging is disallowed by the system admin") {
-                    let _ = err_tx.send(Event::PolicyBlocked);
-                }
-                let mut b = buf.lock().unwrap_or_else(|p| p.into_inner());
-                if b.len() < 16 * 1024 {
-                    b.push_str(&text);
-                }
-                line.clear();
-            }
-        });
-        std::thread::spawn(move || read_messages(BufReader::new(our_in), &tx));
+        let blocked = tx.clone();
+        let started = start(exe, dir, extra, move || {
+            let _ = blocked.send(Event::PolicyBlocked);
+        })?;
+        let from = started.from;
+        std::thread::spawn(move || read_messages(BufReader::new(from), &tx));
         Ok(Browser {
-            child,
+            child: started.child,
             session: Session {
-                t: Transport::Pipe { tx: our_out, rx },
+                t: Transport::Pipe { tx: started.to, rx },
                 next_id: 0,
             },
-            stderr,
+            stderr: started.stderr,
         })
     }
 
@@ -271,6 +234,85 @@ impl Drop for Browser {
             let _ = self.child.wait();
         }
     }
+}
+
+/// A browser ssoxy started, and ssoxy's ends of its DevTools pipe.
+pub(crate) struct Started {
+    pub child: Child,
+    /// Commands to the browser.
+    pub to: std::io::PipeWriter,
+    /// Its replies.
+    pub from: std::io::PipeReader,
+    /// The start of what it printed on stderr, for error messages. Holds no cookie values.
+    pub stderr: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+/// Held from marking the pipe's handles inheritable to closing ssoxy's copies, so no other
+/// launch in this process spawns a browser in between and inherits them: a browser holding
+/// another's pipe end never sees that pipe close.
+static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Starts `exe` on the profile `dir` with the DevTools pipe as its only debugging channel: no
+/// port, so no other local process can reach a browser that may hold the user's sessions.
+/// `blocked` runs when the browser prints that a policy disallows remote debugging, which leaves
+/// the pipe silent.
+pub(crate) fn start(
+    exe: &Path,
+    dir: &Path,
+    extra: &[&str],
+    blocked: impl Fn() + Send + 'static,
+) -> Result<Started> {
+    let (child_in, to) = std::io::pipe()?; // commands to the browser
+    let (from, child_out) = std::io::pipe()?; // replies from it
+    let mut cmd = Command::new(exe);
+    cmd.arg(format!("--user-data-dir={}", dir.display()))
+        .args([
+            "--remote-debugging-pipe",
+            "--no-first-run",
+            "--no-default-browser-check",
+            UPDATER_OFF,
+        ])
+        .args(extra)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = {
+        let _one = SPAWN.lock().unwrap_or_else(|p| p.into_inner());
+        pass_pipes(&mut cmd, &child_in, &child_out)?;
+        let child = cmd
+            .spawn()
+            .with_context(|| format!("starting {}", exe.display()))?;
+        // The browser holds its own copies now; ours must go so its exit reads as end of file.
+        drop((child_in, child_out));
+        child
+    };
+    let stderr = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let (buf, err) = (stderr.clone(), child.stderr.take());
+    std::thread::spawn(move || {
+        let Some(err) = err else { return };
+        let mut r = BufReader::new(err);
+        let mut line = Vec::new();
+        // Keep draining even past the cap, so the browser never blocks on a full stderr.
+        while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            let text = String::from_utf8_lossy(&line);
+            // Printed by Chromium when the RemoteDebuggingAllowed policy is false
+            // (chrome/browser/browser_process_impl.cc).
+            if text.contains("remote debugging is disallowed by the system admin") {
+                blocked();
+            }
+            let mut b = buf.lock().unwrap_or_else(|p| p.into_inner());
+            if b.len() < 16 * 1024 {
+                b.push_str(&text);
+            }
+            line.clear();
+        }
+    });
+    Ok(Started {
+        child,
+        to,
+        from,
+        stderr,
+    })
 }
 
 /// Gives the browser `child_in` as fd 3 and `child_out` as fd 4, where `--remote-debugging-pipe`

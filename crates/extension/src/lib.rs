@@ -170,9 +170,11 @@ pub fn reachable() -> Result<()> {
 }
 
 /// Asks the extension to load `target` in a background tab of the user's browser, wait and read
-/// it as `read` says (`{ready, scroll, state, linked}`, see ssoxy-webtools), and close the tab.
-/// The page as `{url, title, html, status, type, state, linked}`. Only for a site the user allowed
-/// in the extension. Blocking; call from `spawn_blocking`.
+/// it as `read` says (`{ready, scroll, state, linked, stop}`, see ssoxy-webtools), and close the
+/// tab, or keep it with `keep` (the page then has its `tab`). With `tab` and `op` (`front`, `read`
+/// or `close`), acts on a tab it keeps instead. The page as `{url, title, html, status, type,
+/// state, linked}`. Only for a site the user allowed in the extension. Blocking; call from
+/// `spawn_blocking`.
 pub fn read_page(target: &Url, read: &serde_json::Value) -> Result<serde_json::Value> {
     let mut conn = connect().map_err(not_connected)?;
     let request = serde_json::json!({ "url": target.as_str(), "read": read }).to_string();

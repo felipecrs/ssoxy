@@ -180,7 +180,7 @@ fn login_args(dir: &Path, url: &Url) -> Result<Vec<OsString>> {
 /// Runs `check` (the policy check) until it first passes, then never again in this process, which
 /// reads one browser. It starts a headless browser, which every re-read would otherwise pay again,
 /// and a policy that turns DevTools off mid-run fails the read itself anyway.
-fn check_policies_once(check: impl FnOnce() -> Result<()>) -> Result<()> {
+pub fn check_policies_once(check: impl FnOnce() -> Result<()>) -> Result<()> {
     static PASSED: AtomicBool = AtomicBool::new(false);
     if !PASSED.load(Ordering::Relaxed) {
         check()?;

@@ -26,7 +26,7 @@ pub fn squash(s: &str) -> String {
 
 /// The text of the first element under `node` that matches `sel` and has any.
 pub fn first_text(node: &NodeRef, sel: &str) -> Option<String> {
-    let s = Selection::from(*node).select(sel);
+    let s = Selection::from(*node).try_select(sel)?;
     s.nodes().iter().map(text).find(|t| !t.is_empty())
 }
 
@@ -39,24 +39,38 @@ pub fn closest<'a>(node: &NodeRef<'a>, sel: &str) -> Option<NodeRef<'a>> {
         .find(|a| a.is_element() && a.is(sel))
 }
 
+/// How a site writes money: its currency and decimal separator, from its definition.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Money<'a> {
+    /// The ISO code of the site's prices, such as `ARS`, when the text alone can't say (`$`).
+    pub currency: Option<&'a str>,
+    /// `,` or `.`: the separator before the decimals. Without it, a lone separator followed by
+    /// exactly three digits groups thousands (`1.274`, `1,274`), and any other marks the decimals.
+    pub decimal: Option<char>,
+}
+
 /// An amount of money as a page shows it: `R$ 1.274,15`, `R$200,8`, `US $12.34`, `€ 9,99`.
-/// Returns the amount and its ISO currency code, when the text names one.
-pub fn money(s: &str) -> Option<(f64, Option<&'static str>)> {
+/// Returns the amount and its ISO currency code: the site's, else the one the text names
+/// unambiguously (`$` alone could be any dollar or peso, so it names none).
+pub fn money(s: &str, how: Money) -> Option<(f64, Option<String>)> {
     let s = squash(s);
-    if let Some(v) = spoken_reais(&s) {
-        return Some((v, Some("BRL")));
-    }
-    let currency = if s.contains("R$") {
+    let named = if s.contains("R$") || s.contains(" reais") {
         Some("BRL")
+    } else if s.contains("US$") || s.contains("US $") {
+        Some("USD")
     } else if s.contains('€') {
         Some("EUR")
     } else if s.contains('£') {
         Some("GBP")
-    } else if s.contains('$') {
-        Some("USD")
     } else {
         None
     };
+    let currency = how.currency.or(named).map(str::to_owned);
+    if currency.as_deref() == Some("BRL")
+        && let Some(v) = spoken_reais(&s)
+    {
+        return Some((v, currency));
+    }
     // The first run of digits and separators after the symbol.
     let start = s.find(|c: char| c.is_ascii_digit())?;
     let num: String = s[start..]
@@ -64,27 +78,26 @@ pub fn money(s: &str) -> Option<(f64, Option<&'static str>)> {
         .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
         .collect();
     let num = num.trim_end_matches(['.', ',']);
-    let decimal_comma = match (num.rfind(','), num.rfind('.')) {
-        (Some(c), Some(d)) => c > d,
-        (Some(c), None) => num.len() - c - 1 <= 2,
-        // `R$ 1.274` is a thousand; `$12.34` is cents.
-        (None, Some(d)) => currency == Some("BRL") && num.len() - d - 1 == 3,
-        (None, None) => false,
-    };
-    let plain: String = if decimal_comma {
-        num.replace('.', "").replace(',', ".")
-    } else {
-        num.replace(',', "")
-    };
-    let plain = if currency == Some("BRL") && !decimal_comma && !plain.contains(',') {
-        plain.replace('.', "")
-    } else {
-        plain
-    };
+    let decimal = how.decimal.or_else(|| {
+        let last = num.rfind(['.', ','])?;
+        let sep = num[last..].chars().next()?;
+        let lone = num.matches(['.', ',']).count() == 1;
+        // `1.274` and `1,274` group thousands; `12.34`, `200,8` and `1.274,15` end in decimals.
+        (!(lone && num.len() - last - 1 == 3)).then_some(sep)
+    });
+    let plain: String = num
+        .chars()
+        .filter_map(|c| match c {
+            '0'..='9' => Some(c),
+            c if Some(c) == decimal => Some('.'),
+            _ => None,
+        })
+        .collect();
     plain.parse().ok().map(|v| (v, currency))
 }
 
-/// An amount as a screen reader says it: "419 reais com 90 centavos", "Antes: 1.249 reais".
+/// An amount as a Brazilian screen reader says it: "419 reais com 90 centavos", "Antes: 1.249
+/// reais".
 fn spoken_reais(s: &str) -> Option<f64> {
     let (before, after) = s.split_once(" reais")?;
     let whole: f64 = before.rsplit(' ').next()?.replace('.', "").parse().ok()?;
@@ -147,20 +160,33 @@ mod tests {
 
     #[test]
     fn reads_money_as_stores_write_it() {
-        assert_eq!(money("R$ 1.274,15"), Some((1274.15, Some("BRL"))));
-        assert_eq!(money("R$200,8"), Some((200.8, Some("BRL"))));
-        assert_eq!(money("R$\u{a0}273,60 agora"), Some((273.6, Some("BRL"))));
-        assert_eq!(money("R$ 1.274"), Some((1274.0, Some("BRL"))));
-        assert_eq!(money("R$ 305"), Some((305.0, Some("BRL"))));
-        assert_eq!(money("US $1,274.15"), Some((1274.15, Some("USD"))));
-        assert_eq!(money("$12.34"), Some((12.34, Some("USD"))));
-        assert_eq!(money("€ 9,99"), Some((9.99, Some("EUR"))));
-        assert_eq!(money("grátis"), None);
-        assert_eq!(
-            money("419 reais com 90 centavos"),
-            Some((419.9, Some("BRL")))
-        );
-        assert_eq!(money("Antes: 1.249 reais"), Some((1249.0, Some("BRL"))));
+        let m = |s| money(s, Money::default());
+        let brl = |v: f64| Some((v, Some("BRL".to_owned())));
+        assert_eq!(m("R$ 1.274,15"), brl(1274.15));
+        assert_eq!(m("R$200,8"), brl(200.8));
+        assert_eq!(m("R$\u{a0}273,60 agora"), brl(273.6));
+        assert_eq!(m("R$ 1.274"), brl(1274.0));
+        assert_eq!(m("R$ 305"), brl(305.0));
+        assert_eq!(m("US $1,274.15"), Some((1274.15, Some("USD".into()))));
+        assert_eq!(m("$12.34"), Some((12.34, None)));
+        assert_eq!(m("€ 9,99"), Some((9.99, Some("EUR".into()))));
+        assert_eq!(m("grátis"), None);
+        assert_eq!(m("419 reais com 90 centavos"), brl(419.9));
+        assert_eq!(m("Antes: 1.249 reais"), brl(1249.0));
+        assert_eq!(m("1,274.50"), Some((1274.5, None)));
+        // The site's own currency and separator.
+        let ars = Money {
+            currency: Some("ARS"),
+            decimal: Some(','),
+        };
+        assert_eq!(money("$ 1.274", ars), Some((1274.0, Some("ARS".into()))));
+        assert_eq!(money("$ 1.274,5", ars), Some((1274.5, Some("ARS".into()))));
+        let usd = Money {
+            currency: Some("USD"),
+            decimal: Some('.'),
+        };
+        assert_eq!(money("1,274.50", usd), Some((1274.5, Some("USD".into()))));
+        assert_eq!(money("$ 1.274", Money::default()), Some((1274.0, None)));
     }
 
     #[test]

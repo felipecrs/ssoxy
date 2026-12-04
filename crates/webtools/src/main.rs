@@ -10,7 +10,7 @@ use ssoxy_core::settings::{Config, Method, Paths};
 use ssoxy_webtools::browser::{Browser, Mode};
 use ssoxy_webtools::items::Detail;
 use ssoxy_webtools::markdown::Extract;
-use ssoxy_webtools::mcp::Server;
+use ssoxy_webtools::mcp::{self, Server};
 use ssoxy_webtools::memory::Memory;
 use ssoxy_webtools::sites::Sites;
 use ssoxy_webtools::tools::{Sort, Web};
@@ -31,8 +31,8 @@ enum Command {
     /// Search the web.
     Search {
         query: String,
-        /// google, bing, duckduckgo or one in ssoxy's sites folder. Without it, the first
-        /// default engine that answers.
+        /// An engine's id in the site catalog. Without it, the first default engine that
+        /// answers.
         #[arg(long)]
         engine: Option<String>,
         /// The results page, from 1.
@@ -51,7 +51,7 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         start_index: usize,
         /// The most characters to print.
-        #[arg(long, default_value_t = 10_000)]
+        #[arg(long, default_value_t = mcp::MAX_LENGTH)]
         max_length: usize,
         #[command(flatten)]
         out: Out,
@@ -59,15 +59,15 @@ enum Command {
     /// Search stores for a product.
     Shop {
         query: String,
-        /// A store to search: mercadolivre, amazon, aliexpress, google_shopping or one in ssoxy's
-        /// sites folder. Repeatable. Without it, the default stores.
+        /// A store to search, by its id in the site catalog. Repeatable. Without it, the default
+        /// stores.
         #[arg(long = "store")]
         stores: Vec<String>,
         /// Sort by price, cheapest first, instead of each store's own order.
         #[arg(long)]
         by_price: bool,
         /// The most products from each store.
-        #[arg(long, default_value_t = 5)]
+        #[arg(long, default_value_t = mcp::PER_STORE)]
         per_store: usize,
         /// Also print each product's seller, units sold, shipping and installments.
         #[arg(long)]
@@ -123,8 +123,9 @@ struct BrowserArgs {
     /// your browser. Your browser asks you to click Allow once per run.
     #[arg(long, value_enum, default_value = "auto")]
     devtools: Mode,
-    /// When a captcha, sign-in or consent page stops a page in your own browser, open it there
-    /// in a tab of its own for you to answer. ssoxy never answers one. Off: it only tells you.
+    /// When a captcha, sign-in or consent page stops a page in your own browser, bring its tab
+    /// to the front there for you to answer, and wait up to 5 minutes for you. ssoxy never
+    /// answers one. Off: it only tells you, unless an MCP host asks you first.
     #[arg(long, env = "SSOXY_SHOW_CHALLENGES")]
     show_challenges: bool,
     /// Desktop notifications, such as the one asking to click Allow for `--devtools running`.
@@ -160,9 +161,29 @@ fn dispatch(cli: Cli) -> Result<u8> {
 }
 
 async fn async_dispatch(command: Command) -> Result<u8> {
+    if let Command::Add { source, force } = &command {
+        return add(source, *force).await;
+    }
+    let args = match &command {
+        Command::Mcp(b) => b,
+        Command::Search { out, .. }
+        | Command::Fetch { out, .. }
+        | Command::Shop { out, .. }
+        | Command::Site { out, .. }
+        | Command::Cashback { out, .. } => &out.browser,
+        Command::Add { .. } | Command::Login { .. } => unreachable!("handled above"),
+    };
+    let (web, browser) = web(args)?;
+    let done = run(command, web).await;
+    // ssoxy's own browser quits and saves its profile, on success and on error alike.
+    browser.shutdown().await;
+    done
+}
+
+async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
     match command {
-        Command::Mcp(b) => {
-            let server = Server::new(web(&b)?);
+        Command::Mcp(_) => {
+            let server = Server::new(web);
             server
                 .serve(rmcp::transport::stdio())
                 .await
@@ -177,9 +198,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
             page,
             out,
         } => {
-            let got = web(&out.browser)?
-                .search(&query, engine.as_deref(), page.max(1))
-                .await?;
+            let got = web.search(&query, engine.as_deref(), page.max(1)).await?;
             print(&out, &got, got.markdown())
         }
         Command::Fetch {
@@ -193,9 +212,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
                 ExtractArg::Auto => Extract::Auto,
                 ExtractArg::Page => Extract::Page,
             };
-            let got = web(&out.browser)?
-                .fetch(&url, extract, start_index, max_length)
-                .await?;
+            let got = web.fetch(&url, extract, start_index, max_length).await?;
             print(&out, &got, got.markdown())
         }
         Command::Shop {
@@ -211,7 +228,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
             } else {
                 Sort::Relevance
             };
-            let got = web(&out.browser)?
+            let got = web
                 .shop(&query, &stores, sort, per_store.max(1))
                 .await?
                 .at(if full { Detail::Full } else { Detail::Brief });
@@ -223,17 +240,14 @@ async fn async_dispatch(command: Command) -> Result<u8> {
             page,
             out,
         } => {
-            let got = web(&out.browser)?
-                .search_site(&site, &query, page.max(1))
-                .await?;
+            let got = web.search_site(&site, &query, page.max(1)).await?;
             print(&out, &got, got.markdown())
         }
-        Command::Add { source, force } => add(&source, force).await,
         Command::Cashback { store, out } => {
-            let got = web(&out.browser)?.cashback(&store).await?;
+            let got = web.cashback(&store).await?;
             print(&out, &got, got.markdown())
         }
-        Command::Login { .. } => unreachable!("handled before the runtime starts"),
+        Command::Add { .. } | Command::Login { .. } => unreachable!("handled before"),
     }
 }
 
@@ -267,24 +281,28 @@ async fn add(source: &str, force: bool) -> Result<u8> {
     Ok(0)
 }
 
-fn web(b: &BrowserArgs) -> Result<Web<Browser>> {
+fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     ssoxy_core::notify::init(b.notify);
     let paths = Paths::get()?;
+    let config = Config::load(&paths.config)?;
+    let settings = config.webtools.clone().unwrap_or_default();
+    let browser = Browser::new(pick(b.browser)?, settings.lang);
     let web = Web::new(
-        Browser::new(pick(b.browser)?),
+        browser.clone(),
         b.devtools,
         Sites::load(&catalog(&paths))?,
         Memory::load(paths.data.join("webtools").join("browsers.json")),
+        &settings.allow,
     )
     .showing_challenges(b.show_challenges);
     // With the extension method, ssoxy's profile can take the user's session on a site that
     // shows it a sign-in wall, without asking them anything. The other methods either ask (a
     // DevTools approval) or read the browser's cookie store, which only `ssoxy-cookies` links.
-    let method = Config::load(&paths.config)?.method.map(|m| m.0);
-    Ok(match method {
+    let web = match config.method.map(|m| m.0) {
         Some(Method::Extension) => web.with_cookies(Arc::new(ssoxy_extension::ExtensionSource)),
         _ => web,
-    })
+    };
+    Ok((web, browser))
 }
 
 fn print(out: &Out, value: &impl serde::Serialize, markdown: String) -> Result<u8> {

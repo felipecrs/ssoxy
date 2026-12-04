@@ -171,6 +171,27 @@
         "url"
       ],
       "type": "object"
+    },
+    "Webtools": {
+      "additionalProperties": false,
+      "description": "`ssoxy-webtools`' settings (docs/webtools.md).",
+      "properties": {
+        "allow": {
+          "description": "Hosts, besides those of the sites in the catalog, whose pages may load with your session: in your running browser, or with your cookies copied into ssoxy's profile. Any other page loads only in ssoxy's profile.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lang": {
+          "description": "The language ssoxy's own browser asks sites for, such as `pt-BR` or `en-US,en`. Default: the browser's own, from the system.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     }
   },
   "description": "ssoxy's config file. `sites` holds what a `run`, `mcp` or shim needs under a name to use in place of the URL. The other keys are defaults for every site and every run; a site's own value, an environment variable and a command-line flag override them, in that order.\n\nA key this version doesn't know is skipped with a warning, not refused: machines that share the file may run different versions. The schema still refuses it, so editors flag a typo.",
@@ -256,6 +277,17 @@
         "pattern": "^(?!ssoxy)[A-Za-z0-9_][A-Za-z0-9._-]*$"
       },
       "type": "object"
+    },
+    "webtools": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Webtools"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "`ssoxy-webtools`: how its browser loads pages."
     }
   },
   "title": "ssoxy config file",

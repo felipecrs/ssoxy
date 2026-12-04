@@ -335,8 +335,9 @@ AliExpress and Google Shopping, and cashback rates from CompareMania. No API key
 
 It loads pages in ssoxy's own profile of your browser, without a window, and in your running
 browser for sites that turn an automated browser away, such as Google, once you turn on remote
-debugging. ssoxy does not hide that its browser is automated and never solves a captcha: a site
-that says no is reported to the agent with what to do. Each site is a few lines of JSON, and you
+debugging or allow the site in the ssoxy extension. ssoxy does not hide that its browser is
+automated and never solves a captcha: when one shows in your browser, the agent's host can ask
+you to answer it in that tab, and otherwise the agent gets what happened and what to do. Each site is a few lines of JSON, and you
 can add your own or one someone shared with `ssoxy-webtools add`. See [docs/webtools.md](docs/webtools.md) and
 [ADR 0017](docs/adr/0017-web-tools.md).
 

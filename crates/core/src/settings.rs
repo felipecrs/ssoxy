@@ -73,6 +73,9 @@ pub struct Config {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
+    /// `ssoxy-webtools`: how its browser loads pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webtools: Option<Webtools>,
     /// Sites by name. The name stands in for the URL: `ssoxy-extension mcp atlassian`,
     /// `ssoxy-cookies run grafana -- grafanactl ...`. A site with `"shim": true` is also a command of
     /// that name.
@@ -94,6 +97,22 @@ pub struct Config {
     /// The keys skipped reading it, each with where it is, for [`Config::warn`].
     #[serde(skip)]
     warnings: Vec<String>,
+}
+
+/// `ssoxy-webtools`' settings (docs/webtools.md).
+#[derive(Deserialize, Serialize, Default, Debug, Clone)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+pub struct Webtools {
+    /// The language ssoxy's own browser asks sites for, such as `pt-BR` or `en-US,en`. Default:
+    /// the browser's own, from the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    /// Hosts, besides those of the sites in the catalog, whose pages may load with your session:
+    /// in your running browser, or with your cookies copied into ssoxy's profile. Any other page
+    /// loads only in ssoxy's profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
 }
 
 /// A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of
