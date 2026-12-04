@@ -1,54 +1,59 @@
 name: e2e-macos
-# Runs the screen methods' live cases end to end on a hosted macOS runner, all against the fake
-# upstream on the runner's loopback with throwaway profiles: ssoxy-ui's read (launch Chrome, type
-# view-source:<url> into it, confirm the page from the window title, copy the body off the
-# clipboard) and ssoxy-capture's (open DevTools, copy the page's request as cURL, replay its cookies
-# through the proxy). See docs/e2e-tests.md.
-#
-# No VM is involved. A hosted macOS runner is Apple hardware with a logged-in desktop session, and its
-# image grants Accessibility to the runner agent and /bin/bash in TCC
-# (actions/runner-images: images/macos/scripts/build/configure-tccdb-macos.sh), which is the grant
-# typing into Chrome and reading its window title and accessibility tree need.
-# ci.yaml calls this on the pull requests that change what it tests (see its changes job).
+# PROBE (temporary, reverted before review): loops bg_and_fg_on_a_terminal_of_its_own per variant.
 on:
   workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
-# A new push to a pull request cancels its running run; each dispatch gets a group of its own. Named
-# here, not with github.workflow: called from ci.yaml, that is "ci", and the group would be ci's own.
 concurrency:
   group: e2e-macos-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   e2e:
-    # Apple silicon only: mise.toml's build cache (mr-boxington) ships no Intel macOS build, and the
-    # rust tool's mr_boxington option requires it, so `mise install` fails on macos-26-intel.
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, diag, busy, perl]
     env:
       CARGO_TERM_COLOR: always
-      CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      # Launch mode looks for Chrome in /Applications. The current image already has it; install it
-      # only if an image drops it, and log the version the read ran against.
-      - run: |
-          test -d "/Applications/Google Chrome.app" || brew install --cask google-chrome
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
-      - run: mise exec -- cargo build --package ssoxy-ui --package ssoxy-capture --locked
-      # GitHub sets CI, which the tests require before they launch Chrome and take the keyboard.
-      - name: Run the screen-method cases
+      - run: bash --version | head -1; sysctl -n hw.ncpu
+      - name: Build the test
+        run: |
+          mise exec -- cargo test --locked -p ssoxy-cookies --test e2e --no-run 2>&1 | tee build.log
+          sed -n 's/.*Executable .*(\(.*\))/\1/p' build.log | tail -1 > bin.txt
+          cat bin.txt
+      - name: Loop the test
+        shell: bash
         env:
-          SSOXY_UI_BIN: ${{ github.workspace }}/target/debug/ssoxy-ui
-          SSOXY_CAPTURE_BIN: ${{ github.workspace }}/target/debug/ssoxy-capture
-        run: mise exec -- cargo test --package ssoxy-e2e --locked
-      # The desktop as the failing case left it, to tell a focus problem from a load problem.
-      - if: failure()
-        run: screencapture -x "$RUNNER_TEMP/screen.png"
-      - if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: e2e-macos-screen
-          path: ${{ runner.temp }}/screen.png
+          PROBE_VARIANT: ${{ matrix.variant }}
+        run: |
+          set -m
+          bin=$(cat bin.txt)
+          t=$RUNNER_TEMP/ssoxy
+          mkdir -p "$t"
+          export SSOXY_NO_OPEN=1 SSOXY_ENDPOINT=$t/none.sock SSOXY_HOME=$t/home SSOXY_CONFIG=$t/none.jsonc SSOXY_USER_DATA_DIR=$t/ud SSOXY_STATE_DIR=$t/state
+          name=bg_and_fg_on_a_terminal_of_its_own
+          mkdir -p out
+          one() {
+            local i=$1
+            "$bin" --exact "$name" --test-threads=1 > "out/$i.log" 2>&1 &
+            local p=$!
+            ( sleep 9; if kill -0 $p 2>/dev/null; then ps -axo pid,ppid,pgid,tpgid,stat,wchan,command | grep -E "bash -c|sleep 0.1|ssoxy-cookies|perl -e" | grep -v grep > "out/$i.ps"; fi ) &
+            local w=$!
+            wait $p; local rc=$?
+            kill $w 2>/dev/null; wait $w 2>/dev/null
+            [ $rc = 0 ] && rm -f "out/$i.log" "out/$i.ps"
+            return $rc
+          }
+          loop() { local f=0; for j in $(seq 100); do one "$1-$j" || f=$((f+1)); done; echo "loop $1: $f of 100 failed"; }
+          (end=$((SECONDS+3000)); while [ $SECONDS -lt $end ]; do :; done) & busy=$!
+          loop a & la=$!; loop b & lb=$!; loop c & lc=$!; loop d & ld=$!
+          wait $la $lb $lc $ld
+          kill $busy
+          ls out | head -50
+          for f in out/*.log; do [ -e "$f" ] || continue; echo "=== $f"; grep -E "panicked|did not exit|GOT-INT|shown|terminal showed" "$f" | cut -c1-1500; p=${f%.log}.ps; [ -e "$p" ] && { echo "--- ps"; cat "$p"; }; done
