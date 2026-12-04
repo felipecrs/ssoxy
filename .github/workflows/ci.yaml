@@ -17,6 +17,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   ci:
+    # Not for release tags, which the tested job checks instead.
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -403,7 +405,6 @@ jobs:
   # stay as they are.
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: ci
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -487,6 +488,37 @@ jobs:
           name: assets-${{ matrix.target }}
           path: ssoxy-*-${{ matrix.target }}.*
 
+  # A release tag doesn't run the ci matrix again: its commit must already have passed it after
+  # the merge to master. Running it again on the tag only gave its flaky tests another chance to
+  # fail, and one macOS test held v0.8.0 back three times on a commit master had passed (run
+  # 47338896981). This job finds that run of this workflow (a push to master, this commit) and
+  # waits for it while it is still going; packslip and release need it, so nothing is signed or
+  # published without it. The build runs beside it.
+  tested:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read # list this workflow's runs
+    steps:
+      - name: Check that master's run of this commit passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          workflow=${GITHUB_WORKFLOW_REF%@*}
+          url="repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?event=push&branch=master&head_sha=$GITHUB_SHA"
+          while :; do
+            runs=$(gh api "$url" --jq '.workflow_runs[] | [.status, .conclusion // "-", .html_url] | join(" ")')
+            echo "${runs:-no run}"
+            if grep -q '^completed success ' <<< "$runs"; then exit 0; fi
+            # Wait while one is still queued or running.
+            grep -qvE '^(completed |$)' <<< "$runs" || break
+            sleep 30
+          done
+          echo "::error title=Not tested on master::$GITHUB_SHA has no successful run of this workflow from a push to master. Tag a commit on master once its run has passed. If that run failed on a flaky test, re-run its failed jobs, then re-run this one."
+          exit 1
+
   # The browser extension as the Chrome Web Store and Edge Add-ons take it, a release asset:
   # crates/extension/extension zipped with the manifest at its root, minus the manifest's `key`. Edge
   # Add-ons refuses a package with a `key` and assigns its own ID
@@ -553,7 +585,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     # After packslip, so the release goes up with its signed bundles or not at all.
-    needs: [build, packslip, extension]
+    needs: [tested, build, packslip, extension]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # No `id-token`: the job that can change the release must not be able to sign as this workflow.
@@ -623,7 +655,7 @@ jobs:
   # for every existing user. See https://packslip.dev/docs/trust/#no-downgrade-and-approvals.
   packslip:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [tested, build]
     strategy:
       fail-fast: false
       matrix:
