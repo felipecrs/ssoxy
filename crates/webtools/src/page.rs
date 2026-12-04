@@ -265,12 +265,8 @@ pub struct Mark {
 /// A page's DOM without what a reader doesn't read as its text: forms, scripts, links, styles.
 fn readable(html: &str) -> dom_query::Document {
     let doc = dom_query::Document::from(html);
-    unread(&doc);
-    doc
-}
-
-fn unread(doc: &dom_query::Document) {
     doc.select("form, script, link, style").remove();
+    doc
 }
 
 /// The characters, spaces aside, of the outermost `main` and `article` elements of a
@@ -287,14 +283,24 @@ fn characters(doc: &dom_query::Document) -> usize {
         .sum()
 }
 
-/// The characters, spaces aside, a [`readable`] page shows as its own: outside its header,
-/// footer and navigation, and outside what it hides.
+/// The characters, spaces aside, a page shows as its own: not in its scripts, its navigation,
+/// links, buttons and form fields, what it hides, or the page's own header and footer (a
+/// section's header is the section's). Text in a form counts: some pages are one form.
 fn own_characters(doc: &dom_query::Document) -> usize {
     doc.select(
-        "header, footer, nav, [role=banner], [role=navigation], [role=contentinfo], a, button, \
-         [hidden], template, noscript, [aria-hidden=true]",
+        "script, style, link, template, noscript, [hidden], [aria-hidden=true], nav, \
+         [role=navigation], a, button, select, textarea",
     )
     .remove();
+    let parts = "main, article, section, aside, [role=main]";
+    for n in doc
+        .select("header, footer, [role=banner], [role=contentinfo]")
+        .nodes()
+    {
+        if !n.ancestors_it(None).any(|a| a.is(parts)) {
+            n.remove_from_parent();
+        }
+    }
     (doc.select("body").text().split_whitespace())
         .map(|w| w.chars().count())
         .sum()
@@ -498,9 +504,8 @@ impl Marks {
 }
 
 /// [`Refusal::Unfinished`] for a page read with nothing `found` that holds no element of the
-/// site's `wait` selector and is a shell: an empty `main` or `article`, or no text of its own
-/// at all (a loading screen, a footer alone). A page that shows text of its own without the
-/// results, such as "no results for …", is an empty result.
+/// site's `wait` selector and no text of its own (a loading screen, a footer alone). A page that
+/// shows text of its own without the results, such as "no results for …", is an empty result.
 pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refusal> {
     let Some(wait) = wait.filter(|_| !found) else {
         return Ok(());
@@ -509,9 +514,7 @@ pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refu
     if doc.try_select(wait).is_some() {
         return Ok(());
     }
-    unread(&doc);
-    let empty_main = doc.select("main, article").exists() && characters(&doc) == 0;
-    if !empty_main && own_characters(&doc) > 0 {
+    if own_characters(&doc) > 0 {
         return Ok(());
     }
     Err(unfinished(page, Some(wait.to_owned())))
