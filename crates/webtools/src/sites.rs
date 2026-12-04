@@ -602,18 +602,24 @@ impl Site {
                 bail!("`{key}` has a control character: {text:?}");
             }
         }
+        let paths = || self.redirects.iter().chain(&self.session_paths);
         // RFC 3986's path characters, as a URL carries them.
         let path = |p: &str| {
             p.starts_with('/')
-                && !p.split('/').all(str::is_empty)
                 && (p.chars())
                     .all(|c| c.is_ascii_alphanumeric() || "-._~!$&'()*+,;=:@/%".contains(c))
         };
-        if let Some(p) = (self.redirects.iter())
-            .chain(&self.session_paths)
-            .find(|p| !path(p))
-        {
-            bail!("`redirects` and `session_paths` are URL paths, such as \"/goto\", not {p:?}");
+        if let Some(p) = paths().find(|p| !path(p)) {
+            bail!(
+                "`redirects` and `session_paths` are URL paths: a leading \"/\", then ASCII \
+                 letters, digits, `-._~!$&'()*+,;=:@/` or %-escapes, not {p:?}"
+            );
+        }
+        if let Some(p) = paths().find(|p| p.split('/').all(str::is_empty)) {
+            bail!(
+                "{p:?} is the whole site: `redirects` and `session_paths` list paths below it, \
+                 such as \"/goto\" (leave `session_paths` out for every path)"
+            );
         }
         if self.scroll > browser::SCROLLS {
             bail!("`scroll` is at most {} screens", browser::SCROLLS);
@@ -1166,6 +1172,11 @@ mod tests {
         };
         assert!(named(&format!("t{erase}"), "T").is_err());
         assert!(named("t", &format!("T{erase}")).is_err());
+        // Slashes alone are the whole site.
+        for root in [r#""session_paths": ["/"]"#, r#""redirects": ["//"]"#] {
+            let e = format!("{:#}", with(root).err().unwrap());
+            assert!(e.contains("is the whole site"), "{root}: {e}");
+        }
         // URL path characters are fine.
         with(r#""session_paths": ["/search", "/s/~a-b_c.d%20e:f@g!$&'()*+,;="]"#).unwrap();
     }

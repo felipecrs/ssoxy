@@ -117,11 +117,19 @@ pub fn matches(pattern: &str, host: &str) -> bool {
 }
 
 /// Refuses a host pattern that never matches or matches too much: anything but a host
-/// (`www.example.com`) or a domain and its subdomains (`*.example.com`) in lowercase, without a
-/// trailing dot, that is not a public suffix (`*.com.br`, `github.io`).
+/// (`www.example.com`) or a domain and its subdomains (`*.example.com`) in lowercase, with no
+/// empty label (a leading, trailing or doubled dot), that is not a public suffix (`*.com.br`,
+/// `github.io`).
 pub fn check_pattern(p: &str) -> Result<()> {
+    // As cookie domains are written: never matches a host.
+    if p.starts_with('.') && !p.starts_with("..") {
+        bail!("{p:?} is not a host: write `*{p}` for the domain and its subdomains");
+    }
     let domain = p.strip_prefix("*.").unwrap_or(p);
-    if !domain.contains('.') || domain.contains(['*', '/', ':']) || domain.ends_with('.') {
+    if !domain.contains('.')
+        || domain.contains(['*', '/', ':'])
+        || domain.split('.').any(str::is_empty)
+    {
         bail!(
             "{p:?} is not a host (`www.example.com`) or a domain and its subdomains \
              (`*.example.com`)"
@@ -133,7 +141,10 @@ pub fn check_pattern(p: &str) -> Result<()> {
     // As a URL carries a host: ASCII letters, digits, hyphens, underscores and dots (`xn--` for
     // other scripts).
     if !(domain.chars()).all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-        bail!("{p:?} is not a host: only letters, digits, hyphens, underscores and dots");
+        bail!(
+            "{p:?} is not a host: only ASCII letters, digits, hyphens, underscores and dots \
+             (`xn--` for other scripts)"
+        );
     }
     // A public suffix is everyone's sites, not one.
     if psl::suffix_str(domain) == Some(domain) {
@@ -1256,9 +1267,19 @@ mod tests {
             "co.uk",
             "www.t\u{1b}[0m.example",
             "a b.example.com",
+            "*..example.com",
+            "a..example.com",
+            "café.com.br",
         ] {
             assert!(check_pattern(bad).is_err(), "{bad}");
         }
+        let e = check_pattern(".corp.example.com").unwrap_err().to_string();
+        assert!(e.contains("write `*.corp.example.com`"), "{e}");
+        let e = check_pattern("café.com.br").unwrap_err().to_string();
+        assert!(
+            e.contains("only ASCII letters") && e.contains("`xn--`"),
+            "{e}"
+        );
     }
 
     #[test]
