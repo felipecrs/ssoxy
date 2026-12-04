@@ -22,7 +22,10 @@ name, directly or through the proxy server your system is configured with.
   extension closes a kept tab after six minutes in any case, and keeps no other tab. When the
   page goes to a site the program didn't ask for (a redirect), the extension closes the tab as
   soon as it sees it there, without reading it. It never clicks, types or changes anything on the page. For a site you
-  haven't allowed the extension answers with an error and opens nothing.
+  haven't allowed the extension answers with an error and opens nothing. Its tabs sit in a
+  collapsed tab group named ssoxy, which goes when its last tab closes; a tab kept for you leaves
+  the group, so you see it. To find that group the extension asks the browser for a group with
+  that name in the window; it doesn't read or change your other groups.
 - Addresses: the current tab's, when you click the ssoxy icon, to show the buttons that allow or
   remove that site, and the address of each site the program asks about.
 

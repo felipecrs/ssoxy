@@ -76,7 +76,7 @@ Chrome's [policy list](https://chromeenterprise.google/policies/) and
 | `ExtensionInstallBlocklist` contains `*`, `ExtensionSettings` blocks `*`, or `CloudExtensionRequestEnabled` is `true` | No unpacked extension loads, even one on the allowlist | See [When extensions are blocked by default](#when-extensions-are-blocked-by-default) |
 | `ExtensionInstallBlocklist` contains `mgdfnbnppokoknjioeopghebffgomfjk` | The extension can't load | Remove it |
 | `ExtensionAllowedTypes`, or `allowed_types` in the `*` entry of `ExtensionSettings`, which wins over it, leaves out `extension` | No extension loads | Add `extension` |
-| `blocked_permissions` in the `ExtensionSettings` entry for the extension, or for `*`, has `cookies`, `nativeMessaging`, `activeTab` or `alarms` | The extension can't load | Give the extension an entry of its own without them |
+| `blocked_permissions` in the `ExtensionSettings` entry for the extension, or for `*`, has `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting` or `tabGroups` | The extension can't load | Give the extension an entry of its own without them |
 | `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so no unpacked extension | `ExtensionDeveloperModeSettings` = `0` |
 | `NativeMessagingBlocklist` contains `*` or `io.github.felipecrs.ssoxy` | The extension can't reach ssoxy | Add `io.github.felipecrs.ssoxy` to `NativeMessagingAllowlist` |
 | `NativeMessagingUserLevelHosts` is `false` | Your own registration is ignored | Register the host machine-wide ([below](#a-machine-wide-native-messaging-host)) |

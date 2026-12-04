@@ -5,7 +5,9 @@
 // (a captcha, a sign-in) stays open for the user: ssoxy-webtools then brings it to the front,
 // looks at it again, and closes it, by `read.tab` and `read.op`; it closes by itself after
 // KEEP_MS. With `read.scope`, a tab is watched from its first navigation: the moment it is on a
-// host outside the scope, or on one this extension may not see, it closes unread.
+// host outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
+// a collapsed "ssoxy" tab group in their window, apart from the user's tabs and groups; a tab
+// kept for the user leaves the group, so it can be seen.
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
 
@@ -91,6 +93,35 @@ function keepTab(id) {
 }
 function letGo(id) {
   chrome.alarms.clear(KEEP + id);
+  closeTab(id);
+}
+
+// The group of ssoxy's tabs in each window: found by its title, so a group the user renames is
+// theirs from then on.
+const GROUP = "ssoxy";
+let grouping = Promise.resolve();
+// Puts `tab` in its window's group, made collapsed when there is none. One tab at a time, so two
+// reads at once don't make two groups. Only the tab strip shows it: a tab that can't be grouped
+// is read all the same.
+function group(tab) {
+  grouping = grouping
+    .then(async () => {
+      const [g] = await chrome.tabGroups.query({ title: GROUP, windowId: tab.windowId });
+      if (g) return chrome.tabs.group({ groupId: g.id, tabIds: tab.id });
+      const createProperties = { windowId: tab.windowId };
+      const id = await chrome.tabs.group({ tabIds: tab.id, createProperties });
+      await chrome.tabGroups.update(id, { title: GROUP, color: "grey", collapsed: true });
+    })
+    .catch(() => {});
+  return grouping;
+}
+
+// Closes tab `id`, out of its group first. Chrome saves every tab group: one whose last tab
+// closes stays in the user's saved groups, synced to their devices; one whose last tab leaves it
+// is deleted. Both calls go at once, so a tab leaving the scope closes without waiting; the
+// browser runs them in order.
+function closeTab(id) {
+  chrome.tabs.ungroup(id).catch(() => {});
   chrome.tabs.remove(id).catch(() => {});
 }
 
@@ -108,7 +139,7 @@ function guard(tabId, scope) {
     for (const u of seen) if (u && !inScope(scope, u)) out = { url: u };
     if (!out) return;
     w.escaped = out;
-    chrome.tabs.remove(tabId).catch(() => {});
+    closeTab(tabId);
   };
   const onUpdated = (id, _change, tab) => id === tabId && w.look(tab);
   chrome.tabs.onUpdated.addListener(onUpdated);
@@ -129,9 +160,11 @@ async function readPage(url, read) {
   let keep = false;
   try {
     watch.look(tab);
+    await group(tab);
     const page = await read_(tab.id, read, true, watch);
     if (read.keep && !page.escaped && atStop(read.stop ?? [], new URL(page.url).pathname)) {
       keepTab(tab.id);
+      await chrome.tabs.ungroup(tab.id).catch(() => {});
       page.tab = tab.id;
       keep = true;
     }
@@ -142,7 +175,7 @@ async function readPage(url, read) {
     return { error: `could not read ${u.hostname} in a background tab: ${e.message}` };
   } finally {
     watch.stop();
-    if (!keep) chrome.tabs.remove(tab.id).catch(() => {});
+    if (!keep) closeTab(tab.id);
   }
 }
 
