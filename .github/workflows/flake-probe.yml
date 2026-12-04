@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1]
+        shard: [1, 2]
     runs-on: macos-latest
     env:
       SSOXY_REQUIRE_BROWSER: "1"
@@ -38,3 +38,4 @@ jobs:
             fi
           done
           echo "E2E FAILS $fails of 15"
+          sort "$RUNNER_TEMP/fg-after.txt" | uniq -c

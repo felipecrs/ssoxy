@@ -1572,6 +1572,18 @@ fn fg_after_a_stop_from_elsewhere_on_a_terminal_of_its_own() {
     wait_until_raw(&terminal, &mut shell);
     terminal.type_keys(b"\x03");
     let (status, _) = exits_within_10s(&mut shell, terminal.after("Ctrl-C"));
+    // PROBE: what each run showed after the Ctrl-C.
+    if let Some(dir) = std::env::var_os("RUNNER_TEMP") {
+        use std::io::Write;
+        let shown = terminal.shown();
+        let tail = shown.rsplit("^C").next().unwrap_or_default().to_owned();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::path::Path::new(&dir).join("fg-after.txt"))
+            .unwrap();
+        writeln!(f, "{status:?} after ^C: {tail:?}").unwrap();
+    }
     assert!(!status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
