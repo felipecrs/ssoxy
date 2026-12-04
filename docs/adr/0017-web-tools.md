@@ -262,9 +262,10 @@ The rest:
   page that holds them, which it finds from what each site page before it held. Those counts
   are kept ten minutes for up to 500 pages, apart from the 16 whole pages the page cache keeps,
   which `fetch` and `search` share; at most five unknown pages are read per call. So pages of
-  any size number exactly (`Results 11–20 of 48 or more`), and a later page loads only itself. Listing a whole page, up to 50, made a realistic
-  answer about 9k tokens and a hostile one 168 KB, past the 25k-token limit Claude Code puts on
-  an MCP result. A site that turns no pages says it has no more past its first.
+  any size number exactly (`Results 11–20 of 48 or more`), and a later page loads only itself.
+  Listing a whole page, up to 50, made a realistic answer about 9k tokens and a hostile one
+  168 KB, past the 25k-token limit Claude Code puts on an MCP result. A site that turns no
+  pages says it has no more past its first.
 - **fetch** pages through long pages by character, `start_index` and `max_length`, the shape of
   the reference [fetch server](https://github.com/modelcontextprotocol/servers/tree/main/src/fetch),
   and keeps a page for ten minutes so the next part needs no new load. `extract: auto` keeps the
