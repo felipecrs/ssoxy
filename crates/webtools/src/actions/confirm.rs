@@ -31,8 +31,7 @@ pub struct Plan {
     pub user_browser: bool,
     /// The file the user added the action from; none for a built-in one.
     pub source: Option<String>,
-    /// What the agent should hear from reading the list and picking the browser, for the run's
-    /// answer.
+    /// The notes made while it was planned (reading the list), for the run's answer.
     pub notice: Option<String>,
 }
 

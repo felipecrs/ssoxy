@@ -147,10 +147,10 @@ pub fn from_json(list: &JsonList, body: &Value, now: Timestamp) -> Listed {
 }
 
 fn item(fields: BTreeMap<String, String>, state: &str) -> Option<Item> {
-    let shown = |k: &str| fields.get(k).map(|v| no_bidi(v));
-    let id = fields.get("id")?.clone();
+    let shown = |k: &str| fields.get(k).map(|v| one_line(v));
+    let id = shown("id")?;
     // The id is often the url: saying it twice costs the agent tokens.
-    let url = fields.get("url").filter(|u| **u != id).cloned();
+    let url = shown("url").filter(|u| *u != id);
     Some(Item {
         title: shown("title")?,
         until: shown("until"),
@@ -162,14 +162,21 @@ fn item(fields: BTreeMap<String, String>, state: &str) -> Option<Item> {
     })
 }
 
-/// Text from a page without bidi controls, which could make it read otherwise in the user's
-/// confirmation than it is.
-pub fn no_bidi(s: &str) -> String {
-    s.chars()
-        .filter(|c| {
-            !matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
-        .collect()
+/// Text from a page as one plain line, as the agent and the user's confirmation show it:
+/// control characters and line breaks become spaces, and format characters (bidi controls,
+/// zero-width ones) go, so it can neither read otherwise than it is nor fake a line of its own.
+pub fn one_line(s: &str) -> String {
+    static FORMAT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\p{Cf}").expect("a valid regex"));
+    let spaced: String = (FORMAT.replace_all(s, "").chars())
+        .map(
+            |c| match c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                true => ' ',
+                false => c,
+            },
+        )
+        .collect();
+    squash(&spaced)
 }
 
 fn read(node: &NodeRef, f: &Field, base: &Url) -> Option<String> {
@@ -236,4 +243,29 @@ fn holds(c: &Cond, row: &Value, now: Timestamp) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every field the agent or the user reads comes out as one plain line.
+    #[test]
+    fn what_a_page_says_is_shown_as_one_line() {
+        let raw = "a\nssoxy: b\u{202e}c\u{2028}\u{1b}[2J";
+        let fields: BTreeMap<String, String> = ["id", "title", "url", "until", "notes"]
+            .into_iter()
+            .map(|k| (k.to_owned(), format!("{k} {raw}")))
+            .collect();
+        let i = item(fields, OPEN).unwrap();
+        for shown in [
+            &i.id,
+            &i.title,
+            &i.until.unwrap(),
+            &i.notes.unwrap(),
+            &i.url.unwrap(),
+        ] {
+            assert!(shown.ends_with(" a ssoxy: bc [2J"), "{shown:?}");
+        }
+    }
 }

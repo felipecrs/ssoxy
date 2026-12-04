@@ -97,9 +97,15 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   another. In a URL a param is percent-encoded, so `../../conta` or `x?redirect=...` stays one
   path segment and can't reach another page or host. A value of `.` or `..` is refused, since a
   URL resolves those segments away; `%2e` stays a segment, as its `%` is encoded too.
-- **`title` and `effect`** are the recipe's words in the user's confirmation, so each must be one
-  plain line, with no control or Unicode format characters, of at most 120 and 300 characters;
-  a site's `name` gets the same check at 60. ssoxy refuses a file that breaks this.
+- **The recipe's own words** reach the user's confirmation, the agent or the terminal, so each
+  must be one plain line, with no control or Unicode format characters: `title` and a param's
+  `title` at most 120 characters, `effect` and each `needs_you` or `stop_if` `why` at most 300,
+  a target's `text` at most 120, and a site's `name` at most 60. A selector holds no control or
+  format characters either, and a list's state names are lowercase letters, digits and `_`.
+  ssoxy refuses a file that breaks this. Text read from a page (an item's id, title, URL, end
+  date and notes) is made one line the same way before anyone sees it: line breaks and control
+  characters become spaces and format characters go, so a title can't add a line that reads
+  like ssoxy's own.
 - **`list` is optional.** With one, the action runs on the items the list finds: a page (CSS
   fields) or a public JSON endpoint (JSON pointers, with `when` conditions such as "the price is
   0 and the end date is in the future"). Each item has an id, a title, a URL (left out when it is
@@ -203,8 +209,9 @@ tab is back on the action's origins and no guard stops there, it runs that item 
 after it once more; the user confirmed them already. If the user took the tab anywhere else,
 ssoxy stops, says where it is, and leaves the tab to them as it is. A payment page or a page off
 the action's origins is never waited for. While it waits it looks at the tab's address and the
-catalog's markers, and reads the whole page only once those are clear; a tab the user closed
-ends the wait. Otherwise the result says
+catalog's markers, and reads the whole page, as the action reads it, once those are clear, or
+when a captcha's script with no widget is all that set them off (read again only once that
+look changes, and never off the action's origins); a tab the user closed ends the wait. Otherwise the result says
 which page to open, and the agent runs the action again once the user has dealt with it.
 
 ### Each action is confirmed by the user, not the agent

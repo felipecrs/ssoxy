@@ -365,11 +365,13 @@ impl<B: Acts> Web<B> {
             matches!(halt, Some(Halt::Challenge | Halt::SignIn | Halt::Wall(_)))
         };
         // Looks at the tab without reloading it: its address and the catalog's markers each
-        // time, and the whole page, as the action reads it, only once the markers are clear.
+        // time, and the whole page, as the action reads it, once the markers are clear or only
+        // a captcha's script set them off.
         let deadline = tokio::time::Instant::now() + super::ANSWER_WITHIN;
         // Judged as webtools judges any wait (`Web::watch`), with the action's own read and
         // guard in place of the catalog's: a captcha's script with no widget leaves it to the
-        // whole page, and the page is read again only once the look changes.
+        // whole page, read again only once that look changes. A clear look is read every time:
+        // a sign-in the recipe's own mark shows may end with the look just as it was.
         let watch = async {
             let mut read_for: Option<(String, String, String, String)> = None;
             while tokio::time::Instant::now() + super::POLL < deadline {
@@ -399,14 +401,18 @@ impl<B: Acts> Web<B> {
                     }
                 }
                 let key = (look.url.to_string(), look.title, look.html, look.state);
+                // Only a captcha-marked look's key is kept: a clear one is read every time.
                 if read_for.as_ref() == Some(&key) {
                     continue;
                 }
-                read_for = Some(key);
-                if let Ok(p) = tab.read().await
-                    && !still(&p)
-                {
-                    return Ok(());
+                // A read that fails, a navigation in flight, leaves the look to read again.
+                if let Ok(p) = tab.read().await {
+                    if marked {
+                        read_for = Some(key);
+                    }
+                    if !still(&p) {
+                        return Ok(());
+                    }
                 }
             }
             Err(super::late())
@@ -895,10 +901,17 @@ pub(crate) mod tests {
         captcha_script: bool,
         /// The user never signs in.
         stays_out: bool,
+        /// The whole-page read that fails, counting from 1: a navigation in flight.
+        fail_read: Option<usize>,
+        /// The whole-page read right after which the user signs in, counting from 1.
+        signs_in_after: Option<usize>,
+        /// Where the tab's look is, when not on the shop.
+        looks_at: Option<&'static str>,
     }
 
     /// Signed in, clicked, where the user leaves the tab once signed in, where a click hands
-    /// the tab to, and the browser it is in.
+    /// the tab to, where it stops signed out, its reads, the read that fails and the read
+    /// after which the user signs in.
     struct SignInTab(
         Arc<std::sync::atomic::AtomicBool>,
         bool,
@@ -906,6 +919,8 @@ pub(crate) mod tests {
         Option<&'static str>,
         Option<&'static str>,
         Arc<std::sync::atomic::AtomicUsize>,
+        Option<usize>,
+        Option<usize>,
     );
 
     impl SignInTab {
@@ -939,8 +954,15 @@ pub(crate) mod tests {
             bail!("no frames here")
         }
         async fn read(&mut self) -> Result<Snapshot> {
-            self.5.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(self.page())
+            let n = self.5.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if self.6 == Some(n) {
+                bail!("Execution context was destroyed");
+            }
+            let page = self.page();
+            if self.7 == Some(n) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(page)
         }
         async fn url(&mut self) -> Result<Url> {
             Ok(self.page().url)
@@ -985,7 +1007,8 @@ pub(crate) mod tests {
                 }
                 false => "",
             };
-            Ok(Page::from_html("https://shop.test/", html))
+            let at = self.looks_at.unwrap_or("https://shop.test/");
+            Ok(Page::from_html(at, html))
         }
         fn release(&self, id: u64) {
             self.held.lock().unwrap().push(format!("release {id}"));
@@ -1002,6 +1025,8 @@ pub(crate) mod tests {
                 self.hands_to,
                 self.stops_at,
                 self.reads.clone(),
+                self.fail_read,
+                self.signs_in_after,
             ))
         }
         async fn close_tab(&self, _: SignInTab, hand_over: bool) {
@@ -1273,6 +1298,93 @@ pub(crate) mod tests {
         }
         let n = reads.load(std::sync::atomic::Ordering::SeqCst);
         assert!(n <= 3, "{n}");
+    }
+
+    /// The shop's `save` action, which the user signs in for, and with `captcha` the marker of
+    /// Turnstile's script.
+    fn shop(captcha: bool) -> Sites {
+        let challenges = match captcha {
+            true => r#""challenges": {"captcha": {"html": ["challenges.cloudflare.com"]}},"#,
+            false => "",
+        };
+        Sites::parse(&format!(
+            r##"{{{challenges} "sites": [{{"id": "shop", "name": "Shop", "actions": {{"save": {{
+            "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
+            "signed_out": "#login",
+            "steps": [{{"goto": "https://shop.test/"}}, {{"click": "#go"}},
+                {{"expect": {{"shown": "#ok"}}}}]
+            }}}}}}]}}"##
+        ))
+        .unwrap()
+    }
+
+    /// Runs the shop's `save` in `b`: its outcome and the whole-page reads.
+    async fn save(b: SignsIn, sites: Sites) -> (Outcome, usize) {
+        let reads = b.reads.clone();
+        let w = Web::new(Arc::new(b), Mode::Running, sites, Memory::default(), &[])
+            .showing_challenges(true);
+        let plan = w
+            .plan_action("shop", "save", &BTreeMap::new(), &[])
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let acting = Acting::new(dir.path().join("actions.jsonl"));
+        let stop = CancellationToken::new();
+        let ran = w
+            .act(&plan, &acting, Confirmed::Form, None, &stop)
+            .await
+            .unwrap();
+        let outcome = ran.results.into_iter().next().unwrap().outcome;
+        (outcome, reads.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// The wait's first read fails, a navigation in flight, and the look stays the same: the
+    /// page is read again, and the item runs.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_fails_is_tried_again() {
+        for captcha in [false, true] {
+            let b = SignsIn {
+                fail_read: Some(3),
+                captcha_script: captcha,
+                ..SignsIn::default()
+            };
+            let (outcome, _) = save(b, shop(captcha)).await;
+            assert!(
+                matches!(outcome, Outcome::Done { .. }),
+                "{captcha}: {outcome:?}"
+            );
+        }
+    }
+
+    /// The user signs in after the wait's first read, and the look (address, title, markers,
+    /// ready state, text length) doesn't change: the recipe's own mark tells, read again.
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_that_leaves_the_look_alone_still_ends_the_wait() {
+        let b = SignsIn {
+            stays_out: true,
+            signs_in_after: Some(3),
+            ..SignsIn::default()
+        };
+        let (outcome, _) = save(b, shop(false)).await;
+        assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+    }
+
+    /// A look that only a captcha's script marks, off the action's origins: never read there.
+    #[tokio::test(start_paused = true)]
+    async fn a_captchas_look_off_the_origins_is_never_read() {
+        let b = SignsIn {
+            captcha_script: true,
+            stays_out: true,
+            looks_at: Some("https://challenges.example/"),
+            ..SignsIn::default()
+        };
+        let (outcome, reads) = save(b, shop(true)).await;
+        match outcome {
+            Outcome::NeedsYou { why, .. } => assert!(why.contains("minutes"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // The reads up to the stop, and none in the wait.
+        assert_eq!(reads, 2);
     }
 
     /// A run the guard stopped on a sign-in page off the action's origins: nothing there is the

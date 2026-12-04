@@ -340,7 +340,17 @@ impl Action {
             self.steps.iter().any(|s| matches!(s, Step::Expect(_))),
             "an action must say what success looks like (an `expect` step)"
         );
+        // Shown to the agent and the user when a step fails.
+        for t in self.targets() {
+            if let Some(text) = &t.text {
+                line("a target's `text`", text, 120)?;
+            }
+        }
         for (what, css) in self.selectors() {
+            ensure!(
+                !css.chars().any(char::is_control) && !INVISIBLE.is_match(css),
+                "{what}: a selector can't hold control or invisible formatting characters"
+            );
             dom_query::Matcher::new(css)
                 .map_err(|e| anyhow::anyhow!("{what}: {css:?} is not a selector ({e:?})"))?;
         }
@@ -385,6 +395,25 @@ impl Action {
             };
             all.push(("steps", css));
         }
+        all
+    }
+
+    /// Every target the action looks for.
+    fn targets(&self) -> Vec<&Target> {
+        let mut all: Vec<&Target> = [&self.signed_in, &self.signed_out, &self.zero]
+            .into_iter()
+            .flatten()
+            .collect();
+        all.extend(self.needs_you.iter().map(|w| &w.target));
+        if let Some(List::Page(p)) = &self.list {
+            all.extend(p.states.values());
+        }
+        all.extend(self.steps.iter().filter_map(|s| match s {
+            Step::Wait(t) | Step::Click(t) => Some(t),
+            Step::StopIf(s) => Some(&s.target),
+            Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => Some(t),
+            Step::Frame(_) | Step::Goto(_) | Step::Expect(Expect::Away) => None,
+        }));
         all
     }
 
