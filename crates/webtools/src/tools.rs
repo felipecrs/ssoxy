@@ -8,7 +8,7 @@ use crate::page::{Marks, Page, Refusal};
 use crate::sites::{self, Backend, Item, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use ssoxy_core::cookie::CookieSource;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
@@ -24,34 +24,37 @@ pub(crate) const TITLE_MAX: usize = 300;
 /// The most characters of any string in a tool's result but a page's `content`, which
 /// `max_length` bounds: the net under the caps each field gets where it is read.
 const NET: usize = 4_000;
-/// `result` with every string but a page's top-level `content` cut to [`NET`] characters: the
-/// net under the caps each field gets where it is read, so a page that reaches a result by a
-/// way those miss still can't send megabytes. How many items a result lists is capped where
-/// they are typed ([`items::ITEMS_MAX`]), not here. A result with nothing to cut comes back as
-/// it was.
-pub fn netted<T: Serialize + serde::de::DeserializeOwned>(result: T) -> Result<T> {
-    fn net(v: &mut serde_json::Value) -> bool {
+/// `result` as JSON with every string but a page's top-level `content` cut to [`NET`]
+/// characters: the net under the caps each field gets where it is read, so a page that reaches
+/// a result by a way those miss still can't send megabytes. How many items a result lists is
+/// capped where they are typed ([`items::ITEMS_MAX`]), not here. The JSON is what the tool
+/// answers: it is never read back into `T`, which may not take its own output with a field cut.
+pub fn netted<T: Serialize>(result: &T) -> Result<serde_json::Value> {
+    fn net(v: &mut serde_json::Value) {
         match v {
             serde_json::Value::String(s) if s.chars().nth(NET).is_some() => {
                 *s = crate::page::cut(s, NET);
-                true
             }
-            serde_json::Value::Array(a) => a.iter_mut().fold(false, |cut, v| net(v) | cut),
-            serde_json::Value::Object(o) => o.values_mut().fold(false, |cut, v| net(v) | cut),
-            _ => false,
+            serde_json::Value::Array(a) => a.iter_mut().for_each(net),
+            serde_json::Value::Object(o) => o.values_mut().for_each(net),
+            _ => {}
         }
     }
-    let mut v = serde_json::to_value(&result)?;
-    let cut = match &mut v {
+    let mut v = serde_json::to_value(result)?;
+    match &mut v {
         serde_json::Value::Object(o) => (o.iter_mut())
             .filter(|(k, _)| *k != "content")
-            .fold(false, |cut, (_, v)| net(v) | cut),
+            .for_each(|(_, v)| net(v)),
         v => net(v),
-    };
-    match cut {
-        false => Ok(result),
-        true => Ok(serde_json::from_value(v)?),
     }
+    Ok(v)
+}
+
+/// `text` with each line cut to [`NET`] characters: the same net for the Markdown the commands
+/// print.
+fn netted_lines(text: &str) -> String {
+    let lines: Vec<String> = text.split('\n').map(|l| crate::page::cut(l, NET)).collect();
+    lines.join("\n")
 }
 
 /// `error` as a tool reports it, cut to [`NET`] characters like any result.
@@ -161,7 +164,7 @@ pub struct Web<B> {
     searches: Mutex<HashMap<String, String>>,
 }
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct Searched {
     /// The engine that answered.
     pub engine: String,
@@ -169,14 +172,14 @@ pub struct Searched {
     pub url: String,
     pub results: Vec<Hit>,
     /// Engines left out or tried first that refused, and why.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
     /// Something to know about this run, said once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct Fetched {
     /// Where the page ended up, after redirects.
     pub url: String,
@@ -192,7 +195,7 @@ pub struct Fetched {
     pub total_length: usize,
     /// The first products the page describes in schema.org (a store's product page), with
     /// price, rating and seller. In the first part only.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
     /// How many products the page describes, counted up to 100, when there are more than
     /// `products` lists.
@@ -202,20 +205,20 @@ pub struct Fetched {
     pub notice: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct SiteSearched {
     /// The site searched.
     pub site: String,
     /// The results page, which `fetch` reads in full.
     pub url: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<Hit>,
     /// How many results the page lists, counted up to 100, when there are more than `results`
     /// shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub results_total: Option<usize>,
     /// Products, when the site is a store that describes them in schema.org.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
     /// How many products the page describes, counted up to 100, when there are more than
     /// `products` shows.
@@ -229,20 +232,20 @@ pub struct SiteSearched {
     pub notice: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct Shopped {
     /// Every store's products, cheapest first when sorted by price.
     pub products: Vec<Product>,
     /// What each store answered.
     pub stores: Vec<StoreAnswer>,
     /// Default stores left out, and why.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct StoreAnswer {
     pub store: String,
     /// The results page searched.
@@ -253,7 +256,7 @@ pub struct StoreAnswer {
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct Cashback {
     /// The store as the comparison site names it.
     pub store: String,
@@ -1080,7 +1083,7 @@ impl Searched {
         for s in &self.skipped {
             out += &format!("\n\nSkipped {s}");
         }
-        noted(out, &self.notice)
+        netted_lines(&noted(out, &self.notice))
     }
 }
 
@@ -1094,7 +1097,8 @@ fn noted(mut out: String, notice: &Option<String>) -> String {
 
 impl Fetched {
     pub fn markdown(&self) -> String {
-        let mut out = format!("# {}\n<{}>\n\n{}", self.title, self.url, self.content);
+        let head = format!("# {}\n<{}>\n\n", self.title, self.url);
+        let mut out = String::new();
         let end = self.start_index + self.content.chars().count();
         if let Some(next) = self.next_start_index {
             out += &format!(
@@ -1109,7 +1113,8 @@ impl Fetched {
             out += ":\n\n";
             out += &products_markdown(&self.products);
         }
-        noted(out, &self.notice)
+        // The page's text as it is: `max_length` bounds it.
+        netted_lines(&head) + &self.content + &netted_lines(&noted(out, &self.notice))
     }
 }
 
@@ -1143,10 +1148,9 @@ impl SiteSearched {
             );
             out += &products_markdown(&self.products);
         }
-        if let Some(c) = &self.content {
-            out += &format!("\n{c}");
-        }
-        noted(out, &self.notice)
+        // The page's text as it is: at most SITE_CONTENT characters.
+        let content = (self.content.as_ref()).map_or(String::new(), |c| format!("\n{c}"));
+        netted_lines(&out) + &content + &netted_lines(&noted(String::new(), &self.notice))
     }
 }
 
@@ -1163,7 +1167,7 @@ impl Shopped {
         for s in &self.skipped {
             out += &format!("\n- skipped {s}");
         }
-        noted(out, &self.notice)
+        netted_lines(&noted(out, &self.notice))
     }
 }
 
@@ -1210,7 +1214,7 @@ impl Cashback {
         for o in &self.offers {
             out += &format!("\n- {}: {} ({})", o.program, o.rate, o.kind);
         }
-        noted(out, &self.notice)
+        netted_lines(&noted(out, &self.notice))
     }
 }
 
@@ -1370,8 +1374,7 @@ pub(crate) mod tests {
         let product = &fetched.products[0];
         assert!(product.title.chars().count() <= TITLE_MAX + 1);
         assert!(product.url.starts_with("https://evil.test/p") && product.url.len() < 2_100);
-        let fetched = netted(fetched).unwrap();
-        let searched = netted(w.search_site("evil.test", "q", 1).await.unwrap()).unwrap();
+        let searched = w.search_site("evil.test", "q", 1).await.unwrap();
         let mut errors = Vec::new();
         for site in ["bare.test", "nodesc.test", "gone.test"] {
             errors.push(format!(
@@ -1386,9 +1389,9 @@ pub(crate) mod tests {
             errors[2]
         );
         for out in [
-            serde_json::to_string(&fetched).unwrap(),
+            netted(&fetched).unwrap().to_string(),
             fetched.markdown(),
-            serde_json::to_string(&searched).unwrap(),
+            netted(&searched).unwrap().to_string(),
             searched.markdown(),
         ]
         .into_iter()
@@ -1430,15 +1433,12 @@ pub(crate) mod tests {
             )
         };
         let w = web(vec![("flood.test", flood)]);
-        let searched = netted(w.search_site("flood.test", "q", 1).await.unwrap()).unwrap();
+        let searched = w.search_site("flood.test", "q", 1).await.unwrap();
         assert_eq!(searched.results.len(), SITE_ITEMS);
         assert_eq!(searched.results_total, Some(items::ITEMS_MAX));
         assert_eq!(searched.products.len(), SITE_ITEMS);
         assert_eq!(searched.products_total, Some(items::ITEMS_MAX));
-        for out in [
-            serde_json::to_string(&searched).unwrap(),
-            searched.markdown(),
-        ] {
+        for out in [netted(&searched).unwrap().to_string(), searched.markdown()] {
             assert!(out.len() < 50_000, "{} bytes", out.len());
         }
         assert!(
@@ -1451,50 +1451,128 @@ pub(crate) mod tests {
     #[test]
     fn the_net_cuts_any_long_string_but_the_content() {
         let long = "x".repeat(10 * NET);
-        let product = Product {
-            title: "T".into(),
-            seller: Some(long.clone()),
-            url: "https://s.test/p".into(),
-            sponsored: true,
-            ..Product::default()
-        };
-        let hit = Hit {
-            title: "T".into(),
-            url: "https://s.test/h".into(),
-            snippet: None,
-            more: [("date".to_owned(), long.clone())].into(),
-        };
-        let got = netted(SiteSearched {
+        let got = SiteSearched {
             site: "s".into(),
             url: "https://s.test/".into(),
-            results: vec![hit.clone()],
+            results: vec![Hit {
+                title: "T".into(),
+                url: "https://s.test/h".into(),
+                snippet: None,
+                more: [("date".to_owned(), long.clone())].into(),
+            }],
             results_total: None,
-            products: vec![product.clone()],
+            products: vec![Product {
+                title: "T".into(),
+                seller: Some(long.clone()),
+                url: "https://s.test/p".into(),
+                sponsored: true,
+                ..Product::default()
+            }],
             products_total: None,
             content: Some(long.clone()),
             notice: None,
-        })
-        .unwrap();
+        };
+        let json = netted(&got).unwrap();
         let cut = crate::page::cut(&long, NET);
-        assert_eq!(got.content.as_deref(), Some(long.as_str()));
-        assert_eq!(got.results[0].more["date"], cut);
-        assert_eq!(got.products[0].seller.as_deref(), Some(cut.as_str()));
-        // Everything else reads back as it was.
-        assert_eq!(
-            got.results[0],
-            Hit {
-                more: [("date".to_owned(), cut.clone())].into(),
-                ..hit
-            }
+        assert_eq!(json["content"], long);
+        assert_eq!(json["results"][0]["date"], cut);
+        assert_eq!(json["products"][0]["seller"], cut);
+        // Everything else as it was.
+        let mut whole = serde_json::to_value(&got).unwrap();
+        whole["results"][0]["date"] = cut.clone().into();
+        whole["products"][0]["seller"] = cut.into();
+        assert_eq!(json, whole);
+        // The Markdown keeps the page's text whole too.
+        assert!(got.markdown().lines().any(|l| l == long));
+    }
+
+    /// The longest string in `v`, in characters, but a top-level `content`.
+    pub(crate) fn longest(v: &serde_json::Value) -> usize {
+        match v {
+            serde_json::Value::String(s) => s.chars().count(),
+            serde_json::Value::Array(a) => a.iter().map(longest).max().unwrap_or(0),
+            serde_json::Value::Object(o) => (o.iter())
+                .filter(|(k, _)| *k != "content")
+                .map(|(_, v)| longest(v))
+                .max()
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// One result of each tool, each with a string the caps where pages are read don't see
+    /// (an error, a URL built from the query) and the lists it may leave out left out.
+    pub(crate) fn long_results() -> (Searched, Fetched, Shopped, SiteSearched, Cashback) {
+        let long = || format!("https://s.test/?q={}", "q".repeat(2 * NET));
+        (
+            Searched {
+                engine: "e".into(),
+                url: long(),
+                results: Vec::new(),
+                skipped: Vec::new(),
+                notice: None,
+            },
+            Fetched {
+                url: "https://s.test/".into(),
+                title: "T".into(),
+                content: "text".into(),
+                start_index: 0,
+                next_start_index: None,
+                total_length: 4,
+                products: Vec::new(),
+                products_total: None,
+                notice: Some(long()),
+            },
+            Shopped {
+                products: Vec::new(),
+                stores: vec![StoreAnswer {
+                    store: "s".into(),
+                    url: long(),
+                    found: 0,
+                    error: Some(long()),
+                }],
+                skipped: Vec::new(),
+                notice: None,
+            },
+            SiteSearched {
+                site: "s".into(),
+                url: long(),
+                results: Vec::new(),
+                results_total: None,
+                products: Vec::new(),
+                products_total: None,
+                content: None,
+                notice: None,
+            },
+            Cashback {
+                store: "s".into(),
+                url: long(),
+                offers: Vec::new(),
+                notice: None,
+            },
+        )
+    }
+
+    /// `got` as the commands print it: its JSON netted, and its Markdown netted line by line.
+    fn netted_both<T: Serialize>(got: &T, markdown: String) {
+        assert!(
+            longest(&serde_json::to_value(got).unwrap()) > NET,
+            "nothing to cut"
         );
-        assert_eq!(
-            got.products[0],
-            Product {
-                seller: Some(cut.clone()),
-                ..product
-            }
-        );
-        assert_eq!(got.site, "s");
+        let json = netted(got).unwrap();
+        assert_eq!(longest(&json), NET + 1);
+        assert!(markdown.lines().all(|l| l.chars().count() <= NET + 1));
+        assert!(markdown.contains(&"q".repeat(NET / 2)), "{markdown:.200}");
+    }
+
+    #[test]
+    fn every_result_is_cut_and_still_the_result() {
+        let (searched, fetched, shopped, site, cashback) = long_results();
+        netted_both(&searched, searched.markdown());
+        netted_both(&fetched, fetched.markdown());
+        netted_both(&shopped, shopped.markdown());
+        netted_both(&site, site.markdown());
+        netted_both(&cashback, cashback.markdown());
     }
 
     #[tokio::test]

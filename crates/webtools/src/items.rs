@@ -3,7 +3,7 @@ use crate::dom;
 use crate::page::{address, cut, line};
 use crate::sites::Item;
 use crate::tools::{TITLE_MAX, URL_MAX};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use url::Url;
 
@@ -34,7 +34,7 @@ fn capped(item: Item) -> Item {
 }
 
 /// One search result.
-#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct Hit {
     pub title: String,
     pub url: String,
@@ -42,12 +42,12 @@ pub struct Hit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
     /// Any other field the site's definition reads, such as a date or a price.
-    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
     pub more: BTreeMap<String, String>,
 }
 
 /// One product as a store's results page shows it.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct Product {
     pub title: String,
     /// The price now, in `currency`.
@@ -80,7 +80,7 @@ pub struct Product {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installments: Option<String>,
     /// A paid placement.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sponsored: bool,
 }
 
@@ -105,7 +105,7 @@ impl Product {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct Offer {
     /// The rewards site or program, such as Méliuz or Livelo.
     pub program: String,

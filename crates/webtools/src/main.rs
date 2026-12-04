@@ -209,7 +209,6 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.search(&query, engine.as_deref(), page.max(1)).await?;
-            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Fetch {
@@ -224,7 +223,6 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
                 ExtractArg::Page => Extract::Page,
             };
             let got = web.fetch(&url, extract, start_index, max_length).await?;
-            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Shop {
@@ -244,7 +242,6 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
                 .shop(&query, &stores, sort, per_store.max(1))
                 .await?
                 .at(if full { Detail::Full } else { Detail::Brief });
-            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Site {
@@ -254,12 +251,10 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.search_site(&site, &query, page.max(1)).await?;
-            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Cashback { store, out } => {
             let got = web.cashback(&store).await?;
-            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Add { .. } | Command::Login { .. } => unreachable!("handled before"),
@@ -378,9 +373,12 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     Ok((web, browser))
 }
 
-fn print(out: &Out, value: &impl serde::Serialize, markdown: String) -> Result<u8> {
+/// `got` as `--json` asks: its JSON as [`netted`] cuts it, else `markdown`, which nets its own
+/// lines.
+fn print(out: &Out, got: &impl serde::Serialize, markdown: String) -> Result<u8> {
     if out.json {
-        println!("{}", json_printable(&serde_json::to_string_pretty(value)?));
+        let json = serde_json::to_string_pretty(&netted(got)?)?;
+        println!("{}", json_printable(&json));
     } else {
         println!("{}", printable(&markdown));
     }
