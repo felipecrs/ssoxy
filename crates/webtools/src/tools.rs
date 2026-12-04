@@ -61,7 +61,8 @@ pub fn netted_error(error: &anyhow::Error) -> String {
     crate::page::cut(&format!("{error:#}"), NET)
 }
 
-/// How long a fetched page stays cached, so the next part of a long page needs no new load.
+/// How long a fetched page stays cached after its last use, so the next part of a long page
+/// needs no new load.
 const CACHE: Duration = Duration::from_secs(600);
 /// Pages kept in the cache at most.
 const CACHED: usize = 16;
@@ -84,10 +85,53 @@ const SITE_CONTENT: usize = 5_000;
 
 /// Site results pages whose counts are kept at most: a few numbers each.
 const COUNTED: usize = 500;
-/// Pages read lately, by URL and extract mode (none: read with the site's definition), and when.
-type Pages = HashMap<PageKey, (Instant, Arc<Rendered>)>;
-/// A page's URL and extract mode (none: read with the site's definition).
-type PageKey = (String, Option<Extract>);
+
+/// How a page was read: converted in an extract mode, or with the `site` definition of that id.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Reader {
+    Page(Extract),
+    Site(String),
+}
+
+/// A page's URL and how it was read.
+type PageKey = (String, Reader);
+
+/// What tools learned of pages lately, each kept for [`CACHE`] after its last use: at most
+/// `cap`, the least recently used dropped first.
+struct Kept<T> {
+    cap: usize,
+    map: HashMap<PageKey, (Instant, T)>,
+}
+
+impl<T: Clone> Kept<T> {
+    fn new(cap: usize) -> Self {
+        Kept {
+            cap,
+            map: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, key: &PageKey) -> Option<T> {
+        let (at, v) = self.map.get_mut(key)?;
+        if at.elapsed() >= CACHE {
+            return None;
+        }
+        *at = Instant::now();
+        Some(v.clone())
+    }
+
+    fn put(&mut self, key: PageKey, v: T) {
+        self.map.retain(|_, (at, _)| at.elapsed() < CACHE);
+        if self.map.len() >= self.cap
+            && let Some(oldest) = (self.map.iter())
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone())
+        {
+            self.map.remove(&oldest);
+        }
+        self.map.insert(key, (Instant::now(), v));
+    }
+}
 
 /// A page read for `fetch` or `search_site`.
 struct Rendered {
@@ -98,6 +142,14 @@ struct Rendered {
     products: (Vec<Product>, usize),
     /// The entries of its schema.org lists, and how many there are.
     listed: (Vec<Hit>, usize),
+}
+
+impl Rendered {
+    /// It lists nothing and shows no text: a site's results end before it, or it didn't load
+    /// in full. Kept by no cache, so the next read looks again.
+    fn is_empty(&self) -> bool {
+        self.listed.0.is_empty() && self.products.0.is_empty() && self.doc.markdown.is_empty()
+    }
 }
 
 /// What a site's results page held, kept for [`CACHE`] apart from the page itself.
@@ -123,7 +175,7 @@ impl Counts {
             products: r.products.0.len(),
             tools: size.div_ceil(RESULTS).max(1),
             cut: r.listed.1 - r.listed.0.len() + r.products.1 - r.products.0.len(),
-            empty: size == 0 && r.doc.markdown.is_empty(),
+            empty: r.is_empty(),
         }
     }
 }
@@ -193,10 +245,13 @@ pub struct Web<B> {
     show_challenges: bool,
     /// Sites the user was told about this run.
     told: Mutex<HashSet<String>>,
-    pages: Mutex<Pages>,
+    /// Pages read lately.
+    pages: Mutex<Kept<Arc<Rendered>>>,
+    /// One lock per page being read, so tools reading it at once share one load.
+    loading: Mutex<HashMap<PageKey, Arc<tokio::sync::Mutex<()>>>>,
     /// What each site results page read lately held, keyed as `pages`, so `search_site` can number
     /// a later page's results without the pages before it.
-    counted: Mutex<HashMap<PageKey, (Instant, Counts)>>,
+    counted: Mutex<Kept<Counts>>,
     /// Each site's search URL template, from its OpenSearch description, by host.
     searches: Mutex<HashMap<String, String>>,
 }
@@ -275,6 +330,9 @@ pub struct SiteSearched {
     /// template no `{startPage}`): the totals are its first page's, not the site's.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub one_page: bool,
+    /// The asked `page` lies past the end of what the site shows; false when it shows nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub past_end: bool,
     /// Results and products the site's pages listed past the 100 of each page ssoxy keeps:
     /// no `page` lists them.
     #[serde(skip_serializing_if = "is_zero")]
@@ -375,8 +433,9 @@ impl<B: Browse> Web<B> {
             seeded: Mutex::default(),
             show_challenges: false,
             told: Mutex::default(),
-            pages: Mutex::default(),
-            counted: Mutex::default(),
+            pages: Mutex::new(Kept::new(CACHED)),
+            loading: Mutex::default(),
+            counted: Mutex::new(Kept::new(COUNTED)),
             searches: Mutex::default(),
         }
     }
@@ -916,33 +975,35 @@ impl<B: Browse> Web<B> {
         .await
     }
 
-    /// A page read in the last [`CACHE`].
-    fn cached(&self, key: &PageKey) -> Option<Arc<Rendered>> {
-        let pages = lock(&self.pages);
-        let (_, r) = pages.get(key).filter(|(at, _)| at.elapsed() < CACHE)?;
-        Some(r.clone())
-    }
-
-    /// Keeps `r` for [`CACHE`], making room by dropping the oldest page.
-    fn keep(&self, key: PageKey, r: &Arc<Rendered>) {
-        let mut pages = lock(&self.pages);
-        pages.retain(|_, (at, ..)| at.elapsed() < CACHE);
-        if pages.len() >= CACHED
-            && let Some(oldest) = pages
-                .iter()
-                .min_by_key(|(_, v)| v.0)
-                .map(|(k, _)| k.clone())
-        {
-            pages.remove(&oldest);
+    /// The page at `key` from the cache, or else from `load`, kept for the next read unless
+    /// it came back empty. Reads of one page wait for each other and share its load.
+    async fn page(
+        &self,
+        key: PageKey,
+        load: impl Future<Output = Result<Rendered>>,
+    ) -> Result<Arc<Rendered>> {
+        let gate = {
+            let mut loading = lock(&self.loading);
+            loading.retain(|_, g| Arc::strong_count(g) > 1);
+            loading.entry(key.clone()).or_default().clone()
+        };
+        let _one = gate.lock().await;
+        if let Some(r) = lock(&self.pages).get(&key) {
+            return Ok(r);
         }
-        pages.insert(key, (Instant::now(), r.clone()));
+        let r = Arc::new(load.await?);
+        if !r.is_empty() {
+            lock(&self.pages).put(key, r.clone());
+        }
+        Ok(r)
     }
 
     async fn rendered(&self, url: &Url, extract: Extract) -> Result<Arc<Rendered>> {
-        let key = (url.to_string(), Some(extract));
-        if let Some(r) = self.cached(&key) {
-            return Ok(r);
-        }
+        let key = (url.to_string(), Reader::Page(extract));
+        self.page(key, self.render(url, extract)).await
+    }
+
+    async fn render(&self, url: &Url, extract: Extract) -> Result<Rendered> {
         // A page of a defined site loads in the browser its definition names.
         let backend = self.sites.backend(url.host_str().unwrap_or_default());
         let (doc, page) = self
@@ -969,35 +1030,31 @@ impl<B: Browse> Web<B> {
             );
         }
         let (products, listed) = sites::described(&page);
-        let r = Arc::new(Rendered {
+        Ok(Rendered {
             products: items::products(products, page.host(), Default::default()),
             listed: items::hits(listed),
             url: page.url,
             doc,
-        });
-        self.keep(key, &r);
-        Ok(r)
+        })
     }
 
     /// The results on `site`'s page at `url`, read with its definition and kept as
     /// [`Web::rendered`] keeps pages, so the next ten of them need no new load.
     async fn listing(&self, site: &Site, url: &Url, query: &str) -> Result<Arc<Rendered>> {
-        let key = (url.to_string(), None);
-        if let Some(r) = self.cached(&key) {
-            return Ok(r);
-        }
-        let (items, _, at) = self.read(site, url, query).await?;
-        let r = Arc::new(Rendered {
-            url: at,
-            doc: markdown::Doc {
-                title: String::new(),
-                markdown: String::new(),
-            },
-            products: (Vec::new(), 0),
-            listed: items::hits(items),
-        });
-        self.keep(key, &r);
-        Ok(r)
+        let key = (url.to_string(), Reader::Site(site.id.clone()));
+        self.page(key, async {
+            let (items, _, at) = self.read(site, url, query).await?;
+            Ok(Rendered {
+                url: at,
+                doc: markdown::Doc {
+                    title: String::new(),
+                    markdown: String::new(),
+                },
+                products: (Vec::new(), 0),
+                listed: items::hits(items),
+            })
+        })
+        .await
     }
 
     /// Searches one site with its own search: a `site` definition called `site`, or else the
@@ -1026,7 +1083,10 @@ impl<B: Browse> Web<B> {
                 None => self.rendered(url, Extract::Auto).await,
             };
             // How the page cache keys this site's pages: read with its definition, or as any page.
-            let mode = defined.is_none().then_some(Extract::Auto);
+            let reader = match defined {
+                Some(s) => Reader::Site(s.id.clone()),
+                None => Reader::Page(Extract::Auto),
+            };
             let one_page = url_of(2)?.is_none();
             let want = page.max(1) as usize - 1;
             // Tool pages, results and products on the site's pages before `n`, the results past
@@ -1037,10 +1097,10 @@ impl<B: Browse> Web<B> {
                 let Some(url) = url_of(n)? else { break };
                 // Counts a read of the page could change are trusted only for pages passed
                 // over: one that may hold `want` is read, counted and answered from that read.
-                let key = (url.to_string(), mode);
-                let (mut read, known) = (None, self.counts(&key));
+                let key = (url.to_string(), reader.clone());
+                let (mut read, known) = (None, lock(&self.counted).get(&key));
                 let counts = match known {
-                    Some(c) if c.empty || want >= tool + c.tools => c,
+                    Some(c) if want >= tool + c.tools => c,
                     _ => {
                         fresh += usize::from(known.is_none());
                         if fresh > WALK {
@@ -1050,9 +1110,14 @@ impl<B: Browse> Web<B> {
                                  read on"
                             );
                         }
-                        let r = load(&url).await?;
+                        let r = load(&url)
+                            .await
+                            .with_context(|| format!("reading {name}'s results page {n}"))?;
                         let c = Counts::of(&r);
-                        self.count(key, c.clone());
+                        // An empty page may list results on the next read: it ends no walk later.
+                        if !c.empty {
+                            lock(&self.counted).put(key, c.clone());
+                        }
                         read = Some(r);
                         c
                     }
@@ -1085,6 +1150,7 @@ impl<B: Browse> Web<B> {
                         products_total: products + r.products.0.len(),
                         more: !one_page,
                         one_page,
+                        past_end: false,
                         cut,
                         content,
                         notice: self.notice(),
@@ -1110,34 +1176,13 @@ impl<B: Browse> Web<B> {
                 products_total: products,
                 more: false,
                 one_page,
+                past_end: tool > 0,
                 cut,
                 content: None,
                 notice: self.notice(),
             })
         })
         .await
-    }
-
-    /// What the site results page at `key` held, when it was read in the last [`CACHE`].
-    fn counts(&self, key: &PageKey) -> Option<Counts> {
-        let counted = lock(&self.counted);
-        let (_, c) = counted.get(key).filter(|(at, _)| at.elapsed() < CACHE)?;
-        Some(c.clone())
-    }
-
-    /// Keeps what the site results page at `key` held for [`CACHE`], making room by dropping
-    /// the oldest.
-    fn count(&self, key: PageKey, c: Counts) {
-        let mut counted = lock(&self.counted);
-        counted.retain(|_, (at, _)| at.elapsed() < CACHE);
-        if counted.len() >= COUNTED
-            && let Some(oldest) = (counted.iter())
-                .min_by_key(|(_, v)| v.0)
-                .map(|(k, _)| k.clone())
-        {
-            counted.remove(&oldest);
-        }
-        counted.insert(key, (Instant::now(), c));
     }
 
     /// The search URL template `home`'s site describes in its OpenSearch description, linked
@@ -1369,15 +1414,28 @@ impl SiteSearched {
         };
         let mut out = if self.results.is_empty() && self.products.is_empty() {
             let total = self.results_total.max(self.products_total);
+            let turn = match self.one_page {
+                true => ", and ssoxy can't turn its pages",
+                false => "",
+            };
+            let pages = match self.one_page {
+                true => "first page shows",
+                false => "pages show",
+            };
             match (self.content.is_some(), total, self.one_page) {
-                (true, ..) => format!("Results from {site} ({url}):\n"),
-                (false, 0, _) => format!("No results from {site} ({url})."),
+                (true, ..) => format!(
+                    "Results from {site} ({url}):
+"
+                ),
+                (false, 0, _) if !self.past_end => format!("No results from {site} ({url})."),
+                (false, 0, _) => {
+                    format!("No more results from {site} ({url}): its {pages} only text{turn}.")
+                }
                 (false, _, false) => {
                     format!("No more results from {site} ({url}): it lists {total}.")
                 }
                 (false, _, true) => format!(
-                    "No more results from {site} ({url}): its first page lists {total}, and \
-                     ssoxy can't turn its pages."
+                    "No more results from {site} ({url}): its first page lists {total}{turn}."
                 ),
             }
         } else {
@@ -1765,6 +1823,7 @@ pub(crate) mod tests {
             products_total: 1,
             more: false,
             one_page: false,
+            past_end: false,
             cut: 0,
             content: Some(long.clone()),
             notice: None,
@@ -1844,6 +1903,7 @@ pub(crate) mod tests {
                 products_total: 0,
                 more: false,
                 one_page: false,
+                past_end: false,
                 cut: 0,
                 content: None,
                 notice: None,
@@ -3173,7 +3233,7 @@ pub(crate) mod tests {
     /// The site's first page lists `n` results from now on, and its whole copy is gone from
     /// the page cache, as other pages read meanwhile push it out; what it held is still known.
     fn relist(w: &mut Web<Fake>, n: usize) {
-        lock(&w.pages).clear();
+        lock(&w.pages).map.clear();
         let fake = Arc::get_mut(&mut w.browser).unwrap();
         fake.pages
             .insert("https://docs.test/search?q=r", listing_of(1, n));
@@ -3358,6 +3418,110 @@ pub(crate) mod tests {
         assert!(got.content.is_some());
         // Its second page, not the first again from the cache.
         assert_eq!(loads(&w).len(), loaded + 1);
+
+        // Without `{startPage}`, its first page is all: no second one, rather than no results.
+        let one = Page {
+            linked: Some(
+                r#"<OpenSearchDescription><Url type="text/html"
+                   template="https://one.test/s?q={searchTerms}"/></OpenSearchDescription>"#
+                    .into(),
+            ),
+            ..Page::from_html(
+                "https://one.test/",
+                r#"<link rel="search" type="application/opensearchdescription+xml" href="/os.xml">
+                <main><p>Some found text.</p></main>"#,
+            )
+        };
+        let w = web(vec![("one.test", one)]);
+        let got = w.search_site("one.test", "q", 2).await.unwrap();
+        assert!(got.past_end && got.content.is_none());
+        assert!(
+            got.markdown()
+                .ends_with("its first page shows only text, and ssoxy can't turn its pages."),
+            "{}",
+            got.markdown()
+        );
+    }
+
+    #[tokio::test]
+    async fn search_site_looks_again_at_a_page_that_was_empty() {
+        // A second page empty at first, as a site still loading shows it, lists ten later.
+        let mut w = two_pages(10, 0);
+        assert!(
+            w.search_site("docs", "r", 2)
+                .await
+                .unwrap()
+                .results
+                .is_empty()
+        );
+        let fake = Arc::get_mut(&mut w.browser).unwrap();
+        fake.pages
+            .insert("https://docs.test/search?q=r&p=2", listing_of(2, 10));
+        let got = w.search_site("docs", "r", 2).await.unwrap();
+        assert_eq!((got.first, titles(&got)[0].as_str()), (11, "S2-0"));
+    }
+
+    #[tokio::test]
+    async fn reads_of_one_page_at_once_share_its_load() {
+        let w = two_pages(10, 10);
+        let (a, b, c) = tokio::join!(
+            w.search_site("docs", "r", 1),
+            w.search_site("docs", "r", 2),
+            w.search_site("docs", "r", 2),
+        );
+        assert_eq!(
+            (a.unwrap().first, b.unwrap().first, c.unwrap().first),
+            (1, 11, 11)
+        );
+        assert_eq!(loads(&w).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn two_sites_at_one_url_read_it_their_own_way() {
+        let mut w = web(vec![(
+            "docs.test",
+            Page::from_html(
+                "about:blank",
+                r#"<li><a href="/a">Link</a><b>Bold</b></li>"#,
+            ),
+        )]);
+        w.sites = Sites::parse(
+            r#"{"sites": [
+            {"id": "links", "name": "Links", "kind": "site",
+             "url": "https://docs.test/search?q={query}", "items": "li",
+             "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}},
+            {"id": "bolds", "name": "Bolds", "kind": "site",
+             "url": "https://docs.test/search?q={query}", "items": "li",
+             "fields": {"title": "b", "url": {"select": "a", "attr": "href"}}}]}"#,
+        )
+        .unwrap();
+        let links = w.search_site("links", "r", 1).await.unwrap();
+        let bolds = w.search_site("bolds", "r", 1).await.unwrap();
+        assert_eq!(
+            (titles(&links), titles(&bolds)),
+            (vec!["Link".into()], vec!["Bold".into()])
+        );
+    }
+
+    #[test]
+    fn kept_things_last_ten_minutes_from_their_last_use() {
+        let key = |s: &str| (s.to_owned(), Reader::Page(Extract::Auto));
+        let ago = |m: u64| {
+            Instant::now()
+                .checked_sub(Duration::from_secs(m * 60))
+                .unwrap()
+        };
+        let mut kept = Kept::new(2);
+        kept.put(key("a"), 1);
+        kept.put(key("b"), 2);
+        kept.map.get_mut(&key("a")).unwrap().0 = ago(9);
+        kept.map.get_mut(&key("b")).unwrap().0 = ago(8);
+        // Used nine minutes on, `a` is kept ten more; `b`, used less lately, makes room.
+        assert_eq!(kept.get(&key("a")), Some(1));
+        kept.put(key("c"), 3);
+        assert_eq!((kept.get(&key("a")), kept.get(&key("b"))), (Some(1), None));
+        kept.map.get_mut(&key("a")).unwrap().0 = ago(10);
+        assert_eq!(kept.get(&key("a")), None);
     }
 
     #[tokio::test]
