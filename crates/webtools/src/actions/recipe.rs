@@ -14,6 +14,8 @@ pub type Actions = BTreeMap<String, Action>;
 
 /// The most items one site may be acted on per day, whatever a recipe asks for.
 pub const PER_DAY_MAX: u32 = 50;
+/// The pseudo-classes dom_query adds to CSS, which a browser's querySelector rejects.
+const DOM_QUERY_ONLY: [&str; 3] = [":has-text(", ":contains(", ":only-text"];
 /// Items per site per day when a recipe doesn't say.
 pub const PER_DAY: u32 = 20;
 /// The least time between two clicks on one site, whatever a recipe asks for.
@@ -364,6 +366,12 @@ impl Action {
             );
             dom_query::Matcher::new(css)
                 .map_err(|e| anyhow::anyhow!("{what}: {css:?} is not a selector ({e:?})"))?;
+            // ssoxy reads pages with dom_query but clicks with the browser's querySelector,
+            // which rejects these.
+            let lower = css.to_ascii_lowercase();
+            if let Some(p) = DOM_QUERY_ONLY.iter().find(|p| lower.contains(*p)) {
+                bail!("{what}: {css:?} uses `{p}`, which browsers don't support; use `text`");
+            }
         }
         Ok(())
     }

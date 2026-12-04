@@ -1260,6 +1260,18 @@ fn recipes_cant_leave_their_origins_or_run_script() {
             "{at} = {to} should be refused"
         );
     }
+    // dom_query reads these, but a browser's querySelector rejects them.
+    for css in [
+        "button:has-text('Save')",
+        "button:CONTAINS('Save')",
+        "p:only-text",
+    ] {
+        let mut bad = search.clone();
+        *bad.pointer_mut("/actions/save_search/steps/1/click/css")
+            .unwrap() = css.into();
+        let err = format!("{:#}", parse("shop", &bad.to_string()).err().unwrap());
+        assert!(err.contains("browsers don't support"), "{css}: {err}");
+    }
     let mut away_first = search.clone();
     away_first["actions"]["save_search"]["steps"][0] = serde_json::json!({ "expect": "away" });
     assert!(parse("shop", &away_first.to_string()).is_err());
