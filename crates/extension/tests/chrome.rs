@@ -71,14 +71,19 @@ fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
     (profile, manifest, extension)
 }
 
-type Shared<T> = Arc<Mutex<T>>;
+/// A lab on 127.0.0.1 (the site the extension may read) and localhost (one it may not).
+/// `/redir?to=` redirects; `/landing` beacons back every 100 ms while it is open; `/wait?<key>`
+/// answers once the test puts `key` in `open`; `/login` sends itself to localhost once
+/// `/wait?away` answers; `/trap` does the same on `/wait?trap`, and links to `/wait?snapshot`;
+/// anything else is a plain page.
+struct Lab {
+    port: u16,
+    /// Each request, as "host path".
+    seen: Arc<Mutex<Vec<String>>>,
+    open: Arc<Mutex<HashSet<String>>>,
+}
 
-/// A lab on 127.0.0.1 (the site the extension may read) and localhost (one it may not), which
-/// records each request as "host path". `/redir?to=` redirects; `/landing` beacons back every
-/// 100 ms while it is open; `/wait?<key>` answers once the test puts `key` in the returned set;
-/// `/login` sends itself to localhost once `/wait?away` answers; `/trap` does the same on
-/// `/wait?trap`, and links to `/wait?snapshot`; anything else is a plain page.
-fn lab() -> (u16, Shared<Vec<String>>, Shared<HashSet<String>>) {
+fn lab() -> Lab {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -136,7 +141,7 @@ fn lab() -> (u16, Shared<Vec<String>>, Shared<HashSet<String>>) {
             });
         }
     });
-    (port, seen, open)
+    Lab { port, seen, open }
 }
 
 /// Waits up to 10 s for `done`.
@@ -319,7 +324,7 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
 
     // A redirect to a site the extension may not see closes the tab as soon as it gets there,
     // unread: the target got the navigation and at most the first of its page's requests.
-    let (port, seen, open) = lab();
+    let Lab { port, seen, open } = lab();
     let from = |path: &str| url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
     let scope = json!(["127.0.0.1"]);
     let started = Instant::now();

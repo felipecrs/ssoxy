@@ -71,11 +71,8 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_secs(2);
 /// How often it tells the MCP host it's still waiting, when the host asked to hear.
 const TICK: Duration = Duration::from_secs(10);
-/// The most products `fetch` lists from a page: a category page can describe hundreds.
-const PRODUCTS: usize = 10;
-/// The most results `search` and `search_site` list from a page, and the most products
-/// `search_site` lists.
-const SITE_ITEMS: usize = 10;
+/// The most results or products a tool lists from a page; the result says how many there are.
+const LISTED: usize = 10;
 /// The most characters of a results page `search_site` returns when it lists no results.
 const SITE_CONTENT: usize = 5_000;
 
@@ -377,7 +374,7 @@ impl<B: Browse> Web<B> {
                 let found = self.read(e, &url, query).await;
                 match found {
                     Ok((items, ..)) if !items.is_empty() || engine.is_some() => {
-                        let (results, total) = first(&items::hits(items), SITE_ITEMS);
+                        let (results, total) = first(&items::hits(items), LISTED);
                         return Ok(Searched {
                             engine: e.id.clone(),
                             url: url.into(),
@@ -824,7 +821,7 @@ impl<B: Browse> Web<B> {
             let total = r.doc.markdown.chars().count();
             let (content, next) = markdown::window(&r.doc.markdown, start_index, max_length.max(1));
             let (products, products_total) = match start_index {
-                0 => first(&r.products, PRODUCTS),
+                0 => first(&r.products, LISTED),
                 _ => (Vec::new(), None),
             };
             // A page sets both, as long as it likes.
@@ -903,7 +900,7 @@ impl<B: Browse> Web<B> {
             if let Some(s) = self.sites.of(Kind::Site).find(|s| s.id == site) {
                 let url = s.url(query, page)?;
                 let (items, ..) = self.read(s, &url, query).await?;
-                let (results, results_total) = first(&items::hits(items), SITE_ITEMS);
+                let (results, results_total) = first(&items::hits(items), LISTED);
                 return Ok(SiteSearched {
                     site: s.id.clone(),
                     url: url.into(),
@@ -920,8 +917,8 @@ impl<B: Browse> Web<B> {
             let url = opensearch_url(&template, query, page)?;
             let r = self.rendered(&url, Extract::Auto).await?;
             let structured = !(r.listed.0.is_empty() && r.products.0.is_empty());
-            let (results, results_total) = first(&r.listed, SITE_ITEMS);
-            let (products, products_total) = first(&r.products, SITE_ITEMS);
+            let (results, results_total) = first(&r.listed, LISTED);
+            let (products, products_total) = first(&r.products, LISTED);
             Ok(SiteSearched {
                 site: home.host_str().unwrap_or_default().to_owned(),
                 url: crate::page::address(&r.url, URL_MAX),
@@ -1457,9 +1454,9 @@ pub(crate) mod tests {
         };
         let w = web(vec![("flood.test", flood)]);
         let searched = w.search_site("flood.test", "q", 1).await.unwrap();
-        assert_eq!(searched.results.len(), SITE_ITEMS);
+        assert_eq!(searched.results.len(), LISTED);
         assert_eq!(searched.results_total, Some(5_000));
-        assert_eq!(searched.products.len(), SITE_ITEMS);
+        assert_eq!(searched.products.len(), LISTED);
         assert_eq!(searched.products_total, Some(5_000));
         for out in [netted(&searched).unwrap().to_string(), searched.markdown()] {
             assert!(out.len() < 50_000, "{} bytes", out.len());
@@ -2679,7 +2676,7 @@ pub(crate) mod tests {
             .fetch("https://store.test/c", Extract::Auto, 0, 1000)
             .await
             .unwrap();
-        assert_eq!(first.products.len(), PRODUCTS);
+        assert_eq!(first.products.len(), LISTED);
         assert_eq!(first.products_total, Some(15));
         let next = w
             .fetch("https://store.test/c", Extract::Auto, 1000, 1000)
@@ -2745,7 +2742,7 @@ pub(crate) mod tests {
         let mut w = web(vec![("docs.test", Page::from_html("about:blank", many))]);
         w.sites = Sites::parse(docs).unwrap();
         let got = w.search_site("docs", "r", 1).await.unwrap();
-        assert_eq!(got.results.len(), SITE_ITEMS);
+        assert_eq!(got.results.len(), LISTED);
         assert_eq!(got.results_total, Some(150));
         assert!(got.markdown().contains("(the first 10 of 150)"));
     }
