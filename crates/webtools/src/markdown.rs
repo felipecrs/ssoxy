@@ -41,7 +41,8 @@ const MIN_ARTICLE: usize = 500;
 
 pub fn convert(html: &str, url: &Url, extract: Extract) -> Doc {
     let doc = Document::from(html);
-    let title = doc.select("title").text().trim().to_owned();
+    // The document's own title comes first; SVG icons in the body carry `<title>`s of their own.
+    let title = doc.select("title").first().text().trim().to_owned();
     doc.select(NOISE).remove();
     absolutize(&doc, url);
     flatten_links(&doc);
@@ -203,7 +204,7 @@ mod tests {
             "<html><head><title>A post</title><script>var x=1</script></head><body>\
              <nav><a href='/'>Home</a> <a href='/about'>About</a></nav>\
              <article><h1>A post</h1><p>{}</p><p>{}</p><p>See <a href='../b'>the next post</a>.</p></article>\
-             <footer>Copyright</footer></body></html>",
+             <svg><title>Facebook icon</title></svg><footer>Copyright</footer></body></html>",
             para.repeat(4),
             para.repeat(4)
         );

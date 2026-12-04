@@ -385,7 +385,7 @@ impl<'a> Tab<'a> {
     }
 
     /// Waits until the page has its content: `load.ready` matches, or, without one, the page's
-    /// text stops growing once it has loaded. A loaded page whose text has not changed for 3 s is
+    /// text stops growing once it has loaded, or for 3 s while it still loads. A loaded page whose text has not changed for 3 s is
     /// read even when `load.ready` never matched (a redirect, an empty result): what it waits for
     /// is not coming. Gives up after [`LOAD`] and reads what is there; the extractor then says
     /// what is missing.
@@ -415,12 +415,15 @@ impl<'a> Tab<'a> {
             if v[2] == true || blocked || !html {
                 return Ok(());
             }
-            stable = if v[0] == "complete" && len.is_some() && len == last_len {
+            stable = if len.is_some() && len == last_len {
                 stable + 1
             } else {
                 0
             };
-            if stable >= enough {
+            // A page still loading a slow third-party script never reaches `complete`: its text
+            // standing still for 3 s is as good.
+            let needed = if v[0] == "complete" { enough } else { 8 };
+            if stable >= needed {
                 return Ok(());
             }
             last_len = len;
