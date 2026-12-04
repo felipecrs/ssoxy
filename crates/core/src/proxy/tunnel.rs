@@ -197,9 +197,9 @@ fn fetch_site(req: &Request<Incoming>) -> Option<String> {
     Some(site.to_ascii_lowercase())
 }
 
-/// Whether `req` finds an expired session quietly, never opening, notifying or re-reading
-/// anything: any browser request but one the user made by opening the site themselves
-/// (`Sec-Fetch-Site: none`). The site's own page may sit in another site's frame, where that site
+/// Whether `req` finds an expired session quietly, never opening or notifying anything, and
+/// reading the session again only where that shows nothing: any browser request but one the user
+/// made by opening the site themselves (`Sec-Fetch-Site: none`). The site's own page may sit in another site's frame, where that site
 /// drives it.
 pub(super) fn quiet(req: &Request<Incoming>) -> bool {
     fetch_site(req).is_some_and(|s| s != "none")

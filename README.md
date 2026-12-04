@@ -52,8 +52,9 @@ terminal of its own, as under `ssh -t`. A Windows console gets the command's out
 `--mcp`, for a stdio MCP server, ssoxy also maps the site's URLs in what the host sends back to the
 address the server was given, so its calls still go through ssoxy, unless it was given `{ca}` or
 `HTTPS_PROXY={proxy}`: it then uses the site's own URLs through the tunnel (below). Without
-`--mcp`, the command reads ssoxy's stdin itself. `--no-rewrite`, or a site's `"no-rewrite": true`, turns all this off, for
-messages that count their bytes, such as a language server's. See [ADR 0016](docs/adr/0016-show-the-sites-own-urls.md).
+`--mcp`, the command reads ssoxy's stdin itself. `--no-rewrite`, or a site's `"no-rewrite": true`,
+turns all this off, for messages that count their bytes, such as a language server's. See
+[ADR 0016](docs/adr/0016-show-the-sites-own-urls.md).
 
 The command has to send that token on every request, the way it would send an API token:
 as `Authorization: Bearer <token>`, as `Authorization: <scheme> <token>` with another

@@ -64,6 +64,14 @@ impl CookieSource for RookieSource {
         ssoxy_core::browser::open(self.src.browser, login_url, None);
     }
 
+    /// Firefox's cookie database is plain SQLite. A Chromium-family read decrypts with a key that,
+    /// in rookie 0.6.0, comes from the macOS Keychain (`security find-generic-password`, which can
+    /// ask for the login password), Linux's Secret Service or KWallet (which can ask to unlock), or
+    /// on Windows, for App-Bound cookies, a browser process it starts and injects into.
+    fn reads_silently(&self) -> bool {
+        self.src.browser == Browser::Firefox
+    }
+
     fn sign_in(&self) -> ssoxy_core::expiry::login::SignIn {
         let name = self.src.browser.name();
         if self.src.browser == Browser::Firefox {

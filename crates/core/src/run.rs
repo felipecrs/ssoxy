@@ -550,6 +550,10 @@ impl CookieSource for SeedSource {
             cookies: parse_seed_cookies(&self.0, target),
         })
     }
+
+    fn reads_silently(&self) -> bool {
+        true
+    }
 }
 
 /// Parse `--seed-cookie name=value` into cookies host-scoped to the target (test/seed path).

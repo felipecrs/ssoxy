@@ -90,8 +90,9 @@ site's own `http://` URL, and a `CONNECT` to any other host go through without t
 them need the token, and none goes to a host with a loopback, private or other special-use address,
 which a web page could reach through a name it rebinds: put an internal host the command needs in
 `NO_PROXY`. ssoxy sends that `http://` through the proxy it was started with, if any, and dials a
-`CONNECT` directly. `.invalid` names don't resolve (RFC 6761), so a command that skips its proxy, because it ignores
-the proxy variables or a `NO_PROXY` entry matches, fails at the DNS lookup and sends nothing. That
+`CONNECT` directly. `.invalid` names don't resolve (RFC 6761), so a command that skips its proxy,
+because it ignores the proxy variables or a `NO_PROXY` entry matches, fails at the DNS lookup and
+sends nothing. That
 holds while the resolver answers `.invalid` names with NXDOMAIN: a search domain with a wildcard
 record, or a resolver that rewrites NXDOMAIN answers, could give `ssoxy.invalid` an address. When
 `--env` puts `{proxy}` in one of `HTTP_PROXY` and `http_proxy`, ssoxy sets the other spelling too,
@@ -130,34 +131,37 @@ ssoxy answers `403` to another site that loads the site in a frame (`Sec-Fetch-D
 with the session, driven by the page around it. A sibling subdomain's frame follows the
 `same-site` row. Any other request goes to the site without the session and without tokens. A
 browser that sends `Origin` but no `Sec-Fetch-Site` gets the session only when `Origin` is the
-site's. A client that fakes Fetch Metadata counts as the page it claims to be: got-scraping, which
-Crawlee's HTTP crawlers and Cheerio Scraper use, sends `same-site`, so its writes go without the
-session. A same-site
-write gets no session: with the browser method, a request with the session runs inside the site's
-own page, which the site takes for its own.
+site's. A client that fakes Fetch Metadata counts as the page it claims to be: got-scraping,
+Crawlee 3's HTTP client (Crawlee 4 defaults to impit) and Cheerio Scraper's, sends `same-site`, so
+its writes go without the session. A same-site write gets no session: with the browser method, a
+request with the session runs inside the site's own page, which the site takes for its own.
 
 In the tunnel, a redirect goes to the client, which follows it itself; only one to the login
 page's host (`--login-url`) counts as an expired session. Only a command's request (no
 `Sec-Fetch-Site`), or a browser's with `Sec-Fetch-Site: none` (the user opened the site), may open
 the login page or notify when it finds the session expired. Any other request, the site's own
-pages' included, gets ssoxy's `401` and opens nothing, so no page can make ssoxy open windows. It
-reads the session again silently, where a read costs you nothing (no screen, no dialog), at most
-once every 10 seconds, so a page can't make ssoxy read in a loop, and a retry after you sign in
-works. A WebSocket inside the
-tunnel gets `501`, as at `{url}`.
+pages' included, gets ssoxy's `401` and opens nothing, so no page can make ssoxy open windows. Such
+a request reads the session again only where a read shows nothing and starts nothing: Firefox's
+cookie database, the extension. Chromium's cookies are not read for it, since on macOS the read can
+ask for your login password, on Linux to unlock the keyring, and on Windows it can start the
+browser. Those reads come first 10 seconds apart, then twice as far apart after each that found no
+session, up to 5 minutes, and a `401` in between says when to retry (`Retry-After`). Requests at
+the same moment share one read. With another source, sign in and run the command again. A WebSocket
+inside the tunnel gets `501`, as at `{url}`.
 
 ssoxy dials a `CONNECT` to any other host directly, past the proxy that its own requests use
 ([docs/company-machines.md](docs/company-machines.md#proxies-and-tls-inspection)). On a network
 that allows the internet only through that proxy, those hosts fail with `502`.
 
-A browser that can't take `bypass` stays open to one blind attack: any page it loads, on `https://`
-too, can send a `GET` to `http://ssoxy.invalid/<path>`, with a fetch or by navigating there, with no
-`Referer`, `Origin` or `Sec-Fetch-*`. The browser answers ssoxy's `407` with the token, so that `GET`
+A browser that can't take `bypass` stays open to one blind attack: any page it loads can send a
+`GET` to `http://ssoxy.invalid/<path>` with no `Referer`, `Origin` or `Sec-Fetch-*`, an `https://`
+page by navigating there or opening a window (a fetch from it is mixed content, which the browser
+blocks), an `http://` page with a fetch too. The browser answers ssoxy's `407` with the token, so that `GET`
 reaches the site with your session. The page can't read the answer, but a `GET` that changes
 something on the site still runs. Apify's browser actors are such browsers: their input takes no
 Chromium arguments. A `preNavigationHooks` that aborts requests to `ssoxy.invalid` closes it for
-Playwright and Camoufox Scraper, and for Web and Puppeteer Scraper all but a new window's first
-request; RAG Web Browser takes no hooks. ssoxy accepts what is left, and
+Playwright and Camoufox Scraper, and for Web and Puppeteer Scraper all but what a new window sends
+while it first loads; RAG Web Browser takes no hooks. ssoxy accepts what is left, and
 [docs/scrapers.md](docs/scrapers.md#an-open-source-apify-actor) says so next to their recipe.
 ssoxy can't tell them apart by their headers, which got-scraping and fingerprinting fake.
 
