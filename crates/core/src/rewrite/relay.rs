@@ -526,7 +526,7 @@ fn to_server(mut input: impl BufRead, mut to: impl Write, back: &Rewrite) {
     let mut out = Vec::new();
     loop {
         out.clear();
-        back.feed(&line, b'\n', true, &mut out);
+        back.feed(&line, true, &mut out);
         if to.write_all(&out).and_then(|()| to.flush()).is_err() {
             break;
         }
