@@ -305,7 +305,8 @@ fn blocked(host: &str, rules: &[(&str, &str, Option<String>)]) -> Option<Blocked
         why: format!(
             "{lead} keeps browser extensions away from {host}: {name}'s {why}. IT can exempt the \
              ssoxy extension by adding {host} to runtime_allowed_hosts, or by giving {id} an \
-             ExtensionSettings entry of its own. See {}",
+             ExtensionSettings entry of its own, with \"installation_mode\": \"allowed\" since it \
+             would otherwise take \"*\"'s. See {}",
             policy::DOC
         ),
     })
