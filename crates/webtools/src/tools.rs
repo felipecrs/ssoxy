@@ -1138,12 +1138,14 @@ impl<B: Browse> Web<B> {
                 crate::page::short(url.as_str())
             );
         };
-        if matches!(page.status, 404 | 410) {
-            bail!(
-                "{} does not exist (HTTP {})",
-                crate::page::short(url.as_str()),
+        let short = crate::page::short(url.as_str());
+        match page.status {
+            404 | 410 => bail!("{short} does not exist (HTTP {})", page.status),
+            500.. => bail!(
+                "{short} failed on the site's side (HTTP {}): try again later, or another source",
                 page.status
-            );
+            ),
+            _ => {}
         }
         let (products, listed) = sites::described(&page);
         Ok(Rendered {
@@ -3029,6 +3031,25 @@ pub(crate) mod tests {
             e.contains("Note: www.google.com loaded in ssoxy's own browser"),
             "{e}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_server_error_is_an_error() {
+        let mut failed = Page::from_html(
+            "https://example.org/manual.pdf",
+            "<title>500 Internal Server Error</title><h1>Internal Server Error</h1>",
+        );
+        failed.status = 500;
+        let fake = Fake {
+            pages: [("example.org", failed)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Dedicated, fake);
+        let got = w
+            .fetch("https://example.org/manual.pdf", Extract::Auto, 0, 100)
+            .await;
+        let e = format!("{:#}", got.err().unwrap());
+        assert!(e.contains("failed on the site's side (HTTP 500)"), "{e}");
     }
 
     /// An MCP host whose user never answers the question.
