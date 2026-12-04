@@ -204,8 +204,8 @@ impl HostBrowser {
     }
 
     /// The browser's policies that stop the extension from working: the copy from `store`, or the
-    /// unpacked one when `None`. `entry` says whether `install` just wrote an entry for the browser
-    /// to add it from its store.
+    /// unpacked one when `None`. `entry` says whether `install` has the browser add it from its
+    /// store through an entry, as [`policy::problems`] takes it.
     pub(crate) fn policy_problems(
         self,
         policies: &Policies,
@@ -419,6 +419,8 @@ pub fn install(args: InstallArgs) -> Result<u8> {
     };
     let mut entry = false;
     if args.system {
+        // Each user's `install` then writes one, so BlockExternalExtensions would stop them.
+        entry = from_store.is_some() && args.browser.takes_entries();
         println!(
             "Registered the ssoxy native messaging host for {browser}, for every user of this \
              machine: it starts {}{moves}.",
@@ -457,7 +459,8 @@ pub fn install(args: InstallArgs) -> Result<u8> {
         if !own {
             println!(
                 "\n{name} already has the ssoxy extension from {store}, so ssoxy doesn't add a \
-                 second copy from {}.",
+                 second copy from {}. In a {name} profile that doesn't have it yet, add it from \
+                 {page}",
                 args.browser.store().name()
             );
         } else if entries.is_empty() {

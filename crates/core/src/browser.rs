@@ -11,8 +11,14 @@ use url::Url;
 /// Hidden override for tests and unusual installs: the browser's executable.
 pub const BROWSER_PATH_ENV: &str = "SSOXY_BROWSER_PATH";
 
-/// The test hook behind `--no-open`: set, ssoxy opens no page in any browser, whatever asks it to.
+/// The test hook behind `--no-open`: set to a true value, ssoxy opens no login page, in the browser
+/// it names, the default browser or a dedicated profile ([`open`], [`start`], and the methods'
+/// `login` commands). Browsers a method drives to read the session (a screen method's window, a
+/// headless DevTools browser) still start, and webtools still opens tabs in the user's browser.
 pub const NO_OPEN_ENV: &str = "SSOXY_NO_OPEN";
+
+/// Set by [`hold`]: `--no-open` on the command line.
+static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Set by a test that opens a page or starts a browser for real, in a process of its own.
 #[cfg(test)]
@@ -227,7 +233,7 @@ pub fn open(browser: impl Into<Browser>, url: &Url, profile: Option<&Path>) {
 /// Explorer's working directory, so a path in `args` must be absolute. Starts nothing under
 /// [`NO_OPEN_ENV`].
 pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
-    if held_back() {
+    if no_open() {
         return Ok(());
     }
     // On Windows Explorer starts it, outside the job an MCP host may run ssoxy in: mcpproxy's job
@@ -265,7 +271,7 @@ pub fn start(exe: &Path, args: &[OsString]) -> Result<()> {
 
 /// Opens `url` in the system's default browser: through Explorer on Windows, as [`start`] does.
 pub(crate) fn open_default(url: &Url) -> std::io::Result<()> {
-    if held_back() {
+    if no_open() {
         return Ok(());
     }
     #[cfg(windows)]
@@ -275,22 +281,33 @@ pub(crate) fn open_default(url: &Url) -> std::io::Result<()> {
     open::that_detached(url.as_str())
 }
 
-/// Whether to open nothing: under [`NO_OPEN_ENV`], read as clap's `FalseyValueParser` reads
-/// `--no-open`'s, and always in core's own tests.
-fn held_back() -> bool {
+/// From now on this process opens no login page, as under [`NO_OPEN_ENV`]: `--no-open` was given.
+pub fn hold() {
+    HELD.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether ssoxy opens no login page: after [`hold`], under [`NO_OPEN_ENV`] read with the parser
+/// `--no-open` reads it with, and always in core's own tests.
+pub fn no_open() -> bool {
     #[cfg(test)]
     {
         !OPEN_FOR_REAL.load(std::sync::atomic::Ordering::SeqCst)
     }
     #[cfg(not(test))]
     {
-        std::env::var(NO_OPEN_ENV).is_ok_and(|v| {
-            !matches!(
-                v.to_ascii_lowercase().as_str(),
-                "" | "n" | "no" | "f" | "false" | "off" | "0"
-            )
-        })
+        use clap::builder::TypedValueParser;
+        HELD.load(std::sync::atomic::Ordering::SeqCst)
+            || std::env::var_os(NO_OPEN_ENV).is_some_and(|v| {
+                no_open_parser()
+                    .parse_ref(&clap::Command::new("ssoxy"), None, &v)
+                    .unwrap_or(false)
+            })
     }
+}
+
+/// How `--no-open` and [`NO_OPEN_ENV`] read a value.
+pub(crate) fn no_open_parser() -> clap::builder::FalseyValueParser {
+    clap::builder::FalseyValueParser::new()
 }
 
 /// Whether process `pid` runs as this process's user, in any session.

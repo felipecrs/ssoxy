@@ -10,22 +10,30 @@ use serde_json::Value;
 /// its first `{` or `[`), or the data follows as it is (a `{` or `[`), read as [`lenient`] reads
 /// it. Each match reads one value, never the rest of the script. Every match is tried, and a list
 /// with entries wins over an empty one. `None` when no match leads to such an array: the page
-/// lacks the data (or holds it where it can't be read), which is not an empty list.
+/// lacks the data (or holds it where it can't be read), which is not an empty list. Reading
+/// stops after [`BUDGET`] bytes over every match.
 pub fn items(doc: &Document, pattern: &Regex, path: &str) -> Option<Vec<Value>> {
     let mut cache = pattern.create_cache();
     let mut empty = None;
+    let mut left = BUDGET;
     for script in doc.select("script:not([src])").nodes() {
         let text = script.text();
         let mut at = 0;
         while let Some(m) = pattern.search_with(&mut cache, &Input::new(&*text).range(at..)) {
-            if let Some(Value::Array(all)) = value(&text[m.end()..])
-                .as_ref()
-                .and_then(|v| crate::sites::lookup(v, path))
+            let rest = &text[m.end()..];
+            let mut read = 0;
+            let got = value(&rest[..rest.floor_char_boundary(left)], &mut read);
+            left = left.saturating_sub(read);
+            if let Some(Value::Array(all)) =
+                got.as_ref().and_then(|v| crate::sites::lookup(v, path))
             {
                 match all.is_empty() {
                     true => empty = Some(Vec::new()),
                     false => return Some(all.clone()),
                 }
+            }
+            if left == 0 {
+                return empty;
             }
             // An empty match would find itself again.
             if m.is_empty() {
@@ -37,36 +45,50 @@ pub fn items(doc: &Document, pattern: &Regex, path: &str) -> Option<Vec<Value>> 
     empty
 }
 
-fn value(rest: &str) -> Option<Value> {
-    let rest = rest.trim_start();
+/// How many bytes of script reading a page's data may go through, over every match of its
+/// pattern: with a pattern that matches often before data that overlaps or never closes, each
+/// match could otherwise read to the end of the script. Mercado Livre's whole page is under 1 MB.
+const BUDGET: usize = 8 << 20;
+
+/// The value `rest` starts with, adding to `read` the bytes reading it went through.
+fn value(rest: &str, read: &mut usize) -> Option<Value> {
+    let data = rest.trim_start();
+    *read += rest.len() - data.len();
     let decoded;
-    let text = match rest.starts_with('"') {
+    let text = match data.starts_with('"') {
         true => {
             // The string alone: what follows it is the script's.
-            decoded = serde_json::Deserializer::from_str(rest)
-                .into_iter::<String>()
-                .next()?
-                .ok()?;
+            let mut strings = serde_json::Deserializer::from_str(data).into_iter::<String>();
+            let string = strings.next();
+            *read += match string {
+                Some(Ok(_)) => strings.byte_offset(),
+                _ => data.len(),
+            };
+            decoded = string?.ok()?;
             &decoded[decoded.find(['{', '['])?..]
         }
         // Right after the match: looking further would read the rest of the script, once for
         // each match.
-        false if rest.starts_with(['{', '[']) => rest,
+        false if data.starts_with(['{', '[']) => data,
         false => return None,
     };
-    serde_json::from_str(&lenient(text)).ok()
+    let (json, scanned) = lenient(text);
+    *read += scanned;
+    serde_json::from_str(&json).ok()
 }
 
-/// The value `js` starts with, as JSON, as a JavaScript literal may write it: an unquoted key,
-/// a name or a number, reads as that key; any other bare name (a minified variable, `NaN`,
-/// `Infinity`, `-Infinity`, `undefined`) and an `@` reference to a value given elsewhere read as
-/// `null`. It ends where the value's brackets close. Not read: strings in single quotes, hex
-/// numbers (`0x1F`), `- Infinity` with a space, calls such as `new Date()`, comments and trailing
-/// commas; one of them anywhere makes the whole value unreadable.
-fn lenient(js: &str) -> String {
+/// The value `js` starts with, as JSON, as a JavaScript literal may write it, and how many
+/// bytes of `js` it took. An unquoted key, a name or a number, reads as that key; any other bare
+/// name (a minified variable, `NaN`, `Infinity`, `-Infinity`, `undefined`) and an `@` reference
+/// to a value given elsewhere read as `null`; `.5`, `5.` and `+1` read as numbers. It ends where
+/// the value's brackets close. Not read: strings in single quotes, escapes JSON lacks (`\x41`,
+/// `\'`), hex numbers (`0x1F`), BigInts (`1n`), `- Infinity` with a space, calls such as
+/// `new Date()`, comments and trailing commas; one of them anywhere makes the whole value
+/// unreadable. A number key keeps its spelling: `{1e3: 1}` reads as key `"1e3"`, not `"1000"`.
+fn lenient(js: &str) -> (String, usize) {
     let mut out = String::new();
     let mut chars = js.char_indices().peekable();
-    let word = |c: &char| c.is_alphanumeric() || "$_".contains(*c);
+    let word = |c: &char| c.is_alphanumeric() || "$_.".contains(*c);
     let key = |end: usize| js[end..].trim_start().starts_with(':');
     let mut depth = 0usize;
     while let Some((at, c)) = chars.next() {
@@ -79,20 +101,7 @@ fn lenient(js: &str) -> String {
                 out.push(c);
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    break;
-                }
-            }
-            // A number in a key's place (`{200: …}`), as minifiers write one.
-            c if c.is_ascii_digit() && out.trim_end().ends_with(['{', ',']) => {
-                let mut end = at + 1;
-                while let Some((i, c)) =
-                    chars.next_if(|(_, c)| c.is_ascii_alphanumeric() || *c == '.')
-                {
-                    end = i + c.len_utf8();
-                }
-                match key(end) {
-                    true => out.extend(['"'].into_iter().chain(js[at..end].chars()).chain(['"'])),
-                    false => out.push_str(&js[at..end]),
+                    return (out, at + 1);
                 }
             }
             '"' => {
@@ -110,21 +119,28 @@ fn lenient(js: &str) -> String {
                 while chars.next_if(|(_, c)| word(c)).is_some() {}
                 out.push_str("null");
             }
-            // An exponent's `e` belongs to its number.
-            c if (c.is_alphabetic() || "$_".contains(c))
-                && !out.ends_with(|p: char| p.is_ascii_digit() || p == '.') =>
-            {
+            // Only a number has a `+` outside strings: `+1`, `1e+5`.
+            '+' => {}
+            c if word(&c) => {
                 let mut end = at + c.len_utf8();
                 while let Some((i, c)) = chars.next_if(|(_, c)| word(c)) {
                     end = i + c.len_utf8();
                 }
                 match &js[at..end] {
-                    name if key(end) => {
-                        out.push('"');
-                        out.push_str(name);
-                        out.push('"');
+                    // A name or a number, as minifiers write keys.
+                    token if key(end) => {
+                        out.extend(['"'].into_iter().chain(token.chars()).chain(['"']))
                     }
                     w @ ("true" | "false" | "null") => out.push_str(w),
+                    number if c.is_ascii_digit() || c == '.' => {
+                        if c == '.' {
+                            out.push('0');
+                        }
+                        out.push_str(number);
+                        if number.ends_with('.') {
+                            out.push('0');
+                        }
+                    }
                     _ => {
                         // `-Infinity`'s sign goes with it.
                         if out.ends_with('-') {
@@ -137,7 +153,7 @@ fn lenient(js: &str) -> String {
             c => out.push(c),
         }
     }
-    out
+    (out, js.len())
 }
 
 #[cfg(test)]
@@ -147,13 +163,15 @@ mod tests {
     #[test]
     fn reads_a_js_literal_as_json() {
         let js = r#"{"a":u,"b":NaN,"c":@12,"d":"u \"q\" @1 NaN","e":1e5,"f":[true,false,null],"g":-2.5,
-            h:-Infinity,$i:{_j:undefined},200:"ok",7:[1,2]}); more(script);"#;
-        let v: Value = serde_json::from_str(&lenient(js)).unwrap();
+            h:-Infinity,$i:{_j:undefined},200:"ok",7:[1,2],k:[.5,5.,+1,1e+2,-1e-2,a.b]}); more(script);"#;
+        let (json, read) = lenient(js);
+        assert_eq!(&js[read..], "); more(script);");
+        let v: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(
             v,
             serde_json::json!({"a": null, "b": null, "c": null, "d": "u \"q\" @1 NaN", "e": 1e5,
                 "f": [true, false, null], "g": -2.5, "h": null, "$i": {"_j": null}, "200": "ok",
-                "7": [1, 2]})
+                "7": [1, 2], "k": [0.5, 5.0, 1, 1e2, -1e-2, null]})
         );
     }
 
@@ -200,11 +218,16 @@ mod tests {
 
     #[test]
     fn many_matches_in_a_large_script_read_quickly() {
-        // About 1 MB each, with a match every few bytes: each match reads one value, never the
-        // rest of the script (a site file's pattern can match that often).
+        // A match every few bytes: each match reads one value, never the rest of the script,
+        // and values that overlap or never close stop at the page's budget.
+        let nested = format!("{}1{}", r#"{"items":"#.repeat(20_000), "}".repeat(20_000));
         for (script, pattern) in [
             ("a=1;".repeat(250_000), "a="),
             (r#""items":{"x":[1]},"#.repeat(60_000), r#""items":"#),
+            (nested, r#""items":"#),
+            ("x[".repeat(100_000), "x"),
+            (" ".repeat(200_000), r"\s"),
+            (r#"\""#.repeat(100_000), r"\\"),
         ] {
             let doc = page(&[script]);
             let start = std::time::Instant::now();

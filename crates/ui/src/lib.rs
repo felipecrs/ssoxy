@@ -207,6 +207,7 @@ impl Upstream for ScreenUpstream {
             self.again(),
         );
         let (gate, runtime) = (Arc::clone(&self.gate), tokio::runtime::Handle::current());
+        let state_dir = self.state_dir.clone();
         // fetch drives the browser and reads the body back; both block, so run it off the async
         // runtime. A logged-out read becomes a 401 so the proxy runs its expiry path (refresh, then
         // open the login page); an unreadable one propagates as an error, which the proxy answers
@@ -214,7 +215,7 @@ impl Upstream for ScreenUpstream {
         let fetched = tokio::task::spawn_blocking(move || {
             // One ssoxy process on the screen at a time, and a run of reads only once the user
             // agreed: a declined one reads nothing and leaves the tally at zero, so it asks again.
-            let _screen = takeover::lock()?;
+            let _screen = takeover::lock(state_dir.as_deref())?;
             if takeover.reads == 0 || takeover.ask_again {
                 let heads_up = format!(
                     "about to type into the browser to read {site}; leave the keyboard and mouse \
@@ -393,7 +394,7 @@ mod tests {
             panic!("nothing else signs in to the site");
         };
         // Were the read to go ahead anyway, it would wait here for the screen instead of taking it.
-        let screen = takeover::lock().unwrap();
+        let screen = takeover::lock(Some(dir.path())).unwrap();
         let opts = ScreenOptions {
             browser: ssoxy_core::config::BrowserKind::Chrome,
             timeout: 1,
