@@ -1506,6 +1506,66 @@ fn kill_ends_a_stopped_job_on_a_terminal_of_its_own() {
     assert_eq!(terminal.modes(), before);
 }
 
+/// ssoxy's pid, once the command, run as `echo "SSOXY $(ps -o ppid= -p $PPID) READY"; …`, shows it:
+/// ssoxy is the parent of the command's session leader.
+#[cfg(unix)]
+fn ssoxy_pid(terminal: &Terminal, leader: &mut Child) -> libc::pid_t {
+    terminal.wait_for(" READY", leader);
+    let shown = terminal.shown();
+    shown
+        .split("SSOXY ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no pid in {shown:?}"))
+}
+
+/// Stopped from elsewhere, with a SIGSTOP, ssoxy can't put the terminal back first: the shell puts
+/// back its own modes, as an interactive one does, and `fg` makes the terminal raw again.
+#[cfg(unix)]
+#[test]
+fn fg_after_a_stop_from_elsewhere_on_a_terminal_of_its_own() {
+    let up = common::start();
+    let mut terminal = Terminal::new();
+    let before = terminal.modes();
+    let command = r#"echo "SSOXY $(ps -o ppid= -p $PPID) READY"; while :; do sleep 0.1; done"#;
+    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    let script = format!(r#"before=$(stty -g); {ssoxy}; echo "STOPPED $?"; stty "$before"; fg"#);
+    let mut shell = job_control_shell(&terminal, &script);
+    let pid = ssoxy_pid(&terminal, &mut shell);
+    // SAFETY: a plain call with no pointers.
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    terminal.wait_for(&format!("STOPPED {}", 128 + libc::SIGSTOP), &mut shell);
+    wait_until_raw(&terminal, &mut shell);
+    terminal.type_keys(b"\x03");
+    let (status, _) = exits_within_10s(&mut shell, "Ctrl-C");
+    assert!(!status.success(), "{:?}", terminal.shown());
+    assert_eq!(terminal.modes(), before);
+}
+
+/// Stopped from elsewhere, then sent to the background with `bg`, ssoxy exits with the command and
+/// leaves the terminal to the shell in front, where setting its modes would stop ssoxy.
+#[cfg(unix)]
+#[test]
+fn bg_after_a_stop_from_elsewhere_ssoxy_exits_with_the_command() {
+    let up = common::start();
+    let terminal = Terminal::new();
+    let before = terminal.modes();
+    let command = r#"echo "SSOXY $(ps -o ppid= -p $PPID) READY"; sleep 1"#;
+    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    // bash's `wait` skips a job it still takes for stopped: `kill -0` sees ssoxy go.
+    let script = format!(
+        r#"before=$(stty -g); {ssoxy}; echo "STOPPED $?"; stty "$before"; pid=$(jobs -p %1); bg; while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done; echo "ALL DONE""#
+    );
+    let mut shell = job_control_shell(&terminal, &script);
+    let pid = ssoxy_pid(&terminal, &mut shell);
+    // SAFETY: a plain call with no pointers.
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    terminal.wait_for("ALL DONE", &mut shell);
+    let (status, _) = exits_within_10s(&mut shell, "the script's end");
+    assert!(status.success(), "{:?}", terminal.shown());
+    assert_eq!(terminal.modes(), before);
+}
+
 /// On a terminal of its own, a SIGINT sent to ssoxy from elsewhere goes on to the command alone:
 /// ssoxy dies of it as the command did, and the script that runs ssoxy goes on, as after a
 /// `kill -INT` of the command without ssoxy.
@@ -1514,7 +1574,6 @@ fn kill_ends_a_stopped_job_on_a_terminal_of_its_own() {
 fn a_sigint_from_elsewhere_reaches_the_command_alone() {
     let up = common::start();
     let terminal = Terminal::new();
-    // ssoxy is the parent of the command's session leader.
     let command = r#"echo "SSOXY $(ps -o ppid= -p $PPID) READY"; exec sleep 30"#;
     let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
     let mut sh = Command::new("sh");
@@ -1522,13 +1581,7 @@ fn a_sigint_from_elsewhere_reaches_the_command_alone() {
         .env("SSOXY_NOTIFY", "never")
         .env("SSOXY_ASK", "never");
     let mut script = terminal.start(sh);
-    terminal.wait_for(" READY", &mut script);
-    let shown = terminal.shown();
-    let ssoxy: libc::pid_t = shown
-        .split("SSOXY ")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
-        .unwrap_or_else(|| panic!("no pid in {shown:?}"));
+    let ssoxy = ssoxy_pid(&terminal, &mut script);
     // SAFETY: a plain call with no pointers.
     unsafe { libc::kill(ssoxy, libc::SIGINT) };
     terminal.wait_for(
