@@ -130,9 +130,10 @@ pub fn check_pattern(p: &str) -> Result<()> {
     if domain != domain.to_ascii_lowercase() {
         bail!("{p:?} has capitals: hosts are written in lowercase");
     }
-    // As a URL carries a host: letters, digits, hyphens and dots (`xn--` for other scripts).
-    if !(domain.chars()).all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
-        bail!("{p:?} is not a host: only letters, digits, hyphens and dots");
+    // As a URL carries a host: ASCII letters, digits, hyphens, underscores and dots (`xn--` for
+    // other scripts).
+    if !(domain.chars()).all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        bail!("{p:?} is not a host: only letters, digits, hyphens, underscores and dots");
     }
     // A public suffix is everyone's sites, not one.
     if psl::suffix_str(domain) == Some(domain) {
@@ -1236,7 +1237,13 @@ mod tests {
 
     #[test]
     fn host_patterns_are_lowercase_hosts_or_domains() {
-        for ok in ["intranet.example.org", "*.example.com", "www.google.com"] {
+        let ok = [
+            "intranet.example.org",
+            "*.example.com",
+            "www.google.com",
+            "build_srv.corp.example.com",
+        ];
+        for ok in ok {
             check_pattern(ok).unwrap();
         }
         // `webtools.allow` and `session` alike: a trailing dot would let `evil.com.br.` in, and
@@ -1247,6 +1254,8 @@ mod tests {
             "Intranet.example.org",
             "*.com.br",
             "co.uk",
+            "www.t\u{1b}[0m.example",
+            "a b.example.com",
         ] {
             assert!(check_pattern(bad).is_err(), "{bad}");
         }
