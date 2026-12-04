@@ -125,7 +125,9 @@ profile in by hand instead:
 ssoxy-webtools login https://www.mercadolivre.com.br
 ```
 
-It opens ssoxy-webtools' own profile in a window. Sign in, then close the window.
+It opens ssoxy-webtools' own profile in a window. Sign in, then close the window. A running
+ssoxy-webtools (an MCP server) keeps that profile open until 5 minutes after its last page, and
+`login` can't open it until then: it says so instead of opening a window.
 
 ## When a site says no
 

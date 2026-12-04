@@ -51,9 +51,6 @@ const CLOSE: Duration = Duration::from_secs(2);
 pub const SCROLLS: u8 = 10;
 /// How long a look at whether the extension and DevTools can be reached holds.
 const REACH_FOR: Duration = Duration::from_secs(5);
-/// Chromium's exit code when another process holds the profile
-/// (chrome/common/chrome_result_codes.h, `RESULT_CODE_PROFILE_IN_USE`).
-const PROFILE_IN_USE: i32 = 21;
 
 /// Which browsers ssoxy-webtools may load pages in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -567,7 +564,7 @@ impl Browser {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        if code == Some(PROFILE_IN_USE) {
+        if code == Some(cdp::PROFILE_IN_USE) {
             return Err(InUse.into());
         }
         Err(anyhow!(

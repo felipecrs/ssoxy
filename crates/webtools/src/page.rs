@@ -103,9 +103,9 @@ impl std::fmt::Display for Refusal {
             ),
             Refusal::Denied { site, status } => write!(
                 f,
-                "{site} refused the request (HTTP {status}). The page may need a signed-in \
-                 session: {}.",
-                sign_in(site)
+                "{site} refused the request (HTTP {status}) and showed no page. Sites do that to \
+                 turn automated browsers away, not only to ask for a sign-in: use another \
+                 source, or ask the user whether the page opens in their own browser."
             ),
             Refusal::SignIn { site, url } => write!(
                 f,
@@ -617,7 +617,10 @@ mod tests {
 
     #[test]
     fn a_page_with_its_content_is_not_a_challenge() {
-        let article = page("https://blog.test/captchas", "<p>about g-recaptcha widgets</p>");
+        let article = page(
+            "https://blog.test/captchas",
+            "<p>about g-recaptcha widgets</p>",
+        );
         assert_eq!(check(&article, true), Ok(()));
         assert!(check(&article, false).is_err());
         // A short article with a comment form's reCAPTCHA.
