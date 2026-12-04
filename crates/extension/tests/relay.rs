@@ -172,9 +172,24 @@ async fn the_relay_keeps_the_debugger_off_other_sites_cookies() {
         .call("Target.attachToTarget", attach, None, wait)
         .await
         .unwrap();
+    let session = attached["sessionId"].as_str();
+    // The worker's target shows up before its script has run. Until then it has no `chrome`, and
+    // an awaited evaluate that throws crashes the worker (`Inspector.targetCrashed`, Chrome 158),
+    // so wait for the script with plain evaluates, which don't.
+    let loaded = "typeof chrome === 'object' && typeof relay === 'function'";
+    let probe = json!({ "expression": loaded, "returnByValue": true });
+    let mut ready = false;
+    for _ in 0..50 {
+        let r = mux.call("Runtime.evaluate", probe.clone(), session, wait);
+        ready = r.await.unwrap()["result"]["value"] == true;
+        if ready {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ready, "the service worker's script never ran");
     let scenario = SCENARIO.replace("BASE", &base).replace("OTHER", &other);
     let params = json!({ "expression": scenario, "awaitPromise": true, "returnByValue": true });
-    let session = attached["sessionId"].as_str();
     let r = mux
         .call("Runtime.evaluate", params, session, wait)
         .await
