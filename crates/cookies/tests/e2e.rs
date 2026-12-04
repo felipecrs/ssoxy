@@ -393,17 +393,6 @@ fn exits_within_10s(
             return (status, since.elapsed());
         }
         if since.elapsed() > Duration::from_secs(10) {
-            // PROBE: what runs, and in which state, at the hang.
-            let dump = "ps -eo pid,ppid,pgid,sid,tpgid,stat,wchan:20,args ww 2>/dev/null || ps -axo pid,ppid,pgid,tpgid,stat,sig,sigmask,sigignore,sigcatch,command -ww | grep -E 'PID|ssoxy-cookies run|sleep|sh -c (echo|trap)|bash --norc';                 for p in $(pgrep -f 'ssoxy-cookies run'); do echo \"== $p\"; grep -E 'State|Sig(Blk|Ign|Cgt|Pnd)|ShdPnd' /proc/$p/status 2>/dev/null; sample $p 1 2>/dev/null | sed -n '/Call graph/,/Total number/p' | grep -v '^ *$' | grep -E 'Thread_|read|write|kevent|wait|ssoxy_core' | cut -c1-200 | head -200; done;                 for c in $(pgrep -f 'sh -c (echo|trap)'); do echo \"== sh $c\"; sudo -n launchctl procinfo $c 2>&1 | grep -iE -A3 'sig|ignored|caught' | head -20; echo \"-- kill -INT -$c\"; kill -INT -$c; sleep 1; ps -o pid,stat,command -g $c; done;                 for t in $(ps -axo tt= 2>/dev/null | sort -u | grep '^s0'); do echo \"== /dev/tty$t\"; stty -a -f /dev/tty$t 2>&1 | head -3; done";
-            let ps = Command::new("sh")
-                .args(["-c", dump])
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default();
-            eprintln!(
-                "PROBE ps at the hang ({what}):
-{ps}"
-            );
             let _ = ssoxy.kill();
             let _ = ssoxy.wait();
             panic!("ssoxy did not exit within 10 s of {what}");
@@ -470,7 +459,7 @@ fn ctrl_c_in_a_terminal_that_ends_the_command_ends_ssoxy_too() {
     use std::io::Write;
     use std::os::unix::process::ExitStatusExt;
     let up = common::start();
-    let (mut ssoxy, mut terminal, _lines) = in_a_terminal(&up, ":");
+    let (mut ssoxy, mut terminal, _lines) = in_a_terminal(&up, DIES_OF_SIGINT);
     terminal.write_all(b"\x03").unwrap();
     let (status, _) = exits_within_10s(&mut ssoxy, "Ctrl-C");
     assert_eq!(status.signal(), Some(libc::SIGINT), "ssoxy {status}");
@@ -503,6 +492,12 @@ fn sigterm_after_ctrl_c_still_stops_the_command() {
         "the SIGTERM was not passed on: {rest:?}"
     );
 }
+
+/// Makes a `sh` that loops on short sleeps die of the first SIGINT it gets. macOS's `/bin/sh`,
+/// bash 3.2, takes a SIGINT that lands as `sleep` exits on its own for one the command handled,
+/// and goes on: a typed Ctrl-C was lost in about 1 in 10 loops on a pseudo-terminal, without ssoxy.
+#[cfg(unix)]
+const DIES_OF_SIGINT: &str = r#"trap 'trap - INT; kill -INT $$' INT"#;
 
 /// ssoxy running a `sh` command that runs `traps`, prints SLEEPING and sleeps for 30 s, in a
 /// terminal of the test's own: ssoxy leads a new session with it as its controlling terminal, so
@@ -1323,15 +1318,7 @@ impl Terminal {
         struct After<'a>(&'a Terminal, &'a str);
         impl std::fmt::Display for After<'_> {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                let lflag = self.0.modes().2;
-                write!(
-                    f,
-                    "{}; ISIG {} ECHO {}; the terminal showed {:?}",
-                    self.1,
-                    lflag & libc::ISIG != 0,
-                    lflag & libc::ECHO != 0,
-                    self.0.shown()
-                )
+                write!(f, "{}; the terminal showed {:?}", self.1, self.0.shown())
             }
         }
         After(self, what)
@@ -1442,8 +1429,10 @@ fn ctrl_z_fg_and_ctrl_c_on_a_terminal_of_its_own() {
     let up = common::start();
     let mut terminal = Terminal::new();
     let before = terminal.modes();
-    let command = r#"trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#;
-    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    let command = format!(
+        r#"{DIES_OF_SIGINT}; trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#
+    );
+    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", &command]));
     // `fg` last: after a job dies of SIGINT, bash 5 stops the list and bash 3.2 goes on, each with
     // a status of its own, but neither ends well.
     let script = format!(
@@ -1484,8 +1473,10 @@ fn bg_and_fg_on_a_terminal_of_its_own() {
     let up = common::start();
     let mut terminal = Terminal::new();
     let before = terminal.modes();
-    let command = r#"trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#;
-    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    let command = format!(
+        r#"{DIES_OF_SIGINT}; trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#
+    );
+    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", &command]));
     let script = format!(
         r#"{ssoxy}; echo "STOPPED $?"; bg; sleep 1; echo "STILL IN THE BACKGROUND"; sleep 1; fg"#
     );
@@ -1560,9 +1551,10 @@ fn fg_after_a_stop_from_elsewhere_on_a_terminal_of_its_own() {
     let up = common::start();
     let mut terminal = Terminal::new();
     let before = terminal.modes();
-    // PROBE: how sh gets the Ctrl-C, and how its sleep ended.
-    let command = r#"trap 'echo "GOT INT after $?"; exit 3' INT; echo "SSOXY $(ps -o ppid= -p $PPID) READY"; while :; do sleep 0.1; done"#;
-    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    let command = format!(
+        r#"{DIES_OF_SIGINT}; echo "SSOXY $(ps -o ppid= -p $PPID) READY"; while :; do sleep 0.1; done"#
+    );
+    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", &command]));
     let script = format!(r#"before=$(stty -g); {ssoxy}; echo "STOPPED $?"; stty "$before"; fg"#);
     let mut shell = job_control_shell(&terminal, &script);
     let pid = ssoxy_pid(&terminal, &mut shell);
@@ -1572,18 +1564,6 @@ fn fg_after_a_stop_from_elsewhere_on_a_terminal_of_its_own() {
     wait_until_raw(&terminal, &mut shell);
     terminal.type_keys(b"\x03");
     let (status, _) = exits_within_10s(&mut shell, terminal.after("Ctrl-C"));
-    // PROBE: what each run showed after the Ctrl-C.
-    if let Some(dir) = std::env::var_os("RUNNER_TEMP") {
-        use std::io::Write;
-        let shown = terminal.shown();
-        let tail = shown.rsplit("^C").next().unwrap_or_default().to_owned();
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(std::path::Path::new(&dir).join("fg-after.txt"))
-            .unwrap();
-        writeln!(f, "{status:?} after ^C: {tail:?}").unwrap();
-    }
     assert!(!status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
