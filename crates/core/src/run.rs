@@ -262,7 +262,8 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     // Listen before the child exists: a signal that lands right after the spawn would otherwise
     // kill ssoxy with its default action and leave the child running.
     let mut shutdown = Shutdown::listen()?;
-    let mut child = build_child(&args, &local_url, &secret)
+    let ca = CaFile::write(&args, proxy.ca_pem.as_deref())?;
+    let mut child = build_child(&args, &local_url, &secret, ca.as_ref())
         .spawn()
         .map_err(|e| spawn_error(&args.command[0], e))?;
     #[cfg(windows)]
@@ -503,6 +504,41 @@ const URL: &str = "{url}";
 /// header sends the secret in `Proxy-Authorization` and keeps `Authorization` for its own.
 const PROXY: &str = "{proxy}";
 
+/// The placeholder for the path of a PEM file with the per-run CA that signs the site's certificate
+/// when the command reaches it over HTTPS through {proxy}, as in `NODE_EXTRA_CA_CERTS={ca}`.
+const CA: &str = "{ca}";
+
+/// The file `{ca}` names, removed when ssoxy is done with the command.
+struct CaFile(std::path::PathBuf);
+
+impl CaFile {
+    /// Writes the CA, when an argument or --env value has `{ca}`.
+    fn write(args: &RunArgs, pem: Option<&str>) -> Result<Option<Self>> {
+        let (own, _) = split_typed(args);
+        if !own
+            .iter()
+            .chain(args.env.iter().map(|(_, v)| v))
+            .any(|v| v.contains(CA))
+        {
+            return Ok(None);
+        }
+        let Some(pem) = pem else {
+            bail!(
+                "{{ca}} is only for a site on https://: ssoxy has no certificate to sign for http://"
+            );
+        };
+        let path = std::env::temp_dir().join(format!("ssoxy-ca-{}.pem", random_secret()));
+        std::fs::write(&path, pem).with_context(|| format!("writing {}", path.display()))?;
+        Ok(Some(Self(path)))
+    }
+}
+
+impl Drop for CaFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// The --seed-cookie test hook as a [`CookieSource`]: host-scope each `name=value` to the target.
 struct SeedSource(Vec<String>);
 
@@ -535,11 +571,17 @@ fn parse_seed_cookies(specs: &[String], target: &Url) -> Vec<Cookie> {
         .collect()
 }
 
-fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process::Command {
+fn build_child(
+    args: &RunArgs,
+    local_url: &str,
+    secret: &str,
+    ca: Option<&CaFile>,
+) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(&args.command[0]);
     let (own, typed) = split_typed(args);
+    let ca = ca.map(|f| f.0.to_string_lossy()).unwrap_or_default();
     for arg in own {
-        cmd.arg(arg.replace(URL, local_url));
+        cmd.arg(arg.replace(URL, local_url).replace(CA, &ca));
     }
     cmd.args(typed);
     let proxy = local_url.replacen("://", &format!("://ssoxy:{secret}@"), 1);
@@ -547,6 +589,7 @@ fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process:
         v.replace(PROXY, &proxy)
             .replace(URL, local_url)
             .replace(TOKEN, secret)
+            .replace(CA, &ca)
     };
     for (k, v) in &args.env {
         cmd.env(k, fill(v));
@@ -741,7 +784,7 @@ pub(crate) fn random_secret() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_child, ensure_target_reachable, loopback_no_proxy, with_loopback};
+    use super::{CaFile, build_child, ensure_target_reachable, loopback_no_proxy, with_loopback};
 
     /// `t <argv>` parsed as `run`'s arguments.
     fn run_args(argv: &[&str]) -> crate::config::RunArgs {
@@ -754,6 +797,42 @@ mod tests {
         Cli::try_parse_from(std::iter::once("t").chain(argv.iter().copied()))
             .unwrap()
             .run
+    }
+
+    /// `{ca}` names a file with the CA, in the arguments and --env values, gone with the run; a
+    /// site on http:// has none to give.
+    #[test]
+    fn the_ca_is_a_file_for_the_run() {
+        let args = run_args(&[
+            "https://app.test",
+            "--env",
+            "NODE_EXTRA_CA_CERTS={ca}",
+            "--",
+            "x",
+            "--cacert={ca}",
+        ]);
+        let ca = CaFile::write(&args, Some("PEM")).unwrap().unwrap();
+        let path = ca.0.clone();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "PEM");
+        let cmd = build_child(&args, "http://127.0.0.1:1", "s", Some(&ca));
+        let file = path.to_string_lossy().into_owned();
+        let env = cmd
+            .as_std()
+            .get_envs()
+            .find(|(k, _)| *k == "NODE_EXTRA_CA_CERTS");
+        assert_eq!(env.and_then(|(_, v)| v).unwrap(), file.as_str());
+        let arg: Vec<_> = cmd.as_std().get_args().collect();
+        assert_eq!(arg, [format!("--cacert={file}").as_str()]);
+        drop(ca);
+        assert!(!path.exists());
+
+        assert!(
+            CaFile::write(&run_args(&["https://app.test", "--", "x"]), Some("PEM"))
+                .unwrap()
+                .is_none()
+        );
+        let err = CaFile::write(&args, None).err().unwrap().to_string();
+        assert!(err.contains("https://"), "{err}");
     }
 
     /// Replaces only the placeholders: the site's own URL is left alone, and the token goes into
@@ -777,7 +856,7 @@ mod tests {
             "{token}",
             "{proxy}",
         ]);
-        let cmd = build_child(&args, "http://127.0.0.1:1", "s3cret");
+        let cmd = build_child(&args, "http://127.0.0.1:1", "s3cret", None);
         let env = |name: &str| {
             let v = cmd.as_std().get_envs().find(|(k, _)| *k == name);
             v.and_then(|(_, v)| Some(v?.to_str()?.to_owned()))
@@ -868,7 +947,7 @@ mod tests {
                 .chain(flags)
                 .chain(["--", "x"]);
             let cli = Cli::try_parse_from(argv).unwrap();
-            let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s");
+            let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s", None);
             let envs = cmd.as_std().get_envs();
             envs.filter_map(|(k, v)| Some((k.to_str()?.into(), v?.to_str()?.into())))
                 .collect()
@@ -925,7 +1004,7 @@ mod tests {
             "x",
         ])
         .unwrap();
-        let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s");
+        let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s", None);
         // Windows keeps one variable whatever the case, so look it up the way it does.
         let no_proxy = cmd
             .as_std()

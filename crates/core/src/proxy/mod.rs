@@ -36,6 +36,7 @@ use tokio::net::TcpListener;
 use url::Url;
 
 mod csrf;
+mod tunnel;
 
 /// Cap on a buffered request body; larger ones are rejected rather than held in memory.
 /// shortcut: 16 MiB request-body cap to keep retry-once simple; raise if a target needs big uploads.
@@ -64,11 +65,16 @@ struct State<U> {
     signing: tokio::sync::watch::Sender<bool>,
     /// Whether `serve` fronts the proxy ([`start_for_serve`]).
     serve: bool,
+    /// What answers a `CONNECT` to the site's host, for a site on HTTPS ([`tunnel`]).
+    mitm: Option<tunnel::Mitm>,
 }
 
 pub struct Proxy {
     pub port: u16,
     pub secret: String,
+    /// The per-run CA that signs the site's certificate in a tunnel through `{proxy}`, PEM: `{ca}`.
+    /// `None` for a site on plain HTTP.
+    pub ca_pem: Option<String>,
     _task: tokio::task::JoinHandle<()>,
     sign_in: Box<dyn Fn(String) -> bool + Send + Sync>,
 }
@@ -120,6 +126,8 @@ async fn start_as<U: Upstream>(
         })
         .transpose()?;
 
+    let mitm = tunnel::Mitm::new(&target)?;
+    let ca_pem = mitm.as_ref().map(|m| m.ca_pem.clone());
     let state = Arc::new(State {
         args: args.clone(),
         target,
@@ -133,6 +141,7 @@ async fn start_as<U: Upstream>(
         served: Default::default(),
         signing: tokio::sync::watch::Sender::new(false),
         serve,
+        mitm,
     });
 
     let guided = Arc::clone(&state);
@@ -153,7 +162,7 @@ async fn start_as<U: Upstream>(
                 let svc = service_fn(move |req| handle(state.clone(), req));
                 // An error here is the client hanging up mid-request, which needs no report.
                 let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
-                    .serve_connection(TokioIo::new(stream), svc)
+                    .serve_connection_with_upgrades(TokioIo::new(stream), svc)
                     .await;
             });
         }
@@ -162,6 +171,7 @@ async fn start_as<U: Upstream>(
     Ok(Proxy {
         port,
         secret,
+        ca_pem,
         _task: task,
         sign_in: Box::new(move |fallback| guide(&guided, fallback)),
     })
@@ -457,32 +467,25 @@ async fn handle<U: Upstream>(
         _ if vault => Json::WithErrors,
         _ => Json::Yes,
     };
-    // ssoxy can't read a tunnel without breaking its TLS. Go and Python print only the reason
-    // phrase of a refused CONNECT, so it says the fix too.
     if req.method() == Method::CONNECT {
-        let mut resp = answer(
-            json,
-            StatusCode::NOT_IMPLEMENTED,
-            "connect_unsupported",
-            "ssoxy: can't tunnel HTTPS (CONNECT): give the command http://ssoxy.invalid as the \
-             site's URL, and ssoxy sends it on over HTTPS with your session",
-        );
-        resp.extensions_mut()
-            .insert(hyper::ext::ReasonPhrase::from_static(
-                b"ssoxy can't tunnel HTTPS: use http://ssoxy.invalid as the site's URL",
-            ));
-        return Ok(resp);
+        return Ok(tunnel::connect(state, req, json));
     }
     // With --allow-anonymous, a request at {url} with neither Authorization nor
     // Proxy-Authorization goes to the site without the session, through this client. Decided once,
     // in security_reject, so the token check and the session agree.
     let has = |name| req.headers().contains_key(name);
     let bare = !has(header::AUTHORIZATION) && !has(header::PROXY_AUTHORIZATION);
-    let (base, anonymous) =
+    // A request through a tunnel to the site carried the token in its CONNECT, and addresses the
+    // site itself, so Location needs no rewriting.
+    let tunneled = req.extensions().get::<tunnel::Tunneled>().is_some();
+    let (base, anonymous) = if tunneled {
+        (state.target_origin.clone(), false)
+    } else {
         match security_reject(&state, &req, json, state.direct.is_some() && bare) {
             Ok(ok) => ok,
             Err(rej) => return Ok(*rej),
-        };
+        }
+    };
     let anonymous = state.direct.as_ref().filter(|_| anonymous);
     // A WebSocket needs a tunnel through both hops, which ssoxy does not build. Say so, instead of
     // passing on the site's `101 Switching Protocols` to a client that then waits forever. Other
@@ -537,7 +540,7 @@ async fn handle<U: Upstream>(
     let mut request = UpstreamRequest {
         method: method.clone(),
         path_and_query: path_q,
-        headers: build_upstream_headers(&state, &parts.headers),
+        headers: build_upstream_headers(&state, &parts.headers, tunneled),
         body: collected,
     };
     // The command's own credentials go to the site: a 401 may be about them, not the session.
@@ -933,24 +936,15 @@ fn strip_hop_by_hop(h: &mut HeaderMap) {
     h.remove("proxy-connection");
 }
 
-/// Headers forwarded upstream: inbound minus hop-by-hop, Host and ssoxy's token, plus
-/// Origin/Referer/XHR rewrites.
-fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap) -> HeaderMap {
+/// Headers forwarded upstream: inbound minus hop-by-hop, Host, Cookie and ssoxy's token, plus
+/// Origin/Referer/XHR rewrites. A request through a tunnel keeps its own Origin, Referer and
+/// `Sec-Fetch-*`, which a browser there sets for the site as it would without ssoxy.
+fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap, tunneled: bool) -> HeaderMap {
     let mut h = inbound.clone();
     strip_hop_by_hop(&mut h);
-    for k in [
-        header::HOST,
-        header::ORIGIN,
-        header::REFERER,
-        header::COOKIE,
-        header::CONTENT_LENGTH,
-    ] {
+    for k in [header::HOST, header::COOKIE, header::CONTENT_LENGTH] {
         h.remove(k);
     }
-    h.remove("sec-fetch-site");
-    h.remove("sec-fetch-mode");
-    h.remove("sec-fetch-dest");
-    h.remove("sec-fetch-user");
     // An `Authorization` with the per-run secret is ssoxy's. One without it is the command's own
     // credentials, sent beside the secret in `Proxy-Authorization` (dropped above, hop by hop).
     let own: Vec<_> = h
@@ -963,6 +957,16 @@ fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap) -> HeaderMap
     for v in own {
         h.append(header::AUTHORIZATION, v);
     }
+    if tunneled {
+        return h;
+    }
+    for k in [header::ORIGIN, header::REFERER] {
+        h.remove(k);
+    }
+    h.remove("sec-fetch-site");
+    h.remove("sec-fetch-mode");
+    h.remove("sec-fetch-dest");
+    h.remove("sec-fetch-user");
     // The site's own pages send its origin. The `mcp` bridge is no page, and MCP servers must
     // refuse an Origin they do not expect, against DNS rebinding: mcp-grafana's default is none.
     if !state.args.bridge
@@ -2108,26 +2112,101 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tunnel_is_refused_with_the_fix_in_its_reason() {
+    async fn through_a_tunnel_the_site_gets_the_session_as_its_own_pages_ask() {
+        let mut site = Fake::new(200);
+        site.body = "hello";
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let ca = proxy.ca_pem.as_deref().expect("a CA for an https site");
+        let client = http_client()
+            .proxy(
+                reqwest::Proxy::https(format!("http://ssoxy:s3cret@127.0.0.1:{}", proxy.port))
+                    .unwrap(),
+            )
+            .add_root_certificate(reqwest::Certificate::from_pem(ca.as_bytes()).unwrap())
+            .build()
+            .unwrap();
+        let resp = client
+            .get("https://app.test/data?x=1")
+            .header(header::ORIGIN, "https://app.test")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, "the=command's")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.text().await.unwrap(), "hello");
+        assert_eq!(seen.requests.lock().unwrap().as_slice(), ["GET /data?x=1"]);
+        // The page's own headers go as sent, without the ones ssoxy adds for a command; the
+        // command's cookies never do.
+        let sent = seen.headers.lock().unwrap().clone();
+        assert_eq!(sent[header::ORIGIN], "https://app.test");
+        assert_eq!(sent["sec-fetch-site"], "same-origin");
+        assert!(!sent.contains_key("x-requested-with"));
+        assert!(!sent.contains_key(header::COOKIE));
+        assert!(!sent.contains_key(header::PROXY_AUTHORIZATION));
+    }
+
+    /// Sends `CONNECT authority` with `auth` on a new connection to `proxy`, and returns the
+    /// connection and the answer's head.
+    async fn connect(
+        proxy: &Proxy,
+        authority: &str,
+        auth: &str,
+    ) -> (tokio::net::TcpStream, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let (proxy, _dir) = serve(Fake::new(200)).await;
         let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port))
             .await
             .unwrap();
-        let connect = "CONNECT app.test:443 HTTP/1.1\r\nHost: app.test:443\r\n\
-                       Proxy-Authorization: Bearer s3cret\r\n\r\n";
-        conn.write_all(connect.as_bytes()).await.unwrap();
+        let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n{auth}\r\n");
+        conn.write_all(req.as_bytes()).await.unwrap();
         let mut head = vec![0; 1024];
         let read = conn.read(&mut head);
         let n = tokio::time::timeout(Duration::from_secs(10), read)
             .await
             .expect("no answer")
             .unwrap();
-        let head = String::from_utf8_lossy(&head[..n]);
-        // Go and Python show only this line.
-        let status =
-            "HTTP/1.1 501 ssoxy can't tunnel HTTPS: use http://ssoxy.invalid as the site's URL\r\n";
-        assert!(head.starts_with(status), "{head}");
+        (conn, String::from_utf8_lossy(&head[..n]).into_owned())
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_elsewhere_passes_through_and_one_without_the_token_is_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (proxy, _dir) = serve_at("https://app.test", Fake::new(200)).await;
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority = format!("127.0.0.1:{}", other.local_addr().unwrap().port());
+
+        let (_, head) = connect(&proxy, &authority, "").await;
+        assert!(head.starts_with("HTTP/1.1 407"), "{head}");
+        assert!(head.contains("Basic realm=\"ssoxy\""), "{head}");
+
+        let auth = "Proxy-Authorization: Basic c3NveHk6czNjcmV0\r\n"; // ssoxy:s3cret
+        let (mut conn, head) = connect(&proxy, &authority, auth).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let (mut there, _) = other.accept().await.unwrap();
+        conn.write_all(b"ping").await.unwrap();
+        let mut got = [0; 4];
+        there.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"ping");
+    }
+
+    #[test]
+    fn the_ca_vouches_only_for_the_site() {
+        let mitm = tunnel::Mitm::new(&Url::parse("https://App.Test:8443/x").unwrap())
+            .unwrap()
+            .unwrap();
+        // Name constraints (OID 2.5.29.30) bind the CA to the site's host, lowercased.
+        let der = rustls::pki_types::pem::PemObject::from_pem_slice(mitm.ca_pem.as_bytes())
+            .map(|c: rustls::pki_types::CertificateDer| c.to_vec())
+            .unwrap();
+        let has = |needle: &[u8]| der.windows(needle.len()).any(|w| w == needle);
+        assert!(has(&[0x06, 0x03, 0x55, 0x1d, 0x1e]));
+        assert!(has(b"app.test"));
+        assert!(
+            tunnel::Mitm::new(&Url::parse("http://app.test").unwrap())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

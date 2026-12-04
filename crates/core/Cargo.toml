@@ -54,6 +54,12 @@ schemars = { version = "1.2.3", optional = true }
 flate2 = "1.1.11"
 # SHA-256 for PKCE's S256 in `serve` (src/serve.rs); already in every binary through rustls.
 ring = { version = "0.17.14", default-features = false }
+# HTTPS through {proxy} (src/proxy/tunnel.rs): a per-run CA, limited to the site's host, signs the
+# site's certificate, and tokio-rustls serves it with ring, the provider above. tokio-rustls and
+# time are already in the tree, through reqwest and rcgen.
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "crypto", "pem"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
+time = { version = "0.3.55", default-features = false, features = ["std"] }
 
 # Desktop notifications (src/notify.rs). WinRT toasts on Windows, with the app identity registered in
 # HKCU; org.freedesktop.Notifications over D-Bus on Linux and the BSDs, through zbus with its tokio

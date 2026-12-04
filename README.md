@@ -93,12 +93,25 @@ becomes `http://ssoxy:<token>@127.0.0.1:<port>`, and the command's HTTP client s
 followed by the site's path as with `{url}`: ssoxy sends the request on to the site over HTTPS with
 your session. `.invalid` names don't resolve, so a command that skips its proxy fails at the DNS
 lookup and sends nothing, unless your resolver answers for them anyway: a search domain with a
-wildcard record, or a resolver that rewrites NXDOMAIN answers. ssoxy answers only for that name, and
-can't tunnel `https://` URLs, since it couldn't add your cookies there. The Argo CD MCP server,
-with its own token in `ARGOCD_API_TOKEN`:
+wildcard record, or a resolver that rewrites NXDOMAIN answers. ssoxy answers only for that name
+over plain HTTP. The Argo CD MCP server, with its own token in `ARGOCD_API_TOKEN`:
 
 ```sh
 ssoxy-cookies run https://argocd.example.org --browser chrome --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
+```
+
+A command that needs the site's own `https://` URL, such as a scraper or a browser, can take
+`{proxy}` as its HTTPS proxy. ssoxy answers its `CONNECT` to the site's host itself, with a
+certificate from a CA it makes for the run, and sends each request on with your session; a
+`CONNECT` to any other host passes through untouched. The command has to trust that CA: `{ca}`
+becomes the path of its certificate, in an argument or an `--env` value, such as
+`NODE_EXTRA_CA_CERTS={ca}` for Node.js. The CA's key never leaves ssoxy's memory, and the CA can
+vouch only for the site's host. Requests through the tunnel keep their own `Origin`, `Referer` and
+`Sec-Fetch-*`, as a browser sets them for the site. curl on Windows checks revocation, which a
+CA made for the run can't answer, so it needs `--ssl-revoke-best-effort`; other builds ignore it:
+
+```sh
+ssoxy-cookies run https://en.wikipedia.org --browser brave --env 'HTTPS_PROXY={proxy}' -- curl -s --ssl-revoke-best-effort --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
 ```
 
 ssoxy sets `http_proxy` to the same value, or `HTTP_PROXY` for `http_proxy={proxy}`, unless
