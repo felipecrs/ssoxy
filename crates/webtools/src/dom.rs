@@ -58,8 +58,9 @@ pub struct Style<'a> {
 }
 
 /// An amount of money as a page shows it: `R$ 1.274,15`, `R$200,8`, `US $12.34`, `€ 9,99`,
-/// and on a site that groups thousands with a space, `1 099,00 €`. Returns the amount and its ISO currency code: the site's, else the one the sign
-/// of that amount names (`$` alone could be any dollar or peso, so it names none).
+/// and on a site that groups thousands with a space, `1 099,00 €`. Returns the amount and its
+/// ISO currency code: the site's, else the one the sign of that amount names (`$` alone could
+/// be any dollar or peso, so it names none).
 pub fn money(s: &str, how: Style) -> Option<(f64, Option<String>)> {
     let s = squash(s);
     let (start, named) = amount(&s, how)?;
@@ -157,16 +158,20 @@ fn cents(n: &str, how: Style) -> bool {
 }
 
 /// Where the amount in `s` starts, and the currency its sign names. Each sign, first to last,
-/// takes the number right after it (`R$ 206,99`), else the one right before it (`9,99 €`). A
-/// sign skips the number after it when that is the next sign's (`29 € 4,99 € Versand`, and
-/// in a label that writes its signs after their numbers, `199 € 249,99 € 4,99 €`). With
-/// numbers on both sides, the one in cents wins when the other isn't: the one after (`Kit 2 €
-/// 9,99`), or the one before when the label goes on after the other, as after a quantity
-/// (`4,99 € 100 g`, `9,99 € 3-Pack`). Otherwise a label that writes its signs after their numbers (some sign has a number
-/// before it and none after) takes the one before (`2,49 € 1 kg = 4,98 €`). So the first
-/// amount wins: `R$ 199,90 R$ 149,90` reads 199,90, and a site's `matches` picks another. A product label such as
-/// `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price. Without a sign, the first
-/// number; with signs but no number at any (a label cut short), none.
+/// takes the number right after it (`R$ 206,99`), else the one right before it (`9,99 €`).
+///
+/// A label writes its signs after their numbers when some sign has a number before it and none
+/// after. A sign skips the number after it when that is the next sign's: the next sign has no
+/// number after it (`29 € 4,99 € Versand`), or the label writes its signs after their numbers
+/// (`199 € 249,99 € 4,99 € Versand`). With numbers on both sides, the one in cents wins when
+/// the other isn't: the one after (`Kit 2 € 9,99`), or the one before when the label goes on
+/// after the other, as after a quantity (`4,99 € 100 g`, `9,99 € 3-Pack`). Otherwise a label
+/// that writes its signs after their numbers takes the one before (`2,49 € 1 kg = 4,98 €`).
+///
+/// So the first amount wins: `R$ 199,90 R$ 149,90` reads 199,90, and a site's `matches` picks
+/// another. A product label such as `Air Fryer 3,6L. R$ 206,99` holds other numbers before the
+/// price. Without a sign, the first number; with signs but no number at any (a label cut
+/// short), none.
 fn amount<'a>(s: &str, how: Style<'a>) -> Option<(usize, Option<&'a str>)> {
     let mut found: Vec<(usize, usize, Option<&str>)> = (SIGNS.into_iter())
         .chain(how.currency.map(|c| (c, Some(c))))
@@ -200,13 +205,13 @@ fn amount<'a>(s: &str, how: Style<'a>) -> Option<(usize, Option<&'a str>)> {
     signs.iter().find_map(|&(i, end, iso)| {
         // The number after the sign, unless the next sign ends it and has none after it, or
         // the label writes its signs after their numbers.
-        let after = after(end).filter(|&(_, to)| {
+        let own = after(end).filter(|&(_, to)| {
             let next = s.len() - s[to..].trim_start().len();
             !(signs.iter()).any(|&(j, e, _)| j == next && (suffix || after(e).is_none()))
         });
         // The label goes on after the number ending at `to`: `100 g`, `3-Pack`, `100+`.
         let quantity = |to: usize| !s[to..].trim().is_empty();
-        let start = match (before(i), after) {
+        let start = match (before(i), own) {
             (Some(b), Some((at, _))) if in_cents(at) && !in_cents(b) => Some(at),
             (Some(b), Some((at, to))) if in_cents(b) && !in_cents(at) && quantity(to) => Some(b),
             (Some(b), Some(_)) if suffix => Some(b),
