@@ -287,6 +287,7 @@ value wins.
 | `words`, `leaves` | Join separate elements' text with spaces; only elements with no children. |
 | `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. For an encoded target, an object: `{ "param": "u", "decode": "base64", "skip": 2 }` drops two characters, then decodes base64url. |
 | `strip_query` | For URLs: drop the query, such as tracking parameters. |
+| `strip_params` | For URLs: drop these query parameters, such as `["srsltid"]`, and keep the rest. |
 | `prefix` | Text put before the value once `matches` has cut it, such as a site's address before an id. |
 
 ssoxy checks the file when it starts: an unknown key, a bad selector (also inside a template's

@@ -260,6 +260,9 @@ pub struct Rule {
     /// URLs: drop the query, which only tracks the click.
     #[serde(default)]
     strip_query: bool,
+    /// URLs: drop these query parameters, which only track the click.
+    #[serde(default)]
+    strip_params: Vec<String>,
     /// Text to put before the value, once `matches` has cut it: a site's address before an id.
     prefix: Option<String>,
 }
@@ -1213,6 +1216,21 @@ fn link(href: &str, base: &Url, rules: Option<&Rules>) -> String {
     if any(|r| r.strip_query) {
         u.set_query(None);
     }
+    let drop: Vec<&String> = rules
+        .into_iter()
+        .flat_map(|r| &r.0)
+        .flat_map(|r| &r.strip_params)
+        .collect();
+    if !drop.is_empty() && u.query_pairs().any(|(k, _)| drop.iter().any(|d| **d == k)) {
+        let kept: Vec<(String, String)> = (u.query_pairs())
+            .filter(|(k, _)| !drop.iter().any(|d| **d == *k))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        u.set_query(None);
+        if !kept.is_empty() {
+            u.query_pairs_mut().extend_pairs(kept);
+        }
+    }
     u.set_fragment(None);
     u.into()
 }
@@ -1823,6 +1841,19 @@ mod tests {
         assert_eq!(items[1]["url"], "https://t.example/two");
         // A template with a missing piece gives nothing.
         assert!(!items[1].contains_key("id"));
+    }
+
+    #[test]
+    fn google_results_drop_click_tracking() {
+        let sites = Sites::built_in().unwrap();
+        let google = sites.get(Kind::Search, "google").unwrap();
+        let html = r#"<div id="rso">
+            <a href="https://loja.example/air-fryer?srsltid=AfmBOo&amp;cor=preta"><h3>One</h3></a>
+            <a href="https://loja.example/forno?srsltid=AfmBOo"><h3>Two</h3></a></div>"#;
+        let page = Page::from_html("https://www.google.com/search?q=x", html);
+        let (items, _) = google.read(&page, "x").unwrap();
+        assert_eq!(items[0]["url"], "https://loja.example/air-fryer?cor=preta");
+        assert_eq!(items[1]["url"], "https://loja.example/forno");
     }
 
     #[test]
