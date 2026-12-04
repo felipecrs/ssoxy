@@ -105,9 +105,11 @@ run. The other methods don't copy: `cookies` reads the browser's cookie store, w
 `ssoxy-cookies` links, and `devtools` reaches the same running browser the fallback above already
 uses. Cookie values go only to the browser; they are never logged.
 
-**Sites are data.** Every engine, store and cashback source is a JSON definition: built-ins in
-`crates/webtools/sites.jsonc`, compiled in, and the user's own in `webtools.jsonc` next to
-ssoxy's config file, same format, replacing a built-in by `id`. A definition gives the results
+**Sites are data.** Every engine, store and cashback source is a JSON definition, kept in a
+catalog of one file per site: built-ins in `crates/webtools/sites/`, compiled in, and the user's
+own in the `sites` folder next to ssoxy's config file, same format, replacing a built-in by `id`.
+`ssoxy-webtools add <path or https URL>` checks a shared file and saves it there, and says which
+hosts it loads. A definition gives the results
 URL, what to wait for, how far to scroll, what a result is (a CSS selector, schema.org items, or a
 path into the page's app state such as `__NEXT_DATA__`) and how to read each field (selector,
 attribute, regular expression, template, URL clean-ups). ssoxy checks every selector, regular

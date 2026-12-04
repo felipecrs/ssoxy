@@ -337,7 +337,7 @@ It loads pages in ssoxy's own profile of your browser, without a window, and in 
 browser for sites that turn an automated browser away, such as Google, once you turn on remote
 debugging. ssoxy does not hide that its browser is automated and never solves a captcha: a site
 that says no is reported to the agent with what to do. Each site is a few lines of JSON, and you
-can add your own in `webtools.jsonc`. See [docs/webtools.md](docs/webtools.md) and
+can add your own or one someone shared with `ssoxy-webtools add`. See [docs/webtools.md](docs/webtools.md) and
 [ADR 0017](docs/adr/0017-web-tools.md).
 
 ## Use it with a CLI

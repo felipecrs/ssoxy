@@ -159,7 +159,7 @@ mod tests {
     //! The built-in sites against pages saved from them (`tests/fixtures`).
     use super::*;
     use crate::page::Page;
-    use crate::sites::{BUILT_IN, Kind, Sites};
+    use crate::sites::{Kind, Sites};
 
     fn read(kind: Kind, id: &str, fixture: &str, url: &str, query: &str) -> (Vec<Item>, Item) {
         let html = std::fs::read_to_string(format!(
@@ -167,7 +167,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap();
-        let sites = Sites::parse(BUILT_IN).unwrap();
+        let sites = Sites::built_in().unwrap();
         sites
             .get(kind, id)
             .unwrap()

@@ -99,9 +99,19 @@ ssoxy-webtools cashback "Magazine Luiza"
 
 ## Add a site
 
-Put your sites in `webtools.jsonc`, next to [ssoxy's config file](../README.md#configuration). It
-uses the format of the [built-in sites](../crates/webtools/sites.jsonc), which are the best
-examples. A site with the `id` of a built-in one replaces it.
+Your sites go in the `sites` folder next to [ssoxy's config file](../README.md#configuration), one
+`.jsonc` file per site, read in file-name order. They use the format of the
+[built-in sites](../crates/webtools/sites/), which are the best examples. A definition with the
+`id` of a built-in one replaces it.
+
+To add a definition someone shared, give its path or https URL. ssoxy checks it, saves it in the
+folder and prints which hosts it will load:
+
+```sh
+ssoxy-webtools add https://raw.githubusercontent.com/felipecrs/ssoxy/master/crates/webtools/sites/bing.jsonc
+```
+
+A site file looks like this:
 
 ```jsonc
 {

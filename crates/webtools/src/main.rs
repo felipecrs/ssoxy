@@ -1,7 +1,7 @@
 //! `ssoxy-webtools`: web search, pages as Markdown, and product and cashback search for agents, all
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rmcp::ServiceExt;
 use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind};
@@ -30,7 +30,7 @@ enum Command {
     /// Search the web.
     Search {
         query: String,
-        /// google, bing, duckduckgo or one defined in webtools.jsonc. Without it, the first
+        /// google, bing, duckduckgo or one in ssoxy's sites folder. Without it, the first
         /// default engine that answers.
         #[arg(long)]
         engine: Option<String>,
@@ -58,8 +58,8 @@ enum Command {
     /// Search stores for a product.
     Shop {
         query: String,
-        /// A store to search: mercadolivre, amazon, aliexpress, google_shopping or one defined in
-        /// webtools.jsonc. Repeatable. Without it, the default stores.
+        /// A store to search: mercadolivre, amazon, aliexpress, google_shopping or one in ssoxy's
+        /// sites folder. Repeatable. Without it, the default stores.
         #[arg(long = "store")]
         stores: Vec<String>,
         /// Sort by price, cheapest first, instead of each store's own order.
@@ -72,7 +72,7 @@ enum Command {
         out: Out,
     },
     /// Search one website with its own search: a domain or URL, or a site defined in
-    /// webtools.jsonc.
+    /// ssoxy's sites folder.
     Site {
         site: String,
         query: String,
@@ -81,6 +81,15 @@ enum Command {
         page: u32,
         #[command(flatten)]
         out: Out,
+    },
+    /// Add a site definition to your catalog, from a file or an https URL, after checking it.
+    /// See docs/webtools.md for the format.
+    Add {
+        /// A path, or an https URL such as a file's raw link on GitHub.
+        source: String,
+        /// Replace a file of the same name in the catalog.
+        #[arg(long)]
+        force: bool,
     },
     /// What cashback sites and points programs pay at a store.
     Cashback {
@@ -213,6 +222,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
                 .await?;
             print(&out, &got, got.markdown())
         }
+        Command::Add { source, force } => add(&source, force).await,
         Command::Cashback { store, out } => {
             let got = web(&out.browser)?.cashback(&store).await?;
             print(&out, &got, got.markdown())
@@ -221,14 +231,40 @@ async fn async_dispatch(command: Command) -> Result<u8> {
     }
 }
 
+/// The user's own site files: the `sites` folder next to ssoxy's config file.
+fn catalog(paths: &Paths) -> std::path::PathBuf {
+    paths.config.with_file_name("sites")
+}
+
+/// Saves the site file at `source`, a path or an https URL, in the user's catalog.
+async fn add(source: &str, force: bool) -> Result<u8> {
+    let text = if let Some(url) = source.strip_prefix("https://") {
+        let url = format!("https://{url}");
+        let r = reqwest::get(&url)
+            .await
+            .and_then(|r| r.error_for_status())
+            .with_context(|| format!("downloading {url}"))?;
+        r.text()
+            .await
+            .with_context(|| format!("downloading {url}"))?
+    } else if source.contains("://") {
+        bail!("{source}: give an https URL or a path");
+    } else {
+        std::fs::read_to_string(source).with_context(|| format!("reading {source}"))?
+    };
+    let dir = catalog(&Paths::get()?);
+    let (path, sites) = Sites::install(&text, source, &dir, force)?;
+    println!("Saved {}:\n{}", path.display(), sites.summary());
+    Ok(0)
+}
+
 fn web(b: &BrowserArgs) -> Result<Web<Browser>> {
     ssoxy_core::notify::init(b.notify);
     let paths = Paths::get()?;
     let web = Web::new(
         Browser::new(pick(b.browser)?),
         b.devtools,
-        // The user's own sites: `webtools.jsonc` next to ssoxy's config file.
-        Sites::load(Some(&paths.config.with_file_name("webtools.jsonc")))?,
+        Sites::load(&catalog(&paths))?,
         Memory::load(paths.data.join("webtools").join("browsers.json")),
     )
     .showing_challenges(b.show_challenges);

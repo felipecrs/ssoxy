@@ -1,0 +1,33 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    {
+      "id": "google_shopping",
+      "name": "Google Shopping",
+      "kind": "shop",
+      "url": "https://www.google.com/search?q={query}&udm=28",
+      "wait": "[data-cid][data-oid]",
+      "scroll": 1,
+      "items": "[data-cid][data-oid]",
+      // Generated class names: read the cards by their data attributes and accessible labels.
+      "fields": {
+        "title": [{ "select": "[role=img][title]", "attr": "title" }, "[aria-labelledby] ~ div, h3"],
+        // Cards open Google's product panel and have no link; this opens the same product with
+        // every store's offer.
+        "url": {
+          "template": "https://www.google.com/search?q={query}&udm=28&prds=catalogid:{@data-cid},gpcid:{@data-gid},headlineOfferDocid:{@data-oid},productDocid:{@data-pid}"
+        },
+        // "R$ 273,60 agora. 6 parcelas de R$ 48."; a sale adds "Antes: R$ 299,90".
+        "price": { "select": "[aria-label]", "attr": "aria-label", "matches": "\\$" },
+        "original_price": { "select": "[aria-label]", "attr": "aria-label", "matches": "Antes: (.+)" },
+        "installments": { "select": "[aria-label]", "attr": "aria-label", "matches": "^(\\d+ parcelas de.*?)[. ]*$" },
+        // The merchant, with "e mais" when several sell it.
+        "seller": "[class] > span > span + span, .WJMUdc",
+        // "Avaliado com 4,8 de 5. 5,9 mil avaliações."
+        "rating": { "select": "[aria-label]", "attr": "aria-label", "matches": "^(?:Avaliado com|Rated) (.+)" },
+        "reviews": { "select": "[aria-label]", "attr": "aria-label", "matches": "^(?:Avaliado com|Rated) .*?\\. (.+)" }
+      },
+      "browser": "user"
+    }
+  ]
+}
