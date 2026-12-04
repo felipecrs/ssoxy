@@ -26,9 +26,10 @@ Add an optional cookie source: a Manifest V3 extension (`extension/`) and a nati
 host that is ssoxy itself. It ships as its own binary, `ssoxy-extension` (ADR 0005), so the user
 picks it by installing it, and ssoxy never falls back from one source to another.
 
-- The extension asks for `cookies`, `nativeMessaging`, `activeTab` and `alarms`, and declares host
-  access to any site as optional. It reads cookies only for the sites the user allowed from
-  its popup, and answers any other site with an error that says how to allow it.
+- The extension asks for `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting` and
+  `tabGroups`, and declares host access to any site as optional. It reads cookies only for the
+  sites the user allowed from its popup, and answers any other site with an error that says how
+  to allow it.
 - Its service worker connects to the host `io.github.felipecrs.ssoxy` with
   `chrome.runtime.connectNative`, which keeps both alive while the browser runs. The browser
   starts the host as `ssoxy-extension chrome-extension://<id>/`, so the host needs no wrapper script.
@@ -117,7 +118,9 @@ the user can remove at any time, is what limits it. SECURITY.md covers this.
 The extension is JavaScript with its own release and review, and the protocol between it and
 ssoxy has to stay compatible across versions. The browser loads the extension from the folder
 `install` wrote, so a new version of the extension takes effect only after `install` runs again
-and the user reloads it.
+and the user reloads it. (2026-12-03: added from a store, the extension updates when the store
+publishes a version, and `ssoxy-extension` when the user upgrades it. Either can be newer, so the
+protocol has to stay compatible in both directions.)
 
 ### Review and approval
 

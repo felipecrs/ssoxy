@@ -2609,6 +2609,10 @@ pub(crate) mod tests {
         for none in [
             "<div><span>Nenhum resultado para ssd.</span></div><footer>Amazon.com.br</footer>",
             "<main><div data-component-type=\"s-search-result\"></div></main>",
+            "<main><header><h1>0 resultados para ssd</h1></header><div id=grid></div></main>",
+            "<main></main><p>Nenhum resultado para ssd.</p>",
+            "<article></article><p>Mostrando 0 resultados</p>",
+            "<form><p>Nenhum resultado.</p><select><option>Ordenar</option></select></form>",
         ] {
             let e = error(none).await;
             assert!(e.contains("found nothing"), "{e}");
