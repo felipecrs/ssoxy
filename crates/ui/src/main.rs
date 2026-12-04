@@ -3,7 +3,7 @@
 //! (off the clipboard on Windows and macOS, over AT-SPI on Linux); it is a prototype for Windows,
 //! macOS and Linux (Wayland) that steals keyboard focus while it runs.
 use anyhow::Result;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use ssoxy_core::config::{BrowserKind, ProbeArgs, RunArgs};
 use ssoxy_core::run::runtime;
 use ssoxy_ui::{ScreenOptions, ScreenUpstream};
@@ -69,7 +69,7 @@ struct RunCmd {
 }
 
 fn main() -> std::process::ExitCode {
-    let args = ssoxy_core::shim::argv(env!("CARGO_BIN_NAME"));
+    let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);
     ssoxy_core::run::exit(dispatch(Cli::parse_from(args)))
 }
 
@@ -107,9 +107,18 @@ fn dispatch(cli: Cli) -> Result<u8> {
             let upstream = ScreenUpstream::new(&cmd.run.target, opts, cmd.run.state_dir.clone());
             runtime()?.block_on(ssoxy_core::run::run(cmd.run, upstream))
         }
-        Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), |args| {
-            Cli::try_parse_from(args).map(drop)
-        }),
+        Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
         Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every flag of `run` and `mcp` is a key a site can hold, and none has a short form.
+    #[test]
+    fn a_site_can_hold_every_flag() {
+        ssoxy_core::settings::check_cli(&Cli::command());
     }
 }

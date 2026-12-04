@@ -91,6 +91,13 @@ impl ValueEnum for Browser {
     }
 }
 
+/// Which DevTools endpoint `ssoxy-devtools` reads cookies from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum DevtoolsMode {
+    Running,
+    Dedicated,
+}
+
 /// The method-independent `run` arguments: the target, how the child is wired to the proxy, and the
 /// hidden test hooks. A binary flattens this and adds its own method flags (which browser, which
 /// mode, ...) alongside it.
@@ -163,11 +170,17 @@ pub struct RunArgs {
     /// in. `auto` turns them off when `CI` is set or no dialog can show; then ssoxy notifies instead.
     #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]
     pub ask: Ask,
-    /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable. Hidden.
-    #[arg(long = "seed-cookie", value_name = "NAME=VALUE", hide = true)]
+    /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable.
+    /// The variable is for a shim's run, whose line the test doesn't write. Hidden.
+    #[arg(
+        long = "seed-cookie",
+        value_name = "NAME=VALUE",
+        hide = true,
+        env = "SSOXY_SEED_COOKIE"
+    )]
     pub seed_cookie: Vec<String>,
     /// Test hook: never open a real browser on expiry. Hidden.
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, env = "SSOXY_NO_OPEN", value_parser = clap::builder::FalseyValueParser::new())]
     pub no_open: bool,
     /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
     #[arg(long, hide = true, env = "SSOXY_STATE_DIR")]
@@ -227,7 +240,7 @@ pub struct ProbeArgs {
 }
 
 /// An `http` or `https` URL with a host, the only kind the proxy can reach.
-fn parse_target(s: &str) -> Result<Url, String> {
+pub(crate) fn parse_target(s: &str) -> Result<Url, String> {
     match Url::parse(s) {
         Ok(u) if matches!(u.scheme(), "http" | "https") && u.host().is_some() => Ok(u),
         _ if !s.contains("://") => Err(format!("expected the site's URL, such as https://{s}")),

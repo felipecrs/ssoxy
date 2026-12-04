@@ -40,6 +40,16 @@ percent-encoding = "2.3.2"
 # cookie_store.
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# The config file (src/settings.rs): JSONC read into typed settings with line and column in errors,
+# and edited in place through its CST so comments and layout stay. +122 KB on a size-optimized
+# binary that already has serde_json, against +162 KB for toml_edit (docs/adr/0015-config-file.md).
+jsonc-parser = { version = "0.34.0", features = ["cst", "serde", "serde_json"] }
+# Names the keys of the config file that this version doesn't know, to warn about and skip them, as
+# Cargo does for its manifests: a file shared with a newer ssoxy may hold keys it added.
+serde_ignored = "0.1.14"
+# The config file's JSON Schema, generated in a test only (`schema` feature): shipped binaries
+# don't carry it.
+schemars = { version = "1.2.3", optional = true }
 # Reads Grafana's gzipped 401, which says whether its session token wants rotating.
 flate2 = "1.1.11"
 
@@ -77,8 +87,10 @@ notify-rust = { version = "4.19", default-features = false, features = ["z-with-
 # The shared end-to-end test harness: a fake SSO-protected upstream each method crate drives from
 # its own e2e tests. Off in release builds; method crates enable it as a dev-dependency feature.
 testkit = []
+# Derives the config file's JSON Schema (schema/config.schema.json). Tests turn it on.
+schema = ["dep:schemars"]
 
 [dev-dependencies]
 tempfile = "3.27.0"
 # The integration tests in tests/ use the testkit too.
-ssoxy-core = { path = ".", features = ["testkit"] }
+ssoxy-core = { path = ".", features = ["testkit", "schema"] }
