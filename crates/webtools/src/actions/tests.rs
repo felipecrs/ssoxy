@@ -252,7 +252,7 @@ fn epic_lists_only_what_is_free_now() {
     let i = &got.items[0];
     assert_eq!(
         i.url.as_deref(),
-        Some("https://store.epicgames.com/en-US/p/strange-antiquities-e37660")
+        Some("https://store.epicgames.com/p/strange-antiquities-e37660?lang=en-US")
     );
     assert_eq!(i.until.as_deref(), Some("2026-12-10T16:00:00.000Z"));
     let later: Timestamp = "2026-12-11T00:00:00Z".parse().unwrap();
@@ -775,7 +775,7 @@ async fn the_login_command_is_never_cut() {
 
 #[tokio::test(start_paused = true)]
 async fn gog_claims_with_one_click_when_signed_in() {
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| gog_claimed(p));
+    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], gog_claimed);
     let out = run_gog(&mut tab).await;
     assert_eq!(
         out,
@@ -971,7 +971,7 @@ async fn a_coupon_gone_from_the_page_is_not_clicked() {
     assert!(tab.clicks.is_empty());
 }
 
-const EPIC_PAGE: &str = "https://store.epicgames.com/en-US/p/strange-antiquities-e37660";
+const EPIC_PAGE: &str = "https://store.epicgames.com/p/strange-antiquities-e37660?lang=en-US";
 const EPIC_CHECKOUT: &str = "https://payment-website-pci.ol.epicgames.com/purchase?offers=x";
 
 fn epic_item() -> Item {
@@ -986,10 +986,20 @@ fn epic_item() -> Item {
 }
 
 /// A synthetic signed-in product page: the store's markup isn't readable signed out (Cloudflare
-/// turns the headless browser away), so these hooks come from the recipe, not a capture.
+/// turns the headless browser away), so it follows what the owner's signed-in page showed on
+/// 2026-12-04, with the classes cut short: the sidebar's buttons, and an edition below with a
+/// "Get" of its own.
 fn epic_tab(total: &str) -> FakeTab {
     let product = r#"<html><body><egs-navigation isloggedin="true"></egs-navigation>
-        <button data-testid="purchase-cta-button">Get</button>
+        <div id="app-main-content"><main id="main-focus"><div class="_mainWithSidebar_1gvtf_61">
+        <div class="_sidebar_1gvtf_36"><section class="_sidebar_i0oc6_7">
+        <span class="_currentPrice_1gurp_19">Free</span>
+        <div><button type="button" class="eds_370_3ezmi30 _sidebarBuyButton_i0oc6_33"><span>Get</span></button></div>
+        <button type="button" aria-label="Add to Cart"><svg></svg></button>
+        <button type="button">Wishlist</button><button type="button">Share</button><button type="button">Report</button>
+        </section></div></div>
+        <div id="editions"><section><article class="_card_pthgt_25"><button type="button">Get</button></article></section></div>
+        </main></div>
         <div id="webPurchaseContainer"><iframe src="https://payment-website-pci.ol.epicgames.com/purchase?offers=x"></iframe></div>
         </body></html>"#;
     let checkout = format!(
@@ -998,7 +1008,7 @@ fn epic_tab(total: &str) -> FakeTab {
         <button class="payment-order-confirm__btn">Place Order</button></body></html>"#
     );
     let mut tab = FakeTab::new(&[(EPIC_PAGE, product.to_owned())], |p| {
-        p.replace(">Get<", ">In Library<")
+        p.replace("<span>Get</span>", "<span>In Library</span>")
     });
     tab.on_frame_click = |f| f.replace("Place Order", "Thanks for your order!");
     tab.frames.insert(
@@ -1032,6 +1042,40 @@ async fn epic_places_an_order_only_at_a_total_of_zero() {
         other => panic!("{other:?}"),
     }
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
+}
+
+/// The sidebar's button says where the game stands; the editions' buttons below never count.
+#[tokio::test(start_paused = true)]
+async fn epic_reads_only_the_sidebar_button() {
+    for (says, want) in [
+        ("<span>In Library</span>", "already in your Epic library"),
+        ("<span>Requires Base Game</span>", "base game first"),
+    ] {
+        let mut tab = epic_tab("R$ 0,00");
+        let page = tab.pages[EPIC_PAGE].replace("<span>Get</span>", says);
+        tab.pages.insert(EPIC_PAGE.into(), page);
+        let out = run_epic(&mut tab).await;
+        let why = match &out {
+            Outcome::Done { detail } => detail,
+            Outcome::NeedsYou { why, .. } => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(why.contains(want), "{says}: {out:?}");
+        assert!(tab.clicks.is_empty(), "{says}");
+    }
+    // Epic's age gate covers the page: the user's to deal with.
+    let mut tab = epic_tab("R$ 0,00");
+    let page = tab.pages[EPIC_PAGE].replace(
+        "</body>",
+        "<section class=\"_modalFullScreen_x\">You can't view this content due to your age</section></body>",
+    );
+    tab.pages.insert(EPIC_PAGE.into(), page);
+    let out = run_epic(&mut tab).await;
+    assert!(
+        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("age rating")),
+        "{out:?}"
+    );
+    assert!(tab.clicks.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1270,7 +1314,7 @@ async fn clicks_on_one_site_keep_the_recipes_pace() {
     let paced = Arc::default();
     let started = tokio::time::Instant::now();
     for _ in 0..2 {
-        let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| gog_claimed(p));
+        let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], gog_claimed);
         tab.paced = Arc::clone(&paced);
         run_gog(&mut tab).await;
     }
@@ -1311,7 +1355,7 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
 
     // Signed in, the click is logged before it happens, then what came of it.
     std::fs::remove_file(log.path()).unwrap();
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| gog_claimed(p));
+    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], gog_claimed);
     act(&job, &items[..1], &mut tab, &log, &never, false).await;
     let logged = std::fs::read_to_string(log.path()).unwrap();
     let outcomes: Vec<&str> = logged
