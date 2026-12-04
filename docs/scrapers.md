@@ -19,8 +19,8 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
   others go to the site without the session. Give the browser `bypass: "ssoxy.invalid"`, as the
   recipes do, so no page can reach ssoxy's own `http://` name. See
   [SECURITY.md](../SECURITY.md#https-through-the-proxy).
-- ssoxy passes nothing on to a loopback or private address. Put an internal host the command needs
-  in `NO_PROXY`. ssoxy dials other hosts' `CONNECT` directly, past a company proxy
+- ssoxy passes nothing on to a loopback, private or other special-use address. Put an internal host
+  the command needs in `NO_PROXY`. ssoxy dials other hosts' `CONNECT` directly, past a company proxy
   ([company machines](company-machines.md#proxies-and-tls-inspection)): where only that proxy
   reaches the internet, they fail with `502`.
 - WebSockets get `501`, through the tunnel as at `{url}`.

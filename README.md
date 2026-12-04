@@ -119,16 +119,16 @@ ssoxy-cookies run https://argocd.example.org --mcp --browser chrome --env 'HTTP_
 
 A command that needs the site's own `https://` URL, such as a scraper or a browser, can take
 `{proxy}` as its HTTPS proxy. ssoxy answers its `CONNECT` to the site's host itself, with a
-certificate from a CA it makes for the run, and sends each request on with your session; a
-`CONNECT` to any other host, and `http://` to any host but `ssoxy.invalid`, go through without it.
-The command has to trust that CA: `{ca}` becomes the path of its certificate, in an argument or an
-`--env` value, such as `NODE_EXTRA_CA_CERTS={ca}` for Node.js. ssoxy drops the CA's key once it
-has signed the site's certificate, and a name constraint limits the CA to the site's host and its
-subdomains. Another site's page never gets the session through the tunnel, and a browser that
-uses `{proxy}` must leave `ssoxy.invalid` out of it: see
+certificate from a CA it makes for the run, and sends each request on with your session; a `CONNECT`
+to any other host, and `http://` to any host but ssoxy's own names (`{url}` and `ssoxy.invalid`), go
+through without it. The command has to trust that CA: `{ca}` becomes the path of its certificate, in
+an argument or an `--env` value, such as `NODE_EXTRA_CA_CERTS={ca}` for Node.js. ssoxy drops the
+CA's key once it has signed the site's certificate, and a name constraint limits the CA to the
+site's host and its subdomains. Another site's page never gets the session through the tunnel, and a
+browser that uses `{proxy}` must leave `ssoxy.invalid` out of it: see
 [SECURITY.md](SECURITY.md#https-through-the-proxy) and the recipes in
-[docs/scrapers.md](docs/scrapers.md). curl on Windows checks revocation, which a
-CA made for the run can't answer, so it needs `--ssl-revoke-best-effort`; other builds ignore it:
+[docs/scrapers.md](docs/scrapers.md). curl on Windows checks revocation, which a CA made for the run
+can't answer, so it needs `--ssl-revoke-best-effort`; other builds ignore it:
 
 ```sh
 ssoxy-cookies run https://en.wikipedia.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --ssl-revoke-best-effort --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
@@ -557,9 +557,9 @@ ssoxy defends against callers that do not share your access:
   has its own checks ([SECURITY.md](SECURITY.md#serve)), and it refuses a request for any other host
   unless it comes through `{proxy}` with the token. Inside the HTTPS tunnel to the site, those
   headers decide whether a request gets your session, and an `http://` request through `{proxy}` to
-  another host goes out as it came, without your session, except to a loopback or private address,
-  which ssoxy refuses. A request another site's page sent never opens the login page or notifies
-  ([SECURITY.md](SECURITY.md#https-through-the-proxy)).
+  another host goes out as it came, without your session, except to a loopback, private or other
+  special-use address, which ssoxy refuses. A request another site's page sent never opens the login
+  page or notifies ([SECURITY.md](SECURITY.md#https-through-the-proxy)).
 - Other programs and users on the same machine can reach `127.0.0.1` too, so every request
   must carry the random token ssoxy put in place of `{token}`. ssoxy removes it before
   forwarding. With `--allow-anonymous`, a request with no token at all goes to the site
