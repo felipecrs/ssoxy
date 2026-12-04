@@ -123,7 +123,7 @@ impl<B: Acts> Web<B> {
         action: Option<&str>,
         params: &BTreeMap<String, String>,
     ) -> Result<Actions> {
-        super::in_call(self.list_in_call(site, action, params)).await
+        self.in_call(self.list_in_call(site, action, params)).await
     }
 
     async fn list_in_call(
@@ -174,7 +174,8 @@ impl<B: Acts> Web<B> {
         params: &BTreeMap<String, String>,
         ids: &[String],
     ) -> Result<Plan> {
-        super::in_call(self.plan_in_call(site, action, params, ids)).await
+        self.in_call(self.plan_in_call(site, action, params, ids))
+            .await
     }
 
     async fn plan_in_call(
@@ -242,7 +243,8 @@ impl<B: Acts> Web<B> {
         host: Option<&str>,
         stop: &CancellationToken,
     ) -> Result<Ran> {
-        super::in_call(self.act_in_call(plan, acting, confirmed, host, stop)).await
+        self.in_call(self.act_in_call(plan, acting, confirmed, host, stop))
+            .await
     }
 
     async fn act_in_call(
@@ -850,16 +852,37 @@ pub(crate) mod tests {
         closes: bool,
         /// Where a click takes the tab: a hand-off to another site.
         hands_to: Option<&'static str>,
+        /// Where the tab stops while the user is signed out, when not on the shop: a sign-in
+        /// page on another site, which the guard stopped.
+        stops_at: Option<&'static str>,
+        /// Whole-page reads, apart from looks at the tab's address.
+        reads: Arc<std::sync::atomic::AtomicUsize>,
     }
 
-    /// Signed in, clicked, where the user leaves the tab once signed in, and where a click
-    /// hands the tab to.
+    /// Signed in, clicked, where the user leaves the tab once signed in, where a click hands
+    /// the tab to, and the browser it is in.
     struct SignInTab(
         Arc<std::sync::atomic::AtomicBool>,
         bool,
         Option<&'static str>,
         Option<&'static str>,
+        Option<&'static str>,
+        Arc<std::sync::atomic::AtomicUsize>,
     );
+
+    impl SignInTab {
+        fn page(&self) -> Snapshot {
+            let signed_in = self.0.load(std::sync::atomic::Ordering::SeqCst);
+            if let Some(store) = self.3.filter(|_| self.1) {
+                return Snapshot::new(Url::parse(store).unwrap(), "<p>Store</p>");
+            }
+            if let Some(stop) = self.4.filter(|_| !signed_in) {
+                return Snapshot::new(Url::parse(stop).unwrap(), "");
+            }
+            let at = self.2.filter(|_| signed_in).unwrap_or("https://shop.test/");
+            Snapshot::new(Url::parse(at).unwrap(), shop_page(signed_in, self.1))
+        }
+    }
 
     fn shop_page(signed_in: bool, clicked: bool) -> &'static str {
         match (signed_in, clicked) {
@@ -878,18 +901,11 @@ pub(crate) mod tests {
             bail!("no frames here")
         }
         async fn read(&mut self) -> Result<Snapshot> {
-            let signed_in = self.0.load(std::sync::atomic::Ordering::SeqCst);
-            if let Some(store) = self.3.filter(|_| self.1) {
-                return Ok(Snapshot::new(Url::parse(store).unwrap(), "<p>Store</p>"));
-            }
-            let at = self.2.filter(|_| signed_in).unwrap_or("https://shop.test/");
-            Ok(Snapshot::new(
-                Url::parse(at).unwrap(),
-                shop_page(signed_in, self.1),
-            ))
+            self.5.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.page())
         }
         async fn url(&mut self) -> Result<Url> {
-            Ok(self.read().await?.url)
+            Ok(self.page().url)
         }
         async fn click(&mut self, _: &Locate<'_>, _: Veto<'_>, _: bool) -> Result<Option<Halt>> {
             self.1 = true;
@@ -937,6 +953,8 @@ pub(crate) mod tests {
                 false,
                 self.wanders,
                 self.hands_to,
+                self.stops_at,
+                self.reads.clone(),
             ))
         }
         async fn close_tab(&self, _: SignInTab, hand_over: bool) {
@@ -1096,6 +1114,48 @@ pub(crate) mod tests {
             *w.browser.held.lock().unwrap(),
             ["front 7", "release 7", "close"]
         );
+    }
+
+    /// A run the guard stopped on a sign-in page off the action's origins: nothing there is the
+    /// user's to answer, so ssoxy neither waits nor reads that page.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_off_the_origins_is_never_waited_for() {
+        let sites = Sites::parse(
+            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
+            "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
+            "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": {"shown": "#ok"}}]
+            }}}]}"##,
+        )
+        .unwrap();
+        let b = SignsIn {
+            stops_at: Some("https://accounts.test/login"),
+            ..SignsIn::default()
+        };
+        let reads = b.reads.clone();
+        let w = Web::new(Arc::new(b), Mode::Running, sites, Memory::default(), &[])
+            .showing_challenges(true);
+        let plan = w
+            .plan_action("shop", "save", &BTreeMap::new(), &[])
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let acting = Acting::new(dir.path().join("actions.jsonl"));
+        let stop = CancellationToken::new();
+        let ran = w
+            .act(&plan, &acting, Confirmed::Form, None, &stop)
+            .await
+            .unwrap();
+        match &ran.results[0].outcome {
+            Outcome::NeedsYou { url, .. } => assert!(url.contains("accounts.test"), "{url}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            *w.browser.held.lock().unwrap(),
+            ["close"],
+            "not fronted or held"
+        );
+        let reads = reads.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(reads, 1, "the step's own load, then nothing");
     }
 
     /// A hand-off to the store, with the user signed in already or after a wait: the store's

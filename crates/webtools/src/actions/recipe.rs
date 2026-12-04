@@ -266,6 +266,7 @@ impl Action {
                 !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
                 "param `{name}` must be letters, digits and _"
             );
+            line(&format!("param `{name}`'s `title`"), &p.title, 120)?;
             ensure!(
                 p.max_length.is_none_or(|m| m <= PARAM_MAX_LEN),
                 "param `{name}` may be at most {PARAM_MAX_LEN} characters"
@@ -302,9 +303,27 @@ impl Action {
             }
             None => {}
         }
+        // A state's name is each item's `state` in what the agent reads.
+        let states: Vec<&String> = match &self.list {
+            Some(List::Page(p)) => p.states.keys().collect(),
+            Some(List::Json(j)) => j.states.keys().collect(),
+            None => vec![],
+        };
+        for n in states {
+            ensure!(
+                !n.is_empty()
+                    && n.bytes()
+                        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_')),
+                "state {n:?} must be lowercase letters, digits and _"
+            );
+        }
         ensure!(!self.steps.is_empty(), "an action needs steps");
+        for w in &self.needs_you {
+            line("a `needs_you` `why`", &w.why, 300)?;
+        }
         for (n, s) in self.steps.iter().enumerate() {
             match s {
+                Step::StopIf(s) => line("a `stop_if` `why`", &s.why, 300)?,
                 Step::Goto(t) if t == "{url}" => ensure!(
                     self.list.is_some(),
                     "goto {{url}} needs a list whose items have a url"
