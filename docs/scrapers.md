@@ -122,8 +122,7 @@ await new CheerioCrawler({
 
 Tested with Crawlee 4.0.0 and Playwright's headless shell.
 
-<!-- TODO: once apify/impit has an issue for extra CA certificates, link it here, and drop
-FetchHttpClient when impit takes a CA. -->
+<!-- TODO: drop FetchHttpClient once https://github.com/apify/impit/issues/649 is fixed and released in Crawlee's impit -->
 
 
 ## An open-source Apify actor
