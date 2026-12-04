@@ -1,0 +1,50 @@
+# PROBE: temporary, removed before the branch is done.
+name: flake-probe
+on:
+  push:
+    branches: [development/ci-flakes-5cfe70]
+permissions:
+  contents: read
+jobs:
+  probe:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: macos-latest
+    env:
+      SSOXY_REQUIRE_BROWSER: "1"
+      MBX_TARGET_VIEWS: "0"
+      MBX_SHARE_OUT_DIR: "0"
+      MBX_CACHE_LINKS: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - uses: jdx/mr-boxington-action@v1
+      - run: mise exec -- cargo test --locked -p ssoxy-cookies --test e2e -p ssoxy-browser --test browser --no-run
+      - name: Start Chrome once
+        run: |
+          time "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --no-first-run --disable-updater-scheduler \
+            --user-data-dir="$RUNNER_TEMP/chrome-once" --dump-dom about:blank > /dev/null
+      - name: Stress the cookies e2e tests
+        shell: bash
+        run: |
+          fails=0
+          for i in $(seq 1 40); do
+            if ! mise exec -- cargo test --locked -p ssoxy-cookies --test e2e > out.txt 2>&1; then
+              fails=$((fails+1)); echo "=== iteration $i failed"
+              grep -A60 -- "^---- " out.txt | head -200
+            fi
+          done
+          echo "E2E FAILS $fails of 40"
+      - name: Stress the Allow button test
+        shell: bash
+        run: |
+          fails=0
+          for i in $(seq 1 30); do
+            if ! mise exec -- cargo test --locked -p ssoxy-browser --test browser -- --include-ignored serve_s_allow_button > out.txt 2>&1; then
+              fails=$((fails+1)); echo "=== iteration $i failed"; grep -A30 -- "^---- " out.txt | head -60
+            fi
+          done
+          echo "ALLOW FAILS $fails of 30"

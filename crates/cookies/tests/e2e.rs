@@ -383,13 +383,40 @@ fn rest(lines: Receiver<String>) -> String {
 
 /// How ssoxy exited, and how long that took from now. Past 10 s, kills it and fails the test, so a
 /// ssoxy that `what` should have stopped does not hang the tests.
-fn exits_within_10s(ssoxy: &mut Child, what: &str) -> (std::process::ExitStatus, Duration) {
+fn exits_within_10s(
+    ssoxy: &mut Child,
+    what: impl std::fmt::Display,
+) -> (std::process::ExitStatus, Duration) {
     let since = Instant::now();
     loop {
         if let Some(status) = ssoxy.try_wait().unwrap() {
             return (status, since.elapsed());
         }
         if since.elapsed() > Duration::from_secs(10) {
+            // PROBE: what runs, and in which state, at the hang.
+            let ps = Command::new("ps")
+                .args(["-axo", "pid,ppid,pgid,sess,tpgid,stat,wchan,tt,command"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+            let ps: Vec<&str> = ps
+                .lines()
+                .filter(|l| {
+                    l.contains("PID")
+                        || l.contains("ssoxy")
+                        || l.contains("sleep")
+                        || l.contains(" sh ")
+                        || l.contains("bash")
+                })
+                .collect();
+            eprintln!(
+                "PROBE ps at the hang:
+{}",
+                ps.join(
+                    "
+"
+                )
+            );
             let _ = ssoxy.kill();
             let _ = ssoxy.wait();
             panic!("ssoxy did not exit within 10 s of {what}");
@@ -1304,6 +1331,17 @@ impl Terminal {
         self.shown.lock().unwrap().clone()
     }
 
+    /// `what`, and what the terminal showed by the time a test fails on it.
+    fn after<'a>(&'a self, what: &'a str) -> impl std::fmt::Display + 'a {
+        struct After<'a>(&'a Terminal, &'a str);
+        impl std::fmt::Display for After<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}; the terminal showed {:?}", self.1, self.0.shown())
+            }
+        }
+        After(self, what)
+    }
+
     fn type_keys(&mut self, keys: &[u8]) {
         use std::io::Write;
         self.keys.write_all(keys).unwrap();
@@ -1424,7 +1462,7 @@ fn ctrl_z_fg_and_ctrl_c_on_a_terminal_of_its_own() {
     // Not the command line `fg` shows, which names it too.
     terminal.wait_for("CONTINUED\r\n", &mut shell);
     terminal.type_keys(b"\x03");
-    let (status, _) = exits_within_10s(&mut shell, "Ctrl-C");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("Ctrl-C"));
     assert!(!status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
@@ -1471,7 +1509,7 @@ fn bg_and_fg_on_a_terminal_of_its_own() {
     assert_eq!(terminal.modes(), before);
     wait_until_raw(&terminal, &mut shell);
     terminal.type_keys(b"\x03");
-    let (status, _) = exits_within_10s(&mut shell, "Ctrl-C");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("Ctrl-C"));
     assert!(!status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
@@ -1501,7 +1539,7 @@ fn kill_ends_a_stopped_job_on_a_terminal_of_its_own() {
         terminated.is_some_and(|at| at < shown.find("ALL DONE").unwrap()),
         "{shown:?}"
     );
-    let (status, _) = exits_within_10s(&mut shell, "the script's end");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("the script's end"));
     assert!(status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
@@ -1537,7 +1575,7 @@ fn fg_after_a_stop_from_elsewhere_on_a_terminal_of_its_own() {
     terminal.wait_for(&format!("STOPPED {}", 128 + libc::SIGSTOP), &mut shell);
     wait_until_raw(&terminal, &mut shell);
     terminal.type_keys(b"\x03");
-    let (status, _) = exits_within_10s(&mut shell, "Ctrl-C");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("Ctrl-C"));
     assert!(!status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
@@ -1561,7 +1599,7 @@ fn bg_after_a_stop_from_elsewhere_ssoxy_exits_with_the_command() {
     // SAFETY: a plain call with no pointers.
     unsafe { libc::kill(pid, libc::SIGSTOP) };
     terminal.wait_for("ALL DONE", &mut shell);
-    let (status, _) = exits_within_10s(&mut shell, "the script's end");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("the script's end"));
     assert!(status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
@@ -1615,7 +1653,7 @@ set +m; timeout 20 {under_timeout}; echo "UNDER TIMEOUT $?""#
     terminal.wait_for("UNDER WAY", &mut shell);
     assert_eq!(terminal.modes(), before, "{:?}", terminal.shown());
     terminal.wait_for("UNDER TIMEOUT 0", &mut shell);
-    let (status, _) = exits_within_10s(&mut shell, "the script's end");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("the script's end"));
     assert!(status.success(), "{:?}", terminal.shown());
     assert!(terminal.shown().contains("RAN\r\n"));
     assert_eq!(terminal.modes(), before);
