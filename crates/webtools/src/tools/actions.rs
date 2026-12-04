@@ -105,6 +105,11 @@ impl Ran {
         !self.results.is_empty()
             && !(self.results.iter()).any(|r| matches!(r.outcome, Outcome::Done { .. }))
     }
+
+    /// The CLI's exit code: 1 when an item needs the user or none was done.
+    pub fn exit_code(&self) -> u8 {
+        u8::from(self.needs_user() || self.failed())
+    }
 }
 
 impl<B: Acts> Web<B> {
@@ -736,6 +741,42 @@ pub async fn ask_in_dialog(plan: &Plan) -> Option<bool> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// An item done among failed ones makes the run a success; failures alone, or an item the
+    /// user has to finish, don't.
+    #[test]
+    fn exit_code_is_zero_once_an_item_is_done() {
+        let acted = |outcome| Acted {
+            id: "x".into(),
+            title: "x".into(),
+            url: None,
+            outcome,
+            handed: false,
+        };
+        let done = || {
+            acted(Outcome::Done {
+                detail: "done".into(),
+            })
+        };
+        let failed = || acted(Outcome::Failed { why: "no".into() });
+        let needs = || {
+            acted(Outcome::NeedsYou {
+                why: "sign in".into(),
+                page: "x".into(),
+                cause: None,
+            })
+        };
+        let ran = |results| Ran {
+            site: "s".into(),
+            action: "a".into(),
+            results,
+            notice: None,
+        };
+        assert_eq!(ran(vec![done(), failed()]).exit_code(), 0);
+        assert_eq!(ran(vec![failed(), failed()]).exit_code(), 1);
+        assert_eq!(ran(vec![done(), needs()]).exit_code(), 1);
+        assert_eq!(ran(vec![]).exit_code(), 0);
+    }
+
     use super::*;
     use crate::actions::run::{Locate, Veto};
     use crate::browser::{Browse, Peek};

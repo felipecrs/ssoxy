@@ -118,10 +118,11 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   `open`, or a name the recipe gives (`done`, `no_cashback`) from its `states` mapping. Without a list the action runs once.
   Whether an item counts is the recipe's call: ssoxy's code has no notion of a price, a claim or
   a library.
-- **`steps`** run once per item, with six kinds: `goto`, `wait`, `click`, `frame`
-  (act inside an iframe, such as Epic's checkout dialog, once the frame's own page has
-  replaced its initial about:blank; about:blank and about:srcdoc take the origin of the page
-  that made them, so the guard never reads them as off the origins),
+- **`steps`** run once per item, with six kinds: `goto`, `wait` (for a target, or for any of
+  a list of them), `click`, `frame` (act inside an iframe whose `src` is on the origins, such as
+  Epic's checkout dialog, once the frame's own page has replaced its initial about:blank, which
+  the guard reads as off the origins like any other address; a `srcdoc` frame has no `src`, so
+  the step refuses it),
   `stop_if` (a known outcome, such as "already in your library") and `expect` (what success
   looks like, which every action must have). `expect` is `shown`, `gone`, or `away`: the tab
   rests on a web page off the action's origins (an http or https URL with a host, the same on
@@ -380,8 +381,9 @@ in at a sign-in wall as for any read.
   - **Epic**: the list comes from its public JSON. Its pages turn away the dedicated browser
     (measured above), so its entry says `"browser": "user"`. For a free game its checkout, a
     frame of the store's own in a dialog, says "This is free" and offers "Add to library", which
-    reads as no purchase; a checkout that asks to pay has no such button, so the run stops there
-    with nothing clicked. It then checks the library.
+    reads as no purchase; a checkout that asks to pay has no such button, so the run stops there,
+    with only "Get" clicked, and one that holds Epic's payment frame is the user's to check. It
+    then checks the library.
   - **Mercado Livre**: activate the coupons on its `/cupons` page, each in its own card
     (`in_item`). Only a card's "Aplicar cupom" button is clicked, never "Conferir" (an active
     coupon's products), "Inserir código" or a store's follow button, and a coupon counts as

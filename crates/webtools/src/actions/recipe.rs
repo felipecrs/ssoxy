@@ -14,6 +14,8 @@ pub type Actions = BTreeMap<String, Action>;
 
 /// The most items one site may be acted on per day, whatever a recipe asks for.
 pub const PER_DAY_MAX: u32 = 50;
+/// The pseudo-classes dom_query adds to CSS, which a browser's querySelector rejects.
+const DOM_QUERY_ONLY: [&str; 3] = [":has-text(", ":contains(", ":only-text"];
 /// Items per site per day when a recipe doesn't say.
 pub const PER_DAY: u32 = 20;
 /// The least time between two clicks on one site, whatever a recipe asks for.
@@ -212,6 +214,27 @@ impl From<TargetDef> for Target {
     }
 }
 
+/// A target, or a list of them, as a `wait` takes it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "AnyOfDef")]
+pub struct AnyOf(pub Vec<Target>);
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AnyOfDef {
+    One(Target),
+    Many(Vec<Target>),
+}
+
+impl From<AnyOfDef> for AnyOf {
+    fn from(d: AnyOfDef) -> AnyOf {
+        match d {
+            AnyOfDef::One(t) => AnyOf(vec![t]),
+            AnyOfDef::Many(ts) => AnyOf(ts),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Step {
@@ -220,8 +243,8 @@ pub enum Step {
     /// Read and click inside the iframe that matches, until the next `goto`. Checkout forms
     /// often sit in one, on another origin, which must be one of the action's too.
     Frame(String),
-    /// Wait until the target is on the page.
-    Wait(Target),
+    /// Wait until the target is on the page; given a list, until any of them is.
+    Wait(AnyOf),
     Click(Target),
     /// What success looks like: wait until it holds, or the item failed.
     Expect(Expect),
@@ -353,6 +376,7 @@ impl Action {
                     n + 1 == self.steps.len(),
                     "`expect: away` must be the last step"
                 ),
+                Step::Wait(w) => ensure!(!w.0.is_empty(), "a `wait` needs a target"),
                 _ => {}
             }
         }
@@ -385,6 +409,12 @@ impl Action {
             );
             dom_query::Matcher::new(css)
                 .map_err(|e| anyhow::anyhow!("{what}: {css:?} is not a selector ({e:?})"))?;
+            // ssoxy reads pages with dom_query but clicks with the browser's querySelector,
+            // which rejects these.
+            let lower = css.to_ascii_lowercase();
+            if let Some(p) = DOM_QUERY_ONLY.iter().find(|p| lower.contains(*p)) {
+                bail!("{what}: {css:?} uses `{p}`, which browsers don't support; use `text`");
+            }
         }
         Ok(())
     }
@@ -419,14 +449,15 @@ impl Action {
             all.extend(p.states.values().map(|t| ("list.states", t.css.as_str())));
         }
         for s in &self.steps {
-            let css = match s {
-                Step::Frame(css) => css,
-                Step::Wait(t) | Step::Click(t) => &t.css,
-                Step::StopIf(s) => &s.target.css,
-                Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => &t.css,
+            let css: Vec<&str> = match s {
+                Step::Frame(css) => vec![css],
+                Step::Wait(w) => w.0.iter().map(|t| t.css.as_str()).collect(),
+                Step::Click(t) => vec![&t.css],
+                Step::StopIf(s) => vec![&s.target.css],
+                Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => vec![&t.css],
                 Step::Goto(_) | Step::Expect(Expect::Away) => continue,
             };
-            all.push(("steps", css));
+            all.extend(css.into_iter().map(|c| ("steps", c)));
         }
         all
     }
@@ -447,11 +478,12 @@ impl Action {
 
     /// The targets the steps look for.
     fn step_targets(&self) -> impl Iterator<Item = &Target> {
-        self.steps.iter().filter_map(|s| match s {
-            Step::Wait(t) | Step::Click(t) => Some(t),
-            Step::StopIf(s) => Some(&s.target),
-            Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => Some(t),
-            Step::Frame(_) | Step::Goto(_) | Step::Expect(Expect::Away) => None,
+        self.steps.iter().flat_map(|s| match s {
+            Step::Wait(w) => w.0.iter().collect(),
+            Step::Click(t) => vec![t],
+            Step::StopIf(s) => vec![&s.target],
+            Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => vec![t],
+            Step::Frame(_) | Step::Goto(_) | Step::Expect(Expect::Away) => vec![],
         })
     }
 

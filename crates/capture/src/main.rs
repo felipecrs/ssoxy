@@ -103,13 +103,16 @@ fn dispatch(cli: Cli) -> Result<u8> {
             ssoxy_core::notify::init(run.notify);
             let capture_url = c.capture_url.unwrap_or_else(|| run.target.clone());
             check_capture_url(&run.target, &capture_url)?;
-            let source = Arc::new(CaptureSource::new(CaptureOptions {
-                browser: c.browser,
-                capture_url,
-                timeout: c.timeout,
-                launch: c.mode.launch,
-                user_data_dir: c.user_data_dir,
-            }));
+            let source = Arc::new(CaptureSource::new(
+                CaptureOptions {
+                    browser: c.browser,
+                    capture_url,
+                    timeout: c.timeout,
+                    launch: c.mode.launch,
+                    user_data_dir: c.user_data_dir,
+                },
+                run.state_dir.clone(),
+            ));
             runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
         }
         Command::Mcp(cmd) => {

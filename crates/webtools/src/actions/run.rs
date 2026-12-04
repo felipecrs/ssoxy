@@ -214,12 +214,14 @@ async fn steps<T: Tab>(
                     return Ok(halted(h, &page));
                 }
             }
-            Step::Wait(t) => match until(action, item, tab, Want::Shown(t)).await? {
+            Step::Wait(w) => match until(action, item, tab, Want::Shown(&w.0)).await? {
                 Wait::Held => {}
                 Wait::Halted(h, page) => return Ok(halted(h, &page)),
                 Wait::Timeout(page) => {
                     let at = guard::short(&page.url);
-                    return failed(format!("{} never showed on {at}{}", show(t), seen(&page)));
+                    let what: Vec<String> = w.0.iter().map(show).collect();
+                    let what = what.join(" or ");
+                    return failed(format!("{what} never showed on {at}{}", seen(&page)));
                 }
             },
             Step::StopIf(s) => {
@@ -286,7 +288,7 @@ async fn steps<T: Tab>(
             }
             Step::Expect(e) => {
                 let want = match e {
-                    Expect::Shown(t) => Want::Shown(t),
+                    Expect::Shown(t) => Want::Shown(std::slice::from_ref(t)),
                     Expect::Gone(t) => Want::Gone(t),
                     Expect::Away => Want::Away,
                 };
@@ -309,11 +311,15 @@ async fn steps<T: Tab>(
                             Expect::Gone(t) => format!("{} to go away", show(t)),
                             Expect::Away => "the page to move on to the next site".into(),
                         };
+                        // Off the action's sites the page is never read: say so, not what it had.
+                        let had = match action.allows(&page.url) {
+                            true => seen(&page),
+                            false => " (off this action's sites, so not read)".into(),
+                        };
                         return failed(format!(
-                            "waited {}s for {what} on {}{}; check the page in your browser",
+                            "waited {}s for {what} on {}{had}; check the page in your browser",
                             WAIT.as_secs(),
                             guard::short(&page.url),
-                            seen(&page)
                         ));
                     }
                 }
@@ -326,7 +332,8 @@ async fn steps<T: Tab>(
 }
 
 enum Want<'a> {
-    Shown(&'a Target),
+    /// Any of them.
+    Shown(&'a [Target]),
     Gone(&'a Target),
     /// Off the action's origins, on a real web page.
     Away,
@@ -364,7 +371,9 @@ async fn until<T: Tab>(action: &Action, item: &Item, tab: &mut T, want: Want<'_>
                     (real && last.as_ref() == Some(&page.url)).then_some(None)
                 }
                 (Some(h), _) => Some(Some(h)),
-                (None, Want::Shown(t)) => shows(action, item, &p, t).then_some(None),
+                (None, Want::Shown(ts)) => (ts.iter())
+                    .any(|t| shows(action, item, &p, t))
+                    .then_some(None),
                 (None, Want::Gone(t)) => (!shows(action, item, &p, t)).then_some(None),
                 (None, Want::Away) => None,
             }
@@ -409,10 +418,7 @@ fn seen(page: &Snapshot) -> String {
             let Some(u) = n.attr("src").and_then(|s| p.url.join(&s).ok()) else {
                 continue;
             };
-            let at = guard::quote(
-                &format!("{}{}", u.host_str().unwrap_or_default(), u.path()),
-                80,
-            );
+            let at = guard::quote(&u[url::Position::BeforeHost..url::Position::AfterPath], 80);
             if u.has_host() && !frames.contains(&at) {
                 frames.push(at);
             }

@@ -531,9 +531,15 @@ fn the_guards_read_the_saved_pages() {
         guard::check(&claim("luna"), &elsewhere),
         Some(Halt::Offsite)
     );
-    // A frame before its page commits, or one its page writes, takes the page's origin.
-    for local in ["about:blank", "about:srcdoc"] {
-        assert_eq!(guard::check(&claim("luna"), &snap(local, "")), None);
+    // A tab or frame left at about:blank is off the origins: the `frame` step waits for its
+    // page instead. A recipe with a sign-in mark doesn't read it as a sign-in.
+    for id in ["epic", "gog", "luna"] {
+        let blank = snap("about:blank", "");
+        assert_eq!(
+            guard::check(&claim(id), &blank),
+            Some(Halt::Offsite),
+            "{id}"
+        );
     }
     let login = snap(
         "https://www.epicgames.com/id/login?redirect=x",
@@ -574,6 +580,8 @@ struct FakeTab {
     /// What the browser saw rendered of the captcha selectors, on every document read: `None`
     /// reads as a page without a browser to judge it.
     challenges: Option<Vec<String>>,
+    /// How many reads of a frame just entered still show its initial about:blank.
+    blank_reads: usize,
 }
 
 impl FakeTab {
@@ -592,6 +600,7 @@ impl FakeTab {
             clicks: vec![],
             paced: Default::default(),
             challenges: None,
+            blank_reads: 0,
         }
     }
 
@@ -676,6 +685,13 @@ impl Tab for FakeTab {
     }
     async fn read(&mut self) -> Result<Snapshot> {
         let top = self.top();
+        if self.frame.is_some() && self.blank_reads > 0 {
+            self.blank_reads -= 1;
+            return Ok(Snapshot {
+                top: Some(Box::new(top)),
+                ..snap("about:blank", "")
+            });
+        }
         Ok(match &self.frame {
             Some((u, h)) => Snapshot {
                 top: Some(Box::new(top)),
@@ -1266,6 +1282,36 @@ async fn epic_clicks_nothing_in_a_checkout_that_asks_to_pay() {
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
 }
 
+/// The checkout frame shows its initial about:blank for a while after the dialog opens, as it
+/// did on the owner's run: the `frame` step waits for its page.
+#[tokio::test(start_paused = true)]
+async fn epic_waits_for_the_checkout_frame_to_load() {
+    let mut tab = epic_tab();
+    tab.blank_reads = 3;
+    let out = run_epic(&mut tab).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert_eq!(tab.blank_reads, 0);
+}
+
+/// A checkout with Epic's payment frame in it asks to pay, whatever its button says: the user's
+/// call, with only "Get" clicked.
+#[tokio::test(start_paused = true)]
+async fn epic_hands_over_a_checkout_that_asks_for_payment() {
+    let mut tab = epic_tab();
+    let paid = fixture("epic-checkout.html").replace("R$0.00", "R$46.99").replace(
+        "</body>",
+        "<iframe src=\"https://payment-website-pci.ol.epicgames.com/purchase?x=1\"></iframe></body>",
+    );
+    tab.frames
+        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid));
+    let out = run_epic(&mut tab).await;
+    assert!(
+        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("payment")),
+        "{out:?}"
+    );
+    assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
+}
+
 /// Talon's security check, shown: the user's to answer, nothing clicked.
 #[tokio::test(start_paused = true)]
 async fn epic_hands_over_a_shown_security_check() {
@@ -1500,6 +1546,18 @@ fn recipes_cant_leave_their_origins_or_run_script() {
             parse("shop", &bad.to_string()).is_err(),
             "{at} = {to} should be refused"
         );
+    }
+    // dom_query reads these, but a browser's querySelector rejects them.
+    for css in [
+        "button:has-text('Save')",
+        "button:CONTAINS('Save')",
+        "p:only-text",
+    ] {
+        let mut bad = search.clone();
+        *bad.pointer_mut("/actions/save_search/steps/1/click/css")
+            .unwrap() = css.into();
+        let err = format!("{:#}", parse("shop", &bad.to_string()).err().unwrap());
+        assert!(err.contains("browsers don't support"), "{css}: {err}");
     }
     let mut away_first = search.clone();
     away_first["actions"]["save_search"]["steps"][0] = serde_json::json!({ "expect": "away" });

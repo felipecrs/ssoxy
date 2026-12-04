@@ -283,21 +283,38 @@ fn characters(doc: &dom_query::Document) -> usize {
         .sum()
 }
 
-/// The characters, spaces aside, a page shows as its own: not in its scripts, its navigation,
-/// links, buttons and form fields, what it hides, or the page's own header and footer (a
-/// section's header is the section's). Text in a form counts: some pages are one form.
+/// `html` parsed as a browser that runs scripts parses it: what a `noscript` holds stays in it,
+/// even in the head, where a parser without scripts moves its text into the body.
+fn scripted(html: &str) -> dom_query::Document {
+    use html5ever::tendril::TendrilSink;
+    let opts = html5ever::ParseOpts {
+        tree_builder: html5ever::tree_builder::TreeBuilderOpts {
+            scripting_enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    html5ever::parse_document(dom_query::Document::default(), opts).one(html)
+}
+
+/// The characters, spaces aside, a [`scripted`] page shows as its own: not in its scripts, its
+/// navigation, links, buttons and form fields, what it hides, or the page's own header and
+/// footer. Those are the ones marked as the banner or content info, and the ones outside the
+/// page's parts: a section's header is the section's, as ARIA has it. Text in a form counts:
+/// some pages are one form.
 fn own_characters(doc: &dom_query::Document) -> usize {
     doc.select(
         "script, style, link, template, noscript, [hidden], [aria-hidden=true], nav, \
-         [role=navigation], a, button, select, textarea",
+         [role=navigation], a, button, select, textarea, [role=banner], [role=contentinfo]",
     )
     .remove();
-    let parts = "main, article, section, aside, [role=main]";
-    for n in doc
-        .select("header, footer, [role=banner], [role=contentinfo]")
-        .nodes()
-    {
-        if !n.ancestors_it(None).any(|a| a.is(parts)) {
+    let parts = dom_query::Matcher::new(
+        "main, article, section, aside, [role=main], [role=region], [role=article], \
+         [role=complementary]",
+    )
+    .expect("a valid selector");
+    for n in doc.select("header, footer").nodes() {
+        if !n.ancestors_it(None).any(|a| a.is_match(&parts)) {
             n.remove_from_parent();
         }
     }
@@ -504,13 +521,14 @@ impl Marks {
 }
 
 /// [`Refusal::Unfinished`] for a page read with nothing `found` that holds no element of the
-/// site's `wait` selector and no text of its own (a loading screen, a footer alone). A page that
-/// shows text of its own without the results, such as "no results for …", is an empty result.
+/// site's `wait` selector and no text of its own (a blank page, a footer alone). A page that
+/// shows text of its own without the results, such as "no results for …", is an empty result,
+/// and so is a loading screen that shows any text of its own.
 pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refusal> {
     let Some(wait) = wait.filter(|_| !found) else {
         return Ok(());
     };
-    let doc = dom_query::Document::from(page.html.as_str());
+    let doc = scripted(&page.html);
     if doc.try_select(wait).is_some() {
         return Ok(());
     }

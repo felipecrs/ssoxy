@@ -37,6 +37,8 @@ rmcp = { version = "3.12.1", default-features = false, features = ["server", "ma
 schemars = "1.2.3"
 # CSS selectors over the rendered page, for site definitions; dom_smoothie's own DOM.
 dom_query = "0.30.0"
+# dom_query's parser, run as a browser with scripts on parses a page (dom_query's has them off).
+html5ever = "0.40.1"
 # Readability.js's main-content extraction, ported.
 dom_smoothie = "0.20.0"
 # HTML to Markdown, on Turndown's rules.

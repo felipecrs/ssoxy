@@ -78,6 +78,10 @@ that ID:
 | Edge Add-ons, for Edge | `jiblljakhldaophnamgbdkkalifdfgnj` |
 | Loaded unpacked (`install --unpacked`) | `mgdfnbnppokoknjioeopghebffgomfjk` |
 
+Edge also runs the Chrome Web Store's copy when the user added it from there, and `install` keeps
+that copy rather than add a second one. So where IT allows only the Edge Add-ons ID in Edge, those
+users need the Chrome Web Store ID allowed in Edge too.
+
 Each row is a policy `ssoxy-extension install` checks, with the fix it prints; it checks
 `BlockExternalExtensions` only once it adds the extension from its store. All of them are in
 Chrome's [policy list](https://chromeenterprise.google/policies/) and
@@ -89,15 +93,15 @@ Chrome's [policy list](https://chromeenterprise.google/policies/) and
 | `ExtensionInstallBlocklist` contains the extension's ID | The extension can't load | Remove it |
 | `BlockExternalExtensions` is `true` | Once the extension is listed, the browser ignores the entry `install` writes, so it doesn't add the extension | Add it from its store page, which `install` prints, or have IT force-install it |
 | `ExtensionAllowedTypes`, or `allowed_types` in the `*` entry of `ExtensionSettings`, which wins over it, leaves out `extension` | No extension loads | Add `extension` |
-| `blocked_permissions` in the `ExtensionSettings` entry for the extension or for its store's update URL, or else for `*`, has `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting` or `tabGroups` | The extension can't load | Give the extension an entry of its own without them, with `"installation_mode": "allowed"`, since it otherwise takes `*`'s. The update URL's entry adds to that one, so take them off there |
+| `blocked_permissions` in the `ExtensionSettings` entry for the extension or for its store's update URL, or else for `*`, has `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting` or `tabGroups` | The extension can't load | When the `*` entry blocks them, give the extension an entry of its own without them, with `"installation_mode": "allowed"`, since it otherwise takes `*`'s. Otherwise take them off the entry that lists them: the extension's own or the update URL's, which add up |
 | `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so `install --unpacked` doesn't work | `ExtensionDeveloperModeSettings` = `0` |
 | `NativeMessagingBlocklist` contains `*` or `io.github.felipecrs.ssoxy` | The extension can't reach ssoxy | Add `io.github.felipecrs.ssoxy` to `NativeMessagingAllowlist` |
 | `NativeMessagingUserLevelHosts` is `false` | Your own registration is ignored | Register the host machine-wide ([below](#a-machine-wide-native-messaging-host)) |
 | `ExtensionSettings` lists the site under `runtime_blocked_hosts` | The extension can't read that site's cookies | Add the site to `runtime_allowed_hosts` in the extension's entry. When the `*` entry blocks it, give the extension an entry of its own ([below](#a-site-under-runtime_blocked_hosts)) |
 
-A permission an entry also lists under `allowed_permissions` isn't blocked by that entry. When the
-extension's own entry blocks permissions or sites, change that entry and keep its installation mode,
-which may force-install the extension: `"allowed"` would end the force install.
+A permission an entry also lists under `allowed_permissions` isn't blocked by that entry. Where a
+fix changes the extension's own entry, keep its installation mode, which may force-install the
+extension: `"allowed"` would end the force install.
 
 The examples below allow the unpacked extension. For the store's, use its ID instead and leave out
 `ExtensionDeveloperModeSettings`.

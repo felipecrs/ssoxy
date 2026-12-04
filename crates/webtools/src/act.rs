@@ -70,9 +70,7 @@ impl Acts for Browser {
         // Held until the action ends, so the idle close leaves ssoxy's own profile running.
         let permit = self.tabs.clone().acquire_owned().await?;
         let mux = self.mux(via).await?;
-        let mut tab = CdpTab::open(mux, via, scope, self.paced.clone(), permit).await?;
-        tab.challenge.extend(challenge);
-        Ok(tab)
+        CdpTab::open(mux, via, scope, self.paced.clone(), permit, challenge).await
     }
 
     async fn close_tab(&self, tab: CdpTab, hand_over: bool) {
@@ -150,6 +148,7 @@ impl CdpTab {
         scope: Scope,
         paced: Arc<Mutex<HashMap<String, Instant>>>,
         permit: OwnedSemaphorePermit,
+        challenge: Vec<String>,
     ) -> Result<CdpTab> {
         // Never isolated: an action acts in the user's session, on its own origins.
         let own = Tab::open(mux.clone(), via, false).await?;
@@ -172,7 +171,10 @@ impl CdpTab {
             own,
             paced,
             frame: None,
-            challenge: vec![guard::CHALLENGE.to_owned()],
+            challenge: [guard::CHALLENGE.to_owned()]
+                .into_iter()
+                .chain(challenge)
+                .collect(),
             _permit: permit,
         })
     }
@@ -787,12 +789,18 @@ mod tests {
                 document.body.insertAdjacentHTML('beforeend', '<div id=checkout>Checkout</div>'))">Get</button>"#
                 .into(),
             // A store whose "Get" opens its checkout in a dialog, as a frame of its own.
-            "/shop" => r#"<button id="get" onclick="document.body.insertAdjacentHTML('beforeend',
-                '<section role=dialog><iframe src=/checkout?offers=x></iframe></section>')">Get</button>"#
-                .into(),
-            "/checkout" => r#"<p>This is free.</p>
-                <button onclick="this.textContent='Added'">Add to library</button>"#
-                .into(),
+            "/shop" | "/shop-talon" => format!(
+                r#"<button id="get" onclick="document.body.insertAdjacentHTML('beforeend',
+                '<section role=dialog><iframe src=/checkout{}?offers=x></iframe></section>')">Get</button>"#,
+                &path[5..]
+            ),
+            // The site's own security check, hidden until it asks: shown on `-talon`.
+            "/checkout" | "/checkout-talon" => format!(
+                r#"<p>This is free.</p>
+                <button onclick="this.textContent='Added'">Add to library</button>
+                <div id="talon_error_container_lab" style="display: {}">Please complete a security check</div>"#,
+                if path.ends_with("-talon") { "block" } else { "none" }
+            ),
             "/fake" => r#"<p>real</p><script>
                 Object.defineProperty(Element.prototype, 'outerHTML', {get() { return '<html>fake</html>' }});
                 document.querySelectorAll = () => [];</script>"#
@@ -816,9 +824,9 @@ mod tests {
                     let path = req.split(' ').nth(1).unwrap_or("/").to_owned();
                     // The checkout's page takes a while: its frame shows about:blank till then.
                     let path = match path.split_once('?') {
-                        Some(("/checkout", _)) => {
+                        Some((p, _)) if p.starts_with("/checkout") => {
                             tokio::time::sleep(Duration::from_secs(2)).await;
-                            "/checkout".to_owned()
+                            p.to_owned()
                         }
                         _ => path,
                     };
@@ -890,6 +898,7 @@ mod tests {
             scope,
             Default::default(),
             permit,
+            vec![],
         )
         .await
         .unwrap();
@@ -1164,9 +1173,16 @@ mod tests {
             .await
             .unwrap();
         let scope = Scope::new(["127.0.0.1".to_owned()]);
-        let mut tab = CdpTab::open(mux.clone(), Via::User, scope, Default::default(), permit)
-            .await
-            .unwrap();
+        let mut tab = CdpTab::open(
+            mux.clone(),
+            Via::User,
+            scope,
+            Default::default(),
+            permit,
+            vec![],
+        )
+        .await
+        .unwrap();
         let store = Url::parse("http://127.0.0.1:18853/raf").unwrap();
         tab.goto(&store).await.unwrap();
         let (get, origins) = (target("#get"), [store.clone()]);
@@ -1193,7 +1209,8 @@ mod tests {
     /// A recipe that enters a checkout frame as soon as its dialog shows, while the frame still
     /// shows its initial about:blank: the frame's page takes 2 s, as Epic's checkout did on the
     /// owner's run. The step waits for that page, and the run adds the game, in a real headless
-    /// Chrome on a throwaway profile.
+    /// Chrome on a throwaway profile. The checkout keeps the site's own security check hidden,
+    /// which counts only once it shows: the recipe's `challenge` reaches the browser's read.
     #[tokio::test(flavor = "multi_thread")]
     async fn enters_a_frame_before_its_page_loads() {
         if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
@@ -1204,56 +1221,64 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let exe = ssoxy_cdp::executable(BrowserKind::Chrome).unwrap();
         let mux = Arc::new(Mux::launch(&exe, profile.path(), &["--headless"]).unwrap());
-        let permit = Arc::new(tokio::sync::Semaphore::new(1))
-            .acquire_owned()
-            .await
-            .unwrap();
-        let scope = Scope::new(["127.0.0.1".to_owned()]);
-        let mut tab = CdpTab::open(
-            mux.clone(),
-            Via::Dedicated,
-            scope,
-            Default::default(),
-            permit,
-        )
-        .await
-        .unwrap();
         let frame = "[role=dialog] iframe[src*='/checkout']";
         let add = json!({ "css": "button", "text": "add to library" });
-        let recipe: crate::actions::recipe::Action = serde_json::from_value(json!({
-            "title": "Claim",
-            "effect": "Adds the game",
-            "origins": ["http://127.0.0.1:18854"],
-            "steps": [
-                { "goto": "http://127.0.0.1:18854/shop" },
-                { "click": { "css": "#get" } },
-                { "wait": frame },
-                { "frame": frame },
-                { "wait": add },
-                { "click": add },
-                { "expect": { "shown": { "css": "button", "text": "added" } } },
-            ],
-        }))
-        .unwrap();
-        let params = Default::default();
-        let job = crate::actions::Job {
-            site: "lab",
-            name: "Lab",
-            action: "claim",
-            recipe: &recipe,
-            params: &params,
-            confirmed: crate::actions::log::Confirmed::Form,
-            host: None,
-            built_in: false,
-            login: None,
-        };
-        let item = crate::actions::list::Item::once(&recipe);
-        let done = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(())).await;
-        assert!(
-            matches!(done, crate::actions::run::Outcome::Done { .. }),
-            "{done:?}"
-        );
-        tab.close(false).await;
+        for (shop, shown) in [("/shop", false), ("/shop-talon", true)] {
+            let recipe: crate::actions::recipe::Action = serde_json::from_value(json!({
+                "title": "Claim",
+                "effect": "Adds the game",
+                "origins": ["http://127.0.0.1:18854"],
+                "challenge": ["[id^=talon_error_container]"],
+                "steps": [
+                    { "goto": format!("http://127.0.0.1:18854{shop}") },
+                    { "click": { "css": "#get" } },
+                    { "wait": frame },
+                    { "frame": frame },
+                    { "wait": add },
+                    { "click": add },
+                    { "expect": { "shown": { "css": "button", "text": "added" } } },
+                ],
+            }))
+            .unwrap();
+            let permit = Arc::new(tokio::sync::Semaphore::new(1))
+                .acquire_owned()
+                .await
+                .unwrap();
+            let scope = Scope::new(["127.0.0.1".to_owned()]);
+            let mut tab = CdpTab::open(
+                mux.clone(),
+                Via::Dedicated,
+                scope,
+                Default::default(),
+                permit,
+                recipe.challenge.clone(),
+            )
+            .await
+            .unwrap();
+            let params = Default::default();
+            let job = crate::actions::Job {
+                site: "lab",
+                name: "Lab",
+                action: "claim",
+                recipe: &recipe,
+                params: &params,
+                confirmed: crate::actions::log::Confirmed::Form,
+                host: None,
+                built_in: false,
+                login: None,
+            };
+            let item = crate::actions::list::Item::once(&recipe);
+            let out = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(())).await;
+            use crate::actions::run::Outcome;
+            match shown {
+                false => assert!(matches!(out, Outcome::Done { .. }), "{out:?}"),
+                true => assert!(
+                    matches!(&out, Outcome::NeedsYou { cause: Some(c), .. } if c.contains("talon_error_container")),
+                    "{out:?}"
+                ),
+            }
+            tab.close(false).await;
+        }
         mux.close(Duration::from_secs(5)).await;
     }
 
