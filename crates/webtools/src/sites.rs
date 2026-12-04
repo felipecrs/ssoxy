@@ -766,6 +766,9 @@ impl Site {
                  such as \"/goto\" (leave `session_paths` out for every path)"
             );
         }
+        if self.paging.as_ref().is_some_and(|p| p.step == 0) {
+            bail!("`paging.step` must be more than 0, or every page past the first is the same");
+        }
         if self.scroll > browser::SCROLLS {
             bail!("`scroll` is at most {} screens", browser::SCROLLS);
         }
@@ -1737,6 +1740,10 @@ mod tests {
             r#"{{{base}, "items": {{"schema": "Product"}}, "page": {{"heading": "h1["}}}}"#
         ));
         assert!(e.contains("field `heading`") && e.contains("h1["), "{e}");
+        let e = bad(&format!(
+            r#"{{{base}, "items": "li", "paging": {{"param": "p", "step": 0}}}}"#
+        ));
+        assert!(e.contains("`paging.step` must be more than 0"), "{e}");
     }
 
     #[test]
