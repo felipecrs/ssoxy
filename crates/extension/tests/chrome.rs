@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use ssoxy_cdp as cdp;
 use ssoxy_core::{config::BrowserKind, testkit as common};
 use ssoxy_extension::EXTENSION_ID;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::mem::DropGuard;
 use std::net::TcpListener;
@@ -70,18 +71,24 @@ fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
     (profile, manifest, extension)
 }
 
+type Shared<T> = Arc<Mutex<T>>;
+
 /// A lab on 127.0.0.1 (the site the extension may read) and localhost (one it may not), which
 /// records each request as "host path". `/redir?to=` redirects; `/landing` beacons back every
-/// 100 ms while it is open; `/login` sends itself to localhost after a second; anything else is
-/// a plain page.
-fn lab() -> (u16, Arc<Mutex<Vec<String>>>) {
+/// 100 ms while it is open; `/wait?<key>` answers once the test puts `key` in the returned set;
+/// `/login` sends itself to localhost once `/wait?away` answers; `/trap` does the same on
+/// `/wait?trap`, and links to `/wait?snapshot`; anything else is a plain page.
+fn lab() -> (u16, Shared<Vec<String>>, Shared<HashSet<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
+    let open = Arc::new(Mutex::new(HashSet::new()));
+    let gates = open.clone();
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
             let log = log.clone();
+            let gates = gates.clone();
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(conn.try_clone().unwrap());
                 let mut first = String::new();
@@ -106,8 +113,18 @@ fn lab() -> (u16, Arc<Mutex<Vec<String>>>) {
                         return;
                     }
                     "/landing" => "<main>landing</main><script>setInterval(() => fetch('/beacon'), 100)</script>".to_owned(),
+                    "/wait" => {
+                        let key = path.split_once('?').map_or("", |(_, k)| k);
+                        while !gates.lock().unwrap().contains(key) {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        "ok".to_owned()
+                    }
                     "/login" => format!(
-                        "<main>sign in</main><script>setTimeout(() => location = 'http://localhost:{port}/elsewhere', 1000)</script>"
+                        "<main>sign in</main><script>fetch('/wait?away').then(() => location = 'http://localhost:{port}/elsewhere')</script>"
+                    ),
+                    "/trap" => format!(
+                        "<main>trap</main><a href='/wait?snapshot'>more</a><script>fetch('/wait?trap').then(() => location = 'http://localhost:{port}/elsewhere')</script>"
                     ),
                     _ => "<main>page</main>".to_owned(),
                 };
@@ -119,7 +136,16 @@ fn lab() -> (u16, Arc<Mutex<Vec<String>>>) {
             });
         }
     });
-    (port, seen)
+    (port, seen, open)
+}
+
+/// Waits up to 10 s for `done`.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn text(b: &[u8]) -> String {
@@ -267,6 +293,17 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
             .filter(|t| t["type"] == "page")
             .count()
     };
+    // Whether a page's address starts with `prefix`: where its navigation landed.
+    let on = |browser: &mut cdp::Browser, prefix: &str| {
+        browser
+            .session
+            .call("Target.getTargets", json!({}), wait)
+            .unwrap()["targetInfos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["type"] == "page" && t["url"].as_str().unwrap().starts_with(prefix))
+    };
     let before = pages(&mut browser);
     let echo_url = url::Url::parse(&target).unwrap().join("/echo").unwrap();
     let page = ssoxy_extension::read_page(&echo_url, &json!({ "ready": "body" }))
@@ -282,7 +319,7 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
 
     // A redirect to a site the extension may not see closes the tab as soon as it gets there,
     // unread: the target got the navigation and at most the first of its page's requests.
-    let (port, seen) = lab();
+    let (port, seen, open) = lab();
     let from = |path: &str| url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
     let scope = json!(["127.0.0.1"]);
     let started = Instant::now();
@@ -317,7 +354,10 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let read = json!({ "keep": true, "stop": ["/login"], "ready": "main", "scope": scope });
     let page = ssoxy_extension::read_page(&login, &read).unwrap();
     let tab = page["tab"].as_i64().expect("kept");
-    std::thread::sleep(Duration::from_secs(3));
+    open.lock().unwrap().insert("away".to_owned());
+    until("the kept tab never got to localhost", || {
+        on(&mut browser, "http://localhost:")
+    });
     let busy =
         ssoxy_extension::read_page(&login, &json!({ "tab": tab, "op": "check", "marks": [] }));
     let e = format!("{:#}", busy.unwrap_err());
@@ -329,6 +369,30 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(pages(&mut browser), before);
+
+    // A tab that leaves the scope while its page is being read is not kept, though what was read
+    // shows the page from before: the page goes elsewhere while the read waits on its link.
+    let read =
+        json!({ "keep": true, "stop": ["/trap"], "ready": "main", "linked": "a", "scope": scope });
+    let reading = {
+        let trap = from("/trap");
+        std::thread::spawn(move || ssoxy_extension::read_page(&trap, &read))
+    };
+    let held = || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|r| r == "127.0.0.1 /wait?snapshot")
+    };
+    until("the read never fetched the link", held);
+    open.lock().unwrap().insert("trap".to_owned());
+    until("the guard never closed the tab", || {
+        pages(&mut browser) == before
+    });
+    open.lock().unwrap().insert("snapshot".to_owned());
+    let page = reading.join().unwrap().unwrap();
+    assert_eq!(page["escaped"], true, "{page}");
+    assert!(page.get("tab").is_none(), "kept: {page}");
 
     // A site the user did not allow: no tab, and the error says how to allow it.
     let other = url::Url::parse("http://localhost:9/").unwrap();

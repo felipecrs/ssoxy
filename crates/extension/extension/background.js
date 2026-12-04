@@ -130,7 +130,7 @@ async function readPage(url, read) {
   try {
     watch.look(tab);
     const page = await read_(tab.id, read, true, watch);
-    if (read.keep && !page.escaped && atStop(read.stop ?? [], new URL(page.url).pathname)) {
+    if (read.keep && !page.escaped && !watch.escaped && atStop(read.stop ?? [], new URL(page.url).pathname)) {
       keepTab(tab.id);
       page.tab = tab.id;
       keep = true;
@@ -195,11 +195,15 @@ async function read_(tabId, read, wait, watch) {
     }
     watch.look(await chrome.tabs.get(tabId));
     if (watch.escaped) return escaped();
+    const page = await run(tabId, snapshot, [read.linked ?? null]);
+    // The tab may have left the scope while the snapshot ran: the guard closed it then, and the
+    // snapshot shows the page from before.
+    watch.look(await chrome.tabs.get(tabId));
+    return escaped() || page;
   } catch (e) {
     if (watch.escaped) return escaped();
     throw e;
   }
-  return await run(tabId, snapshot, [read.linked ?? null]);
 }
 
 chrome.tabs.onRemoved.addListener((id) => chrome.alarms.clear(KEEP + id));
