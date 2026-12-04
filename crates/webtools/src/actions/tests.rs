@@ -523,9 +523,15 @@ fn the_guards_read_the_saved_pages() {
         guard::check(&claim("luna"), &elsewhere),
         Some(Halt::Offsite)
     );
-    // A frame before its page commits, or one its page writes, takes the page's origin.
-    for local in ["about:blank", "about:srcdoc"] {
-        assert_eq!(guard::check(&claim("luna"), &snap(local, "")), None);
+    // A tab or frame left at about:blank is off the origins: the `frame` step waits for its
+    // page instead. A recipe with a sign-in mark doesn't read it as a sign-in.
+    for id in ["epic", "gog", "luna"] {
+        let blank = snap("about:blank", "");
+        assert_eq!(
+            guard::check(&claim(id), &blank),
+            Some(Halt::Offsite),
+            "{id}"
+        );
     }
     let login = snap(
         "https://www.epicgames.com/id/login?redirect=x",
@@ -566,6 +572,8 @@ struct FakeTab {
     /// What the browser saw rendered of the captcha selectors, on every document read: `None`
     /// reads as a page without a browser to judge it.
     challenges: Option<Vec<String>>,
+    /// How many reads of a frame just entered still show its initial about:blank.
+    blank_reads: usize,
 }
 
 impl FakeTab {
@@ -584,6 +592,7 @@ impl FakeTab {
             clicks: vec![],
             paced: Default::default(),
             challenges: None,
+            blank_reads: 0,
         }
     }
 
@@ -660,6 +669,13 @@ impl Tab for FakeTab {
     }
     async fn read(&mut self) -> Result<Snapshot> {
         let top = self.top();
+        if self.frame.is_some() && self.blank_reads > 0 {
+            self.blank_reads -= 1;
+            return Ok(Snapshot {
+                top: Some(Box::new(top)),
+                ..snap("about:blank", "")
+            });
+        }
         Ok(match &self.frame {
             Some((u, h)) => Snapshot {
                 top: Some(Box::new(top)),
@@ -996,6 +1012,17 @@ async fn epic_clicks_nothing_in_a_checkout_that_asks_to_pay() {
         other => panic!("{other:?}"),
     }
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
+}
+
+/// The checkout frame shows its initial about:blank for a while after the dialog opens, as it
+/// did on the owner's run: the `frame` step waits for its page.
+#[tokio::test(start_paused = true)]
+async fn epic_waits_for_the_checkout_frame_to_load() {
+    let mut tab = epic_tab();
+    tab.blank_reads = 3;
+    let out = run_epic(&mut tab).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert_eq!(tab.blank_reads, 0);
 }
 
 /// Talon's security check, shown: the user's to answer, nothing clicked.
