@@ -141,8 +141,10 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
         #[cfg(unix)]
         own: false,
     };
-    // The `mcp` bridge reaches the remote server with the site's own Host and Origin, so what it
-    // answers names the site already.
+    // The `mcp` bridge hands the host ssoxy's own sign-in page, which must stay on ssoxy's local
+    // address: rewritten, it would be the site's, a dead link that sends the page's secret id to
+    // the site. The rest of what the bridge passes on names the site already, since it reaches the
+    // remote server with the site's own Host and Origin.
     if args.bridge || args.no_rewrite {
         return relay;
     }

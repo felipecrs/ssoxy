@@ -334,10 +334,14 @@ fn says_to_log_in_when_logged_out() {
         let page = error["data"]["elicitations"][0]["url"]
             .as_str()
             .unwrap_or_default();
+        // On the proxy's local address: a rewrite would make it the site's, dead.
+        let origin = page.split("/.ssoxy/sign-in?id=").next().unwrap_or_default();
         assert_eq!(error["code"], -32042, "{list}");
         assert!(
             message.starts_with(&format!("ssoxy: Sign in to {}", mcp.origin()))
                 && page.contains("/.ssoxy/sign-in?id=")
+                && origin.starts_with("http://127.0.0.1:")
+                && origin != mcp.origin()
                 && message.ends_with(page),
             "{list}"
         );
