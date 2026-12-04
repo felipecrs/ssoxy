@@ -259,9 +259,12 @@ A site file looks like this:
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
 come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`,
-`availability`, `seller`, `rating`, `reviews`, `sold`, `shipping`, `installments` and
-`sponsored`; `cashback` reads `program` and `rate` per row and `store` from `page`. A price of 0
-is no price: an unavailable listing shows that, so the product comes without one.
+`availability`, `seller`, `brand`, `rating`, `reviews`, `sold`, `shipping`, `installments`,
+`sponsored` and `id`; `cashback` reads `program` and `rate` per row and `store` from `page`. A
+price of 0 is no price: an unavailable listing shows that, so the product comes without one. `id`
+is the store's own id for a listing, which the results leave out: products with the same `id` (or
+else URL) are one, and an ad for a listing the results also show on their own becomes that
+listing, unsponsored, where the ad was.
 
 A `price` or `original_price` text may hold more than one amount: the first one wins, read next to
 its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). With a number
@@ -284,6 +287,7 @@ value wins.
 | `words`, `leaves` | Join separate elements' text with spaces; only elements with no children. |
 | `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. For an encoded target, an object: `{ "param": "u", "decode": "base64", "skip": 2 }` drops two characters, then decodes base64url. |
 | `strip_query` | For URLs: drop the query, such as tracking parameters. |
+| `prefix` | Text put before the value once `matches` has cut it, such as a site's address before an id. |
 
 ssoxy checks the file when it starts: an unknown key, a bad selector (also inside a template's
 braces), a bad regular expression or an empty mark is an error that names the site.

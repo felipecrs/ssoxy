@@ -260,6 +260,8 @@ pub struct Rule {
     /// URLs: drop the query, which only tracks the click.
     #[serde(default)]
     strip_query: bool,
+    /// Text to put before the value, once `matches` has cut it: a site's address before an id.
+    prefix: Option<String>,
 }
 
 /// Where a redirect link carries its target: the query parameter `param`, whose value is the
@@ -1122,7 +1124,7 @@ impl Rule {
             }
             None => s,
         };
-        (!s.is_empty()).then_some(s)
+        (!s.is_empty()).then(|| self.prefix.clone().unwrap_or_default() + &s)
     }
 }
 
