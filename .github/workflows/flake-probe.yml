@@ -6,15 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  sh-probe:
-    timeout-minutes: 30
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: ls -l /bin/sh /private/var/select/sh || true; /bin/sh --version | head -1
-      - run: python3 .github/probe/sh-loop-ctrl-c.py 40
   probe:
-    if: false
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -46,4 +38,3 @@ jobs:
             fi
           done
           echo "E2E FAILS $fails of 15"
-          sort "$RUNNER_TEMP/fg-after.txt" | uniq -c
