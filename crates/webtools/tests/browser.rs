@@ -31,7 +31,7 @@ struct Lab {
 
 impl Lab {
     /// `/set` sets `secret=<host>`, `/echo` shows the request's cookies, `/redir?to=` redirects,
-    /// and `/slow` never answers.
+    /// `/slow` never answers, and `/flip` is a captcha (by its HTML) that moves on by itself.
     fn start() -> Lab {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -52,6 +52,12 @@ impl Lab {
 
     fn url(&self, host: &str, path: &str) -> Url {
         Url::parse(&format!("http://{host}:{}{path}", self.port)).unwrap()
+    }
+
+    /// How many requests for exactly `path` reached the lab, on any host.
+    fn served(seen: &Seen, path: &str) -> usize {
+        let seen = seen.lock().unwrap();
+        seen.iter().filter(|(_, p, _)| p == path).count()
     }
 
     /// The cookies `host` was sent on `path`, request by request.
@@ -118,6 +124,13 @@ fn answer(mut conn: TcpStream, seen: &Seen, slow_closed: &AtomicUsize) {
                 "HTTP/1.1 302 Found\r\nLocation: {to}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
             )
         }
+        // A check that passes on its own: the first answer reloads in 4 s, the next is the page.
+        "/flip" if Lab::served(seen, "/flip") == 1 => page(
+            "",
+            "<title>check</title><meta http-equiv=\"refresh\" content=\"4\">\
+             <form id=\"challenge-form\">Checking your browser</form>",
+        ),
+        "/flip" => page("", "<title>flip</title><main>past the check</main>"),
         "/slow" => {
             // Wait for the browser to give up on the request: it hangs up.
             let _ = conn.set_read_timeout(Some(Duration::from_secs(60)));
@@ -330,8 +343,24 @@ async fn the_session_stays_on_its_hosts() {
         &["127.0.0.1".to_owned()],
     )
     .showing_challenges(true);
+    // A captcha the HTML tells, held in the user's tab, that passes: its looks (the real look
+    // script) see it go, and the same tab is read.
+    let flip = lab.url("127.0.0.1", "/flip");
+    let start = Instant::now();
+    let got = web
+        .fetch(flip.as_str(), Extract::Page, 0, 1000)
+        .await
+        .unwrap();
+    assert!(got.content.contains("past the check"), "{}", got.content);
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(Lab::served(&lab.seen, "/flip"), 2);
+
     // The user closes the captcha's tab once it shows: served, then past the first look.
-    let before = lab.sent("127.0.0.1", "/captcha").len();
+    let before = Lab::served(&lab.seen, "/captcha");
     let seen = lab.seen.clone();
     let file = std::fs::read_to_string(&port_file).unwrap();
     let (port, path) = file.split_once('\n').unwrap();
@@ -341,11 +370,7 @@ async fn the_session_stays_on_its_hosts() {
             .unwrap();
     let closer = tokio::spawn(async move {
         let start = Instant::now();
-        let served = || {
-            let seen = seen.lock().unwrap();
-            seen.iter().filter(|(_, p, _)| p == "/captcha").count()
-        };
-        while served() == before {
+        while Lab::served(&seen, "/captcha") == before {
             assert!(
                 start.elapsed() < Duration::from_secs(30),
                 "/captcha never served"

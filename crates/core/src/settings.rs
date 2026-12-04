@@ -112,9 +112,10 @@ pub struct Webtools {
     /// in your running browser, or with your cookies copied into ssoxy's profile. `www.example.com`
     /// or `*.example.com`. Any other page loads in a private browser context, with no cookies (in
     /// your browser with `--devtools running`). `*` lets every host load with your session and
-    /// turns that private context off. Hosts are written in lowercase, without a trailing dot,
-    /// and never a public suffix alone (`*.com`, `*.com.br`): ssoxy-webtools refuses a config
-    /// with such an entry.
+    /// turns that private context off. Hosts are written as a URL carries them: lowercase ASCII
+    /// letters, digits, hyphens, underscores and dots (`xn--` for other scripts), without a
+    /// trailing dot, and never a public suffix alone (`*.com`, `*.com.br`): ssoxy-webtools
+    /// refuses a config with any other entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
 }
