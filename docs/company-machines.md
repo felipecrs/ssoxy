@@ -89,11 +89,11 @@ Chrome's [policy list](https://chromeenterprise.google/policies/) and
 | `ExtensionInstallBlocklist` contains the extension's ID | The extension can't load | Remove it |
 | `BlockExternalExtensions` is `true` | Once the extension is listed, the browser ignores the entry `install` writes, so it doesn't add the extension | Add it from its store page, which `install` prints, or have IT force-install it |
 | `ExtensionAllowedTypes`, or `allowed_types` in the `*` entry of `ExtensionSettings`, which wins over it, leaves out `extension` | No extension loads | Add `extension` |
-| `blocked_permissions` in the `ExtensionSettings` entry for the extension or for its store's update URL, or else for `*`, has `cookies`, `nativeMessaging`, `activeTab` or `alarms` | The extension can't load | Give the extension an entry of its own without them. The update URL's entry adds to that one, so take them off there |
+| `blocked_permissions` in the `ExtensionSettings` entry for the extension or for its store's update URL, or else for `*`, has `cookies`, `nativeMessaging`, `activeTab`, `alarms` or `scripting` | The extension can't load | Give the extension an entry of its own without them, with `"installation_mode": "allowed"`, since it otherwise takes `*`'s. The update URL's entry adds to that one, so take them off there |
 | `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so `install --unpacked` doesn't work | `ExtensionDeveloperModeSettings` = `0` |
 | `NativeMessagingBlocklist` contains `*` or `io.github.felipecrs.ssoxy` | The extension can't reach ssoxy | Add `io.github.felipecrs.ssoxy` to `NativeMessagingAllowlist` |
 | `NativeMessagingUserLevelHosts` is `false` | Your own registration is ignored | Register the host machine-wide ([below](#a-machine-wide-native-messaging-host)) |
-| `ExtensionSettings` lists the site under `runtime_blocked_hosts` | The extension can't read that site's cookies | Add the site to `runtime_allowed_hosts` in an entry for the extension |
+| `ExtensionSettings` lists the site under `runtime_blocked_hosts` | The extension can't read that site's cookies | Add the site to `runtime_allowed_hosts` in an entry for the extension, with `"installation_mode": "allowed"` |
 
 The examples below allow the unpacked extension. For the store's, use its ID instead and leave out
 `ExtensionDeveloperModeSettings`.
@@ -140,12 +140,16 @@ Linux, merged into the JSON file IT already keeps in `/etc/opt/chrome/policies/m
 ```
 
 A site under `runtime_blocked_hosts` needs an `ExtensionSettings` entry of the extension's own. It
-replaces what the `*` entry says about hosts:
+replaces what the `*` entry says about hosts, but takes the `*` entry's installation mode, and the
+browser reads that before an entry for the store's update URL
+([below](#when-extensions-are-blocked-by-default)). So where extensions are blocked by default, it
+needs `"installation_mode": "allowed"` too:
 
 ```json
 {
   "ExtensionSettings": {
     "mgdfnbnppokoknjioeopghebffgomfjk": {
+      "installation_mode": "allowed",
       "runtime_allowed_hosts": ["*://*.example.com"]
     }
   }
@@ -201,6 +205,10 @@ The extension from the store gets past the block once IT allows its store ID
   and `update_url:https://edge.microsoft.com/extensionwebstorebase/v1/crx` for Edge Add-ons.
   Chromium checks it after the extension's own entry and before `*`
   ([`GetConfiguredInstallationMode`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/chrome/browser/extensions/extension_management.cc#L224-L239)).
+  An entry of the extension's own, even one for `runtime_allowed_hosts` alone, takes the `*`
+  entry's installation mode and hides this one
+  ([`AccessById`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/chrome/browser/extensions/extension_management.cc#L1104-L1112)),
+  so give such an entry `"installation_mode": "allowed"` too.
 - On `ExtensionInstallForcelist`, with the store's update URL, which installs it for every user
   without `install`. For an extension from the store, this works on any managed machine
   ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallForcelist),
