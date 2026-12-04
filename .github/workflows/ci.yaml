@@ -47,14 +47,12 @@ jobs:
       # master 8. It also pushed Linux's out of the cache.
       - if: runner.os != 'Windows'
         uses: jdx/mr-boxington-action@v1
-      # x64 Windows caches only the dependencies' build output and the registry, about 1 GB, and
-      # builds the workspace crates every time. Saved by pushes to master only, as the action's
-      # README suggests (https://github.com/Swatinem/rust-cache#example-usage); a pull request
-      # restores master's. After mise, since the key includes the installed rustc versions: the
-      # runner image's own Rust counts too, so a new image misses once, until master saves again.
-      # Windows ARM64 builds cold: with its dependencies cached it still spent 5.5 minutes compiling
-      # the workspace crates alone, and the job took as long as without the cache.
-      - if: runner.os == 'Windows' && runner.arch == 'X64'
+      # Windows caches only the dependencies' build output and the registry, about 1 GB for x64 and
+      # 0.8 for ARM64, and builds the workspace crates every time. Saved by pushes to master only, as
+      # the action's README suggests (https://github.com/Swatinem/rust-cache#example-usage); a pull
+      # request restores master's. After mise, since the key includes the installed rustc versions:
+      # the runner image's own Rust counts too, so a new image misses once, until master saves again.
+      - if: runner.os == 'Windows'
         uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
