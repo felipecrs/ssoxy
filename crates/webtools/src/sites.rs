@@ -503,6 +503,10 @@ impl Sites {
             .unwrap_or_default();
         marks.check_marks()?;
         for s in &sites {
+            // Checked first: the errors below name the site by it.
+            if s.id.chars().any(char::is_control) {
+                bail!("a site's `id` has a control character: {:?}", s.id);
+            }
             s.check().with_context(|| format!("site `{}`", s.id))?;
         }
         Ok(Sites(sites, marks))
@@ -691,23 +695,27 @@ impl Site {
             (None, None, None) => bail!("give `kind`, `url` and `items`, or `actions`"),
             _ => bail!("`kind`, `url` and `items` go together"),
         }
-        for (key, text) in [("id", &self.id), ("name", &self.name)] {
-            if text.chars().any(char::is_control) {
-                bail!("`{key}` has a control character: {text:?}");
-            }
+        if self.name.chars().any(char::is_control) {
+            bail!("`name` has a control character: {:?}", self.name);
         }
+        let paths = || self.redirects.iter().chain(&self.session_paths);
         // RFC 3986's path characters, as a URL carries them.
         let path = |p: &str| {
             p.starts_with('/')
-                && !p.split('/').all(str::is_empty)
                 && (p.chars())
                     .all(|c| c.is_ascii_alphanumeric() || "-._~!$&'()*+,;=:@/%".contains(c))
         };
-        if let Some(p) = (self.redirects.iter())
-            .chain(&self.session_paths)
-            .find(|p| !path(p))
-        {
-            bail!("`redirects` and `session_paths` are URL paths, such as \"/goto\", not {p:?}");
+        if let Some(p) = paths().find(|p| !path(p)) {
+            bail!(
+                "`redirects` and `session_paths` are URL paths: a leading \"/\", then ASCII \
+                 letters, digits, `-._~!$&'()*+,;=:@/` or %-escapes, not {p:?}"
+            );
+        }
+        if let Some(p) = paths().find(|p| p.split('/').all(str::is_empty)) {
+            bail!(
+                "{p:?} is the whole site: `redirects` and `session_paths` list paths below it, \
+                 such as \"/goto\" (leave `session_paths` out for every path)"
+            );
         }
         if self.scroll > browser::SCROLLS {
             bail!("`scroll` is at most {} screens", browser::SCROLLS);
@@ -1397,9 +1405,10 @@ mod tests {
             r#""session_paths": ["/a b"]"#.into(),
             r#""session_paths": ["/a\tb"]"#.into(),
             r#""session_paths": ["search"]"#.into(),
+            format!(r#""session": [".t.example{erase}"]"#),
         ] {
             let e = format!("{:#}", with(&field).err().unwrap());
-            assert!(!e.contains('\u{1b}'), "{field}: {e}");
+            assert!(!e.chars().any(char::is_control), "{field}: {e}");
         }
         let named = |id: &str, name: &str| {
             Sites::parse(&format!(
@@ -1407,8 +1416,19 @@ mod tests {
                     "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#
             ))
         };
-        assert!(named(&format!("t{erase}"), "T").is_err());
-        assert!(named("t", &format!("T{erase}")).is_err());
+        for (id, name) in [
+            (format!("t{erase}"), "T".into()),
+            ("t".into(), format!("T{erase}")),
+        ] {
+            let e = format!("{:#}", named(&id, &name).err().unwrap());
+            assert!(e.contains("control character"), "{e}");
+            assert!(!e.chars().any(char::is_control), "{e}");
+        }
+        // Slashes alone are the whole site.
+        for root in [r#""session_paths": ["/"]"#, r#""redirects": ["//"]"#] {
+            let e = format!("{:#}", with(root).err().unwrap());
+            assert!(e.contains("is the whole site"), "{root}: {e}");
+        }
         // URL path characters are fine.
         with(r#""session_paths": ["/search", "/s/~a-b_c.d%20e:f@g!$&'()*+,;="]"#).unwrap();
     }
@@ -1427,7 +1447,7 @@ mod tests {
             s.hosts().collect::<Vec<_>>(),
             ["*.t.example", "auth.other.example"]
         );
-        for suffix in [r#"["*.com.br"]"#, r#"["*.github.io"]"#, r#"["co.uk"]"#] {
+        for suffix in [r#"["*.com.br"]"#, r#"["*.github.io"]"#, r#"["*.co.uk"]"#] {
             let e = format!("{:#}", with(suffix).err().unwrap());
             assert!(e.contains("public suffix"), "{suffix}: {e}");
         }

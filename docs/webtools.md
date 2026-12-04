@@ -87,7 +87,7 @@ To let more hosts use your session, list them in ssoxy's config file:
 {
   "webtools": {
     // Hosts besides the catalog's that may load with your session: exact or *.example.org,
-    // in lowercase, never a public suffix such as *.com.br.
+    // as a URL writes them, never a wildcard on a public suffix such as *.com.br.
     "allow": ["intranet.example.org", "*.example.com"],
     // The language ssoxy's own browser asks sites for. Default: the system's.
     "lang": "pt-BR"
@@ -290,8 +290,8 @@ A site file looks like this:
 | `fields` | How to read each field of a result (below). |
 | `page` | Fields of the whole page, such as the store a cashback page is about. |
 | `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |
-| `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), as a URL carries them: lowercase ASCII letters, digits, hyphens, underscores and dots (`xn--` for other scripts), without a trailing dot, never a public suffix such as `*.com.br`. Default: the `url`'s host. |
-| `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else). Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
+| `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), written as a URL writes them: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. A port, another spelling (capitals, a trailing dot) or a wildcard on an IP address or a public suffix (`*.com.br`) is refused, with the right form. Default: the `url`'s host. |
+| `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else), and slashes alone (`"/"`) are refused: leave the key out for every path. Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
 | `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), written as `session_paths` are, matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
 | `currency`, `decimal` | For a `shop`: its prices' currency (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |

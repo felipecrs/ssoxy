@@ -347,10 +347,13 @@ async fn the_session_stays_on_its_hosts() {
     // script) see it go, and the same tab is read.
     let flip = lab.url("127.0.0.1", "/flip");
     let start = Instant::now();
-    let got = web
-        .fetch(flip.as_str(), Extract::Page, 0, 1000)
-        .await
-        .unwrap();
+    let got = tokio::time::timeout(
+        Duration::from_secs(30),
+        web.fetch(flip.as_str(), Extract::Page, 0, 1000),
+    )
+    .await
+    .expect("the look never saw the check pass")
+    .unwrap();
     assert!(got.content.contains("past the check"), "{}", got.content);
     assert!(
         start.elapsed() < Duration::from_secs(20),
