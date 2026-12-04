@@ -471,12 +471,20 @@ fn security_reject<U>(
     refuse(StatusCode::FORBIDDEN, "bad_token", token_msg)
 }
 
-/// Whether `req` says it comes from a browser: its `User-Agent` starts with `Mozilla/`, as every
-/// browser's does, and as got-scraping's, which fakes one.
+/// Whether `req` carries a browser's `User-Agent`: `Mozilla/` and a browser engine,
+/// `AppleWebKit/` (Chromium's and Safari's) or `Gecko/` (Firefox's). PowerShell's `Mozilla/` and a
+/// `compatible;` bot's name none, so they count as a command's. A client that fakes a browser's
+/// (got-scraping) counts as one, though at `http://ssoxy.invalid` its `Sec-Fetch-Site` gets it a
+/// `403` first.
 fn browser_agent(req: &Request<Incoming>) -> bool {
     req.headers()
         .get(header::USER_AGENT)
-        .is_some_and(|ua| ua.as_bytes().starts_with(b"Mozilla/"))
+        .and_then(|ua| ua.to_str().ok())
+        .is_some_and(names_a_browser)
+}
+
+fn names_a_browser(ua: &str) -> bool {
+    ua.starts_with("Mozilla/") && (ua.contains("AppleWebKit/") || ua.contains("Gecko/"))
 }
 
 /// The URL the client addresses ssoxy by, from the request's `authority`: ssoxy's own
@@ -493,7 +501,8 @@ fn base_of<U>(state: &State<U>, authority: &str) -> Option<String> {
 }
 
 /// Whether `req` is an `http://` request through {proxy} to any host but ssoxy's own names (on any
-/// port): the site's own `http://` URL, or another host. It carries the token, so no web page sent it.
+/// port): the site's own `http://` URL, or another host. It carries the token, so no web page sent
+/// it.
 fn passes_by<U>(state: &State<U>, req: &Request<Incoming>) -> bool {
     req.uri().scheme() == Some(&hyper::http::uri::Scheme::HTTP)
         && req.uri().authority().is_some_and(|a| {
@@ -720,9 +729,11 @@ async fn handle<U: Upstream>(
     };
     // A request a page may have sent finds an expired session quietly: nothing opens, notifies or
     // asks. In the tunnel, any browser request but one the user made by opening the site; at
-    // http://ssoxy.invalid, one with a browser's User-Agent, which a page can't change there
-    // (Chromium ignores it, and Firefox sends a page's only after a preflight with Origin, which
-    // security_reject refuses).
+    // http://ssoxy.invalid, one with a browser's User-Agent (one that names a browser engine),
+    // which another site's page can't change there: Chromium ignores a page's, and Firefox sends
+    // it only after a preflight with Origin, which security_reject refuses. The site's own pages
+    // as ssoxy serves them there can, with a same-origin fetch, which gives them nothing they
+    // don't already have. At {url}, a command's request, whatever its User-Agent.
     let quiet = if tunneled {
         tunnel::quiet(&req)
     } else {
@@ -2907,6 +2918,39 @@ mod tests {
         let resp = get(&proxy, "curl/8.5.0").await;
         assert_eq!(resp.status(), 401);
         logins_reach(&seen, 1).await;
+        // At {url}, a browser's User-Agent changes nothing.
+        let site = Fake::new(401);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve(site).await;
+        let req = client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::USER_AGENT, FIREFOX)
+            .send();
+        assert_eq!(within(req).await.unwrap().status(), 401);
+        logins_reach(&seen, 1).await;
+    }
+
+    #[test]
+    fn a_user_agent_is_a_browser_s_when_it_names_a_browser_engine() {
+        let browsers = [
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        ];
+        for ua in browsers {
+            assert!(names_a_browser(ua), "{ua}");
+        }
+        let commands = [
+            "Mozilla/5.0 (Windows NT 10.0; Microsoft Windows 10.0.26300; pt-BR) PowerShell/7.7.0",
+            "Mozilla/5.0 (Windows NT; Windows NT 10.0; pt-BR) WindowsPowerShell/5.1.26100.10068",
+            "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+            "curl/8.5.0",
+        ];
+        for ua in commands {
+            assert!(!names_a_browser(ua), "{ua}");
+        }
     }
 
     /// A silent source whose read takes a while and finds no session.

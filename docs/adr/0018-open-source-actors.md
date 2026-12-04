@@ -98,10 +98,11 @@ real browser with the session has the page. That is ssoxy-webtools' ground
    page never does, not even by a link. A redirect reaches the client, and only one to the login
    page's host counts as expiry. Only a command's request, or a page the user opened, opens the
    login page or notifies: a page's request never does, in the tunnel or at `http://ssoxy.invalid`,
-   where one with a browser's `User-Agent` counts as a page's. `{ca}` names the CA's certificate
-   file, written for the user alone (0600 on Unix) only when a `run` asks for it, and removed after.
-   Chromium's SPKI flag trusts any chain that holds that certificate, so it must stay private. This
-   is the per-run CA that ADR 0016 set aside for later.
+   where one with a browser's `User-Agent` (`Mozilla/` and `AppleWebKit/` or `Gecko/`; PowerShell's
+   names neither) counts as a page's. `{ca}` names the CA's certificate file, written for the user
+   alone (0600 on Unix) only when a `run` asks for it, and removed after. Chromium's SPKI flag
+   trusts any chain that holds that certificate, so it must stay private. This is the per-run CA
+   that ADR 0016 set aside for later.
 2. ssoxy runs no actors. Six generic actors, which need a `pageFunction` per site and overlap
    ssoxy-webtools, don't justify a binary. [Scrapers](../scrapers.md) has recipes for Crawlee,
    Playwright, Scrapy, Python and Node scripts and open-source actors under `ssoxy-<method> run`.

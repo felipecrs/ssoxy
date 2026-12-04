@@ -11,13 +11,13 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
 - In a browser, another site's page never gets the session: not its fetches or forms, and not a link
   that opens the site. A frame of the site inside another site gets `403`. When the session expires,
   only a command's request (no `Sec-Fetch-Site`, and at `http://ssoxy.invalid` a `User-Agent` that
-  isn't a browser's) or a page you open yourself (`Sec-Fetch-Site: none`) opens the login page or
-  reads the session as usual. Other requests read it again only where that shows nothing (Firefox's
-  cookies, the extension, `ssoxy-browser`), at most once every 10 seconds: sign in and retry. With
-  any other method, sign in and run the command again, or switch to one of those. With `ssoxy-ui`,
-  only those two kinds of request use the screen; the others go to the site without the session.
-  Give the browser `bypass: "ssoxy.invalid"`, as the recipes do, so no page can reach ssoxy's own
-  `http://` name. See [SECURITY.md](../SECURITY.md#https-through-the-proxy).
+  names no browser engine, as PowerShell's) or a page you open yourself (`Sec-Fetch-Site: none`)
+  opens the login page or reads the session as usual. Other requests read it again only where that
+  shows nothing (Firefox's cookies, the extension, `ssoxy-browser`), at most once every 10 seconds:
+  sign in and retry. With any other method, sign in and run the command again, or switch to one of
+  those. With `ssoxy-ui`, only those two kinds of request use the screen; the others go to the site
+  without the session. Give the browser `bypass: "ssoxy.invalid"`, as the recipes do, so no page can
+  reach ssoxy's own `http://` name. See [SECURITY.md](../SECURITY.md#https-through-the-proxy).
 - ssoxy passes nothing on to a loopback or private address. Put an internal host the command needs
   in `NO_PROXY`. ssoxy dials other hosts' `CONNECT` directly, past a company proxy
   ([company machines](company-machines.md#proxies-and-tls-inspection)): where only that proxy
@@ -244,18 +244,18 @@ preNavigationHooks: `[async ({ page }) => {
 
 RAG Web Browser takes no hooks. For what the hooks leave open, run these actors only on sites whose
 `GET`s change nothing, or accept that risk ([SECURITY.md](../SECURITY.md#https-through-the-proxy)).
-Such a request can't open the login page or notify: it carries a browser's `User-Agent`. The hooks
-were tested with Crawlee 4's `PlaywrightCrawler` and `PuppeteerCrawler` in Apify's
-`actor-node-playwright-chrome:22` and `actor-node-puppeteer-chrome:22` images, with no network,
-against an `http://` page that sends 11 requests to `ssoxy.invalid`: a fetch, an image, a frame, a
-beacon, a Worker's fetch, a window, a form to a new window and a navigation, the fetch of a window
-it opens, and two fetches of the window that one opens, one as it loads and one 1.5 seconds later.
-Playwright's hook let none through. Puppeteer's let through four, in both of two runs, all sent as a
-new window first loads: the window, the form, and the first fetch of each opened window; the browser
-also fetched `/favicon.ico` for the window it opened at `ssoxy.invalid`. Camoufox Scraper's was not
-run. Playwright Scraper and RAG Web Browser ran in Docker through an earlier prototype (ADR 0018).
-RAG Web Browser's search mode needs Apify Proxy's paid `GOOGLE_SERP` group, so only its URL mode
-works locally.
+Such a request can't open the login page or notify: it carries a browser's `User-Agent`, which names
+a browser engine. The hooks were tested with Crawlee 4's `PlaywrightCrawler` and `PuppeteerCrawler`
+in Apify's `actor-node-playwright-chrome:22` and `actor-node-puppeteer-chrome:22` images, with no
+network, against an `http://` page that sends 11 requests to `ssoxy.invalid`: a fetch, an image, a
+frame, a beacon, a Worker's fetch, a window, a form to a new window and a navigation, the fetch of a
+window it opens, and two fetches of the window that one opens, one as it loads and one 1.5 seconds
+later. Playwright's hook let none through. Puppeteer's let through four, in both of two runs, all
+sent as a new window first loads: the window, the form, and the first fetch of each opened window;
+the browser also fetched `/favicon.ico` for the window it opened at `ssoxy.invalid`. Camoufox
+Scraper's was not run. Playwright Scraper and RAG Web Browser ran in Docker through an earlier
+prototype (ADR 0018). RAG Web Browser's search mode needs Apify Proxy's paid `GOOGLE_SERP` group, so
+only its URL mode works locally.
 
 Most of Apify's store hides its code, and its terms allow running those actors only on Apify: run
 them there, through [Apify's MCP server](https://github.com/apify/apify-mcp-server). They get no
