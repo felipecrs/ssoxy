@@ -117,6 +117,8 @@ fn certify(
     leaf.distinguished_name.push(DnType::CommonName, host);
     leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    // Python 3.13's default context checks X.509 strictly, which wants it.
+    leaf.use_authority_key_identifier_extension = true;
     (leaf.not_before, leaf.not_after) = (from, until);
     let leaf_key = KeyPair::generate()?;
     let leaf_cert = leaf.signed_by(&leaf_key, &Issuer::new(ca, ca_key))?;
@@ -200,4 +202,19 @@ pub(super) fn connect<U: Upstream>(
             .map_err(|e| -> crate::upstream::BoxErr { match e {} })
             .boxed(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    /// The site's certificate names its issuer's key (Authority Key Identifier, OID 2.5.29.35),
+    /// which strict X.509 checks, Python 3.13's default, refuse to go without.
+    #[test]
+    fn the_leaf_names_its_issuers_key() {
+        let (_, chain, _) = super::certify("app.test").unwrap();
+        assert!(
+            chain[0]
+                .windows(5)
+                .any(|w| w == [0x06, 0x03, 0x55, 0x1d, 0x23])
+        );
+    }
 }
