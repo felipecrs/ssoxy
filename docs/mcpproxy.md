@@ -180,13 +180,12 @@ What you see depends on how ssoxy runs the server. Times are from the lab, on Li
 | | `run` (ssoxy in front of a local server) | `mcp` (ssoxy in front of a remote server) |
 | --- | --- | --- |
 | Start, logged in | Ready about 1 second after mcpproxy starts. | Ready in under a second, with its tools listed by 3 seconds. |
-| Start, logged out | Ready, with all its tools. ssoxy opens the login page and a dialog that asks you to sign in, then click Continue, or notifies you where no dialog can show. Calls answer that you must log in. | Ready, with no tools until you sign in. ssoxy opens the login page and notifies you, unless mcpproxy shows its sign-in page (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)). |
+| Start, logged out | Ready, with all its tools. ssoxy opens the login page and a dialog that asks you to sign in, then click Continue, or notifies you where no dialog can show. Calls answer that you must log in. | Ready, with no tools until you sign in. ssoxy opens the login page and a dialog, or notifies you, as for `run`, and mcpproxy can show its own sign-in page too (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)). |
 | Session expires while running | Stays ready. Calls answer, within 0.05 seconds, that the session expired and where to log in. | Stays ready. Calls fail with a message that says where to sign in. |
 | After you log in | The next call works, with no restart. | The next call works. If it started logged out, its tools are listed within a few seconds, or up to about 30 seconds when you sign in minutes later: ssoxy tells mcpproxy that they changed. |
 
 Where ssoxy can show a dialog, it asks you to sign in there, and Continue reads your session at
-once. An `mcp` server that starts logged out shows no dialog until a call has gone through: it
-can't tell at start whether mcpproxy shows its sign-in page.
+once.
 
 With `ssoxy-cookies`, Chrome writes a new cookie to disk about 30 seconds after you log in, and
 ssoxy reads it from disk, so calls keep answering "log in" for those 30 seconds (see
@@ -230,8 +229,10 @@ less often the longer it waits, at most every 30 seconds, so a sign-in minutes l
 about 30 seconds to show.
 
 With `"client_features": ["elicitation"]` in the server's entry, mcpproxy also tells ssoxy that it
-shows such pages, and ssoxy stops opening the login page, dialogs and notifications for that
-server. Without it, you get both: mcpproxy's "Sign-in required" and ssoxy's own prompts.
+shows such pages, and ssoxy opens no login page, dialog or notification for that server's tool
+calls. At start and for a tool listing, ssoxy still asks you itself, as for any host: hosts don't
+show a refused listing. Without it, you get both on every call: mcpproxy's "Sign-in required" and
+ssoxy's own prompts.
 
 A tool call made while you're signed out fails with `URL elicitation required` in mcpproxy's
 answer to your agent, which doesn't name the page; sign in from mcpproxy, then call again.
