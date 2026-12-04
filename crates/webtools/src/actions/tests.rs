@@ -127,7 +127,7 @@ fn params(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 #[test]
 fn every_builtin_recipe_is_valid() {
     let ids: Vec<String> = builtin().into_iter().map(|s| s.id).collect();
-    assert_eq!(ids, ["epic", "gog", "indiegala", "luna", "meliuz"]);
+    assert_eq!(ids, ["epic", "gog", "luna", "meliuz"]);
 }
 
 /// A title from the site that tries to add a line of ssoxy's own to the user's confirmation,
@@ -276,22 +276,6 @@ fn gog_lists_its_giveaway_and_quotes_its_terms() {
     );
     assert!(i.until.as_deref().unwrap().contains("left"));
     assert_eq!(i.state, OPEN);
-}
-
-#[test]
-fn indiegala_lists_its_freebies() {
-    let got = listed(
-        &claim("indiegala"),
-        "https://freebies.indiegala.com/",
-        &fixture("indiegala.html"),
-    );
-    assert_eq!(got.signed_in, Some(false));
-    assert_eq!(got.items.len(), 9);
-    assert_eq!(got.items[0].title, "My Darkest Witch");
-    assert_eq!(
-        got.items[0].id,
-        "https://freebies.indiegala.com/my-darkest-witch"
-    );
 }
 
 #[test]
@@ -466,12 +450,6 @@ fn the_guards_read_the_saved_pages() {
         Some(Halt::Wall(why)) => assert!(why.contains("link"), "{why}"),
         other => panic!("{other:?}"),
     }
-
-    let ig = snap(
-        "https://freebies.indiegala.com/my-darkest-witch",
-        &fixture("indiegala-product.html"),
-    );
-    assert_eq!(guard::check(&claim("indiegala"), &ig), Some(Halt::SignIn));
 
     // Méliuz keeps a hidden sign-up form with a password field on every page: signed in, that
     // alone must not stop an action.
@@ -1231,12 +1209,6 @@ async fn a_cancelled_run_stops_where_it_is() {
 fn what_the_agent_reads_stays_small() {
     let pages = [
         ("gog", "claim_free_games", GOG_HOME, "gog-home.html"),
-        (
-            "indiegala",
-            "claim_free_games",
-            "https://freebies.indiegala.com/",
-            "indiegala.html",
-        ),
         (
             "luna",
             "claim_free_games",

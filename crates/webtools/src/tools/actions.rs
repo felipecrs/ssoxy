@@ -548,8 +548,8 @@ impl<B: Acts> Web<B> {
                     (got, found)
                 };
                 let own = Some(scope(action));
-                // A store's own sign-in page, off the action's origins (signed out, IndieGala's
-                // freebies send you to www.indiegala.com/login), as a run's guard judges it.
+                // A store's own sign-in page, off the action's origins (a store that sends
+                // signed-out visitors to its www host's /login), as a run's guard judges it.
                 let sign_in_page = |page: &Page| {
                     let at = Snapshot::new(page.url.clone(), String::new());
                     !action.allows(&page.url) && guard::check(action, &at) == Some(Halt::SignIn)
@@ -911,34 +911,44 @@ pub(crate) mod tests {
         Web::new(Arc::new(fake), Mode::Auto, sites, Memory::default(), &[])
     }
 
-    /// Signed out, IndieGala's freebies send you to www.indiegala.com/login, off the action's
-    /// origins: the list and the run say to sign in, as a run's guard would, never that the page
-    /// moved. In ssoxy's own profile they name the command that signs in there.
+    /// Signed out, a store's free-games page sends you to its www host's /login, off the
+    /// action's origins: the list and the run say to sign in, as a run's guard would, never that
+    /// the page moved. In ssoxy's own profile they name the command that signs in there.
     #[tokio::test]
     async fn a_list_page_that_sends_you_to_sign_in_says_so() {
         let none = BTreeMap::new();
+        let sites = || {
+            Sites::parse(
+                r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"claim": {
+                "title": "Claim", "effect": "Claims.", "origins": ["https://free.shop.test"],
+                "list": {"page": {"url": "https://free.shop.test/", "each": "li",
+                    "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"}}},
+                "steps": [{"goto": "https://free.shop.test/{id}"}, {"expect": {"shown": "p"}}]}}}]}"##,
+            )
+            .unwrap()
+        };
         for (mode, how) in [
-            (Mode::Running, "sign in to IndieGala in your browser"),
+            (Mode::Running, "sign in to Shop in your browser"),
             (
                 Mode::Dedicated,
-                "run `ssoxy-webtools login https://freebies.indiegala.com`",
+                "run `ssoxy-webtools login https://free.shop.test`",
             ),
         ] {
             let w = Web::new(
-                Arc::new(Moves("https://www.indiegala.com/login", 200)),
+                Arc::new(Moves("https://www.shop.test/login", 200)),
                 mode,
-                Sites::built_in().unwrap(),
+                sites(),
                 Memory::default(),
                 &[],
             );
-            let got = w.list_actions("indiegala", None, &none).await.unwrap();
+            let got = w.list_actions("shop", None, &none).await.unwrap();
             let error = got.actions[0].error.as_deref().unwrap_or_default();
             assert!(
-                error.starts_with("IndieGala wants you to sign in") && error.contains(how),
+                error.starts_with("Shop wants you to sign in") && error.contains(how),
                 "{mode:?}: {error}"
             );
             let e = w
-                .plan_action("indiegala", "claim_free_games", &none, &[])
+                .plan_action("shop", "claim", &none, &[])
                 .await
                 .unwrap_err();
             assert!(format!("{e:#}").contains(how), "{e:#}");
@@ -1006,7 +1016,6 @@ pub(crate) mod tests {
             [
                 "epic/claim_free_games",
                 "gog/claim_free_games",
-                "indiegala/claim_free_games",
                 "luna/claim_free_games",
                 "meliuz/activate_cashback"
             ]

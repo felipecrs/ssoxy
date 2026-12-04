@@ -33,7 +33,6 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("comparemania", include_str!("../sites/comparemania.jsonc")),
     ("epic", include_str!("../sites/epic.jsonc")),
     ("gog", include_str!("../sites/gog.jsonc")),
-    ("indiegala", include_str!("../sites/indiegala.jsonc")),
     ("luna", include_str!("../sites/luna.jsonc")),
     ("meliuz", include_str!("../sites/meliuz.jsonc")),
 ];
@@ -1884,7 +1883,6 @@ mod tests {
                 "comparemania",
                 "epic",
                 "gog",
-                "indiegala",
                 "luna",
                 "meliuz"
             ]

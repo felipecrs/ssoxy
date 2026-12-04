@@ -47,7 +47,7 @@ No account was signed in, nothing was claimed and no cashback was activated.
 | Epic | `store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions` (plain GET) | 200, 45 KB of JSON: 12 offers, one free now (Strange Antiquities, R$0 from R$46.99, until 2026-12-10). TerraScape also has a current promotion, at 70% off: "free" has to mean a price of 0, not "on promotion" |
 | Epic | `store.epicgames.com/en-US/free-games`, `/p/<slug>` | Cloudflare's "Just a moment..." both times: the store turns away a browser marked as automated |
 | GOG | `www.gog.com/en/` | The giveaway banner (`selenium-id="giveawaySection"`): Overclocked: A History of Violence, 33 h left, "Add to library". The text under the button: clicking it agrees to marketing email from GOG and its partners |
-| IndieGala | `freebies.indiegala.com`, a product page | 9 free games. Signed out, "ADD TO LIBRARY" calls `loginRedirectAnchor(..., 'loginBeforeAddToLibrary')` |
+| IndieGala | `freebies.indiegala.com`, a product page | 9 free games. Signed out, "ADD TO LIBRARY" only sends you to sign in (`loginRedirectAnchor`). Signed in (the owner's browser, 2026-12-04), the page has no claim button at all: an icon links to the library, and the text says the game is in its "Showcase" section. There is nothing to claim, so IndieGala has no built-in action |
 | Prime Gaming | `gaming.amazon.com/home` | Redirects to `luna.amazon.com/claims/home`: Prime Gaming is now Amazon Luna. 11 games (`data-a-target="FGWPOffer"`); a game delivered on Epic says "Link your Epic Games Store account to get this game" |
 | Méliuz | `www.meliuz.com.br/desconto/cupom-magazine-luiza`, `.../cupom-desconto-amazon`, `.../cupom-aliexpress` | Each store's page has one hero section with `data-has-cashback` and a button "Ativar até 10% de cashback" whose `data-redirect-url` is `meliuz.com.br/redirecionar2/oferta/<id>`: activating means following Méliuz's redirect to the store. Amazon shows `data-has-cashback="false"`. Every page also holds a hidden sign-up form with a password field |
 
@@ -323,7 +323,6 @@ its giveaway, so its text says nothing about the real page, and it is left out:
 
 | Site | `list_actions` result | Page's visible text | One 1280×800 screenshot |
 |---|---|---|---|
-| IndieGala (9 items) | 849 chars, ~212 tokens | ~230 tokens | ~1,365 tokens |
 | Luna (11 items) | 2,420 chars, ~605 tokens | ~453 tokens | ~1,365 tokens |
 | Méliuz (1 store) | 192 chars, ~48 tokens | ~3,996 tokens | ~1,365 tokens |
 
@@ -333,7 +332,7 @@ screenshot-driven agent takes at least one per step, so GOG's claim (open the pa
 costs about 4,000 tokens of images before any reasoning; Epic's (product page, checkout frame,
 total, place order, check) about 7,000. With a recipe the same claim costs the list (GOG's is
 ~121 tokens) and an outcome line per item (~35 tokens). On pages with little text, such as
-IndieGala and Luna, the list is about the size of the text: it carries each item's id (its URL)
+Luna's, the list is about the size of the text: it carries each item's id (its URL)
 and state, so the agent never needs a second read to act. Luna's ids carry a tracking query
 that the format can't cut, since `strip` only cuts a suffix.
 
@@ -352,7 +351,7 @@ in at a sign-in wall as for any read.
 ## Consequences
 
 - Built in, each one a site file in the same format any user site file uses:
-  - **GOG, IndieGala, Luna**: claim the free games. A button that changes proves nothing (a
+  - **GOG, Luna**: claim the free games. A button that changes proves nothing (a
     spinner, "Adding..."), so each run loads the page again and checks that it shows the game as
     the user's, as Epic's does. Luna's games delivered on Epic need the user to link their
     accounts once, a step ssoxy only signals.

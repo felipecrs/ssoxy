@@ -177,7 +177,7 @@ ssoxy-webtools cashback "Magazine Luiza"
 ## Act for the user
 
 An action is one thing ssoxy can do for you on one site, written as data in the site's catalog
-entry. Built in: claim the free games on Epic, GOG, IndieGala and Luna (Prime Gaming), and turn on
+entry. Built in: claim the free games on Epic, GOG and Luna (Prime Gaming), and turn on
 Méliuz cashback at a store. Why it works this way is in
 [ADR 0019](adr/0019-agent-actions.md).
 
