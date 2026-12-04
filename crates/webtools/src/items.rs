@@ -20,10 +20,7 @@ fn capped(item: Item) -> Item {
     (item.into_iter())
         .map(|(k, v)| {
             let v = match k.as_str() {
-                "url" => match Url::parse(&v) {
-                    Ok(u) => address(&u, URL_MAX),
-                    Err(_) => cut(&v, URL_MAX),
-                },
+                "url" => capped_url(&v),
                 "title" => line(&v, TITLE_MAX),
                 "snippet" => line(&v, SNIPPET_MAX),
                 _ => line(&v, FIELD_MAX),
@@ -31,6 +28,20 @@ fn capped(item: Item) -> Item {
             (k, v)
         })
         .collect()
+}
+
+/// `url` as a result shows it: without a user name or password, and cut.
+fn capped_url(url: &str) -> String {
+    match Url::parse(url) {
+        Ok(u) => address(&u, URL_MAX),
+        Err(_) => cut(url, URL_MAX),
+    }
+}
+
+/// The URL `item` is listed under, when it has a title and a URL.
+fn listed(item: &Item) -> Option<String> {
+    item.get("title")?;
+    Some(capped_url(item.get("url")?))
 }
 
 /// One search result.
@@ -118,20 +129,20 @@ pub struct Offer {
     pub value: Option<f64>,
 }
 
-/// The first [`ITEMS_MAX`] results with a title and a URL, each URL once.
-pub fn hits(items: Vec<Item>) -> Vec<Hit> {
+/// The first [`ITEMS_MAX`] results with a title and a URL, each URL once, and how many there
+/// are in all.
+pub fn hits(items: Vec<Item>) -> (Vec<Hit>, usize) {
     let mut out: Vec<Hit> = Vec::new();
     let mut seen = HashSet::new();
-    for mut i in items.into_iter().map(capped) {
-        if out.len() == ITEMS_MAX {
-            break;
+    for i in items {
+        let Some(url) = listed(&i) else { continue };
+        if !seen.insert(url) || out.len() == ITEMS_MAX {
+            continue;
         }
+        let mut i = capped(i);
         let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
             continue;
         };
-        if !seen.insert(url.clone()) {
-            continue;
-        }
         let snippet = i.remove("snippet");
         out.push(Hit {
             title,
@@ -140,24 +151,23 @@ pub fn hits(items: Vec<Item>) -> Vec<Hit> {
             more: i,
         });
     }
-    out
+    (out, seen.len())
 }
 
 /// The first [`ITEMS_MAX`] products with a title and a URL, each URL once, priced as `how`
-/// says the store writes money.
-pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> Vec<Product> {
+/// says the store writes money, and how many there are in all.
+pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> (Vec<Product>, usize) {
     let mut out: Vec<Product> = Vec::new();
     let mut seen = HashSet::new();
-    for mut i in items.into_iter().map(capped) {
-        if out.len() == ITEMS_MAX {
-            break;
+    for i in items {
+        let Some(url) = listed(&i) else { continue };
+        if !seen.insert(url) || out.len() == ITEMS_MAX {
+            continue;
         }
+        let mut i = capped(i);
         let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
             continue;
         };
-        if !seen.insert(url.clone()) {
-            continue;
-        }
         let price = i.get("price").and_then(|t| dom::money(t, how));
         out.push(Product {
             title,
@@ -180,7 +190,7 @@ pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> Vec<Product> 
             sponsored: i.contains_key("sponsored"),
         });
     }
-    out
+    (out, seen.len())
 }
 
 /// Offers with a program and a rate, best first within each kind, at most [`ITEMS_MAX`]. A rate
@@ -237,13 +247,13 @@ mod tests {
 
     fn search(id: &str, fixture: &str, query: &str) -> Vec<Hit> {
         let url = format!("https://www.{id}.com/search?q={query}");
-        hits(read(Kind::Search, id, fixture, &url, query).0)
+        hits(read(Kind::Search, id, fixture, &url, query).0).0
     }
 
     fn shop(id: &str, fixture: &str, url: &str, query: &str) -> Vec<Product> {
         let sites = Sites::built_in().unwrap();
         let how = sites.get(Kind::Shop, id).unwrap().style();
-        products(read(Kind::Shop, id, fixture, url, query).0, id, how)
+        products(read(Kind::Shop, id, fixture, url, query).0, id, how).0
     }
 
     #[test]
@@ -291,7 +301,7 @@ mod tests {
     fn duckduckgo() {
         let html = "https://html.duckduckgo.com/html/?q=rust+html+to+markdown+crate";
         let (items, _) = read(Kind::Search, "duckduckgo", "duckduckgo.html", html, "x");
-        let hits = hits(items);
+        let (hits, _) = hits(items);
         assert!(hits.len() >= 8, "{hits:#?}");
         assert_eq!(hits[0].url, "https://docs.rs/markdown/latest/markdown/");
         assert!(hits[0].snippet.is_some());
@@ -483,7 +493,7 @@ mod tests {
             "aggregateRating": {"ratingValue": 4.5, "reviewCount": 120}}</script>"#;
         let page = Page::from_html("https://s.example/?q=kettle", html);
         let (items, _) = sites.get(Kind::Shop, "s").unwrap().read(&page, "kettle");
-        let p = &products(items, "s", Default::default())[0];
+        let p = &products(items, "s", Default::default()).0[0];
         assert_eq!(p.title, "Kettle");
         assert_eq!(p.url, "https://s.example/p/kettle");
         assert_eq!(p.price, Some(99.9));

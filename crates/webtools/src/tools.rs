@@ -74,8 +74,8 @@ const POLL: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_secs(10);
 /// The most products `fetch` lists from a page: a category page can describe hundreds.
 const PRODUCTS: usize = 10;
-/// The most results, and the most products, `search_site` lists from a page it found through
-/// the site's OpenSearch description.
+/// The most results `search` and `search_site` list from a page, and the most products
+/// `search_site` lists.
 const SITE_ITEMS: usize = 10;
 /// The most characters of a results page `search_site` returns when it lists no results.
 const SITE_CONTENT: usize = 5_000;
@@ -88,10 +88,10 @@ struct Rendered {
     /// Where the page ended up, after redirects.
     url: Url,
     doc: markdown::Doc,
-    /// The schema.org products the page describes.
-    products: Vec<Product>,
-    /// The entries of its schema.org lists.
-    listed: Vec<Hit>,
+    /// The schema.org products the page describes, and how many there are.
+    products: (Vec<Product>, usize),
+    /// The entries of its schema.org lists, and how many there are.
+    listed: (Vec<Hit>, usize),
 }
 
 /// Asks the user something while a tool runs: through the MCP host (elicitation).
@@ -171,6 +171,9 @@ pub struct Searched {
     /// The results page, to open in a browser.
     pub url: String,
     pub results: Vec<Hit>,
+    /// How many results the page lists, when there are more than `results` shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub results_total: Option<usize>,
     /// Engines left out or tried first that refused, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
@@ -197,8 +200,7 @@ pub struct Fetched {
     /// price, rating and seller. In the first part only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
-    /// How many products the page describes, counted up to 100, when there are more than
-    /// `products` lists.
+    /// How many products the page describes, when there are more than `products` lists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub products_total: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -213,15 +215,13 @@ pub struct SiteSearched {
     pub url: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<Hit>,
-    /// How many results the page lists, counted up to 100, when there are more than `results`
-    /// shows.
+    /// How many results the page lists, when there are more than `results` shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub results_total: Option<usize>,
     /// Products, when the site is a store that describes them in schema.org.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
-    /// How many products the page describes, counted up to 100, when there are more than
-    /// `products` shows.
+    /// How many products the page describes, when there are more than `products` shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub products_total: Option<usize>,
     /// The results page as Markdown, when the site lists its results in no structured form.
@@ -378,10 +378,12 @@ impl<B: Browse> Web<B> {
                 let found = self.read(e, &url, query).await;
                 match found {
                     Ok((items, ..)) if !items.is_empty() || engine.is_some() => {
+                        let (results, total) = first(&items::hits(items), SITE_ITEMS);
                         return Ok(Searched {
                             engine: e.id.clone(),
                             url: url.into(),
-                            results: items::hits(items),
+                            results,
+                            results_total: total,
                             skipped,
                             notice: self.notice(),
                         });
@@ -822,9 +824,9 @@ impl<B: Browse> Web<B> {
             let r = self.rendered(&url, extract).await?;
             let total = r.doc.markdown.chars().count();
             let (content, next) = markdown::window(&r.doc.markdown, start_index, max_length.max(1));
-            let products = match start_index {
-                0 => &r.products[..r.products.len().min(PRODUCTS)],
-                _ => &[],
+            let (products, products_total) = match start_index {
+                0 => first(&r.products, PRODUCTS),
+                _ => (Vec::new(), None),
             };
             // A page sets both, as long as it likes.
             Ok(Fetched {
@@ -834,9 +836,8 @@ impl<B: Browse> Web<B> {
                 start_index,
                 next_start_index: next,
                 total_length: total,
-                products_total: (products.len() < r.products.len() && start_index == 0)
-                    .then_some(r.products.len()),
-                products: products.to_vec(),
+                products,
+                products_total,
                 notice: self.notice(),
             })
         })
@@ -903,11 +904,12 @@ impl<B: Browse> Web<B> {
             if let Some(s) = self.sites.of(Kind::Site).find(|s| s.id == site) {
                 let url = s.url(query, page)?;
                 let (items, ..) = self.read(s, &url, query).await?;
+                let (results, results_total) = first(&items::hits(items), SITE_ITEMS);
                 return Ok(SiteSearched {
                     site: s.id.clone(),
                     url: url.into(),
-                    results: items::hits(items),
-                    results_total: None,
+                    results,
+                    results_total,
                     products: Vec::new(),
                     products_total: None,
                     content: None,
@@ -918,14 +920,16 @@ impl<B: Browse> Web<B> {
             let template = self.opensearch(&home).await?;
             let url = opensearch_url(&template, query, page)?;
             let r = self.rendered(&url, Extract::Auto).await?;
-            let structured = !(r.listed.is_empty() && r.products.is_empty());
+            let structured = !(r.listed.0.is_empty() && r.products.0.is_empty());
+            let (results, results_total) = first(&r.listed, SITE_ITEMS);
+            let (products, products_total) = first(&r.products, SITE_ITEMS);
             Ok(SiteSearched {
                 site: home.host_str().unwrap_or_default().to_owned(),
                 url: crate::page::address(&r.url, URL_MAX),
-                results: r.listed[..r.listed.len().min(SITE_ITEMS)].to_vec(),
-                results_total: (r.listed.len() > SITE_ITEMS).then_some(r.listed.len()),
-                products: r.products[..r.products.len().min(SITE_ITEMS)].to_vec(),
-                products_total: (r.products.len() > SITE_ITEMS).then_some(r.products.len()),
+                results,
+                results_total,
+                products,
+                products_total,
                 content: (!structured).then(|| {
                     markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
                         .0
@@ -990,7 +994,7 @@ impl<B: Browse> Web<B> {
                 anyhow::Ok((
                     *s,
                     url,
-                    got.map(|(items, ..)| items::products(items, &s.id, s.style())),
+                    got.map(|(items, ..)| items::products(items, &s.id, s.style()).0),
                 ))
             }))
             .await;
@@ -1070,7 +1074,12 @@ impl<B: Browse> Web<B> {
 /// The answers as Markdown, the text an agent reads; `structuredContent` carries the same as JSON.
 impl Searched {
     pub fn markdown(&self) -> String {
-        let mut out = format!("Results from {} ({}):\n", self.engine, self.url);
+        let mut out = format!(
+            "Results from {} ({}){}:\n",
+            self.engine,
+            self.url,
+            first_of(self.results.len(), self.results_total)
+        );
         for (i, h) in self.results.iter().enumerate() {
             out += &format!("\n{}. [{}]({})", i + 1, h.title, h.url);
             if let Some(s) = &h.snippet {
@@ -1118,13 +1127,15 @@ impl Fetched {
     }
 }
 
+/// The first `n` of `list`, and its total when there are more.
+fn first<T: Clone>((list, total): &(Vec<T>, usize), n: usize) -> (Vec<T>, Option<usize>) {
+    let shown = list[..list.len().min(n)].to_vec();
+    (shown, (*total > n).then_some(*total))
+}
+
 /// " (the first `shown` of `total`)", when there is a total: a list cut short.
 fn first_of(shown: usize, total: Option<usize>) -> String {
-    match total {
-        Some(n) if n >= items::ITEMS_MAX => format!(" (the first {shown} of {n} or more)"),
-        Some(n) => format!(" (the first {shown} of {n})"),
-        None => String::new(),
-    }
+    total.map_or(String::new(), |n| format!(" (the first {shown} of {n})"))
 }
 
 impl SiteSearched {
@@ -1435,17 +1446,13 @@ pub(crate) mod tests {
         let w = web(vec![("flood.test", flood)]);
         let searched = w.search_site("flood.test", "q", 1).await.unwrap();
         assert_eq!(searched.results.len(), SITE_ITEMS);
-        assert_eq!(searched.results_total, Some(items::ITEMS_MAX));
+        assert_eq!(searched.results_total, Some(5_000));
         assert_eq!(searched.products.len(), SITE_ITEMS);
-        assert_eq!(searched.products_total, Some(items::ITEMS_MAX));
+        assert_eq!(searched.products_total, Some(5_000));
         for out in [netted(&searched).unwrap().to_string(), searched.markdown()] {
             assert!(out.len() < 50_000, "{} bytes", out.len());
         }
-        assert!(
-            searched
-                .markdown()
-                .contains("(the first 10 of 100 or more)")
-        );
+        assert!(searched.markdown().contains("(the first 10 of 5000)"));
     }
 
     #[test]
@@ -1509,6 +1516,7 @@ pub(crate) mod tests {
                 engine: "e".into(),
                 url: long(),
                 results: Vec::new(),
+                results_total: None,
                 skipped: Vec::new(),
                 notice: None,
             },
@@ -2694,16 +2702,26 @@ pub(crate) mod tests {
                 r#"<li><a href="/a">Alpha</a><p>First</p></li><li><a href="/b">Beta</a></li>"#,
             ),
         )]);
-        w.sites = Sites::parse(
-            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
-                "url": "https://docs.test/search?q={query}", "items": "li",
-                "fields": {"title": "a", "url": {"select": "a", "attr": "href"}, "snippet": "p"}}]}"#,
-        )
-        .unwrap();
+        let docs = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "items": "li",
+            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}, "snippet": "p"}}]}"#;
+        w.sites = Sites::parse(docs).unwrap();
         let got = w.search_site("docs", "alpha", 1).await.unwrap();
         assert_eq!(got.results.len(), 2);
         assert_eq!(got.results[0].url, "https://docs.test/a");
         assert_eq!(got.results[0].snippet.as_deref(), Some("First"));
+        assert_eq!(got.results_total, None);
+
+        // A long list shows its first ten, and how many there are.
+        let many: String = (0..150)
+            .map(|i| format!(r#"<li><a href="/r{i}">R{i}</a></li>"#))
+            .collect();
+        let mut w = web(vec![("docs.test", Page::from_html("about:blank", many))]);
+        w.sites = Sites::parse(docs).unwrap();
+        let got = w.search_site("docs", "r", 1).await.unwrap();
+        assert_eq!(got.results.len(), SITE_ITEMS);
+        assert_eq!(got.results_total, Some(150));
+        assert!(got.markdown().contains("(the first 10 of 150)"));
     }
 
     #[test]
