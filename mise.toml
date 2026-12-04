@@ -18,6 +18,8 @@ run = "cargo clippy --locked --all-targets --all-features"
 
 [tasks.test]
 description = "Run tests (unit + integration against the fake upstream)"
+# No test opens a page in the developer's browser, whatever path it takes there.
+env = { SSOXY_NO_OPEN = "1" }
 run = "cargo test --locked"
 
 [tasks.check]

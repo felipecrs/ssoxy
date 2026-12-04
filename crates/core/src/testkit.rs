@@ -25,9 +25,10 @@ pub const BACKGROUND_COOKIE: &str = "bg";
 pub const PLANT_BODY: &str = "{\"ssoxy_screen_probe\":\"ok\"}";
 
 /// A cookie source that is logged out until `.0` is set, then has `/login`'s session for
-/// 127.0.0.1. `.1` counts the reads.
+/// 127.0.0.1. `.1` counts the reads, `.2` the login pages it was asked to open, which it never
+/// opens: the default would open them in the user's browser.
 #[derive(Default)]
-pub struct Login(pub AtomicBool, pub AtomicUsize);
+pub struct Login(pub AtomicBool, pub AtomicUsize, pub AtomicUsize);
 
 impl crate::cookie::CookieSource for Login {
     fn load(&self, _: &url::Url) -> anyhow::Result<crate::cookie::Found> {
@@ -49,6 +50,10 @@ impl crate::cookie::CookieSource for Login {
             profile: "test".into(),
             cookies: vec![sid],
         })
+    }
+
+    fn open_login(&self, _: &url::Url) {
+        self.2.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -144,7 +149,11 @@ pub fn serve_sign_in_page(site: &str, state: &std::path::Path, redirect: &str) -
             .build()
             .unwrap();
         rt.block_on(async move {
-            let signed_in = Arc::new(Login(AtomicBool::new(true), AtomicUsize::new(0)));
+            let signed_in = Arc::new(Login(
+                AtomicBool::new(true),
+                AtomicUsize::new(0),
+                AtomicUsize::new(0),
+            ));
             tx.send(crate::serve::start(args, signed_in).await.unwrap())
                 .unwrap();
             std::future::pending::<()>().await

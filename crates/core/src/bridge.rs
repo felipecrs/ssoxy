@@ -1643,6 +1643,18 @@ mod tests {
         // A browser that sends no Origin on it still says where the post came from.
         let same = web.post(&button).header("sec-fetch-site", "same-origin");
         assert_eq!(same.send().await.unwrap().status(), 204);
+        // Each press asks the method to open the login page, off the request's task; none reaches
+        // the user's browser.
+        let start = std::time::Instant::now();
+        while login.2.load(SeqCst) < 2 && start.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(login.2.load(SeqCst), 2);
+        let opened = crate::browser::OPENED.lock().unwrap().clone();
+        assert!(
+            !opened.iter().any(|u| u.starts_with(&running.0.origin())),
+            "{opened:?}"
+        );
 
         login.0.store(true, SeqCst);
         let done = next_where(&mut answers, |v| {

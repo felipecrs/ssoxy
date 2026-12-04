@@ -31,7 +31,11 @@ fn the_login_page_opens_in_the_named_browser() {
         path
     };
     // SAFETY: the only test in this binary, so no other thread reads the environment.
-    unsafe { std::env::set_var(ssoxy_core::browser::BROWSER_PATH_ENV, &browser) };
+    unsafe {
+        std::env::set_var(ssoxy_core::browser::BROWSER_PATH_ENV, &browser);
+        // Opening is what this test checks, in a stand-in browser.
+        std::env::remove_var(ssoxy_core::browser::NO_OPEN_ENV);
+    }
 
     let login = Url::parse("https://app.test/login?next=%2F").unwrap();
     let source = RookieSource::new(SourceArgs {
