@@ -127,7 +127,17 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     let find_rows = || {
         let mut names = vec![request_name(&opts.capture_url)];
         names.extend(page_url(&window).map(|u| request_name(&u)));
-        texts_reading(&devtools, &names)
+        let rows = texts_reading(&devtools, &names);
+        if !rows.is_empty() {
+            return rows;
+        }
+        // Chrome can replace DevTools' web area as well, after which the old one has no rows
+        // (seen on the runner), so look in the ones DevTools has now.
+        devtools_areas(front.pid, &window)
+            .iter()
+            .map(|area| texts_reading(area, &names))
+            .find(|rows| !rows.is_empty())
+            .unwrap_or_default()
     };
     let deadline = Instant::now() + step;
     while find_rows().is_empty() {
@@ -138,28 +148,7 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
                 opts.timeout
             );
         }
-        // DevTools builds elements only for the rows on screen and keeps the log scrolled to its
-        // newest request, so the page's row can be off screen: on a page that keeps sending
-        // requests, or when the log keeps earlier requests ("Preserve log"). With the grid
-        // focused, ArrowDown selects the first row when nothing is selected, else the next one,
-        // and scrolls to it, so ssoxy walks down the log until the row is on screen (as on
-        // Windows).
-        if let Some(grid) = with_classes(&devtools, &["network-log-grid"])
-            .into_iter()
-            .next()
-        {
-            // SAFETY: AXFocused takes a CFBoolean.
-            let focused = unsafe {
-                grid.set_attribute_value(
-                    &CFString::from_static_str("AXFocused"),
-                    CFBoolean::new(true),
-                )
-            };
-            if focused == AXError::Success {
-                front.ensure()?;
-                tap(Key::DownArrow)?;
-            }
-        }
+        show_more_of_the_log(front, &devtools)?;
         std::thread::sleep(POLL);
     }
 
@@ -167,7 +156,7 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     // Universal Clipboard may have offered it to the user's other devices for that moment;
     // clearing withdraws it.
     let mut clip = ClipboardGuard::new()?;
-    copy_first_row(&mut clip, front, &find_rows, opts, step)
+    copy_first_row(&mut clip, front, &devtools, &find_rows, opts, step)
 }
 
 /// Open the Network panel with the command menu's "Show Network", wherever DevTools was left. The
@@ -212,6 +201,7 @@ fn show_network_panel(front: Front, devtools: &AXUIElement, step: Duration) -> R
 fn copy_first_row(
     clip: &mut ClipboardGuard,
     front: Front,
+    devtools: &AXUIElement,
     rows: &dyn Fn() -> Vec<CFRetained<AXUIElement>>,
     opts: &CaptureOptions,
     step: Duration,
@@ -235,20 +225,33 @@ fn copy_first_row(
         // which on Windows opened the row's own menu even with another row selected. On the runner the AX frames of DevTools'
         // content were about 24 px above where it was drawn, so a click at them missed the row.
         attempts += 1;
-        let mut shown = AXError::InvalidUIElement;
-        // DevTools redraws a row's cells as the log grows, which leaves an element found a moment
-        // earlier invalid, so a stale one is looked up again at once.
-        for _ in 0..5 {
-            let Some(e) = rows().into_iter().next() else {
-                break;
-            };
-            // SAFETY: a plain action call on a live element.
-            shown = unsafe { e.perform_action(&CFString::from_static_str("AXShowMenu")) };
-            if shown != AXError::InvalidUIElement {
-                break;
+        // None while no row was on screen to ask.
+        let mut shown = None;
+        // On a page that keeps sending requests the log keeps growing and scrolling to its newest
+        // one, so the row found a moment ago can scroll off screen, where DevTools drops its
+        // element (on the runner the busy page's row was gone and the log showed only later
+        // requests): AXShowMenu then answers kAXErrorInvalidUIElement, or opens nothing. A stale
+        // row is looked up again, and a row off screen is brought back as before the reload.
+        let deadline = Instant::now() + step;
+        loop {
+            match rows().into_iter().next() {
+                Some(e) => {
+                    // SAFETY: a plain action call on a live element.
+                    let menu =
+                        unsafe { e.perform_action(&CFString::from_static_str("AXShowMenu")) };
+                    shown = Some(menu);
+                    if menu != AXError::InvalidUIElement || Instant::now() >= deadline {
+                        break;
+                    }
+                }
+                None if Instant::now() < deadline => {
+                    show_more_of_the_log(front, devtools)?;
+                    std::thread::sleep(POLL);
+                }
+                None => break,
             }
         }
-        let items = (shown == AXError::Success)
+        let items = (shown == Some(AXError::Success))
             .then(|| wait_for(Instant::now() + step, || menu_items(&app)))
             .flatten();
         // Only a request row's menu has a "Copy" submenu holding "Copy as cURL"; a text field's
@@ -274,7 +277,10 @@ fn copy_first_row(
                     .take(3)
                     .collect::<Vec<_>>()
                     .join("/"),
-                None => format!("AXShowMenu {shown:?}"),
+                None => match shown {
+                    Some(menu) => format!("AXShowMenu {menu:?}"),
+                    None => "no row on screen".into(),
+                },
             });
             if let Some(items) = &items {
                 // Close it through AX: Escape with no menu open would toggle DevTools' drawer.
@@ -328,6 +334,32 @@ fn copy_first_row(
     }
 }
 
+/// Walk down DevTools' Network log one row. DevTools builds elements only for the rows on screen and
+/// keeps the log scrolled to its newest request, so the page's row can be off screen: on a page that
+/// keeps sending requests, or when the log keeps earlier requests ("Preserve log"). With the grid
+/// focused, ArrowDown selects the first row when nothing is selected, else the next one, and scrolls
+/// to it, so repeated calls walk down the log until the row is on screen (as on Windows).
+fn show_more_of_the_log(front: Front, devtools: &AXUIElement) -> Result<()> {
+    let Some(grid) = with_classes(devtools, &["network-log-grid"])
+        .into_iter()
+        .next()
+    else {
+        return Ok(());
+    };
+    // SAFETY: AXFocused takes a CFBoolean.
+    let focused = unsafe {
+        grid.set_attribute_value(
+            &CFString::from_static_str("AXFocused"),
+            CFBoolean::new(true),
+        )
+    };
+    if focused == AXError::Success {
+        front.ensure()?;
+        tap(Key::DownArrow)?;
+    }
+    Ok(())
+}
+
 /// The items of the context menus the browser has open, or `None` if it has none. They are not
 /// direct children of the app (measured: a search there found none on the runner), so this walks the
 /// app's tree as the probe did, but never into the menu bar or a web area, where page content lives,
@@ -352,6 +384,11 @@ fn menu_items(app: &AXUIElement) -> Option<Vec<CFRetained<AXUIElement>>> {
 /// DevTools' web area, in the capture window when docked, or in a window titled "DevTools" when
 /// not.
 fn find_devtools(pid: i32, window: &AXUIElement) -> Option<CFRetained<AXUIElement>> {
+    devtools_areas(pid, window).into_iter().next()
+}
+
+/// Every web area [`find_devtools`] would take, in its order.
+fn devtools_areas(pid: i32, window: &AXUIElement) -> Vec<CFRetained<AXUIElement>> {
     let windows = copy_attr(&app(pid), "AXWindows")
         .and_then(|v| v.downcast::<CFArray>().ok())
         .map(|a| unsafe { a.cast_unchecked::<AXUIElement>() }.to_vec())
@@ -359,7 +396,8 @@ fn find_devtools(pid: i32, window: &AXUIElement) -> Option<CFRetained<AXUIElemen
     windows
         .into_iter()
         .filter(|w| **w == *window || title(w).is_some_and(|t| t.starts_with("DevTools")))
-        .find_map(|w| web_areas(&w).into_iter().find(is_devtools))
+        .flat_map(|w| web_areas(&w).into_iter().filter(is_devtools))
+        .collect()
 }
 
 fn is_devtools(area: &CFRetained<AXUIElement>) -> bool {

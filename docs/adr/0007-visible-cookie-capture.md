@@ -411,9 +411,9 @@ and a copy without cookies is treated as not logged in, never as success.
 - After a capture it waits a minute before driving the browser again, so for that minute an expired
   session answers 401 even if you have just logged in. Past that minute, a session that stays logged
   out is captured again, one capture a minute, while the tool keeps getting 401s.
-- On macOS a page that sends requests many times a second can make the capture fail: DevTools
-  redraws the row as the log grows, and the row's element goes stale before `AXShowMenu` reaches it
-  ([Verification](#verification)).
+- On macOS, with DevTools' "Preserve log" on, a page that sends requests many times a second can
+  make the capture fail: the requests from before the reload pile up above the page's row faster
+  than ssoxy walks down to it, one row at a time ([Verification](#verification)).
 - Attach mode needs `--user-data-dir` when the running browser was started on a profile directory
   other than its default. Without it the browser starts a second instance, which ssoxy notices,
   closes and reports.
@@ -464,9 +464,11 @@ with a scripted probe before the backend was written, and it ports with these di
   at y=389 while right-clicks at 374 and 398 opened the column header's menu, so the AX frame was
   most likely about 24 px above where DevTools drew the row. A busy page's row is brought back the
   Windows way, with the grid focused through `AXFocused` and ArrowDown. The text is looked up again
-  right before `AXShowMenu`, because DevTools re-renders a row as its request finishes: an element found a
-  moment earlier answered `kAXErrorInvalidUIElement`. The right-click scan that was the fallback is
-  gone.
+  right before `AXShowMenu`, and the log walked again while the row is off screen: until a row is
+  selected, DevTools keeps the log scrolled to its newest request and builds elements only for the
+  rows on screen, so on a page that keeps sending requests the row found a moment earlier scrolls
+  away, and `AXShowMenu` on it answers `kAXErrorInvalidUIElement` or opens nothing. The right-click
+  scan that was the fallback is gone.
 - A menu counts as the row's only when "Copy as cURL" is in it. A closed submenu's items are already
   in the AX tree (the column header menu showed its Waterfall submenu's "Latency"), and an Elements
   node's menu also has a "Copy" submenu.
@@ -601,8 +603,16 @@ differences:
   grows, and `AXShowMenu` on an element found a moment earlier answered `kAXErrorInvalidUIElement`,
   or the row never turned up within the timeout. The case now fetches twice a second, a page
   polling its API.
-- Not exercised: a hidden Type column (the error that says how to show it again) and a cell that
-  goes stale between finding it and opening its menu (the retry).
+- Walking the log again during the menu attempts fixed a flake that failed 2 of 75 e2e-macos jobs
+  and 3 of 810 probed captures, each as `kAXErrorInvalidUIElement` from `AXShowMenu` and then no row
+  at all. Screenshots at two of those failures showed the log scrolled to its newest request with no
+  row selected, the page's row off screen. To force it, a probe found the row without walking the
+  log and waited 8 seconds before its menu, `/busy` fetching twice a second as in the case: the
+  previous flow failed all 20 captures that way, and the row walk passed 20 of 20, walking back 21
+  times. With `/busy` fetching 50 times a second and no wait, the previous flow failed 2 of 90
+  captures and the row walk none of 90; the "Preserve log" case failed in all 6 of those runs either
+  way.
+- Not exercised: a hidden Type column (the error that says how to show it again).
 - In the VM, with history on, the tests first copy a canary and fail unless history lists it
   within 3 s; each `ssoxy-ui` and `ssoxy-capture` case then lists history for 3 s and fails on any
   entry added during the run or a warning about it. Local runs, one each:
