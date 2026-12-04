@@ -765,18 +765,48 @@ mod pty {
     /// let the stop pass, for a job no shell could continue; else ssoxy stops long before this.
     const STOPPING: std::time::Duration = std::time::Duration::from_millis(100);
 
+    /// How often the keys, out of the terminal's front, look whether ssoxy is back in it.
+    const AWAY: std::time::Duration = std::time::Duration::from_millis(50);
+
+    /// In front of the terminal, makes it raw again, if a stop put it back; after a `bg`, leaves it
+    /// to the job in front. Either way the command's terminal takes the size it may have missed.
+    fn take_back(size: &Size) {
+        if in_front()
+            && let Err(e) = raw()
+        {
+            crate::eprintln!("ssoxy: could not take the terminal back: {e}");
+        }
+        size.copy();
+    }
+
+    /// After a read of the keys failed with EIO, SIGTTIN blocked: ssoxy was out of the terminal's
+    /// front, after a `bg`, or stopped on macOS, whose reads look again after each wakeup. Waits
+    /// until ssoxy is in front again and takes the terminal back: a `fg` of a job that runs in the
+    /// background sends it no SIGCONT in zsh and macOS's bash 3.2. False once the terminal is gone.
+    fn back_in_front(size: &Size) -> bool {
+        loop {
+            std::thread::sleep(AWAY);
+            // SAFETY: plain calls with no pointers.
+            match unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) } {
+                -1 => return false,
+                front if front == unsafe { libc::getpgrp() } => break,
+                _ => {}
+            }
+        }
+        take_back(size);
+        true
+    }
+
     /// The command's own pseudo-terminal, once it runs there.
     pub(super) struct Own {
         keys: File,
-        size: Size,
-        /// Wakes the keys, waiting in the background, once ssoxy is in front again.
-        front: std::sync::Arc<tokio::sync::Notify>,
+        size: std::sync::Arc<Size>,
     }
 
     impl Own {
         pub(super) fn new(keys: File, size: Size) -> Self {
-            let front = std::sync::Arc::default();
-            Self { keys, size, front }
+            let size = std::sync::Arc::new(size);
+            Self { keys, size }
         }
 
         /// Makes the user's terminal raw and passes on what is typed there. From the background,
@@ -785,7 +815,7 @@ mod pty {
         pub(super) fn start(&self) -> std::io::Result<()> {
             let mut typed = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
             let mut keys = self.keys.try_clone()?;
-            let (front, runtime) = (self.front.clone(), tokio::runtime::Handle::current());
+            let size = self.size.clone();
             raw()?;
             std::thread::spawn(move || {
                 block(libc::SIGTTIN);
@@ -799,9 +829,7 @@ mod pty {
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(e) if e.raw_os_error() == Some(libc::EIO) && !in_front() => {
-                            runtime.block_on(front.notified());
-                        }
+                        Err(e) if e.raw_os_error() == Some(libc::EIO) && back_in_front(&size) => {}
                         Err(_) => break,
                     }
                 }
@@ -814,16 +842,9 @@ mod pty {
             self.size.copy();
         }
 
-        /// ssoxy goes on. In front, it makes the terminal raw again, if a stop put it back, and
-        /// takes the keys; after a `bg`, it leaves both to the job in front.
+        /// ssoxy goes on: see [`take_back`].
         pub(super) fn continued(&self) {
-            if in_front() {
-                if let Err(e) = raw() {
-                    crate::eprintln!("ssoxy: could not take the terminal back: {e}");
-                }
-                self.front.notify_one();
-            }
-            self.size.copy();
+            take_back(&self.size);
         }
 
         /// The command, run by `leader`, stopped: ssoxy puts the user's terminal back and stops

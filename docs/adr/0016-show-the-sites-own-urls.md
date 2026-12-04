@@ -87,8 +87,12 @@ which of them is in front. Nothing has to be copied back to the real terminal.
   orphaned, the kernel lets the stop pass; no continue comes, and after 100 ms the command goes on.
 - On `fg`, ssoxy sets the terminal raw again, copies the size, and continues the command. On `bg`,
   it continues the command and leaves the terminal to the job in front: its thread for the keys
-  blocks `SIGTTIN`, so a read in the background fails with `EIO` where it would stop ssoxy, and
-  waits for a `fg`. The command's output still shows.
+  blocks `SIGTTIN`, so a read in the background fails with `EIO` where it would stop ssoxy. The
+  command's output still shows. That thread then checks every 50 ms whether ssoxy is back in front,
+  and takes the terminal back itself: zsh 5.9 and macOS's bash 3.2 send no `SIGCONT` when `fg`
+  brings back a job that is already running; bash 5 does. On macOS a read also fails with `EIO`
+  if anything wakes it while ssoxy is stopped, such as a change of the terminal's modes, since XNU
+  checks the front again after every wakeup; the thread then finds ssoxy in front and reads on.
 - `kill %1` on the stopped job sends `SIGTERM` and then `SIGCONT` to ssoxy's job. ssoxy passes the
   `SIGTERM` on and continues the command's session leader, which is stopped with the command in a
   session of its own, so the command gets it.
