@@ -4,6 +4,7 @@ pub mod act;
 pub mod actions;
 pub mod browser;
 mod dom;
+mod embedded;
 pub mod items;
 pub mod markdown;
 pub mod mcp;

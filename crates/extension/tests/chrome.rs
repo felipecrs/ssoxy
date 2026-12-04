@@ -404,5 +404,12 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let other = url::Url::parse("http://localhost:9/").unwrap();
     let e = ssoxy_extension::read_page(&other, &json!({})).unwrap_err();
     assert!(format!("{e:#}").contains("not allowed"), "{e:#}");
+    // It names the parent domain the site's session covers, as the popup offers it.
+    let sub = url::Url::parse("http://a.b.localhost:9/").unwrap();
+    let e = ssoxy_extension::read_page(&sub, &json!({"scope": ["*.b.localhost"]})).unwrap_err();
+    assert!(
+        format!("{e:#}").contains(r#""Allow *.b.localhost""#),
+        "{e:#}"
+    );
     browser.close();
 }

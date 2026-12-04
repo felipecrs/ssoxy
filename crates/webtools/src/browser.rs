@@ -51,9 +51,6 @@ const CLOSE: Duration = Duration::from_secs(2);
 pub const SCROLLS: u8 = 10;
 /// How long a look at whether the extension and DevTools can be reached holds.
 const REACH_FOR: Duration = Duration::from_secs(5);
-/// Chromium's exit code when another process holds the profile
-/// (chrome/common/chrome_result_codes.h, `RESULT_CODE_PROFILE_IN_USE`).
-const PROFILE_IN_USE: i32 = 21;
 
 /// Which browsers ssoxy-webtools may load pages in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -569,7 +566,7 @@ impl Browser {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        if code == Some(PROFILE_IN_USE) {
+        if code == Some(cdp::PROFILE_IN_USE) {
             return Err(InUse.into());
         }
         Err(anyhow!(
@@ -976,8 +973,6 @@ pub(crate) struct Tab {
     pub(crate) target: String,
     pub(crate) session: String,
     open: Arc<Open>,
-    /// The first address the last [`Tab::guard`] stopped, shared by the tab's copies.
-    stopped: Arc<Mutex<Option<Url>>>,
 }
 
 /// What closing a tab takes: its target, its session's events, and the browser context it has
@@ -1015,6 +1010,23 @@ impl Drop for Open {
     }
 }
 
+/// Has the page in tab `session` run as the window's focused tab, though it is a background tab
+/// of the user's window. A background tab is hidden: Chrome delivers no input to it (a click
+/// sent with `Input.dispatchMouseEvent` never reaches the page) and pauses its animation frames.
+/// Its timers stay throttled to about once a second. Playwright sets the same on every page
+/// (`packages/playwright-core/src/server/chromium/crPage.ts`).
+pub(crate) async fn show_as_focused(mux: &Mux, session: &str) -> Result<()> {
+    let params = json!({ "enabled": true });
+    mux.call(
+        "Emulation.setFocusEmulationEnabled",
+        params,
+        Some(session),
+        COMMAND,
+    )
+    .await
+    .map(drop)
+}
+
 async fn close_target(mux: &Mux, target: &str, context: Option<&str>) {
     if !target.is_empty() {
         let params = json!({ "targetId": target });
@@ -1044,7 +1056,6 @@ impl Tab {
             target,
             session,
             open,
-            stopped: Arc::default(),
         }
     }
 
@@ -1091,6 +1102,14 @@ impl Tab {
                 return Err(e);
             }
         };
+        // A background tab of the user's window: hidden, so it needs focus emulation to click.
+        if via == Via::User
+            && context.is_none()
+            && let Err(e) = show_as_focused(&mux, &session).await
+        {
+            close_target(&mux, &target, None).await;
+            return Err(e);
+        }
         let open = Arc::new(Open {
             mux: mux.clone(),
             target: target.clone(),
@@ -1103,16 +1122,14 @@ impl Tab {
             target,
             session,
             open,
-            stopped: Arc::default(),
         })
     }
 
     /// Stops the tab's top-level requests to hosts outside `scope` before they go out:
     /// `Fetch` pauses each one, each redirect hop included, and one outside is failed and kept.
-    /// The first address it stopped, once it has (also [`Tab::stopped`]).
+    /// The first host it stopped, once it has.
     pub(crate) async fn guard(&self, scope: &Scope) -> Result<Arc<Mutex<Option<Url>>>> {
-        let left = self.stopped.clone();
-        *lock(&left) = None;
+        let left: Arc<Mutex<Option<Url>>> = Arc::default();
         let mut events = self.mux.events(&self.session);
         let (mux, session, main) = (self.mux.clone(), self.session.clone(), self.target.clone());
         let (scope, out) = (scope.clone(), left.clone());
@@ -1147,11 +1164,6 @@ impl Tab {
         self.call("Fetch.enable", json!({ "patterns": patterns }))
             .await?;
         Ok(left)
-    }
-
-    /// The first address the tab's guard stopped since it was set.
-    pub(crate) fn stopped(&self) -> Option<Url> {
-        lock(&self.stopped).clone()
     }
 
     /// Lets the tab go anywhere again, for the user to drive.

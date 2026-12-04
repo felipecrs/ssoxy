@@ -29,7 +29,8 @@ use url::Url;
 const COMMAND: Duration = Duration::from_secs(30);
 /// How long after a click a tab it opened may take to show up.
 const NEW_TAB: Duration = Duration::from_millis(900);
-/// How long a tab a click opened may take to start loading a web page.
+/// How long a tab may take to list an address: a tab a click opened, before it starts loading
+/// a web page, or one whose load the guard just stopped, before its error page commits.
 const COMMIT: Duration = Duration::from_secs(10);
 
 /// A browser that can run an action: [`Browser`] in use, a fake in tests.
@@ -209,14 +210,11 @@ impl CdpTab {
 
     async fn read_top(&mut self) -> Result<Snapshot> {
         let mut s = snapshot(&self.on_top(READ, &read_args()).await?)?;
-        // An error page. The guard's stop, when it made one: the address it stopped, which is
-        // what the guards and the user need to see (DevTools may list none). Else, on the
-        // hosts, the page failed to load, which no step may read as an empty page.
+        // An error page. Off the hosts, it is the guard's stop: DevTools still lists the address
+        // it was stopped at, which is what the guards and the user need to see. On them, the
+        // page failed to load, which no step may read as an empty page.
         if s.url.scheme() == "chrome-error" {
-            let at = match self.page.stopped() {
-                Some(to) => to,
-                None => crate::actions::run::Tab::url(self).await?,
-            };
+            let at = crate::actions::run::Tab::url(self).await?;
             if self.scope.allows(at.host_str().unwrap_or_default()) {
                 bail!("{} did not load", guard::short(&at));
             }
@@ -262,6 +260,9 @@ impl CdpTab {
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        if self.via == Via::User {
+            crate::browser::show_as_focused(&self.mux, &session).await?;
+        }
         self.page = Tab::borrowed(self.mux.clone(), new.clone(), session.clone());
         if !leaves {
             self.page.guard(&self.scope).await?;
@@ -407,8 +408,13 @@ const READ: &str = r#"(a) => {
         }
     };
     walk(document);
-    // A captcha counts only once the user could see it: sites keep one ready, hidden.
-    const shown = e => e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
+    // A captcha counts only once the user could see it: sites keep one ready, hidden. The
+    // option names are current, then their historic aliases for an older Chrome (MDN:
+    // https://developer.mozilla.org/en-US/docs/Web/API/Element/checkVisibility).
+    const shown = e => e.checkVisibility({
+            opacityProperty: true, visibilityProperty: true,
+            checkOpacity: true, checkVisibilityCSS: true,
+        })
         && (r => r.width > 0 && r.height > 0)(e.getBoundingClientRect());
     const what = e => {
         const src = e.getAttribute('src');
@@ -547,7 +553,8 @@ impl crate::actions::run::Tab for CdpTab {
     }
 
     async fn url(&mut self) -> Result<Url> {
-        // A tab mid-navigation lists no address for a moment.
+        // Right after the guard stops a load, DevTools lists no address until the error page
+        // commits (about 100 ms in headless Chrome).
         let end = tokio::time::Instant::now() + COMMIT;
         loop {
             let params = json!({ "targetId": self.target });
@@ -762,6 +769,10 @@ mod tests {
                     <button class="g-recaptcha" data-sitekey="x">Submit</button>"#
                 )
             }
+            // A store's buy button: the checkout mounts in an animation frame.
+            "/raf" => r#"<button id="get" onclick="requestAnimationFrame(() =>
+                document.body.insertAdjacentHTML('beforeend', '<div id=checkout>Checkout</div>'))">Get</button>"#
+                .into(),
             "/fake" => r#"<p>real</p><script>
                 Object.defineProperty(Element.prototype, 'outerHTML', {get() { return '<html>fake</html>' }});
                 document.querySelectorAll = () => [];</script>"#
@@ -997,6 +1008,15 @@ mod tests {
             .unwrap();
         assert_eq!(stopped.url.as_str(), format!("{OTHER}/next"));
         assert!(stopped.html.is_empty());
+        // Right after the stop DevTools lists no address for a moment: the tab's address and a
+        // read of the page wait for it (the owner's "the page has no URL ()").
+        assert_eq!(tab.url().await.unwrap().as_str(), format!("{OTHER}/next"));
+        tab.goto(&Url::parse(&format!("{MAIN}/away")).unwrap())
+            .await
+            .unwrap();
+        let read = tab.read().await.unwrap();
+        assert_eq!(read.url.as_str(), format!("{OTHER}/next"));
+        assert!(read.html.is_empty());
 
         // A click whose page redirects off the hosts: stopped too, unless it is the hand-off.
         let hand = target("#hand");
@@ -1092,6 +1112,53 @@ mod tests {
         assert!(open.contains(&handed), "the handed tab stays");
         let params = json!({ "targetId": handed });
         let _ = mux.call("Target.closeTarget", params, None, COMMAND).await;
+        mux.close(Duration::from_secs(5)).await;
+    }
+
+    /// A click in a background tab of a headful browser, where a run in the user's own browser
+    /// clicks: Chrome hides that tab, so without focus emulation the click never reaches the page
+    /// and its animation frames never run. Headless tabs are never hidden, so this needs a real
+    /// display: Linux only, with `SSOXY_REQUIRE_HEADFUL` set, under Xvfb (`DISPLAY=:99`, no
+    /// `WAYLAND_DISPLAY`) so no window shows on anyone's desktop.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clicks_land_in_a_background_tab() {
+        if std::env::var_os("SSOXY_REQUIRE_HEADFUL").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_HEADFUL=1 under Xvfb to run it");
+            return;
+        }
+        serve(18853).await;
+        let profile = tempfile::tempdir().unwrap();
+        let exe = ssoxy_cdp::executable(BrowserKind::Chrome).unwrap();
+        let mux = Arc::new(Mux::launch(&exe, profile.path(), &["--ozone-platform=x11"]).unwrap());
+        let permit = Arc::new(tokio::sync::Semaphore::new(1))
+            .acquire_owned()
+            .await
+            .unwrap();
+        let scope = Scope::new(["127.0.0.1".to_owned()]);
+        let mut tab = CdpTab::open(mux.clone(), Via::User, scope, Default::default(), permit)
+            .await
+            .unwrap();
+        let store = Url::parse("http://127.0.0.1:18853/raf").unwrap();
+        tab.goto(&store).await.unwrap();
+        let (get, origins) = (target("#get"), [store.clone()]);
+        let pass: Veto = &|_| None;
+        assert_eq!(
+            tab.click(&locate(&get, &origins), pass, false)
+                .await
+                .unwrap(),
+            None
+        );
+        let started = Instant::now();
+        let mut shown = false;
+        while !shown && started.elapsed() < Duration::from_secs(10) {
+            shown = tab.read().await.unwrap().html.contains("id=\"checkout\"");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(shown, "the click never mounted the checkout");
+        assert_eq!(tab.top_eval("document.visibilityState").await, "visible");
+        eprintln!("checkout shown {:?} after the click", started.elapsed());
+        tab.close(false).await;
         mux.close(Duration::from_secs(5)).await;
     }
 

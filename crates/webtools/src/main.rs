@@ -318,7 +318,8 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
                 .shop(&query, &stores, sort, per_store.max(1))
                 .await?
                 .at(if full { Detail::Full } else { Detail::Brief });
-            print(&out, &got, got.markdown())
+            let code = print(&out, &got, got.markdown())?;
+            Ok(if got.failed() { 1 } else { code })
         }
         Command::Site {
             site,

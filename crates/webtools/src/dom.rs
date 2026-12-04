@@ -202,11 +202,13 @@ fn amount<'a>(s: &str, how: Style<'a>) -> Option<(usize, Option<&'a str>)> {
     if signs.is_empty() {
         return Some((s.find(digit)?, None));
     }
-    // The number right after the sign ending at `end`: where it starts and ends.
+    // The number right after the sign ending at `end`: where it starts and ends. Not a
+    // percentage (`0 % Finanzierung`).
     let after = |end: usize| {
         let a = s[end..].trim_start();
-        let at = s.len() - a.len();
-        a.starts_with(digit).then(|| (at, at + number_len(a, how)))
+        let (at, len) = (s.len() - a.len(), number_len(a, how));
+        let percent = a[len..].trim_start().starts_with('%');
+        (a.starts_with(digit) && !percent).then_some((at, at + len))
     };
     // Where the number right before the sign at `i` starts.
     let before = |i: usize| {
@@ -360,8 +362,14 @@ mod tests {
         ("9,99 € 3-Pack", Some(9.99), Some(9.99)),
         ("29,99 € 4,5/5 Sterne", Some(29.99), Some(29.99)),
         ("9,99 € 4,5 4,5 von 5 Sternen", Some(9.99), Some(9.99)),
+        // A percentage after the sign is no amount.
+        ("1.299 € 0 % Finanzierung", Some(1299.0), Some(1299.0)),
+        ("49,99 € 20% Rabatt", Some(49.99), Some(49.99)),
         // Limit: the label goes on after 305, as after a quantity.
         ("4,75 R$ 305 à vista", Some(4.75), Some(4.75)),
+        // Limit: a count after the sign reads as `4,75 R$ 305` does. Only the currency's habit
+        // tells them apart (`R$` comes first, `€` either way), which ssoxy doesn't keep.
+        ("29,99 € 2", Some(2.0), Some(2.0)),
         // Limit: cents on both sides, or on neither, leave the number after the sign.
         ("7,99 € 0,75 l", Some(0.75), Some(0.75)),
         ("1,49 € 0,33 l", Some(0.33), Some(0.33)),
