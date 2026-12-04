@@ -98,11 +98,11 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   path segment and can't reach another page or host. A value of `.` or `..` is refused, since a
   URL resolves those segments away; `%2e` stays a segment, as its `%` is encoded too.
 - **The recipe's own words** reach the user's confirmation, the agent or the terminal, so each
-  must be one plain line, with no control, Unicode format or default-ignorable characters (the
-  ones a site's `name` may not hold either): `title` and a param's `title` at most 120
-  characters, `effect` and each `needs_you` or `stop_if` `why` at most 300, and a target's
-  `text` at most 120. A site's `name` follows the site file's rule (at most 64 characters; ZWJ
-  and ZWNJ allowed for scripts and emoji) and holds no line separator. A selector holds none of
+  must be one plain line, with no control, Unicode format or default-ignorable characters:
+  `title` and a param's `title` at most 120 characters, `effect` and each `needs_you` or
+  `stop_if` `why` at most 300, and a target's `text` at most 120. A site's `name` follows the
+  site file's rule (at most 64 characters; ZWJ, ZWNJ and the emoji and text presentation
+  selectors allowed for scripts and emoji) and holds no line separator. A selector holds none of
   those characters either, and a list's state names are lowercase letters, digits and `_`.
   ssoxy refuses a file that breaks this. Text read from a page (an item's id, title, URL, end
   date and notes) is made one line the same way before anyone sees it: line breaks, control
