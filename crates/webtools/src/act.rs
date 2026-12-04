@@ -29,7 +29,8 @@ use url::Url;
 const COMMAND: Duration = Duration::from_secs(30);
 /// How long after a click a tab it opened may take to show up.
 const NEW_TAB: Duration = Duration::from_millis(900);
-/// How long a tab a click opened may take to start loading a web page.
+/// How long a tab may take to list an address: a tab a click opened, before it starts loading
+/// a web page, or one whose load the guard just stopped, before its error page commits.
 const COMMIT: Duration = Duration::from_secs(10);
 
 /// A browser that can run an action: [`Browser`] in use, a fake in tests.
@@ -209,14 +210,11 @@ impl CdpTab {
 
     async fn read_top(&mut self) -> Result<Snapshot> {
         let mut s = snapshot(&self.on_top(READ, &read_args()).await?)?;
-        // An error page. The guard's stop, when it made one: the address it stopped, which is
-        // what the guards and the user need to see (DevTools may list none). Else, on the
-        // hosts, the page failed to load, which no step may read as an empty page.
+        // An error page. Off the hosts, it is the guard's stop: DevTools still lists the address
+        // it was stopped at, which is what the guards and the user need to see. On them, the
+        // page failed to load, which no step may read as an empty page.
         if s.url.scheme() == "chrome-error" {
-            let at = match self.page.stopped() {
-                Some(to) => to,
-                None => crate::actions::run::Tab::url(self).await?,
-            };
+            let at = crate::actions::run::Tab::url(self).await?;
             if self.scope.allows(at.host_str().unwrap_or_default()) {
                 bail!("{} did not load", guard::short(&at));
             }
@@ -536,7 +534,8 @@ impl crate::actions::run::Tab for CdpTab {
     }
 
     async fn url(&mut self) -> Result<Url> {
-        // A tab mid-navigation lists no address for a moment.
+        // Right after the guard stops a load, DevTools lists no address until the error page
+        // commits (about 100 ms in headless Chrome).
         let end = tokio::time::Instant::now() + COMMIT;
         loop {
             let params = json!({ "targetId": self.target });
@@ -967,7 +966,6 @@ mod tests {
         let read = tab.read().await.unwrap();
         assert_eq!(read.url.as_str(), format!("{OTHER}/next"));
         assert!(read.html.is_empty());
-
 
         // A click whose page redirects off the hosts: stopped too, unless it is the hand-off.
         let hand = target("#hand");
