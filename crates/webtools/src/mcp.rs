@@ -9,9 +9,11 @@ use crate::tools::actions::Acting;
 use crate::tools::{
     ASK, Ask, Cashback, Fetched, PROGRESS, Progress, Searched, Shopped, SiteSearched, Sort, Web,
 };
-use rmcp::handler::server::wrapper::{Json, Parameters};
+use rmcp::handler::server::tool::schema_for_output;
+use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    ElicitRequestParams, ElicitationAction, ElicitationSchema, ProgressNotificationParam,
+    CallToolResult, ElicitRequestParams, ElicitationAction, ElicitationSchema,
+    ProgressNotificationParam,
 };
 use rmcp::service::{ElicitationMode, RequestContext};
 use rmcp::{Peer, RoleServer, ServerHandler, tool, tool_handler, tool_router};
@@ -146,11 +148,14 @@ impl Ask for Host {
 /// Runs `call` for the request `cx`: it may ask the user through the host when the host can
 /// (form elicitation), reports its waits when the host sent a progress token, and it stops when
 /// the host cancels the request.
-async fn run<T: serde::Serialize + serde::de::DeserializeOwned>(
+async fn run<T: serde::Serialize>(
     cx: RequestContext<RoleServer>,
     call: impl Future<Output = anyhow::Result<T>>,
-) -> Result<Json<T>, String> {
+) -> Result<CallToolResult, String> {
     let cancelled = cx.ct.clone();
+    // On the heap: moved through the wrappers below, a tool's future overflowed a 2 MB stack in
+    // debug builds, `search`'s included.
+    let call = Box::pin(call);
     let call = async {
         tokio::select! {
             got = call => got,
@@ -169,8 +174,14 @@ async fn run<T: serde::Serialize + serde::de::DeserializeOwned>(
         }
         false => call.await,
     };
-    match got.and_then(crate::tools::netted) {
-        Ok(got) => Ok(Json(got)),
+    answer(got)
+}
+
+/// What a tool answers for `got`: its JSON as [`crate::tools::netted`] cuts it, which the tool's
+/// `output_schema` describes, or its error, cut too.
+fn answer<T: serde::Serialize>(got: anyhow::Result<T>) -> Result<CallToolResult, String> {
+    match got.and_then(|got| crate::tools::netted(&got)) {
+        Ok(got) => Ok(CallToolResult::structured(got)),
         Err(e) => Err(crate::tools::netted_error(&e)),
     }
 }
@@ -293,13 +304,14 @@ impl<B: Acts + 'static> Server<B> {
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = true
-        )
+        ),
+        output_schema = schema_for_output::<Searched>()
     )]
     async fn search(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<SearchArgs>,
-    ) -> Result<Json<Searched>, String> {
+    ) -> Result<CallToolResult, String> {
         let call = self
             .web
             .search(&a.query, a.engine.as_deref(), a.page.max(1));
@@ -317,13 +329,14 @@ impl<B: Acts + 'static> Server<B> {
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = true
-        )
+        ),
+        output_schema = schema_for_output::<Fetched>()
     )]
     async fn fetch(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<FetchArgs>,
-    ) -> Result<Json<Fetched>, String> {
+    ) -> Result<CallToolResult, String> {
         let call = self
             .web
             .fetch(&a.url, a.extract, a.start_index, a.max_length);
@@ -338,13 +351,14 @@ impl<B: Acts + 'static> Server<B> {
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = true
-        )
+        ),
+        output_schema = schema_for_output::<Shopped>()
     )]
     async fn search_products(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<ProductArgs>,
-    ) -> Result<Json<Shopped>, String> {
+    ) -> Result<CallToolResult, String> {
         let call = async {
             let shopped = self
                 .web
@@ -366,13 +380,14 @@ impl<B: Acts + 'static> Server<B> {
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = true
-        )
+        ),
+        output_schema = schema_for_output::<SiteSearched>()
     )]
     async fn search_site(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<SiteArgs>,
-    ) -> Result<Json<SiteSearched>, String> {
+    ) -> Result<CallToolResult, String> {
         let call = self.web.search_site(&a.site, &a.query, a.page.max(1));
         run(cx, call).await
     }
@@ -385,13 +400,14 @@ impl<B: Acts + 'static> Server<B> {
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = true
-        )
+        ),
+        output_schema = schema_for_output::<Cashback>()
     )]
     async fn cashback(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<CashbackArgs>,
-    ) -> Result<Json<Cashback>, String> {
+    ) -> Result<CallToolResult, String> {
         run(cx, self.web.cashback(&a.store)).await
     }
 }
@@ -500,5 +516,23 @@ mod tests {
             "{input}"
         );
         assert!(tools.iter().all(|t| t.output_schema.is_some()));
+    }
+
+    #[test]
+    fn every_tool_answers_its_result_cut() {
+        use crate::tools::tests::{long_results, longest};
+        fn check<T: serde::Serialize>(got: T) {
+            let answer = answer(Ok(got)).expect("the result, not an error");
+            assert_eq!(answer.is_error, Some(false));
+            let json = answer.structured_content.unwrap();
+            // Cut to 4,000 characters and an ellipsis.
+            assert_eq!(longest(&json), 4_001, "{json:.200}");
+        }
+        let (searched, fetched, shopped, site, cashback) = long_results();
+        check(searched);
+        check(fetched);
+        check(shopped);
+        check(site);
+        check(cashback);
     }
 }

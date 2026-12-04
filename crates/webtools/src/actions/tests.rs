@@ -709,10 +709,6 @@ fn a_needs_you_keeps_the_items_url() {
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["url"], "https://shop.test/a");
     assert_eq!(v["page"], "https://shop.test/login");
-    assert_eq!(
-        serde_json::from_value::<crate::actions::Acted>(v).unwrap(),
-        acted
-    );
 }
 
 /// Whatever a step's error carries from the page, the outcome says it in one bounded line.

@@ -13,7 +13,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 | `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for the user](#act-for-the-user). |
 
-A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be.
+A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool reads at most 100 results, products or offers from a page, and `fetch` and `search_site` list the first 10 of a page's schema.org products (and `search_site` of its listed results), saying how many there are.
 
 Every site it knows is a few lines of JSON, and you can add your own without writing code: see
 [Add a site](#add-a-site).

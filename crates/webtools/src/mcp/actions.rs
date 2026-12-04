@@ -1,15 +1,15 @@
 //! `list_actions` and `run_action` (ADR 0019). `run_action` never runs on the agent's word: the
 //! user confirms each run in a form from the host (elicitation, or `input_required` on MCP
 //! 2026-07-28), else in ssoxy's own dialog, else the tool refuses and says how to confirm.
-use super::{Host, Server, run};
+use super::{Host, Server, answer, run};
 use crate::act::Acts;
 use crate::actions::CancellationToken;
 use crate::actions::confirm::{self, Plan};
 use crate::actions::log::Confirmed;
 use crate::tools::actions::{Actions, Ran, ask_in_dialog};
 use crate::tools::{ASK, Ask};
-use rmcp::handler::server::tool::{InputResponses, RequestState};
-use rmcp::handler::server::wrapper::{Json, Parameters};
+use rmcp::handler::server::tool::{InputResponses, RequestState, schema_for_output};
+use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolResponse, CallToolResult, ClientCapabilities, ElicitRequestParams, ElicitResult,
     ElicitationAction, InputRequest, InputRequiredResult, ProtocolVersion,
@@ -86,19 +86,16 @@ impl<B: Acts + 'static> Server<B> {
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = true
-        )
+        ),
+        output_schema = schema_for_output::<Actions>()
     )]
     async fn list_actions(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<ListActionsArgs>,
-    ) -> Result<Json<Actions>, String> {
+    ) -> Result<CallToolResult, String> {
         let Some(site) = a.site.as_deref() else {
-            return self
-                .web
-                .catalog(None)
-                .map(Json)
-                .map_err(|e| format!("{e:#}"));
+            return answer(self.web.catalog(None));
         };
         run(
             cx,
@@ -115,7 +112,7 @@ impl<B: Acts + 'static> Server<B> {
                        recognizes; where the user can answer that page in their browser, ssoxy \
                        may wait for them there. Returns each item's outcome: \
                        `done`, `needs_you` (with the page) or `failed`.",
-        output_schema = rmcp::handler::server::tool::schema_for_output::<Ran>(),
+        output_schema = schema_for_output::<Ran>(),
         annotations(
             title = "Run an action",
             read_only_hint = false,
@@ -134,11 +131,15 @@ impl<B: Acts + 'static> Server<B> {
         // Waits (the browser's Allow dialog, a page the user answers) go out as progress, and
         // none after the answer. Every answer carries the run's notice: a run's own answer
         // has it already, and a no, a timeout or a refusal ends with it.
+        // Every error, cut as any tool's is: a page's words can reach one.
         let call = async {
             let answer = self.running(ctx.clone(), state, responses, a).await;
-            answer.map_err(|e| match self.web.notice() {
-                Some(notice) => format!("{e} Note: {notice}"),
-                None => e,
+            answer.map_err(|e| {
+                let e = match self.web.notice() {
+                    Some(notice) => format!("{e} Note: {notice}"),
+                    None => e,
+                };
+                crate::tools::netted_error(&anyhow::anyhow!(e))
             })
         };
         super::progressed(&ctx, call).await
@@ -287,7 +288,7 @@ fn declined() -> String {
 }
 
 fn done(ran: &Ran) -> Result<CallToolResponse, String> {
-    let v = serde_json::to_value(ran).map_err(|e| e.to_string())?;
+    let v = crate::tools::netted(ran).map_err(|e| crate::tools::netted_error(&e))?;
     Ok(CallToolResult::structured(v).into())
 }
 
@@ -296,7 +297,7 @@ mod tests {
     use super::*;
     use crate::browser::Mode;
     use crate::tools::actions::Acting;
-    use crate::tools::actions::tests::{Fake, noting, web};
+    use crate::tools::actions::tests::{Fake, claims, noting, web};
     use rmcp::model::{
         CallToolRequestParams, ErrorData, Implementation, InitializeRequestParams,
         InitializeResult, NumberOrString, ProgressNotificationParam, ProgressToken,
@@ -384,6 +385,22 @@ mod tests {
         host: Host,
         meta: Option<RequestMetaObject>,
     ) -> (CallToolResult, String) {
+        let args = json!({
+            "site": "meliuz", "action": "activate_cashback",
+            "params": { "store": "cupom-magazine-luiza" }
+        });
+        call_on(web, host, meta, "run_action", args).await
+    }
+
+    /// Calls the tool `name` with `args` on `web`, as `host`, with the request's `meta`, and
+    /// returns the result and the audit log.
+    async fn call_on(
+        web: crate::tools::Web<Fake>,
+        host: Host,
+        meta: Option<RequestMetaObject>,
+        name: &'static str,
+        args: serde_json::Value,
+    ) -> (CallToolResult, String) {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("actions.jsonl");
         let server = Server::new(web, Acting::new(log.clone()));
@@ -397,12 +414,8 @@ mod tests {
                 .await;
         });
         let client = serve_directly::<RoleClient, _, _, _, _>(host, b, Some(seen.into()));
-        let args = json!({
-            "site": "meliuz", "action": "activate_cashback",
-            "params": { "store": "cupom-magazine-luiza" }
-        });
-        let mut call = CallToolRequestParams::new("run_action")
-            .with_arguments(serde_json::from_value(args).unwrap());
+        let mut call =
+            CallToolRequestParams::new(name).with_arguments(serde_json::from_value(args).unwrap());
         call.meta = meta;
         let got = client.call_tool(call).await.unwrap();
         s.abort();
@@ -484,6 +497,46 @@ mod tests {
         );
         // No command for the agent to run in the user's place.
         assert!(!t.contains("ssoxy-webtools"), "{t}");
+        assert!(log.is_empty());
+    }
+
+    /// Errors reach the agent cut to the net, on both tools: a list's error that repeats a
+    /// 10,000-character param name, and a run whose list holds 50 long titles, none open.
+    #[tokio::test]
+    async fn long_errors_reach_the_agent_cut() {
+        let net = crate::tools::NET + 1;
+        let v = ProtocolVersion::V_2025_11_25;
+        let long = "k".repeat(10_000);
+        let args = json!({ "site": "shop", "params": { long: "x" } });
+        let (got, _) = call_on(
+            claims(String::new()),
+            host(v.clone(), None),
+            None,
+            "list_actions",
+            args,
+        )
+        .await;
+        let got = got
+            .structured_content
+            .clone()
+            .unwrap_or_else(|| panic!("{}", text(&got)));
+        let error = got["actions"][0]["error"].as_str().unwrap();
+        assert!(
+            error.starts_with("this action takes no param `kkk"),
+            "{error:.100}"
+        );
+        assert_eq!(error.chars().count(), net);
+
+        let title = "t".repeat(300);
+        let html: String = (0..50)
+            .map(|n| format!("<li><a href='/g/{n}'>{n}{title}</a><em>done</em></li>"))
+            .collect();
+        let args = json!({ "site": "shop", "action": "claim" });
+        let (got, log) = call_on(claims(html), host(v, None), None, "run_action", args).await;
+        assert_eq!(got.is_error, Some(true));
+        let t = text(&got);
+        assert!(t.starts_with("nothing to do right now: 0tt"), "{t:.100}");
+        assert_eq!(t.chars().count(), net);
         assert!(log.is_empty());
     }
 }

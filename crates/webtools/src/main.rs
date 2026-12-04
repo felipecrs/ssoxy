@@ -16,7 +16,7 @@ use ssoxy_webtools::memory::Memory;
 use ssoxy_webtools::printable;
 use ssoxy_webtools::sites::{MAX_FILE, Sites};
 use ssoxy_webtools::tools::actions::{Acting, Actions, Ran, ask_in_dialog};
-use ssoxy_webtools::tools::{Sort, Web, netted, netted_error};
+use ssoxy_webtools::tools::{Sort, Web, netted, netted_error, netted_lines};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use url::Url;
@@ -285,7 +285,6 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.search(&query, engine.as_deref(), page.max(1)).await?;
-            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Fetch {
@@ -300,7 +299,6 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
                 ExtractArg::Page => Extract::Page,
             };
             let got = web.fetch(&url, extract, start_index, max_length).await?;
-            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Shop {
@@ -320,7 +318,6 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
                 .shop(&query, &stores, sort, per_store.max(1))
                 .await?
                 .at(if full { Detail::Full } else { Detail::Brief });
-            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Site {
@@ -330,12 +327,10 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.search_site(&site, &query, page.max(1)).await?;
-            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Cashback { store, out } => {
             let got = web.cashback(&store).await?;
-            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Actions { command } => actions(command, web).await,
@@ -358,7 +353,6 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
                     web.list_actions(&site, action.as_deref(), &params).await?
                 }
             };
-            let got = netted(got)?;
             print(&out, &got, listed(&got))
         }
         ActionsCommand::Check { out } => {
@@ -377,7 +371,6 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
                 notice: (!notes.is_empty()).then(|| notes.join(" ")),
             };
             tell_new(&got);
-            let got = netted(got)?;
             print(&out, &got, listed(&got))
         }
         ActionsCommand::Run {
@@ -398,7 +391,7 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
             };
             // Nobody cancels it: Ctrl+C ends the process, and the log has each acting line.
             let stop = &ssoxy_webtools::actions::CancellationToken::new();
-            let ran = netted(web.act(&plan, &acting()?, confirmed, None, stop).await?)?;
+            let ran = web.act(&plan, &acting()?, confirmed, None, stop).await?;
             print(&out, &ran, outcomes(&ran))?;
             Ok(u8::from(ran.needs_user()))
         }
@@ -486,7 +479,7 @@ fn listed(got: &Actions) -> String {
         }
         out.push('\n');
     }
-    noted(out, &got.notice)
+    netted_lines(&noted(out, &got.notice))
 }
 
 /// `out`, then the run's notice, if any, as the other commands print it.
@@ -509,7 +502,7 @@ fn outcomes(ran: &Ran) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    noted(out, &ran.notice)
+    netted_lines(&noted(out, &ran.notice))
 }
 
 /// The plans, pace and audit log of this process; the log is `actions.jsonl` in ssoxy's data
@@ -655,9 +648,12 @@ fn web(b: &BrowserArgs, mode: Mode) -> Result<(Web<Browser>, Arc<Browser>)> {
     Ok((web, browser))
 }
 
-fn print(out: &Out, value: &impl serde::Serialize, markdown: String) -> Result<u8> {
+/// `got` as `--json` asks: its JSON as [`netted`] cuts it, else `markdown`, which nets its own
+/// lines.
+fn print(out: &Out, got: &impl serde::Serialize, markdown: String) -> Result<u8> {
     if out.json {
-        println!("{}", json_printable(&serde_json::to_string_pretty(value)?));
+        let json = serde_json::to_string_pretty(&netted(got)?)?;
+        println!("{}", json_printable(&json));
     } else {
         println!("{}", printable(&markdown));
     }

@@ -15,7 +15,7 @@ use crate::browser::{Gone, Load, Mode, Peek, Scope, Via};
 use crate::page::Page;
 use crate::sites::{Backend, Site};
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -45,7 +45,7 @@ impl Acting {
 }
 
 /// One action, and what it could be done to when its list was read.
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct ActionView {
     /// The site's id, for `run_action`.
     pub site: String,
@@ -68,12 +68,12 @@ pub struct ActionView {
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct ParamView {
     pub title: String,
 }
 
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct Actions {
     pub actions: Vec<ActionView>,
     /// Something the agent should hear once, such as a fallback profile in use.
@@ -82,7 +82,7 @@ pub struct Actions {
 }
 
 /// What a confirmed run did.
-#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub struct Ran {
     pub site: String,
     pub action: String,
@@ -869,6 +869,22 @@ pub(crate) mod tests {
         assert_eq!(got.actions[0].items.as_ref().map(Vec::len), Some(1));
     }
 
+    /// One site, Shop, whose `claim` lists the rows of `html`: a link, its title and notes. A
+    /// row with an `em` is done.
+    pub(crate) fn claims(html: String) -> Web<Fake> {
+        let sites = Sites::parse(
+            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+            "list": {"page": {"url": "https://shop.test/", "each": "li",
+                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a", "notes": "span"},
+                "states": {"done": "em"}}},
+            "steps": [{"goto": "https://shop.test/{id}"}, {"expect": {"shown": "p"}}]}}}]}"##,
+        )
+        .unwrap();
+        let fake = Fake(html, Default::default(), Default::default());
+        Web::new(Arc::new(fake), Mode::Auto, sites, Memory::default(), &[])
+    }
+
     pub(crate) fn web(fixture: &str, mode: Mode) -> Web<Fake> {
         noting(fixture, mode, Default::default())
     }
@@ -925,29 +941,20 @@ pub(crate) mod tests {
     /// 50 items, each field cut where it is read, under the net every tool's answer goes through.
     #[tokio::test]
     async fn a_hostile_list_keeps_the_answers_small() {
-        let sites = Sites::parse(
-            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"claim": {
-            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
-            "list": {"page": {"url": "https://shop.test/", "each": "li",
-                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a", "notes": "span"}}},
-            "steps": [{"goto": "https://shop.test/{id}"}, {"expect": {"shown": "p"}}]}}}]}"##,
-        )
-        .unwrap();
         let long = "\u{2800}x".repeat(5_000);
         let html: String = (0..60)
             .map(|n| format!("<li><a href='/g/{n}{long}'>{n}{long}</a><span>{long}</span></li>"))
             .collect();
-        let fake = Fake(html, Default::default(), Default::default());
-        let w = Web::new(Arc::new(fake), Mode::Auto, sites, Memory::default(), &[]);
+        let w = claims(html);
         let none = BTreeMap::new();
-        let listed = crate::tools::netted(w.list_actions("shop", None, &none).await.unwrap());
-        let listed = serde_json::to_string(&listed.unwrap()).unwrap();
+        let listed = crate::tools::netted(&w.list_actions("shop", None, &none).await.unwrap());
+        let listed = listed.unwrap().to_string();
         let plan = w.plan_action("shop", "claim", &none, &[]).await.unwrap();
         let dir = tempfile::tempdir().unwrap();
         let acting = Acting::new(dir.path().join("actions.jsonl"));
         let stop = CancellationToken::new();
         let ran = w.act(&plan, &acting, Confirmed::Form, None, &stop).await;
-        let ran = serde_json::to_string(&crate::tools::netted(ran.unwrap()).unwrap()).unwrap();
+        let ran = crate::tools::netted(&ran.unwrap()).unwrap().to_string();
         // 50 items of at most a 500-character id, a 120-character title and 400 of notes.
         for answer in [listed, ran] {
             let n = answer.chars().count();
