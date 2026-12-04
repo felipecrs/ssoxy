@@ -195,8 +195,9 @@ when it finds any of these, and the item comes back as `needs_you`:
   the halt.
 - a captcha or a challenge (hCaptcha, reCAPTCHA or Turnstile frames, Cloudflare's "Just a
   moment...", Google's `/sorry/`, Amazon's captcha form), counted only while the browser renders
-  it: sites keep a captcha's frames in the page, hidden, until they need one, and an invisible
-  reCAPTCHA (`size=invisible`, a `.g-recaptcha` submit button) is no challenge;
+  it: sites keep a captcha's frames in the page, hidden, until they need one. An invisible
+  reCAPTCHA (`size=invisible`, a `.g-recaptcha` submit button) or hCaptcha
+  (`checkbox-invisible` frames, an `.h-captcha` submit button) is no challenge;
 - a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark;
 - what the recipe names in `needs_you`: account linking, an age gate, a parental PIN, a
   terms checkbox;
