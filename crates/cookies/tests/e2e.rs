@@ -499,9 +499,10 @@ fn sigterm_after_ctrl_c_still_stops_the_command() {
 #[cfg(unix)]
 const DIES_OF_SIGINT: &str = r#"trap 'trap - INT; kill -INT $$' INT"#;
 
-/// The shell for a command that a test stops while it loops. dash, Linux's `sh`, starts each
-/// command with vfork, and a stop that lands before the child's exec stops the child alone: dash
-/// waits for it where no stop reaches, so the job never stops. Under load, on a pseudo-terminal
+/// The shell for the job-control tests' loops, which a test stops, or stops ssoxy around, and ends
+/// with Ctrl-C. dash, Linux's `sh`, starts each command with vfork, and a stop that lands before
+/// the child's exec stops the child alone: dash waits for it where no stop reaches, so the job
+/// never stops. Under load, on a pseudo-terminal
 /// without ssoxy, a Ctrl-Z left dash running in 4 of 150 loops, and bash, which forks, in none.
 #[cfg(unix)]
 const STOPPABLE_SH: &str = "bash";
@@ -1656,7 +1657,10 @@ fn ctrl_c_on_a_terminal_of_its_own_stops_the_script_that_runs_ssoxy() {
     use std::os::unix::process::ExitStatusExt;
     let up = common::start();
     let mut terminal = Terminal::new();
-    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", "echo READY; sleep 30"]));
+    let ssoxy = shell_line(&run_command(
+        &up,
+        &["sh", "-c", "echo READY; exec sleep 30"],
+    ));
     let mut sh = Command::new("sh");
     sh.args(["-c", &format!("{ssoxy}; echo SCRIPT WENT ON")])
         .env("SSOXY_NOTIFY", "never")
