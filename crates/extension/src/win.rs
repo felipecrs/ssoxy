@@ -123,7 +123,7 @@ impl Drop for PipeSecurity {
 
 /// Fails unless the current user owns the pipe. Another user can create a pipe of the same name
 /// before the host does, and must not get to answer `ssoxy run`.
-pub fn check_owner(pipe: &std::fs::File) -> io::Result<()> {
+pub fn check_owner(pipe: &impl AsRawHandle) -> io::Result<()> {
     let me = UserSid::current()?;
     // SAFETY: the handle is open for the call; the descriptor holding `owner` is freed after use.
     unsafe {

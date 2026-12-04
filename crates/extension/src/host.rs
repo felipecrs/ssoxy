@@ -3,6 +3,11 @@
 //! cannot, then relays each `ssoxy run` request as `{id, url}` and the extension's answer back.
 //! A request from ssoxy-webtools adds `read`, and the extension answers with the page it read in a
 //! background tab.
+//!
+//! A connection that opens with `{"cdp":"open"}` is a DevTools stream instead
+//! (docs/adr/0020-extension-debugger.md): the host tells the extension `{cdp, open}`, answers
+//! `{"opened":true}` or `{"closed": why}`, then relays each frame as `{cdp, msg}` to the extension
+//! and each of the extension's `{cdp, msg}` back as the bare message, until either side ends it.
 use crate::{encode, frame_len};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -20,6 +25,10 @@ use tokio::{
 
 /// Requests sent to the extension, by id, waiting for its answer.
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
+/// DevTools streams, by connection id: where the extension's messages for each go.
+type Streams = Arc<Mutex<HashMap<u64, mpsc::UnboundedSender<Value>>>>;
+/// The largest message Chrome takes from a native host: a larger one ends the extension's port.
+const TO_EXTENSION_MAX: usize = 1024 * 1024;
 
 /// How long a request waits for the extension before the host answers with an error.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -64,21 +73,27 @@ async fn serve() -> Result<()> {
         }
     };
     out.send(json!({ "ready": true })).await?;
-    let pending = Pending::default();
+    let (pending, streams) = (Pending::default(), Streams::default());
     tokio::select! {
-        r = read_answers(pending.clone()) => r,
-        r = accept(listener, pending, out) => r,
+        r = read_answers(pending.clone(), streams.clone()) => r,
+        r = accept(listener, pending, streams, out) => r,
     }
 }
 
 /// Hands each answer from the extension to the request waiting for it. Returns when the browser
 /// closes stdin, which it does when the extension disconnects.
-async fn read_answers(pending: Pending) -> Result<()> {
+async fn read_answers(pending: Pending, streams: Streams) -> Result<()> {
     let mut stdin = tokio::io::stdin();
     while let Some(body) = read_frame(&mut stdin).await? {
         let Ok(mut msg) = serde_json::from_slice::<Value>(&body) else {
             continue;
         };
+        if let Some(c) = msg.get("cdp").and_then(Value::as_u64) {
+            if let Some(stream) = streams.lock().unwrap().get(&c) {
+                let _ = stream.send(msg);
+            }
+            continue;
+        }
         let id = msg.get("id").and_then(Value::as_u64);
         if let (Some(id), Some(fields)) = (id, msg.as_object_mut()) {
             fields.remove("id");
@@ -90,23 +105,38 @@ async fn read_answers(pending: Pending) -> Result<()> {
     Ok(())
 }
 
-async fn accept(mut listener: Listener, pending: Pending, out: mpsc::Sender<Value>) -> Result<()> {
+async fn accept(
+    mut listener: Listener,
+    pending: Pending,
+    streams: Streams,
+    out: mpsc::Sender<Value>,
+) -> Result<()> {
     let mut id = 0;
     loop {
         let conn = listener.accept().await.context("accepting a connection")?;
-        tokio::spawn(relay(conn, id, pending.clone(), out.clone()));
+        tokio::spawn(relay(
+            conn,
+            id,
+            pending.clone(),
+            streams.clone(),
+            out.clone(),
+        ));
         id += 1;
     }
 }
 
-/// Serves one connection: one request in, one answer out.
+/// Serves one connection: one request in, one answer out, or a DevTools stream.
 async fn relay(
     mut conn: impl AsyncRead + AsyncWrite + Unpin,
     id: u64,
     pending: Pending,
+    streams: Streams,
     out: mpsc::Sender<Value>,
 ) {
     let answer = match timeout(Duration::from_secs(5), read_frame(&mut conn)).await {
+        Ok(Ok(Some(body))) if body.as_slice() == br#"{"cdp":"open"}"# => {
+            return devtools(conn, id, streams, out).await;
+        }
         Ok(Ok(Some(body))) => ask(&body, id, &pending, &out).await,
         _ => return,
     };
@@ -119,6 +149,73 @@ async fn relay(
         // end first can discard what the client has not read yet.
         let _ = timeout(Duration::from_secs(5), conn.read(&mut [0; 1])).await;
     }
+}
+
+/// Relays DevTools connection `c` between its client and the extension until either ends it.
+async fn devtools(
+    conn: impl AsyncRead + AsyncWrite + Unpin,
+    c: u64,
+    streams: Streams,
+    out: mpsc::Sender<Value>,
+) {
+    let (mut from_client, mut to_client) = tokio::io::split(conn);
+    let (tx, mut from_extension) = mpsc::unbounded_channel();
+    streams.lock().unwrap().insert(c, tx);
+    // The ssoxy extension (no `debugger`) answers at once that it can't; one older than the relay
+    // never does, and the caller falls back to remote debugging.
+    let opened = match out.send(json!({ "cdp": c, "open": true })).await {
+        Ok(()) => timeout(Duration::from_secs(5), from_extension.recv()).await,
+        Err(_) => Ok(None),
+    };
+    let first = match opened {
+        Ok(Some(m)) if m["opened"] == true => json!({ "opened": true }),
+        Ok(Some(m)) => json!({ "closed": m["closed"] }),
+        _ => json!({ "closed": "the browser extension did not answer: install ssoxy actions" }),
+    };
+    let go = first["opened"] == true;
+    if write(&mut to_client, first).await.is_ok() && go {
+        let to_client = async {
+            while let Some(mut m) = from_extension.recv().await {
+                let closed = m.get("closed").is_some();
+                let m = match closed {
+                    true => json!({ "closed": m["closed"] }),
+                    false => m["msg"].take(),
+                };
+                if write(&mut to_client, m).await.is_err() || closed {
+                    return;
+                }
+            }
+        };
+        let from_client = async {
+            while let Ok(Some(body)) = read_frame(&mut from_client).await {
+                let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
+                    continue;
+                };
+                if body.len() > TO_EXTENSION_MAX - 64 {
+                    // Answered here, so the extension's port stays up.
+                    let error = json!({ "code": -32000, "message": "the command is too large" });
+                    let reply = json!({ "cdp": c, "msg": { "id": msg["id"], "error": error } });
+                    if let Some(s) = streams.lock().unwrap().get(&c) {
+                        let _ = s.send(reply);
+                    }
+                    continue;
+                }
+                if out.send(json!({ "cdp": c, "msg": msg })).await.is_err() {
+                    return;
+                }
+            }
+            let _ = out.send(json!({ "cdp": c, "close": true })).await;
+        };
+        tokio::select! {
+            () = to_client => {}
+            () = from_client => {}
+        }
+    }
+    streams.lock().unwrap().remove(&c);
+}
+
+async fn write(w: &mut (impl AsyncWrite + Unpin), v: Value) -> io::Result<()> {
+    w.write_all(&encode(v.to_string().as_bytes())).await
 }
 
 async fn ask(body: &[u8], id: u64, pending: &Pending, out: &mpsc::Sender<Value>) -> Value {
@@ -146,7 +243,7 @@ async fn ask(body: &[u8], id: u64, pending: &Pending, out: &mpsc::Sender<Value>)
     json!({ "error": "the browser extension did not answer in time" })
 }
 
-async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
+pub(crate) async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
     let mut prefix = [0; 4];
     match r.read_exact(&mut prefix).await {
         Ok(_) => {}

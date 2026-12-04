@@ -3,7 +3,7 @@
 //! browser's native messaging docs: per user by default, machine-wide with `--system`
 //! ([Chrome](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host-location),
 //! [Edge](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
-use crate::{EXTENSION_ID, HOST_NAME, policy};
+use crate::{ACTIONS_EXTENSION_ID, EXTENSION_ID, HOST_NAME, policy};
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 #[cfg(unix)]
@@ -15,12 +15,13 @@ use std::path::{Path, PathBuf};
 pub(crate) const MANIFEST: &str = include_str!("../extension/manifest.json");
 
 /// The extension, built into the binary so a release needs nothing else.
-const EXTENSION_FILES: [(&str, &[u8]); 8] = [
+const EXTENSION_FILES: [(&str, &[u8]); 9] = [
     ("manifest.json", MANIFEST.as_bytes()),
     (
         "background.js",
         include_bytes!("../extension/background.js"),
     ),
+    ("relay.js", include_bytes!("../extension/relay.js")),
     ("popup.html", include_bytes!("../extension/popup.html")),
     ("popup.js", include_bytes!("../extension/popup.js")),
     ("icon-16.png", include_bytes!("../extension/icon-16.png")),
@@ -28,6 +29,24 @@ const EXTENSION_FILES: [(&str, &[u8]); 8] = [
     ("icon-48.png", include_bytes!("../extension/icon-48.png")),
     ("icon-128.png", include_bytes!("../extension/icon-128.png")),
 ];
+
+/// The public key of "ssoxy actions", which gives it its own ID, [`ACTIONS_EXTENSION_ID`].
+const ACTIONS_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwcF6i2M3ZE6rBUPPVAWS1iiXLlS9dnSQrxCK+jmNrkGIxSMcLsueOql7SFKNGQrcZpTwpUeHVJHr8XlrOxUvgZ3qirIJn0WiDBEmOhGoZ4TqDpqR4hdWFrUU2pA8CmvHwjADK/QNW35zk3Msae2VtBgOY+6H1yVwHnPzvwG/OE09GWF4KRXFAw+WFRKdSYV4utcj2cIImkK5V3Z3JmUpa3I8vi30ov2x0a+IfWgRkl24Ld/i1mI2drjwunjYT8rnasKtKUt3bYfiICNwnFBvhLz1qDQlTvyy5buyhrTwKmvJfsc0RlYmWoj4EtoMuxJNasiIObuO5TOtpXAncyNN7wIDAQAB";
+
+/// The manifest of "ssoxy actions": the ssoxy extension plus `debugger`, which lets ssoxy drive
+/// the tabs it opens (docs/adr/0020-extension-debugger.md), and `webNavigation`, to follow a tab a
+/// click opens. `webNavigation` adds no install warning to `debugger`'s.
+pub fn actions_manifest() -> String {
+    let mut m: serde_json::Value = serde_json::from_str(MANIFEST).expect("the manifest is JSON");
+    m["name"] = "ssoxy actions".into();
+    m["description"] = "Gives ssoxy on this computer the cookies and pages of the sites you \
+        allow, and lets it click on them for you, while the browser runs."
+        .into();
+    m["key"] = ACTIONS_KEY.into();
+    let permissions = m["permissions"].as_array_mut().expect("permissions");
+    permissions.extend(["debugger".into(), "webNavigation".into()]);
+    format!("{m:#}\n")
+}
 
 #[derive(Args, Debug, Clone)]
 pub struct HostArgs {
@@ -40,6 +59,11 @@ pub struct HostArgs {
     /// ssoxy-extension that only administrators can change, such as one in Program Files.
     #[arg(long)]
     pub system: bool,
+    /// Write "ssoxy actions" instead of the ssoxy extension: the same, plus the browser's
+    /// debugger, so ssoxy-webtools can run actions in your browser without remote debugging. The
+    /// browser then shows a "started debugging this browser" bar while an action runs.
+    #[arg(long)]
+    pub actions: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -205,10 +229,15 @@ pub(crate) fn registered() -> Vec<Registration> {
         .collect()
 }
 
-/// Where `install` writes the extension for the browser to load unpacked.
-fn extension_dir() -> Result<PathBuf> {
+/// Where `install` writes the extension, or "ssoxy actions", for the browser to load unpacked.
+fn extension_dir(actions: bool) -> Result<PathBuf> {
     let dir = dirs::data_local_dir().context("could not find this user's home directory")?;
-    Ok(dir.join("ssoxy").join("extension"))
+    let name = if actions {
+        "extension-actions"
+    } else {
+        "extension"
+    };
+    Ok(dir.join("ssoxy").join(name))
 }
 
 /// Writes `path`, creating its folders. A `shared` file is for every user to read whatever the
@@ -271,12 +300,14 @@ pub fn install(args: HostArgs) -> Result<u8> {
     let exe = std::env::current_exe().context("finding the ssoxy executable")?;
     let host = ssoxy_core::shim::stable_exe(&exe);
     let path = args.browser.manifest_path(args.system)?;
+    let origins =
+        [EXTENSION_ID, ACTIONS_EXTENSION_ID].map(|id| format!("chrome-extension://{id}/"));
     let manifest = serde_json::json!({
         "name": HOST_NAME,
         "description": "ssoxy: hands the cookies of the sites you allow to `ssoxy run`",
         "path": host,
         "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
+        "allowed_origins": origins,
     });
     let manifest = format!("{manifest:#}\n");
     write(&path, &manifest, args.system).map_err(|e| needs_admin(e, args.system))?;
@@ -321,26 +352,43 @@ pub fn install(args: HostArgs) -> Result<u8> {
              writes it and says how, unless IT installs it by policy."
         );
     } else {
-        let ext = extension_dir()?;
+        let ext = extension_dir(args.actions)?;
+        let actions = actions_manifest();
         for (name, contents) in EXTENSION_FILES {
+            let contents = match (args.actions, name) {
+                (true, "manifest.json") => actions.as_bytes(),
+                _ => contents,
+            };
             write(&ext.join(name), contents, false)?;
         }
         let ext = ext.display();
+        let (what, id) = match args.actions {
+            true => ("ssoxy actions", ACTIONS_EXTENSION_ID),
+            false => ("ssoxy", EXTENSION_ID),
+        };
         println!(
             "Registered the ssoxy native messaging host for {browser}: it starts {}{moves}.\n\
-             Wrote the ssoxy extension to {ext}.\n\
+             Wrote the {what} extension to {ext}.\n\
              \n\
              Load it in each {browser} profile you use with ssoxy, once:\n\
              1. Open {page}\n\
              2. Turn on Developer mode.\n\
              3. Click \"Load unpacked\" and choose {ext}\n\
-             It shows up as ssoxy, ID {EXTENSION_ID}. If it was already loaded, click its reload \
-             button instead, to pick up this version.\n\
+             It shows up as {what}, ID {id}. If it was already loaded, click its reload button \
+             instead, to pick up this version.\n\
              \n\
-             Then open the site you use with ssoxy, click the ssoxy icon in the toolbar (under the \
-             puzzle piece) and allow the site.",
+             Then open the site you use with ssoxy, click the {what} icon in the toolbar (under \
+             the puzzle piece) and allow the site.",
             host.display()
         );
+        if args.actions {
+            println!(
+                "\nssoxy actions does all the ssoxy extension does: remove ssoxy from {page}, so \
+                 only one of them serves ssoxy. While ssoxy-webtools runs an action, {browser} \
+                 shows \"ssoxy actions started debugging this browser\" on every tab; its Cancel \
+                 button stops the action."
+            );
+        }
         #[cfg(target_os = "linux")]
         if let Some(p) = &flatpak {
             println!(
@@ -469,10 +517,12 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
             other.name()
         );
     }
-    let ext = extension_dir()?;
-    // The extension's files are the user's: `--system` runs as an administrator. A machine-wide
-    // host still serves this user, who still loads the extension from there.
-    if !args.system && registered().is_empty() && ext.exists() {
+    for ext in [extension_dir(false)?, extension_dir(true)?] {
+        // The extension's files are the user's: `--system` runs as an administrator. A
+        // machine-wide host still serves this user, who still loads the extension from there.
+        if args.system || !registered().is_empty() || !ext.exists() {
+            continue;
+        }
         // Only the files `install` wrote, in case the user keeps something of theirs there.
         for (name, _) in EXTENSION_FILES {
             remove(&ext.join(name))?;

@@ -25,6 +25,8 @@ pub enum Stop {
     /// The browser closed the connection or exited.
     Closed,
     TimedOut,
+    /// The relay to the browser ended the connection, for this reason.
+    Ended(String),
 }
 
 impl std::fmt::Display for Stop {
@@ -33,6 +35,7 @@ impl std::fmt::Display for Stop {
             Stop::PolicyBlocked => "remote debugging is disallowed by policy",
             Stop::Closed => "the browser closed the DevTools connection",
             Stop::TimedOut => "the browser did not answer in time",
+            Stop::Ended(why) => why,
         })
     }
 }

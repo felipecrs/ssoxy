@@ -52,6 +52,13 @@ There are two, and by default (`--devtools auto`) ssoxy picks one per site:
   - DevTools: turn on remote debugging once at `chrome://inspect/#remote-debugging` (`edge://`,
     `brave://`, ...); then your browser asks you to click Allow once each time the server starts.
 
+  Actions click in your browser, so they need DevTools. "ssoxy actions" gives it without remote
+  debugging: it is the extension plus the browser's debugger, which it uses only in the tabs it
+  opens for ssoxy, on the sites you allowed. Install it instead of the extension with
+  `ssoxy-extension install --actions --browser <browser>`. While an action runs, the browser shows
+  ""ssoxy actions" started debugging this browser" on every tab; Cancel there stops the action.
+  ([ADR 0020](adr/0020-extension-debugger.md))
+
 A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping) always loads in your
 browser. Any other site loads in ssoxy's profile first; if that one gets a captcha or a sign-in
 page, or fails, the same page loads in your browser, and ssoxy remembers it (in

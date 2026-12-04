@@ -25,7 +25,7 @@ use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::Cookie;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
@@ -345,6 +345,9 @@ pub struct Browser {
     notice: Mutex<Option<String>>,
     /// The last look at what can be reached, and when.
     reach: Mutex<Option<(Instant, Reach)>>,
+    /// Whether the user's browser is driven through "ssoxy actions" rather than over remote
+    /// debugging. It opens no private context, so isolated pages load in ssoxy's own profile.
+    relayed: AtomicBool,
 }
 
 /// A tab ssoxy left open in the user's browser.
@@ -370,6 +373,7 @@ impl Browser {
             temp: Default::default(),
             notice: Default::default(),
             reach: Default::default(),
+            relayed: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));
         b
@@ -490,6 +494,19 @@ impl Browser {
 
     async fn connect(&self, via: Via) -> Result<Mux> {
         let kind = self.kind;
+        // "ssoxy actions" drives the browser without remote debugging and without asking each
+        // time (docs/adr/0020-extension-debugger.md); remote debugging is the fallback.
+        let relay = match via {
+            Via::User => match ssoxy_extension::devtools().await {
+                Ok((out, incoming)) => {
+                    self.relayed.store(true, Ordering::Relaxed);
+                    return Ok(Mux::relay(out, incoming));
+                }
+                Err(e) => Some(e),
+            },
+            Via::Dedicated => None,
+        };
+        self.relayed.store(false, Ordering::Relaxed);
         tokio::task::spawn_blocking(move || {
             ssoxy_devtools::check_policies_once(|| cdp::check_policies(kind))
         })
@@ -497,7 +514,10 @@ impl Browser {
         .context("policy check panicked")??;
         match via {
             Via::User => {
-                let (port, path) = cdp::endpoint(kind)?;
+                let (port, path) = cdp::endpoint(kind).map_err(|e| match &relay {
+                    Some(r) => anyhow!("{e} Or: {r:#}."),
+                    None => e,
+                })?;
                 ssoxy_core::notify::tell(
                     "needs you to click Allow",
                     &format!(
@@ -619,10 +639,18 @@ impl Browser {
     /// Why ssoxy can't drive the user's browser over DevTools now, if it can't: actions need
     /// that, where the extension only reads pages.
     pub(crate) fn no_devtools(&self) -> Option<String> {
+        if self.relayed.load(Ordering::Relaxed) {
+            return None;
+        }
         if let Some(why) = self.denied() {
             return Some(why);
         }
-        cdp::endpoint(self.kind).err().map(|e| e.to_string())
+        let e = cdp::endpoint(self.kind).err()?;
+        // "ssoxy actions" may drive it: trying says.
+        if ssoxy_extension::reachable().is_ok() {
+            return None;
+        }
+        Some(e.to_string())
     }
 
     fn held(&self, id: u64) -> Result<Held> {
@@ -677,8 +705,13 @@ impl Browser {
                 }
             }
         }
-        let mux = self.mux(load.via).await?;
-        let tab = Tab::open(mux, load.via, load.isolated).await?;
+        let mut via = load.via;
+        let mut mux = self.mux(via).await?;
+        if load.isolated && via == Via::User && self.relayed.load(Ordering::Relaxed) {
+            via = Via::Dedicated;
+            mux = self.mux(via).await?;
+        }
+        let tab = Tab::open(mux, via, load.isolated).await?;
         let page = tab.load(url, load).await;
         *lock(&self.last_use) = Instant::now();
         match page {
