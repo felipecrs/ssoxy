@@ -32,15 +32,11 @@ pub const HOST_NAME: &str = "io.github.felipecrs.ssoxy";
 /// The ID of the extension loaded unpacked, derived from the `key` in `extension/manifest.json`.
 pub const EXTENSION_ID: &str = "mgdfnbnppokoknjioeopghebffgomfjk";
 /// The extension's ID in the Chrome Web Store, which Chrome, Brave and Chromium add it from. The
-/// host accepts it as soon as it is set, before the listing is public, so the store's reviewers can
-/// test the extension against a release.
-// TODO: set to the item's ID once the store assigns it:
-// https://github.com/felipecrs/ssoxy/blob/master/docs/web-store.md#extension-ids
-pub const CHROME_WEB_STORE_ID: Option<&str> = None;
-/// The extension's ID in Edge Add-ons, which Edge adds it from. The host accepts it once set.
-// TODO: set to the extension's ID (its CRX ID) once Edge Add-ons assigns it:
-// https://github.com/felipecrs/ssoxy/blob/master/docs/web-store.md#extension-ids
-pub const EDGE_ADD_ONS_ID: Option<&str> = None;
+/// host accepts it before the listing is public, so the store's reviewers can test the extension
+/// against a release.
+pub const CHROME_WEB_STORE_ID: &str = "bmebbacmkblggiimciojidobpipgoedi";
+/// The extension's ID in Edge Add-ons (its CRX ID), which Edge adds it from.
+pub const EDGE_ADD_ONS_ID: &str = "jiblljakhldaophnamgbdkkalifdfgnj";
 /// Whether `install` has the browser add the extension from its store, rather than writing it for
 /// the user to load unpacked.
 // TODO: turn on once both stores list the extension publicly:

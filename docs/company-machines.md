@@ -71,13 +71,10 @@ Policies the browser fetches from a cloud console never reach those places:
 The extension has a different ID in each place it comes from, and the policies below name it by
 that ID:
 
-<!-- TODO: fill in the store IDs, the values of CHROME_WEB_STORE_ID and EDGE_ADD_ONS_ID in
-crates/extension/src/lib.rs, once the stores publish the extension (docs/web-store.md). -->
-
 | Where the extension comes from | ID |
 |---|---|
-| The Chrome Web Store, for Chrome, Brave and Chromium | Not published yet |
-| Edge Add-ons, for Edge | Not published yet |
+| The Chrome Web Store, for Chrome, Brave and Chromium | `bmebbacmkblggiimciojidobpipgoedi` |
+| Edge Add-ons, for Edge | `jiblljakhldaophnamgbdkkalifdfgnj` |
 | Loaded unpacked (`install --unpacked`) | `mgdfnbnppokoknjioeopghebffgomfjk` |
 
 Each row is a policy `ssoxy-extension install` checks, with the fix it prints. All of them are in

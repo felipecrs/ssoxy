@@ -33,16 +33,19 @@ each store give its item an ID of its own:
   `allowed_origins`
   ([Edge docs](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
 
-The native messaging host answers only the IDs in its `allowed_origins`, so a store's copy of the
-extension reaches ssoxy only from a release that lists that store's ID. These settings in
-`crates/extension/src/lib.rs` decide it:
+The stores assigned these IDs, which `crates/extension/src/lib.rs` and the table in
+[company-machines.md](company-machines.md#the-extension-method) list:
 
-- `CHROME_WEB_STORE_ID` and `EDGE_ADD_ONS_ID`: set each as soon as its store shows the ID, and put
-  it in the table of IDs in [company-machines.md](company-machines.md#the-extension-method). The
-  host then accepts that store's copy, and `run`'s diagnostics and `uninstall` recognize it;
-  `install` still writes the extension to load unpacked.
-- `INSTALL_FROM_STORE`: turn it on once both listings are public. `ssoxy-extension install` then
-  has the browser add the extension from its store, instead of writing it to load unpacked.
+| Store | ID | In `lib.rs` |
+| --- | --- | --- |
+| Chrome Web Store | `bmebbacmkblggiimciojidobpipgoedi` | `CHROME_WEB_STORE_ID` |
+| Edge Add-ons | `jiblljakhldaophnamgbdkkalifdfgnj` | `EDGE_ADD_ONS_ID` |
+
+The native messaging host answers only the IDs in its `allowed_origins`, so a store's copy of the
+extension reaches ssoxy only from a release that lists that store's ID. The host accepts both store
+copies, and `run`'s diagnostics and `uninstall` recognize them. `install` still writes the extension
+to load unpacked until `INSTALL_FROM_STORE`, in the same file, is on: turn it on once both listings
+are public, and `ssoxy-extension install` then has the browser add the extension from its store.
 
 ## The first version, by hand
 
@@ -60,10 +63,9 @@ release of ssoxy, which has to accept the item's ID first:
    - Edge Add-ons: [Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/overview),
      Create new extension ([steps](https://learn.microsoft.com/en-us/microsoft-edge/extensions/publish/publish-extension)).
      The extension's Extension identity page lists its ID (the CRX ID) next to its product ID
-     ([microsoft/MicrosoftEdge-Extensions#696](https://github.com/microsoft/MicrosoftEdge-Extensions/issues/696)).
-     Nobody here has checked yet whether it shows the CRX ID before the first publish. If it
-     doesn't, Edge's reviewers can't test the first version against ssoxy.
-2. Release a version of ssoxy that accepts those IDs: set them as described above.
+     ([microsoft/MicrosoftEdge-Extensions#696](https://github.com/microsoft/MicrosoftEdge-Extensions/issues/696)),
+     already before the first publish.
+2. Release a version of ssoxy that accepts those IDs.
 3. Submit each item, with the test instructions below naming that release.
 
 ## Listing

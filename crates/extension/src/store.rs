@@ -23,8 +23,8 @@ const CHROME_WEB_STORE: &str = "https://clients2.google.com/service/update2/crx"
 const EDGE_ADD_ONS: &str = "https://edge.microsoft.com/extensionwebstorebase/v1/crx";
 
 impl HostBrowser {
-    /// The extension's ID in the store this browser adds it from, once it is listed there.
-    pub fn store_id(self) -> Option<&'static str> {
+    /// The extension's ID in the store this browser adds it from.
+    pub fn store_id(self) -> &'static str {
         match self {
             Self::Edge => EDGE_ADD_ONS_ID,
             Self::Chrome | Self::Brave | Self::Chromium => CHROME_WEB_STORE_ID,

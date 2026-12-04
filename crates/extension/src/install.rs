@@ -148,8 +148,8 @@ impl HostBrowser {
         let dirs: Vec<_> = default_user_data_dir(self.kind()).into_iter().collect();
         #[cfg(target_os = "linux")]
         let dirs: Vec<_> = dirs.into_iter().chain(self.flatpak_profile()).collect();
-        self.store_id()
-            .filter(|id| dirs.iter().any(|d| has_extension(d, id)))
+        let id = self.store_id();
+        dirs.iter().any(|d| has_extension(d, id)).then_some(id)
     }
 
     /// Where the browser looks for hosts installed for every user. Brave shares Chromium's: Brave
@@ -357,12 +357,12 @@ fn origin(id: &str) -> String {
     format!("chrome-extension://{id}/")
 }
 
-/// The origins the host answers: the extension loaded unpacked and, once set, from each store.
+/// The origins the host answers: the extension loaded unpacked and from each store.
 fn allowed_origins() -> Vec<String> {
-    let mut ids = vec![EXTENSION_ID];
-    ids.extend(CHROME_WEB_STORE_ID.into_iter().chain(EDGE_ADD_ONS_ID));
-    ids.dedup();
-    ids.into_iter().map(origin).collect()
+    [EXTENSION_ID, CHROME_WEB_STORE_ID, EDGE_ADD_ONS_ID]
+        .into_iter()
+        .map(origin)
+        .collect()
 }
 
 pub fn install(args: InstallArgs) -> Result<u8> {
@@ -371,9 +371,8 @@ pub fn install(args: InstallArgs) -> Result<u8> {
         unpacked,
     } = args;
     let (browser, page) = (args.browser.name(), args.browser.extensions_page());
-    let store_id = (INSTALL_FROM_STORE && !unpacked && !args.system)
-        .then(|| args.browser.store_id())
-        .flatten();
+    let store_id =
+        (INSTALL_FROM_STORE && !unpacked && !args.system).then(|| args.browser.store_id());
     // The extension the browser will have, for the checks at the end.
     let id = store_id.unwrap_or(EXTENSION_ID);
     let exe = std::env::current_exe().context("finding the ssoxy executable")?;
@@ -652,7 +651,7 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
             other.name()
         );
     }
-    if let Some(id) = args.browser.store_id().filter(|_| !args.system) {
+    if let Some(id) = (!args.system).then(|| args.browser.store_id()) {
         let name = args.browser.kind().name();
         // On Windows, Chrome, Brave and Chromium share the entry: keep it while another uses it.
         #[cfg(windows)]
@@ -735,6 +734,19 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("Profile 2/Extensions").join(id)).unwrap();
         assert!(has_extension(dir.path(), id));
         assert!(!has_extension(&dir.path().join("missing"), id));
+    }
+
+    #[test]
+    fn the_host_accepts_the_unpacked_and_both_store_copies() {
+        let ids = [EXTENSION_ID, CHROME_WEB_STORE_ID, EDGE_ADD_ONS_ID];
+        // An extension ID is 32 letters from a to p; a typo would lock a store copy out.
+        for id in ids {
+            assert!(
+                id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b)),
+                "{id}"
+            );
+        }
+        assert_eq!(allowed_origins(), ids.map(origin));
     }
 
     #[test]
