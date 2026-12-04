@@ -114,9 +114,9 @@ pub struct Webtools {
     /// your browser with `--devtools running`). `*` lets every host load with your session and
     /// turns that private context off. A host is written as a URL writes it: a name (`wiki`,
     /// `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. ssoxy-webtools refuses
-    /// a config with a port, another spelling (capitals, a trailing dot, `0x7f.0.0.1`) or a
-    /// wildcard on an IP address or a public suffix (`*.com`, `*.com.br`), and says the right
-    /// form.
+    /// a config with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right
+    /// form; also one with an empty label (a trailing dot) or a wildcard on an IP address or a
+    /// public suffix (`*.com`, `*.com.br`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
 }
