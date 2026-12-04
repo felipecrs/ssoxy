@@ -107,11 +107,11 @@ by the site's path as with `{url}`: ssoxy sends the request on to the site over 
 session. `.invalid` names don't resolve, so a command that skips its proxy fails at the DNS lookup
 and sends nothing, unless your resolver answers for them anyway: a search domain with a wildcard
 record, or a resolver that rewrites NXDOMAIN answers. ssoxy answers only for that name over plain
-HTTP. A request there whose `User-Agent` names a browser, as impit's, yt-dlp's and a script's that
-copies Chrome's do, counts as a page's: an expired session doesn't open the login page or read
-Chromium's cookies again, and `ssoxy-ui` sends it without your session. got-scraping also sends
-`Sec-Fetch-Site`, which gets it a `403` there. The Argo CD MCP server, with its own token in
-`ARGOCD_API_TOKEN`:
+HTTP. A request there with `Sec-Fetch-Site` gets `403`, and one whose `User-Agent` names a browser
+counts as a page's: an expired session doesn't open the login page or read Chromium's cookies again,
+and `ssoxy-ui` sends it without your session. Tools that imitate a browser (got-scraping, impit,
+yt-dlp, curl_cffi) can land in any of these, depending on the fingerprint they pick, so check what
+yours sends. The Argo CD MCP server, with its own token in `ARGOCD_API_TOKEN`:
 
 ```sh
 ssoxy-cookies run https://argocd.example.org --mcp --browser chrome --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio

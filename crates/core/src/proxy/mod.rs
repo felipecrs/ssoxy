@@ -489,8 +489,8 @@ const BROWSER_TOKENS: [&[u8]; 10] = [
 ];
 
 /// Whether `req` carries a browser's `User-Agent`, one that names a browser or its engine
-/// ([`BROWSER_TOKENS`]). A command that fakes one (impit, yt-dlp) counts as a page; got-scraping's
-/// `Sec-Fetch-Site` gets it a `403` here first.
+/// ([`BROWSER_TOKENS`]). A request with `Sec-Fetch-Site` never gets here: security_reject refuses
+/// it first. A tool that imitates a browser may or may not name one, by the fingerprint it picks.
 fn browser_agent(req: &Request<Incoming>) -> bool {
     req.headers()
         .get(header::USER_AGENT)

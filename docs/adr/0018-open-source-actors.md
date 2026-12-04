@@ -98,14 +98,17 @@ real browser with the session has the page. That is ssoxy-webtools' ground
    page never does, not even by a link. A redirect reaches the client, and only one to the login
    page's host counts as expiry. Only a command's request, or a page the user opened, opens the
    login page or notifies: another site's page's request never does, in the tunnel or at
-   `http://ssoxy.invalid`, where one with a `User-Agent` that names a browser or engine counts as a
-   page's (PowerShell's names none). The site's own pages served at `http://ssoxy.invalid` to a
-   Firefox-based browser that doesn't bypass that name can send another `User-Agent` and act as a
-   command; the required `bypass` prevents it, except where it can't be set: Apify's browser actors
-   can't bypass it, and two of them run Firefox: Camoufox Scraper, and RAG Web Browser in its image.
-   `{ca}` names the CA's certificate file, written for the user alone (0600 on Unix) only when a
-   `run` asks for it, and removed after. Chromium's SPKI flag trusts any chain that holds that
-   certificate, so it must stay private. This is the per-run CA that ADR 0016 set aside for later.
+   `http://ssoxy.invalid`, where a request with `Sec-Fetch-Site` gets `403` and one with a
+   `User-Agent` that names a browser or engine counts as a page's (PowerShell's names none). The
+   site's own pages served at `http://ssoxy.invalid` to a Firefox-based browser that doesn't bypass
+   that name can send another `User-Agent` and act as a command; the required `bypass` prevents it,
+   except where it can't be set: Apify's browser actors can't bypass it, and three of them can run
+   Firefox: Playwright Scraper (`launcher: firefox`), Camoufox Scraper, and RAG Web Browser in its
+   image. The Playwright `route` hook in [Scrapers](../scrapers.md) covers the first two; RAG Web
+   Browser takes no hooks. `{ca}` names the CA's certificate file, written for the user alone (0600
+   on Unix) only when a `run` asks for it, and removed after. Chromium's SPKI flag trusts any chain
+   that holds that certificate, so it must stay private. This is the per-run CA that ADR 0016 set
+   aside for later.
 2. ssoxy runs no actors. Six generic actors, which need a `pageFunction` per site and overlap
    ssoxy-webtools, don't justify a binary. [Scrapers](../scrapers.md) has recipes for Crawlee,
    Playwright, Scrapy, Python and Node scripts and open-source actors under `ssoxy-<method> run`.
