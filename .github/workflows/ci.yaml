@@ -30,9 +30,9 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
-      # The mbx settings mr-boxington-action sets for its target cache, here so Windows, which skips
-      # the action, builds the same way: with the target in ./target, where rust-cache finds it.
-      # mbx's defaults (the target under %LOCALAPPDATA%, native links cached) also compiled more.
+      # The mbx settings mr-boxington-action sets for its target cache, here so the jobs that skip
+      # the action build the same way: with the target in ./target, where rust-cache finds it.
+      # mbx's defaults (a managed target outside the checkout, native links cached) compiled more.
       MBX_TARGET_VIEWS: "0"
       MBX_SHARE_OUT_DIR: "0"
       MBX_CACHE_LINKS: "0"
@@ -43,18 +43,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      # mr-boxington's cache of the target directory and registry: restored on every run, saved
-      # only by pushes to master. Not on Windows, where that cache was 8.5 GB of the repository's
-      # 10 GB: restoring it took 4 to 8 minutes, longer than building without it, and saving it on
-      # master 8. It also pushed Linux's out of the cache.
-      - if: runner.os != 'Windows'
+      # mr-boxington's cache of the target directory, its incremental state and the registry:
+      # restored on every run, and saved as a new entry by each push to master. Only on macOS,
+      # where it is 1.6 GB and restores in under a minute. Linux's was 8.5 GB with mbx 2.0, most of
+      # the repository's 10 GB, so GitHub evicted every other entry for it, and it was evicted itself
+      # within half an hour of master saving it; restoring it took 3.7 to 5 minutes, and a pull
+      # request with it ran no faster than with no cache. Windows' was 8.5 GB with mbx 1.x and took
+      # 4 to 8 minutes to restore.
+      - if: runner.os == 'macOS'
         uses: jdx/mr-boxington-action@v1
-      # Windows caches only the dependencies' build output and the registry, about 1 GB, and builds
-      # the workspace crates every time. Saved by pushes to master only, as the action's README
-      # suggests (https://github.com/Swatinem/rust-cache#example-usage); a pull
-      # request restores master's. After mise, since the key includes the installed rustc versions:
-      # the runner image's own Rust counts too, so a new image misses once, until master saves again.
-      - if: runner.os == 'Windows'
+      # Linux and Windows cache only the dependencies' build output and the registry, 0.75 and
+      # 1.3 GB, and build the workspace crates every time. Saved by pushes to master only, as the
+      # action's README suggests (https://github.com/Swatinem/rust-cache#example-usage), and only
+      # when the key changes: a new Cargo.lock or toolchain. A pull request restores master's. After
+      # mise, since the key includes the installed rustc versions: the runner image's own Rust counts
+      # too, so a new image misses once, until master saves again.
+      - if: runner.os != 'macOS'
         uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
