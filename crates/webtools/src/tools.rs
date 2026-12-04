@@ -696,8 +696,13 @@ impl<B: Browse> Web<B> {
                     continue;
                 }
             };
+            // A refusal, or a page that never showed what its site waits for.
+            let judge = |p: &Page, found: bool| {
+                (self.marks.check(p, found))
+                    .and_then(|()| crate::page::finished(p, found, load.ready.as_deref()))
+            };
             let (mut got, mut found) = read(&page);
-            let mut verdict = self.marks.check(&page, found);
+            let mut verdict = judge(&page, found);
             let mut waited = None;
             if let Some(tab) = page.held.take() {
                 match &verdict {
@@ -706,7 +711,7 @@ impl<B: Browse> Web<B> {
                             Ok(answered) => {
                                 page = answered;
                                 (got, found) = read(&page);
-                                verdict = self.marks.check(&page, found);
+                                verdict = judge(&page, found);
                             }
                             Err(why) => waited = why,
                         }
@@ -2455,6 +2460,34 @@ pub(crate) mod tests {
             loads(&w),
             [(host.clone(), Via::Dedicated), (host, Via::Dedicated)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_still_loading_is_not_an_empty_result() {
+        let host = "lista.mercadolivre.com.br";
+        let shown = |html: &str| Page::from_html("about:blank", html);
+        let ml = ["mercadolivre".to_owned()];
+        // Its loading screen, read before the results drew (a background tab stalls them).
+        let loading = "<main></main><div class=\"ui-search-loading-screen__spinner\"></div>";
+        let fake = Fake {
+            theirs: [(host, shown(loading))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Running, fake);
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let e = got.stores[0].error.clone().unwrap();
+        assert!(e.contains("may not have finished loading"), "{e}");
+        assert!(!e.contains("found nothing"), "{e}");
+        // Its page for no results is what it waits for too: that one found nothing.
+        let none = "<main><div class=\"ui-search-rescue\">Não há anúncios</div></main>";
+        let fake = Fake {
+            theirs: [(host, shown(none))].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Running, fake);
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let e = got.stores[0].error.clone().unwrap();
+        assert!(e.contains("found nothing"), "{e}");
     }
 
     #[tokio::test]

@@ -134,7 +134,9 @@ ssoxy-webtools (an MCP server) keeps that profile open until 5 minutes after its
 ssoxy never solves or works around a captcha, and never answers a sign-in or consent page for
 you. When a site shows one, or asks it to slow down, the tool's answer is an error (`isError`)
 that says which, and what to do: try another engine or store, wait a few minutes, or ask you to
-sign in. A product search reports each store's outcome on its own, so one store's refusal doesn't
+sign in. A page that found nothing and shows none of what its site's `wait` selector names is
+an error as well: it may not have finished loading, so it never passes for an empty result. A
+product search reports each store's outcome on its own, so one store's refusal doesn't
 hide the others' products. When no store gives any, the answer is still that list of stores, each
 with its error, flagged with `isError` (and the command exits 1).
 

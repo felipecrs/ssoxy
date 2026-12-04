@@ -70,6 +70,13 @@ pub enum Refusal {
     Denied { site: String, status: u16 },
     /// The site has to be signed in to.
     SignIn { site: String, url: String },
+    /// Read with nothing found, and without what its site waits for (`wait`): the page hadn't
+    /// finished, or shows something else. Never an empty result.
+    Unfinished {
+        site: String,
+        url: String,
+        wait: String,
+    },
 }
 
 impl std::fmt::Display for Refusal {
@@ -114,6 +121,14 @@ impl std::fmt::Display for Refusal {
                 short(url),
                 sign_in(site)
             ),
+            Refusal::Unfinished { site, url, wait } => write!(
+                f,
+                "{site}'s page ({}) showed none of what ssoxy waits for there ({wait:?}) when it \
+                 was read, so it may not have finished loading: a page in a background tab can \
+                 stall. This is not an empty result. Try again in a moment, or use another \
+                 source.",
+                short(url)
+            ),
         }
     }
 }
@@ -128,7 +143,8 @@ impl Refusal {
             | Refusal::Consent { site, .. }
             | Refusal::RateLimited { site }
             | Refusal::Denied { site, .. }
-            | Refusal::SignIn { site, .. } => site,
+            | Refusal::SignIn { site, .. }
+            | Refusal::Unfinished { site, .. } => site,
         }
     }
 
@@ -140,6 +156,7 @@ impl Refusal {
             Refusal::SignIn { .. } => "a sign-in page",
             Refusal::RateLimited { .. } => "a rate limit",
             Refusal::Denied { .. } => "a refusal",
+            Refusal::Unfinished { .. } => "a page that didn't finish loading",
         }
     }
 
@@ -149,7 +166,9 @@ impl Refusal {
             Refusal::Challenge { url, .. }
             | Refusal::Consent { url, .. }
             | Refusal::SignIn { url, .. } => Url::parse(url).ok(),
-            Refusal::RateLimited { .. } | Refusal::Denied { .. } => None,
+            Refusal::RateLimited { .. } | Refusal::Denied { .. } | Refusal::Unfinished { .. } => {
+                None
+            }
         }
     }
 }
@@ -446,6 +465,23 @@ impl Marks {
         }
         Ok(())
     }
+}
+
+/// [`Refusal::Unfinished`] for a page read with nothing `found` that holds no element of the
+/// site's `wait` selector.
+pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refusal> {
+    let Some(wait) = wait.filter(|_| !found) else {
+        return Ok(());
+    };
+    let doc = dom_query::Document::from(page.html.as_str());
+    if doc.try_select(wait).is_some() {
+        return Ok(());
+    }
+    Err(Refusal::Unfinished {
+        site: page.host().trim_start_matches("www.").to_owned(),
+        url: page.url.to_string(),
+        wait: wait.to_owned(),
+    })
 }
 
 /// Whether `path` holds the segments of the mark `mark` in a row, case aside: `/sorry/` matches
