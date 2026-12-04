@@ -38,7 +38,13 @@ pub trait Acts: Browse {
     type Tab: crate::actions::run::Tab + 'static;
     /// Opens a tab in `via` for one action's steps, whose pages keep to `scope`'s hosts: a
     /// redirect or a click that would take the tab elsewhere is stopped before it goes out.
-    fn tab(&self, via: Via, scope: Scope) -> impl Future<Output = Result<Self::Tab>> + Send;
+    /// `challenge`: the site's own captcha selectors, a recipe's `challenge`.
+    fn tab(
+        &self,
+        via: Via,
+        scope: Scope,
+        challenge: Vec<String>,
+    ) -> impl Future<Output = Result<Self::Tab>> + Send;
     /// Closes `tab` and every tab it followed; with `hand_over`, all but the page it shows,
     /// which it leaves open for the user, unguarded: theirs now.
     fn close_tab(&self, tab: Self::Tab, hand_over: bool) -> impl Future<Output = ()> + Send;
@@ -60,11 +66,13 @@ pub trait Acts: Browse {
 impl Acts for Browser {
     type Tab = CdpTab;
 
-    async fn tab(&self, via: Via, scope: Scope) -> Result<CdpTab> {
+    async fn tab(&self, via: Via, scope: Scope, challenge: Vec<String>) -> Result<CdpTab> {
         // Held until the action ends, so the idle close leaves ssoxy's own profile running.
         let permit = self.tabs.clone().acquire_owned().await?;
         let mux = self.mux(via).await?;
-        CdpTab::open(mux, via, scope, self.paced.clone(), permit).await
+        let mut tab = CdpTab::open(mux, via, scope, self.paced.clone(), permit).await?;
+        tab.challenge.extend(challenge);
+        Ok(tab)
     }
 
     async fn close_tab(&self, tab: CdpTab, hand_over: bool) {
@@ -116,6 +124,8 @@ pub struct CdpTab {
     opened: Vec<String>,
     /// The iframe being read, after a `frame` step.
     frame: Option<Frame>,
+    /// What counts as a captcha while it shows: [`guard::CHALLENGE`] and the site's own.
+    challenge: Vec<String>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -162,6 +172,7 @@ impl CdpTab {
             own,
             paced,
             frame: None,
+            challenge: vec![guard::CHALLENGE.to_owned()],
             _permit: permit,
         })
     }
@@ -203,13 +214,19 @@ impl CdpTab {
         }
     }
 
+    /// [`READ`]'s argument.
+    fn read_args(&self) -> Value {
+        json!({ "challenge": self.challenge.join(", ") })
+    }
+
     /// Runs the function `js` with `args` in the top page.
     async fn on_top(&mut self, js: &str, args: &Value) -> Result<Value> {
         call(&self.mux, &mut self.top, js, args).await
     }
 
     async fn read_top(&mut self) -> Result<Snapshot> {
-        let mut s = snapshot(&self.on_top(READ, &read_args()).await?)?;
+        let args = self.read_args();
+        let mut s = snapshot(&self.on_top(READ, &args).await?)?;
         // An error page. Off the hosts, it is the guard's stop: DevTools still lists the address
         // it was stopped at, which is what the guards and the user need to see. On them, the
         // page failed to load, which no step may read as an empty page.
@@ -432,11 +449,6 @@ const READ: &str = r#"(a) => {
     };
 }"#;
 
-/// [`READ`]'s argument.
-fn read_args() -> Value {
-    json!({ "challenge": guard::CHALLENGE })
-}
-
 /// The start of every script that acts on an element `a` locates: on one of `a.origins`, the
 /// only element matching `a.css` whose text contains `a.text`, as `e`.
 macro_rules! find {
@@ -614,11 +626,12 @@ impl crate::actions::run::Tab for CdpTab {
     }
 
     async fn read(&mut self) -> Result<Snapshot> {
+        let args = self.read_args();
         let Some(f) = &mut self.frame else {
             return self.read_top().await;
         };
         let css = f.css.clone();
-        let inside = call(&self.mux, &mut f.doc, READ, &read_args()).await;
+        let inside = call(&self.mux, &mut f.doc, READ, &args).await;
         let top = self.read_top().await?;
         match inside {
             Ok(v) => {
