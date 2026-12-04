@@ -471,9 +471,10 @@ fn security_reject<U>(
     refuse(StatusCode::FORBIDDEN, "bad_token", token_msg)
 }
 
-/// What a browser's `User-Agent` names: its engine or itself. A command that names one too only
-/// loses the login page, so the list leans wide; PowerShell's `Mozilla/`, curl's and a
-/// `compatible;` bot's name none.
+/// What a browser's `User-Agent` names: its engine or itself. A command that names one too gets
+/// the quiet rules at `http://ssoxy.invalid` (no login page, no read of Chromium's cookies after
+/// expiry, and no session from `ssoxy-ui`), the safe side to err on, so the list leans wide;
+/// PowerShell's `Mozilla/`, curl's and a `compatible;` bot's name none.
 const BROWSER_TOKENS: [&[u8]; 10] = [
     b"AppleWebKit/",
     b"Gecko",
@@ -488,7 +489,8 @@ const BROWSER_TOKENS: [&[u8]; 10] = [
 ];
 
 /// Whether `req` carries a browser's `User-Agent`, one that names a browser or its engine
-/// ([`BROWSER_TOKENS`]). A command that fakes one (got-scraping, impit, yt-dlp) counts as a page.
+/// ([`BROWSER_TOKENS`]). A command that fakes one (impit, yt-dlp) counts as a page; got-scraping's
+/// `Sec-Fetch-Site` gets it a `403` here first.
 fn browser_agent(req: &Request<Incoming>) -> bool {
     req.headers()
         .get(header::USER_AGENT)
@@ -2904,25 +2906,31 @@ mod tests {
     async fn a_browser_s_request_at_ssoxy_invalid_finds_an_expired_session_quietly() {
         const FIREFOX: &str =
             "Mozilla/5.0 (X11; Linux x86_64; rv:152.0) Gecko/20100101 Firefox/152.0";
-        let get = |proxy: &Proxy, agent: &'static str| {
+        // Not ASCII, which `HeaderValue::from_str` refuses and a browser may still send.
+        const FIREFOX_LOCALIZED: &[u8] =
+            "Mozilla/5.0 (X11; Linux x86_64; rv:152.0; ü) Gecko/20100101 Firefox/152.0".as_bytes();
+        let get = |proxy: &Proxy, agent: &'static [u8]| {
             let req = through(proxy, "s3cret")
                 .get("http://ssoxy.invalid/data")
-                .header(header::USER_AGENT, agent)
+                .header(header::USER_AGENT, HeaderValue::from_bytes(agent).unwrap())
                 .send();
             async move { within(req).await.unwrap() }
         };
+        const FIREFOX_BYTES: &[u8] = FIREFOX.as_bytes();
         // An upstream that shows itself never gets it: it goes to the site without the session.
         let mut loud = Fake::new(401);
         loud.loud = true;
         let seen = loud.seen.clone();
         let (proxy, _dir) = serve_at("https://app.test", loud).await;
-        assert_eq!(get(&proxy, FIREFOX).await.status(), 502);
+        for agent in [FIREFOX_BYTES, FIREFOX_LOCALIZED] {
+            assert_eq!(get(&proxy, agent).await.status(), 502);
+        }
         assert_eq!(seen.sent.load(SeqCst), 0);
         // One that doesn't gets it, and the expired session opens and reads nothing.
         let site = Fake::new(401);
         let seen = site.seen.clone();
         let (proxy, _dir) = serve_at("https://app.test", site).await;
-        let resp = get(&proxy, FIREFOX).await;
+        let resp = get(&proxy, FIREFOX_BYTES).await;
         assert_eq!(resp.status(), 401);
         let body = resp.text().await.unwrap();
         assert!(body.contains("use a method that reads silently"), "{body}");
@@ -2931,7 +2939,7 @@ mod tests {
         assert_eq!(seen.logins.load(SeqCst), 0);
         assert_eq!(seen.refreshes.load(SeqCst), 0);
         // A command's request, with its own User-Agent, opens the login page as before.
-        let resp = get(&proxy, "curl/8.5.0").await;
+        let resp = get(&proxy, b"curl/8.5.0").await;
         assert_eq!(resp.status(), 401);
         logins_reach(&seen, 1).await;
         // At {url}, a browser's User-Agent changes nothing.
@@ -2960,8 +2968,6 @@ mod tests {
             "Mozilla/5.0 (X11; Linux) KHTML/4.14.38 (like Gecko) Konqueror/4.14",
             "NetSurf/3.11 (Linux)",
             "Lightpanda/1.0",
-            // Not ASCII, and still a browser's.
-            "Mozilla/5.0 (X11; Linux x86_64; rv:152.0; ü) Gecko/20100101 Firefox/152.0",
         ];
         // Each token alone, so a list that drops one fails here.
         let alone = [

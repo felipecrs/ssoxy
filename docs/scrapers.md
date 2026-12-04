@@ -33,9 +33,10 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
   framework sends.
 
 The recipes use `https://shop.example.org` and `ssoxy-cookies --browser brave`; any method works,
-though after the session expires, a page's requests, or a client's that sends a browser's
-`User-Agent` or `Sec-Fetch-Site` (got-scraping, impit, yt-dlp), read it again only with Firefox's
-cookies, the extension or `ssoxy-browser`.
+though after the session expires, a page's requests read it again only with Firefox's cookies, the
+extension or `ssoxy-browser`. In the tunnel, only `Sec-Fetch-Site` makes a request a page's, so
+got-scraping's are and impit's and yt-dlp's aren't; at `http://ssoxy.invalid`, a `User-Agent` that
+names a browser does too.
 Each was tested on Windows 11 on 2026-12-04, with httpbin.org standing in for the site. See
 [ADR 0018](adr/0018-open-source-actors.md). `NO_PROXY=` and `no_proxy=` keep an inherited list
 from sending the command around ssoxy; ssoxy sets `https_proxy` and `HTTPS_PROXY` alike.

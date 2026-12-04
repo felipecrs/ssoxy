@@ -144,28 +144,33 @@ no `Sec-Fetch-Site`, or a browser's with `Sec-Fetch-Site: none`; at `http://ssox
 whose `User-Agent` names no browser or engine (such as `AppleWebKit/`, `Gecko`, `Firefox/`,
 `Chrome/`, `Safari/`, `Trident/`, `Servo/`, `Ladybird/`, `NetSurf/` or `Lightpanda/`). PowerShell's
 `User-Agent` starts with `Mozilla/` but names none, so it still opens the login page; a command that
-names one, as got-scraping, impit and yt-dlp do, only loses the login page. Another site's page
-can't send another `User-Agent` there: Chromium ignores the one a page sets, and Firefox sends it
-only after a CORS preflight that carries `Origin`, which ssoxy refuses (tested with Chromium 159 and
-Firefox 152, in `no-cors` and `cors` mode, from a page and a Worker). Script on the site's own
-pages, served at `http://ssoxy.invalid` to a Firefox-based browser that doesn't bypass that name,
-can send another `User-Agent` with a same-origin fetch, and its `Referer` is its own, so ssoxy acts
-as for a command: it may open the login page, notify, read Chromium's cookies (which can ask for
-your keychain), or with `ssoxy-ui` use the screen. Bypassing `ssoxy.invalid`, as these docs require,
-prevents it: the browser then can't load that origin at all. Any other request, the site's own
-pages' in the tunnel included, gets ssoxy's `401` and opens nothing, so another site's page can't
-make ssoxy open windows. got-scraping, which fakes a browser's headers, counts as a page too. Such a
-request reads the session again only where a read shows nothing and starts nothing: Firefox's cookie
-database, the extension, `ssoxy-browser`'s live browser. Chromium's cookies are not read for it,
-since on macOS the read can ask for your login password, on Linux to unlock the keyring, and on
-Windows it can start the browser; its `401` says to sign in and run the command again, which reads
-them, or to use a method that reads silently. Those reads come at most once every 10 seconds, and a
-`401` in between says when to retry (`Retry-After`), or repeats the error the last read met.
-Requests at the same moment share one read. `ssoxy-ui` drives the browser on your screen for every
-request, so only a command's request and a page the user opened use it; any other goes to the site
-without the session. `ssoxy-browser` does take a page's requests: its `fetch` opens no window or
-dialog, though it may open a background tab on the site in that browser and, once a run, notify that
-the browser needs a restart. A WebSocket inside the tunnel gets `501`, as at `{url}`.
+names one, as impit and yt-dlp do, gets the quiet rules below: no login page, no read of Chromium's
+cookies after expiry, and with `ssoxy-ui` no session. got-scraping also sends `Sec-Fetch-Site`, so
+ssoxy refuses it there with `403`. Another site's page can't send another `User-Agent` there:
+Chromium ignores the one a page sets, and Firefox sends it only after a CORS preflight that carries
+`Origin`, which ssoxy refuses (tested with Chromium 159 and Firefox 152, in `no-cors` and `cors`
+mode, from a page and a Worker). Script on the site's own pages, served at `http://ssoxy.invalid` to
+a Firefox-based browser that doesn't bypass that name, can send another `User-Agent` with a
+same-origin fetch, and its `Referer` is its own, so ssoxy acts as for a command: it may open the
+login page, notify, read Chromium's cookies (which can ask for your keychain), or with `ssoxy-ui`
+use the screen. Bypassing `ssoxy.invalid`, as these docs require, prevents it: the browser then
+can't load that origin at all. Apify's browser actors can't bypass it, and two of them run Firefox:
+Camoufox Scraper, and RAG Web Browser in its image. Any other request, the site's own pages' in the
+tunnel included, gets ssoxy's `401` and opens nothing, so another site's page can't make ssoxy open
+windows. In the tunnel, where only `Sec-Fetch-Site` decides, got-scraping, which sends
+`Sec-Fetch-Site: same-site`, counts as a page too; impit and yt-dlp send none, so they count as
+commands there. Such a request reads the session again only where a read shows nothing and starts
+nothing: Firefox's cookie database, the extension, `ssoxy-browser`'s live browser. Chromium's
+cookies are not read for it, since on macOS the read can ask for your login password, on Linux to
+unlock the keyring, and on Windows it can start the browser; its `401` says to sign in and run the
+command again, which reads them, or to use a method that reads silently. Those reads come at most
+once every 10 seconds, and a `401` in between says when to retry (`Retry-After`), or repeats the
+error the last read met. Requests at the same moment share one read. `ssoxy-ui` drives the browser
+on your screen for every request, so only a command's request and a page the user opened use it; any
+other goes to the site without the session. `ssoxy-browser` does take a page's requests: its `fetch`
+opens no window or dialog, though it may open a background tab on the site in that browser and, once
+a run, notify that the browser needs a restart. A WebSocket inside the tunnel gets `501`, as at
+`{url}`.
 
 ssoxy dials a `CONNECT` to any other host directly, past the proxy that its own requests use
 ([docs/company-machines.md](docs/company-machines.md#proxies-and-tls-inspection)). On a network
