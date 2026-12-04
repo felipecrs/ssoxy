@@ -39,10 +39,11 @@ mod csrf;
 mod page;
 
 /// On a request of the `mcp` bridge whose refusal the host shows as a URL elicitation of ssoxy's
-/// sign-in page, and on every check for the session: the host guides the sign-in, so an expired
-/// session opens nothing, shows no dialog and notifies nothing, as for `serve`. `watch` is the
-/// bridge's own check while it waits, which reads the session only where a read costs the user
-/// nothing ([`Upstream::reread_after`]); `host` may read. Never sent on to the site.
+/// sign-in page, on every check for the session, and on the `DELETE` that ends its session at
+/// exit: an expired session opens nothing, shows no dialog and notifies nothing, as for `serve`.
+/// `watch` marks the bridge's own requests (its checks while it waits, that `DELETE`), which read
+/// the session only where a read costs the user nothing ([`Upstream::reread_after`]); `host` may
+/// read. Never sent on to the site.
 pub(crate) const HOST_SIGNS_IN: &str = "ssoxy-sign-in";
 
 /// Cap on a buffered request body; larger ones are rejected rather than held in memory.
@@ -543,7 +544,7 @@ async fn handle<U: Upstream>(
         .get(HOST_SIGNS_IN)
         .filter(|_| state.args.bridge);
     let host_signs_in = state.serve || signs_in.is_some();
-    // The bridge's check while it waits: from the last read, where a read costs the user something.
+    // The bridge's own request: from the last read, where a read costs the user something.
     let from_last_read = signs_in.is_some_and(|v| v == "watch")
         && state.upstream.reread_after() > crate::cookie::REREAD_AFTER;
     let path_q = parts

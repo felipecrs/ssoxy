@@ -879,10 +879,12 @@ impl Bridge {
     async fn close(&self) {
         let session = self.state().session.clone();
         if let Some(s) = session {
+            // The host has left, so a refusal guides no sign-in.
             let req = self
                 .http
                 .delete(self.url.clone())
-                .headers(self.headers(None, Some(&s)));
+                .headers(self.headers(None, Some(&s)))
+                .header(HOST_SIGNS_IN, "watch");
             let _ = req.send().await;
         }
     }
@@ -1789,8 +1791,9 @@ mod tests {
     }
 
     /// The proxy guides nothing for a request whose refusal the host shows as a URL elicitation
-    /// (`tools/call`), and guides one it doesn't (`tools/list`, which Claude Code only logs). Its
-    /// header never reaches the server.
+    /// (`tools/call`) or for the bridge's own (its `DELETE` at exit), and guides one the host
+    /// doesn't show (`tools/list`, which Claude Code only logs). Its header never reaches the
+    /// server.
     #[tokio::test]
     async fn only_a_refusal_the_host_shows_leaves_the_sign_in_to_it() {
         let login = Arc::new(Login::default());
@@ -1830,6 +1833,14 @@ mod tests {
         assert!(
             opened.exists(),
             "the proxy left a listing's sign-in to the host"
+        );
+        // Nor for the bridge's own requests, such as its `DELETE` once the host has left.
+        std::fs::remove_file(&opened).unwrap();
+        drop(host);
+        while answers.next_line().await.unwrap().is_some() {}
+        assert!(
+            !opened.exists(),
+            "the bridge's DELETE at exit opened the login page"
         );
         let log = running.0.log();
         assert!(!log.contains(&"got ssoxy-sign-in".to_owned()), "{log:?}");
