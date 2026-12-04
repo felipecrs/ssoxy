@@ -433,11 +433,16 @@ pub(crate) mod tests {
     use std::sync::Arc;
     use url::Url;
 
-    /// Serves one saved page for every URL; the user's browser is reachable.
-    pub(crate) struct Fake(String);
+    /// Serves one saved page for every URL; the user's browser is reachable. Notes each host
+    /// loaded in a private browser context.
+    pub(crate) struct Fake(String, std::sync::Mutex<Vec<String>>);
 
     impl Browse for Fake {
-        async fn open(&self, url: &Url, _: Load) -> Result<Page> {
+        async fn open(&self, url: &Url, load: Load) -> Result<Page> {
+            if load.isolated {
+                let host = url.host_str().unwrap_or_default().to_owned();
+                self.1.lock().unwrap().push(host);
+            }
             Ok(Page::from_html(url.as_str(), self.0.clone()))
         }
         fn unreachable(&self) -> Option<String> {
@@ -503,7 +508,7 @@ pub(crate) mod tests {
         );
         let html = std::fs::read_to_string(path).unwrap();
         Web::new(
-            Arc::new(Fake(html)),
+            Arc::new(Fake(html, Default::default())),
             mode,
             Sites::built_in().unwrap(),
             Memory::default(),
@@ -732,6 +737,30 @@ pub(crate) mod tests {
         let ran = w.act(&plan, &acting, Confirmed::Form, None).await.unwrap();
         assert!(matches!(ran.results[0].outcome, Outcome::NeedsYou { .. }));
         assert!(w.browser.held.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn actions_never_load_in_a_private_context() {
+        // Every origin of every built-in action may load with the user's session.
+        let w = web("meliuz-magazine-luiza.html", Mode::Auto);
+        for s in w.sites.with_actions() {
+            for o in s.actions.values().flat_map(|a| &a.origins) {
+                assert!(w.session(o.host_str().unwrap()), "{o}");
+            }
+        }
+        // So their lists load in the profile, not in a private context.
+        let got = w
+            .list_actions("meliuz", None, &store("cupom-magazine-luiza"))
+            .await
+            .unwrap();
+        assert_eq!(got.actions[0].items.as_ref().unwrap()[0].state, "open");
+        assert!(w.browser.1.lock().unwrap().is_empty());
+        // A page outside the catalog does, which shows the fake would have seen it.
+        let other = Url::parse("https://elsewhere.example/").unwrap();
+        let _ = w
+            .visit(&other, Load::default(), Backend::Auto, |_| ((), true))
+            .await;
+        assert_eq!(*w.browser.1.lock().unwrap(), ["elsewhere.example"]);
     }
 
     #[test]

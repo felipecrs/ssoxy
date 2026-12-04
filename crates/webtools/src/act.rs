@@ -83,9 +83,10 @@ enum FrameAt {
 
 impl CdpTab {
     async fn open(mux: Arc<Mux>, via: Via, permit: OwnedSemaphorePermit) -> Result<CdpTab> {
+        // Never isolated: an action acts in the user's session, on its catalog origins.
         let Tab {
             target, session, ..
-        } = Tab::open(mux.clone(), via).await?;
+        } = Tab::open(mux.clone(), via, false).await?;
         Ok(CdpTab {
             mux,
             via,
@@ -103,6 +104,7 @@ impl CdpTab {
             mux: self.mux.clone(),
             target: self.target.clone(),
             session: self.session.clone(),
+            context: None,
         }
     }
 
