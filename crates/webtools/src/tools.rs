@@ -1862,8 +1862,9 @@ pub(crate) mod tests {
     use crate::page::Page;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    /// Serves saved pages by host, from ssoxy's profile or the user's browser, and notes each
-    /// load. A page in the user's browser that needs them is held, as the real browser holds it.
+    /// Serves saved pages by whole URL, else by host, from ssoxy's profile or the user's browser,
+    /// and notes each load. A page in the user's browser that needs them is held, as the real
+    /// browser holds it.
     #[derive(Default)]
     pub(crate) struct Fake {
         /// By host, or by whole URL where a host's pages differ.
