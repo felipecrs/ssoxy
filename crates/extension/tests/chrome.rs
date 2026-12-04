@@ -179,7 +179,10 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
 
     let (profile, host_manifest, extension) = paths(home.path());
     let hidden = host_manifest.with_extension("hidden");
-    let out = ssoxy(home.path(), &["install", "--browser", "chrome"]);
+    let out = ssoxy(
+        home.path(),
+        &["install", "--browser", "chrome", "--unpacked"],
+    );
     // Undoes `install` when the test ends, also when it fails: first the host manifest the test
     // hides at `hidden`, then the rest.
     let _uninstall = DropGuard::new((), |()| {
@@ -404,5 +407,12 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let other = url::Url::parse("http://localhost:9/").unwrap();
     let e = ssoxy_extension::read_page(&other, &json!({})).unwrap_err();
     assert!(format!("{e:#}").contains("not allowed"), "{e:#}");
+    // It names the parent domain the site's session covers, as the popup offers it.
+    let sub = url::Url::parse("http://a.b.localhost:9/").unwrap();
+    let e = ssoxy_extension::read_page(&sub, &json!({"scope": ["*.b.localhost"]})).unwrap_err();
+    assert!(
+        format!("{e:#}").contains(r#""Allow *.b.localhost""#),
+        "{e:#}"
+    );
     browser.close();
 }

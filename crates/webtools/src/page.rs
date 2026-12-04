@@ -3,6 +3,11 @@ use url::Url;
 
 /// The letters of `main` or `article` text, forms left out, that make a page its own content.
 const ARTICLE: usize = 200;
+/// The letters of `main` or `article` text that make a page its content even with a captcha's
+/// widget outside any form: a check's whole page says far less (Google's 1,069 letters, in
+/// tests/fixtures/google-sorry.html), and Mercado Livre's signed-in search, with a stray
+/// reCAPTCHA element, says 26,936.
+const PAGE: usize = 2_000;
 
 /// What a tab showed once the page had loaded.
 #[derive(Clone, Debug)]
@@ -49,8 +54,13 @@ impl Page {
 /// Why a site gave no answer. Each message says what the agent, or the user, can do about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    /// A captcha or bot check. ssoxy never solves or works around one.
-    Challenge { site: String, url: String },
+    /// A captcha or bot check, and what told it: `title "just a moment"`. ssoxy never solves or
+    /// works around one.
+    Challenge {
+        site: String,
+        url: String,
+        by: String,
+    },
     /// A cookie-consent page stands in front of the content.
     Consent { site: String, url: String },
     /// HTTP 429, or the site's own "slow down" page.
@@ -72,11 +82,11 @@ impl std::fmt::Display for Refusal {
             )
         };
         match self {
-            Refusal::Challenge { site, url } => write!(
+            Refusal::Challenge { site, url, by } => write!(
                 f,
-                "{site} showed a captcha or bot check ({}). ssoxy does not solve them or hide \
-                 that its browser is automated. Don't retry {site} for a few minutes: use \
-                 another engine or store.",
+                "{site} showed a captcha or bot check ({}, by its {by}). ssoxy does not solve \
+                 them or hide that its browser is automated. Don't retry {site} for a few \
+                 minutes: use another engine or store.",
                 short(url)
             ),
             Refusal::Consent { site, url } => write!(
@@ -220,14 +230,14 @@ pub struct Mark {
 }
 
 impl Mark {
-    fn host(&self, page: &Page) -> bool {
-        self.hosts
-            .iter()
-            .any(|h| page.host().starts_with(h.as_str()))
+    /// The host mark `page` is on, if any.
+    fn host(&self, page: &Page) -> Option<&String> {
+        (self.hosts.iter()).find(|h| page.host().starts_with(h.as_str()))
     }
 
-    fn path(&self, path: &str) -> bool {
-        self.paths.iter().any(|p| at_path(p, path))
+    /// The path mark `path` holds, if any.
+    fn path(&self, path: &str) -> Option<&String> {
+        self.paths.iter().find(|p| at_path(p, path))
     }
 
     fn body(&self, page: &Page, title: &str) -> bool {
@@ -235,16 +245,15 @@ impl Mark {
             || self.titles.iter().any(|t| title.contains(t.as_str()))
     }
 
-    /// [`Mark::body`] for a captcha: an article whose only widget sits in a form (a comment or
-    /// contact form's reCAPTCHA or Turnstile) is the page asked for, not a check. The widget's
-    /// loader (a script, a stylesheet) doesn't count either: a check shows on the page.
-    fn captcha(&self, page: &Page, title: &str) -> bool {
-        if self.titles.iter().any(|t| title.contains(t.as_str())) {
-            return true;
+    /// [`Mark::body`] for a captcha, saying what told it. An article whose only widget sits in
+    /// a form (a comment or contact form's reCAPTCHA or Turnstile) is the page asked for, not a
+    /// check, and so is a long one with a stray widget elsewhere. The widget's loader (a
+    /// script, a stylesheet) doesn't count either: a check shows on the page.
+    fn captcha(&self, page: &Page, title: &str) -> Option<String> {
+        if let Some(t) = self.titles.iter().find(|t| title.contains(t.as_str())) {
+            return Some(format!("title {t:?}"));
         }
-        if !self.html.iter().any(|m| page.html.contains(m.as_str())) {
-            return false;
-        }
+        let m = self.html.iter().find(|m| page.html.contains(m.as_str()))?;
         let doc = dom_query::Document::from(page.html.as_str());
         doc.select("form, script, link, style").remove();
         // The outermost `main` or `article` only: nested ones are in its text already.
@@ -252,7 +261,15 @@ impl Mark {
             .filter(|n| !n.ancestors_it(None).any(|a| a.is("main, article")))
             .map(|n| n.text().split_whitespace().map(str::len).sum::<usize>())
             .sum();
-        letters < ARTICLE || self.html.iter().any(|m| doc.html().contains(m.as_str()))
+        if letters >= PAGE {
+            return None;
+        }
+        let shown = || self.html.iter().find(|m| doc.html().contains(m.as_str()));
+        match letters < ARTICLE {
+            true => Some(m),
+            false => shown(),
+        }
+        .map(|m| format!("HTML {m:?}"))
     }
 
     fn add(&mut self, other: Mark) {
@@ -367,10 +384,10 @@ impl Marks {
     pub fn check(&self, page: &Page, has_content: bool) -> Result<(), Refusal> {
         let site = page.host().trim_start_matches("www.").to_owned();
         let url = page.url.to_string();
-        if self.consent.host(page) {
+        if self.consent.host(page).is_some() {
             return Err(Refusal::Consent { site, url });
         }
-        if self.signin.host(page) {
+        if self.signin.host(page).is_some() {
             return Err(Refusal::SignIn { site, url });
         }
         if has_content {
@@ -378,19 +395,22 @@ impl Marks {
         }
         let path = page.url.path().to_ascii_lowercase();
         let title = page.title.to_lowercase();
-        if self.signin.path(&path) || self.signin.body(page, &title) {
+        if self.signin.path(&path).is_some() || self.signin.body(page, &title) {
             return Err(Refusal::SignIn { site, url });
         }
-        if self.captcha.path(&path) {
-            return Err(Refusal::Challenge { site, url });
+        if let Some(p) = self.captcha.path(&path) {
+            let by = format!("path {p:?}");
+            return Err(Refusal::Challenge { site, url, by });
         }
         if page.status == 429 {
             return Err(Refusal::RateLimited { site });
         }
-        if self.captcha.captcha(page, &title) || self.captcha.host(page) {
-            return Err(Refusal::Challenge { site, url });
+        let by = (self.captcha.captcha(page, &title))
+            .or_else(|| (self.captcha.host(page)).map(|h| format!("host {h:?}")));
+        if let Some(by) = by {
+            return Err(Refusal::Challenge { site, url, by });
         }
-        if self.consent.path(&path) || self.consent.body(page, &title) {
+        if self.consent.path(&path).is_some() || self.consent.body(page, &title) {
             return Err(Refusal::Consent { site, url });
         }
         if matches!(page.status, 401 | 403) {
@@ -467,6 +487,7 @@ mod tests {
         let refusal = Refusal::Challenge {
             site: "s".into(),
             url,
+            by: "title \"just a moment\"".into(),
         };
         let text = refusal.to_string();
         assert!(text.contains(&format!("https://{host}/")), "{text:.400}");
@@ -555,6 +576,19 @@ mod tests {
             "https://html.duckduckgo.com/html/?q=x",
             "<form id=\"challenge-form\" action=\"//duckduckgo.com/anomaly.js?sv=html\">",
         );
+        // Each says what told it.
+        let by = |p: &Page| match check(p, false) {
+            Err(Refusal::Challenge { by, .. }) => by,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(by(&sorry), "path \"/sorry/\"");
+        assert_eq!(by(&cf), "HTML \"cf-turnstile\"");
+        assert!(
+            check(&cf, false)
+                .unwrap_err()
+                .to_string()
+                .contains("(https://shop.test/, by its HTML \"cf-turnstile\")")
+        );
         assert!(matches!(check(&ddg, false), Err(Refusal::Challenge { .. })));
         assert!(matches!(check(&cf, false), Err(Refusal::Challenge { .. })));
         let mut fastly = page("https://pypi.org/search/?q=x", "");
@@ -593,6 +627,20 @@ mod tests {
         assert!(check(&page("https://blog.test/bread", &bare), false).is_err());
         let form_only = "<main><form><div class=\"g-recaptcha\"></div></form></main>";
         assert!(check(&page("https://blog.test/bread", form_only), false).is_err());
+        // A long page with a stray widget outside any form, as Mercado Livre's signed-in search
+        // shows one: its content, not a check.
+        let results =
+            "Notebook 15,6 polegadas, 16 GB de RAM, 512 GB SSD, frete grátis. ".repeat(40);
+        let ml = format!(
+            "<main><ol><li>{results}</li></ol></main><div class=\"g-recaptcha\" data-size=\"invisible\"></div>"
+        );
+        assert_eq!(
+            check(
+                &page("https://lista.mercadolivre.com.br/notebook", &ml),
+                false
+            ),
+            Ok(())
+        );
         // Nested `main` and `article` count their text once: half the post is too short.
         let half = text.split_inclusive(". ").take(2).collect::<String>();
         let nested = format!(

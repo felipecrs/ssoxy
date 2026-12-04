@@ -12,7 +12,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews. `detail: full` adds seller, units sold, shipping and installments. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 
-A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool keeps at most 100 results, products or offers from a page. `search` lists the first 10 results of the engine's results page that its `page` names, and `fetch` the first 10 products; each says how many the page had when it lists fewer. `search_site` lists 10 results or products per `page`, sliced from the site's results page that holds them, which it keeps for ten minutes so the next ten need no new load, and says where they stand (`Results 11–20 of 48`). A site without `paging`, or an OpenSearch template without `{startPage}`, has one results page: past it, the tools say there are no more results instead of showing it again.
+A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool keeps at most 100 results, products or offers from a page. `search` lists the first 10 results of the engine's results page that its `page` names, and `fetch` the first 10 products; each says how many the page had when it lists fewer. `search_site` lists 10 results or products per `page`. It finds the site's results page that holds them by what each page before it held, which it remembers until ten minutes pass without a call using it (for up to 500 pages), and says where they stand (`Results 11–20 of 48 or more`). So a later `page` usually loads only its own site page, or none when it is among the 16 pages ssoxy keeps whole for ten minutes after reading them. A page that came back empty is read again next time. Calls that need the same page at once share one load and its result, even an error. One call reads at most five site pages it knows nothing of yet; past them it asks for the same `page` again, and the next call reads on. Results past the 100 it keeps of a site page aren't counted, and the answer says how many there were. When a site has no `paging`, or its OpenSearch template no `{startPage}`, ssoxy can't turn its pages: the tools say so, and say there are no more results past its first page instead of showing it again.
 
 Every site it knows is a few lines of JSON, and you can add your own without writing code: see
 [Add a site](#add-a-site).
@@ -236,7 +236,7 @@ A site file looks like this:
 | `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else), and slashes alone (`"/"`) are refused: leave the key out for every path. Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
 | `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), written as `session_paths` are, matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
 | `currency`, `decimal` | For a `shop`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
-| `thousands` | For a `shop` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`. Without it, a space ends a number. |
+| `thousands` | For a `shop` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`; with an apostrophe (`CHF 1'099.00`, `’` too): `"'"`. Without it, a space ends a number. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `default` | `false` to search it only when named. |
 
@@ -291,8 +291,10 @@ path holds one as whole segments: `/login` matches `/en/login`, not `/login-help
 page's HTML contains one) and `titles` (its title, in lowercase, contains one). A captcha's
 `html` mark inside a form, or in the script or stylesheet that loads it, doesn't count on a page
 whose main or article content stands on its own, such as an article with a reCAPTCHA or
-Turnstile on its comment form. ssoxy checks that on the whole page, also while it waits for you
-to answer one.
+Turnstile on its comment form. Nor does one anywhere on a page whose main or article content
+runs past 2,000 letters, which a check's page never says. ssoxy checks that on the whole page,
+also while it waits for you to answer one. A refusal names the mark that told it, such as
+`by its HTML "g-recaptcha"`.
 
 With no definition at all, `search_site` still works on any site that publishes an OpenSearch
 description (its home page links one), and `fetch` reads schema.org products from any page.

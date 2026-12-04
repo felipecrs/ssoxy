@@ -102,7 +102,8 @@ pub struct Site {
     /// The separator before the decimals in its prices, `,` or `.`.
     #[serde(default)]
     pub decimal: Option<char>,
-    /// ` ` when its prices group thousands with a space, such as `1 099,00 €`.
+    /// ` ` when its prices group thousands with a space, such as `1 099,00 €`; `'` when with an
+    /// apostrophe, such as `CHF 1'099.00`.
     #[serde(default)]
     pub thousands: Option<char>,
     /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
@@ -740,8 +741,11 @@ impl Site {
         {
             bail!("`currency` is an ISO 4217 code such as `BRL`, not {c:?}");
         }
-        if let Some(c) = self.thousands.filter(|&c| c != ' ') {
-            bail!("`thousands` is \" \" for prices such as `1 099,00 €`, not {c:?}");
+        if let Some(c) = self.thousands.filter(|&c| !matches!(c, ' ' | '\'')) {
+            bail!(
+                "`thousands` is \" \" for prices such as `1 099,00 €` or \"'\" for \
+                 `CHF 1'099.00`, not {c:?}"
+            );
         }
         let paths = || self.redirects.iter().chain(&self.session_paths);
         // RFC 3986's path characters, as a URL carries them.
@@ -761,6 +765,9 @@ impl Site {
                 "{p:?} is the whole site: `redirects` and `session_paths` list paths below it, \
                  such as \"/goto\" (leave `session_paths` out for every path)"
             );
+        }
+        if self.paging.as_ref().is_some_and(|p| p.step == 0) {
+            bail!("`paging.step` must be more than 0, or every page past the first is the same");
         }
         if self.scroll > browser::SCROLLS {
             bail!("`scroll` is at most {} screens", browser::SCROLLS);
@@ -1733,6 +1740,10 @@ mod tests {
             r#"{{{base}, "items": {{"schema": "Product"}}, "page": {{"heading": "h1["}}}}"#
         ));
         assert!(e.contains("field `heading`") && e.contains("h1["), "{e}");
+        let e = bad(&format!(
+            r#"{{{base}, "items": "li", "paging": {{"param": "p", "step": 0}}}}"#
+        ));
+        assert!(e.contains("`paging.step` must be more than 0"), "{e}");
     }
 
     #[test]

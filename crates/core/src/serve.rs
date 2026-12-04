@@ -87,7 +87,7 @@ pub struct ServeArgs {
     pub login_url: Option<Url>,
     /// Test hook: directory for the login dedupe file and the tokens instead of the OS cache dir.
     /// Hidden.
-    #[arg(long, hide = true, env = "SSOXY_STATE_DIR")]
+    #[arg(long, hide = true, env = crate::expiry::login::STATE_DIR_ENV)]
     pub state_dir: Option<PathBuf>,
 }
 

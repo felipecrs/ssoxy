@@ -1,0 +1,58 @@
+name: e2e-store
+# Checks, in real browsers, that the entry `ssoxy-extension install` writes has the browser add the
+# extension from its store, and that `uninstall` has it removed again. A public extension that is in
+# both stores stands in for ssoxy's. See crates/extension/tests/store.rs.
+# ci.yaml calls this on the pull requests that change what it tests (see its changes job).
+on:
+  workflow_call:
+  # The browsers, the stores and the stand-in change without this repository: check weekly.
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  store:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            # Google Chrome on Linux reads entries only from folders root owns, so the test checks
+            # that ssoxy writes none for it.
+            browsers: chrome,edge,brave,chromium
+          - os: macos-latest
+            browsers: chrome,edge,brave
+          - os: windows-latest
+            browsers: chrome,edge,brave
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - uses: jdx/mr-boxington-action@v1
+      # Chrome and Edge are preinstalled on all three runners, and Chromium on Ubuntu.
+      - name: Install Brave
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              # https://brave.com/linux/
+              sudo curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+              sudo curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
+              sudo apt-get update -q
+              sudo apt-get install -yq brave-browser
+              # By design, Ubuntu 23.10 on lets only programs with an AppArmor profile create user
+              # namespaces, and Edge's and Chromium's sandbox needs them; lift that on this runner:
+              # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+              ;;
+            macOS) brew install --cask brave-browser ;;
+            Windows) choco install brave -y --no-progress ;;
+          esac
+      - name: Add and remove the stand-in
+        env:
+          SSOXY_STORE_E2E: ${{ matrix.browsers }}
+        run: mise exec -- cargo test --locked -p ssoxy-extension --test store -- --include-ignored --nocapture
