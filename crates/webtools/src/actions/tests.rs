@@ -762,7 +762,7 @@ async fn the_login_command_is_never_cut() {
 
 #[tokio::test(start_paused = true)]
 async fn gog_claims_with_one_click_when_signed_in() {
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| gog_claimed(p));
+    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], gog_claimed);
     let out = run_gog(&mut tab).await;
     assert_eq!(
         out,
@@ -1086,7 +1086,7 @@ async fn clicks_on_one_site_keep_the_recipes_pace() {
     let paced = Arc::default();
     let started = tokio::time::Instant::now();
     for _ in 0..2 {
-        let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| gog_claimed(p));
+        let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], gog_claimed);
         tab.paced = Arc::clone(&paced);
         run_gog(&mut tab).await;
     }
@@ -1127,7 +1127,7 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
 
     // Signed in, the click is logged before it happens, then what came of it.
     std::fs::remove_file(log.path()).unwrap();
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| gog_claimed(p));
+    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], gog_claimed);
     act(&job, &items[..1], &mut tab, &log, &never, false).await;
     let logged = std::fs::read_to_string(log.path()).unwrap();
     let outcomes: Vec<&str> = logged
