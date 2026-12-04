@@ -14,7 +14,7 @@ accounts only, and API tokens belong to accounts an admin sets up
     "argocd": {
       "command": "ssoxy-cookies",
       "args": [
-        "run", "https://argocd.example.com", "--browser", "chrome",
+        "run", "https://argocd.example.com", "--mcp", "--browser", "chrome",
         "--env", "ARGOCD_API_TOKEN={token}", "--env", "ARGOCD_BASE_URL={url}", "--",
         "mise", "x", "npm:argocd-mcp", "--", "argocd-mcp", "stdio"
       ]
@@ -39,7 +39,7 @@ token, so it takes ssoxy as its HTTP proxy instead, and its own token stays in t
     "argocd": {
       "command": "ssoxy-cookies",
       "args": [
-        "run", "https://argocd.example.com", "--browser", "chrome",
+        "run", "https://argocd.example.com", "--mcp", "--browser", "chrome",
         "--env", "HTTP_PROXY={proxy}", "--env", "NO_PROXY=", "--env", "no_proxy=",
         "--env", "NODE_USE_ENV_PROXY=1",
         "--env", "ARGOCD_BASE_URL=http://ssoxy.invalid", "--",

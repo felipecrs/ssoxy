@@ -13,7 +13,7 @@ such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2
     "grafana": {
       "command": "ssoxy-cookies",
       "args": [
-        "run", "https://grafana.example.org", "--browser", "chrome",
+        "run", "https://grafana.example.org", "--mcp", "--browser", "chrome",
         "--env", "GRAFANA_SERVICE_ACCOUNT_TOKEN={token}",
         "--env", "GRAFANA_URL={url}", "--",
         "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"
@@ -45,7 +45,7 @@ front of Grafana, give mcp-grafana the account's token as usual, and ssoxy's tok
     "grafana": {
       "command": "ssoxy-cookies",
       "args": [
-        "run", "https://grafana.example.org", "--browser", "chrome",
+        "run", "https://grafana.example.org", "--mcp", "--browser", "chrome",
         "--env", "GRAFANA_EXTRA_HEADERS={\"Proxy-Authorization\":\"Bearer {token}\"}",
         "--env", "GRAFANA_URL={url}", "--",
         "mise", "x", "github:grafana/mcp-grafana", "--", "mcp-grafana"

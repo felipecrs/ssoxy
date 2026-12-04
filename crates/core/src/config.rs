@@ -138,6 +138,18 @@ pub struct RunArgs {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
+    /// The command is a stdio MCP server: ssoxy reads what the host sends it, a message per line,
+    /// and maps the site's URLs in it back to the address ssoxy gave the command, so a resource the
+    /// server listed, or a link it handed out, reaches the site through ssoxy again. Without it, the
+    /// command reads ssoxy's stdin itself: reading ahead, ssoxy would take what comes after, such as
+    /// the next lines of a `while read` loop.
+    #[arg(long)]
+    pub mcp: bool,
+    /// Give the command ssoxy's own stdin, stdout and stderr, and rewrite no URL either way: for
+    /// messages that count their bytes, such as a language server's `Content-Length`, which a
+    /// rewritten URL would break.
+    #[arg(long, conflicts_with = "mcp")]
+    pub no_rewrite: bool,
     /// Set by `mcp`, not a flag: the command is its bridge to a remote MCP server.
     #[arg(skip)]
     pub bridge: bool,
@@ -187,7 +199,8 @@ pub struct RunArgs {
     pub state_dir: Option<std::path::PathBuf>,
     /// The command to run, after `--`. ssoxy replaces `{url}` in its arguments with the local
     /// proxy's URL, `http://127.0.0.1:<port>`: put it where the command takes the site's URL, such
-    /// as `--url '{url}/api'`. ssoxy changes nothing else.
+    /// as `--url '{url}/api'`. ssoxy changes nothing else. In what the command prints, ssoxy's
+    /// local URLs show as the site's, except where it prints to a Windows console.
     #[arg(last = true, required = true, num_args = 1..)]
     pub command: Vec<String>,
 }

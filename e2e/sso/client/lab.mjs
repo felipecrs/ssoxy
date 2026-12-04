@@ -461,13 +461,14 @@ async function waitOnDisk(site, timeout = 90_000) {
 }
 
 /**
- * Starts the site's MCP server through `ssoxy-cookies run <site>` (or the app's own ssoxy command), as
- * an MCP host would, over stdio, with `env` added to the host's environment.
+ * Starts the site's MCP server through `ssoxy-cookies run <site> --mcp` (or the app's own ssoxy
+ * command), as an MCP host set up by the recipes would, over stdio, with `env` added to the host's
+ * environment.
  */
 async function appMcp(site, env = {}) {
   const transport = new StdioClientTransport({
     command: 'ssoxy-cookies',
-    args: site.app.ssoxy?.(site) ?? ['run', site.url, '--browser', BROWSER, ...site.app.mcp(site.url)],
+    args: site.app.ssoxy?.(site) ?? ['run', site.url, '--browser', BROWSER, '--mcp', ...site.app.mcp(site.url)],
     env: { ...process.env, ...env },
     stderr: 'pipe',
   });

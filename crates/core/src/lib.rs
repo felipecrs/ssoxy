@@ -12,8 +12,24 @@
 #[macro_export]
 macro_rules! eprintln {
     ($($arg:tt)*) => {
-        ::std::eprint!("{}", ::std::format!("{}\n", ::std::format_args!($($arg)*)))
+        $crate::eprint_line(::std::format!("{}\n", ::std::format_args!($($arg)*)))
     };
+}
+
+/// Set while ssoxy's stderr is a terminal that ssoxy made raw for the command's own pseudo-terminal
+/// (`rewrite`): the terminal then starts no new line at a `\n` by itself.
+#[cfg(unix)]
+static CRLF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What [`eprintln!`] writes: `line`, at once, with a `\r` before each `\n` while the terminal is
+/// raw.
+#[doc(hidden)]
+pub fn eprint_line(line: String) {
+    #[cfg(unix)]
+    if CRLF.load(std::sync::atomic::Ordering::Relaxed) {
+        return std::eprint!("{}", line.replace('\n', "\r\n"));
+    }
+    std::eprint!("{line}");
 }
 
 pub mod ask;
@@ -27,6 +43,7 @@ pub mod notify;
 pub mod policy;
 pub mod probe;
 pub mod proxy;
+mod rewrite;
 pub mod run;
 pub mod serve;
 pub mod settings;
