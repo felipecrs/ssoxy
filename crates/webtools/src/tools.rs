@@ -623,11 +623,11 @@ impl<B: Browse> Web<B> {
         let ((items, about), page) = self
             .visit(url, site.load(), site.browser, |p| {
                 match site.read(p, query) {
-                    Some(got) => {
+                    Ok(got) => {
                         let found = !got.0.is_empty();
                         (got, Ok(found))
                     }
-                    None => (Default::default(), Err(crate::page::unfinished(p, None))),
+                    Err(why) => (Default::default(), Err(crate::page::unread(p, why))),
                 }
             })
             .await?;
