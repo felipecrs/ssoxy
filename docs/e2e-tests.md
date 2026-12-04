@@ -181,8 +181,9 @@ VM gets a real console session where the keystrokes land. A Windows runner cross
 binaries (so no Windows-automation crate has to compile for Linux); the Ubuntu job enables KVM, puts
 the VM's disk on the `/mnt` scratch mount (the runner's `/` is too small), and runs `mise run e2e`,
 which takes the prebuilt binaries through `SSOXY_E2E_UI_EXE`, `SSOXY_E2E_CAPTURE_EXE` and
-`SSOXY_E2E_TEST_EXE`. It is gated to changes under `crates/ui/`, `crates/capture/`, `e2e/` and
-`xtask/`, plus manual dispatch, because each run rebuilds the Windows image. The KVM capability is undocumented and x64-only, so the job fails fast if `/dev/kvm` is
+`SSOXY_E2E_TEST_EXE`. ci.yaml calls it only for pull requests that change what it tests (its
+`changes` job lists the paths), because each run rebuilds the Windows image; it can also be started
+by hand. The KVM capability is undocumented and x64-only, so the job fails fast if `/dev/kvm` is
 missing.
 
 ## macOS
@@ -197,8 +198,8 @@ accessibility tree. Neither binary gets a grant of its own: macOS attributes it 
 started it, the runner here and your terminal on your own Mac. The job makes sure Chrome is in
 `/Applications`, builds `ssoxy-ui` and `ssoxy-capture`, and runs `cargo test -p ssoxy-e2e` with
 `SSOXY_UI_BIN` and `SSOXY_CAPTURE_BIN` pointing at them (GitHub sets `CI`). If a case fails, it
-uploads a screenshot of the desktop. It runs only for changes under `crates/core/`, `crates/ui/`,
-`crates/capture/`, `e2e/`, `Cargo.lock` and its own workflow file.
+uploads a screenshot of the desktop. ci.yaml calls it only for changes under `crates/core/`,
+`crates/ui/`, `crates/capture/`, `e2e/`, `Cargo.lock` and its own workflow file.
 
 The capture's attach case cannot read other apps' window titles there, so it waits a fixed 10
 seconds for its own Chrome to load `/login`, checks that Chrome is still running, and prints the
@@ -301,8 +302,8 @@ trixie, 2.41). It starts the lab, runs the client container, and takes the lab d
 afterwards, even when a scenario fails. Runs share the lab, so a second run refuses to start while
 one is running. When one fails, it first saves every container's log to
 `target/e2e-sso-logs/lab.log`, which CI uploads. CI runs the default scenarios in the e2e-sso
-workflow on an Ubuntu runner for pull requests that touch core, `ssoxy-cookies`, the lab or the
-xtask, and the Grafanas' again with Firefox.
+workflow on an Ubuntu runner, which ci.yaml calls for pull requests that touch core,
+`ssoxy-cookies`, the lab or the xtask, and the Grafanas' again with Firefox.
 
 Nothing is published on the host. Every `*.lab.test` name resolves only inside the lab's network, to
 Caddy, which serves TLS from its internal CA. The client trusts that CA the way a user's machine
