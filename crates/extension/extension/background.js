@@ -163,7 +163,12 @@ async function keptTab(read) {
     // Back to the page asked for, when the user's answer led elsewhere.
     const tab = await chrome.tabs.get(id);
     if (read.goto && tab.url !== read.goto) await chrome.tabs.update(id, { url: read.goto });
-    return { page: await read_(id, read, !!read.settle, guard(id, read.scope)) };
+    const watch = guard(id, read.scope);
+    try {
+      return { page: await read_(id, read, !!read.settle, watch) };
+    } finally {
+      watch.stop();
+    }
   } catch (e) {
     // Mid-navigation, or on a page this extension may not see (the user signing in elsewhere):
     // not yet. The tab goes only when it is closed or its alarm rings.

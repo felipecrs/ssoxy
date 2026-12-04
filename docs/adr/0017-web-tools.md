@@ -99,6 +99,7 @@ automated; that is the way to Google. ssoxy reaches it two ways, in this order:
   Allow once per run. It covers every site, allowed or not. One Allow dialog at a time: tool calls
   that need it wait for the same one and share its outcome, and a denial or a dialog left
   unanswered stands for ten minutes, during which the user's browser counts as unreachable.
+  While a call waits for the dialog, it sends `notifications/progress` as in the wait below.
 
 `--devtools auto`, the default, uses both:
 
@@ -127,8 +128,9 @@ these URLs. A `"browser": "user"` site's page that loads isolated (a redirect, a
 `session_paths`) goes to the user's browser over DevTools in such a context, else to ssoxy's
 profile with a notice in the answer; its hint says the page is isolated on purpose, so the agent
 doesn't ask for `webtools.allow`. Every load goes through one function that also refuses anything
-but http and https. A `session` pattern that names a public suffix (`*.com.br`, from the compiled-in
-Public Suffix List) is an error.
+but http and https. A `session` or `webtools.allow` pattern that names a public suffix
+(`*.com.br`, from the compiled-in Public Suffix List), ends in a dot (`*.com.br.`, which would let
+`evil.com.br.` in) or has capitals (which never match) is an error.
 
 A tab with the session stays on those hosts. Over DevTools, `Fetch.enable` pauses every main-frame
 document request, redirects and script navigations included, and one outside the hosts fails
@@ -157,7 +159,9 @@ The denylist only covers the redirects someone found. Google, Bing, DuckDuckGo a
 Shopping also list `session_paths`, their results pages: any other path on their hosts (an ad
 click's `/aclk`, AMP's `/amp/s/`) loads isolated. That list is matched as written, from the
 start, so an escaped spelling (`/%73earch`) or a results path nested under another
-(`/amp/s/x/search`) fails closed.
+(`/amp/s/x/search`) fails closed. The lists hold per host, joined across site files: a site on a
+listed host without a list of its own adds no path, so a shared file can't widen a host by
+leaving the key out, and one that lists paths shows them when `add` asks.
 
 `--devtools dedicated` and `--devtools running` keep one browser each.
 
@@ -178,11 +182,9 @@ own in the `sites` folder next to ssoxy's config file, same format, replacing a 
 `ssoxy-webtools add <path or https URL>` checks a shared file, shows the hosts it would load
 with the user's session, and saves it only once the user says yes on a terminal (`--yes`
 otherwise). A definition gives the results
-URL, what to wait for, how far to scroll, what a result is (a CSS selector, schema.org items, or a
-path into the page's app state such as `__NEXT_DATA__`) and how to read each field (selector,
-attribute, regular expression, template, URL clean-ups). ssoxy checks every selector, regular
-expression and path when it loads the file; a state path is only a path, never code run in the
-page. The format is in [docs/webtools.md](../webtools.md#add-a-site). Three generic readers need
+URL, what to wait for, how far to scroll, what a result is (a CSS selector or schema.org items)
+and how to read each field (selector, attribute, regular expression, template, URL clean-ups).
+ssoxy checks every selector and regular expression when it loads the file. The format is in [docs/webtools.md](../webtools.md#add-a-site). Three generic readers need
 no definition at all: Markdown of any page, schema.org `Product` and `ItemList` on any page
 (KaBuM, with only `"items": {"schema": "Product"}`, returned priced products on the first try),
 and any site's own search through the OpenSearch description its home page links (Wikipedia,
@@ -208,9 +210,12 @@ MCP host declared form elicitation
    fill. Declining ends the call.
 3. ssoxy looks at the same tab every two seconds, without reloading it (its address, title and
    which markers its HTML holds, not the HTML), and stops when the host cancels the request. A
-   look that fails, as one does mid-navigation, counts as "not yet". When the request carried a
-   progress token, the server sends `notifications/progress` every ten seconds meanwhile, the
-   question included, so a host that resets its timeout on progress keeps the call open.
+   look that fails, as one does mid-navigation, counts as "not yet". A look that holds only a
+   captcha's HTML marker reads the whole page once, and the same rule as the first load decides
+   (a comment form's widget is not a check). When the request carried a progress token, the
+   server sends `notifications/progress` every ten seconds meanwhile, the question included, so
+   a host that resets its timeout on progress keeps the call open. One sender per request numbers
+   them, so the count only goes up while several stores wait at once.
 4. Once the page no longer needs the user, the tool reads it there, first going back to the URL
    it asked for if the user's answer led elsewhere, and answers.
 
@@ -329,7 +334,7 @@ make it do with the user's browser.
 ## Deferred
 
 - **JSON the page fetches.** Many shops render from an API response that a definition could read
-  through `Network.getResponseBody`, sturdier than the DOM. Not now: app state and schema.org
+  through `Network.getResponseBody`, sturdier than the DOM. Not now: the DOM and schema.org
   cover the built-ins, and capturing responses means holding every body a page fetches until it
   is read. A definition key (`"items": {"response": "/api/search"}`) can add it without changing
   the others.

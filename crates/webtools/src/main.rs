@@ -302,9 +302,12 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
     };
     let dir = catalog(&Paths::get()?);
     let (path, sites) = Sites::install(&text, source, &dir, force, |sites| {
-        let mut hosts: Vec<String> = sites.hosts().collect();
-        hosts.sort();
-        hosts.dedup();
+        let hosts: Vec<String> = (sites.session_hosts().into_iter())
+            .map(|(host, paths)| match paths.is_empty() {
+                true => host,
+                false => format!("{host}, only under {}", paths.join(", ")),
+            })
+            .collect();
         eprintln!(
             "{source} loads these hosts with your signed-in session, in your browser or with \
              cookies copied from it:\n  {}",
@@ -342,6 +345,9 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     let paths = Paths::get()?;
     let config = Config::load(&paths.config)?;
     let settings = config.webtools.clone().unwrap_or_default();
+    for p in settings.allow.iter().filter(|p| *p != "*") {
+        ssoxy_webtools::browser::check_pattern(p).context("webtools.allow")?;
+    }
     let browser = Browser::new(pick(b.browser)?, settings.lang);
     let web = Web::new(
         browser.clone(),
