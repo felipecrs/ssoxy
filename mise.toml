@@ -20,6 +20,16 @@ run = "cargo clippy --locked --all-targets --all-features"
 description = "Run tests (unit + integration against the fake upstream)"
 run = "cargo test --locked"
 
+# A test that names none of these gets its own, never the developer's: no page opens in their
+# browser, nothing reaches their browser's ssoxy extension, nothing is written to their folders.
+[tasks.test.env]
+SSOXY_NO_OPEN = "1"
+SSOXY_ENDPOINT = '{% if os() == "windows" %}\\.\pipe\ssoxy-test-none{% else %}{{config_root}}/target/test-run/none.sock{% endif %}'
+SSOXY_HOME = "{{config_root}}/target/test-run/home"
+SSOXY_CONFIG = "{{config_root}}/target/test-run/none.jsonc"
+SSOXY_USER_DATA_DIR = "{{config_root}}/target/test-run/user-data"
+SSOXY_STATE_DIR = "{{config_root}}/target/test-run/state"
+
 [tasks.check]
 description = "Run all checks (format, lint, test)"
 depends = ["fmt", "lint", "test"]

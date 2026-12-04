@@ -1554,7 +1554,9 @@ mod tests {
         let mut argv = vec!["t", target, "--env", "T={token}", "--state-dir", state];
         argv.extend_from_slice(flags);
         argv.extend(["--", "x"]);
-        let cli = Cli::try_parse_from(argv).unwrap();
+        let mut cli = Cli::try_parse_from(argv).unwrap();
+        // Not from the environment: these tests count the pages opened, and none opens for real.
+        cli.run.no_open = flags.contains(&"--no-open");
         let proxy = start(&cli.run, upstream, "s3cret".into()).await.unwrap();
         (proxy, dir)
     }
@@ -1748,7 +1750,7 @@ mod tests {
             };
             let dir = tempfile::tempdir().unwrap();
             args.state_dir = Some(dir.path().to_owned());
-            args.terminal = true;
+            (args.terminal, args.no_open) = (true, false);
             let proxy = start(&args, site, "s3cret".into()).await.unwrap();
             let requests: Vec<_> = (0..8)
                 .map(|_| {

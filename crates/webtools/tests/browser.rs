@@ -6,7 +6,7 @@
 //! keep separate cookies. Each holds a `secret` cookie, and the lab records the cookies of every
 //! request, so a test sees what each host was sent, not only what the page shows.
 use ssoxy_core::config::BrowserKind;
-use ssoxy_webtools::browser::{Browse, Browser, Load, Mode, Scope, Via};
+use ssoxy_webtools::browser::{Browse, Browser, Gone, Load, Mode, Scope, Via};
 use ssoxy_webtools::markdown::Extract;
 use ssoxy_webtools::memory::Memory;
 use ssoxy_webtools::sites::Sites;
@@ -172,6 +172,50 @@ fn load(via: Via, isolated: bool, scope: &[&str]) -> Load {
         ready: Some("main".into()),
         scope: Scope::new(scope.iter().map(|s| s.to_string())),
         ..Load::default()
+    }
+}
+
+/// The page targets of the browser behind `cdp`.
+async fn pages(cdp: &ssoxy_cdp::mux::Mux) -> Vec<serde_json::Value> {
+    let targets = cdp
+        .call(
+            "Target.getTargets",
+            serde_json::json!({}),
+            None,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    let all = targets["targetInfos"].as_array().unwrap().iter();
+    all.filter(|t| t["type"] == "page").cloned().collect()
+}
+
+/// Closes the tab at `path` in the browser behind `cdp`, as the user would, once it is there,
+/// and returns once the browser no longer lists it.
+async fn close_tab(cdp: &ssoxy_cdp::mux::Mux, path: &str) {
+    let start = Instant::now();
+    let id = loop {
+        assert!(start.elapsed() < Duration::from_secs(30), "no {path} tab");
+        let tab = pages(cdp).await.into_iter().find(|t| {
+            let url = t["url"].as_str().unwrap_or_default();
+            url.contains(path)
+        });
+        if let Some(t) = tab {
+            break t["targetId"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let close = serde_json::json!({ "targetId": id });
+    cdp.call("Target.closeTarget", close, None, Duration::from_secs(5))
+        .await
+        .unwrap();
+    // Chrome answers once the close starts: until the tab is gone, it can still be activated.
+    while pages(cdp).await.iter().any(|t| t["targetId"] == id) {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{path} tab stays"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -362,15 +406,30 @@ async fn the_session_stays_on_its_hosts() {
     );
     assert_eq!(Lab::served(&lab.seen, "/flip"), 2);
 
-    // The user closes the captcha's tab once it shows: served, then past the first look.
-    let before = Lab::served(&lab.seen, "/captcha");
-    let seen = lab.seen.clone();
     let file = std::fs::read_to_string(&port_file).unwrap();
     let (port, path) = file.split_once('\n').unwrap();
     let theirs_cdp =
         ssoxy_cdp::mux::Mux::connect(port.parse().unwrap(), path.trim(), Duration::from_secs(10))
             .await
             .unwrap();
+
+    // The user closes the captcha's tab before ssoxy brings it to the front: it is gone.
+    let captcha = lab.url("127.0.0.1", "/captcha");
+    let held = Load {
+        hold: true,
+        marks: Arc::new(Sites::built_in().unwrap().marks().clone()),
+        ready: None,
+        ..load(Via::User, false, &["127.0.0.1"])
+    };
+    let held = user.open(&captcha, held).await.unwrap().held.unwrap();
+    close_tab(&theirs_cdp, "/captcha").await;
+    let e = user.front(held).await.unwrap_err();
+    assert!(e.is::<Gone>(), "{e:#}");
+    user.release(held);
+
+    // The user closes the captcha's tab once it shows: served, then past the first look.
+    let before = Lab::served(&lab.seen, "/captcha");
+    let seen = lab.seen.clone();
     let closer = tokio::spawn(async move {
         let start = Instant::now();
         while Lab::served(&seen, "/captcha") == before {
@@ -381,32 +440,8 @@ async fn the_session_stays_on_its_hosts() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         tokio::time::sleep(Duration::from_secs(3)).await;
-        loop {
-            assert!(start.elapsed() < Duration::from_secs(30), "no captcha tab");
-            let targets = theirs_cdp
-                .call(
-                    "Target.getTargets",
-                    serde_json::json!({}),
-                    None,
-                    Duration::from_secs(5),
-                )
-                .await
-                .unwrap();
-            let tab = targets["targetInfos"].as_array().unwrap().iter().find(|t| {
-                t["type"] == "page" && t["url"].as_str().unwrap_or_default().contains("/captcha")
-            });
-            if let Some(t) = tab {
-                let close = serde_json::json!({ "targetId": t["targetId"] });
-                theirs_cdp
-                    .call("Target.closeTarget", close, None, Duration::from_secs(5))
-                    .await
-                    .unwrap();
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        close_tab(&theirs_cdp, "/captcha").await;
     });
-    let captcha = lab.url("127.0.0.1", "/captcha");
     let start = Instant::now();
     let got = tokio::time::timeout(
         Duration::from_secs(60),
