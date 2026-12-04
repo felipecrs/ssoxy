@@ -471,20 +471,35 @@ fn security_reject<U>(
     refuse(StatusCode::FORBIDDEN, "bad_token", token_msg)
 }
 
-/// Whether `req` carries a browser's `User-Agent`: `Mozilla/` and a browser engine,
-/// `AppleWebKit/` (Chromium's and Safari's) or `Gecko/` (Firefox's). PowerShell's `Mozilla/` and a
-/// `compatible;` bot's name none, so they count as a command's. A client that fakes a browser's
-/// (got-scraping) counts as one, though at `http://ssoxy.invalid` its `Sec-Fetch-Site` gets it a
-/// `403` first.
+/// What a browser's `User-Agent` names: its engine or itself. A command that names one too only
+/// loses the login page, so the list leans wide; PowerShell's `Mozilla/`, curl's and a
+/// `compatible;` bot's name none.
+const BROWSER_TOKENS: [&[u8]; 10] = [
+    b"AppleWebKit/",
+    b"Gecko",
+    b"Firefox/",
+    b"Chrome/",
+    b"Safari/",
+    b"Trident/",
+    b"Servo/",
+    b"Ladybird/",
+    b"NetSurf/",
+    b"Lightpanda/",
+];
+
+/// Whether `req` carries a browser's `User-Agent`, one that names a browser or its engine
+/// ([`BROWSER_TOKENS`]). A command that fakes one (got-scraping, impit, yt-dlp) counts as a page.
 fn browser_agent(req: &Request<Incoming>) -> bool {
     req.headers()
         .get(header::USER_AGENT)
-        .and_then(|ua| ua.to_str().ok())
-        .is_some_and(names_a_browser)
+        .is_some_and(|ua| names_a_browser(ua.as_bytes()))
 }
 
-fn names_a_browser(ua: &str) -> bool {
-    ua.starts_with("Mozilla/") && (ua.contains("AppleWebKit/") || ua.contains("Gecko/"))
+/// Bytes, not text: a `User-Agent` that isn't ASCII still counts by what it names.
+fn names_a_browser(ua: &[u8]) -> bool {
+    BROWSER_TOKENS
+        .iter()
+        .any(|t| ua.windows(t.len()).any(|w| w == *t))
 }
 
 /// The URL the client addresses ssoxy by, from the request's `authority`: ssoxy's own
@@ -729,11 +744,12 @@ async fn handle<U: Upstream>(
     };
     // A request a page may have sent finds an expired session quietly: nothing opens, notifies or
     // asks. In the tunnel, any browser request but one the user made by opening the site; at
-    // http://ssoxy.invalid, one with a browser's User-Agent (one that names a browser engine),
+    // http://ssoxy.invalid, one with a browser's User-Agent (one that names a browser or engine),
     // which another site's page can't change there: Chromium ignores a page's, and Firefox sends
-    // it only after a preflight with Origin, which security_reject refuses. The site's own pages
-    // as ssoxy serves them there can, with a same-origin fetch, which gives them nothing they
-    // don't already have. At {url}, a command's request, whatever its User-Agent.
+    // it only after a preflight with Origin, which security_reject refuses. The site's own pages,
+    // as ssoxy serves them there to a Firefox-based browser that doesn't bypass ssoxy.invalid, can,
+    // with a same-origin fetch, and their Referer is their own: such a request counts as a
+    // command's. At {url}, a command's request, whatever its User-Agent.
     let quiet = if tunneled {
         tunnel::quiet(&req)
     } else {
@@ -2932,15 +2948,36 @@ mod tests {
     }
 
     #[test]
-    fn a_user_agent_is_a_browser_s_when_it_names_a_browser_engine() {
+    fn a_user_agent_is_a_browser_s_when_it_names_a_browser_or_its_engine() {
         let browsers = [
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0",
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            "Mozilla/5.0 (Windows NT 10.0; WOW64; Trident/7.0; rv:11.0) like Gecko",
+            "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.0.1 Firefox/153.0",
+            "Mozilla/5.0 (X11; Linux x86_64) Ladybird/1.0 Chrome/140.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (X11; Linux) KHTML/4.14.38 (like Gecko) Konqueror/4.14",
+            "NetSurf/3.11 (Linux)",
+            "Lightpanda/1.0",
+            // Not ASCII, and still a browser's.
+            "Mozilla/5.0 (X11; Linux x86_64; rv:152.0; ü) Gecko/20100101 Firefox/152.0",
         ];
-        for ua in browsers {
-            assert!(names_a_browser(ua), "{ua}");
+        // Each token alone, so a list that drops one fails here.
+        let alone = [
+            "x AppleWebKit/1",
+            "x like Gecko",
+            "x Firefox/1",
+            "x Chrome/1",
+            "x Safari/1",
+            "x Trident/1",
+            "x Servo/1",
+            "x Ladybird/1",
+            "x NetSurf/1",
+            "x Lightpanda/1",
+        ];
+        for ua in browsers.into_iter().chain(alone) {
+            assert!(names_a_browser(ua.as_bytes()), "{ua}");
         }
         let commands = [
             "Mozilla/5.0 (Windows NT 10.0; Microsoft Windows 10.0.26300; pt-BR) PowerShell/7.7.0",
@@ -2949,7 +2986,7 @@ mod tests {
             "curl/8.5.0",
         ];
         for ua in commands {
-            assert!(!names_a_browser(ua), "{ua}");
+            assert!(!names_a_browser(ua.as_bytes()), "{ua}");
         }
     }
 

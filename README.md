@@ -102,12 +102,15 @@ ssoxy-cookies run https://grafana.example.org --mcp --browser chrome --env 'GRAF
 
 A command that can't add a header can use ssoxy as its HTTP proxy. In an `--env` value, `{proxy}`
 becomes `http://ssoxy:<token>@127.0.0.1:<port>`, and the command's HTTP client sends the token in
-`Proxy-Authorization` by itself. Give the command `http://ssoxy.invalid` as the site's URL,
-followed by the site's path as with `{url}`: ssoxy sends the request on to the site over HTTPS with
-your session. `.invalid` names don't resolve, so a command that skips its proxy fails at the DNS
-lookup and sends nothing, unless your resolver answers for them anyway: a search domain with a
-wildcard record, or a resolver that rewrites NXDOMAIN answers. ssoxy answers only for that name
-over plain HTTP. The Argo CD MCP server, with its own token in `ARGOCD_API_TOKEN`:
+`Proxy-Authorization` by itself. Give the command `http://ssoxy.invalid` as the site's URL, followed
+by the site's path as with `{url}`: ssoxy sends the request on to the site over HTTPS with your
+session. `.invalid` names don't resolve, so a command that skips its proxy fails at the DNS lookup
+and sends nothing, unless your resolver answers for them anyway: a search domain with a wildcard
+record, or a resolver that rewrites NXDOMAIN answers. ssoxy answers only for that name over plain
+HTTP. A request there whose `User-Agent` names a browser, as got-scraping's, impit's, yt-dlp's and a
+script's that copies Chrome's do, counts as a page's: an expired session doesn't open the login
+page, and `ssoxy-ui` sends it without your session. The Argo CD MCP server, with its own token in
+`ARGOCD_API_TOKEN`:
 
 ```sh
 ssoxy-cookies run https://argocd.example.org --mcp --browser chrome --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
