@@ -312,9 +312,12 @@ ssoxy-extension shim add teamcity https://teamcity.example.org \
   --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1
 ```
 
-`shim add` takes the arguments of a `run`, without the command, and saves them under the name. It
-puts a `teamcity` that starts `ssoxy-extension` in ssoxy's shim directory. Add that directory to
-`PATH` ahead of the real tool, once: `shim add` prints the line for your shell. From then on,
+`shim add` takes the arguments of a `run`, without the command, and saves the ones you type as a new
+site `teamcity` in your [config file](#configuration), with `"shim": true`; a `browser` at the top
+of the file stays there. For a site the file has already, `shim add teamcity` alone makes it a
+shim, and you change the site by editing the file. It puts a `teamcity` that starts `ssoxy-extension` in
+ssoxy's shim directory. Add that directory to `PATH` ahead of the real tool, once: `shim add` prints
+the line for your shell. From then on,
 `teamcity run list` runs that `run` with the real `teamcity`, found further down `PATH`, and passes
 what you type after `teamcity` as you typed it. After `--`, give the command when it is not the
 name, such as `-- mise x github:JetBrains/teamcity-cli -- teamcity` to have mise fetch it.
@@ -328,8 +331,10 @@ with a Chromium-based browser, on Windows only while it is closed and on macOS o
 Allow, see [Supported browsers](#supported-browsers)), or `ssoxy-devtools --devtools dedicated`.
 The others ask you or take the keyboard on every run, so they can't make shims.
 
-- `shim list` shows what each shim runs and what stops it from working; `shim remove <name>`
-  removes one, and `shim sync` points them all at ssoxy again, for instance after moving it.
+- `shim list` shows what each shim runs and what stops it from working, and `shim remove <name>`
+  removes one (the site stays). `shim sync` makes the shims the config file asks for and removes
+  the others: run it once per method binary on a new machine whose config file came with your
+  dotfiles, or after moving ssoxy.
 - `SSOXY_SHIM_BYPASS=1 teamcity ...` runs the real tool without ssoxy, for another server or your own
   token.
 - A shim prints only errors and what needs you; `SSOXY_QUIET=0` shows when it reads your session
@@ -337,6 +342,64 @@ The others ask you or take the keyboard on every run, so they can't make shims.
 
 Tested lines: [TeamCity](docs/cli/teamcity.md), [Grafana](docs/cli/grafanactl.md) and
 [Vault](docs/cli/vault.md). See [ADR 0012](docs/adr/0012-cli-shims.md).
+
+## Configuration
+
+Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every OS
+(`%USERPROFILE%\.config\ssoxy\config.jsonc` on Windows), and use the name where the URL went:
+
+```jsonc
+{
+  "$schema": "https://raw.githubusercontent.com/felipecrs/ssoxy/master/schema/config.schema.json",
+  // Defaults for every site.
+  "method": "cookies",
+  "browser": "brave",
+  "sites": {
+    // ssoxy-cookies mcp app, in an MCP host's config
+    "app": {
+      "url": "https://app.example.org/mcp",
+      "login-url": "https://app.example.org"
+    },
+    // the teamcity shim, and ssoxy-extension run teamcity -- teamcity run list, which runs the real
+    // teamcity: its shim steps aside inside a run of its own site
+    "teamcity": {
+      "url": "https://teamcity.example.org",
+      "method": "extension",
+      "env": {"TEAMCITY_TOKEN": "{token}", "TEAMCITY_URL": "{url}", "TC_INSECURE_SKIP_WARN": "1"},
+      "shim": true
+    }
+  }
+}
+```
+
+- A site's keys are the flags of the same name: `login-url` is `--login-url`, `env` holds one
+  `--env` per variable, and `profile`, `devtools` or `port` go to the commands that take them.
+  `run`, `mcp` and `cookies` take a site's name in place of its URL, and so does a shim.
+- `env` takes the placeholders `--env` takes: `{token}`, `{url}` and `{proxy}`. Keep a tool's own
+  token out of the file, which may end up in a public repository; the tool still reads it from its
+  config or your environment.
+- A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`; a
+  variable you set with `--env` replaces the site's of that name. A site's own value wins over the
+  defaults at the top: `method`, `browser`, `ask`, `notify` and `quiet`.
+- `method` names the binary that runs the site (`extension` for `ssoxy-extension`); the others
+  refuse it. `command` is what `run <site>` runs when no `--` follows, by default the site's name.
+  Its program is a name on `PATH`, a full path, or a path under `~/`; ssoxy refuses another
+  relative path, which would run a different program in each directory you call it from.
+  `SSOXY_CONFIG` and `SSOXY_HOME` must be full paths too.
+- It is JSON with comments and trailing commas. Editors check it against the schema `$schema`
+  names. ssoxy stops at a wrong value and says where, and skips a key it doesn't know with a
+  warning (a quiet shim keeps it to itself): on another machine, a newer ssoxy may have added it.
+- It can be a link into your dotfiles repository. ssoxy writes it only for `shim add` and
+  `shim remove`, changes only the member they add or remove, keeps your comments and layout, and
+  writes through the link. A link to nothing, such as a repository you haven't cloned yet, stops
+  ssoxy with an error instead of passing for an empty file. Nothing in it is tied to one machine;
+  `shim sync` makes the shims on a new one. On Windows a symbolic link needs Developer Mode; without it, link the folder with a
+  junction (`mklink /J %USERPROFILE%\.config\ssoxy <repository>\ssoxy`) or set `SSOXY_CONFIG` to
+  the file in your repository.
+- `XDG_CONFIG_HOME` moves it to `$XDG_CONFIG_HOME/ssoxy/config.jsonc`, and `SSOXY_CONFIG` names
+  another file.
+
+See [ADR 0015](docs/adr/0015-config-file.md).
 
 ## How it works
 
@@ -609,8 +672,9 @@ If you installed an earlier release through mise's github backend, remove that e
 tools don't provide the same command, for example
 `mise unuse -g 'github:felipecrs/ssoxy[matching=ssoxy-cookies]'`.
 
-The Linux builds (x86_64 and aarch64) need glibc 2.28 or later: Debian 10, RHEL 8, Ubuntu 20.04 and
-newer.
+Each release has builds for Linux (x86_64 and aarch64), macOS (Apple silicon and Intel) and Windows
+(x86_64, and ARM64 from v0.7.0). The Linux builds need glibc 2.28 or later: Debian 10, RHEL 8,
+Ubuntu 20.04 and newer.
 
 The macOS builds aren't notarized, so Gatekeeper blocks them when they come from a browser
 download. mise's downloads don't carry that quarantine flag; for a browser download, see
@@ -622,10 +686,15 @@ With Cargo, from source, name the method's crate:
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
 
+On Windows ARM64 the `ring` crate also needs clang on `PATH`
+([ring's build notes](https://github.com/briansmith/ring/blob/main/BUILDING.md)). The LLVM installer
+puts it in `C:\Program Files\LLVM\bin`, which is where CI's ARM64 builds find it.
+
 On a company machine (no administrator rights, managed browsers, security software, a proxy), see
 [Company machines](docs/company-machines.md).
 
-Each release asset also ships a build-provenance attestation and a `SHA256SUMS` file; see
+Each method's archive also ships a build-provenance attestation, and each release a `SHA256SUMS`
+file; see
 [SECURITY.md](SECURITY.md#release-integrity) to verify a download by hand.
 
 ### Methods

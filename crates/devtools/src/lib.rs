@@ -28,12 +28,7 @@ use url::Url;
 // Re-exported so the end-to-end tests can point ssoxy at a test browser and read its own path.
 pub use ssoxy_cdp::{BROWSER_PATH_ENV, executable};
 
-/// Which DevTools endpoint to read cookies from.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum DevtoolsMode {
-    Running,
-    Dedicated,
-}
+pub use ssoxy_core::config::DevtoolsMode;
 
 /// The DevTools method as a [`CookieSource`]: read the cookies the browser would send, over CDP.
 pub struct DevtoolsSource {

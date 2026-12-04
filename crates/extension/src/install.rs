@@ -15,11 +15,18 @@ use std::path::{Path, PathBuf};
 pub(crate) const MANIFEST: &str = include_str!("../extension/manifest.json");
 
 /// The extension, built into the binary so a release needs nothing else.
-const EXTENSION_FILES: [(&str, &str); 4] = [
-    ("manifest.json", MANIFEST),
-    ("background.js", include_str!("../extension/background.js")),
-    ("popup.html", include_str!("../extension/popup.html")),
-    ("popup.js", include_str!("../extension/popup.js")),
+const EXTENSION_FILES: [(&str, &[u8]); 8] = [
+    ("manifest.json", MANIFEST.as_bytes()),
+    (
+        "background.js",
+        include_bytes!("../extension/background.js"),
+    ),
+    ("popup.html", include_bytes!("../extension/popup.html")),
+    ("popup.js", include_bytes!("../extension/popup.js")),
+    ("icon-16.png", include_bytes!("../extension/icon-16.png")),
+    ("icon-32.png", include_bytes!("../extension/icon-32.png")),
+    ("icon-48.png", include_bytes!("../extension/icon-48.png")),
+    ("icon-128.png", include_bytes!("../extension/icon-128.png")),
 ];
 
 #[derive(Args, Debug, Clone)]
@@ -206,7 +213,7 @@ fn extension_dir() -> Result<PathBuf> {
 
 /// Writes `path`, creating its folders. A `shared` file is for every user to read whatever the
 /// umask: 0644, in folders this creates with 0755.
-fn write(path: &Path, contents: &str, shared: bool) -> Result<()> {
+fn write(path: &Path, contents: impl AsRef<[u8]>, shared: bool) -> Result<()> {
     let dir = path.parent().context("the path has no directory")?;
     let created: Vec<_> = dir.ancestors().take_while(|d| !d.exists()).collect();
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -486,12 +493,18 @@ mod tests {
 
     #[test]
     fn embeds_an_extension_whose_manifest_names_its_files() {
-        let manifest: serde_json::Value = serde_json::from_str(EXTENSION_FILES[0].1).unwrap();
-        let has = |f: &str| EXTENSION_FILES.iter().any(|(name, _)| *name == f);
-        assert!(has(manifest["background"]["service_worker"]
-            .as_str()
-            .unwrap()));
-        assert!(has(manifest["action"]["default_popup"].as_str().unwrap()));
+        let manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+        let has = |f: &serde_json::Value| {
+            EXTENSION_FILES
+                .iter()
+                .any(|(name, _)| Some(*name) == f.as_str())
+        };
+        assert!(has(&manifest["background"]["service_worker"]));
+        assert!(has(&manifest["action"]["default_popup"]));
+        let icons = [&manifest["icons"], &manifest["action"]["default_icon"]];
+        for icon in icons.iter().flat_map(|i| i.as_object().unwrap().values()) {
+            assert!(has(icon), "{icon} is not embedded");
+        }
     }
 
     #[test]

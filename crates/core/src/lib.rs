@@ -45,6 +45,7 @@ pub mod probe;
 pub mod proxy;
 mod rewrite;
 pub mod run;
+pub mod settings;
 pub mod shim;
 mod sysproxy;
 pub mod takeover;

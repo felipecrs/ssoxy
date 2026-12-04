@@ -17,6 +17,7 @@ on:
       - e2e/**
       - '!e2e/sso/**'
       - Cargo.lock
+      - .cargo/config.toml
       - xtask/**
       - .github/workflows/e2e-windows-vm.yml
   workflow_dispatch:
@@ -37,7 +38,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
-      # The CRT is linked statically via .cargo/config.toml (x86_64-pc-windows-msvc), so these
+      # The CRT is linked statically via .cargo/config.toml (every Windows MSVC target), so these
       # binaries run on the VM's clean Windows LTSC, which has no Visual C++ redistributable.
     steps:
       - uses: actions/checkout@v7

@@ -66,34 +66,40 @@ have the same shape.
 
 ### A shim is a named `run`
 
-`shim add` saves the arguments of a `run`, without the command, under a name, and puts a shim with
-that name in ssoxy's shim directory. Running the shim runs `run` with those arguments and the real
-program, followed by the arguments the shim got:
+A shim is a site of the config file (ADR 0015) with `"shim": true`, and a file with the site's name
+in ssoxy's shim directory. Running the shim runs `run` with the site and the real program, followed
+by the arguments the shim got:
 
 ```sh
 ssoxy-extension shim add teamcity https://teamcity.example.org \
   --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1
 teamcity run list
-# runs: ssoxy-extension run https://teamcity.example.org \
-#         --env 'TEAMCITY_TOKEN={token}' --env 'TEAMCITY_URL={url}' --env TC_INSECURE_SKIP_WARN=1 \
-#         --quiet --verbatim-args 2 --env SSOXY_SHIM=teamcity \
-#         --env PATH=<PATH without the shim directory> -- <the real teamcity> run list
+# runs: ssoxy-extension run teamcity --quiet --verbatim-args 2 --read-on-request \
+#         --env SSOXY_SHIM=teamcity --env PATH=<PATH without the shim directory> \
+#         -- <the real teamcity> run list
+# and the site adds: https://teamcity.example.org --env 'TEAMCITY_TOKEN={token}' ...
 ```
 
 Every method binary has the same four commands:
 
-- `shim add <name> <site> [run options] [-- <command>...]`. The run options are `run`'s (`--browser`,
-  `--env`, `--login-url`, …), checked by the method's own parser when the shim is added. The command
-  defaults to `<name>`; one given with a directory, such as `bin/tool`, is saved with its full path,
-  or it would name another program in every directory the tool runs from. Running `shim add` again
-  replaces the shim. Two names that differ only in letter case are refused: on Windows and macOS
-  they are one file.
+- `shim add <name> [<url> [run options] [-- <command>...]]`. With a URL it writes the site `<name>`
+  into the config file: the run options are `run`'s (`--browser`, `--env`, `--login-url`, …),
+  checked by the method's own parser when the shim is added, and only those typed are saved as the
+  site's keys. Without one it sets `"shim": true` on a site the file has already, if this binary
+  runs it. The command defaults to `<name>`; one
+  given with a directory, such as `bin/tool`, is saved with its full path, as `~/...` under the
+  home directory, or it would name another program in every directory the tool runs from (the
+  config file refuses such a path, ADR 0015). With a URL it refuses a site the file has already,
+  also one whose name differs only in letter case, which on Windows and macOS is the same shim
+  file: `shim add <name>` makes that site a shim, and an edit of the file changes it.
 - `shim list`: each shim with its method, site and command, and what stops it from working: the shim
-  directory is not on `PATH`, another `<name>` comes first on `PATH`, the binary it runs is gone, or
-  a Windows copy is older than that binary.
-- `shim sync`: point every shim at the binary `shims.json` names for it, this binary for this
-  method's shims. A shim that runs that binary already stays as it is.
-- `shim remove <name>`.
+  directory is not on `PATH`, another `<name>` comes first on `PATH`, the binary it runs is gone, a
+  Windows copy is older than that binary, the shim file is missing, or a shim file has no site.
+- `shim sync`: make the shim of every site that asks for one, pointing each at its method's binary
+  (this binary, or where another binary was when it last made a shim here), and remove the shim
+  files no site asks for. A shim that runs that binary already stays as it is. This is how the
+  shims of a config file from a dotfiles repository appear on a new machine.
+- `shim remove <name>`: remove `"shim"` from the site, and the shim file. The site stays.
 
 Since a shim is a `run`, anything `run` wraps can be one, including an MCP server, whose host config
 then names the shim alone. Logging out, expiry, exit codes and signals behave as for `run`.
@@ -153,7 +159,7 @@ open, and the next call after the sign-in works.
 
 ssoxy keeps no table of tools. Each tested tool gets a page under `docs/cli/` with one `shim add`
 line that was tried against a real server ([TeamCity](../cli/teamcity.md),
-[grafanactl](../cli/grafanactl.md), [Vault](../cli/vault.md)), and the saved profile shows exactly
+[grafanactl](../cli/grafanactl.md), [Vault](../cli/vault.md)), and the site it writes shows exactly
 what runs. A built-in table would need `{site}` templating and rules for when the user's own
 `--env` wins, and would turn every tool's quirk (grafanactl's `GRAFANA_ORG_ID`, TeamCity's
 `TC_INSECURE_SKIP_WARN`) into ssoxy code.
@@ -163,32 +169,20 @@ The placeholders keep the recipes free of shells: Vault's line puts `{token}` in
 
 ### Files
 
+The sites, shims among them, are in the config file, `~/.config/ssoxy/config.jsonc` on every OS
+(ADR 0015). What belongs to the machine stays in its local data directory:
+
 | | Linux | macOS | Windows |
 |-|-------|-------|---------|
-| Profiles, `shims.json` | `~/.config/ssoxy` | `~/Library/Application Support/ssoxy` | `%LOCALAPPDATA%\ssoxy` |
 | Shims | `~/.local/share/ssoxy/shims` | `~/.local/share/ssoxy/shims` | `%LOCALAPPDATA%\ssoxy\shims` |
+| `binaries.json`: where each method binary was when it last made a shim | `~/.local/share/ssoxy` | `~/.local/share/ssoxy` | `%LOCALAPPDATA%\ssoxy` |
 
-These are the `dirs` crate's `config_local_dir` and `data_local_dir`, the same split as mise
-(configuration in the configuration directory, shims under the data directory), and on Windows both
-stay on the machine rather than in the roaming profile, since the shims they describe do. On macOS
-the shims go to `~/.local/share`, as mise's do, because a `PATH` entry under `Application Support`
-has a space to quote in every shell profile. `SSOXY_HOME` moves both, to `<SSOXY_HOME>/shims.json`
-and `<SSOXY_HOME>/shims`.
+This is the `dirs` crate's `data_local_dir`, as mise keeps its shims under its data directory, and
+on Windows it stays on the machine rather than in the roaming profile. On macOS the shims go to
+`~/.local/share`, as mise's do, because a `PATH` entry under `Application Support` has a space to
+quote in every shell profile. `SSOXY_HOME` moves both, and the config file, to `<SSOXY_HOME>`.
 
-The profiles are JSON: `serde_json` is already in every binary, and `shim add` writes the file. A TOML
-parser would be a new dependency in each binary for a file people rarely edit.
-
-```json
-{
-  "teamcity": {
-    "method": "ssoxy-extension",
-    "source": "C:\\Users\\me\\AppData\\Local\\mise\\installs\\ssoxy-extension\\global\\ssoxy-extension.exe",
-    "run": ["https://teamcity.example.org", "--env", "TEAMCITY_TOKEN={token}",
-            "--env", "TEAMCITY_URL={url}", "--env", "TC_INSECURE_SKIP_WARN=1"],
-    "command": ["teamcity"]
-  }
-}
-```
+(2026-12-03: ADR 0015 moved the shims' `run` arguments from `shims.json` to the config file's sites.)
 
 The user adds the shim directory to `PATH` ahead of the real tools, as for mise's shims; `shim add`
 prints the line for the user's shell, and `shim list` warns when the order is wrong. On Windows the
@@ -199,12 +193,12 @@ install the tool per user.
 ### How a shim is made and what it runs
 
 - The shim is the method binary itself under another name, as with rustup, and mise on Unix. At
-  start, a binary whose `argv[0]` is not its own name looks the name up in `shims.json`. With no
-  profile of that name it carries on as itself, so a renamed binary still works, unless the shim
-  directory holds a file of that name: then the profile is lost, and the call stops and says to add
-  the shim again or remove it. On Windows and macOS, whose filesystems ignore case by default, `Teamcity` finds
-  the `teamcity` profile.
-- `shims.json` records the binary that made the shim (`source`). When mise installed it, that path
+  start, a binary whose `argv[0]` is not its own name looks for a site of that name with `"shim":
+  true` in the config file. With none it carries on as itself, so a renamed binary still works,
+  unless the shim directory holds a file of that name: then the site is gone, and the call stops and
+  says to add it or remove the shim with `shim sync`. On Windows and macOS, whose filesystems ignore
+  case by default, `Teamcity` finds the `teamcity` site.
+- `binaries.json` records the binary that made the shim (`source`). When mise installed it, that path
   goes through mise's `global` or `latest` link, as the extension's host registration already does,
   so it survives mise removing the old version after an upgrade.
 - Unix: the shim is a symlink to `source`.
@@ -217,9 +211,9 @@ install the tool per user.
   caps at 32,767 characters. A hard link shares both with its source and `std::fs::copy` keeps them
   (a unit test checks both), so a current shim pays two `stat` calls. `shim list` reports the older
   copy, and `shim sync` makes it again.
-- `shim add`, `shim sync` and `shim remove` hold a lock on `shims.json.lock` while they change the
-  profiles, and write `shims.json` and each shim under a temporary name that they rename into
-  place. A call running at the same time never finds either missing or half written, and two of
+- `shim add`, `shim sync` and `shim remove` hold a lock on `config.lock` while they change the
+  config file or the shims, and write the file and each shim under a temporary name that they rename
+  into place. A call running at the same time never finds either missing or half written, and two of
   them at once keep both changes. Windows can't replace a copy while it runs, nor a hard link
   whose original mise removed (one whose original is still there can be). So `shim add` and
   `shim sync` leave a shim that already runs its `source` alone, and fail on such an older shim
@@ -321,18 +315,18 @@ Linux: WSL2 (kernel 6.18) on the same machine, release build, seeded jar, child 
 | `run` with a seeded jar | 25.1 ms | 24.0 ms |
 | the same `run` through a shim | 25.1 ms | 23.5 ms |
 
-The shim's own work is reading `shims.json` and finding the real program on `PATH` without its own
-directory. Resolving every `PATH` entry to recognise that directory cost 228 ms (min) here: WSL's
-`PATH` had 67 entries, 50 of them Windows directories under `/mnt/c`, each component a round trip
-to the Windows file server. Resolving only entries named `shims` still caught mise's Windows shim
-directory, at 32 ms. Resolving only entries that end in the same two names as the shim directory
-(`ssoxy/shims`) costs nothing measurable, and still finds it under another spelling, such as a
-symlinked home or other letter case.
+The shim's own work is reading its list of shims (now the config file) and finding the real
+program on `PATH` without its own directory. Resolving every `PATH` entry to recognise that
+directory cost 228 ms (min) here: WSL's `PATH` had 67 entries, 50 of them Windows directories under
+`/mnt/c`, each component a round trip to the Windows file server. Resolving only entries named
+`shims` still caught mise's Windows shim directory, at 32 ms. Resolving only entries that end in the
+same two names as the shim directory (`ssoxy/shims`) costs nothing measurable, and still finds it
+under another spelling, such as a symlinked home or other letter case.
 
 macOS: not measured. There `ssoxy-cookies` reads the cookie key from the Keychain through
 `/usr/bin/security` on every read, and Allow covers one read: without Always Allow, every call of a
-shimmed tool that reaches the site asks for the login password. Always Allow stops the prompts, but lets any process
-running as the user read the key (see SECURITY.md, "macOS Keychain prompts").
+shimmed tool that reaches the site asks for the login password. Always Allow stops the prompts,
+but lets any process running as the user read the key (see SECURITY.md, "macOS Keychain prompts").
 
 ### ADR 0001 still holds
 
@@ -362,7 +356,8 @@ It is worth revisiting if someone calls a tool through a shim in a tight loop.
   over HTTPS.)
 - A placeholder for the proxy's `host:port`, which `argocd` needs.
 - Per-site defaults shared by `run`, `mcp` and shims (say, `--browser` per site). `mcp` already takes
-  one line in an MCP host's config, so a shim gains it little.
+  one line in an MCP host's config, so a shim gains it little. (2026-12-03: ADR 0015's sites are
+  these.)
 - Shims for `mcp`.
 - A long-lived helper, above.
 - Shell scripts or `.cmd` shims, and a separate small launcher binary like `mise-shim.exe`: the method
@@ -376,7 +371,7 @@ It is worth revisiting if someone calls a tool through a shim in a tight loop.
   on Windows. A call that sends no request reads nothing.
 - In a terminal, a call made while signed out waits for the user to sign in and then works, instead
   of failing with a 401.
-- A binary started under a name other than its own reads `shims.json` once at start.
+- A binary started under a name other than its own reads the config file once at start.
 - On Windows, a shim made as a hard link or copy starts the binary it was made from when an upgrade
   changed it, which costs a second process start until `shim sync`.
 

@@ -1,19 +1,21 @@
-//! Shims: a command-line tool run through ssoxy under its own name. `shim add` saves the arguments
-//! of a `run` under a name and links `<shim dir>/<name>` to the method binary; started under that
-//! name, the binary runs `run` with them and the real program found on `PATH` past the shim
-//! directory. See docs/adr/0012-cli-shims.md.
+//! Shims: a command-line tool run through ssoxy under its own name. A site in the config file with
+//! `"shim": true` is one: `<shim dir>/<site>` links to the site's method binary, which, started
+//! under that name, runs `run <site>` with the real program found on `PATH` past the shim
+//! directory. `shim sync` makes on this machine the shims the config file asks for. See
+//! docs/adr/0012-cli-shims.md and docs/adr/0015-config-file.md.
+use crate::settings::{self, Config, Paths, Site};
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Args, Subcommand};
-use serde::{Deserialize, Serialize};
+use clap::{Args, Subcommand, ValueEnum};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Set for the child of a shim's `run`, to its name. The shim started again under it runs the real
-/// program, since the run's environment is already in place.
-const GUARD: &str = "SSOXY_SHIM";
+/// Set for the child of a shim's `run`, to its name, and of a `run` of its site. The shim started
+/// again under it runs the real program, since the run's environment is already in place.
+pub(crate) const GUARD: &str = "SSOXY_SHIM";
 
 /// Set to anything but `0` to run the real program without ssoxy: for another server, your own
 /// token, or a command that must not see ssoxy's URL, such as `teamcity auth login`.
@@ -23,18 +25,20 @@ const BYPASS: &str = "SSOXY_SHIM_BYPASS";
 /// the build it came from: the name of the shim to run as. Old copies set it, so it stays as it is.
 const HANDED: &str = "SSOXY_SHIM_NAME";
 
-/// `shim`: manage the shims of this method.
+/// `shim`: manage the shims the config file asks for.
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
-    /// Save a `run` under NAME and put a NAME shim in the shim directory, so that running NAME runs
-    /// the real NAME through ssoxy. With `SSOXY_SHIM_BYPASS=1` it runs the real NAME alone.
+    /// Make NAME a shim: a command in the shim directory that runs the real NAME through ssoxy, for
+    /// the site NAME in the config file. Given a URL and `run`'s options after NAME, save the ones
+    /// typed as a new site NAME first. With `SSOXY_SHIM_BYPASS=1` the shim runs the real NAME alone.
     Add(AddArgs),
-    /// List the shims, with what stops any of them from working.
+    /// List the shims the config file asks for, with what stops any of them from working.
     List,
-    /// Point every shim at the binary its profile names, this binary for this method's shims: after
-    /// moving ssoxy, or for a Windows shim that is a copy of an older ssoxy.
+    /// Make the shims the config file asks for, point them at this binary for its own sites, and
+    /// remove those it no longer asks for: on a new machine, after editing the file, or after
+    /// moving ssoxy.
     Sync,
-    /// Remove a shim and its saved profile.
+    /// Remove a shim, and `"shim": true` from its site.
     Remove {
         /// The shim's name.
         name: String,
@@ -43,105 +47,55 @@ pub enum Cmd {
 
 #[derive(Args, Debug)]
 pub struct AddArgs {
-    /// The name to answer to, usually the tool's own, such as `teamcity`.
+    /// The name to answer to, usually the tool's own, such as `teamcity`, and the site's.
     pub name: String,
-    /// The site and `run`'s options, then `--` and the command when it is not NAME.
+    /// The site's URL and `run`'s options, then `--` and the command when it is not NAME. Without
+    /// them, the site NAME must be in the config file.
     #[arg(
-        required = true,
         trailing_var_arg = true,
         allow_hyphen_values = true,
-        value_name = "SITE [OPTIONS] [-- COMMAND...]"
+        value_name = "URL [OPTIONS] [-- COMMAND...]"
     )]
     pub run: Vec<String>,
 }
 
-/// One saved shim: the binary it runs, the `run` arguments before `--`, and the command with its
-/// leading arguments.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-struct Profile {
-    /// The method binary that made the shim, such as `ssoxy-cookies`.
-    method: String,
-    /// Where that binary is, as [`stable_exe`] gives it: what the shim links to, and what a copy
-    /// left behind by an upgrade starts instead of itself.
-    source: PathBuf,
-    run: Vec<String>,
-    command: Vec<String>,
+/// Where the method binaries that made shims are on this machine, by name: what their shims link
+/// to, and what a copy left behind by an upgrade starts instead of itself. Not in the config file,
+/// which other machines share.
+type Binaries = BTreeMap<String, PathBuf>;
+
+fn shims_dir(paths: &Paths) -> PathBuf {
+    paths.data.join("shims")
 }
 
-type Profiles = BTreeMap<String, Profile>;
-
-/// Where the profiles and the shims live: `SSOXY_HOME`, or the OS's local config and data dirs.
-struct Home {
-    profiles: PathBuf,
-    shims: PathBuf,
+fn shim_file(paths: &Paths, name: &str) -> PathBuf {
+    shims_dir(paths).join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
-impl Home {
-    fn get() -> Result<Self> {
-        if let Some(home) = std::env::var_os("SSOXY_HOME") {
-            let home = PathBuf::from(home);
-            return Ok(Self {
-                profiles: home.join("shims.json"),
-                shims: home.join("shims"),
-            });
+fn binaries_file(paths: &Paths) -> PathBuf {
+    paths.data.join("binaries.json")
+}
+
+fn load_binaries(paths: &Paths) -> Result<Binaries> {
+    let file = binaries_file(paths);
+    match std::fs::read(&file) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).with_context(|| format!("reading {}", file.display()))
         }
-        let config = dirs::config_local_dir().context("no config directory for this user")?;
-        Ok(Self {
-            profiles: config.join("ssoxy").join("shims.json"),
-            shims: data_dir()?.join("ssoxy").join("shims"),
-        })
-    }
-
-    fn load(&self) -> Result<Profiles> {
-        match std::fs::read(&self.profiles) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .with_context(|| format!("reading {}", self.profiles.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Profiles::new()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", self.profiles.display())),
-        }
-    }
-
-    fn save(&self, profiles: &Profiles) -> Result<()> {
-        let dir = self.profiles.parent().context("no directory")?;
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let json = serde_json::to_string_pretty(profiles)? + "\n";
-        // Every shim reads the file on every call: renamed into place, it is never half written.
-        let tmp = self
-            .profiles
-            .with_extension(format!("json.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, json)
-            .and_then(|()| std::fs::rename(&tmp, &self.profiles))
-            .inspect_err(|_| _ = std::fs::remove_file(&tmp))
-            .with_context(|| format!("writing {}", self.profiles.display()))
-    }
-
-    /// Hold this while changing the profiles, so that two `shim` commands at once keep both
-    /// changes. Released when dropped.
-    fn lock(&self) -> Result<std::fs::File> {
-        let dir = self.profiles.parent().context("no directory")?;
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let path = self.profiles.with_extension("json.lock");
-        let file = std::fs::File::create(&path)
-            .and_then(|f| f.lock().map(|()| f))
-            .with_context(|| format!("locking {}", path.display()))?;
-        Ok(file)
-    }
-
-    fn shim(&self, name: &str) -> PathBuf {
-        self.shims
-            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Binaries::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", file.display())),
     }
 }
 
-/// Where the shim directory goes: the OS's local data dir, except on macOS, whose
-/// `Application Support` has a space that every `PATH` line in a shell profile would have to quote.
-/// There it is `~/.local/share`, as mise's.
-fn data_dir() -> Result<PathBuf> {
-    if cfg!(target_os = "macos") {
-        let home = dirs::home_dir().context("no home directory for this user")?;
-        return Ok(home.join(".local").join("share"));
-    }
-    dirs::data_local_dir().context("no local data directory for this user")
+fn save_binaries(paths: &Paths, binaries: &Binaries) -> Result<()> {
+    let file = binaries_file(paths);
+    let json = serde_json::to_string_pretty(binaries)? + "\n";
+    // Every shim may read it on every call: renamed into place, it is never half written.
+    let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, json)
+        .and_then(|()| std::fs::rename(&tmp, &file))
+        .inspect_err(|_| _ = std::fs::remove_file(&tmp))
+        .with_context(|| format!("writing {}", file.display()))
 }
 
 /// The program's name as started: its file name, without `.exe` on Windows.
@@ -156,86 +110,96 @@ fn invoked_name(argv0: &Path) -> Option<String> {
 
 /// Whether two names are one shim. Windows' and macOS's filesystems ignore case by default, so
 /// there `Teamcity` starts the `teamcity` file.
-fn same_name(a: &str, b: &str) -> bool {
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
     a == b || (cfg!(any(windows, target_os = "macos")) && a.eq_ignore_ascii_case(b))
 }
 
 /// The arguments to parse: the process's own, or, for a binary started under a shim's name, the
-/// `run` that shim stands for. `own` is the binary's own name (`env!("CARGO_BIN_NAME")`). A binary
+/// `run` of that shim's site. `own` is the binary's own name (`env!("CARGO_BIN_NAME")`). A binary
 /// renamed to something that is no shim carries on as itself. A shim that runs another program
-/// instead (the real one when bypassed, or a newer ssoxy) exits with its code. Exits with an error
-/// when the shim cannot run. Call it first in `main`, before any thread starts.
-pub fn argv(own: &str) -> Vec<OsString> {
+/// instead (the real one when bypassed, or a newer ssoxy) exits with its code. Also the config file,
+/// when it was read here, so that it is read once.
+pub(crate) fn argv(own: &str) -> Result<(Vec<OsString>, Option<Config>)> {
     let args: Vec<OsString> = std::env::args_os().collect();
     let handed = std::env::var_os(HANDED);
     if handed.is_some() {
-        // SAFETY: no other thread runs yet (see above). The tool must not see it, or an ssoxy it
-        // starts would take itself for this shim.
+        // SAFETY: no other thread runs yet (see `settings::argv`). The tool must not see it, or an
+        // ssoxy it starts would take itself for this shim.
         unsafe { std::env::remove_var(HANDED) };
     }
     let name = handed.and_then(|n| n.into_string().ok());
     let Some(name) = name.or_else(|| args.first().and_then(|a| invoked_name(Path::new(a)))) else {
-        return args;
+        return Ok((args, None));
     };
     if same_name(&name, own) {
-        return args;
+        return Ok((args, None));
     }
-    match shim_argv(&name, own, &args) {
-        Ok(Some(run)) => run,
-        Ok(None) => args,
-        Err(e) => {
-            eprintln!("ssoxy: {e:#}");
-            std::process::exit(70);
-        }
+    let paths = Paths::get()?;
+    // A hard link or copy that an upgrade left behind on Windows: the build it came from takes the
+    // call as typed, before this one reads a config file that build may read differently, and
+    // makes the run line, whose hidden options may have changed since.
+    let exe = std::env::current_exe().context("finding the ssoxy executable")?;
+    let binaries = load_binaries(&paths).unwrap_or_default();
+    if let Some(source) = binaries.get(own)
+        && shim_file(&paths, &name).symlink_metadata().is_ok()
+        && older(&exe, source)
+    {
+        let mut cmd = Command::new(source);
+        cmd.args(&args[1..]).env(HANDED, name);
+        match run_instead(cmd)? {}
     }
+    let config = Config::load(&paths.config)?;
+    let run = shim_argv(&name, own, &args, &paths, &config, &binaries)?;
+    Ok((run.unwrap_or(args), Some(config)))
 }
 
-fn shim_argv(name: &str, own: &str, args: &[OsString]) -> Result<Option<Vec<OsString>>> {
-    let home = Home::get()?;
-    let profiles = home.load()?;
-    let Some(profile) = profiles
-        .iter()
-        .find(|(n, _)| same_name(n, name))
-        .map(|(_, p)| p)
-    else {
-        let shim = home.shim(name);
+fn shim_argv(
+    name: &str,
+    own: &str,
+    args: &[OsString],
+    paths: &Paths,
+    config: &Config,
+    binaries: &Binaries,
+) -> Result<Option<Vec<OsString>>> {
+    let Some((key, site)) = config.site(name).filter(|(_, s)| s.shim) else {
+        let shim = shim_file(paths, name);
         if shim.symlink_metadata().is_ok() {
             bail!(
-                "{} is a shim, but no shim named {name} is saved in {}: add it again with `{own} \
-                 shim add {name} <site> ...`, or delete it with `{own} shim remove {name}`",
+                "{} is a shim, but no site {name} in {} has \"shim\": true: add it with `{own} shim \
+                 add {name} <url> ...`, or remove the shim with `{own} shim sync`",
                 shim.display(),
-                home.profiles.display()
+                paths.config.display()
             );
         }
         return Ok(None);
     };
-    // A hard link or copy that an upgrade left behind on Windows: the build it came from takes the
-    // call as typed and makes the run line, whose hidden options may have changed since.
-    let exe = std::env::current_exe().context("finding the ssoxy executable")?;
-    if older(&exe, &profile.source) {
-        let mut cmd = Command::new(&profile.source);
-        cmd.args(&args[1..]).env(HANDED, name);
-        match run_instead(cmd)? {}
-    }
+    let source = config.binary(site).and_then(|b| binaries.get(&b));
     let guard = std::env::var_os(GUARD).unwrap_or_default();
     let guard = guard.to_string_lossy();
     // A program the shim ran directly carries `!<name>`: met again, it was another copy of the shim.
-    let direct = format!("!{name}");
+    let direct = format!("!{key}");
     if same_name(&guard, &direct) {
         bail!(
-            "the {name} shim started itself: the {name} it found on PATH is another copy of the shim. \
-             Remove that copy, or give the real program's path with `shim add {name} ... -- <path>`"
+            "the {key} shim started itself: the {key} it found on PATH is another copy of the shim. \
+             Remove that copy, or give the real program's path in the site's \"command\""
         );
     }
+    let shims = shims_dir(paths);
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let child_path = without(&path, &home.shims);
-    let real = real_program(name, profile, &home.shims, &child_path, &home.shim(name))?;
+    let child_path = without(&path, &shims);
+    let command = site.command(key);
+    let shim = shim_file(paths, key);
+    // Not `exe`: a copy of the shim past the shim directory must be found, to be caught below.
+    let selves: Vec<&Path> = [Some(shim.as_path()), source.map(PathBuf::as_path)]
+        .into_iter()
+        .flatten()
+        .collect();
+    let real = real_program(key, &command[0], &shims, &child_path, &selves)?;
     // Bypassed, or started again by its own run's child, which has the run's environment already.
-    if same_name(&guard, name)
-        || std::env::var_os(BYPASS).is_some_and(|v| !v.is_empty() && v != "0")
+    if same_name(&guard, key) || std::env::var_os(BYPASS).is_some_and(|v| !v.is_empty() && v != "0")
     {
         let mut cmd = Command::new(real);
-        cmd.args(&profile.command[1..])
+        cmd.args(&command[1..])
             .args(&args[1..])
             .env("PATH", &child_path)
             .env(GUARD, direct);
@@ -243,46 +207,46 @@ fn shim_argv(name: &str, own: &str, args: &[OsString]) -> Result<Option<Vec<OsSt
     }
     // `--env` takes text; a PATH that isn't stays as it is.
     let changed = child_path.to_str().filter(|_| child_path != path);
-    let quiet = std::env::var_os("SSOXY_QUIET").is_none();
-    Ok(Some(run_argv(name, profile, args, real, changed, quiet)))
+    let quiet = std::env::var_os("SSOXY_QUIET").is_none()
+        && !config.settings(Some(site)).contains_key("quiet");
+    Ok(Some(run_argv(key, &command, args, real, changed, quiet)))
 }
 
-/// The real program the shim `name` runs: its command's program on `child_path`, which is `PATH`
-/// without the shim directory, skipping the `shim` file and the ssoxy it runs, which a link to the
-/// shim directory under other names would still find.
+/// The real program `program` that the shim `name` runs: the first on `child_path`, which is `PATH`
+/// without the shim directory, that isn't one of `selves`, the shim file and the ssoxy it runs,
+/// which a link to the shim directory under other names would still find.
 fn real_program(
     name: &str,
-    profile: &Profile,
+    program: &str,
     shims: &Path,
     child_path: &OsStr,
-    shim: &Path,
+    selves: &[&Path],
 ) -> Result<PathBuf> {
-    let program = &profile.command[0];
-    find_real(program, child_path, &[shim, &profile.source]).with_context(|| {
+    find_real(program, child_path, selves).with_context(|| {
         format!(
-            "could not find {program} on PATH outside {}: install it, or give its path with \
-             `shim add {name} ... -- <path>`",
+            "could not find {program} on PATH outside {}: install it, or give its path in the \
+             \"command\" of the site {name}",
             shims.display()
         )
     })
 }
 
-/// The `run` the shim `name` stands for, with the shim's own arguments `args` at the end. `real` runs with `PATH` set to `child_path` when given: `PATH` without the shim
-/// directory, as mise does with its own, so that a tool, or another shim manager, that looks the
-/// name up again finds the real program or none. mise's shim of a tool not active in the current
-/// directory does exactly that. `quiet` adds `--quiet`. The session is read on the first request,
-/// so a call that sends none, such as `--help`, reads nothing and shows no dialog.
+/// The `run` of the shim `name`'s site, with `command`'s leading arguments and then the shim's own
+/// arguments `args`. `real` runs with `PATH` set to `child_path` when given: `PATH` without the
+/// shim directory, as mise does with its own, so that a tool, or another shim manager, that looks
+/// the name up again finds the real program or none. mise's shim of a tool not active in the
+/// current directory does exactly that. `quiet` adds `--quiet`. The session is read on the first
+/// request, so a call that sends none, such as `--help`, reads nothing and shows no dialog.
 fn run_argv(
     name: &str,
-    profile: &Profile,
+    command: &[String],
     args: &[OsString],
     real: PathBuf,
     child_path: Option<&str>,
     quiet: bool,
 ) -> Vec<OsString> {
-    let mut out: Vec<OsString> = vec![args[0].clone(), "run".into()];
-    out.extend(profile.run.iter().map(Into::into));
-    if quiet && !profile.run.iter().any(|a| a == "--quiet") {
+    let mut out: Vec<OsString> = vec![args[0].clone(), "run".into(), name.into()];
+    if quiet {
         out.push("--quiet".into());
     }
     let typed = (args.len() - 1).to_string();
@@ -297,7 +261,7 @@ fn run_argv(
     }
     out.push("--".into());
     out.push(real.into_os_string());
-    out.extend(profile.command[1..].iter().map(Into::into));
+    out.extend(command[1..].iter().map(Into::into));
     out.extend(args[1..].iter().cloned());
     out
 }
@@ -437,107 +401,179 @@ fn is_program(p: &Path) -> bool {
     meta.is_file()
 }
 
-/// Run a `shim` command for the method binary `own`. `check` parses an argument list with the
-/// method's own parser, so `shim add` refuses options its `run` would.
-pub fn command(
-    cmd: Cmd,
-    own: &str,
-    check: impl Fn(Vec<OsString>) -> Result<(), clap::Error>,
-) -> Result<u8> {
-    let home = Home::get()?;
+/// Run a `shim` command for the method binary `own`, whose parser `cli` gives: `shim add` and
+/// `shim sync` check a site's `run` with it, so they refuse options its `run` would.
+pub fn command(cmd: Cmd, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
+    let paths = Paths::get()?;
     match cmd {
-        Cmd::Add(add) => self::add(&home, own, add, check),
-        Cmd::List => list(&home, own),
-        Cmd::Sync => sync(&home, own),
-        Cmd::Remove { name } => remove(&home, &name),
+        Cmd::Add(add) => self::add(&paths, own, add, cli),
+        Cmd::List => list(&paths, own),
+        Cmd::Sync => sync(&paths, own, cli),
+        Cmd::Remove { name } => remove(&paths, &name),
     }
 }
 
-fn add(
-    home: &Home,
-    own: &str,
-    args: AddArgs,
-    check: impl Fn(Vec<OsString>) -> Result<(), clap::Error>,
-) -> Result<u8> {
+/// The method `own` runs, as a site's `method` names it.
+fn method_of(own: &str) -> Option<settings::Method> {
+    let name = own.strip_prefix("ssoxy-")?;
+    settings::Method::from_str(name, false).ok()
+}
+
+fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> Result<u8> {
     let name = args.name;
-    check_name(&name)?;
+    settings::check_name(&name)?;
     if args.run.first().is_some_and(|a| a.starts_with('-')) {
-        bail!("give the site first: `{own} shim add {name} <site> [options]`");
+        bail!("give the site's URL first: `{own} shim add {name} <url> [options]`");
     }
-    let exe = std::env::current_exe().context("finding the ssoxy executable")?;
-    let mut profile = profile(own, &name, stable_exe(&exe), args.run);
-    if let Some(why) = refused(own, &profile.run) {
-        bail!("{own} cannot back a shim: {why}");
-    }
-    if profile
+    if args
         .run
         .iter()
         .any(|a| a.split('=').next() == Some("--verbatim-args"))
     {
         bail!("--verbatim-args is for the shim to set on each call: leave it out");
     }
-    let mut probe: Vec<OsString> = vec![own.into(), "run".into()];
-    probe.extend(profile.run.iter().map(Into::into));
-    probe.extend(["--".into(), profile.command[0].clone().into()]);
-    check(probe).map_err(|e| match e.kind() {
-        clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion => e.exit(),
-        _ => anyhow!("{}", e.render()),
-    })?;
-    // A path like `bin/tool` would name another program in every directory the shim runs from.
-    let program = Path::new(&profile.command[0]);
-    if program.components().count() > 1 && !program.is_absolute() {
-        let full = std::path::absolute(program).context("finding the command's full path")?;
-        profile.command[0] = full
-            .into_string()
-            .map_err(|p| anyhow!("{} is not UTF-8", p.display()))?;
-    }
-
-    let _lock = home.lock()?;
-    let mut profiles = home.load()?;
-    // One file on a filesystem that ignores case, such as Windows' and macOS's.
-    if let Some(other) = profiles
-        .keys()
-        .find(|n| **n != name && n.eq_ignore_ascii_case(&name))
-    {
-        bail!("a shim named {other} exists: use that name, or remove it first");
-    }
-    let shim = home.shim(&name);
+    let given = match args.run.is_empty() {
+        true => None,
+        false => Some(site_of(own, &name, args.run, cli)?),
+    };
+    let exe = stable_exe(&std::env::current_exe().context("finding the ssoxy executable")?);
+    let _lock = paths.lock()?;
+    let config = settings::update(
+        &paths.config,
+        |top| {
+            let sites = top.object_value_or_set("sites");
+            let names = sites
+                .properties()
+                .into_iter()
+                .filter_map(|p| p.decoded_name());
+            let mut names: Vec<String> = names.collect();
+            match given {
+                Some(mut site) => {
+                    // Any case: one shim file on a filesystem that ignores it, such as Windows'.
+                    if let Some(other) = names.iter().find(|n| n.eq_ignore_ascii_case(&name)) {
+                        bail!(
+                            "a site named {other} exists: `{own} shim add {other}` makes it a shim \
+                             as it is; to change it, edit it in {}",
+                            paths.config.display()
+                        );
+                    }
+                    site.shim = true;
+                    // A site that names no method gets this binary's, unless the file's default
+                    // is it.
+                    let default = top.get("method").and_then(|p| p.to_serde_value());
+                    let method = method_of(own)
+                        .map(settings::Choice)
+                        .filter(|m| default.as_ref() != Some(&serde_json::to_value(m).unwrap()));
+                    site.method = site.method.or(method);
+                    settings::set(&sites, &name, &serde_json::to_value(&site)?);
+                }
+                None => {
+                    names.retain(|n| same_name(n, &name));
+                    let site = names.first().and_then(|n| sites.object_value(n));
+                    let Some(site) = site else {
+                        bail!(
+                            "no site named {name} in {}: add it there, or give its URL: `{own} shim \
+                             add {name} <url> [options]`",
+                            paths.config.display()
+                        );
+                    };
+                    settings::set(&site, "shim", &Value::Bool(true));
+                }
+            }
+            Ok(())
+        },
+        |config| {
+            let (key, site) = config.site(&name).context("the site is gone")?;
+            check(own, cli, config, key, site)
+        },
+    )?;
+    let (key, _) = config.site(&name).context("the site is gone")?;
+    let mut binaries = load_binaries(paths)?;
+    binaries.insert(own.to_owned(), exe.clone());
+    save_binaries(paths, &binaries)?;
+    let shim = shim_file(paths, key);
     // Windows can't replace a running copy, or a running hard link with no other name: leave a
     // current shim alone.
-    let how = if current(&shim, &profile.source) {
-        None
-    } else {
-        Some(link(&profile.source, &shim)?)
-    };
-    profiles.insert(name.clone(), profile);
-    home.save(&profiles)?;
-    match how {
-        Some(how) => eprintln!("ssoxy: {} is now a {how} to {own}", shim.display()),
-        None => eprintln!("ssoxy: saved {name}; {} already runs {own}", shim.display()),
+    match current(&shim, &exe) {
+        true => eprintln!("ssoxy: {} already runs {own}", shim.display()),
+        false => {
+            let how = link(&exe, &shim)?;
+            eprintln!("ssoxy: {} is now a {how} to {own}", shim.display());
+        }
     }
-    if !on_path(&home.shims) {
-        eprintln!(
-            "ssoxy: add {} to PATH, ahead of the real {name}:\n  {}",
-            home.shims.display(),
-            path_hint(&home.shims)
-        );
-    }
+    path_warning(paths, key);
     Ok(0)
 }
 
-fn check_name(name: &str) -> Result<()> {
-    let command_name = !name.is_empty()
-        && !name.starts_with('.')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if !command_name || name.starts_with("ssoxy") {
-        bail!("a shim's name is a command's, such as teamcity, and does not start with ssoxy");
+/// The site `shim add <name> <run...>` saves: `run`'s options as `own`'s parser reads them, and the
+/// command after `--` when it is not `name`.
+fn site_of(own: &str, name: &str, run: Vec<String>, cli: fn() -> clap::Command) -> Result<Site> {
+    let mut argv: Vec<String> = vec![own.into(), "run".into()];
+    let command = run.contains(&"--".to_owned());
+    argv.extend(run);
+    if !command {
+        argv.extend(["--".into(), name.into()]);
     }
+    // Nothing is required here: the file's defaults may give it, and `check` reads the whole line.
+    let lax = |run: clap::Command| {
+        let groups: Vec<_> = run.get_groups().map(|g| g.get_id().clone()).collect();
+        let run = run.mut_args(|a| a.required(false));
+        groups
+            .iter()
+            .fold(run, |r, g| r.mut_group(g, |g| g.required(false)))
+    };
+    let matches = cli()
+        .mut_subcommand("run", lax)
+        .try_get_matches_from(&argv)
+        .map_err(|e| match e.kind() {
+            clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion => {
+                e.exit()
+            }
+            _ => anyhow!("{}", e.render()),
+        })?;
+    let cli = cli();
+    let run = cli.find_subcommand("run").context("no `run` here")?;
+    let matches = matches.subcommand_matches("run").context("no `run` here")?;
+    let mut site = settings::site_from(run, matches)?;
+    if site.command == [name] {
+        site.command.clear();
+    }
+    Ok(site)
+}
+
+/// Why the site `key` can't be a shim of `own`: it is another binary's, or `own` refuses shims, or
+/// `own`'s `run` refuses its settings.
+fn check(
+    own: &str,
+    cli: fn() -> clap::Command,
+    config: &Config,
+    key: &str,
+    site: &Site,
+) -> Result<()> {
+    match config.binary(site) {
+        Some(binary) if binary != own => {
+            bail!("{key} is a site for {binary}: run `{binary} shim add {key}`")
+        }
+        Some(_) => {}
+        None => bail!("{key}: {NO_METHOD}"),
+    }
+    let program = site.command(key).swap_remove(0);
+    let line: Vec<OsString> = [own, "run", key, "--", &program].map(Into::into).into();
+    let line = settings::expand(own, &cli(), line, config)?;
+    let strings: Vec<String> = line
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if let Some(why) = refused(own, &strings) {
+        bail!("{own} cannot back a shim: {why}");
+    }
+    cli()
+        .try_get_matches_from(&line)
+        .map_err(|e| anyhow!("{}", e.render()))?;
     Ok(())
 }
 
-/// Why the method `own`, with the `run` options `run`, cannot back a shim, which runs once per
+/// Why the method `own`, with the `run` arguments `run`, cannot back a shim, which runs once per
 /// command: these ask you, or take the keyboard, on every run or read (ADRs 0003, 0004, 0006, 0007).
 fn refused(own: &str, run: &[String]) -> Option<&'static str> {
     let running = run.iter().any(|a| a == "--devtools=running")
@@ -551,30 +587,6 @@ fn refused(own: &str, run: &[String]) -> Option<&'static str> {
             Some("your running browser asks you to Allow every read; use `--devtools dedicated`")
         }
         _ => None,
-    }
-}
-
-/// The profile for `shim add <name> <run...>`: `run` up to `--`, and the command after `--`, `name`
-/// by default.
-fn profile(own: &str, name: &str, source: PathBuf, mut run: Vec<String>) -> Profile {
-    let command = match run.iter().position(|a| a == "--") {
-        Some(i) => {
-            let command = run.split_off(i + 1);
-            run.pop();
-            command
-        }
-        None => Vec::new(),
-    };
-    let command = if command.is_empty() {
-        vec![name.to_owned()]
-    } else {
-        command
-    };
-    Profile {
-        method: own.to_owned(),
-        source,
-        run,
-        command,
     }
 }
 
@@ -640,54 +652,120 @@ pub fn stable_exe(exe: &Path) -> PathBuf {
         .unwrap_or_else(|| exe.to_owned())
 }
 
-fn list(home: &Home, own: &str) -> Result<u8> {
-    let profiles = home.load()?;
-    if profiles.is_empty() {
-        println!("no shims; add one with `{own} shim add <name> <site> ...`");
+/// Say how to put the shim directory on `PATH`, if it isn't, after making the shim `name`.
+fn path_warning(paths: &Paths, name: &str) {
+    let shims = shims_dir(paths);
+    if !on_path(&shims) {
+        eprintln!(
+            "ssoxy: add {} to PATH, ahead of the real {name}:\n  {}",
+            shims.display(),
+            path_hint(&shims)
+        );
+    }
+}
+
+const NO_METHOD: &str =
+    "no method: give the site a \"method\", such as \"extension\", or the file one at the top";
+
+/// The sites with `"shim": true`.
+fn shims(config: &Config) -> impl Iterator<Item = (&String, &Site)> {
+    config.sites.iter().filter(|(_, s)| s.shim)
+}
+
+/// The files in the shim directory that no site asks for.
+fn orphans(paths: &Paths, config: &Config) -> Vec<PathBuf> {
+    let Ok(dir) = std::fs::read_dir(shims_dir(paths)) else {
+        return Vec::new();
+    };
+    let files = dir.filter_map(|e| Some(e.ok()?.path()));
+    files
+        .filter(|f| {
+            let name = invoked_name(f).unwrap_or_default();
+            !name.starts_with('.') && !shims(config).any(|(n, _)| same_name(n, &name))
+        })
+        .collect()
+}
+
+fn list(paths: &Paths, own: &str) -> Result<u8> {
+    let config = Config::load(&paths.config)?;
+    config.warn();
+    let binaries = load_binaries(paths)?;
+    let orphans = orphans(paths, &config);
+    if shims(&config).next().is_none() && orphans.is_empty() {
+        println!("no shims; add one with `{own} shim add <name> <url> ...`");
         return Ok(0);
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    for (name, p) in &profiles {
+    let shim_dir = shims_dir(paths);
+    for (name, site) in shims(&config) {
+        let binary = config.binary(site);
         println!(
-            "{name}: {} run {} -- {}",
-            p.method,
-            p.run.join(" "),
-            p.command.join(" ")
+            "{name}: {} run {name} -- {}",
+            binary.as_deref().unwrap_or("?"),
+            site.command(name).join(" ")
         );
-        let shim = home.shim(name);
-        for problem in problems(&shim, name, p, &home.shims, &path) {
+        let shim = shim_file(paths, name);
+        let source = binary.as_ref().and_then(|b| binaries.get(b));
+        for problem in problems(
+            &shim,
+            name,
+            site,
+            binary.as_deref(),
+            source,
+            &shim_dir,
+            &path,
+        ) {
             println!("  ! {problem}");
         }
     }
-    if !on_path(&home.shims) {
+    let fix = match config.found {
+        true => format!("`{own} shim sync` removes it"),
+        false => format!("there is no {}", paths.config.display()),
+    };
+    for orphan in &orphans {
+        println!("! {} is a shim no site asks for: {fix}", orphan.display());
+    }
+    if !on_path(&shim_dir) {
         println!(
             "! {} is not on PATH; add it ahead of the real tools:\n  {}",
-            home.shims.display(),
-            path_hint(&home.shims)
+            shim_dir.display(),
+            path_hint(&shim_dir)
         );
     }
     Ok(0)
 }
 
-/// What stops the shim `name` from working.
-fn problems(shim: &Path, name: &str, profile: &Profile, shims: &Path, path: &OsStr) -> Vec<String> {
+/// What stops the shim `name` of `site` from working. `binary` is the method binary the site names,
+/// and `source` where that binary was when it last made a shim on this machine.
+fn problems(
+    shim: &Path,
+    name: &str,
+    site: &Site,
+    binary: Option<&str>,
+    source: Option<&PathBuf>,
+    shims: &Path,
+    path: &OsStr,
+) -> Vec<String> {
     let mut out = Vec::new();
-    let sync = format!("`{} shim sync`", profile.method);
-    let Ok(meta) = shim.symlink_metadata() else {
+    let Some(binary) = binary else {
+        out.push(NO_METHOD.to_owned());
+        return out;
+    };
+    let sync = format!("`{binary} shim sync`");
+    let (Ok(meta), Some(source)) = (shim.symlink_metadata(), source) else {
         out.push(format!("{} is missing: run {sync}", shim.display()));
         return out;
     };
-    if !profile.source.is_file() {
+    if !source.is_file() {
         out.push(format!(
             "{}, which it runs, is gone: run {sync} from where ssoxy is now",
-            profile.source.display()
+            source.display()
         ));
-    } else if !meta.is_symlink() && older(shim, &profile.source) {
+    } else if !meta.is_symlink() && older(shim, source) {
         out.push(format!(
-            "{} is a copy of an older {}, so it starts {} instead: {sync} makes it again",
+            "{} is a copy of an older {binary}, so it starts {} instead: {sync} makes it again",
             shim.display(),
-            profile.method,
-            profile.source.display()
+            source.display()
         ));
     }
     let first = find_program(name, path);
@@ -698,15 +776,11 @@ fn problems(shim: &Path, name: &str, profile: &Profile, shims: &Path, path: &OsS
             shims.display()
         ));
     }
-    let real = find_real(
-        &profile.command[0],
-        &without(path, shims),
-        &[shim, &profile.source],
-    );
-    if real.is_none() {
+    let command = site.command(name);
+    if find_real(&command[0], &without(path, shims), &[shim, source]).is_none() {
         out.push(format!(
             "{} is not on PATH outside the shim directory",
-            profile.command[0]
+            command[0]
         ));
     }
     out
@@ -737,66 +811,123 @@ fn path_hint(dir: &Path) -> String {
     }
 }
 
-/// Point every shim at the binary its profile names: this binary for this method's, the binary that
-/// made it for another's, which `<method> shim sync` moves. A shim that runs it already stays.
-fn sync(home: &Home, own: &str) -> Result<u8> {
-    let _lock = home.lock()?;
-    let mut profiles = home.load()?;
+/// Make the shims the config file asks for: this binary's sites' link to it, other binaries' to
+/// where they were when they last made one here, and `<binary> shim sync` makes those of a binary
+/// that hasn't. A shim that runs its binary already stays. Files in the shim directory that no site
+/// asks for go.
+fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
+    let _lock = paths.lock()?;
+    let config = Config::load(&paths.config)?;
+    config.warn();
+    let mut binaries = load_binaries(paths)?;
     let exe = stable_exe(&std::env::current_exe().context("finding the ssoxy executable")?);
+    binaries.insert(own.to_owned(), exe);
+    save_binaries(paths, &binaries)?;
     let mut failed = false;
-    for (name, p) in &mut profiles {
-        if p.method == own {
-            p.source.clone_from(&exe);
-        }
-        let shim = home.shim(name);
-        let made = if current(&shim, &p.source) {
-            eprintln!(
-                "ssoxy: {} already runs {}",
-                shim.display(),
-                p.source.display()
-            );
-            continue;
-        } else if p.source.is_file() {
-            link(&p.source, &shim)
-        } else {
-            Err(anyhow!(
-                "{} is gone: run `{} shim sync` where it is now",
-                p.source.display(),
-                p.method
-            ))
+    for (name, site) in shims(&config) {
+        let made = match config.binary(site) {
+            None => Err(anyhow!(NO_METHOD)),
+            Some(binary) if binary == own => check(own, cli, &config, name, site)
+                .and_then(|()| make(paths, name, &binaries[own])),
+            Some(binary) => match binaries.get(&binary) {
+                Some(source) => make(paths, name, source),
+                None => {
+                    eprintln!("ssoxy: {name} is a site for {binary}: run `{binary} shim sync`");
+                    continue;
+                }
+            },
         };
-        match made {
-            Ok(how) => eprintln!(
-                "ssoxy: {} is now a {how} to {}",
-                shim.display(),
-                p.source.display()
+        if let Err(e) = made {
+            eprintln!("ssoxy: {name}: {e:#}");
+            failed = true;
+        }
+    }
+    // No file, say a typo in SSOXY_CONFIG: it asks for nothing, but it doesn't take every shim away.
+    let orphans = orphans(paths, &config);
+    if !config.found && !orphans.is_empty() {
+        eprintln!(
+            "ssoxy: no {}, so the shims in {} stay: create it, or remove them by hand",
+            paths.config.display(),
+            shims_dir(paths).display()
+        );
+        return Ok(1);
+    }
+    for orphan in orphans {
+        match std::fs::remove_file(&orphan) {
+            Ok(()) => eprintln!(
+                "ssoxy: removed {}: no site in {} asks for it",
+                orphan.display(),
+                paths.config.display()
             ),
             Err(e) => {
-                eprintln!("ssoxy: {name}: {e:#}");
+                eprintln!("ssoxy: removing {}: {e}", orphan.display());
                 failed = true;
             }
         }
     }
-    home.save(&profiles)?;
+    if let Some((name, _)) = shims(&config).next() {
+        path_warning(paths, name);
+    }
     Ok(u8::from(failed))
 }
 
-fn remove(home: &Home, name: &str) -> Result<u8> {
-    check_name(name)?;
-    let _lock = home.lock()?;
-    let mut profiles = home.load()?;
-    let saved = profiles.keys().find(|n| same_name(n, name)).cloned();
-    let removed = saved.and_then(|n| profiles.remove(&n)).is_some();
-    let shim = home.shim(name);
+/// Make the shim `name` run `source`, unless it does already.
+fn make(paths: &Paths, name: &str, source: &Path) -> Result<()> {
+    let shim = shim_file(paths, name);
+    if current(&shim, source) {
+        eprintln!(
+            "ssoxy: {} already runs {}",
+            shim.display(),
+            source.display()
+        );
+        return Ok(());
+    }
+    if !source.is_file() {
+        bail!(
+            "{} is gone: run its `shim sync` where it is now",
+            source.display()
+        );
+    }
+    let how = link(source, &shim)?;
+    eprintln!(
+        "ssoxy: {} is now a {how} to {}",
+        shim.display(),
+        source.display()
+    );
+    Ok(())
+}
+
+fn remove(paths: &Paths, name: &str) -> Result<u8> {
+    settings::check_name(name)?;
+    let _lock = paths.lock()?;
+    let mut key = None;
+    let unshim = |top: &jsonc_parser::cst::CstObject| {
+        let sites = top
+            .object_value("sites")
+            .map(|s| s.properties())
+            .unwrap_or_default();
+        let site = sites.into_iter().find(|p| {
+            let shim = p
+                .object_value()
+                .and_then(|s| s.get("shim")?.to_serde_value());
+            p.decoded_name().is_some_and(|n| same_name(&n, name)) && shim == Some(Value::Bool(true))
+        });
+        if let Some(site) = site {
+            key = site.decoded_name();
+            settings::unset(&site.object_value().context("no site")?, "shim");
+        }
+        Ok(())
+    };
+    settings::update(&paths.config, unshim, |_| Ok(()))?;
+    let shim = shim_file(paths, key.as_deref().unwrap_or(name));
     let linked = match std::fs::remove_file(&shim) {
         Ok(()) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(e).with_context(|| format!("removing {}", shim.display())),
     };
-    if !removed && !linked {
+    if key.is_none() && !linked {
         bail!("no shim named {name}");
     }
-    home.save(&profiles)?;
     Ok(0)
 }
 
@@ -809,8 +940,20 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_keeps_run_s_options_and_the_command_after_the_separator() {
-        let source = PathBuf::from("/opt/ssoxy-cookies");
+    fn shim_add_saves_run_s_options_and_the_command_after_the_separator() {
+        fn cli() -> clap::Command {
+            #[derive(clap::Parser)]
+            enum Cli {
+                Run {
+                    #[command(flatten)]
+                    run: crate::config::RunArgs,
+                    /// Required, as ssoxy-cookies' is.
+                    #[arg(long, value_enum)]
+                    browser: crate::config::Browser,
+                },
+            }
+            <Cli as clap::CommandFactory>::command()
+        }
         let run = strings(&[
             "https://tc.test",
             "--env=T={token}",
@@ -820,16 +963,31 @@ mod tests {
             "--",
             "teamcity",
         ]);
-        let p = profile("ssoxy-cookies", "teamcity", source.clone(), run);
-        assert_eq!(p.run, strings(&["https://tc.test", "--env=T={token}"]));
-        assert_eq!(p.command, strings(&["mise", "x", "--", "teamcity"]));
-        let p = profile(
+        // No `--browser`: the file's may do. `check` reads the whole line.
+        let site = site_of("ssoxy-cookies", "teamcity", run, cli).unwrap();
+        assert!(site.browser.is_none());
+        assert_eq!(site.url, "https://tc.test");
+        assert_eq!(site.env["T"], "{token}");
+        assert_eq!(site.command, strings(&["mise", "x", "--", "teamcity"]));
+        let site = site_of(
             "ssoxy-cookies",
             "teamcity",
-            source,
-            strings(&["https://tc.test"]),
+            strings(&["https://tc.test", "--", "teamcity"]),
+            cli,
         );
-        assert_eq!(p.command, ["teamcity"], "the shim's own name by default");
+        assert!(
+            site.unwrap().command.is_empty(),
+            "the shim's own name, left out"
+        );
+        assert!(
+            site_of(
+                "ssoxy-cookies",
+                "teamcity",
+                strings(&["https://tc.test", "--nope"]),
+                cli
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -888,15 +1046,10 @@ mod tests {
             Some(shims.path()),
             "the shim comes first on PATH"
         );
-        let profile = Profile {
-            method: "ssoxy-cookies".into(),
-            source: PathBuf::new(),
-            run: vec!["https://a.test".into()],
-            command: vec!["tool".into()],
-        };
+        let command = strings(&["tool"]);
         let child_path = without(&path, shims.path());
         assert_eq!(child_path, bin.path().as_os_str());
-        let found = real_program("tool", &profile, shims.path(), &child_path, &shim).unwrap();
+        let found = real_program("tool", "tool", shims.path(), &child_path, &[&shim]).unwrap();
         assert_eq!(found, real);
 
         // The shim directory under other names, through a link, stays on the child's PATH, and the
@@ -912,19 +1065,19 @@ mod tests {
                 let path = std::env::join_paths([alias.as_path(), bin.path()]).unwrap();
                 let kept = without(&path, shims.path());
                 assert_eq!(find_program("tool", &kept).unwrap().parent(), Some(&*alias));
-                let found = real_program("tool", &profile, shims.path(), &kept, &shim).unwrap();
+                let found = real_program("tool", "tool", shims.path(), &kept, &[&shim]).unwrap();
                 assert_eq!(found, real);
             }
             Err(e) if cfg!(windows) => eprintln!("no directory link here: {e}"),
             Err(e) => panic!("{e}"),
         }
         let args: Vec<OsString> = vec!["tool".into(), "--flag".into(), "https://a.test/x".into()];
-        let argv = run_argv("tool", &profile, &args, found, child_path.to_str(), true);
+        let argv = run_argv("tool", &command, &args, found, child_path.to_str(), true);
         let child_path = format!("PATH={}", bin.path().to_str().unwrap());
         let want: Vec<OsString> = vec![
             "tool".into(),
             "run".into(),
-            "https://a.test".into(),
+            "tool".into(),
             "--quiet".into(),
             "--verbatim-args".into(),
             "2".into(),
@@ -939,16 +1092,12 @@ mod tests {
             "https://a.test/x".into(),
         ];
         assert_eq!(argv, want);
-        let loud = Profile {
-            run: strings(&["https://a.test", "--quiet"]),
-            ..profile.clone()
-        };
-        let argv = run_argv("tool", &loud, &args, real, None, true);
-        assert_eq!(argv.iter().filter(|a| *a == "--quiet").count(), 1);
+        let argv = run_argv("tool", &command, &args, real, None, false);
+        assert!(!argv.iter().any(|a| a == "--quiet"), "the config file says");
 
         let only_shims = std::env::join_paths([shims.path()]).unwrap();
         let none = without(&only_shims, shims.path());
-        let err = real_program("tool", &profile, shims.path(), &none, &shim).unwrap_err();
+        let err = real_program("tool", "tool", shims.path(), &none, &[&shim]).unwrap_err();
         assert!(
             err.to_string().contains("could not find tool on PATH"),
             "{err}"
