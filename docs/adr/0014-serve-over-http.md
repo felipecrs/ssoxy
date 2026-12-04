@@ -102,14 +102,14 @@ non-elevated user could read the command lines of 5 of 183 other users' processe
 
 | Spec requirement | What `serve` does | Source |
 |---|---|---|
-| Protected resource metadata, pointed at from the 401 | `/.well-known/oauth-protected-resource/mcp` (and without `/mcp`) names `http://127.0.0.1:<port>` as the authorization server | [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) |
+| Protected resource metadata, pointed at from the 401 | `/.well-known/oauth-protected-resource/mcp` names the endpoint as its `resource`, and the same path without `/mcp` names the server's root, `http://127.0.0.1:<port>`, since each names the resource its address was made from (§3.3). Both name `http://127.0.0.1:<port>` as the authorization server | [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) |
 | Authorization server metadata | `/.well-known/oauth-authorization-server` | [RFC 8414](https://datatracker.ietf.org/doc/html/rfc8414) |
-| Client registration, in the spec's order: pre-registered, then Client ID Metadata Documents, then Dynamic Client Registration | Both. A `client_id` that is an `https` URL with a path is fetched (10 seconds, 64 KiB, no redirects), must name itself as `client_id`, must have `client_name` and `redirect_uris`, and its `redirect_uris` are checked. It is kept for its `max-age`, at most a day, an hour without one; one that fails stays refused for a minute. A `client_id` is at most 4096 bytes. DCR at `/register`. | [Client registration](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration); the [2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog) deprecates DCR in favour of CIMD, but the TypeScript SDK, the Inspector, mcpproxy and Cursor still register |
+| Client registration, in the spec's order: pre-registered, then Client ID Metadata Documents, then Dynamic Client Registration | Both. A `client_id` that is an `https` URL with a path is fetched (10 seconds, no redirects, 5 KB as the [CIMD draft](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03#section-10.11) recommends; Claude Code's, VS Code's and Cursor's documents are 317 to 642 bytes), only from a public address: a name that resolves here to loopback, a private network or another special-use address of RFC 6890 is refused before any connection (the draft's §10.7), and the fetch goes to the addresses checked. Through a proxy, the proxy resolves the name; the check is not on the HTTP client's resolver, which resolves the proxy's own name too. The document must name itself as `client_id`, must have `client_name` and `redirect_uris`, and its `redirect_uris` are checked. It is kept for its `max-age`, at most a day, an hour without one; one that fails stays refused for a minute; 64 are kept at most, and past that the one due to expire first goes. A `client_id` is at most 4096 bytes. DCR at `/register`. | [Client registration](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration); the [2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog) deprecates DCR in favour of CIMD, but the TypeScript SDK, the Inspector, mcpproxy and Cursor still register |
 | PKCE with `S256` | Required; `plain` refused | [RFC 7636](https://datatracker.ietf.org/doc/html/rfc7636) |
-| Resource indicators in the authorization and token requests | Checked when sent: anything but `http://127.0.0.1:<port>/mcp` is refused | [RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707) |
+| Resource indicators in the authorization and token requests | Checked when sent, compared as URLs: the endpoint or the server's root, as the two metadata documents name them. The TypeScript SDK sends the `resource` of the metadata it read (`selectResourceURL`), so a host that read the root's sends the root. Anything else is refused | [RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707) |
 | `iss` in the authorization response | Sent, and advertised with `authorization_response_iss_parameter_supported` | [RFC 9207](https://datatracker.ietf.org/doc/html/rfc9207) |
 | Redirect URIs | Loopback `http` on any port ([RFC 8252 §7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)), `https`, and an app's own scheme (§7.1). `javascript:`, `data:`, `file:` and the like are refused, and so are Windows' shell handlers (`ms-settings:`, `ms-appinstaller:`, `search-ms:`, `shell:` and the rest of `ms-*`). An app's scheme can't be listed in advance (Cursor's is `cursor://`), so this stays a blocklist. | |
-| Errors in the authorization request | Before the client and its redirect URI are known, a page that says what's wrong. After, a redirect to the host with `error=` and `state` | [RFC 6749 §4.1.2.1](https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.2.1) |
+| Errors in the authorization request | A page that says what's wrong, never a redirect. Anyone can make up a registered `client_id` with any redirect URI, so no redirect URI is trusted, and redirecting errors would send the browser anywhere without a click. Only Deny, the user's own click, sends `access_denied` to the host. The checks that need no client come first, so a bad request fetches no metadata document | [RFC 9700 §4.11.2](https://datatracker.ietf.org/doc/html/rfc9700#section-4.11.2); MCP's [open redirection](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations) rules |
 
 Tokens are 256 random bits. Codes are single-use and live 60 seconds; access tokens live an hour;
 refresh tokens rotate and expire after 30 days unused. There are no scopes: a token reaches the one
@@ -141,15 +141,31 @@ Once the proxy has the session, the page shows Allow and Deny. Allow checks the 
 before it sends the host its code, and if the session went out meanwhile, it redirects to the page
 again for the same request, so reloading it posts nothing; Deny sends `access_denied`. At most 64
 pages are open at once, and a new one closes the oldest. The page has a strict CSP with a nonce for
-its one script, cannot be framed, and its form only works with ssoxy's own `Origin`. It sends
+its one script, cannot be framed, and its form and button only work with ssoxy's own `Origin`, or
+with no `Origin` and `Sec-Fetch-Site: same-origin`, which no page can set; `null` never. It sends
 `Referrer-Policy: same-origin`: with `no-referrer`, Chromium sends `Origin: null` on the form's
 POST, and Allow and Deny never worked in a real browser.
+
+The page names the client as the host of its metadata document describes it ("as vscode.dev
+describes it"), or says that a registered client's name is the client's own word, which anyone can
+pick ([CIMD §10.10](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03#section-10.10)).
+It also says where Allow takes the user, the redirect URI's scheme and host, as MCP's
+[Localhost Redirect URI Risks](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations)
+require. It shows no extra warning for a loopback-only redirect, which that section asks for
+because a program listening on loopback can claim a well-known client's `client_id` and get the
+code. Here nothing such a program gets can be redeemed by anyone ssoxy keeps out: `/token` refuses
+a request with an `Origin`, so a web page can't, and other users' programs can't connect. The one
+left is a program of the user's own, which the owner check lets in everywhere else too, and which
+could take the session from the browser itself (see SECURITY.md).
 
 When the session ends at the site, the proxy answers 401 `session_expired`. `serve` retries once a
 401 whose `Retry-After` is 3 seconds or less, as the bridge does, and otherwise answers the host
 401 `invalid_token` with the proxy's message in `error_description`. Until a call gets through
 again, it refuses refresh tokens with `invalid_grant`, so the host can't renew its token and shows
-that the server needs a sign-in, which leads back to the page.
+that the server needs a sign-in, which leads back to the page. Before it refuses one, it checks the
+session once more, so a host whose user has signed in again meanwhile renews without the page. The
+proxy answers `serve` in JSON whatever the request's `Accept`, so a host's GET for the event stream,
+which takes only `text/event-stream`, gets the same 401.
 
 ### No aggregator, no HTTP mode for `run`
 
@@ -400,6 +416,8 @@ answers it from one check of the session, in under a second in its tests.
   user opens its copied address in another browser. `ssoxy-devtools` and, once it has `serve`,
   `ssoxy-extension` read the running browser.
 - A host that runs in a web page sends `Origin` and is refused. None of the hosts above does.
+- A host whose client metadata document is on a private network, such as a company's own
+  document server, is refused. None of the hosts above is.
 - Hosts that only take stdio servers, or that connect from the cloud, keep using `mcp`.
 - A host that declares `elicitation.url` but can't show the page right now, as `claude -p`
   without a hook, gets no dialog or notification from ssoxy either. Its user sees what the host
@@ -430,7 +448,6 @@ Later, each on its own:
   the host's GET stream, which the browser can't deliver before it ends (as `mcp` skips it there).
 - Not `ssoxy-capture`: each read takes the screen, and the page re-reads once a minute while it is
   open, without the question `serve` turns off with the other dialogs.
-
 - How to keep `serve` running at login for hosts that start nothing (a Task Scheduler task, a
   launchd agent, a systemd user unit), as documentation, so ssoxy itself still registers no
   service (ADR 0001).
@@ -443,22 +460,30 @@ a new page for the same request), the sign-in noticed by the page, the code (ref
 reaches the site with the session, and, once the session ends there, 401 `invalid_token` with the
 refresh token refused, with "sign in again from your MCP host" in `error_description`. The page
 names the method's browser and its step after signing in, its button opens the login page through
-the method, and the button and the form refuse a POST without the page's `Origin`. A call to `/mcp`
-with another site's `Origin` gets 403. With the session out, the page's checks print nothing; one
-line is logged per sign-out. A client registered with one `serve` signs in with another, as after
-a restart.
+the method, and the button and the form refuse a POST without the page's `Origin` (or, with no
+`Origin`, without `Sec-Fetch-Site: same-origin`). A call to `/mcp`, `/register` or `/token` with
+another site's `Origin` gets 403. A host's GET for the event stream gets the same 401 once the
+session ends, and a refresh after the user signed in again goes through. A client registered with
+one `serve` signs in with another, as after a restart. That the page's checks print nothing while
+the session is out, and that a sign-out logs one line, was measured in the lab, not tested.
 
 Each check that keeps others out has a test that fails without it; each was removed once to see
 that test fail: PKCE (a wrong or empty verifier), the code's binding to its `client_id` and
 `redirect_uri`, `resource` in the authorization and token requests, `Host` (another host name,
-another port, no port), the form's `Origin` (none, `null`, another origin), the owner check (a
+another port, no port), the form's `Origin` (none, `null`, another origin) and `Sec-Fetch-Site`
+without one, the button's page id, the `Origin` refusal on `/register` and `/token`, the owner check (a
 connection from `127.0.0.2` gets no answer), the `127.0.0.1` rule and the whole-address lookup in
-`/proc/net/tcp` (a fixture row from `127.0.0.2` on the user's port). Also tested: the CIMD rules (an
-`http` URL, no path, a `..` segment, a user name, a `client_id` over 4096 bytes, and a fetch that
-failed is not tried again within the minute), the oldest page closing past 64, authorization errors
-redirected to the host with `state`, and a token kept across a restart of `serve` on the same port
-still working on `/mcp`. `crates/browser/tests/browser.rs` drives the page in headless Chrome:
-Allow sends the host its code; with `Referrer-Policy: no-referrer` it gets ssoxy's 403 instead.
+`/proc/net/tcp` (a fixture row from `127.0.0.2` on the user's port), the CIMD address check
+(`127.0.0.1`, `localhost` and `::ffff:7f00:1` refused with no connection made), its 5 KB cap (a
+body that never ends is cut off) and its 64 documents, authorization errors never redirected (also
+for a made-up `client_id` with an `https://evil.example` or `vscode://` redirect), the event
+stream's 401, the refresh after signing in again, `Bearer` in any case, and the root metadata's
+`resource`. Also tested: the CIMD URL rules (an `http` URL, no path, a `..` segment, a user name, a
+`client_id` over 4096 bytes), the special-use ranges, a refused fetch kept for a minute, the oldest
+page closing past 64, and a token kept across a restart of `serve` on the same port still working
+on `/mcp`. `crates/browser/tests/browser.rs` drives the page in headless Chrome, and
+`crates/cookies/tests/firefox.rs` in headless Firefox over WebDriver BiDi: Allow sends the host its
+code. In Chrome with `Referrer-Policy: no-referrer`, it gets ssoxy's 403 instead.
 
 The session check sends a `ping`, checked against the TypeScript SDK 1.29.0 behind a session
 cookie the site can end. With the session ended, a stateful server that checks it for every method

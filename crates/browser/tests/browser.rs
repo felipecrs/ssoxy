@@ -416,67 +416,15 @@ fn policy_disallowing_devtools_stops_the_backend() {
 #[test]
 #[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
 fn serve_s_allow_button_sends_the_host_its_code() {
-    use base64::Engine;
-    use std::io::{Read, Write};
-    use std::sync::{Arc, atomic::AtomicBool};
     let Some(exe) = browser() else { return };
     let up = common::start();
-
-    // The host's redirect: records the first request it gets.
-    let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let redirect = format!("http://{}/callback", host.local_addr().unwrap());
-    let (got, arrived) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let (mut conn, _) = host.accept().unwrap();
-        let mut buf = [0; 4096];
-        let n = conn.read(&mut buf).unwrap_or(0);
-        let _ = conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\ndone");
-        let line = text(&buf[..n]).lines().next().unwrap_or("").to_owned();
-        let _ = got.send(line);
-    });
-
+    let (redirect, arrived) = common::redirect_listener();
     let state = tempfile::tempdir().unwrap();
-    let args = ssoxy_core::serve::ServeArgs {
-        url: format!("{}/mcp", up.origin()).parse().unwrap(),
-        port: 0,
-        login_url: None,
-        state_dir: Some(state.path().to_owned()),
-    };
-    let signed_in = Arc::new(common::Login(AtomicBool::new(true), Default::default()));
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async move {
-            tx.send(ssoxy_core::serve::start(args, signed_in).await.unwrap())
-                .unwrap();
-            std::future::pending::<()>().await
-        });
-    });
-    let base = format!("http://127.0.0.1:{}", rx.recv().unwrap());
-    // A client_id as /register makes it: the registration itself.
-    let registration = json!({ "name": "Test host", "redirect_uris": [&redirect] }).to_string();
-    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let client_id = format!("ssoxy-registered.{}", b64.encode(registration));
-    let query: String = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs([
-            ("response_type", "code"),
-            ("client_id", &client_id),
-            ("redirect_uri", &redirect),
-            (
-                "code_challenge",
-                "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-            ),
-            ("code_challenge_method", "S256"),
-            ("state", "st-1"),
-        ])
-        .finish();
+    let sign_in = common::serve_sign_in_page(&up.origin(), state.path(), &redirect);
+    let base = sign_in.split("/authorize").next().unwrap().to_owned();
 
     let dir = tempfile::tempdir().unwrap();
-    let (_browser, mut session) =
-        debuggable_browser(&exe, dir.path(), &format!("{base}/authorize?{query}"));
+    let (_browser, mut session) = debuggable_browser(&exe, dir.path(), &sign_in);
     let port: u16 = std::fs::read_to_string(dir.path().join("DevToolsActivePort"))
         .unwrap()
         .lines()

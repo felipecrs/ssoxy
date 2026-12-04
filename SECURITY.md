@@ -475,13 +475,20 @@ Against web pages, `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, as f
 `/mcp`, `/token` and `/register` refuse any request with an `Origin`. Unlike the proxy, they don't
 look at `Sec-Fetch-Site`: a page's request without `Origin` is a plain GET, which gets a 401 or a
 404 there. The sign-in page's form and its button that opens the login page only take a post with
-ssoxy's own `Origin`, never `null`, and the page asks for it with `Referrer-Policy: same-origin`
-(with `no-referrer`, Chromium sends `null`). The page has a content security policy with a nonce for
-its one script and cannot be framed.
+ssoxy's own `Origin`, never `null`, or, from a browser that sends no `Origin`, with
+`Sec-Fetch-Site: same-origin`, which no page can set. The page asks for its `Origin` with
+`Referrer-Policy: same-origin` (with `no-referrer`, Chromium sends `null`). The page has a content
+security policy with a nonce for its one script and cannot be framed.
 
 Any program of the same user can still get a token, consent included: the form's `Origin` check
 stops web pages, and a local program sets the header it likes. That gives it nothing it couldn't
 take from the browser's cookie store directly.
+
+The page names the client as the host of its metadata document describes it, or says that a
+registered client's name is the client's own word: anyone may register any name. Errors in an
+authorization request are shown on a page and never sent to the redirect URI, since anyone can make
+up a registered `client_id` with any redirect URI. Only Deny, the user's own click, sends the user
+back with an error.
 
 Codes are single-use, live 60 seconds and need PKCE with `S256`. Access tokens are 256 random bits
 and live an hour. Refresh tokens are used once and expire after 30 days unused. So that hosts stay
@@ -493,10 +500,13 @@ every host out. Codes and sign-in pages are kept in memory only.
 Registering is open to any program that may connect, and the `client_id` it returns is the
 registration itself (the client's name and redirect URIs), so nothing is stored for it. While the
 session is out at the site, refresh tokens are refused, so the host sends the user to sign in again.
-For a host that names itself with a client metadata document, ssoxy fetches that `https` URL, with no
-redirects, a 10 second limit and 64 KiB at most, keeps it as long as its `max-age` says (at most a
-day, an hour without one), and refuses one it couldn't fetch for a minute before trying again. A
-`client_id` is at most 4096 bytes, and 64 sign-in pages at most are open at once.
+For a host that names itself with a client metadata document, ssoxy fetches that `https` URL only
+from a public address. A name that resolves here to loopback, a private network or another
+special-use address is refused before any connection, and the fetch goes to the addresses checked;
+through a proxy, the proxy resolves the name. The fetch follows no redirects and stops after 10
+seconds or 5 KB. ssoxy keeps a document as long as its `max-age` says (at most a day, an hour
+without one), 64 documents at most, and refuses one it couldn't fetch for a minute before trying
+again. A `client_id` is at most 4096 bytes, and 64 sign-in pages at most are open at once.
 
 `mcp` serves the same sign-in page from its proxy, at `/.ssoxy/sign-in?id=<random>`, for hosts that
 open it through MCP's URL elicitation. The secret doesn't apply there, since the browser opens the

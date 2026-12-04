@@ -126,6 +126,74 @@ fn csrf_headers(req: &Request<Incoming>) -> serde_json::Value {
 }
 
 /// The fake TeamCity's token for `session`: a UUID, as TeamCity's is, ending in the session's bytes.
+/// `serve` for `site`'s `/mcp`, signed in, keeping its state in `state`, on a runtime of its own;
+/// and the address of its sign-in page for a host named "Test host" whose redirect is `redirect`,
+/// with `state=st-1`. For the real-browser tests of the page.
+pub fn serve_sign_in_page(site: &str, state: &std::path::Path, redirect: &str) -> String {
+    use base64::Engine;
+    let args = crate::serve::ServeArgs {
+        url: format!("{site}/mcp").parse().unwrap(),
+        port: 0,
+        login_url: None,
+        state_dir: Some(state.to_owned()),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let signed_in = Arc::new(Login(AtomicBool::new(true), AtomicUsize::new(0)));
+            tx.send(crate::serve::start(args, signed_in).await.unwrap())
+                .unwrap();
+            std::future::pending::<()>().await
+        });
+    });
+    let base = format!("http://127.0.0.1:{}", rx.recv().unwrap());
+    // A client_id as /register makes it: the registration itself.
+    let registration = serde_json::json!({ "name": "Test host", "redirect_uris": [redirect] });
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let client_id = format!("ssoxy-registered.{}", b64.encode(registration.to_string()));
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("response_type", "code"),
+            ("client_id", &client_id),
+            ("redirect_uri", redirect),
+            // RFC 7636 appendix B.
+            (
+                "code_challenge",
+                "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            ),
+            ("code_challenge_method", "S256"),
+            ("state", "st-1"),
+        ])
+        .finish();
+    format!("{base}/authorize?{query}")
+}
+
+/// A host's redirect on loopback: its URL, and the request line of the first request it gets.
+pub fn redirect_listener() -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let redirect = format!("http://{}/callback", host.local_addr().unwrap());
+    let (got, arrived) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut conn, _) = host.accept().unwrap();
+        let mut buf = [0; 4096];
+        let n = conn.read(&mut buf).unwrap_or(0);
+        let _ = conn.write_all(
+            b"HTTP/1.1 200 OK
+content-length: 4
+
+done",
+        );
+        let head = String::from_utf8_lossy(&buf[..n]);
+        let _ = got.send(head.lines().next().unwrap_or("").to_owned());
+    });
+    (redirect, arrived)
+}
+
 pub fn tc_token(session: &str) -> String {
     let hex: String = session.bytes().map(|b| format!("{b:02x}")).collect();
     format!("00000000-0000-4000-8000-{hex:0>12.12}")

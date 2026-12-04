@@ -254,8 +254,11 @@ login in the browser ssoxy reads, waits until ssoxy finds your session, and asks
 in. When the session ends at the site, the host asks you to sign in again. `serve` runs until you
 stop it, and only programs running as you can connect to it ([SECURITY.md](SECURITY.md#serve)),
 so run the host on the same side of WSL as `serve`: ssoxy refuses a connection from the other side.
-Hosts stay signed in when `serve` restarts. MCPProxy can start `serve` for you
-([docs/mcpproxy.md](docs/mcpproxy.md#a-remote-server-over-http)).
+Hosts stay signed in when `serve` restarts. MCPProxy can connect to `serve`
+([docs/mcpproxy.md](docs/mcpproxy.md#a-remote-server-over-http)), and will start it too once
+[smart-mcp-proxy/mcpproxy-go#2136](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136) is
+released.
+<!-- TODO: say "MCPProxy can start `serve` for you" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 is merged and released, and name that version. -->
 
 `ssoxy-cookies` and `ssoxy-devtools` have `serve`. See
 [ADR 0014](docs/adr/0014-serve-over-http.md).
