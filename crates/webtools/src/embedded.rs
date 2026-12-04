@@ -8,7 +8,9 @@ use serde_json::Value;
 /// The entries of the array at `path` in the first value `pattern` finds in the page's inline
 /// scripts: its first group, or else the whole match. A JS string literal there holds the
 /// value as text; the value starts at its first `{` or `[`, read as [`lenient`] reads it.
-pub fn items(doc: &Document, pattern: &Regex, path: &str) -> Vec<Value> {
+/// `None` when no script holds such an array: the page lacks the data, which is not the same
+/// as an empty list.
+pub fn items(doc: &Document, pattern: &Regex, path: &str) -> Option<Vec<Value>> {
     let (mut cache, mut caps) = (pattern.create_cache(), pattern.create_captures());
     for script in doc.select("script:not([src])").nodes() {
         let text = script.text();
@@ -23,10 +25,10 @@ pub fn items(doc: &Document, pattern: &Regex, path: &str) -> Vec<Value> {
             .as_ref()
             .and_then(|v| crate::sites::lookup(v, path))
         {
-            return all.clone();
+            return Some(all.clone());
         }
     }
-    Vec::new()
+    None
 }
 
 fn value(found: &str) -> Option<Value> {
@@ -116,15 +118,24 @@ mod tests {
         let one = Regex::new(r#"app\.q\(("(?:[^"\\]|\\.)*")\)"#).unwrap();
         let got = items(&doc, &one, "r.list");
         assert_eq!(
-            got,
+            got.unwrap(),
             [
                 serde_json::json!({"t": "A"}),
                 serde_json::json!({"t": null})
             ]
         );
-        // Not there, or not an array there: none.
+        // No script with the data, no such path, or not an array there: no data at all.
         let none = Regex::new("nothing").unwrap();
-        assert!(items(&doc, &none, "r.list").is_empty());
-        assert!(items(&doc, &one, "r").is_empty());
+        assert_eq!(items(&doc, &none, "r.list"), None);
+        assert_eq!(items(&doc, &one, "r.missing"), None);
+        assert_eq!(items(&doc, &one, "r"), None);
+    }
+
+    #[test]
+    fn an_empty_list_is_data() {
+        let payload = serde_json::to_string(r#"0:{"r":{"list":[]}}"#).unwrap();
+        let doc = Document::from(format!("<script>app.q({payload})</script>").as_str());
+        let one = Regex::new(r#"app\.q\(("(?:[^"\\]|\\.)*")\)"#).unwrap();
+        assert_eq!(items(&doc, &one, "r.list"), Some(vec![]));
     }
 }

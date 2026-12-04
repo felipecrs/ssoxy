@@ -545,7 +545,7 @@ impl<B: Acts> Web<B> {
                     let got = list::from_page(action, p, &snap);
                     // A page whose sign-in mark the recipe recognised is the site's own.
                     let found = !got.items.is_empty() || got.signed_in.is_some();
-                    (got, found)
+                    (got, Ok(found))
                 };
                 let own = Some(scope(action));
                 // A store's own sign-in page, off the action's origins (a store that sends
@@ -1818,7 +1818,7 @@ pub(crate) mod tests {
             let u = Url::parse(o).unwrap();
             assert!(!w.session.allows(u.host_str().unwrap()), "{o}");
             let _ = w
-                .visit(&u, Load::default(), Backend::Auto, |_| ((), true))
+                .visit(&u, Load::default(), Backend::Auto, |_| ((), Ok(true)))
                 .await;
         }
         assert_eq!(
@@ -1850,7 +1850,7 @@ pub(crate) mod tests {
         // The same page through `fetch` does not.
         let u = Url::parse("https://www.meliuz.com.br/desconto/cupom-magazine-luiza").unwrap();
         let _ = w
-            .visit(&u, Load::default(), Backend::Auto, |_| ((), true))
+            .visit(&u, Load::default(), Backend::Auto, |_| ((), Ok(true)))
             .await;
         assert_eq!(*w.browser.1.lock().unwrap(), ["www.meliuz.com.br"]);
     }
