@@ -46,15 +46,13 @@ pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
         // foreground if something takes it. Attach mode drives the window in the foreground now,
         // and before each keystroke burst only checks that it still is (see `ScreenOptions::browser`).
         let front = if opts.launch {
-            let c = launch(opts.browser, opts.user_data_dir.as_deref())?;
-            let pid = c.id();
-            child = Some(c);
+            let c = child.insert(launch(opts.browser, opts.user_data_dir.as_deref())?);
             // Let the new window come up before we foreground it.
             std::thread::sleep(Duration::from_millis(1500));
             // enigo types into the foreground window, so bring ours there and confirm it, rather
             // than typing into whatever else had focus (which is why the read timed out on CI).
             Front {
-                hwnd: focus_launched_window(pid, &host, opts.timeout)?,
+                hwnd: focus_launched_window(c, &host, opts.timeout)?,
                 reclaim: true,
             }
         } else {
@@ -302,15 +300,22 @@ pub fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Res
 /// whatever else had focus and the navigation never happens (the read then times out reading the
 /// title). Fails with a clear error if the window cannot be foregrounded, rather than typing into
 /// the void; a headless or locked desktop session (as on a hosted CI runner) is where that happens.
-pub fn focus_launched_window(pid: u32, host: &str, timeout_secs: u64) -> Result<HWND> {
+pub fn focus_launched_window(browser: &mut Child, host: &str, timeout_secs: u64) -> Result<HWND> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     let hwnd = loop {
-        if let Some(h) = find_window_for_pid(pid) {
+        if let Some(h) = find_window_for_pid(browser.id()) {
             break h;
         }
         if Instant::now() >= deadline {
+            // Tells a slow start from a browser that handed the launch to another process.
+            let state = match browser.try_wait() {
+                Ok(Some(status)) => format!("it exited ({status})"),
+                Ok(None) => "it is still running".to_owned(),
+                Err(e) => format!("its state is unknown ({e})"),
+            };
             bail!(
-                "{host}: the launched browser never showed a window to drive within {timeout_secs}s"
+                "{host}: the launched browser never showed a window to drive within \
+                 {timeout_secs}s; {state}"
             );
         }
         std::thread::sleep(POLL);
