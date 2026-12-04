@@ -1002,11 +1002,12 @@ impl<B: Browse> Web<B> {
 
     /// The page at `key` from the cache, or else from `load`, kept for the next read unless
     /// it came back empty. A call that needs a page another is loading gets that load's
-    /// result, an error or an empty page too.
+    /// result, an error or an empty page too. `load` comes boxed: a page's load is several KB,
+    /// and held here by value it made `fetch`'s future 65 KB, past a debug test thread's stack.
     async fn page(
         &self,
         key: PageKey,
-        load: impl Future<Output = Result<Rendered>>,
+        load: Pin<Box<impl Future<Output = Result<Rendered>>>>,
     ) -> Result<Arc<Rendered>> {
         let tx = loop {
             if let Some(r) = lock(&self.pages).get(&key) {
@@ -1047,7 +1048,7 @@ impl<B: Browse> Web<B> {
 
     async fn rendered(&self, url: &Url, extract: Extract) -> Result<Arc<Rendered>> {
         let key = (url.to_string(), Reader::Page(extract));
-        self.page(key, self.render(url, extract)).await
+        self.page(key, Box::pin(self.render(url, extract))).await
     }
 
     async fn render(&self, url: &Url, extract: Extract) -> Result<Rendered> {
@@ -1089,18 +1090,21 @@ impl<B: Browse> Web<B> {
     /// [`Web::rendered`] keeps pages, so the next ten of them need no new load.
     async fn listing(&self, site: &Site, url: &Url, query: &str) -> Result<Arc<Rendered>> {
         let key = (url.to_string(), Reader::Site(site.id.clone()));
-        self.page(key, async {
-            let (items, _, at) = self.read(site, url, query).await?;
-            Ok(Rendered {
-                url: at,
-                doc: markdown::Doc {
-                    title: String::new(),
-                    markdown: String::new(),
-                },
-                products: (Vec::new(), 0),
-                listed: items::hits(items),
-            })
-        })
+        self.page(
+            key,
+            Box::pin(async {
+                let (items, _, at) = self.read(site, url, query).await?;
+                Ok(Rendered {
+                    url: at,
+                    doc: markdown::Doc {
+                        title: String::new(),
+                        markdown: String::new(),
+                    },
+                    products: (Vec::new(), 0),
+                    listed: items::hits(items),
+                })
+            }),
+        )
         .await
     }
 
