@@ -116,11 +116,40 @@ pub fn matches(pattern: &str, host: &str) -> bool {
             .is_some_and(|d| host == d || host.ends_with(&format!(".{d}")))
 }
 
+/// The longest host pattern: a DNS name is at most 253 characters, plus `*.`.
+const PATTERN_MAX: usize = 255;
+
 /// Refuses a host pattern that never matches or matches too much. An exact host is written as a
 /// URL writes it (`www.example.com`, `localhost`, `127.0.0.1`, `[::1]`); `*.example.com` is a
 /// domain and its subdomains, never an IP address or a public suffix (`*.com.br`). An error
 /// shows the entry only escaped, and suggests only what passes.
 pub fn check_pattern(p: &str) -> Result<()> {
+    // Before any parsing: an entry no host can be as long as.
+    if p.len() > PATTERN_MAX {
+        bail!(
+            "a host pattern of {} bytes is longer than any host (at most {PATTERN_MAX})",
+            p.len()
+        );
+    }
+    if let Some((host, port)) = p.rsplit_once(':')
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && pattern(host).is_ok()
+    {
+        bail!("{p:?} has a port: drop it, as in `{host}`");
+    }
+    // As cookie domains are written: never matches a host.
+    if let Some(rest) = p.strip_prefix('.') {
+        let wildcard = format!("*.{rest}");
+        if pattern(&wildcard).is_ok() {
+            bail!("{p:?} is not a host: write `{wildcard}` for the domain and its subdomains");
+        }
+    }
+    pattern(p)
+}
+
+/// [`check_pattern`] without the hints for a port or a leading dot, so it never calls itself.
+fn pattern(p: &str) -> Result<()> {
     let not_host = || {
         anyhow!(
             "{p:?} is not a host (`www.example.com`) or a domain and its subdomains \
@@ -129,13 +158,6 @@ pub fn check_pattern(p: &str) -> Result<()> {
     };
     // `*` belongs only at the start, and every label holds something.
     let labels_ok = |d: &str| !d.contains('*') && !d.split('.').any(str::is_empty);
-    if let Some((host, port)) = p.rsplit_once(':')
-        && !port.is_empty()
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && check_pattern(host).is_ok()
-    {
-        bail!("{p:?} has a port: drop it, as in `{host}`");
-    }
     if let Some(rest) = p.strip_prefix("*.") {
         let Ok(host) = url::Host::parse(rest) else {
             return Err(not_host());
@@ -146,21 +168,15 @@ pub fn check_pattern(p: &str) -> Result<()> {
         if !labels_ok(&domain) {
             return Err(not_host());
         }
-        if domain != rest {
-            bail!("{p:?} is not written as a URL writes it: write `*.{domain}`");
-        }
-        // A public suffix is everyone's sites, not one.
+        // A public suffix is everyone's sites, not one; checked before the spelling, so the
+        // spelling's suggestion passes.
         if psl::suffix_str(&domain) == Some(&domain) {
             bail!("{p:?} is a public suffix: name the site's own domain");
         }
-        return Ok(());
-    }
-    // As cookie domains are written: never matches a host.
-    if let Some(rest) = p.strip_prefix('.') {
-        let wildcard = format!("*.{rest}");
-        if check_pattern(&wildcard).is_ok() {
-            bail!("{p:?} is not a host: write `{wildcard}` for the domain and its subdomains");
+        if domain != rest {
+            bail!("{p:?} is not written as a URL writes it: write `*.{domain}`");
         }
+        return Ok(());
     }
     let Ok(host) = url::Host::parse(p) else {
         return Err(not_host());
@@ -1275,14 +1291,32 @@ pub(crate) mod tests {
     /// Holds no control character and no format character (Cf: bidi overrides, zero-width
     /// joiners and the like), which a terminal would act on or reorder.
     pub(crate) fn shown_safely(text: &str) -> bool {
-        !text.chars().any(|c| {
-            c.is_control()
-                || matches!(c,
-                    '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
-                    | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
-                    | '\u{fff9}'..='\u{fffb}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
-        })
+        !text.chars().any(crate::sites::hidden)
+    }
+
+    #[test]
+    fn a_long_pattern_answers_at_once() {
+        // Colons and leading dots once made the check call itself per colon.
+        let start = std::time::Instant::now();
+        for p in [
+            format!("a{}", ":1".repeat(6000)),
+            format!(".a{}", ":1".repeat(3000)),
+            format!("a{}", ":1".repeat(120)),
+            format!(".a{}", ":1".repeat(120)),
+            format!("*.{}", "a.".repeat(200)),
+        ] {
+            let e = format!("{:#}", check_pattern(&p).unwrap_err());
+            assert!(shown_safely(&e), "{e}");
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        // A host as long as DNS allows still passes.
+        let long = format!("{}.example.com", vec!["a".repeat(63); 3].join("."));
+        check_pattern(&long).unwrap();
+        check_pattern(&format!("*.{long}")).unwrap();
     }
 
     #[test]
@@ -1332,6 +1366,8 @@ pub(crate) mod tests {
             ("10.1", "write `10.0.0.1`"),
             ("999.999.999.999", "is not a host"),
             ("*.com", "is a public suffix"),
+            ("*.COM", "is a public suffix"),
+            ("*.Com.Br", "is a public suffix"),
             ("*.com.br", "is a public suffix"),
             ("*.0.0.1", "wildcard on an IP address"),
             ("*.Example.com", "write `*.example.com`"),
