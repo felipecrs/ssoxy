@@ -51,11 +51,11 @@ jobs:
       # the installed rustc versions: the runner image's own Rust counts too, so a new image misses
       # once, until master saves again.
       #
-      # Not mr-boxington-action's target cache, which also keeps the workspace crates and rustc's
-      # incremental state, and saves a new entry on every push to master: 8.45 GB on Linux with mbx
-      # 2.0, 1.6 GB on macOS, 8.5 GB on Windows with mbx 1.x. On Linux GitHub evicted every other
-      # entry of the repository's 10 GB for it, and restoring it took 3.7 to 5 minutes, so a pull
-      # request ran no faster than with no cache. On macOS it was no faster than this.
+      # Not mr-boxington-action's target cache. It also keeps the workspace crates and rustc's
+      # incremental state, and saves a new entry per OS on every push to master: with action 1.8.1,
+      # 3.7 GB for Windows (a 9.3-minute save step), 2.9 for Linux and 1.1 for macOS. Entries that
+      # carried earlier ones forward reached 8.5 GB, and GitHub kept evicting the repository's
+      # other caches to stay within 10 GB. A pull request built about as fast with either.
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
