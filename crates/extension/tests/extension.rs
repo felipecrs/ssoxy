@@ -280,7 +280,7 @@ fn run_names_the_broken_registration_and_uninstall_cleans_up() {
     assert_eq!(code, Some(70), "{said}");
     assert!(said.contains("host is not installed"), "{said}");
     for browser in ["chrome", "chromium"] {
-        let out = cli(&["install", "--browser", browser]);
+        let out = cli(&["install", "--browser", browser, "--unpacked"]);
         assert!(out.status.success(), "{}", stderr(&out));
     }
     let gone = "registered for chromium starts";
