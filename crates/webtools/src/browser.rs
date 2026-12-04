@@ -1220,7 +1220,7 @@ impl Tab {
         let probe = format!(
             "[document.readyState, document.body?.innerText.length ?? 0, {ready}, \
              {at}({stops}, location.pathname), document.contentType, \
-             (performance.getEntriesByType('navigation')[0]?.responseEnd ?? 0) > 0]"
+             (globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseEnd ?? 0) > 0]"
         );
         let enough = if load.ready.is_some() { 8 } else { 1 };
         let deadline = Instant::now() + LOAD;
