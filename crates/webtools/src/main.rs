@@ -246,7 +246,10 @@ fn catalog(paths: &Paths) -> std::path::PathBuf {
 async fn add(source: &str, force: bool) -> Result<u8> {
     let text = if let Some(url) = source.strip_prefix("https://") {
         let url = format!("https://{url}");
-        let r = reqwest::get(&url)
+        let r = ssoxy_core::upstream::http_client()
+            .build()?
+            .get(&url)
+            .send()
             .await
             .and_then(|r| r.error_for_status())
             .with_context(|| format!("downloading {url}"))?;
