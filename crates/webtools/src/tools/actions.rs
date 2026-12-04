@@ -9,7 +9,7 @@ use crate::actions::guard::{self, Halt, Snapshot};
 use crate::actions::list::{self, Item, Listed};
 use crate::actions::log::{Confirmed, Log};
 use crate::actions::recipe::{Action, List};
-use crate::actions::run::{Outcome, Tab};
+use crate::actions::run::{self, Outcome, Tab};
 use crate::actions::{Acted, CancellationToken, Job};
 use crate::browser::{Gone, Load, Mode, Peek, Scope, Via};
 use crate::page::Page;
@@ -276,10 +276,7 @@ impl<B: Acts> Web<B> {
             host,
             built_in: s.source.is_none(),
             // ssoxy's own profile: the user signs in there with `login`, never in their browser.
-            login: (via == Via::Dedicated).then(|| {
-                let origin = recipe.origins[0].origin().ascii_serialization();
-                format!("ssoxy-webtools login {origin}")
-            }),
+            login: (via == Via::Dedicated).then(|| login(recipe)),
         };
         let mut tab = self.browser.tab(via, scope(recipe)).await?;
         let log = &acting.log;
@@ -551,9 +548,19 @@ impl<B: Acts> Web<B> {
                     (got, found)
                 };
                 let own = Some(scope(action));
+                // A store's own sign-in page, off the action's origins (signed out, IndieGala's
+                // freebies send you to www.indiegala.com/login), as a run's guard judges it.
+                let sign_in_page = |page: &Page| {
+                    let at = Snapshot::new(page.url.clone(), String::new());
+                    !action.allows(&page.url) && guard::check(action, &at) == Some(Halt::SignIn)
+                };
                 // Only a page on the action's origins lists its items, as only one there is acted
                 // on: a redirect elsewhere (read without the session) lists nothing.
                 let on_origins = |(got, page): (Listed, Page)| {
+                    if sign_in_page(&page) {
+                        let login = (backend == Backend::Dedicated).then(|| login(action));
+                        bail!("{}", run::sign_in(&site.name, &page.url, login.as_deref()));
+                    }
                     ensure!(
                         action.allows(&page.url),
                         "the list page moved to {}, off this action's sites, so nothing was listed",
@@ -561,13 +568,14 @@ impl<B: Acts> Web<B> {
                     );
                     Ok(got)
                 };
-                let got = on_origins(
-                    self.visit_as(&url, load.clone(), backend, &read, own.clone())
-                        .await?,
-                )?;
+                let first = self
+                    .visit_as(&url, load.clone(), backend, &read, own.clone())
+                    .await?;
                 // Signed out in ssoxy's own profile: copy the origins' session from the user's
                 // browser, as a sign-in wall does for any page, and read once more.
-                if backend == Backend::Dedicated && got.signed_in == Some(false) {
+                if backend == Backend::Dedicated
+                    && (first.0.signed_in == Some(false) || sign_in_page(&first.1))
+                {
                     let mut seeded = false;
                     for o in &action.origins {
                         seeded |= self.seed(o).await;
@@ -576,7 +584,7 @@ impl<B: Acts> Web<B> {
                         return on_origins(self.visit_as(&url, load, backend, &read, own).await?);
                     }
                 }
-                Ok(got)
+                on_origins(first)
             }
         }
     }
@@ -603,6 +611,12 @@ impl Unanswered {
             left: false,
         }
     }
+}
+
+/// The command that signs the user in to `recipe`'s first origin in ssoxy's own profile.
+fn login(recipe: &Action) -> String {
+    let origin = recipe.origins[0].origin().ascii_serialization();
+    format!("ssoxy-webtools login {origin}")
 }
 
 /// The ids once each, in their order: an agent that names one twice gets it run once.
@@ -883,6 +897,40 @@ pub(crate) mod tests {
         .unwrap();
         let fake = Fake(html, Default::default(), Default::default());
         Web::new(Arc::new(fake), Mode::Auto, sites, Memory::default(), &[])
+    }
+
+    /// Signed out, IndieGala's freebies send you to www.indiegala.com/login, off the action's
+    /// origins: the list and the run say to sign in, as a run's guard would, never that the page
+    /// moved. In ssoxy's own profile they name the command that signs in there.
+    #[tokio::test]
+    async fn a_list_page_that_sends_you_to_sign_in_says_so() {
+        let none = BTreeMap::new();
+        for (mode, how) in [
+            (Mode::Running, "sign in to IndieGala in your browser"),
+            (
+                Mode::Dedicated,
+                "run `ssoxy-webtools login https://freebies.indiegala.com`",
+            ),
+        ] {
+            let w = Web::new(
+                Arc::new(Moves("https://www.indiegala.com/login")),
+                mode,
+                Sites::built_in().unwrap(),
+                Memory::default(),
+                &[],
+            );
+            let got = w.list_actions("indiegala", None, &none).await.unwrap();
+            let error = got.actions[0].error.as_deref().unwrap_or_default();
+            assert!(
+                error.starts_with("IndieGala wants you to sign in") && error.contains(how),
+                "{mode:?}: {error}"
+            );
+            let e = w
+                .plan_action("indiegala", "claim_free_games", &none, &[])
+                .await
+                .unwrap_err();
+            assert!(format!("{e:#}").contains(how), "{e:#}");
+        }
     }
 
     pub(crate) fn web(fixture: &str, mode: Mode) -> Web<Fake> {
