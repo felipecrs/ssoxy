@@ -168,10 +168,47 @@ fn a_page_title_stays_one_line() {
     let in_form = form["properties"]["item_0"]["title"].as_str().unwrap();
     assert_eq!(in_form, title);
     assert!(dialog.contains(title.as_str()), "{dialog}");
+    assert!(dialog.starts_with("ssoxy will do this"), "{dialog}");
     for line in dialog.lines() {
         assert!(crate::browser::tests::shown_safely(line), "{line:?}");
         assert!(!line.starts_with("ssoxy:"), "{dialog}");
     }
+}
+
+/// A list that goes on and on reads as at most [`list::MAX_ITEMS`] items.
+#[test]
+fn a_list_read_has_a_cap() {
+    let a = claim("epic");
+    let Some(List::Json(l)) = &a.list else {
+        panic!("epic lists from its JSON")
+    };
+    let mut body: serde_json::Value =
+        serde_json::from_str(&fixture("epic-promotions.json")).unwrap();
+    let rows = body.pointer_mut(&l.each).unwrap().as_array_mut().unwrap();
+    let free = rows
+        .iter()
+        .find(|r| r["title"] == "Strange Antiquities")
+        .unwrap()
+        .clone();
+    *rows = vec![free; 200];
+    let got = list::from_json(l, &body, "2026-12-04T05:00:00Z".parse().unwrap());
+    assert_eq!(got.items.len(), list::MAX_ITEMS);
+
+    // A page of 200 rows, each its own item.
+    let shop = parse(
+        "shop",
+        r##"{"name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+            "list": {"page": {"url": "https://shop.test/", "each": "li",
+                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"}}},
+            "steps": [{"goto": "{url}"}, {"expect": {"shown": "p"}}]}}}"##,
+    )
+    .unwrap();
+    let html: String = (0..200)
+        .map(|n| format!("<li><a href='/g/{n}'>Game {n}</a></li>"))
+        .collect();
+    let got = listed(&shop.actions["claim"], "https://shop.test/", &html);
+    assert_eq!(got.items.len(), list::MAX_ITEMS);
 }
 
 #[test]

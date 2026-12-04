@@ -1,6 +1,6 @@
 //! The read-only half of an action: what it could be done to right now, from a rendered page or
 //! a public JSON endpoint, with each item's state as the recipe defines it.
-use crate::actions::guard::{Snapshot, matches};
+use crate::actions::guard::{self, Snapshot, matches};
 use crate::actions::recipe::{Action, Cond, Field, JsonList, List, PageList, fill, fill_url};
 use anyhow::Result;
 use dom_query::{Document, NodeRef, Selection};
@@ -92,6 +92,9 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
         {
             items.push(item);
         }
+        if items.len() == MAX_ITEMS {
+            break;
+        }
     }
     Listed {
         items,
@@ -139,6 +142,7 @@ pub fn from_json(list: &JsonList, body: &Value, now: Timestamp) -> Listed {
                 .map_or(OPEN, |(s, _)| s.as_str());
             item(fields, state)
         })
+        .take(MAX_ITEMS)
         .collect();
     Listed {
         items,
@@ -146,15 +150,19 @@ pub fn from_json(list: &JsonList, body: &Value, now: Timestamp) -> Listed {
     }
 }
 
+/// The most items a list read returns. The built-in lists hold up to 11 (Luna's).
+pub const MAX_ITEMS: usize = 50;
+
 fn item(fields: BTreeMap<String, String>, state: &str) -> Option<Item> {
-    let shown = |k: &str| fields.get(k).map(|v| one_line(v));
-    let id = shown("id")?;
+    // One short line each: they reach the confirmation, the agent, the log and notifications.
+    let shown = |k: &str, max| fields.get(k).map(|v| guard::quote(v, max));
+    let id = shown("id", 200)?;
     // The id is often the url: saying it twice costs the agent tokens.
-    let url = shown("url").filter(|u| *u != id);
+    let url = shown("url", 200).filter(|u| *u != id);
     Some(Item {
-        title: shown("title")?,
-        until: shown("until"),
-        notes: shown("notes"),
+        title: shown("title", 120)?,
+        until: shown("until", 60),
+        notes: shown("notes", 400),
         id,
         url,
         state: state.to_owned(),
@@ -165,16 +173,28 @@ fn item(fields: BTreeMap<String, String>, state: &str) -> Option<Item> {
 /// Text from a page as one plain line, as the agent and the user's confirmation show it:
 /// control characters and line breaks become spaces, and format characters (bidi controls,
 /// zero-width ones) go, so it can neither read otherwise than it is nor fake a line of its own.
+/// Characters that draw as blanks (the braille blank, the Hangul fillers) count as spaces, so
+/// no run of them can push text onto what looks like a line of its own.
 pub fn one_line(s: &str) -> String {
     static FORMAT: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\p{Cf}").expect("a valid regex"));
     let spaced: String = (FORMAT.replace_all(s, "").chars())
-        .map(
-            |c| match c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+        .map(|c| {
+            match c.is_control()
+                || matches!(
+                    c,
+                    '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{2800}'
+                        | '\u{3164}'
+                        | '\u{115f}'
+                        | '\u{1160}'
+                        | '\u{ffa0}'
+                ) {
                 true => ' ',
                 false => c,
-            },
-        )
+            }
+        })
         .collect();
     squash(&spaced)
 }
@@ -248,6 +268,29 @@ fn holds(c: &Cond, row: &Value, now: Timestamp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Blank-drawing characters are spaces, and each field has its cap.
+    #[test]
+    fn what_a_page_says_is_short_and_has_no_blanks() {
+        let pad = "\u{2800}\u{3164}\u{115f}\u{1160}\u{ffa0}".repeat(40);
+        assert_eq!(one_line(&format!("a{pad}b")), "a b");
+        let long = "x".repeat(5000);
+        let fields: BTreeMap<String, String> = ["id", "title", "url", "until", "notes"]
+            .into_iter()
+            .map(|k| (k.to_owned(), format!("{k}{long}")))
+            .collect();
+        let i = item(fields, OPEN).unwrap();
+        let caps = [
+            (i.id, 200),
+            (i.title, 120),
+            (i.url.unwrap(), 200),
+            (i.until.unwrap(), 60),
+            (i.notes.unwrap(), 400),
+        ];
+        for (shown, max) in caps {
+            assert_eq!(shown.chars().count(), max, "{shown}");
+        }
+    }
 
     /// Every field the agent or the user reads comes out as one plain line.
     #[test]

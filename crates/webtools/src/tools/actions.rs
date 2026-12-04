@@ -297,7 +297,13 @@ impl<B: Acts> Web<B> {
                         results.get_mut(i).map(|r| &mut r.outcome)
                     {
                         match why {
-                            Some(why) => *said = format!("{said} {why}"),
+                            // The cap `run` keeps, on the two together.
+                            Some(why) => {
+                                *said = guard::quote(
+                                    &format!("{said} {why}"),
+                                    crate::actions::run::SAID,
+                                );
+                            }
                             None => ssoxy_core::notify::tell("needs you", said),
                         }
                     }
@@ -1367,6 +1373,56 @@ pub(crate) mod tests {
         };
         let (outcome, _) = save(b, shop(false)).await;
         assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+    }
+
+    /// The user signs in, then the page pushes a 100,000-character path off the origins: the
+    /// item's answer stays within an outcome's cap, with ssoxy's words in it whole.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_address_after_a_wait_stays_short() {
+        let far: &'static str =
+            Box::leak(format!("https://other.test/{}", "a".repeat(100_000)).into_boxed_str());
+        let b = SignsIn {
+            wanders: Some(far),
+            ..SignsIn::default()
+        };
+        let (outcome, _) = save(b, shop(false)).await;
+        match outcome {
+            Outcome::NeedsYou { why, url } => {
+                assert!(
+                    why.chars().count() <= crate::actions::run::SAID,
+                    "{}",
+                    why.len()
+                );
+                assert!(why.contains("left it to you and did nothing more"), "{why}");
+                assert!(url.chars().count() <= 200, "{}", url.len());
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // A recipe's `needs_you` at its longest, and the same wander: together they pass the
+        // cap, and are held to it.
+        let why = format!("{}.", "W".repeat(299));
+        let sites = Sites::parse(&format!(
+            r##"{{"sites": [{{"id": "shop", "name": "Shop", "actions": {{"save": {{
+            "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
+            "needs_you": [{{"css": "#login", "why": "{why}"}}],
+            "steps": [{{"goto": "https://shop.test/"}}, {{"click": "#go"}},
+                {{"expect": {{"shown": "#ok"}}}}]
+            }}}}}}]}}"##
+        ))
+        .unwrap();
+        let b = SignsIn {
+            wanders: Some(far),
+            ..SignsIn::default()
+        };
+        match save(b, sites).await.0 {
+            Outcome::NeedsYou { why: said, .. } => {
+                assert!(said.starts_with(&why), "{said}");
+                let n = said.chars().count();
+                assert!(n <= crate::actions::run::SAID, "{n}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// A look that only a captcha's script marks, off the action's origins: never read there.

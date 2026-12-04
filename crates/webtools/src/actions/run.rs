@@ -75,7 +75,7 @@ pub enum Outcome {
 }
 
 /// The most an outcome's text says, quoted page text included.
-const SAID: usize = 600;
+pub(crate) const SAID: usize = 600;
 
 /// Runs the job's steps on `item`. `acting` is told each page load and click before it happens,
 /// and an error from it stops the item there.

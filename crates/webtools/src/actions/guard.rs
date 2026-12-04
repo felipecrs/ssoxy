@@ -129,12 +129,16 @@ pub fn quote(text: &str, max: usize) -> String {
     }
 }
 
-/// A URL without its query and fragment, which carry tokens that mean nothing to the user.
+/// The most of a URL a message shows: a page can push a path up to Chrome's 2 MB limit.
+const URL_SHOWN: usize = 200;
+
+/// A URL without its query and fragment, which carry tokens that mean nothing to the user, and
+/// cut at [`URL_SHOWN`] characters, so ssoxy's own words around it still fit an outcome.
 pub fn short(url: &Url) -> String {
     let mut u = url.clone();
     u.set_query(None);
     u.set_fragment(None);
-    u.to_string()
+    quote(u.as_str(), URL_SHOWN)
 }
 
 /// A captcha or bot check on the page: the challenge's frame or widget, not a script that a site
@@ -407,6 +411,18 @@ fn has_text(text: &str, want: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page that pushed a 100,000-character path: the message names it cut, and ssoxy's
+    /// own instruction after it is whole.
+    #[test]
+    fn a_long_address_is_cut() {
+        let url = Url::parse(&format!("https://shop.test/{}", "a".repeat(100_000))).unwrap();
+        let at = short(&url);
+        assert!(at.chars().count() <= URL_SHOWN && at.ends_with('…'), "{at}");
+        let m = Halt::SignIn.message("Shop", &url);
+        assert!(m.chars().count() < 600, "{}", m.len());
+        assert!(m.ends_with("then run the action again."), "{m}");
+    }
 
     /// What a page puts in a stop's message: a purchase button's text, a `zero` total, the id
     /// of an element on top. It reaches the agent and the terminal as one short plain line.

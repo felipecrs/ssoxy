@@ -404,7 +404,8 @@ async fn confirm_here(
     // Only a person at a terminal answers here: piped input could be an agent's.
     if std::io::stdin().is_terminal() {
         let (heading, text) = ssoxy_webtools::actions::confirm::dialog(plan);
-        eprint!("{heading}\n\n{text}\n\nType yes to go ahead: ");
+        let shown = printable(&format!("{heading}\n\n{text}"));
+        eprint!("{shown}\n\nType yes to go ahead: ");
         std::io::stderr().flush()?;
         let mut line = String::new();
         std::io::stdin().lock().read_line(&mut line)?;

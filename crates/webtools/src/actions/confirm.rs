@@ -139,7 +139,8 @@ pub fn dialog(plan: &Plan) -> (String, String) {
             None => format!("• {}", i.title),
         })
         .collect();
-    let text = format!("{}\n\n{}", list.join("\n"), message(plan));
+    // ssoxy's own lines first, then what the site listed.
+    let text = format!("{}\n\n{}", message(plan), list.join("\n"));
     (format!("Let your agent act on {}?", plan.name), text)
 }
 

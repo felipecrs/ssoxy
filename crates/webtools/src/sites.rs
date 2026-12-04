@@ -1296,7 +1296,7 @@ mod tests {
                 "Sh\u{200b}op",
                 "Save".into(),
                 "Saves.".into(),
-                "`name` must be one line",
+                "`name` has a control or invisible character",
             ),
         ];
         for (name, title, effect, why) in refused {
