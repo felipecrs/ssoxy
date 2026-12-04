@@ -312,7 +312,7 @@ value wins.
 | `select` | CSS selector; every match is tried in order. |
 | `closest` | Move up to the nearest ancestor matching this first. |
 | `attr` | Read this attribute instead of the text. |
-| `matches` | A regular expression the value must match; its first group, if any, is the value. A site file holds at most 64, each with at most 4 groups and compiling to at most 256 KiB; ASCII classes such as `(?-u:\w)` are far smaller than Unicode `\w`. |
+| `matches` | A regular expression the value must match; its first group, if any, is the value. A site file holds at most 64, each with at most 4 groups and compiling to at most 256 KiB (a file of the largest takes about 25 MB); ASCII classes such as `(?-u:\w)` are far smaller than Unicode `\w`. |
 | `template` | Build the value: `{@attr}` an attribute, `{query}` the query, `{selector}` that element's text. |
 | `path` | A path into a JSON item. |
 | `words`, `leaves` | Join separate elements' text with spaces; only elements with no children. |
