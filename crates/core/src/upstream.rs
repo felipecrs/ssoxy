@@ -99,6 +99,12 @@ pub trait Upstream: Send + Sync + 'static {
     fn reread(&self) -> impl Future<Output = Refresh> + Send {
         async { Refresh::Renewed }
     }
+
+    /// The least time between two reads of the session ([`CookieSource::reread_after`]): more than
+    /// [`REREAD_AFTER`] where a read costs the user something.
+    fn reread_after(&self) -> Duration {
+        REREAD_AFTER
+    }
 }
 
 /// What [`Upstream::refresh`] found, which decides what the proxy does about an expired session.
@@ -306,6 +312,10 @@ impl Upstream for CookieReplayUpstream {
     async fn reread(&self) -> Refresh {
         let last = Arc::clone(&self.last_refresh).lock_owned().await;
         self.read(last, true).await
+    }
+
+    fn reread_after(&self) -> Duration {
+        self.source.reread_after()
     }
 }
 

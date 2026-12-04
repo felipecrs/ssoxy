@@ -31,9 +31,9 @@ written need ssoxy 0.5.0 or later.
 
    The tray starts mcpproxy when you sign in to Windows, usually before your browser. The server
    starts anyway, and its tool calls fail with `could not reach the ssoxy browser extension` until
-   you start the browser. The next call after that works, with no restart. An `mcp` server fails
-   to start instead, as when it starts logged out, and connects at mcpproxy's next retry once the
-   browser is up (see [Logging in and expiry](#logging-in-and-expiry)).
+   you start the browser. The next call after that works, with no restart. An `mcp` server starts
+   with no tools instead, as when it starts logged out, and lists them once the browser is up (see
+   [Logging in and expiry](#logging-in-and-expiry)).
 
 2. Check that mcpproxy can find the command, as described in
    [Finding the command](#finding-the-command).
@@ -97,7 +97,12 @@ written need ssoxy 0.5.0 or later.
 
    For a [remote MCP server](../README.md#remote-mcp-servers), the arguments are
    `["mcp", "https://app.example.org/mcp", "--browser", "chrome"]`; leave out `--browser chrome`
-   for `ssoxy-extension`.
+   for `ssoxy-extension`. Once mcpproxy handles sign-in requests
+   ([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)),
+   add `"client_features": ["elicitation"]` to its entry, so that mcpproxy shows ssoxy's sign-in
+   page itself (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)).
+
+   <!-- TODO: drop "Once mcpproxy handles sign-in requests" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134 is merged and released, and name that version. -->
 
 4. Approve the server. mcpproxy quarantines a server it first finds in the config file
    ([Security quarantine](https://docs.mcpproxy.app/features/security-quarantine/)).
@@ -175,13 +180,12 @@ What you see depends on how ssoxy runs the server. Times are from the lab, on Li
 | | `run` (ssoxy in front of a local server) | `mcp` (ssoxy in front of a remote server) |
 | --- | --- | --- |
 | Start, logged in | Ready about 1 second after mcpproxy starts. | Ready in under a second, with its tools listed by 3 seconds. |
-| Start, logged out | Ready, with all its tools. ssoxy opens the login page and a dialog that asks you to sign in, then click Continue, or notifies you where no dialog can show. Calls answer that you must log in. | mcpproxy marks it failed, with ssoxy's "log in" message as the error, and retries 30 seconds later, then at growing waits up to about 5 minutes apart. ssoxy opens the login page and notifies you, at most once a minute. |
-| Session expires while running | Stays ready. Calls answer, within 0.05 seconds, that the session expired and where to log in. | Stays ready. Calls fail with the same message. |
-| After you log in | The next call works, with no restart. | Once started, the next call works. If it started logged out, it connects at mcpproxy's next retry. |
+| Start, logged out | Ready, with all its tools. ssoxy opens the login page and a dialog that asks you to sign in, then click Continue, or notifies you where no dialog can show. Calls answer that you must log in. | Ready, with no tools until you sign in. ssoxy opens the login page and a dialog, or notifies you, as for `run`, and mcpproxy can show its own sign-in page too (see [Signing in from mcpproxy](#signing-in-from-mcpproxy)). |
+| Session expires while running | Stays ready. Calls answer, within 0.05 seconds, that the session expired and where to log in. | Stays ready. Calls fail with a message that says where to sign in. |
+| After you log in | The next call works, with no restart. | The next call works. If it started logged out, its tools are listed within a few seconds, or up to about 30 seconds when you sign in minutes later: ssoxy tells mcpproxy that they changed. |
 
 Where ssoxy can show a dialog, it asks you to sign in there, and Continue reads your session at
-once. An `mcp` server that starts logged out notifies you instead: mcpproxy stops it as soon as its
-start fails, which would close the dialog as it opens.
+once.
 
 With `ssoxy-cookies`, Chrome writes a new cookie to disk about 30 seconds after you log in, and
 ssoxy reads it from disk, so calls keep answering "log in" for those 30 seconds (see
@@ -189,13 +193,15 @@ ssoxy reads it from disk, so calls keep answering "log in" for those 30 seconds 
 `ssoxy-extension` reads the browser's cookies as they are, so the next call works once you've
 logged in.
 
-- mcpproxy retries a server that failed to start with growing waits, up to about 5 minutes apart.
-  An `mcp` server that started logged out can take that long to connect after you log in (it took
-  38 seconds in the lab). Restart it to connect right away.
+- An `mcp` server that starts logged out answers mcpproxy's `initialize` itself, so its start
+  doesn't fail. Once you've signed in, ssoxy starts the remote server's session and tells mcpproxy
+  that the tools changed. In a Windows lab, they were listed 1.5 seconds after the sign-in. Before,
+  the start failed, and the server connected only at mcpproxy's next retry: 38 seconds later in the
+  lab, and up to about 5 minutes.
 - mcpproxy pings each server every 30 seconds. The `mcp` server answers the ping itself, so a
   server nobody uses doesn't read your session or open the login page. mcpproxy also retries a
-  failed tool listing every 30 seconds: if you're logged out before it has listed a server's tools,
-  ssoxy reopens the login page and notifies you about once a minute until you log in.
+  failed tool listing every 30 seconds. An `mcp` server that started logged out answers those
+  itself until you've signed in, so they don't reopen the login page.
 - On macOS, `ssoxy-cookies` reads the browser's cookie key from the Keychain, and macOS asks you
   to allow it ([macOS Keychain prompts](../SECURITY.md#macos-keychain-prompts)). The prompt also
   comes up when mcpproxy starts the server in the background, as it does to list the tools of a
@@ -208,6 +214,29 @@ logged in.
   With `ssoxy-extension` the browser is already running, so the page opens as a tab and stays.
 - When several ssoxy servers find the session missing at once, you get one login page and one
   notification.
+
+## Signing in from mcpproxy
+
+<!-- TODO: drop "Once mcpproxy handles…" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134 is merged and released, and name that version. -->
+
+An `mcp` server that needs you to sign in tells mcpproxy so, with a link to a sign-in page that
+ssoxy serves on `127.0.0.1`. The page opens the site's login in the browser ssoxy reads, with the
+method's steps, and says when ssoxy has your session. Once mcpproxy handles these requests
+([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)), it
+shows the server as "Sign-in required", and its Sign in action opens that page. The server is
+connected again, tools included, about 5 seconds after you sign in. ssoxy checks for your session
+less often the longer it waits, at most every 30 seconds, so a sign-in minutes later can take up to
+about 30 seconds to show.
+
+With `"client_features": ["elicitation"]` in the server's entry, mcpproxy also tells ssoxy that it
+shows such pages, and ssoxy opens no login page, dialog or notification for that server's tool
+calls. At start and for a tool listing, ssoxy still asks you itself, since other hosts, such as
+Claude Code, don't show a refused listing. mcpproxy lists the tools again right after a refused
+call, so either way you get both: mcpproxy's "Sign-in required" and ssoxy's own prompt. Both lead
+to the same sign-in.
+
+A tool call made while you're signed out fails with `URL elicitation required` in mcpproxy's
+answer to your agent, which doesn't name the page; sign in from mcpproxy, then call again.
 
 ## A remote server over HTTP
 

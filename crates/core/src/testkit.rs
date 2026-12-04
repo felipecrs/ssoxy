@@ -530,8 +530,9 @@ async fn serve(
 ///
 /// [`FakeMcp::log`] records what it saw: `initialize s1`, `refused initialize`, `GET s1`,
 /// `resumed s1`, `DELETE s2`, `404 s1`, `early s1`, `notified <method>`, `answered <id>`,
-/// `listed tools`, `started wait`, `closed wait`, and `stray <method>` for a 2025-11-25 POST
-/// without the session or version.
+/// `listed tools`, `started wait`, `closed wait`, `stray <method>` for a 2025-11-25 POST
+/// without the session or version, and `got ssoxy-sign-in` for a request carrying ssoxy's own
+/// header, which the proxy must keep from the site.
 pub struct FakeMcp {
     pub port: u16,
     state: McpShared,
@@ -555,6 +556,8 @@ struct McpState {
     /// How many new sessions to refuse, and whether the next one is slow (`forget`).
     refuse: u64,
     slow: bool,
+    /// Every request gets a 401, as from a site that ended the browser's session.
+    out: bool,
 }
 
 impl FakeMcp {
@@ -564,6 +567,16 @@ impl FakeMcp {
 
     pub fn log(&self) -> Vec<String> {
         self.state.lock().unwrap().log.clone()
+    }
+
+    /// Refuse the next `n` new sessions with a 503.
+    pub fn refuse(&self, n: u64) {
+        self.state.lock().unwrap().refuse = n;
+    }
+
+    /// Answer every request 401 while `out` is set, as a site that ended the session does.
+    pub fn sign_out(&self, out: bool) {
+        self.state.lock().unwrap().out = out;
     }
 }
 
@@ -676,6 +689,9 @@ async fn mcp(
 ) -> Result<Response<McpBody>, std::convert::Infallible> {
     use serde_json::{Value, json};
     let log = |line: String| state.lock().unwrap().log.push(line);
+    if req.headers().contains_key("ssoxy-sign-in") {
+        log("got ssoxy-sign-in".into());
+    }
     let path = req.uri().path().to_owned();
     if !matches!(
         path.as_str(),
@@ -686,7 +702,9 @@ async fn mcp(
     if path == "/flaky/mcp" && !std::mem::replace(&mut state.lock().unwrap().flaky, true) {
         return Ok(reply(401, "text/plain", "log in"));
     }
-    if !h(&req, header::COOKIE).contains(&format!("sid={SESSION_VALUE}")) {
+    if state.lock().unwrap().out
+        || !h(&req, header::COOKIE).contains(&format!("sid={SESSION_VALUE}"))
+    {
         return Ok(reply(401, "text/plain", "log in"));
     }
     let headers = req.headers().clone();

@@ -103,17 +103,6 @@ pub async fn run_signed_out<U: Upstream>(
     ensure_target_reachable(&args)?;
     eprintln!("ssoxy: {why:#}. {MEANWHILE}");
     let notice = signed_out_notice(&why, &args);
-    // Not for `mcp`, as in run_with_cookie_source: open the login page and notify instead.
-    if args.bridge {
-        let login_url = args.login_url.as_ref().unwrap_or(&args.target);
-        let dir = args.state_dir.as_deref();
-        if login::open_once(&args.target, dir, args.no_open, || {
-            upstream.open_login(login_url)
-        }) {
-            notify::desktop("needs you to log in", &notice);
-        }
-        return serve(args, upstream, None).await;
-    }
     serve(args, upstream, Some(notice)).await
 }
 
@@ -193,14 +182,9 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
                 }
                 found.cookies
             }
-            // Not for `mcp`: a host fails the bridge's `initialize` at once and stops ssoxy, so
-            // the dialog would close as it opens.
-            Err(e)
-                if e.is::<NoCookies>()
-                    && source.start_logged_out()
-                    && ask::available()
-                    && !args.bridge =>
-            {
+            // For `mcp` too: its bridge answers the host's `initialize` itself while signed out
+            // (ADR 0014), so the host doesn't stop ssoxy, and the dialog with it.
+            Err(e) if e.is::<NoCookies>() && source.start_logged_out() && ask::available() => {
                 eprintln!("ssoxy: {e:#}. {MEANWHILE}");
                 sign_in = Some(signed_out_notice(&e, &args));
                 Vec::new()
