@@ -175,32 +175,47 @@ fn load(via: Via, isolated: bool, scope: &[&str]) -> Load {
     }
 }
 
-/// Closes the tab at `path` in the browser behind `cdp`, as the user would, once it is there.
+/// The page targets of the browser behind `cdp`.
+async fn pages(cdp: &ssoxy_cdp::mux::Mux) -> Vec<serde_json::Value> {
+    let targets = cdp
+        .call(
+            "Target.getTargets",
+            serde_json::json!({}),
+            None,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    let all = targets["targetInfos"].as_array().unwrap().iter();
+    all.filter(|t| t["type"] == "page").cloned().collect()
+}
+
+/// Closes the tab at `path` in the browser behind `cdp`, as the user would, once it is there,
+/// and returns once the browser no longer lists it.
 async fn close_tab(cdp: &ssoxy_cdp::mux::Mux, path: &str) {
     let start = Instant::now();
-    loop {
+    let id = loop {
         assert!(start.elapsed() < Duration::from_secs(30), "no {path} tab");
-        let targets = cdp
-            .call(
-                "Target.getTargets",
-                serde_json::json!({}),
-                None,
-                Duration::from_secs(5),
-            )
-            .await
-            .unwrap();
-        let tab =
-            targets["targetInfos"].as_array().unwrap().iter().find(|t| {
-                t["type"] == "page" && t["url"].as_str().unwrap_or_default().contains(path)
-            });
+        let tab = pages(cdp).await.into_iter().find(|t| {
+            let url = t["url"].as_str().unwrap_or_default();
+            url.contains(path)
+        });
         if let Some(t) = tab {
-            let close = serde_json::json!({ "targetId": t["targetId"] });
-            cdp.call("Target.closeTarget", close, None, Duration::from_secs(5))
-                .await
-                .unwrap();
-            return;
+            break t["targetId"].clone();
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let close = serde_json::json!({ "targetId": id });
+    cdp.call("Target.closeTarget", close, None, Duration::from_secs(5))
+        .await
+        .unwrap();
+    // Chrome answers once the close starts: until the tab is gone, it can still be activated.
+    while pages(cdp).await.iter().any(|t| t["targetId"] == id) {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{path} tab stays"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 

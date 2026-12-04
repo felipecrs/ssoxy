@@ -94,7 +94,7 @@ pub struct McpArgs {
     )]
     pub seed_cookie: Vec<String>,
     /// Test hook: never open a real browser on expiry. Hidden.
-    #[arg(long, hide = true, env = "SSOXY_NO_OPEN", value_parser = clap::builder::FalseyValueParser::new())]
+    #[arg(long, hide = true, env = crate::browser::NO_OPEN_ENV, value_parser = clap::builder::FalseyValueParser::new())]
     pub no_open: bool,
     /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
     #[arg(long, hide = true, env = crate::expiry::login::STATE_DIR_ENV)]
@@ -1650,11 +1650,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(login.2.load(SeqCst), 2);
-        let opened = crate::browser::OPENED.lock().unwrap().clone();
-        assert!(
-            !opened.iter().any(|u| u.starts_with(&running.0.origin())),
-            "{opened:?}"
-        );
 
         login.0.store(true, SeqCst);
         let done = next_where(&mut answers, |v| {

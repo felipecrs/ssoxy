@@ -11,16 +11,16 @@ use url::Url;
 fn the_login_page_opens_in_the_named_browser() {
     let dir = tempfile::tempdir().unwrap();
     let opened = dir.path().join("opened.txt");
-    // A "browser" that writes down what it was asked to open.
+    // A "browser" that writes down each page it was asked to open.
     let browser = if cfg!(windows) {
         let path = dir.path().join("browser.cmd");
-        std::fs::write(&path, "@echo %*> \"%~dp0opened.txt\"\r\n").unwrap();
+        std::fs::write(&path, "@echo %*>> \"%~dp0opened.txt\"\r\n").unwrap();
         path
     } else {
         let path = dir.path().join("browser.sh");
         std::fs::write(
             &path,
-            "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/opened.txt\"\n",
+            "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/opened.txt\"\n",
         )
         .unwrap();
         #[cfg(unix)]
@@ -30,19 +30,22 @@ fn the_login_page_opens_in_the_named_browser() {
         }
         path
     };
-    // SAFETY: the only test in this binary, so no other thread reads the environment.
-    unsafe {
-        std::env::set_var(ssoxy_core::browser::BROWSER_PATH_ENV, &browser);
-        // Opening is what this test checks, in a stand-in browser.
-        std::env::remove_var(ssoxy_core::browser::NO_OPEN_ENV);
-    }
-
-    let login = Url::parse("https://app.test/login?next=%2F").unwrap();
     let source = RookieSource::new(SourceArgs {
         target: Url::parse("https://app.test/").unwrap(),
         browser: BrowserKind::Chrome.into(),
         profile: None,
     });
+    // SAFETY: the only test in this binary, so no other thread reads the environment.
+    unsafe {
+        std::env::set_var(ssoxy_core::browser::BROWSER_PATH_ENV, &browser);
+        // Asked to open nothing, ssoxy does not start the browser.
+        std::env::set_var(ssoxy_core::browser::NO_OPEN_ENV, "1");
+    }
+    source.open_login(&Url::parse("https://app.test/held").unwrap());
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(ssoxy_core::browser::NO_OPEN_ENV) };
+
+    let login = Url::parse("https://app.test/login?next=%2F").unwrap();
     source.open_login(&login);
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -58,5 +61,9 @@ fn the_login_page_opens_in_the_named_browser() {
         );
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert!(got.contains("https://app.test/login"), "opened: {got:?}");
+    // The held page would have started its browser first. On Windows each URL comes quoted.
+    assert!(
+        got.contains("https://app.test/login") && !got.contains("/held"),
+        "opened: {got:?}"
+    );
 }
