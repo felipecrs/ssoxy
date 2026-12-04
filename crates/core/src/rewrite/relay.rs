@@ -711,8 +711,24 @@ mod pty {
         }
     }
 
-    /// The modes of the user's terminal, ssoxy's stdin, before ssoxy made it raw, while it is.
-    static SAVED: Mutex<Option<libc::termios>> = Mutex::new(None);
+    /// What ssoxy did to the user's terminal, its stdin. The keys' thread and the rest of ssoxy
+    /// change it in turn, under this lock.
+    enum Terminal {
+        /// Nothing, or put it back.
+        Untouched,
+        /// Made it raw: its modes before.
+        Raw(libc::termios),
+        /// Put it back to stop, until ssoxy continues: [`raw`] leaves it alone meanwhile.
+        Stopping,
+        /// Put it back for good, as ssoxy ends: [`raw`] leaves it alone from then on.
+        Done,
+    }
+
+    static TERMINAL: Mutex<Terminal> = Mutex::new(Terminal::Untouched);
+
+    fn terminal() -> std::sync::MutexGuard<'static, Terminal> {
+        TERMINAL.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// Whether ssoxy's job is the one in front of its terminal, stdin: only that job may read the
     /// keys and set the terminal's modes, and one in the background, or in a process group of its
@@ -722,9 +738,10 @@ mod pty {
         unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) == libc::getpgrp() }
     }
 
-    /// Makes the user's terminal raw, unless it is already: every key reaches the command's
-    /// pseudo-terminal as typed, and the bytes its output processing made reach the terminal as
-    /// they are.
+    /// Makes the user's terminal raw: every key reaches the command's pseudo-terminal as typed,
+    /// and the bytes its output processing made reach the terminal as they are. Again when it is
+    /// already, since a shell puts back its own modes when something else stops ssoxy, such as a
+    /// SIGSTOP; the modes from before the first time stay the ones to put back.
     fn raw() -> std::io::Result<()> {
         // Release builds abort on a panic, which runs no Drop: this puts the terminal back.
         static RESTORE_ON_PANIC: std::sync::Once = std::sync::Once::new();
@@ -735,8 +752,8 @@ mod pty {
                 previous(info);
             }));
         });
-        let mut saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
-        if saved.is_some() {
+        let mut terminal = terminal();
+        if matches!(*terminal, Terminal::Stopping | Terminal::Done) {
             return Ok(());
         }
         let fd = libc::STDIN_FILENO;
@@ -746,19 +763,33 @@ mod pty {
         unsafe { libc::cfmakeraw(&mut t) };
         // SAFETY: as above.
         check(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &t) })?;
-        *saved = Some(was);
+        if let Terminal::Untouched = *terminal {
+            *terminal = Terminal::Raw(was);
+        }
         crate::CRLF.store(std::io::stderr().is_terminal(), Ordering::Relaxed);
         Ok(())
     }
 
-    /// Puts the user's terminal back as it was before [`raw`], if it is raw.
-    pub(super) fn restore() {
-        let mut saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(was) = saved.take() {
-            crate::CRLF.store(false, Ordering::Relaxed);
-            // SAFETY: `was` is a termios that tcgetattr filled.
-            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &was) };
+    /// Puts the user's terminal back as it was before [`raw`], if it is raw, and leaves `then` for
+    /// [`raw`] to find. Out of the terminal's front, after a `bg`, the shell in front has put back
+    /// its own modes, and setting them would stop ssoxy.
+    fn put_back(then: Terminal) {
+        let mut terminal = terminal();
+        if let Terminal::Done = *terminal {
+            return;
         }
+        if let Terminal::Raw(was) = std::mem::replace(&mut *terminal, then) {
+            crate::CRLF.store(false, Ordering::Relaxed);
+            if in_front() {
+                // SAFETY: `was` is a termios that tcgetattr filled.
+                unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &was) };
+            }
+        }
+    }
+
+    /// Puts the user's terminal back for good, as ssoxy ends.
+    pub(super) fn restore() {
+        put_back(Terminal::Done);
     }
 
     /// How long ssoxy waits for the continue after it stopped its job. None comes when the kernel
@@ -829,7 +860,11 @@ mod pty {
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(e) if e.raw_os_error() == Some(libc::EIO) && back_in_front(&size) => {}
+                        Err(e) if e.raw_os_error() == Some(libc::EIO) => {
+                            if !back_in_front(&size) {
+                                break;
+                            }
+                        }
                         Err(_) => break,
                     }
                 }
@@ -856,7 +891,8 @@ mod pty {
             mut cont: Option<&mut tokio::signal::unix::Signal>,
         ) {
             use tokio::time::{Duration, timeout};
-            restore();
+            // The keys' thread doesn't make the terminal raw again before the stop.
+            put_back(Terminal::Stopping);
             // Only a continue from this stop on counts.
             if let Some(cont) = cont.as_mut() {
                 while let Ok(Some(())) = timeout(Duration::ZERO, cont.recv()).await {}
@@ -870,6 +906,12 @@ mod pty {
             unsafe { libc::kill(0, libc::SIGTSTP) };
             if let Some(cont) = cont {
                 let _ = timeout(STOPPING, cont.recv()).await;
+            }
+            {
+                let mut terminal = terminal();
+                if let Terminal::Stopping = *terminal {
+                    *terminal = Terminal::Untouched;
+                }
             }
             self.continued();
             // SAFETY: as above; `leader` is ssoxy's child, stopped, so not reaped.

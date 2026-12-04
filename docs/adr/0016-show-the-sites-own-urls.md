@@ -103,7 +103,10 @@ which of them is in front. Nothing has to be copied back to the real terminal.
 - ssoxy puts the terminal back when the command exits, on an error, a panic (release builds abort
   on one, so a panic hook does it), a stop, `SIGINT` or `SIGTERM`. A signal it doesn't catch, such
   as `SIGKILL`, `SIGQUIT` or `SIGHUP`, leaves the terminal raw, as `SIGKILL` does `script` and
-  `ssh`; `reset` or `stty sane` fixes it.
+  `ssh`; `reset` or `stty sane` fixes it. A `SIGSTOP` from elsewhere leaves it raw too, until an
+  interactive shell puts back its own modes; continued in front, ssoxy makes it raw again. Out of
+  the front, after a `bg`, ssoxy leaves the modes to the shell in front: setting them would stop
+  it.
 - Only the job in front of a terminal may set its modes and read its keys. ssoxy started with `&`,
   or under `timeout` in a script, which runs it in a process group of its own, would stop at
   either, so the command then gets the terminal for its output only, as below. With `--mcp`,
