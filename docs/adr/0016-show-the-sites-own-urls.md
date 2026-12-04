@@ -22,8 +22,10 @@ builds from its own base are local. The proxy sends each request's path and quer
 origin unchanged, so a local URL becomes the site's by its origin alone. A site under a path
 (`https://example.org/grafana`) is `{url}/grafana`, and the prefix is in the path already.
 
-The `mcp` bridge needs nothing: it talks to the remote MCP server with the site's `Host`, so the
-server's answers name the site, and the host never sees a local address.
+The `mcp` bridge gets no rewrite. It talks to the remote MCP server with the site's `Host`, so the
+server's answers name the site. The one local address it hands the host is on purpose: ssoxy's
+sign-in page, `http://127.0.0.1:<port>/.ssoxy/sign-in?id=<secret>` (ADR 0014). Rewritten, that
+would be a dead link on the site, and would send the page's secret id there.
 
 ## Decision
 
@@ -265,8 +267,8 @@ named. SECURITY.md says the same.
 whose framing counts bytes: a language server's or debug adapter's `Content-Length` gives the
 length of the message after it, and a rewritten URL changes that length.
 
-Since ssoxy sees each of an MCP host's messages, it is also where a stdio server can later get the
-`-32042` error for a URL the user must open, as the bridge is to send it.
+Since ssoxy sees each of an MCP host's messages, it is also where a stdio server could later get the
+`-32042` error for a URL the user must open, as the bridge sends for its sign-in page (ADR 0014).
 
 ### Response bodies and `Location`
 
