@@ -135,7 +135,8 @@ ssoxy never solves or works around a captcha, and never answers a sign-in or con
 you. When a site shows one, or asks it to slow down, the tool's answer is an error (`isError`)
 that says which, and what to do: try another engine or store, wait a few minutes, or ask you to
 sign in. A product search reports each store's outcome on its own, so one store's refusal doesn't
-hide the others' products.
+hide the others' products. When no store gives any, the answer is still that list of stores, each
+with its error, flagged with `isError` (and the command exits 1).
 
 When the page needs you (a captcha, a sign-in or a consent page), ssoxy also tells you once per
 site: a line on stderr and a desktop notification (`--notify never` turns those off).

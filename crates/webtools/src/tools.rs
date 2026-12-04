@@ -415,6 +415,11 @@ pub enum Sort {
 }
 
 impl Shopped {
+    /// Every store failed or found nothing: the answer is still each store's, as an error.
+    pub fn failed(&self) -> bool {
+        self.products.is_empty() && self.stores.iter().all(|s| s.error.is_some())
+    }
+
     /// The products at `detail`.
     pub fn at(mut self, detail: items::Detail) -> Self {
         if detail == items::Detail::Brief {
@@ -1315,13 +1320,6 @@ impl<B: Browse> Web<B> {
                 });
                 lists.push(found);
             }
-            if let Some(one) = same(
-                stores
-                    .iter()
-                    .map(|s| s.error.as_deref().unwrap_or_default()),
-            ) {
-                bail!("{one}");
-            }
             Ok(Shopped {
                 products: merge(lists, sort),
                 stores,
@@ -1688,13 +1686,6 @@ fn merge(lists: Vec<Vec<Product>>, sort: Sort) -> Vec<Product> {
 
 /// The one error every engine or store gave, such as the browser being out of reach; `None`
 /// when they differ, when one succeeded (an empty reason), or when the reason is an empty result.
-fn same<'a>(mut reasons: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let first = reasons
-        .next()
-        .filter(|r| !r.is_empty() && !r.contains("no results"))?;
-    reasons.all(|r| r == first).then_some(first)
-}
-
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -2719,14 +2710,16 @@ pub(crate) mod tests {
             )]
         );
         let gs = ["google_shopping".to_owned()];
-        let e = w.shop("x", &gs, Sort::Relevance, 5).await.err().unwrap();
-        let e = format!("{e:#}");
+        let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
+        assert!(got.failed());
+        let e = got.stores[0].error.clone().unwrap();
         assert!(e.contains("turns automated browsers away"), "{e}");
         assert!(e.ends_with(OFF), "{e}");
         // A refusal in ssoxy's profile says how to use the user's browser instead.
         let ml = ["mercadolivre".to_owned()];
-        let got = w.shop("x", &ml, Sort::Relevance, 5).await.err().unwrap();
-        let e = format!("{got:#}");
+        let got = w.shop("x", &ml, Sort::Relevance, 5).await.unwrap();
+        assert!(got.failed() && got.products.is_empty());
+        let e = got.stores[0].error.clone().unwrap();
         assert!(e.contains("sign-in page"), "{e}");
         assert!(e.contains("in the user's own browser instead"), "{e}");
         assert!(loads(&w).iter().all(|(_, via)| *via == Via::Dedicated));
@@ -3694,14 +3687,6 @@ pub(crate) mod tests {
             "https://en.wikipedia.org/"
         );
         assert!(home("docs").is_err());
-    }
-
-    #[test]
-    fn one_shared_reason_is_said_once() {
-        assert_eq!(same(["down", "down"].into_iter()), Some("down"));
-        assert_eq!(same(["down", "captcha"].into_iter()), None);
-        assert_eq!(same(["", "down"].into_iter()), None);
-        assert_eq!(same(["no results", "no results"].into_iter()), None);
     }
 
     #[test]
