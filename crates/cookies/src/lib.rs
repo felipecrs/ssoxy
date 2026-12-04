@@ -350,6 +350,25 @@ fn domain_hints(host: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Browser, CookieSource, RookieSource, SourceArgs, Url};
+    use ssoxy_core::config::BrowserKind;
+
+    #[test]
+    fn only_firefox_s_cookies_are_read_silently() {
+        let source = |browser| {
+            RookieSource::new(SourceArgs {
+                target: Url::parse("https://app.example.org").unwrap(),
+                browser,
+                profile: None,
+            })
+        };
+        assert!(source(Browser::Firefox).reads_silently());
+        for kind in [BrowserKind::Chrome, BrowserKind::Edge, BrowserKind::Brave] {
+            let browser = Browser::Chromium(kind);
+            assert!(!source(browser).reads_silently(), "{browser:?}");
+        }
+    }
+
     #[test]
     fn only_windows_blames_app_bound() {
         let message = super::cannot_decrypt("Chrome", "app.example.org");

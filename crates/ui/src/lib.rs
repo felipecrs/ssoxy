@@ -174,6 +174,11 @@ impl Takeover {
 }
 
 impl Upstream for ScreenUpstream {
+    /// Every request asks to use the screen, and then drives the browser on it.
+    fn sends_silently(&self) -> bool {
+        false
+    }
+
     async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
         // The address bar can only GET: it sends no method, headers or body.
         if req.method != Method::GET {

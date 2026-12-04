@@ -53,18 +53,14 @@ pub(crate) const HOST_SIGNS_IN: &str = "ssoxy-sign-in";
 const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
 
 /// The least time between two reads of the session for quiet requests ([`tunnel::quiet`]), which a
-/// page can send in a loop: doubled after each read that found no session, up to
-/// [`QUIET_REREAD_MAX`].
+/// page can send in a loop.
 const QUIET_REREAD_AFTER: Duration = Duration::from_secs(10);
-const QUIET_REREAD_MAX: Duration = Duration::from_secs(300);
 
 /// The reads quiet requests made ([`quiet_refresh`]).
 #[derive(Default)]
 struct QuietReads {
     /// When the next may start.
     next: Option<Instant>,
-    /// The wait after the last.
-    backoff: Duration,
     /// When the last finished, and what it found.
     last: Option<(Instant, Refresh)>,
 }
@@ -718,7 +714,10 @@ async fn handle<U: Upstream>(
             Err(rej) => return Ok(*rej),
         }
     };
-    let anonymous = anonymous.then_some(&state.direct);
+    // An upstream that shows something to send (the screen) gets only the command's requests and
+    // the pages the user opened; a page's goes without the session, as another site's does.
+    let anonymous =
+        (anonymous || quiet && !state.upstream.sends_silently()).then_some(&state.direct);
     // A WebSocket needs a tunnel through both hops, which ssoxy does not build. Say so, instead of
     // passing on the site's `101 Switching Protocols` to a client that then waits forever. Other
     // upgrades (such as curl's `h2c`) are dropped with the hop-by-hop headers, as a server may.
@@ -1064,13 +1063,17 @@ async fn handle<U: Upstream>(
                     state.target_origin
                 ),
                 // A quiet request reads the session again only where a read shows nothing.
-                None if !quiet || state.upstream.reads_silently() => format!(
+                None if state.upstream.reads_silently() => format!(
                     "ssoxy: the session for {0} expired; sign in to {0} again, then retry",
                     state.target_origin
                 ),
+                // Rerunning doesn't help where only a request with the user in it reads (capture's
+                // dialog, --read-on-request), and a client that fakes Sec-Fetch-Site never is one.
                 None => format!(
-                    "ssoxy: the session for {0} expired; sign in to {0} again, then run the \
-                     command again",
+                    "ssoxy: the session for {} expired, and a request that says a page sent it \
+                     (Sec-Fetch-Site) doesn't make ssoxy read your browser with this method: \
+                     sign in, then use a method that reads silently (ssoxy-cookies with \
+                     Firefox, or ssoxy-extension), or a client that sends no Sec-Fetch-Site",
                     state.target_origin
                 ),
             };
@@ -1113,20 +1116,10 @@ async fn handle<U: Upstream>(
     }
 }
 
-/// The wait before the next quiet read, after one that found `found` and the last wait `before`.
-fn quiet_wait(before: Duration, found: &Refresh) -> Duration {
-    match found {
-        Refresh::Renewed => QUIET_REREAD_AFTER,
-        _ if before.is_zero() => QUIET_REREAD_AFTER,
-        _ => (before * 2).min(QUIET_REREAD_MAX),
-    }
-}
-
 /// Reads the session for a quiet request, which a page may send in a loop: only where a read shows
-/// nothing ([`Upstream::reads_silently`]), else `None`. Concurrent ones wait for one read and share
-/// what it found. Between reads that find no session, the wait doubles from
-/// [`QUIET_REREAD_AFTER`] to [`QUIET_REREAD_MAX`]; within it, the answer is `Stale` with the time
-/// left, for `Retry-After`.
+/// nothing ([`Upstream::reads_silently`]), else `None`, and at most once every
+/// [`QUIET_REREAD_AFTER`]. Concurrent ones wait for one read and share what it found. Within the
+/// wait, the answer is the last read's failure, or `Stale` with the time left, for `Retry-After`.
 async fn quiet_refresh<U: Upstream>(state: &State<U>, sent: Instant) -> Option<Refresh> {
     if !state.upstream.reads_silently() {
         return None;
@@ -1142,18 +1135,22 @@ async fn quiet_refresh<U: Upstream>(state: &State<U>, sent: Instant) -> Option<R
     if let Some(left) = quiet.next.and_then(|n| n.checked_duration_since(now))
         && !left.is_zero()
     {
-        return Some(Refresh::Stale(left));
+        return Some(match &quiet.last {
+            Some((_, failed @ Refresh::Failed(_))) => failed.clone(),
+            _ => Refresh::Stale(left),
+        });
     }
-    let before = state.upstream.reads();
+    // Before the read: one whose request is cancelled (hyper drops the handler when the client
+    // hangs up) still counts.
+    let (reads, next) = (state.upstream.reads(), quiet.next);
+    quiet.next = Some(now + QUIET_REREAD_AFTER);
     let found = state.upstream.refresh(sent).await;
     // An outcome the upstream reused from its own last read spends nothing here.
-    if state.upstream.reads() == before {
+    if state.upstream.reads() == reads {
+        quiet.next = next;
         return Some(found);
     }
-    quiet.backoff = quiet_wait(quiet.backoff, &found);
-    let done = Instant::now();
-    quiet.next = Some(done + quiet.backoff);
-    quiet.last = Some((done, found.clone()));
+    quiet.last = Some((Instant::now(), found.clone()));
     Some(found)
 }
 
@@ -1397,6 +1394,8 @@ mod tests {
         login_takes: Duration,
         /// Whether reading the session shows nothing ([`Upstream::reads_silently`]).
         silent: bool,
+        /// Whether sending shows something ([`Upstream::sends_silently`]), as the screen's does.
+        loud: bool,
         seen: Arc<Seen>,
     }
 
@@ -1423,6 +1422,7 @@ mod tests {
                 refresh: Refresh::LoggedOut,
                 login_takes: Duration::ZERO,
                 silent: false,
+                loud: false,
                 seen: Arc::default(),
             }
         }
@@ -1470,6 +1470,10 @@ mod tests {
 
         fn reads_silently(&self) -> bool {
             self.silent
+        }
+
+        fn sends_silently(&self) -> bool {
+            !self.loud
         }
 
         fn reads(&self) -> u64 {
@@ -2754,10 +2758,7 @@ mod tests {
             let resp = within(get(fetch_site)).await.unwrap();
             assert_eq!(resp.status(), 401, "{fetch_site}");
             let body = within(resp.text()).await.unwrap();
-            assert!(
-                body.contains("sign in to https://app.test again, then run the command again"),
-                "{body}"
-            );
+            assert!(body.contains("use a method that reads silently"), "{body}");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(seen.logins.load(SeqCst), 0);
@@ -2826,6 +2827,199 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_page_s_request_never_reaches_an_upstream_that_shows_itself() {
+        let mut site = Fake::new(200);
+        site.loud = true;
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let client = tunneled(&proxy);
+        for fetch_site in ["same-origin", "same-site"] {
+            let resp = within(
+                client
+                    .get("https://app.test/data")
+                    .header("sec-fetch-site", fetch_site)
+                    .send(),
+            )
+            .await
+            .unwrap();
+            // Without the session, to app.test itself, which doesn't resolve.
+            assert_eq!(resp.status(), 502, "{fetch_site}");
+        }
+        assert_eq!(seen.sent.load(SeqCst), 0);
+        // The command's own request, and a page the user opened, do use it.
+        for fetch_site in [None, Some("none")] {
+            let mut req = client.get("https://app.test/data");
+            if let Some(site) = fetch_site {
+                req = req.header("sec-fetch-site", site);
+            }
+            assert_eq!(within(req.send()).await.unwrap().status(), 200);
+        }
+        assert_eq!(seen.sent.load(SeqCst), 2);
+    }
+
+    /// A silent source whose read takes a while and finds no session.
+    #[derive(Clone, Default)]
+    struct SlowRead {
+        started: Arc<AtomicUsize>,
+    }
+
+    impl Upstream for SlowRead {
+        async fn send(&self, _: UpstreamRequest) -> Result<UpstreamResponse> {
+            Ok(UpstreamResponse {
+                status: StatusCode::UNAUTHORIZED,
+                headers: HeaderMap::new(),
+                body: BodyExt::boxed(Full::new(Bytes::new()).map_err(|e| -> BoxErr { match e {} })),
+            })
+        }
+
+        async fn refresh(&self, _: Instant) -> Refresh {
+            self.started.fetch_add(1, SeqCst);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Refresh::LoggedOut
+        }
+
+        fn reads_silently(&self) -> bool {
+            true
+        }
+
+        fn reads(&self) -> u64 {
+            self.started.load(SeqCst) as u64
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quiet_read_whose_request_hung_up_still_counts() {
+        let site = SlowRead::default();
+        let (proxy, _dir) = serve_at("https://app.test", site.clone()).await;
+        let get = |client: reqwest::Client| async move {
+            client
+                .get("https://app.test/data")
+                .header("sec-fetch-site", "same-origin")
+                .send()
+                .await
+        };
+        // Hangs up while the read runs.
+        let hung_up = tokio::time::timeout(Duration::from_millis(300), get(tunneled(&proxy))).await;
+        assert!(hung_up.is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(site.started.load(SeqCst), 1);
+        let resp = within(get(tunneled(&proxy))).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        assert!(resp.headers().contains_key(header::RETRY_AFTER));
+        assert_eq!(site.started.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_quiet_request_in_the_wait_gets_the_last_read_s_failure() {
+        let mut site = Fake::new(401);
+        site.silent = true;
+        site.refresh = Refresh::Failed("the profile is locked".into());
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        for _ in 0..2 {
+            let resp = within(
+                tunneled(&proxy)
+                    .get("https://app.test/data")
+                    .header("sec-fetch-site", "same-origin")
+                    .send(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.status(), 401);
+            let body = within(resp.text()).await.unwrap();
+            assert!(body.contains("the profile is locked"), "{body}");
+        }
+        assert_eq!(seen.refreshes.load(SeqCst), 1);
+    }
+
+    /// A silent cookie source that counts its reads.
+    struct CountedLoads(Arc<AtomicUsize>);
+
+    impl crate::cookie::CookieSource for CountedLoads {
+        fn load(&self, target: &Url) -> Result<crate::cookie::Found> {
+            self.0.fetch_add(1, SeqCst);
+            Ok(crate::cookie::Found {
+                profile: "test".into(),
+                cookies: vec![crate::cookie::Cookie {
+                    name: "sid".into(),
+                    value: "s1".into(),
+                    domain: target.host_str().unwrap().into(),
+                    path: "/".into(),
+                    secure: true,
+                    http_only: true,
+                    expires: None,
+                    partition_key: None,
+                }],
+            })
+        }
+
+        fn reads_silently(&self) -> bool {
+            true
+        }
+    }
+
+    /// The site refuses every session; reading it goes through the real cookie-replay upstream.
+    struct Refusing(crate::upstream::CookieReplayUpstream);
+
+    impl Upstream for Refusing {
+        async fn send(&self, _: UpstreamRequest) -> Result<UpstreamResponse> {
+            Ok(UpstreamResponse {
+                status: StatusCode::UNAUTHORIZED,
+                headers: HeaderMap::new(),
+                body: BodyExt::boxed(Full::new(Bytes::new()).map_err(|e| -> BoxErr { match e {} })),
+            })
+        }
+
+        async fn refresh(&self, sent: Instant) -> Refresh {
+            self.0.refresh(sent).await
+        }
+
+        fn reads_silently(&self) -> bool {
+            self.0.reads_silently()
+        }
+
+        fn reads(&self) -> u64 {
+            self.0.reads()
+        }
+    }
+
+    #[tokio::test]
+    async fn quiet_requests_read_the_cookie_source_once_in_ten_seconds() {
+        let loads = Arc::new(AtomicUsize::new(0));
+        let target = Url::parse("https://app.test").unwrap();
+        let upstream = crate::upstream::CookieReplayUpstream::new(
+            target,
+            vec![],
+            Arc::new(CountedLoads(loads.clone())),
+        )
+        .unwrap();
+        let (proxy, _dir) = serve_at("https://app.test", Refusing(upstream)).await;
+        let get = || {
+            tunneled(&proxy)
+                .get("https://app.test/data")
+                .header("sec-fetch-site", "same-site")
+                .send()
+        };
+        // Right after the start, the upstream reuses its startup read: nothing is spent here.
+        let resp = within(get()).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        assert_eq!(loads.load(SeqCst), 0);
+        tokio::time::sleep(crate::cookie::REREAD_AFTER).await;
+        let resp = within(get()).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        assert_eq!(loads.load(SeqCst), 1);
+        let resp = within(get()).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        let after: u64 = resp.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=10).contains(&after), "{after}");
+        assert_eq!(loads.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn quiet_requests_at_once_share_one_read() {
         let site = SignedInAgain::default();
         let (proxy, _dir) = serve_at("https://app.test", site.clone()).await;
@@ -2872,18 +3066,6 @@ mod tests {
         assert_eq!(seen.logins.load(SeqCst), 0);
     }
 
-    #[test]
-    fn quiet_reads_back_off_until_one_finds_a_session() {
-        let mut wait = Duration::ZERO;
-        let mut waits = vec![];
-        for _ in 0..7 {
-            wait = quiet_wait(wait, &Refresh::LoggedOut);
-            waits.push(wait.as_secs());
-        }
-        assert_eq!(waits, [10, 20, 40, 80, 160, 300, 300]);
-        assert_eq!(quiet_wait(wait, &Refresh::Renewed), QUIET_REREAD_AFTER);
-    }
-
     #[tokio::test]
     async fn a_name_without_address_names_the_failure_it_met() {
         let url = "http://nothing.invalid/x";
@@ -2896,6 +3078,7 @@ mod tests {
         let proxy = format!("http://{}", closed.local_addr().unwrap());
         drop(closed);
         let via = pinned()
+            .no_proxy()
             .proxy(reqwest::Proxy::http(proxy).unwrap())
             .build()
             .unwrap();

@@ -8,15 +8,15 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
   ssoxy untouched, with its real certificate, and so does `http://` to any host: with
   `https://shop.example.org` as the site, `https://cdn.example.org`,
   `https://lista.shop.example.org` and `http://shop.example.org` get no session.
-- In a browser, another site's page never gets the session: not its fetches or forms, and not a
-  link that opens the site. A frame of the site inside another site gets `403`. When the session
-  expires, only a command's request (no `Sec-Fetch-Site`) or a page you open yourself
+- In a browser, another site's page never gets the session: not its fetches or forms, and not a link
+  that opens the site. A frame of the site inside another site gets `403`. When the session expires,
+  only a command's request (no `Sec-Fetch-Site`) or a page you open yourself
   (`Sec-Fetch-Site: none`) opens the login page or reads the session as usual. Other requests read
-  it again only where that shows nothing (Firefox's cookies, the extension), first after 10
-  seconds, then less often, up to every 5 minutes: sign in and retry. With any other method, sign
-  in and run the command again. Give the browser `bypass: "ssoxy.invalid"`, as the recipes do, so
-  no page can reach ssoxy's own `http://` name. See
-  [SECURITY.md](../SECURITY.md#https-through-the-proxy).
+  it again only where that shows nothing (Firefox's cookies, the extension, `ssoxy-browser`), at
+  most once every 10 seconds: sign in and retry. With any other method, sign in and run the command
+  again. With `ssoxy-ui`, only those two kinds of request use the screen; the others go to the site
+  without the session. Give the browser `bypass: "ssoxy.invalid"`, as the recipes do, so no page can
+  reach ssoxy's own `http://` name. See [SECURITY.md](../SECURITY.md#https-through-the-proxy).
 - ssoxy passes nothing on to a loopback or private address. Put an internal host the command needs
   in `NO_PROXY`. ssoxy dials other hosts' `CONNECT` directly, past a company proxy
   ([company machines](company-machines.md#proxies-and-tls-inspection)): where only that proxy
@@ -32,8 +32,8 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
   framework sends.
 
 The recipes use `https://shop.example.org` and `ssoxy-cookies --browser brave`; any method works,
-though only Firefox's cookies and the extension are read again for a page's requests, or
-got-scraping's, after the session expires.
+though after the session expires, a page's requests, or got-scraping's, read it again only with
+Firefox's cookies, the extension or `ssoxy-browser`.
 Each was tested on Windows 11 on 2026-12-04, with httpbin.org standing in for the site. See
 [ADR 0018](adr/0018-open-source-actors.md). `NO_PROXY=` and `no_proxy=` keep an inherited list
 from sending the command around ssoxy; ssoxy sets `https_proxy` and `HTTPS_PROXY` alike.
@@ -209,10 +209,10 @@ Chromium flag above or, in that container, Firefox's store from the table above.
 
 Their input takes no Chromium arguments, so they can't leave `ssoxy.invalid` out of the proxy. Any
 page such an actor loads can then send a blind `GET` to `http://ssoxy.invalid/<path>`, and it
-reaches the site with your session: an `https://` page by navigating there or opening a window
-(its fetches are mixed content, which the browser blocks), an `http://` page with a fetch too. The
-page can't read the answer, but a `GET` that changes something still runs. Playwright and Camoufox Scraper block it with this
-`preNavigationHooks` in their input:
+reaches the site with your session: an `https://` page by navigating there or opening a window (its
+fetches are mixed content, which the browser blocks), an `http://` page with a fetch too. The page
+can't read the answer, but a `GET` that changes something still runs. Playwright and Camoufox
+Scraper block it with this `preNavigationHooks` in their input:
 
 ```js
 preNavigationHooks: `[async ({ page }) => {
@@ -220,32 +220,39 @@ preNavigationHooks: `[async ({ page }) => {
 }]`,
 ```
 
-Web and Puppeteer Scraper block most of it with request interception. A new window
-(`window.open`, a form or link with `target="_blank"`) gets the guard only once it has started
-loading, so what it sends while it loads goes out, at any depth:
+Web and Puppeteer Scraper block most of it with request interception, which this hook also sets on
+every window a page opens (`window.open`, a form or link with `target="_blank"`). What a new window
+sends while it first loads still goes out, at any depth:
 
 ```js
 preNavigationHooks: `[async ({ page }) => {
     const guard = async (p) => {
-        await p.setRequestInterception(true);
+        if (!p || p.ssoxyGuarded) return;
+        p.ssoxyGuarded = true;
         p.on('request', (r) => new URL(r.url()).hostname === 'ssoxy.invalid' ? r.abort() : r.continue());
-        p.on('popup', (q) => q && guard(q));
+        await p.setRequestInterception(true);
     };
+    const browser = page.browser();
+    if (!browser.ssoxyGuarded) {
+        browser.ssoxyGuarded = true;
+        browser.on('targetcreated', async (t) => guard(await t.page()));
+    }
     await guard(page);
 }]`,
 ```
 
-RAG Web Browser takes no hooks. For what the hooks leave open, run these actors only on sites
-whose `GET`s change nothing, or accept that risk
-([SECURITY.md](../SECURITY.md#https-through-the-proxy)). The hooks were tested with Crawlee 4's
-`PlaywrightCrawler` and `PuppeteerCrawler` in Apify's `actor-node-playwright-chrome:22` and
-`actor-node-puppeteer-chrome:22` images, with no network, against an `http://` page that sends 10
-requests to `ssoxy.invalid`: a fetch, an image, a frame, a beacon, a Worker's fetch, a window, a
-form to a new window and a navigation, and the fetches of a window it opens and of the window that
-one opens. Playwright's hook let none through; Puppeteer's let through the four from new windows.
-Camoufox Scraper's was not run. Playwright Scraper and RAG Web Browser ran in Docker through an
-earlier prototype (ADR 0018). RAG Web Browser's search mode needs Apify Proxy's paid
-`GOOGLE_SERP` group, so only its URL mode works locally.
+RAG Web Browser takes no hooks. For what the hooks leave open, run these actors only on sites whose
+`GET`s change nothing, or accept that risk ([SECURITY.md](../SECURITY.md#https-through-the-proxy)).
+The hooks were tested with Crawlee 4's `PlaywrightCrawler` and `PuppeteerCrawler` in Apify's
+`actor-node-playwright-chrome:22` and `actor-node-puppeteer-chrome:22` images, with no network,
+against an `http://` page that sends 11 requests to `ssoxy.invalid`: a fetch, an image, a frame, a
+beacon, a Worker's fetch, a window, a form to a new window and a navigation, the fetch of a window
+it opens, and two fetches of the window that one opens, one as it loads and one 1.5 seconds later.
+Playwright's hook let none through. Puppeteer's let through four, in both of two runs, all sent as a
+new window first loads: the window, the form, and the first fetch of each opened window. Camoufox
+Scraper's was not run. Playwright Scraper and RAG Web Browser ran in Docker through an earlier
+prototype (ADR 0018). RAG Web Browser's search mode needs Apify Proxy's paid `GOOGLE_SERP` group, so
+only its URL mode works locally.
 
 Most of Apify's store hides its code, and its terms allow running those actors only on Apify: run
 them there, through [Apify's MCP server](https://github.com/apify/apify-mcp-server). They get no

@@ -111,8 +111,15 @@ pub trait Upstream: Send + Sync + 'static {
         false
     }
 
-    /// How many times [`refresh`](Self::refresh) and [`reread`](Self::reread) have read the session,
-    /// to tell a read from an outcome they reused.
+    /// Whether [`send`](Self::send) shows and starts nothing, as an HTTP request or a live
+    /// browser's `fetch` doesn't. Only such an upstream gets a request a page sent with the
+    /// session.
+    fn sends_silently(&self) -> bool {
+        true
+    }
+
+    /// How many times [`refresh`](Self::refresh) and [`reread`](Self::reread) have read the
+    /// session, to tell a read from an outcome they reused.
     fn reads(&self) -> u64 {
         0
     }
@@ -129,7 +136,8 @@ pub enum Refresh {
     /// next one in `.0`: a login since then shows only from that read on.
     Stale(Duration),
     /// Reading it failed for another reason (a locked keychain, a dialog to allow, a browser to
-    /// quit), which the login page would not fix. Holds the error's first line, which names the fix.
+    /// quit), which the login page would not fix. Holds the error's first line, which names the
+    /// fix.
     Failed(String),
     /// The read needed the screen and the user said no ([`Declined`]); holds why.
     Declined(String),
