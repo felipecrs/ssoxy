@@ -31,8 +31,17 @@ $env:RUST_BACKTRACE = '1'
 $env:SSOXY_UI_BIN = 'C:\e2e\ssoxy-ui.exe'
 $env:SSOXY_CAPTURE_BIN = 'C:\e2e\ssoxy-capture.exe'
 $testArgs = Get-Content "$share\test-args" -TotalCount 1
+# The first Chrome start after a boot reads Chrome from a cold disk: its window took 5 to 6.5 s to
+# show in probed runs, against under a millisecond past the launch wait for every start after it, and
+# over 20 s in failed runs. Pay that once here, bounded and timed, so the tests never see it.
+$chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+$took = Measure-Command {
+    Start-Process $chrome -ArgumentList '--headless', '--no-first-run', "--user-data-dir=$env:TEMP\chrome-once", '--dump-dom', 'about:blank' -PassThru -WindowStyle Hidden |
+        Wait-Process -Timeout 120 -ErrorAction SilentlyContinue
+}
+"Started Chrome once in $([int]$took.TotalSeconds) s" | Set-Content "$share\tests.log"
 # cmd writes the output straight to a file, so processes the tests start can't hold a pipe open.
-cmd /d /c "C:\e2e\e2e.exe $testArgs > `"$share\tests.log`" 2>&1"
+cmd /d /c "C:\e2e\e2e.exe $testArgs >> `"$share\tests.log`" 2>&1"
 # Written elsewhere and moved in, so the xtask never reads it half written.
 Set-Content "$share\exit-code.partial" $LASTEXITCODE
 Move-Item "$share\exit-code.partial" "$share\exit-code"
