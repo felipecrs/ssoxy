@@ -559,6 +559,9 @@ struct FakeTab {
     redirect: Option<&'static str>,
     clicks: Vec<String>,
     paced: Arc<Mutex<HashMap<String, std::time::Instant>>>,
+    /// What the browser saw rendered of the captcha selectors, on every document read: `None`
+    /// reads as a page without a browser to judge it.
+    challenges: Option<Vec<String>>,
 }
 
 impl FakeTab {
@@ -576,12 +579,16 @@ impl FakeTab {
             redirect: None,
             clicks: vec![],
             paced: Default::default(),
+            challenges: None,
         }
     }
 
     fn top(&self) -> Snapshot {
         let html = self.pages.get(self.url.as_str()).cloned();
-        Snapshot::new(self.url.clone(), html.unwrap_or_default())
+        Snapshot {
+            challenges: self.challenges.clone(),
+            ..Snapshot::new(self.url.clone(), html.unwrap_or_default())
+        }
     }
 
     /// What each element `at.zero` matches in the document read says, as the browser tab reads
@@ -652,6 +659,7 @@ impl Tab for FakeTab {
         Ok(match &self.frame {
             Some((u, h)) => Snapshot {
                 top: Some(Box::new(top)),
+                challenges: self.challenges.clone(),
                 ..Snapshot::new(u.clone(), h.clone())
             },
             None => top,
@@ -889,7 +897,8 @@ async fn a_button_that_does_nothing_fails_after_the_wait() {
 }
 
 const EPIC_PAGE: &str = "https://store.epicgames.com/p/strange-antiquities-e37660?lang=en-US";
-const EPIC_CHECKOUT: &str = "https://payment-website-pci.ol.epicgames.com/purchase?offers=x";
+const EPIC_CHECKOUT: &str = "https://store.epicgames.com/checkout?offers=x";
+const EPIC_FRAME: &str = "[role=dialog] iframe[src*='/checkout']";
 
 fn epic_item() -> Item {
     let a = claim("epic");
@@ -902,11 +911,27 @@ fn epic_item() -> Item {
         .remove(0)
 }
 
+/// The checkout dialog "Get" opens, as the owner's signed-in browser showed it on 2026-12-04:
+/// the store's own checkout frame, and hCaptcha's frames, which Talon keeps hidden beside it.
+const EPIC_DIALOG: &str = r#"<section role="dialog" aria-label="Checkout" class="eds_370_x _modalFullScreen_1b5km_25"><div class="_body_17hrz_25"><iframe class="_iframe_17hrz_30" title="Checkout" src="https://store.epicgames.com/checkout?offers=x"></iframe></div></section>
+    <div style="display: none"><iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox-invisible"></iframe><iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge"></iframe></div>"#;
+
+/// "Get" opens the checkout dialog; once the game is added, the dialog goes and the sidebar says
+/// "In Library".
+fn epic_clicked(p: &str) -> String {
+    match p.contains(EPIC_DIALOG) {
+        false => p.replace("</main>", &format!("</main>{EPIC_DIALOG}")),
+        true => p
+            .replace(EPIC_DIALOG, "")
+            .replace("<span>Get</span>", "<span>In Library</span>"),
+    }
+}
+
 /// A synthetic signed-in product page: the store's markup isn't readable signed out (Cloudflare
 /// turns the headless browser away), so it follows what the owner's signed-in page showed on
 /// 2026-12-04, with the classes cut short: the sidebar's buttons, and an edition below with a
-/// "Get" of its own.
-fn epic_tab(total: &str) -> FakeTab {
+/// "Get" of its own. The browser sees no captcha rendered.
+fn epic_tab() -> FakeTab {
     let product = r#"<html><body><egs-navigation isloggedin="true"></egs-navigation>
         <div id="app-main-content"><main id="main-focus"><div class="_mainWithSidebar_1gvtf_61">
         <div class="_sidebar_1gvtf_36"><section class="_sidebar_i0oc6_7">
@@ -917,21 +942,14 @@ fn epic_tab(total: &str) -> FakeTab {
         </section></div></div>
         <div id="editions"><section><article class="_card_pthgt_25"><button type="button">Get</button></article></section></div>
         </main></div>
-        <div id="webPurchaseContainer"><iframe src="https://payment-website-pci.ol.epicgames.com/purchase?offers=x"></iframe></div>
         </body></html>"#;
-    let checkout = format!(
-        r#"<html><body><div class="payment-order-summary"><div class="payment-order-summary__total">
-        <span class="payment-price">{total}</span></div></div>
-        <button class="payment-order-confirm__btn">Place Order</button></body></html>"#
-    );
-    let mut tab = FakeTab::new(&[(EPIC_PAGE, product.to_owned())], |p| {
-        p.replace("<span>Get</span>", "<span>In Library</span>")
-    });
-    tab.on_frame_click = |f| f.replace("Place Order", "Thanks for your order!");
+    let mut tab = FakeTab::new(&[(EPIC_PAGE, product.to_owned())], epic_clicked);
+    tab.on_frame_click = |f| f.replace("Add to library</button>", "Added</button>");
     tab.frames.insert(
-        "#webPurchaseContainer iframe".into(),
-        (EPIC_CHECKOUT.into(), checkout),
+        EPIC_FRAME.into(),
+        (EPIC_CHECKOUT.into(), fixture("epic-checkout.html")),
     );
+    tab.challenges = Some(vec![]);
     tab
 }
 
@@ -941,24 +959,54 @@ async fn run_epic(tab: &mut FakeTab) -> Outcome {
     run::run(&j, &epic_item(), tab, &log_ok).await
 }
 
+/// "Get", then the checkout's "Add to library"; the game then shows in the library. The
+/// checkout's hidden hCaptcha frames and Talon's hidden error box stop nothing.
 #[tokio::test(start_paused = true)]
-async fn epic_places_an_order_only_at_a_total_of_zero() {
-    let mut tab = epic_tab("R$ 0,00");
+async fn epic_adds_a_free_game_to_the_library() {
+    let mut tab = epic_tab();
     assert_eq!(
         run_epic(&mut tab).await,
         Outcome::Done {
             detail: "done".into()
         }
     );
-    assert_eq!(tab.clicks.len(), 2, "Get, then Place Order");
+    assert_eq!(tab.clicks.len(), 2, "Get, then Add to library");
     assert_eq!(tab.clicks[1], "button");
+}
 
-    let mut tab = epic_tab("R$ 46,99");
+/// A checkout that asks to pay has no "Add to library": the run stops after "Get", and says
+/// what the page had instead, frames by host and path only.
+#[tokio::test(start_paused = true)]
+async fn epic_clicks_nothing_in_a_checkout_that_asks_to_pay() {
+    let mut tab = epic_tab();
+    let paid = r#"<html><body><span>R$46.99</span><button type="button">Place order</button></body></html>"#;
+    tab.frames
+        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid.into()));
     match run_epic(&mut tab).await {
-        Outcome::NeedsYou { why, .. } => assert!(why.contains("R$ 46,99"), "{why}"),
+        Outcome::Failed { why } => {
+            assert!(why.contains("add to library"), "{why}");
+            assert!(why.contains("1 dialog"), "{why}");
+            assert!(why.contains("store.epicgames.com/checkout"), "{why}");
+            assert!(!why.contains("offers="), "no query: {why}");
+        }
         other => panic!("{other:?}"),
     }
     assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
+}
+
+/// Talon's security check, shown: the user's to answer, nothing clicked.
+#[tokio::test(start_paused = true)]
+async fn epic_hands_over_a_shown_security_check() {
+    let mut tab = epic_tab();
+    tab.challenges = Some(vec!["div#talon_error_container_checkout_free_prod".into()]);
+    match run_epic(&mut tab).await {
+        Outcome::NeedsYou { why, cause, .. } => {
+            assert!(why.contains("captcha"), "{why}");
+            assert!(cause.unwrap().contains("talon_error_container"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(tab.clicks.is_empty());
 }
 
 /// The sidebar's button says where the game stands; the editions' buttons below never count.
@@ -968,7 +1016,7 @@ async fn epic_reads_only_the_sidebar_button() {
         ("<span>In Library</span>", "already in your Epic library"),
         ("<span>Requires Base Game</span>", "base game first"),
     ] {
-        let mut tab = epic_tab("R$ 0,00");
+        let mut tab = epic_tab();
         let page = tab.pages[EPIC_PAGE].replace("<span>Get</span>", says);
         tab.pages.insert(EPIC_PAGE.into(), page);
         let out = run_epic(&mut tab).await;
@@ -981,7 +1029,7 @@ async fn epic_reads_only_the_sidebar_button() {
         assert!(tab.clicks.is_empty(), "{says}");
     }
     // Epic's age gate covers the page: the user's to deal with.
-    let mut tab = epic_tab("R$ 0,00");
+    let mut tab = epic_tab();
     let page = tab.pages[EPIC_PAGE].replace(
         "</body>",
         "<section class=\"_modalFullScreen_x\">You can't view this content due to your age</section></body>",

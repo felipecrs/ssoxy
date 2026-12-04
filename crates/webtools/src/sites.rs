@@ -2017,7 +2017,7 @@ mod tests {
         // Its origins are not search hosts: they get the session only inside an action.
         let all = Sites::built_in().unwrap();
         let hosts: Vec<String> = all.hosts().collect();
-        for h in ["www.gog.com", "payment-website-pci.ol.epicgames.com"] {
+        for h in ["www.gog.com", "www.epicgames.com"] {
             assert!(!hosts.iter().any(|x| x == h), "{h}");
         }
         // A file that doesn't parse leaves out its sites, not the catalog.
