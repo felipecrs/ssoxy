@@ -958,6 +958,16 @@ mod tests {
             .unwrap();
         assert_eq!(stopped.url.as_str(), format!("{OTHER}/next"));
         assert!(stopped.html.is_empty());
+        // Right after the stop DevTools lists no address for a moment: the tab's address and a
+        // read of the page wait for it (the owner's "the page has no URL ()").
+        assert_eq!(tab.url().await.unwrap().as_str(), format!("{OTHER}/next"));
+        tab.goto(&Url::parse(&format!("{MAIN}/away")).unwrap())
+            .await
+            .unwrap();
+        let read = tab.read().await.unwrap();
+        assert_eq!(read.url.as_str(), format!("{OTHER}/next"));
+        assert!(read.html.is_empty());
+
 
         // A click whose page redirects off the hosts: stopped too, unless it is the hand-off.
         let hand = target("#hand");
