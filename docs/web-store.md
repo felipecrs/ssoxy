@@ -122,6 +122,10 @@ Permission justifications:
 | `alarms` | Reconnects to the ssoxy program once a minute when it isn't connected, for example after the user installs or restarts it, and closes a tab kept for the user to answer a captcha or sign-in after six minutes. |
 | Host permission `*://*/*` (optional) | Never granted at install. The popup asks for one site at a time (that site or a parent domain) when the user clicks Allow, and the user can remove it again. Cookies can only be read for sites granted this way. |
 
+The Chrome Web Store asks for no justification of the optional host permission: on 2026-12-04 its
+Privacy tab showed no box for `optional_host_permissions`. Keep the last row for a reviewer who
+asks.
+
 Data usage, in the Chrome Web Store: tick Authentication information, Web history and Website
 content. The
 extension reads the cookies of the sites the user allows, which include session cookies, and hands
