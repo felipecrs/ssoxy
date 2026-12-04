@@ -1,8 +1,8 @@
-//! Agent actions: vetted recipes that act in the user's browser, for one task on one site, after
-//! the user confirms. See docs/adr/0019-agent-actions.md.
+//! Actions: things an agent does in the user's signed-in session, each one confirmed by the user.
+//! A recipe, as data, says how to do one thing on one site. See docs/adr/0019-agent-actions.md.
 //!
-//! - [`recipe`]: the format, data only: no script, no typing.
-//! - [`list`]: what an action could do now, read-only.
+//! - [`recipe`]: the format, data only: no script, and typing only the agent's declared params.
+//! - [`list`]: what an action could be done to now, read-only.
 //! - [`confirm`]: the question the user answers, and the plan the answer binds to.
 //! - [`run`]: the steps, in a [`run::Tab`], with [`guard`]'s checks before every click.
 //! - [`log`]: the audit log and the daily limit.
@@ -20,6 +20,7 @@ use log::{Confirmed, Entry, Log};
 use recipe::Actions;
 use run::{Outcome, Pace, Tab};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A site and its actions.
 #[derive(Debug, Clone)]
@@ -40,13 +41,14 @@ struct SiteFile {
     actions: Actions,
 }
 
-/// The built-in sites, one file each in `recipes/`.
+/// The built-in sites, one file each in `recipes/`, in the same format any site file uses.
 // TODO: move into #89's site catalog once its format lands, as its `actions` member.
 const BUILTIN: &[(&str, &str)] = &[
     ("epic", include_str!("../recipes/epic.json")),
     ("gog", include_str!("../recipes/gog.json")),
     ("indiegala", include_str!("../recipes/indiegala.json")),
     ("luna", include_str!("../recipes/luna.json")),
+    ("meliuz", include_str!("../recipes/meliuz.json")),
 ];
 
 pub fn builtin() -> Vec<Site> {
@@ -74,19 +76,21 @@ pub fn parse(id: &str, json: &str) -> Result<Site> {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Acted {
     pub title: String,
-    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     #[serde(flatten)]
     pub outcome: Outcome,
 }
 
-/// Runs a confirmed action on `items`, one after another, logging each. Stops early at the
-/// site's daily limit, when an item needs the user (the rest would too), and when the log can't
-/// be written.
+/// Runs a confirmed action on `items` with `params`, one after another, logging each. Stops early
+/// at the action's daily limit, when an item needs the user (the rest would too), and when the
+/// log can't be written.
 #[allow(clippy::too_many_arguments)]
 pub async fn act<T: Tab>(
     site: &Site,
     action: &str,
     items: &[Item],
+    params: &BTreeMap<String, String>,
     tab: &mut T,
     pace: &Pace,
     log: &Log,
@@ -101,15 +105,20 @@ pub async fn act<T: Tab>(
     for item in items {
         let outcome = match &stop {
             Some(why) => Outcome::Failed { why: why.clone() },
-            None if log.left(&site.id, Timestamp::now()) == 0 => Outcome::Failed {
-                why: format!(
-                    "ssoxy acts on at most {} items a day on {}; try again tomorrow",
-                    log::PER_DAY,
-                    site.name
-                ),
+            None if !item.is_open() => Outcome::Failed {
+                why: format!("not run: it is `{}`, not `open`", item.state),
             },
+            None if log.left(&site.id, Timestamp::now(), recipe.per_day()) == 0 => {
+                Outcome::Failed {
+                    why: format!(
+                        "this action runs on at most {} items a day on {}; try again tomorrow",
+                        recipe.per_day(),
+                        site.name
+                    ),
+                }
+            }
             None => {
-                let o = run::run(&site.name, recipe, item, tab, pace).await;
+                let o = run::run(&site.name, recipe, item, params, tab, pace).await;
                 let (kind, detail) = match &o {
                     Outcome::Done { detail } => ("done", detail.clone()),
                     Outcome::NeedsYou { why, .. } => ("needs_you", why.clone()),
@@ -120,7 +129,8 @@ pub async fn act<T: Tab>(
                     site: site.id.clone(),
                     action: action.to_owned(),
                     item: item.title.clone(),
-                    url: item.url.clone(),
+                    url: item.url.clone().unwrap_or_default(),
+                    params: params.clone(),
                     confirmed,
                     host: host.map(str::to_owned),
                     outcome: kind.into(),

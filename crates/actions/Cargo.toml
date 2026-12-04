@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "ssoxy agent actions: vetted recipes that act in the user's browser after the user confirms"
+description = "ssoxy actions: things an agent does in the user's signed-in session, from recipes written as data, each one confirmed by the user"
 
 [dependencies]
 anyhow = "1.0.105"

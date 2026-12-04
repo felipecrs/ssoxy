@@ -1,0 +1,64 @@
+{
+  "name": "Méliuz",
+  "actions": {
+    "activate_cashback": {
+      "title": "Activate Méliuz cashback at a store",
+      "effect": "Méliuz notes that you go to the store through it, so your next purchase there can earn cashback, then sends you on to the store. Nothing is bought.",
+      "origins": [
+        "https://www.meliuz.com.br"
+      ],
+      "params": {
+        "store": {
+          "title": "The store's page on Méliuz: the part after meliuz.com.br/desconto/, such as cupom-magazine-luiza",
+          "max_length": 80
+        }
+      },
+      "signed_out": "#btn-header-login",
+      "list": {
+        "page": {
+          "url": "https://www.meliuz.com.br/desconto/{store}",
+          "ready": ".hero-sec",
+          "each": ".hero-sec",
+          "fields": {
+            "id": {
+              "css": ".hero-sec__logo",
+              "attr": "data-offer-url"
+            },
+            "title": ".hero-sec__summary h1",
+            "notes": ".hero-sec__redirect-btn button"
+          },
+          "states": {
+            "no_cashback": ".hero-sec__logo[data-has-cashback=false]"
+          }
+        }
+      },
+      "steps": [
+        {
+          "goto": "https://www.meliuz.com.br/desconto/{store}"
+        },
+        {
+          "wait": ".hero-sec__redirect-btn button"
+        },
+        {
+          "stop_if": {
+            "css": ".hero-sec__logo[data-has-cashback=false]",
+            "outcome": "done",
+            "why": "Méliuz pays no cashback at this store right now, so nothing was activated"
+          }
+        },
+        {
+          "click": {
+            "css": ".hero-sec__redirect-btn button",
+            "text": "cashback"
+          }
+        },
+        {
+          "expect": "away"
+        }
+      ],
+      "limits": {
+        "per_day": 10
+      }
+    }
+  }
+}

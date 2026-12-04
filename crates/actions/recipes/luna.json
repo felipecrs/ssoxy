@@ -32,9 +32,11 @@
             },
             "title": "h3"
           },
-          "done": {
-            "css": "[data-a-target=item-card]",
-            "text": "collected"
+          "states": {
+            "done": {
+              "css": "[data-a-target=item-card]",
+              "text": "collected"
+            }
           }
         }
       },

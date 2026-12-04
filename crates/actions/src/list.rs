@@ -1,6 +1,8 @@
-//! The read-only half of an action: what it could do right now, from a page or a JSON endpoint.
+//! The read-only half of an action: what it could be done to right now, from a rendered page or
+//! a public JSON endpoint, with each item's state as the recipe defines it.
 use crate::guard::{Snapshot, matches};
-use crate::recipe::{Action, Cond, Field, JsonList, PageList, fill};
+use crate::recipe::{Action, Cond, Field, JsonList, List, PageList, fill, fill_url};
+use anyhow::Result;
 use dom_query::{Document, NodeRef, Selection};
 use jiff::Timestamp;
 use serde::Serialize;
@@ -8,31 +10,46 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use url::Url;
 
-/// Something the action could act on: a game to claim.
+/// The state of an item the action can be run on. Recipes name the others (`done`, `none`).
+pub const OPEN: &str = "open";
+
+/// One thing the action could be done to: a game to claim, a store's cashback.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Item {
     pub id: String,
     pub title: String,
-    pub url: String,
-    /// When the offer ends, as the site writes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Until when the item can be acted on, as the site writes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
-    /// The site's own words on what acting implies, such as GOG's marketing opt-in.
+    /// The site's own words about what acting implies, such as GOG's marketing opt-in.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub terms: Option<String>,
-    pub state: State,
+    pub notes: Option<String>,
+    /// `open` when the action can be run on it; otherwise the recipe's name for why not.
+    pub state: String,
     /// Every field the recipe read, for its steps' templates.
     #[serde(skip)]
     pub fields: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    /// The action can be run on it.
-    Open,
-    /// The user already has it.
-    Done,
+impl Item {
+    pub fn is_open(&self) -> bool {
+        self.state == OPEN
+    }
+
+    /// The one item of an action without a list: the action itself.
+    pub fn once(action: &Action) -> Item {
+        Item {
+            id: "once".into(),
+            title: action.title.clone(),
+            url: None,
+            until: None,
+            notes: None,
+            state: OPEN.into(),
+            fields: BTreeMap::new(),
+        }
+    }
 }
 
 /// What the list read, and whether the user is signed in, where the page tells.
@@ -43,7 +60,16 @@ pub struct Listed {
     pub signed_in: Option<bool>,
 }
 
-/// Reads a rendered page. The list's `url` is the page's base for relative links.
+/// The URL the list reads, with the params filled in.
+pub fn url(list: &List, params: &BTreeMap<String, String>) -> Result<Url> {
+    let t = match list {
+        List::Page(p) => &p.url,
+        List::Json(j) => &j.url,
+    };
+    fill_url(t, &BTreeMap::new(), params)
+}
+
+/// Reads a rendered page; relative links resolve against the page's URL.
 pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
     let doc = Document::from(page.html.as_str());
     let mut items: Vec<Item> = Vec::new();
@@ -54,12 +80,14 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
                 fields.insert(name.clone(), v);
             }
         }
-        let done = list
-            .done
-            .as_ref()
-            .is_some_and(|t| matches(&Selection::from(*node), t) > 0);
-        if let Some(item) = item(fields, if done { State::Done } else { State::Open })
-            // The same game shows in several rows of some pages (Luna's "top" and "all").
+        let here = Selection::from(*node);
+        let state = list
+            .states
+            .iter()
+            .find(|(_, t)| matches(&here, t) > 0)
+            .map_or(OPEN, |(s, _)| s.as_str());
+        if let Some(item) = item(fields, state)
+            // The same thing shows in several rows of some pages (Luna's "top" and "all").
             && !items.iter().any(|i| i.id == item.id)
         {
             items.push(item);
@@ -99,12 +127,17 @@ pub fn from_json(list: &JsonList, body: &Value, now: Timestamp) -> Listed {
             }
             for (name, t) in &list.templates {
                 let v = fill(t, &fields);
-                // A template with a field the item lacks makes no URL.
+                // A template with a field the item lacks makes nothing.
                 if !v.contains('{') {
                     fields.insert(name.clone(), v);
                 }
             }
-            item(fields, State::Open)
+            let state = list
+                .states
+                .iter()
+                .find(|(_, conds)| conds.iter().all(|c| holds(c, row, now)))
+                .map_or(OPEN, |(s, _)| s.as_str());
+            item(fields, state)
         })
         .collect();
     Listed {
@@ -113,14 +146,14 @@ pub fn from_json(list: &JsonList, body: &Value, now: Timestamp) -> Listed {
     }
 }
 
-fn item(fields: BTreeMap<String, String>, state: State) -> Option<Item> {
+fn item(fields: BTreeMap<String, String>, state: &str) -> Option<Item> {
     Some(Item {
         id: fields.get("id")?.clone(),
         title: fields.get("title")?.clone(),
-        url: fields.get("url")?.clone(),
+        url: fields.get("url").cloned(),
         until: fields.get("until").cloned(),
-        terms: fields.get("terms").cloned(),
-        state,
+        notes: fields.get("notes").cloned(),
+        state: state.to_owned(),
         fields,
     })
 }

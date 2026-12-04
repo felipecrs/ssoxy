@@ -7,9 +7,6 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-/// Items one site may be acted on per day (UTC), so a loop can't keep claiming or retrying.
-pub const PER_DAY: usize = 20;
-
 /// How the user said yes.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +27,9 @@ pub struct Entry {
     pub action: String,
     pub item: String,
     pub url: String,
+    /// The agent's values, as the user confirmed them.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub params: std::collections::BTreeMap<String, String>,
     pub confirmed: Confirmed,
     /// The MCP host's name, when it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,9 +89,10 @@ impl Log {
             .count()
     }
 
-    /// How many more items `site` may be acted on today.
-    pub fn left(&self, site: &str, now: Timestamp) -> usize {
-        PER_DAY.saturating_sub(self.today(site, now))
+    /// How many more items `site` may be acted on today, under a limit of `per_day`, so a loop
+    /// can't keep acting or retrying.
+    pub fn left(&self, site: &str, now: Timestamp, per_day: u32) -> usize {
+        (per_day as usize).saturating_sub(self.today(site, now))
     }
 }
 
@@ -106,6 +107,7 @@ mod tests {
             action: "claim_free_games".into(),
             item: "Game".into(),
             url: "https://www.gog.com/".into(),
+            params: Default::default(),
             confirmed: Confirmed::Form,
             host: Some("claude-code".into()),
             outcome: "done".into(),
@@ -124,7 +126,7 @@ mod tests {
         log.append(&entry("epic", "2026-12-04T12:00:00Z")).unwrap();
         let now: Timestamp = "2026-12-04T12:00:00Z".parse().unwrap();
         assert_eq!(log.today("gog", now), 2);
-        assert_eq!(log.left("gog", now), PER_DAY - 2);
+        assert_eq!(log.left("gog", now, 20), 18);
         let line = std::fs::read_to_string(log.path()).unwrap();
         assert!(
             line.lines()

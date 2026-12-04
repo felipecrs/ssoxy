@@ -5,14 +5,14 @@
 //! answer counts for the plan it was asked about, once, within [`TTL`].
 use crate::list::Item;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// How long a question stays answerable.
 pub const TTL: Duration = Duration::from_secs(600);
 
-/// One action on some items, waiting for the user's yes.
+/// One action, with the agent's params, on some items, waiting for the user's yes.
 #[derive(Debug, Clone)]
 pub struct Plan {
     /// The site's name as people know it: "GOG".
@@ -21,6 +21,8 @@ pub struct Plan {
     pub action: String,
     pub title: String,
     pub effect: String,
+    /// The agent's values, shown to the user as they are.
+    pub params: BTreeMap<String, String>,
     pub items: Vec<Item>,
 }
 
@@ -53,20 +55,26 @@ impl Plans {
 
 /// The question, for the elicitation's `message` and the dialog's text.
 pub fn message(plan: &Plan) -> String {
-    let mut m = format!("{}?\n\n{}", plan.title, plan.effect);
-    let mut terms: Vec<&str> = plan
+    let mut m = format!("{} ({})?\n\n{}", plan.title, plan.site, plan.effect);
+    if !plan.params.is_empty() {
+        m.push_str("\n\nWith the values your agent gave:");
+        for (k, v) in &plan.params {
+            m.push_str(&format!("\n{k} = \"{v}\""));
+        }
+    }
+    let mut notes: Vec<&str> = plan
         .items
         .iter()
-        .filter_map(|i| i.terms.as_deref())
+        .filter_map(|i| i.notes.as_deref())
         .collect();
-    terms.dedup();
-    for t in terms {
-        m.push_str(&format!("\n\n{} says: \"{t}\"", plan.site));
+    notes.dedup();
+    for n in notes {
+        m.push_str(&format!("\n\n{} says: \"{n}\"", plan.site));
     }
     m.push_str(&format!(
-        "\n\nssoxy will click for you in your browser, only on {}. It stops and tells you if {} \
-         asks for a payment, a sign-in or a captcha.",
-        plan.site, plan.site
+        "\n\nssoxy will do this in your browser, only on {}. It stops and tells you if the site \
+         asks for a payment, a sign-in, a captcha or anything only you should answer.",
+        plan.site
     ));
     m
 }
@@ -78,7 +86,7 @@ pub fn form(plan: &Plan) -> Value {
     for (n, item) in plan.items.iter().enumerate() {
         let mut p = json!({ "type": "boolean", "title": item.title, "default": true });
         if let Some(until) = &item.until {
-            p["description"] = json!(format!("Free until {until}"));
+            p["description"] = json!(format!("Until {until}"));
         }
         props.insert(key(n), p);
     }
@@ -101,48 +109,39 @@ pub fn dialog(plan: &Plan) -> (String, String) {
         .items
         .iter()
         .map(|i| match &i.until {
-            Some(u) => format!("• {} (free until {u})", i.title),
+            Some(u) => format!("• {} (until {u})", i.title),
             None => format!("• {}", i.title),
         })
         .collect();
     let text = format!("{}\n\n{}", list.join("\n"), message(plan));
-    (
-        format!("Let your agent {}?", lower_first(&plan.title)),
-        text,
-    )
+    (format!("Let your agent act on {}?", plan.site), text)
 }
 
 fn key(n: usize) -> String {
     format!("item_{n}")
 }
 
-fn lower_first(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map(|f| f.to_lowercase().chain(c).collect())
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::list::State;
+    use crate::list::OPEN;
 
     fn plan() -> Plan {
         let item = |id: &str, title: &str| Item {
             id: id.into(),
             title: title.into(),
-            url: format!("https://www.gog.com/en/game/{id}"),
+            url: Some(format!("https://www.gog.com/en/game/{id}")),
             until: None,
-            terms: Some("By clicking, you agree to marketing email.".into()),
-            state: State::Open,
+            notes: Some("By clicking, you agree to marketing email.".into()),
+            state: OPEN.into(),
             fields: Default::default(),
         };
         Plan {
             site: "GOG".into(),
             action: "claim_free_games".into(),
-            title: "Claim the free games on GOG".into(),
-            effect: "Adds each game to your GOG library.".into(),
+            title: "Claim the free game on GOG".into(),
+            effect: "Adds the game to your GOG library.".into(),
+            params: BTreeMap::new(),
             items: vec![item("a", "Game A"), item("b", "Game B")],
         }
     }
@@ -171,11 +170,14 @@ mod tests {
     }
 
     #[test]
-    fn the_question_quotes_the_sites_terms_once() {
-        let m = message(&plan());
+    fn the_question_quotes_the_sites_notes_once_and_every_param() {
+        let mut p = plan();
+        p.params.insert("store".into(), "magazine-luiza".into());
+        let m = message(&p);
         assert_eq!(m.matches("marketing email").count(), 1);
+        assert!(m.contains("store = \"magazine-luiza\""));
         assert!(!m.contains("https://"), "no links in a form's message");
-        let (heading, _) = dialog(&plan());
-        assert_eq!(heading, "Let your agent claim the free games on GOG?");
+        let (heading, _) = dialog(&p);
+        assert_eq!(heading, "Let your agent act on GOG?");
     }
 }

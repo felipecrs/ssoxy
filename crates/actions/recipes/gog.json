@@ -28,11 +28,13 @@
               "strip": " giveaway"
             },
             "until": "[selenium-id=giveawayCountdown]",
-            "terms": "[selenium-id=giveawayDescription]"
+            "notes": "[selenium-id=giveawayDescription]"
           },
-          "done": {
-            "css": "[selenium-id=giveawayButton]",
-            "text": "in library"
+          "states": {
+            "done": {
+              "css": "[selenium-id=giveawayButton]",
+              "text": "in library"
+            }
           }
         }
       },

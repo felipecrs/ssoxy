@@ -1,13 +1,19 @@
-# ADR 0019: Agents act in the user's browser through vetted recipes, and the user confirms each change
+# ADR 0019: Agents act in the user's signed-in session through recipes, and the user confirms each action
 
-Status: proposed (2026-12-04)
+Status: accepted (2026-12-04)
 
 ## Context
 
 ssoxy lets an agent do what the user can already do in their browser. Until now that meant
-reading: sessions for CLIs and MCP servers, and ADR 0017's web tools. The next ask is acting: claim
-this week's free games on the Epic Games Store, GOG, IndieGala and Prime Gaming. Each claim
-changes the user's account, so the agent and the site's page must not be the ones deciding.
+reading: sessions for CLIs and MCP servers, and ADR 0017's web tools. The next ask is acting:
+things an agent does in the user's signed-in session, such as claiming this week's free games on
+the Epic Games Store, GOG, IndieGala and Prime Gaming, or turning on cashback at a store before a
+purchase. Each one changes the user's account, so neither the agent nor the site's page may be
+the one that decides it happens.
+
+The feature has to be generic. Free games are the worked example and the first built-ins, but
+nothing in ssoxy's code may know about a store: site behavior is data, and the built-ins use the
+same format any site file uses.
 
 ### What already exists
 
@@ -23,108 +29,141 @@ Looked at on 2026-12-04:
 Generic browser control over the user's real browser is solved and well maintained: Playwright
 MCP and Chrome DevTools MCP both attach to it. Neither knows which click on a page changes the
 user's account, so their safety is "the host asks before any non-read-only tool call". That
-question is about a click on `ref=e42`, not about "add Overclocked to your GOG library and
-subscribe to GOG's marketing email".
+question is about a click on `ref=e42`. The user needs to see "add Overclocked to your GOG
+library and subscribe to GOG's marketing email".
 
 free-games-claimer has the domain knowledge but can't be reused here. Its AGPL is incompatible
 with shipping it inside ssoxy's MIT binaries. It types the user's password and TOTP secret, and
 it hides automation, which ADR 0017 rules out. Its scripts also show where the risks are: every
 field it fills is a credential, a one-time code, a PIN or a made-up birth date.
 
-### What the stores show signed out
+### What the sites show signed out
 
 Read on 2026-12-04 with headless Chrome 158 on a throwaway profile, one page every few seconds.
-No account was signed in, and nothing was claimed.
+No account was signed in, nothing was claimed and no cashback was activated.
 
-| Store | Page | Result |
+| Site | Page | Result |
 |---|---|---|
 | Epic | `store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions` (plain GET) | 200, 45 KB of JSON: 12 offers, one free now (Strange Antiquities, R$0 from R$46.99, until 2026-12-10). TerraScape also has a current promotion, at 70% off: "free" has to mean a price of 0, not "on promotion" |
 | Epic | `store.epicgames.com/en-US/free-games`, `/p/<slug>` | Cloudflare's "Just a moment..." both times: the store turns away a browser marked as automated |
 | GOG | `www.gog.com/en/` | The giveaway banner (`selenium-id="giveawaySection"`): Overclocked: A History of Violence, 33 h left, "Add to library". The text under the button: clicking it agrees to marketing email from GOG and its partners |
 | IndieGala | `freebies.indiegala.com`, a product page | 9 free games. Signed out, "ADD TO LIBRARY" calls `loginRedirectAnchor(..., 'loginBeforeAddToLibrary')` |
 | Prime Gaming | `gaming.amazon.com/home` | Redirects to `luna.amazon.com/claims/home`: Prime Gaming is now Amazon Luna. 11 games (`data-a-target="FGWPOffer"`); a game delivered on Epic says "Link your Epic Games Store account to get this game" |
+| Méliuz | `www.meliuz.com.br/desconto/cupom-magazine-luiza`, `.../cupom-desconto-amazon`, `.../cupom-aliexpress` | Each store's page has one hero section with `data-has-cashback` and a button "Ativar até 10% de cashback" whose `data-redirect-url` is `meliuz.com.br/redirecionar2/oferta/<id>`: activating means following Méliuz's redirect to the store. Amazon shows `data-has-cashback="false"`. Every page also holds a hidden sign-up form with a password field |
 
 ## Decision
 
-ssoxy adds **actions**: vetted recipes for one task on one site, run by ssoxy-webtools in the
-user's session. The agent can ask for an action, but only the user can say yes to the change.
-For open-ended browsing ssoxy points to Playwright MCP and Chrome DevTools MCP and builds no
-generic tools of its own.
+ssoxy adds **actions**: recipes for one thing on one site, run by ssoxy-webtools in the user's
+session. The agent can ask for an action, but only the user can say yes to it. For open-ended
+browsing ssoxy points to Playwright MCP and Chrome DevTools MCP and builds no generic tools of
+its own.
 
 ### Recipes are data, in the site catalog
 
-An action is a new capability kind in a site's catalog file (the site catalog of ADR 0017), next to its extractors:
+An action is a capability kind in a site's catalog file (ADR 0017), next to its extractors. The
+built-in Méliuz action:
 
 ```jsonc
 "actions": {
-  "claim_free_games": {
-    "title": "Claim the free games on GOG",
-    "effect": "Adds each game to your GOG library.",
-    "origins": ["https://www.gog.com"],
-    "list": { "page": "https://www.gog.com/en/", "items": { ... } },
-    "signed_out": "a[href*='/login']",
-    "steps": [ { "goto": "{url}" }, { "click": "[selenium-id=giveawayButton]" }, { "expect": ... } ]
+  "activate_cashback": {
+    "title": "Activate Méliuz cashback at a store",
+    "effect": "Méliuz notes that you go to the store through it, ... Nothing is bought.",
+    "origins": ["https://www.meliuz.com.br"],
+    "params": { "store": { "title": "The store's page on Méliuz ...", "max_length": 80 } },
+    "signed_out": "#btn-header-login",
+    "list": { "page": { "url": "https://www.meliuz.com.br/desconto/{store}", "each": ".hero-sec",
+      "fields": { ... }, "states": { "no_cashback": ".hero-sec__logo[data-has-cashback=false]" } } },
+    "steps": [
+      { "goto": "https://www.meliuz.com.br/desconto/{store}" },
+      { "stop_if": { "css": "...[data-has-cashback=false]", "outcome": "done", "why": "..." } },
+      { "click": { "css": ".hero-sec__redirect-btn button", "text": "cashback" } },
+      { "expect": "away" }
+    ],
+    "limits": { "per_day": 10 }
   }
 }
 ```
 
-- **`list`** is read-only. It reads a page, or a public JSON endpoint where the store has one, and
-  returns the items: an id, title, URL, end date and terms (the site's own text about what the
-  change implies), plus a state. Free means a price of 0 where the source states one.
-- **`steps`** run once per confirmed item, with six kinds: `goto`, `wait`, `click`, `frame`
-  (read and click inside an iframe, such as Epic's checkout on
-  `payment-website-pci.ol.epicgames.com`), `expect` (what success looks like, which every
-  action must have) and `stop_if` (a known outcome, such as "already in your library"). A click
-  can name a `free` element, which must show a price of 0 before the click.
-- **No script and no `fill`.** A recipe can run no JavaScript, and it can type nothing. A
-  recipe added from a URL can't read cookies or send them anywhere, and every field
-  these flows have is something only the user may enter: a credential, a code, a PIN, a birth
-  date or a card. Selectors are read by ssoxy against the page's DOM; ssoxy does the clicks
-  through DevTools input events, the way Playwright does.
-- **Origins are pinned.** A page, frame or `goto` outside the recipe's `origins` stops the
-  run, and a `goto` template can fill in a path but never a host.
+- **`params`** are the agent's values, typed: a title for the user, an optional `enum` and a
+  `max_length` (200 at most). ssoxy refuses a run whose params are missing, unknown, blank, too
+  long or hold control characters. In a URL a param is percent-encoded, so `../../conta` or
+  `x?redirect=...` stays one path segment and can't reach another page or host.
+- **`list` is optional.** With one, the action runs on the items the list finds: a page (CSS
+  fields) or a public JSON endpoint (JSON pointers, with `when` conditions such as "the price is
+  0 and the end date is in the future"). Each item has an id, a title, a URL, an end date, notes
+  (the site's own words about what acting implies) and a **state**: `open`, or a name the recipe
+  gives (`done`, `no_cashback`) from its `states` mapping. Without a list the action runs once.
+  Whether an item counts is the recipe's call: ssoxy's code has no notion of a price, a claim or
+  a library.
+- **`steps`** run once per item, with seven kinds: `goto`, `wait`, `click`, `fill`, `frame`
+  (act inside an iframe, such as Epic's checkout on `payment-website-pci.ol.epicgames.com`),
+  `stop_if` (a known outcome, such as "already in your library") and `expect` (what success
+  looks like, which every action must have). `expect` is `shown`, `gone`, or `away`: the tab
+  ended up off the action's origins, and not on a payment provider. `away` exists for hand-offs
+  like Méliuz's, where success is being sent to the store, and it must be the last step.
+- **`fill` types only a declared param**, as the whole value (`"{q}"`), never a literal. ssoxy
+  refuses to type into a field that takes a password, a one-time code, a PIN or a card
+  (`type=password`, `autocomplete` of `*password`, `one-time-code` or `cc-*`, and names such as
+  `senha`, `otp`, `pin`, `cvv`).
+- **No script.** A recipe can run no JavaScript. A recipe added from a URL can't read cookies or
+  send them anywhere. ssoxy reads selectors against the page's DOM and clicks through DevTools
+  input events, the way Playwright does.
+- **Origins are pinned.** A page, frame or `goto` outside the recipe's `origins` stops the run,
+  and a `goto` template can fill in a path but never a host.
+- **Every click and fill must match exactly one element.** A redesign shows up as "found
+  nothing" or `needs_you`, never as a click on the wrong thing.
 
 ### Guards that the recipe can't turn off
 
-Before every click and after every page load, the runner checks the page. It stops the run
-when it finds any of these, and the item comes back as `needs_you`:
+Before every click and fill, and after every page load, the runner checks the page. It stops
+the run when it finds any of these, and the item comes back as `needs_you`:
 
+- **ssoxy never pays.** A page or frame on a payment provider (Stripe, PayPal, Adyen,
+  Braintree, Checkout.com, Google Pay, Klarna, Affirm, Mercado Pago, PagSeguro, Pagar.me), a
+  card field (`autocomplete="cc-*"`, card number or CVV names), or a payment mark the recipe
+  declares. A mark can be `zero_ok`, so Epic's order total may read R$ 0,00 and nothing else.
 - a captcha or a challenge (hCaptcha, reCAPTCHA or Turnstile frames, Cloudflare's "Just a
-  moment...", Google's `/sorry/`);
-- a sign-in wall: the recipe's `signed_out` selector, or a password field;
-- payment: a card field (`autocomplete="cc-*"`), or a price above 0 near the button;
-- account linking, an age gate or a parental PIN: the recipe names these per site.
+  moment...", Google's `/sorry/`, Amazon's captcha form);
+- a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark;
+- what the recipe names in `needs_you`: account linking, an age gate, a parental PIN, a
+  terms checkbox.
+
+There is no page-wide "a password field means sign-in" check. Méliuz keeps a hidden sign-up form
+with a password field on every page, signed in or not, so that check would stop every run. The
+`fill` check covers what it was for: ssoxy never types into such a field.
 
 ssoxy never solves, fills or works around any of them. The user gets the page through a URL
-elicitation where the host supports one (MCP 2025-11-25), which is how #89 handles challenges.
-Otherwise the result says which page to open in their browser. Once the user has dealt with it,
-the agent runs the action again.
+elicitation where the host supports one (MCP 2025-11-25), as #89 does for challenges. Otherwise
+the result says which page to open in their browser. Once the user has dealt with it, the agent
+runs the action again.
 
-### Each change is confirmed by the user, not the agent
+### Each action is confirmed by the user, not the agent
 
 Two MCP tools, with annotations from
 [MCP 2025-11-25, Tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools):
 
-- `list_actions`: what each action could do right now. `readOnlyHint`, `idempotentHint`.
-- `run_action`: `site`, `action`, and the item ids to act on. It is not read-only, and it is
-  `destructiveHint: true` because one of these effects is more than additive: GOG's marketing
-  opt-in changes an account setting. It is also `idempotentHint: true`: a second claim finds
-  the game already in the library and changes nothing.
+- `list_actions`: each site's actions, their params, and what each could be done to right now.
+  `readOnlyHint`, `idempotentHint`.
+- `run_action`: `site`, `action`, `params` and the item ids. It is not read-only, and it is
+  `destructiveHint: true`: some effects are more than additive (GOG's marketing opt-in changes
+  an account setting). Recipes are written so that a second run finds the work done and changes
+  nothing, but ssoxy can't promise that for any recipe, so it doesn't claim `idempotentHint`.
 
-`run_action` never trusts the agent's view. It reads the list again, keeps the ids still
-claimable at a price of 0, and turns them into a plan: the items, the effect and each site's
-terms. The plan is kept in the server's memory under a random id. Then it asks the user:
+`run_action` never trusts the agent's view. It checks the params, reads the list again, keeps the
+ids still `open`, and turns them into a plan: the action, every param value as the agent gave it,
+the items, the effect and each site's notes. The plan is kept in the server's memory under a
+random id. Then it asks the user:
 
 1. **Form elicitation**
    ([2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation))
-   when the host declares `elicitation.form`. The message says what will happen. The form has
-   one checkbox per item, all ticked, so the user can untick some. It contains no links, per the
-   spec's SHOULD NOT.
+   when the host declares `elicitation.form`. The message says what will happen and quotes each
+   param verbatim (`store = "cupom-magazine-luiza"`). The form has one checkbox per item, all
+   ticked, so the user can untick some. It contains no links, per the spec's SHOULD NOT.
 2. **`input_required`** ([2026-07-28, multi round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr))
    on hosts that negotiated the 2026 protocol: the same form as an `inputRequest`, with
    `requestState` set to the plan id. The spec warns that the client echoes `requestState`
-   back, so it holds no data that ssoxy trusts. A retry whose plan id is unknown or older than 10
-   minutes asks again.
+   back, so it holds no data that ssoxy trusts. A retry whose plan id is unknown, already used
+   or older than 10 minutes asks again.
 3. **ssoxy's native dialog** (ADR 0011) when the host can't elicit, with "Not now" as the default
    button, as for a screen takeover.
 4. Otherwise the tool refuses (`isError`) and says how to confirm: turn on elicitation in the host
@@ -134,50 +173,88 @@ terms. The plan is kept in the server's memory under a random id. Then it asks t
 There is no `confirm` argument: anything the model can set, a prompt injection can set too. An
 answer of decline, cancel or no time changes nothing, and the tool says so.
 
-### Pace and log
+### Pace, limits and log
 
-- One click every 3 seconds per site, inside ADR 0017's page-load pace, and at most 20 items
-  per site per day. A loop can't keep claiming or retrying.
+- A recipe sets `limits.pace_ms` (time between clicks on one site, 3 s by default, never under
+  1 s) and `limits.per_day` (items per site per day, 20 by default, never over 50). ssoxy refuses
+  a recipe outside those bounds. Méliuz uses 10 a day: nobody activates cashback at more stores
+  than that. A loop can't keep acting or retrying.
 - Every confirmed item is appended to `actions.jsonl` in ssoxy's local data directory, as it
-  runs and with its outcome: the time, site, action, item, how the user confirmed and the host's
-  name. A failure is logged too. No cookies, and no keys or codes a store hands out: those go
-  only to the user, in the result.
+  runs and with its outcome: the time, site, action, item, params, how the user confirmed and the
+  host's name. A failure is logged too, and a run stops if the log can't be written. No cookies,
+  and no keys or codes a site hands out: those go only to the user, in the result.
+
+### What the agent reads
+
+Every observation is compact text, never a screenshot. The steps run inside ssoxy, so the model
+spends no tokens on them: it reads the list once and the outcome once. Measured on the saved
+pages by `cargo test -p ssoxy-actions --test recipes what_the_agent_reads -- --nocapture`
+(tokens as characters / 4; the page's visible text from the full saved page):
+
+| Site | `list_actions` result | Page's visible text | One 1280×800 screenshot |
+|---|---|---|---|
+| GOG (1 item) | 557 chars, ~139 tokens | ~17,400 tokens | ~1,365 tokens |
+| IndieGala (9 items) | 1,317 chars, ~329 tokens | ~250 tokens | ~1,365 tokens |
+| Luna (11 items) | 4,299 chars, ~1,074 tokens | ~470 tokens | ~1,365 tokens |
+| Méliuz (1 store) | 192 chars, ~48 tokens | ~3,980 tokens | ~1,365 tokens |
+
+A screenshot costs about width × height / 750 tokens
+([Claude vision docs](https://docs.claude.com/en/docs/build-with-claude/vision)). A
+screenshot-driven agent takes at least one per step, so GOG's claim (open the page, click, check)
+costs about 4,000 tokens of images before any reasoning; Epic's (product page, checkout frame,
+total, place order, check) about 7,000. With a recipe the same claim costs the list (~139 tokens)
+and an outcome line per item (~35 tokens). On pages with little text, such as IndieGala and Luna,
+the list is not smaller than the text: it carries each item's URL, id and state, so the agent
+never needs a second read to act.
 
 ### Scheduling stays outside ssoxy
 
-Free games come weekly (Epic), monthly (Luna) and every few weeks (GOG). ssoxy runs no scheduler.
-An unattended claim would mean confirming without the user, and these are the steps where stores
-put captchas (Epic's checkout, free-games-claimer's issues #183 and #2). The weekly run is
-`ssoxy-webtools actions check --notify`, from the host's own scheduler (Claude Code's scheduled
-tasks) or the OS's (cron, Task Scheduler). It is read-only: it sends one desktop notification
-(ADR 0008) when there are new things to claim, and the user then asks their agent, or runs
-`actions run`.
+ssoxy runs no scheduler. An unattended action would mean acting without the user, and the steps
+that change an account are where sites put captchas (Epic's checkout, free-games-claimer's
+issues #183 and #2). A periodic check is `ssoxy-webtools actions check --notify`, from the
+host's own scheduler (Claude Code's scheduled tasks) or the OS's (cron, Task Scheduler). It is
+read-only: it sends one desktop notification (ADR 0008) when an action has new `open` items, and
+the user then asks their agent, or runs `actions run`.
 
 ## Consequences
 
-- Built in: Epic, GOG, IndieGala and Luna. Epic's list comes from its public JSON. Its claim needs
-  `--devtools running`, because its pages turn away the dedicated browser (measured above).
-  Luna's games delivered on Epic need the user to link their accounts once, a sign-in that
-  ssoxy only signals.
-- Signed-in flows can't be checked without signing in to a store, and ssoxy's tests never claim
-  on a real account. Each recipe's list is tested against a saved page. Its steps are tested
-  against saved signed-out pages and synthetic signed-in ones, and a store's redesign shows up
-  as "found nothing" or `needs_you`, never as a wrong click: every click must match exactly one
-  element.
-- A third party can add an action, but it can only click what the user confirms, on the origins
-  it names.
+- Built in, each one a site file in the same format any site file uses:
+  - **GOG, IndieGala, Luna**: claim the free games. Luna's games delivered on Epic need the user
+    to link their accounts once, a step ssoxy only signals.
+  - **Epic**: the list comes from its public JSON. Its pages turn away the dedicated browser
+    (measured above), so the claim needs the user's own browser, the backend #89 adds.
+  - **Méliuz**: activate cashback at a store, an action that isn't a claim and takes a param.
+    It shows that the language covers more than free games: a param, a state the recipe names
+    and a hand-off to another site. Tests use saved pages only: ssoxy's tests never activate
+    cashback on a real account.
+- Signed-in flows can't be checked without signing in, and ssoxy's tests never act on a real
+  account. Each list is tested against a saved page, and each recipe's steps against saved
+  signed-out pages and synthetic signed-in ones.
+- Méliuz's button may open the store in a new tab. The tab that runs the steps has to follow a
+  tab opened by a click, or `expect: away` fails safe as "nothing changed". This is checked when
+  the browser side lands.
+- A third party can add an action, but it can only do what the user confirms, on the origins it
+  names, typing only values the user saw.
+- Later: an agent could draft a recipe for a site that has none, from the page's structure, for
+  the user to review and save. Not now: a reviewed built-in is the safe default, and drafting
+  needs a review flow of its own.
 
 ## Alternatives
 
-- **Generic browser tools in ssoxy** (option b): would duplicate Playwright MCP and Chrome
-  DevTools MCP, which already attach to the user's browser, with none of the knowledge of what
-  a click does. The docs point there for open-ended tasks.
-- **Run free-games-claimer under ssoxy's session** (option c): AGPL, wants the user's
-  passwords and TOTP secrets, and hides automation.
+- **Generic browser tools in ssoxy**: would duplicate Playwright MCP and Chrome DevTools MCP,
+  which already attach to the user's browser, with none of the knowledge of what a click does.
+  The docs point there for open-ended tasks.
+- **Run free-games-claimer under ssoxy's session**: AGPL, wants the user's passwords and TOTP
+  secrets, and hides automation.
+- **Price or claim logic in ssoxy's code**: simpler for free games, but every new kind of action
+  would need a code change. States and payment marks in the recipe cover both, and the one rule
+  in code is the generic one: ssoxy never pays.
 - **A `confirm: true` argument, or "the host already asked"**: hosts ask about a tool call, not
   about its effect, and a model can set any argument.
 - **Recipes as JavaScript, or Playwright scripts:** shorter for complex flows, but a recipe
   added from a URL could then do anything with the user's session.
+- **`fill` with literal values or free text from the agent:** would let a recipe type anything.
+  Declared params, quoted in the confirmation, keep what is typed visible to the user.
 - **A scheduled runner in ssoxy with standing consent:** saves a click a week, but makes a
   daemon that changes the user's accounts while nobody watches. If it's wanted, a standing
   consent the user writes in the config file can be added later.

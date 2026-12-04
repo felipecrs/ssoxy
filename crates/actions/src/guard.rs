@@ -1,6 +1,6 @@
-//! The checks every action passes before each click and after each page load, whatever its
-//! recipe says. Each one hands the action to the user instead of going on: ssoxy never solves a
-//! captcha, signs in, pays, or types anything for the user.
+//! The checks every action passes after each page load and before each click or fill, whatever
+//! its recipe says. Each one hands the action to the user instead of going on: ssoxy never pays,
+//! solves a captcha, signs in, or types a password, code, PIN or card number for the user.
 use crate::list::squash;
 use crate::recipe::{Action, Target};
 use dom_query::{Document, Selection};
@@ -11,7 +11,7 @@ use url::Url;
 pub struct Snapshot {
     /// Where the tab is, after redirects.
     pub url: Url,
-    /// The main document's DOM.
+    /// The document's DOM.
     pub html: String,
 }
 
@@ -22,12 +22,14 @@ pub enum Halt {
     Challenge,
     /// The site wants the user to sign in.
     SignIn,
-    /// The page asks for payment, or shows a price that isn't zero.
+    /// Money is involved: a card field, a payment provider's page, or what the recipe marks.
     Payment(String),
     /// The page moved off the action's origins.
     Offsite,
     /// A page the recipe says only the user may deal with.
     Wall(String),
+    /// The field to fill is one only the user fills in.
+    Secret,
 }
 
 impl Halt {
@@ -44,14 +46,18 @@ impl Halt {
                  in to {site} in your browser, then run the action again."
             ),
             Halt::Payment(seen) => format!(
-                "{site} asks for payment or shows a price ({seen}) at {at}. ssoxy only takes \
-                 things that are free and never pays: nothing was bought."
+                "{site} shows {seen} at {at}. ssoxy never pays or enters payment details: \
+                 nothing was bought."
             ),
             Halt::Offsite => format!(
                 "The page moved to {at}, which this action doesn't act on. Nothing more was \
-                 clicked: open it in your browser if it's expected."
+                 done: open it in your browser if it's expected."
             ),
             Halt::Wall(why) => format!("{why} ({at}), then run the action again."),
+            Halt::Secret => format!(
+                "The action was about to type into a password, code, PIN or card field on {at}. \
+                 ssoxy never does: nothing was typed."
+            ),
         }
     }
 }
@@ -77,15 +83,47 @@ const CHALLENGE_TITLE: &[&str] = &["just a moment", "attention required", "robot
 const CHALLENGE_PATH: &[&str] = &["/sorry/", "/captcha", "/challenge"];
 const SIGNIN_PATH: &[&str] = &["/login", "/signin", "/sign-in", "/ap/signin", "/id/login"];
 
-/// A field only the user fills in: a password or a card.
-const SECRET_FIELDS: &str = "input[type=password], input[autocomplete^=cc-], \
-                             input[name*=cardnumber], input[name*=card-number], \
-                             input[name*=cvv], input[name*=cvc]";
+/// Payment providers' hosts and their subdomains: a page or a frame there is a payment.
+const PAYMENT_HOSTS: &[&str] = &[
+    "stripe.com",
+    "paypal.com",
+    "adyen.com",
+    "adyenpayments.com",
+    "braintreegateway.com",
+    "checkout.com",
+    "pay.google.com",
+    "klarna.com",
+    "affirm.com",
+    "mercadopago.com",
+    "mercadopago.com.br",
+    "pagseguro.uol.com.br",
+    "pagar.me",
+];
+
+/// Card fields, anywhere on the page.
+const CARD_FIELDS: &str = "input[autocomplete^='cc-'], input[name*='cardnumber'], \
+                           input[name*='card_number'], input[name*='card-number'], \
+                           input[name*='cvv'], input[name*='cvc'], input[id*='cardnumber']";
+
+/// Whether `url` is a payment provider's.
+pub fn payment_host(url: &Url) -> bool {
+    url.host_str().is_some_and(|h| {
+        PAYMENT_HOSTS
+            .iter()
+            .any(|p| h == *p || h.ends_with(&format!(".{p}")))
+    })
+}
 
 /// The first reason the page must go to the user, if any.
 pub fn check(action: &Action, page: &Snapshot) -> Option<Halt> {
+    let path = page.url.path().to_ascii_lowercase();
+    if payment_host(&page.url) {
+        return Some(Halt::Payment(format!(
+            "a payment page ({})",
+            page.url.host_str().unwrap_or_default()
+        )));
+    }
     if !action.allows(&page.url) {
-        let path = page.url.path().to_ascii_lowercase();
         // A store's own sign-in, on its accounts domain, is still a sign-in.
         return Some(if SIGNIN_PATH.iter().any(|p| path.contains(p)) {
             Halt::SignIn
@@ -93,7 +131,6 @@ pub fn check(action: &Action, page: &Snapshot) -> Option<Halt> {
             Halt::Offsite
         });
     }
-    let path = page.url.path().to_ascii_lowercase();
     let doc = Document::from(page.html.as_str());
     let title = squash(&doc.select("title").text()).to_ascii_lowercase();
     if CHALLENGE_PATH.iter().any(|p| path.contains(p))
@@ -113,15 +150,58 @@ pub fn check(action: &Action, page: &Snapshot) -> Option<Halt> {
             return Some(Halt::Wall(w.why.clone()));
         }
     }
-    let secret = doc.select(SECRET_FIELDS);
-    if secret.exists() {
-        return Some(if secret.is("input[type=password]") {
-            Halt::SignIn
-        } else {
-            Halt::Payment("a card field".into())
-        });
+    if doc.select(CARD_FIELDS).exists() {
+        return Some(Halt::Payment("a card field".into()));
+    }
+    for m in &action.payment {
+        for n in root.select(&m.target.css).nodes() {
+            let text = squash(&n.text());
+            if !has_text(&text, m.target.text.as_deref()) {
+                continue;
+            }
+            if !m.zero_ok || !is_zero(&text) {
+                return Some(Halt::Payment(format!("\"{text}\"")));
+            }
+        }
     }
     None
+}
+
+/// Whether the field a `fill` would type into is one only the user fills in: a password, a
+/// one-time code, a PIN or a card.
+pub fn secret_field(page: &Snapshot, css: &str, index: usize) -> bool {
+    let doc = Document::from(page.html.as_str());
+    let sel = doc.select(css);
+    let Some(n) = sel.nodes().get(index) else {
+        return true;
+    };
+    let attr = |a: &str| n.attr(a).map(|v| v.to_lowercase()).unwrap_or_default();
+    let kind = attr("type");
+    let auto = attr("autocomplete");
+    let named = format!(
+        "{} {} {} {}",
+        attr("name"),
+        attr("id"),
+        attr("aria-label"),
+        attr("placeholder")
+    );
+    kind == "password"
+        || auto.contains("password")
+        || auto.contains("one-time-code")
+        || auto.starts_with("cc-")
+        || auto.contains(" cc-")
+        || [
+            "password", "senha", "otp", "pin", "cvv", "cvc", "card", "cartao", "cartão", "token",
+            "2fa", "mfa",
+        ]
+        .iter()
+        .any(|w| {
+            named
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|part| part == *w)
+                || named.contains(&format!("{w}code"))
+                || named.contains(&format!("{w}number"))
+        })
 }
 
 /// How many elements under `root` match the target.
@@ -134,7 +214,7 @@ pub fn matches(root: &Selection, t: &Target) -> usize {
 }
 
 /// The index, among the elements matching `t.css`, of the only one that matches `t` as a whole.
-/// `None` when none or several do: a click must never guess.
+/// `Err` with how many did when none or several do: a click must never guess.
 pub fn only(page: &Snapshot, t: &Target) -> Result<usize, usize> {
     let doc = Document::from(page.html.as_str());
     let hits: Vec<usize> = doc
@@ -149,17 +229,6 @@ pub fn only(page: &Snapshot, t: &Target) -> Result<usize, usize> {
         [i] => Ok(*i),
         other => Err(other.len()),
     }
-}
-
-/// Whether the element `css` shows a price of zero. `Err` carries what it shows instead.
-pub fn free(page: &Snapshot, css: &str) -> Result<(), String> {
-    let doc = Document::from(page.html.as_str());
-    let shown = doc.select(css);
-    if !shown.exists() {
-        return Err("no price shown".into());
-    }
-    let text = squash(&shown.text());
-    if is_zero(&text) { Ok(()) } else { Err(text) }
 }
 
 /// "Free", "Grátis", "R$ 0,00", "$0.00", "0": a price of zero. Any other digit is a price.
@@ -196,6 +265,46 @@ mod tests {
         }
         for p in ["R$ 46,99", "$0.01", "Buy now", "", "Total 10"] {
             assert!(!is_zero(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn payment_providers_and_their_subdomains() {
+        for u in [
+            "https://checkout.stripe.com/c/pay/x",
+            "https://www.paypal.com/checkoutnow",
+            "https://www.mercadopago.com.br/checkout/v1",
+        ] {
+            assert!(payment_host(&Url::parse(u).unwrap()), "{u}");
+        }
+        for u in ["https://notstripe.com/", "https://store.epicgames.com/"] {
+            assert!(!payment_host(&Url::parse(u).unwrap()), "{u}");
+        }
+    }
+
+    #[test]
+    fn secret_fields_are_never_filled() {
+        let page = |html: &str| Snapshot {
+            url: Url::parse("https://shop.test/").unwrap(),
+            html: format!("<html><body>{html}</body></html>"),
+        };
+        for f in [
+            r#"<input type="password" name="q">"#,
+            r#"<input autocomplete="one-time-code">"#,
+            r#"<input autocomplete="cc-number">"#,
+            r#"<input name="parental-pin">"#,
+            r#"<input id="otpCode">"#,
+            r#"<input name="cardNumber">"#,
+            r#"<input aria-label="Senha">"#,
+        ] {
+            assert!(secret_field(&page(f), "input", 0), "{f}");
+        }
+        for f in [
+            r#"<input type="search" name="q" placeholder="Buscar lojas">"#,
+            r#"<input name="shipping-option">"#,
+            r#"<input name="spinner">"#,
+        ] {
+            assert!(!secret_field(&page(f), "input", 0), "{f}");
         }
     }
 }

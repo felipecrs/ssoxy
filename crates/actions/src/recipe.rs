@@ -1,7 +1,10 @@
-//! The recipe format: one action on one site, as data. See docs/adr/0019-agent-actions.md.
+//! The recipe format: one thing an agent may do in the user's signed-in session on one site, as
+//! data. See docs/adr/0019-agent-actions.md.
 //!
-//! A recipe can't run script or type: it reads pages, clicks what matches a selector, and checks
-//! what the page says. Everything it may do happens on its own `origins`.
+//! A recipe can't run script. It reads pages and public JSON, clicks what matches a selector, types
+//! only the values of its declared `params`, and checks what the page says. Everything it does
+//! happens on its own `origins`.
+use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use url::Url;
@@ -9,30 +12,74 @@ use url::Url;
 /// A site's actions, by name: the `actions` member of its catalog file.
 pub type Actions = BTreeMap<String, Action>;
 
+/// The most items one site may be acted on per day, whatever a recipe asks for.
+pub const PER_DAY_MAX: u32 = 50;
+/// Items per site per day when a recipe doesn't say.
+pub const PER_DAY: u32 = 20;
+/// The least time between two clicks or fills on one site, whatever a recipe asks for.
+pub const PACE_MIN_MS: u64 = 1000;
+/// The time between two clicks or fills on one site when a recipe doesn't say.
+pub const PACE_MS: u64 = 3000;
+/// The longest value a param may take.
+pub const PARAM_MAX_LEN: usize = 200;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Action {
-    /// What the action does, as a heading: "Claim the free games on GOG".
+    /// What the action does, as a heading: "Claim the free game on GOG".
     pub title: String,
     /// What it changes in the user's account, in a sentence the user reads before saying yes.
     pub effect: String,
-    /// The only origins its pages and clicks may be on, such as `https://www.gog.com`.
+    /// The only origins its pages, frames and clicks may be on, such as `https://www.gog.com`.
     pub origins: Vec<Url>,
+    /// Values the agent supplies, by name. The user sees each one, verbatim, before saying yes.
+    #[serde(default)]
+    pub params: BTreeMap<String, Param>,
     /// Matches only while the user is signed in to the site.
     #[serde(default)]
     pub signed_in: Option<Target>,
     /// Matches only while the user is signed out. Either this or `signed_in` tells ssoxy to send
-    /// the user to sign in, instead of clicking on.
+    /// the user to sign in, instead of going on.
     #[serde(default)]
     pub signed_out: Option<Target>,
     /// Pages only the user may deal with: linking an account, an age gate, a parental PIN.
     #[serde(default)]
     pub needs_you: Vec<Wall>,
-    /// Reads what the action could do now. Read-only.
-    pub list: List,
-    /// Run once per item the user confirmed, with `{url}`, `{id}` and the item's other fields
-    /// filled in.
+    /// Signs on the site's pages that money is involved, on top of ssoxy's own (card fields, a
+    /// payment provider's page).
+    #[serde(default)]
+    pub payment: Vec<PaymentMark>,
+    /// What the action could be done to now, read-only. Without one, the action runs once.
+    #[serde(default)]
+    pub list: Option<List>,
+    /// Run once per item the user confirmed, with the item's fields and the params filled in.
     pub steps: Vec<Step>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+/// A value the agent gives the action: a store's name, a search term.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Param {
+    /// Said to the agent and shown to the user.
+    pub title: String,
+    /// The only values allowed, when the recipe knows them.
+    #[serde(default, rename = "enum")]
+    pub one_of: Option<Vec<String>>,
+    /// At most this many characters ([`PARAM_MAX_LEN`] when left out, and never more).
+    #[serde(default)]
+    pub max_length: Option<usize>,
+}
+
+/// How fast and how much the action may act, within ssoxy's hard limits.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    #[serde(default)]
+    pub per_day: Option<u32>,
+    #[serde(default)]
+    pub pace_ms: Option<u64>,
 }
 
 /// Something on the page that hands the action over to the user.
@@ -45,7 +92,18 @@ pub struct Wall {
     pub why: String,
 }
 
-/// Where the items come from.
+/// A sign that the page wants money. With `zero_ok`, it only counts when it shows an amount
+/// other than zero, like an order total.
+// No `deny_unknown_fields`: serde does not support it next to `flatten`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PaymentMark {
+    #[serde(flatten)]
+    pub target: Target,
+    #[serde(default)]
+    pub zero_ok: bool,
+}
+
+/// Where the items come from. URLs may hold the params, as `{name}`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum List {
@@ -58,24 +116,26 @@ pub enum List {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PageList {
-    pub url: Url,
+    pub url: String,
     /// Matches once the items are on the page.
     #[serde(default)]
     pub ready: Option<String>,
     /// Matches each item.
     pub each: String,
-    /// Each item's fields: `id`, `title` and `url` at least; `until` and `terms` where the site
-    /// shows them. Links are made absolute against the page's URL.
+    /// Each item's fields: `id` and `title` at least, `url` for steps that go to it. `until` and
+    /// `notes` (the site's own words about what acting implies) are shown to the user. Links are
+    /// made absolute against the page's URL.
     pub fields: BTreeMap<String, Field>,
-    /// Matches inside an item the user already has.
+    /// States other than `open`, by name, each matched inside the item: the first that matches
+    /// wins. Only `open` items can be acted on.
     #[serde(default)]
-    pub done: Option<Target>,
+    pub states: BTreeMap<String, Target>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JsonList {
-    pub url: Url,
+    pub url: String,
     /// JSON pointer to the array of items.
     pub each: String,
     /// Each field: JSON pointers into an item, the first one that has a value wins.
@@ -86,6 +146,9 @@ pub struct JsonList {
     /// All must hold for an item to be listed.
     #[serde(default)]
     pub when: Vec<Cond>,
+    /// States other than `open`, by name: the first whose conditions all hold wins.
+    #[serde(default)]
+    pub states: BTreeMap<String, Vec<Cond>>,
 }
 
 /// A condition on a JSON item.
@@ -154,15 +217,17 @@ impl From<TargetDef> for Target {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Step {
-    /// Load a page, a template over the item's fields.
+    /// Load a page: a URL template over the item's fields and the params.
     Goto(String),
     /// Read and click inside the iframe that matches, until the next `goto`. Checkout forms
-    /// often sit in one, on another origin (Epic's is `payment-website-pci.ol.epicgames.com`);
-    /// that origin must be one of the action's too.
+    /// often sit in one, on another origin, which must be one of the action's too.
     Frame(String),
     /// Wait until the target is on the page.
     Wait(Target),
-    Click(Click),
+    Click(Target),
+    /// Type a param's value into a field. Never into a password, one-time code, PIN or card
+    /// field: those are the user's to fill in.
+    Fill(Fill),
     /// What success looks like: wait until it holds, or the item failed.
     Expect(Expect),
     /// A known end: when the target is on the page, the item ends here with `outcome`.
@@ -171,13 +236,11 @@ pub enum Step {
 
 // No `deny_unknown_fields`: serde does not support it next to `flatten`.
 #[derive(Debug, Clone, Deserialize)]
-pub struct Click {
+pub struct Fill {
     #[serde(flatten)]
     pub target: Target,
-    /// Before clicking, this element must be on the page and show a price of zero: "Free",
-    /// "R$ 0,00". Anything else stops the action and hands it to the user.
-    #[serde(default)]
-    pub free: Option<String>,
+    /// `{name}` of one of the action's params, and nothing else.
+    pub value: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -187,6 +250,10 @@ pub enum Expect {
     Shown(Target),
     /// The target goes away, like the button that was clicked.
     Gone(Target),
+    /// The tab leaves the action's origins, as a hand-off to another site does (a cashback
+    /// site sending you to the store). Nothing is read or clicked there: it must be the last
+    /// step.
+    Away,
 }
 
 // No `deny_unknown_fields`: serde does not support it next to `flatten`.
@@ -208,9 +275,8 @@ pub enum Stop {
 }
 
 impl Action {
-    /// Checks what serde can't: origins, templates, and that every step stays on the origins.
-    pub fn validate(&self) -> anyhow::Result<()> {
-        use anyhow::{bail, ensure};
+    /// Checks what serde can't: origins, templates, params and limits.
+    pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.origins.is_empty(),
             "an action needs at least one origin"
@@ -221,50 +287,72 @@ impl Action {
                 "origin {o} must be https://host with no path"
             );
         }
-        let list_url = match &self.list {
-            List::Page(p) => {
-                for f in ["id", "title", "url"] {
+        for (name, p) in &self.params {
+            ensure!(
+                !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "param `{name}` must be letters, digits and _"
+            );
+            ensure!(
+                p.max_length.is_none_or(|m| m <= PARAM_MAX_LEN),
+                "param `{name}` may be at most {PARAM_MAX_LEN} characters"
+            );
+        }
+        if let Some(l) = self.limits.per_day {
+            ensure!(
+                l <= PER_DAY_MAX,
+                "limits.per_day may be at most {PER_DAY_MAX}"
+            );
+        }
+        if let Some(p) = self.limits.pace_ms {
+            ensure!(
+                p >= PACE_MIN_MS,
+                "limits.pace_ms must be at least {PACE_MIN_MS}"
+            );
+        }
+        match &self.list {
+            Some(List::Page(p)) => {
+                for f in ["id", "title"] {
                     ensure!(p.fields.contains_key(f), "the list has no `{f}` field");
                 }
-                &p.url
+                self.template_on_origins(&p.url, "the list page")?;
             }
-            List::Json(j) => {
-                for f in ["id", "title", "url"] {
+            Some(List::Json(j)) => {
+                for f in ["id", "title"] {
                     ensure!(
                         j.fields.contains_key(f) || j.templates.contains_key(f),
                         "the list has no `{f}` field"
                     );
                 }
-                &j.url
+                // A public endpoint, read without the user's session: any https host.
+                self.template_fixed_host(&j.url, "the list")?;
             }
-        };
-        ensure!(
-            list_url.scheme() == "https",
-            "the list must be read over https"
-        );
-        if let List::Page(_) = self.list {
-            ensure!(
-                self.allows(list_url),
-                "the list page {list_url} is outside the origins"
-            );
+            None => {}
         }
         ensure!(!self.steps.is_empty(), "an action needs steps");
-        for s in &self.steps {
-            if let Step::Goto(t) = s {
-                // A template may only fill in the path: the origin is fixed in the recipe, or
-                // the whole URL is the item's own (checked against the origins when it runs).
-                if t != "{url}" {
-                    let probe = t.replace(['{', '}'], "");
-                    let Ok(u) = Url::parse(&probe) else {
-                        bail!("goto `{t}` is not a URL or {{url}}");
-                    };
-                    ensure!(self.allows(&u), "goto `{t}` is outside the origins");
+        for (n, s) in self.steps.iter().enumerate() {
+            match s {
+                Step::Goto(t) if t == "{url}" => ensure!(
+                    self.list.is_some(),
+                    "goto {{url}} needs a list whose items have a url"
+                ),
+                Step::Goto(t) => self.template_on_origins(t, "goto")?,
+                Step::Fill(f) => {
+                    let name = f
+                        .value
+                        .strip_prefix('{')
+                        .and_then(|v| v.strip_suffix('}'))
+                        .filter(|v| self.params.contains_key(*v));
                     ensure!(
-                        t.find('{')
-                            .is_none_or(|i| i > u.origin().ascii_serialization().len()),
-                        "goto `{t}` fills in its origin"
+                        name.is_some(),
+                        "fill may only type a declared param, as `{{name}}`, not `{}`",
+                        f.value
                     );
                 }
+                Step::Expect(Expect::Away) => ensure!(
+                    n + 1 == self.steps.len(),
+                    "`expect: away` must be the last step"
+                ),
+                _ => {}
             }
         }
         ensure!(
@@ -278,6 +366,69 @@ impl Action {
     pub fn allows(&self, url: &Url) -> bool {
         self.origins.iter().any(|o| o.origin() == url.origin())
     }
+
+    /// A URL template whose host is fixed and on the origins.
+    fn template_on_origins(&self, t: &str, what: &str) -> Result<()> {
+        let u = self.template_fixed_host(t, what)?;
+        ensure!(self.allows(&u), "{what} `{t}` is outside the origins");
+        Ok(())
+    }
+
+    /// A URL template that may fill in a path or query, but never its scheme or host.
+    fn template_fixed_host(&self, t: &str, what: &str) -> Result<Url> {
+        let Ok(u) = Url::parse(&t.replace(['{', '}'], "")) else {
+            bail!("{what} `{t}` is not a URL");
+        };
+        ensure!(u.scheme() == "https", "{what} `{t}` must be https");
+        let origin_len = u.origin().ascii_serialization().len();
+        ensure!(
+            t.find('{').is_none_or(|i| i > origin_len),
+            "{what} `{t}` fills in its host"
+        );
+        Ok(u)
+    }
+
+    /// Checks the agent's values against the declared params: each one given, no others, no
+    /// control characters, within its length and its `enum`.
+    pub fn check_params(&self, given: &BTreeMap<String, String>) -> Result<()> {
+        for k in given.keys() {
+            ensure!(
+                self.params.contains_key(k),
+                "this action takes no param `{k}`"
+            );
+        }
+        for (name, p) in &self.params {
+            let Some(v) = given.get(name) else {
+                bail!("missing param `{name}`: {}", p.title);
+            };
+            ensure!(!v.trim().is_empty(), "param `{name}` is empty");
+            ensure!(
+                !v.chars().any(char::is_control),
+                "param `{name}` holds a control character"
+            );
+            let max = p.max_length.unwrap_or(PARAM_MAX_LEN).min(PARAM_MAX_LEN);
+            ensure!(
+                v.chars().count() <= max,
+                "param `{name}` is over {max} characters"
+            );
+            if let Some(one_of) = &p.one_of {
+                ensure!(
+                    one_of.contains(v),
+                    "param `{name}` must be one of {}",
+                    one_of.join(", ")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn per_day(&self) -> u32 {
+        self.limits.per_day.unwrap_or(PER_DAY).min(PER_DAY_MAX)
+    }
+
+    pub fn pace(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.limits.pace_ms.unwrap_or(PACE_MS).max(PACE_MIN_MS))
+    }
 }
 
 /// Fills `{name}` in `template` from `fields`. Unknown names stay as they are.
@@ -287,4 +438,22 @@ pub fn fill(template: &str, fields: &BTreeMap<String, String>) -> String {
         out = out.replace(&format!("{{{k}}}"), v);
     }
     out
+}
+
+/// Fills a URL template: params are percent-encoded, so a value can't add a path, a query or
+/// another host; the item's own fields (read from the site) go in as they are.
+pub fn fill_url(
+    template: &str,
+    fields: &BTreeMap<String, String>,
+    params: &BTreeMap<String, String>,
+) -> Result<Url> {
+    let encoded: BTreeMap<String, String> = params
+        .iter()
+        .map(|(k, v)| {
+            let e: String = url::form_urlencoded::byte_serialize(v.as_bytes()).collect();
+            (k.clone(), e.replace('+', "%20"))
+        })
+        .collect();
+    let filled = fill(&fill(template, &encoded), fields);
+    Ok(Url::parse(&filled)?)
 }
