@@ -183,8 +183,8 @@ own in the `sites` folder next to ssoxy's config file, same format, replacing a 
 `ssoxy-webtools add <path or https URL>` checks a shared file, shows the hosts it would load
 with the user's session, and saves it only once the user says yes on a terminal (`--yes`
 otherwise). A definition gives the results
-URL, what to wait for, how far to scroll, what a result is (a CSS selector or schema.org items)
-and how to read each field (selector, attribute, regular expression, template, URL clean-ups).
+URL, what to wait for, how far to scroll, what a result is (a CSS selector, schema.org items, or
+a list in data one of the page's scripts holds) and how to read each field (selector, attribute, regular expression, template, URL clean-ups).
 ssoxy checks every selector and regular expression when it loads the file. The format is in [docs/webtools.md](../webtools.md#add-a-site). Three generic readers need
 no definition at all: Markdown of any page, schema.org `Product` and `ItemList` on any page
 (KaBuM, with only `"items": {"schema": "Product"}`, returned priced products on the first try),
@@ -366,7 +366,8 @@ make it do with the user's browser.
 ## Deferred
 
 - **JSON the page fetches.** Many shops render from an API response that a definition could read
-  through `Network.getResponseBody`, sturdier than the DOM. Not now: the DOM and schema.org
+  through `Network.getResponseBody`, sturdier than the DOM. Not now: the DOM, schema.org and the
+  data a page's own scripts hold (Mercado Livre's results, which a background tab never draws)
   cover the built-ins, and capturing responses means holding every body a page fetches until it
   is read. A definition key (`"items": {"response": "/api/search"}`) can add it without changing
   the others.

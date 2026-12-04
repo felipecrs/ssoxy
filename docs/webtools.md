@@ -7,9 +7,9 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | Tool | What it does |
 |------|--------------|
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
-| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org), with their total when there are more. When the page sends the browser to another host or path, as a removed listing sends it to the store's search, its `notice` says so. |
+| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
 | `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. |
-| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews. `detail: full` adds seller, units sold, shipping and installments. |
+| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews, availability. `detail: full` adds seller, units sold, shipping and installments. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 | `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for the user](#act-for-the-user). |
 
@@ -135,12 +135,14 @@ ssoxy-webtools (an MCP server) keeps that profile open until 5 minutes after its
 ssoxy never solves or works around a captcha, and never answers a sign-in or consent page for
 you. When a site shows one, or asks it to slow down, the tool's answer is an error (`isError`)
 that says which, and what to do: try another engine or store, wait a few minutes, or ask you to
-sign in. A page that found nothing and shows none of what its site's `wait` selector names, or
-lacks the data its site's `items` `script` reads, is an error as well: it may not have finished
-loading, so it never passes for an empty result. A
-product search reports each store's outcome on its own, so one store's refusal doesn't
-hide the others' products. When no store gives any, the answer is still that list of stores, each
-with its error, flagged with `isError` (and the command exits 1).
+sign in. A page that found nothing is an error as well when it may not have finished loading:
+it shows none of what its site's `wait` selector names and nothing of its own (an empty `main`,
+a footer alone), or it lacks the data its site's `items` `script` reads. A page with text of its
+own and no results, such as "no results for …", is an empty result. A product search reports
+each store's outcome on its own, so one store's refusal doesn't hide the others' products, and an
+error several stores share is said in full once. When no store answers, not even with nothing
+found, the answer is still that list of stores, each with its error, flagged with `isError` (and
+the command exits 1).
 
 When the page needs you (a captcha, a sign-in or a consent page), ssoxy also tells you once per
 site: a line on stderr and a desktop notification (`--notify never` turns those off).
@@ -302,7 +304,7 @@ A site file looks like this:
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). Without it, the site has one results page. |
 | `wait` | A CSS selector that matches once results are on the page. |
 | `scroll` | Screens to scroll first, for pages that load more as they scroll. |
-| `items` | Each result: a CSS selector; `{ "schema": "Product" }` for schema.org items; or `{ "script": pattern, "path": "results" }` for the entries of a list in data one of the page's scripts holds, which its scripts then draw. The `pattern` (a regular expression, counted with the `matches`) finds that data in a script: its first group, or else the whole match, starts the value (at its first `{` or `[`), and a quoted string there holds it as text. The value may be a JavaScript literal: a bare name such as `undefined`, `NaN` or `@12` reads as `null`. Such data is in the page as soon as it loads, so it needs no `wait`, and a tab in the background reads it before drawing. A page without it, or without a list at `path`, may not have finished loading, and ssoxy says so; only an empty list there is an empty result. |
+| `items` | Each result: a CSS selector; `{ "schema": "Product" }` for schema.org items; or `{ "script": pattern, "path": "results" }` for the entries of a list in data one of the page's scripts holds, which its scripts then draw. The `pattern` (a regular expression, counted with the `matches`) matches just before the data, such as `app\.init\(`: the data follows the match, or a quoted string right after it holds the data as text, and either way starts at its first `{` or `[`. Every match is tried, and a list with entries wins over an empty one. The data may be written as JavaScript: an unquoted key reads as that key, and any other bare name (`undefined`, `NaN`, `-Infinity`, a variable) or `@12` reference reads as `null`; strings in single quotes, comments and trailing commas don't read. Such data is in the page as soon as it loads, so it needs no `wait`, and a tab in the background reads it before drawing. A page without it, or without a list at `path`, may not have finished loading, and ssoxy says so; only an empty list there is an empty result. |
 | `fields` | How to read each field of a result (below). |
 | `page` | Fields of the whole page, such as the store a cashback page is about. |
 | `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |

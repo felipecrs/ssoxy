@@ -128,7 +128,7 @@ impl std::fmt::Display for Refusal {
                     Some(wait) => write!(
                         f,
                         "{site}'s page ({short}) showed none of what ssoxy waits for there \
-                         ({wait:?}) when it was read"
+                         ({wait:?}) when it was read, and nothing of its own"
                     )?,
                     None => write!(
                         f,
@@ -139,8 +139,7 @@ impl std::fmt::Display for Refusal {
                 write!(
                     f,
                     ", so it may not have finished loading: a page in a background tab can \
-                     stall. This is not an empty result. Try again in a moment, or use another \
-                     source."
+                     stall. Try again in a moment, or use another source."
                 )
             }
         }
@@ -266,8 +265,12 @@ pub struct Mark {
 /// A page's DOM without what a reader doesn't read as its text: forms, scripts, links, styles.
 fn readable(html: &str) -> dom_query::Document {
     let doc = dom_query::Document::from(html);
-    doc.select("form, script, link, style").remove();
+    unread(&doc);
     doc
+}
+
+fn unread(doc: &dom_query::Document) {
+    doc.select("form, script, link, style").remove();
 }
 
 /// The characters, spaces aside, of the outermost `main` and `article` elements of a
@@ -281,6 +284,19 @@ fn characters(doc: &dom_query::Document) -> usize {
                 .map(|w| w.chars().count())
                 .sum::<usize>()
         })
+        .sum()
+}
+
+/// The characters, spaces aside, a [`readable`] page shows as its own: outside its header,
+/// footer and navigation, and outside what it hides.
+fn own_characters(doc: &dom_query::Document) -> usize {
+    doc.select(
+        "header, footer, nav, [role=banner], [role=navigation], [role=contentinfo], a, button, \
+         [hidden], template, noscript, [aria-hidden=true]",
+    )
+    .remove();
+    (doc.select("body").text().split_whitespace())
+        .map(|w| w.chars().count())
         .sum()
 }
 
@@ -482,13 +498,20 @@ impl Marks {
 }
 
 /// [`Refusal::Unfinished`] for a page read with nothing `found` that holds no element of the
-/// site's `wait` selector.
+/// site's `wait` selector and is a shell: an empty `main` or `article`, or no text of its own
+/// at all (a loading screen, a footer alone). A page that shows text of its own without the
+/// results, such as "no results for …", is an empty result.
 pub fn finished(page: &Page, found: bool, wait: Option<&str>) -> Result<(), Refusal> {
     let Some(wait) = wait.filter(|_| !found) else {
         return Ok(());
     };
     let doc = dom_query::Document::from(page.html.as_str());
     if doc.try_select(wait).is_some() {
+        return Ok(());
+    }
+    unread(&doc);
+    let empty_main = doc.select("main, article").exists() && characters(&doc) == 0;
+    if !empty_main && own_characters(&doc) > 0 {
         return Ok(());
     }
     Err(unfinished(page, Some(wait.to_owned())))
