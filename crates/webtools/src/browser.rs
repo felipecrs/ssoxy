@@ -137,6 +137,15 @@ pub fn check_pattern(p: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a config's `webtools.allow` with a pattern [`check_pattern`] refuses; `*` is every
+/// host.
+pub fn check_allow(allow: &[String]) -> Result<()> {
+    for p in allow.iter().filter(|p| *p != "*") {
+        check_pattern(p).context("webtools.allow")?;
+    }
+    Ok(())
+}
+
 /// How to load a page and tell that it has its content.
 #[derive(Clone, Debug, Default)]
 pub struct Load {
@@ -182,6 +191,9 @@ pub trait Browse: Send + Sync {
     fn peek(&self, tab: u64, how: Peek) -> impl Future<Output = Result<Page>> + Send;
     /// Closes the held tab `tab`, in the background.
     fn release(&self, tab: u64);
+    /// What the agent should hear once in this run, such as a fallback profile in use: kept
+    /// until an answer carries it, then taken.
+    fn notice(&self) -> Option<String>;
 }
 
 /// What to read of a held tab.
@@ -272,6 +284,8 @@ pub struct Browser {
     denied: Mutex<Option<(Instant, String)>>,
     /// A throwaway profile, used while another process holds ssoxy's own; deleted on exit.
     temp: Mutex<Option<tempfile::TempDir>>,
+    /// See [`Browse::notice`].
+    notice: Mutex<Option<String>>,
     /// The last look at what can be reached, and when.
     reach: Mutex<Option<(Instant, Reach)>>,
 }
@@ -297,6 +311,7 @@ impl Browser {
             next_held: AtomicU64::new(0),
             denied: Default::default(),
             temp: Default::default(),
+            notice: Default::default(),
             reach: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));
@@ -455,7 +470,7 @@ impl Browser {
                             .context("creating a temporary profile")?;
                         let mux = self.launch(temp.path()).await?;
                         *lock(&self.temp) = Some(temp);
-                        crate::tools::note(format!(
+                        *lock(&self.notice) = Some(format!(
                             "Another program holds ssoxy's own {} profile (another ssoxy-webtools, \
                              or a `ssoxy-webtools login` window), so this run uses a temporary \
                              profile, without that profile's sign-ins, deleted on exit.",
@@ -731,9 +746,13 @@ impl Browse for Browser {
                     Peek::Read(url, load) => tab.revisit(&url, &load).await,
                     Peek::Snapshot => tab.read(&blank(), &Load::default()).await,
                 };
+                // A closed tab's session answers like any failed call (-32001): ask the browser.
                 match got {
-                    Err(_) if tab.mux.is_closed() => Err(Gone.into()),
-                    got => got,
+                    Err(e) => Err(match tab.mux.is_closed() || !tab.exists().await {
+                        true => Gone.into(),
+                        false => e,
+                    }),
+                    page => page,
                 }
             }
             (Held::Extension { tab, url }, how) => {
@@ -771,6 +790,10 @@ impl Browse for Browser {
         if let Some(held) = lock(&self.held).remove(&id) {
             drop_held(held);
         }
+    }
+
+    fn notice(&self) -> Option<String> {
+        lock(&self.notice).take()
     }
 }
 
@@ -1207,6 +1230,13 @@ impl Tab {
         Ok(())
     }
 
+    /// Whether the browser still has the tab: the user may have closed it.
+    async fn exists(&self) -> bool {
+        let params = json!({ "targetId": self.target });
+        let info = self.mux.call("Target.getTargetInfo", params, None, COMMAND);
+        info.await.is_ok()
+    }
+
     /// Brings the tab to the front of its window, and the window to the front.
     pub(crate) async fn front(&self) -> Result<()> {
         let params = json!({ "targetId": self.target });
@@ -1274,6 +1304,18 @@ mod tests {
         ] {
             assert!(check_pattern(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_configs_allow_list_is_checked() {
+        let allow =
+            |list: &[&str]| check_allow(&list.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+        allow(&["*", "intranet.example.org", "*.example.com"]).unwrap();
+        let e = allow(&["intranet.example.org", "*.com.br"]).unwrap_err();
+        assert_eq!(
+            format!("{e:#}"),
+            "webtools.allow: \"*.com.br\" is a public suffix: name the site's own domain"
+        );
     }
 
     #[test]

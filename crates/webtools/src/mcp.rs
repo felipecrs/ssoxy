@@ -157,29 +157,7 @@ async fn run<T>(
             () = cancelled.cancelled() => Err(anyhow::anyhow!("cancelled")),
         }
     };
-    let progress = cx.meta.get_progress_token().map(|token| {
-        // One sender per request, in order, so the host's count only goes up, whatever waits.
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let peer = cx.peer.clone();
-        tokio::spawn(async move {
-            let mut count = 0u32;
-            while let Some(what) = rx.recv().await {
-                count += 1;
-                let param = ProgressNotificationParam::new(token.clone(), f64::from(count))
-                    .with_message(what);
-                let _ = peer.notify_progress(param).await;
-            }
-        });
-        Arc::new(move |what: &str| {
-            let _ = tx.send(what.to_owned());
-        }) as Progress
-    });
-    let call = async {
-        match progress {
-            Some(p) => PROGRESS.scope(p, call).await,
-            None => call.await,
-        }
-    };
+    let call = progressed(&cx, call);
     let can_ask = cx
         .peer
         .supported_elicitation_modes()
@@ -192,6 +170,63 @@ async fn run<T>(
         false => call.await,
     };
     got.map(Json).map_err(|e| format!("{e:#}"))
+}
+
+/// Runs `call` for the request `cx`, reporting its waits as progress when the host sent a
+/// progress token, and nothing once it is done.
+fn progressed<T, F: Future<Output = T>>(
+    cx: &RequestContext<RoleServer>,
+    call: F,
+) -> impl Future<Output = T> + use<T, F> {
+    let token = cx.meta.get_progress_token();
+    let peer = cx.peer.clone();
+    async move {
+        let Some(token) = token else {
+            return call.await;
+        };
+        let send = |count: u32, what: String| {
+            let param =
+                ProgressNotificationParam::new(token.clone(), f64::from(count)).with_message(what);
+            let peer = peer.clone();
+            async move {
+                let _ = peer.notify_progress(param).await;
+            }
+        };
+        reported(call, send).await
+    }
+}
+
+/// Runs `call` with [`PROGRESS`] sending what it reports through `send`, numbered from 1 and in
+/// order, so the host's count only goes up. Nothing goes out once `call` is done: MCP stops
+/// progress notifications at the response (2025-11-25, "Progress").
+async fn reported<T, S: Future<Output = ()>>(
+    call: impl Future<Output = T>,
+    send: impl Fn(u32, String) -> S,
+) -> T {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let progress: Progress = Arc::new(move |what: &str| {
+        let _ = tx.send(what.to_owned());
+    });
+    let call = PROGRESS.scope(progress, call);
+    tokio::pin!(call);
+    let mut count = 0;
+    loop {
+        tokio::select! {
+            biased;
+            got = &mut call => {
+                // What the call reported before it ended goes out before its answer.
+                while let Ok(what) = rx.try_recv() {
+                    count += 1;
+                    send(count, what).await;
+                }
+                return got;
+            }
+            Some(what) = rx.recv() => {
+                count += 1;
+                send(count, what).await;
+            }
+        }
+    }
 }
 
 #[tool_router]
@@ -406,6 +441,33 @@ fn lean(schema: &rmcp::model::JsonObject) -> rmcp::model::JsonObject {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    #[tokio::test(start_paused = true)]
+    async fn progress_counts_up_and_ends_with_the_call() {
+        let sent = Mutex::new(Vec::new());
+        let kept: Mutex<Option<Progress>> = Mutex::default();
+        let call = async {
+            let report = PROGRESS.with(Arc::clone);
+            report("a");
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            report("b");
+            report("c");
+            *kept.lock().unwrap() = Some(report);
+            "done"
+        };
+        let send = |count: u32, what: String| {
+            sent.lock().unwrap().push((count, what));
+            async {}
+        };
+        assert_eq!(reported(call, send).await, "done");
+        let numbered = [(1, "a".to_owned()), (2, "b".into()), (3, "c".into())];
+        assert_eq!(*sent.lock().unwrap(), numbered);
+        // A sender kept past the call reaches nobody.
+        (kept.lock().unwrap().as_ref().unwrap())("late");
+        tokio::task::yield_now().await;
+        assert_eq!(*sent.lock().unwrap(), numbered);
+    }
 
     #[test]
     fn tool_descriptions_name_the_loaded_sites() {

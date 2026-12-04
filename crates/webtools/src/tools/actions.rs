@@ -648,6 +648,9 @@ pub(crate) mod tests {
     pub(crate) struct Fake(String, std::sync::Mutex<Vec<String>>);
 
     impl Browse for Fake {
+        fn notice(&self) -> Option<String> {
+            None
+        }
         async fn open(&self, url: &Url, load: Load) -> Result<Page> {
             if load.isolated {
                 let host = url.host_str().unwrap_or_default().to_owned();
@@ -831,6 +834,8 @@ pub(crate) mod tests {
         held: std::sync::Mutex<Vec<String>>,
         /// Where the user leaves the tab once signed in, when not on the shop.
         wanders: Option<&'static str>,
+        /// The user closes the tab instead of signing in.
+        closes: bool,
     }
 
     /// Signed in, clicked, and where the user leaves the tab once signed in.
@@ -874,6 +879,9 @@ pub(crate) mod tests {
     }
 
     impl Browse for SignsIn {
+        fn notice(&self) -> Option<String> {
+            None
+        }
         async fn open(&self, _: &Url, _: Load) -> Result<Page> {
             bail!("not used")
         }
@@ -887,10 +895,13 @@ pub(crate) mod tests {
             self.held.lock().unwrap().push(format!("front {id}"));
             // The user signs in once the tab is in front of them.
             self.signed_in
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+                .store(!self.closes, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
         async fn peek(&self, _: u64, _: Peek) -> Result<Page> {
+            if self.closes {
+                return Err(crate::browser::Gone.into());
+            }
             // The catalog's markers never match the shop: the action's own read decides.
             Ok(Page::from_html("https://shop.test/", ""))
         }
@@ -1019,6 +1030,44 @@ pub(crate) mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(*w.browser.held.lock().unwrap(), ["front 7", "unhold 7"]);
+
+        // The user closes the tab instead: the wait ends at the next look, not at its timeout.
+        let closes = SignsIn {
+            closes: true,
+            ..SignsIn::default()
+        };
+        let w = Web::new(
+            Arc::new(closes),
+            Mode::Running,
+            w.sites,
+            Memory::default(),
+            &[],
+        )
+        .showing_challenges(true);
+        let started = tokio::time::Instant::now();
+        let ran = w
+            .act(
+                &plan,
+                &acting,
+                Confirmed::Form,
+                None,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        match &ran.results[0].outcome {
+            Outcome::NeedsYou { why, .. } => assert!(why.contains("closed it"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            started.elapsed() <= super::super::POLL * 2,
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            *w.browser.held.lock().unwrap(),
+            ["front 7", "release 7", "close"]
+        );
     }
 
     #[tokio::test]

@@ -295,4 +295,91 @@ async fn the_session_stays_on_its_hosts() {
     }
 
     browser.shutdown().await;
+
+    // A tab held for the user in their browser, which they close: the wait ends at once. A
+    // second headless Chrome stands for their browser, on its debugging port.
+    let theirs = tempfile::tempdir().unwrap();
+    let exe = ssoxy_cdp::executable(BrowserKind::Chrome).unwrap();
+    let mut chrome = std::process::Command::new(exe)
+        .args(["--headless", "--remote-debugging-port=0", "--no-first-run"])
+        .arg(format!("--user-data-dir={}", theirs.path().display()))
+        .arg("about:blank")
+        .spawn()
+        .unwrap();
+    let _kill = std::mem::DropGuard::new((), |()| {
+        let _ = chrome.kill();
+        let _ = chrome.wait();
+    });
+    let port_file = theirs.path().join("DevToolsActivePort");
+    let start = Instant::now();
+    while !port_file.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "no debugging port"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    std::fs::copy(&port_file, profile.path().join("DevToolsActivePort")).unwrap();
+    let user = Browser::new(BrowserKind::Chrome, None);
+    let web = Web::new(
+        user.clone(),
+        Mode::Running,
+        Sites::built_in().unwrap(),
+        Memory::default(),
+        &["127.0.0.1".to_owned()],
+    )
+    .showing_challenges(true);
+    // The user closes the captcha's tab a second after it shows.
+    let file = std::fs::read_to_string(&port_file).unwrap();
+    let (port, path) = file.split_once('\n').unwrap();
+    let theirs_cdp =
+        ssoxy_cdp::mux::Mux::connect(port.parse().unwrap(), path.trim(), Duration::from_secs(10))
+            .await
+            .unwrap();
+    let closer = tokio::spawn(async move {
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(30), "no captcha tab");
+            let targets = theirs_cdp
+                .call(
+                    "Target.getTargets",
+                    serde_json::json!({}),
+                    None,
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
+            let tab = targets["targetInfos"].as_array().unwrap().iter().find(|t| {
+                t["type"] == "page" && t["url"].as_str().unwrap_or_default().contains("/captcha")
+            });
+            if let Some(t) = tab {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let close = serde_json::json!({ "targetId": t["targetId"] });
+                theirs_cdp
+                    .call("Target.closeTarget", close, None, Duration::from_secs(5))
+                    .await
+                    .unwrap();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let captcha = lab.url("127.0.0.1", "/captcha");
+    let start = Instant::now();
+    let got = tokio::time::timeout(
+        Duration::from_secs(60),
+        web.fetch(captcha.as_str(), Extract::Page, 0, 1000),
+    )
+    .await
+    .expect("the wait went on after the tab closed");
+    closer.await.unwrap();
+    let e = format!("{:#}", got.err().unwrap());
+    assert!(e.contains("lost the tab"), "{e}");
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+    user.shutdown().await;
 }

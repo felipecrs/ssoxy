@@ -81,8 +81,18 @@ pub(crate) fn note(text: String) {
     let _ = NOTICES.try_with(|n| n.borrow_mut().push(text));
 }
 
-/// Runs `call` as a tool call of its own: the notes made while it runs go to its answer only.
-async fn in_call<T>(call: impl Future<Output = T>) -> T {
+/// Runs `call` as a tool call of its own: the notes made while it runs go to its answer only,
+/// or, when it fails, to the end of its error.
+async fn in_call<T>(call: impl Future<Output = Result<T>>) -> Result<T> {
+    let call = async {
+        call.await.map_err(|e| {
+            let notes = NOTICES.with(|n| std::mem::take(&mut *n.borrow_mut()));
+            match notes.is_empty() {
+                true => e,
+                false => anyhow::anyhow!("{e:#} Note: {}", notes.join(" ")),
+            }
+        })
+    };
     NOTICES.scope(Default::default(), call).await
 }
 
@@ -297,10 +307,14 @@ impl<B: Browse> Web<B> {
         self
     }
 
-    /// The notes made so far in this tool call, for its answer; taken.
+    /// What this answer tells the agent once: the run's notice the browser kept until an
+    /// answer could carry it, then the notes made in this tool call. Taken.
     fn notice(&self) -> Option<String> {
-        let notes = NOTICES.try_with(|n| std::mem::take(&mut *n.borrow_mut()));
-        notes.ok().filter(|n| !n.is_empty()).map(|n| n.join(" "))
+        let mine = NOTICES.try_with(|n| std::mem::take(&mut *n.borrow_mut()));
+        let all: Vec<String> = (self.browser.notice().into_iter())
+            .chain(mine.unwrap_or_default())
+            .collect();
+        (!all.is_empty()).then(|| all.join(" "))
     }
 
     /// The sites this server reads.
@@ -488,37 +502,41 @@ impl<B: Browse> Web<B> {
             let mut waited = None;
             if let Some(tab) = page.held.take() {
                 match &verdict {
-                    Err(e) if e.page().is_some() => match self.answered(tab, url, e, &load).await {
-                        Ok(answered) => {
-                            page = answered;
-                            let found;
-                            (got, found) = read(&page);
-                            verdict = self.marks.check(&page, found);
+                    Err(e) if e.page().is_some() => {
+                        match self.answered(tab, url, e, &load, |p| read(p).1).await {
+                            Ok(answered) => {
+                                page = answered;
+                                let found;
+                                (got, found) = read(&page);
+                                verdict = self.marks.check(&page, found);
+                            }
+                            Err(why) => waited = why,
                         }
-                        Err(why) => waited = why,
-                    },
+                    }
                     _ => self.browser.release(tab),
                 }
             }
             match verdict {
                 Ok(()) => {
                     if isolated && catalog && backend == Backend::User && via == Via::Dedicated {
-                        let why = match unreachable {
-                            true => {
-                                "couldn't be reached over DevTools for a private tab".to_owned()
+                        let theirs = failed.iter().find(|(v, _)| *v == Via::User);
+                        let why = match (unreachable, theirs) {
+                            (true, _) => {
+                                Some("couldn't be reached over DevTools for a private tab".into())
                             }
-                            false => {
-                                let theirs = failed.iter().find(|(v, _)| *v == Via::User);
-                                let why = theirs.map_or("", |(_, why)| why.as_str());
-                                format!(
-                                    "was reached, but the private tab there failed or was turned away: {why}"
-                                )
-                            }
+                            (false, Some((_, why))) => Some(format!(
+                                "was reached, but the private tab there failed or was turned \
+                                 away: {why}"
+                            )),
+                            // Never tried: `--devtools dedicated`, the user's own choice.
+                            (false, None) => None,
                         };
-                        note(format!(
-                            "{host} loaded in ssoxy's own browser, without the user's session: \
-                             the user's browser, which {host} prefers, {why}"
-                        ));
+                        if let Some(why) = why {
+                            note(format!(
+                                "{host} loaded in ssoxy's own browser, without the user's \
+                                 session: the user's browser, which {host} prefers, {why}"
+                            ));
+                        }
                     }
                     // Only where ssoxy picks the browser, and only where it had a choice.
                     if self.mode == Mode::Auto && backend == Backend::Auto {
@@ -594,19 +612,21 @@ impl<B: Browse> Web<B> {
     /// the same tab every [`POLL`], without reloading it. Once the page no longer needs them, it
     /// reads `url` there, going back to it in that tab if their answer led elsewhere. All within
     /// [`ANSWER_WITHIN`], the question included. The tab closes in the end. Why not, when it
-    /// doesn't come: `None` when the user wasn't asked.
+    /// doesn't come: `None` when the user wasn't asked. `found` is the load's own reader: whether
+    /// a page has what was asked for.
     async fn answered(
         &self,
         tab: u64,
         url: &Url,
         e: &Refusal,
         load: &Load,
+        found: impl Fn(&Page) -> bool,
     ) -> Result<Page, Option<String>> {
         let _close = Release(&*self.browser, tab);
         let lost = |err: anyhow::Error| Some(format!("ssoxy lost the tab: {err:#}"));
         let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
         let watch = async {
-            self.watch(tab, url, load, deadline)
+            self.watch(tab, url, load, &found, deadline)
                 .await
                 .map_err(|e| match e {
                     Some(err) => lost(err),
@@ -630,17 +650,35 @@ impl<B: Browse> Web<B> {
         tab: u64,
         url: &Url,
         load: &Load,
+        found: &impl Fn(&Page) -> bool,
         deadline: tokio::time::Instant,
     ) -> Result<Page, Option<anyhow::Error>> {
+        // The look the last whole-page read was for: another read only once it changes.
+        let mut read_for: Option<(String, String, String)> = None;
         while tokio::time::Instant::now() + POLL < deadline {
             tokio::time::sleep(POLL).await;
             let marks = &load.marks;
             let past = match self.browser.peek(tab, Peek::Check(marks.clone())).await {
                 Ok(look) if !marks.needs_user(&look) => true,
-                // Only a captcha's widget: the whole page tells, as `Marks::check` does.
+                // Only a captcha's widget: the whole page tells, by the same rule as the first
+                // load (`Marks::check` with the load's reader). Never a page outside the scope.
                 Ok(look) if marks.by_captcha_html(&look) => {
-                    let now = self.browser.peek(tab, Peek::Snapshot).await;
-                    now.is_ok_and(|page| !marks.needs_user(&page))
+                    let key = (look.url.to_string(), look.title.clone(), look.html.clone());
+                    let inside = load.scope.allows(look.url.host_str().unwrap_or_default());
+                    if inside && read_for.as_ref() != Some(&key) {
+                        match self.browser.peek(tab, Peek::Snapshot).await {
+                            Ok(page) => {
+                                read_for = Some(key);
+                                match marks.check(&page, found(&page)) {
+                                    Ok(()) => true,
+                                    Err(e) => e.page().is_none(),
+                                }
+                            }
+                            Err(_) => false,
+                        }
+                    } else {
+                        false
+                    }
                 }
                 Ok(_) => false,
                 Err(err) if err.is::<Gone>() => return Err(Some(err)),
@@ -956,28 +994,28 @@ impl<B: Browse> Web<B> {
     /// What each cashback site and points program pays at `store`.
     pub async fn cashback(&self, store: &str) -> Result<Cashback> {
         in_call(async {
-        let (sites, skipped) = self.chosen(Kind::Cashback, None).await?;
-        let source = *sites.first().with_context(|| match skipped.first() {
-            Some(why) => format!("no cashback site can be read now: {why}"),
-            None => "no cashback site is defined".into(),
-        })?;
-        let url = source.url(store, 1)?;
-        let (items, mut about, at) = self.read(source, &url, store).await?;
-        let offers = items::offers(items);
-        if offers.is_empty() {
-            bail!(
-                "{} lists no cashback for `{store}` ({at}). The store may have none, or another \
-                 name there: write it as {} writes it.",
-                source.name,
-                source.name,
-            );
-        }
-        Ok(Cashback {
-            store: about.remove("store").unwrap_or_else(|| store.to_owned()),
-            url: url.into(),
-            offers,
-            notice: self.notice(),
-        })
+            let (sites, skipped) = self.chosen(Kind::Cashback, None).await?;
+            let source = *sites.first().with_context(|| match skipped.first() {
+                Some(why) => format!("no cashback site can be read now: {why}"),
+                None => "no cashback site is defined".into(),
+            })?;
+            let url = source.url(store, 1)?;
+            let (items, mut about, at) = self.read(source, &url, store).await?;
+            let offers = items::offers(items);
+            if offers.is_empty() {
+                bail!(
+                    "{} lists no cashback for `{store}` ({at}). The store may have none, or \
+                     another name there: write it as {} writes it.",
+                    source.name,
+                    source.name,
+                );
+            }
+            Ok(Cashback {
+                store: about.remove("store").unwrap_or_else(|| store.to_owned()),
+                url: url.into(),
+                offers,
+                notice: self.notice(),
+            })
         })
         .await
     }
@@ -1252,14 +1290,15 @@ pub(crate) mod tests {
         loads: Mutex<Vec<(String, Via)>>,
         /// The hosts loaded in a private browser context.
         isolated: Mutex<Vec<String>>,
+        /// How many times a held tab's whole page was read while the user answered.
+        snapshots: Mutex<usize>,
     }
 
     impl Browse for Fake {
         async fn open(&self, url: &Url, load: Load) -> Result<Page> {
+            // Another call runs meanwhile, as it would while a real page loads.
+            tokio::task::yield_now().await;
             let host = url.host_str().unwrap_or_default();
-            if let Some(n) = lock(&self.notice).take() {
-                note(n);
-            }
             lock(&self.loads).push((host.to_owned(), load.via));
             if load.isolated {
                 lock(&self.isolated).push(host.to_owned());
@@ -1279,7 +1318,12 @@ pub(crate) mod tests {
             if page.url.as_str() == "about:blank" {
                 page.url = url.clone();
             }
-            if load.hold && load.via == Via::User && self.answers.contains_key(host) {
+            // As the real browser: never a private tab.
+            if load.hold
+                && load.via == Via::User
+                && !load.isolated
+                && self.answers.contains_key(host)
+            {
                 let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
                 lock(&self.held).insert(id, (host.to_owned(), 0));
                 page.held = Some(id);
@@ -1314,6 +1358,9 @@ pub(crate) mod tests {
             let mut held = lock(&self.held);
             let (host, seen) = held.get_mut(&tab).ok_or(Gone)?;
             let answers = &self.answers[host.as_str()];
+            if let Peek::Snapshot = how {
+                *lock(&self.snapshots) += 1;
+            }
             let at = match how {
                 Peek::Check(_) => {
                     *seen += 1;
@@ -1326,10 +1373,7 @@ pub(crate) mod tests {
                 let held: Vec<String> = (marks.html().into_iter())
                     .filter(|m| page.html.contains(m.as_str()))
                     .collect();
-                page.html = held.join(
-                    "
-",
-                );
+                page.html = held.join("\n");
             }
             page.held = Some(tab);
             Ok(page)
@@ -1338,6 +1382,10 @@ pub(crate) mod tests {
         fn release(&self, tab: u64) {
             lock(&self.held).remove(&tab);
             lock(&self.released).push(tab);
+        }
+
+        fn notice(&self) -> Option<String> {
+            lock(&self.notice).take()
         }
     }
 
@@ -1625,17 +1673,19 @@ pub(crate) mod tests {
         // the widget's marker, and the whole page tells it is the post.
         let text = "A short post about baking bread at home, with flour, water, salt and time. ";
         let post = format!(
-            "<html><body><main><h1>Bread</h1><p>{}</p><form><div class=\"g-recaptcha\"></div>             </form></main></body></html>",
+            "<html><body><main><h1>Bread</h1><p>{}</p><form><div class=\"g-recaptcha\"></div></form></main></body></html>",
             text.repeat(4)
         );
-        let url = "https://blog.test/bread";
+        // A catalog host: only a page that may carry the session is held for the user.
+        let url = "https://www.amazon.com.br/bread";
+        let host = "www.amazon.com.br";
         let fake = Fake {
             pages: [(
-                "blog.test",
+                host,
                 Page::from_html(url, "<div class=\"g-recaptcha\"></div>"),
             )]
             .into(),
-            answers: [("blog.test", vec![Page::from_html(url, post)])].into(),
+            answers: [(host, vec![Page::from_html(url, post)])].into(),
             ..Fake::default()
         };
         let w = web_with(Mode::Running, fake).showing_challenges(true);
@@ -1646,6 +1696,90 @@ pub(crate) mod tests {
             start.elapsed() < Duration::from_secs(10),
             "{:?}",
             start.elapsed()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn results_that_mention_a_captcha_end_the_wait() {
+        // Past Google's check, a results page whose text names a captcha widget: its look holds
+        // the marker, and the load's own reader finds the results in the whole page.
+        let results = fixture("google-search.html", "https://www.google.com/search?q=x");
+        let html = (results.html.clone())
+            .replace("</body>", "<p>How to add g-recaptcha to a form</p></body>");
+        let mentions = Page::from_html(results.url.as_str(), html);
+        let fake = Fake {
+            pages: [("www.google.com", sorry())].into(),
+            answers: [("www.google.com", vec![sorry(), mentions])].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let start = tokio::time::Instant::now();
+        let got = w.search("x", Some("google"), 1).await.unwrap();
+        assert_eq!(got.results.len(), 10);
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_whole_page_is_read_once_per_look_and_only_in_scope() {
+        let widget = |url: &str| Page::from_html(url, "<div class=\"g-recaptcha\"></div>");
+        let url = "https://www.google.com/search?q=x";
+        for (shown, reads) in [(url, 1), ("https://example.org/x", 0)] {
+            let fake = Fake {
+                pages: [("www.google.com", widget(url))].into(),
+                answers: [("www.google.com", vec![widget(shown)])].into(),
+                ..Fake::default()
+            };
+            let w = web_with(Mode::Running, fake).showing_challenges(true);
+            let e = w.search("x", Some("google"), 1).await.err().unwrap();
+            assert!(format!("{e:#}").contains("within 5 minutes"), "{e:#}");
+            // The same look the whole wait: one read, and none of a page outside the scope.
+            assert_eq!(*lock(&w.browser.snapshots), reads, "{shown}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_note_stays_with_its_call() {
+        // One call notes, then waits (as `search_site` loads a second page) while another
+        // answers.
+        let w = web_with(Mode::Dedicated, Fake::default());
+        let (noted, answered) = tokio::sync::oneshot::channel();
+        let first = in_call(async {
+            note("mine".into());
+            answered.await?;
+            Ok(w.notice())
+        });
+        let second = in_call(async {
+            tokio::task::yield_now().await;
+            let notice = w.notice();
+            let _ = noted.send(());
+            Ok(notice)
+        });
+        let (first, second) = tokio::join!(first, second);
+        assert_eq!(first.unwrap().as_deref(), Some("mine"));
+        assert_eq!(second.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_calls_notes_end_its_error() {
+        let mut gone = Page::from_html("https://example.org/landing", "<main><p>Gone.</p></main>");
+        gone.status = 404;
+        let fake = Fake {
+            pages: [("www.google.com", gone)].into(),
+            broken: true,
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        let goto = "https://www.google.com/goto?url=CAESWAHEIkXX";
+        let e = w.fetch(goto, Extract::Auto, 0, 100).await.err().unwrap();
+        let e = format!("{e:#}");
+        assert!(e.contains("does not exist (HTTP 404)"), "{e}");
+        assert!(
+            e.contains("Note: www.google.com loaded in ssoxy's own browser"),
+            "{e}"
         );
     }
 
@@ -2152,6 +2286,15 @@ pub(crate) mod tests {
         );
         let again = w.fetch("https://long.test/", Extract::Auto, 0, 10).await;
         assert_eq!(again.unwrap().notice, None);
+        // A call that fails first leaves the run's notice for the next answer.
+        *lock(&w.browser.notice) = Some("A temporary profile.".into());
+        let failed = w.fetch("https://nope.example/", Extract::Auto, 0, 10).await;
+        assert!(failed.is_err());
+        let next = w.fetch("https://long.test/", Extract::Auto, 0, 10).await;
+        assert_eq!(
+            next.unwrap().notice.as_deref(),
+            Some("A temporary profile.")
+        );
     }
 
     #[tokio::test]

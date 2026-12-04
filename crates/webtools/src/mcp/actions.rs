@@ -131,6 +131,21 @@ impl<B: Acts + 'static> Server<B> {
         InputResponses(responses): InputResponses,
         Parameters(a): Parameters<RunActionArgs>,
     ) -> Result<CallToolResponse, String> {
+        // Waits (the browser's Allow dialog, a page the user answers) go out as progress, and
+        // none after the answer.
+        let call = self.running(ctx.clone(), state, responses, a);
+        super::progressed(&ctx, call).await
+    }
+}
+
+impl<B: Acts + 'static> Server<B> {
+    async fn running(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        state: Option<String>,
+        responses: Option<rmcp::model::InputResponses>,
+        a: RunActionArgs,
+    ) -> Result<CallToolResponse, String> {
         let host = ctx.client_info().map(|i| i.name);
         let stateless = ctx
             .protocol_version()

@@ -66,7 +66,7 @@ browser when ssoxy reaches it over DevTools; otherwise it is in ssoxy's own, and
 so.
 
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
-the paths all of them list get your session, and a site there without a list adds none. So a site
+the union of the paths they list gets your session, and a site there without a list adds none. So a site
 of your own on Google's host, such as Maps at `https://www.google.com/maps/search/{query}`, loads
 without your session until its file says `"session_paths": ["/maps"]`.
 
@@ -236,7 +236,8 @@ Your sites go in the `sites` folder next to [ssoxy's config file](../README.md#c
 
 To add a definition someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
 it, shows which hosts will load with your signed-in session, which hosts its actions act on
-when it has any, and the marks it adds for [pages that need you](#pages-that-need-you), and
+when it has any, the marks it adds for [pages that need you](#pages-that-need-you) and what a
+built-in site it replaces had that it drops (its `session_paths`, `redirects` and actions), and
 asks before saving it in the folder. An action's list loads its sites with your session without
 asking you, and what the list picks from the page goes to your agent; in ssoxy's own profile,
 your cookies for those sites are copied there first. An action from such a file can click any
