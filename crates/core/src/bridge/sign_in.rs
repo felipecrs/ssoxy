@@ -10,7 +10,12 @@ use std::{sync::Arc, time::Duration};
 pub(super) const META_URL: &str =
     "/params/_meta/io.modelcontextprotocol~1clientCapabilities/elicitation/url";
 /// The `requestState` of ssoxy's own `input_required`, whose retry waits for the session.
-pub(super) const SIGN_IN_STATE: &str = "ssoxy-sign-in";
+pub(super) const SIGN_IN_STATE: &str = "ssoxy-awaits-sign-in";
+/// The requests whose refusal a host shows as a URL elicitation, so the host guides the sign-in:
+/// the only ones 2026-07-28 lets a server answer with `input_required`. Claude Code 2.1.334, which
+/// declares URL elicitation, shows `-32042` only for a `tools/call`, and only logs it for a
+/// listing.
+pub(super) const ELICITING: [&str; 3] = ["tools/call", "prompts/get", "resources/read"];
 /// How long that retry waits for the session once the user accepted: well under the 60 seconds
 /// the TypeScript SDK gives a request (`DEFAULT_REQUEST_TIMEOUT_MSEC`), which the call itself needs
 /// too.
@@ -56,7 +61,6 @@ impl Bridge {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        s.away = true;
         true
     }
 
@@ -72,7 +76,7 @@ impl Bridge {
         if !self.asks(v) {
             return false;
         }
-        let answer = signed_out(&mut self.state(), msg, id, Some(&format!("ssoxy: {why}")));
+        let answer = self.refuse(msg, id, Some(&format!("ssoxy: {why}")));
         self.write(answer).await;
         self.watch();
         true
@@ -90,24 +94,30 @@ impl Bridge {
         }
         // One check, which the proxy answers from its last read, instead of the whole handshake: a
         // request right after a sign-in on the page needn't wait for the watch's next check.
-        if self.signed_in().await {
-            self.state().away = false;
-            let e = self.reinitialize(None).await.err()?;
-            // Anything but the proxy's sign-in, such as a server that is down, is the answer.
-            if !self.state().away {
-                eprintln!("ssoxy: {}: {}", what(msg), summary(&e));
-                return Some(error(id, -32000, &format!("ssoxy: {e}")));
-            }
+        match self.signed_in(false).await {
+            Ok(true) => match self.reinitialize(None).await {
+                Ok(()) => return None,
+                // Anything but the proxy's sign-in, such as a server that is down, is the answer.
+                Err(e) if !e.sign_in => {
+                    eprintln!("ssoxy: {}: {}", what(msg), summary(&e.why));
+                    return Some(error(id, -32000, &format!("ssoxy: {}", e.why)));
+                }
+                Err(_) => {}
+            },
+            Ok(false) => {}
+            Err(declined) => return Some(error(id, -32000, &declined)),
         }
         self.watch();
-        Some(signed_out(&mut self.state(), msg, id, None))
+        Some(self.refuse(msg, id, None))
     }
 
     /// A 2026-07-28 retry of ssoxy's own `input_required` (`msg`, `raw`) goes on without what was
-    /// ssoxy's once the session is there, which an accepted sign-in waits [`ACCEPTED_WAIT`] for:
-    /// the spec lets a server block it until the sign-in is done. Otherwise the bridge answers it,
-    /// with `input_required` again, or with an error naming the page when the user declined. That
-    /// answer, if any.
+    /// ssoxy's once the session is there, which it waits [`ACCEPTED_WAIT`] for: the spec lets a
+    /// server block it until the sign-in is done. Still out by then, it gets `input_required` again
+    /// with only the `requestState`, so the host retries without asking the user again: MRTR lets
+    /// it retry at once without `inputRequests`, and a retry that lacks an answer gets a new
+    /// `input_required`, not an error. A sign-in the user declined or cancelled gets an error
+    /// naming the page at once. That answer, if any.
     pub(super) async fn after_sign_in(
         self: &Arc<Self>,
         raw: &mut String,
@@ -119,25 +129,35 @@ impl Bridge {
             return None;
         }
         let action = msg.pointer("/params/inputResponses/sign-in/action");
-        let accepted = action.and_then(Value::as_str) == Some("accept");
+        // No answer at all is the retry of a round that asked nothing.
+        let declined = action
+            .and_then(Value::as_str)
+            .is_some_and(|a| a != "accept");
         let params = msg["params"].as_object_mut()?;
         params.remove("requestState");
         params.remove("inputResponses");
-        let back = async {
-            while !self.signed_in().await {
-                tokio::time::sleep(REREAD_AFTER).await;
-            }
-        };
-        if accepted && tokio::time::timeout(ACCEPTED_WAIT, back).await.is_ok() {
-            *raw = msg.to_string();
-            return None;
-        }
-        self.watch();
-        let mut s = self.state();
-        if !accepted && let Some(asked) = &s.asked {
+        if declined && let Some(asked) = &self.state().asked {
             return Some(error(id, -32000, &named(asked)));
         }
-        Some(signed_out(&mut s, msg, id, None))
+        let back = async {
+            loop {
+                match self.signed_in(false).await {
+                    Ok(false) => tokio::time::sleep(REREAD_AFTER).await,
+                    done => return done,
+                }
+            }
+        };
+        match tokio::time::timeout(ACCEPTED_WAIT, back).await {
+            Ok(Ok(_)) => {
+                *raw = msg.to_string();
+                return None;
+            }
+            Ok(Err(declined)) => return Some(error(id, -32000, &declined)),
+            Err(_) => {}
+        }
+        self.watch();
+        let waiting = json!({"resultType": "input_required", "requestState": SIGN_IN_STATE});
+        Some(json!({"jsonrpc": "2.0", "id": id, "result": waiting}).to_string())
     }
 
     /// A notification from the host while the server has no session yet: the bridge's sign-in
@@ -155,8 +175,11 @@ impl Bridge {
         true
     }
 
-    /// Check for the session, every [`REREAD_AFTER`] at first and at most every [`WATCH_AT_MOST`],
+    /// Check for the session, after [`REREAD_AFTER`] at first and at most every [`WATCH_AT_MOST`],
     /// until it is back and the host is told ([`Bridge::back`]), for as long as the host is there.
+    /// Not at once: a refusal or a check just found the session out. The checks read the session
+    /// only where a read costs the user nothing (`watch`): otherwise the page's checks and the
+    /// host's requests read it, which come while the user is there.
     fn watch(self: &Arc<Self>) {
         let mut s = self.state();
         if s.watcher.is_some() || s.closing {
@@ -166,10 +189,10 @@ impl Bridge {
         let task = tokio::spawn(async move {
             let mut wait = REREAD_AFTER;
             loop {
-                if b.signed_in().await && b.back().await {
+                tokio::time::sleep(wait).await;
+                if b.signed_in(true).await == Ok(true) && b.back().await {
                     break;
                 }
-                tokio::time::sleep(wait).await;
                 wait = (wait * 2).min(WATCH_AT_MOST);
             }
             b.state().watcher = None;
@@ -177,20 +200,29 @@ impl Bridge {
         s.watcher = Some(task.abort_handle());
     }
 
-    /// Whether the proxy has the session.
-    async fn signed_in(&self) -> bool {
-        let auth = self.auth.to_str().unwrap_or_default();
-        let token = auth.strip_prefix("Bearer ").unwrap_or_default();
-        crate::serve::probe(&self.http, self.url.as_str(), token)
-            .await
-            .is_none()
+    /// Whether the proxy has the session, or the proxy's words when the user declined the read it
+    /// took, which is no sign-out. `watch` as for [`crate::serve::probe`].
+    async fn signed_in(&self, watch: bool) -> Result<bool, String> {
+        match crate::serve::probe(&self.http, self.url.as_str(), &self.token, watch).await {
+            None => Ok(true),
+            Some((code, why)) if code == "screen_declined" => Err(why),
+            Some(_) => Ok(false),
+        }
+    }
+
+    /// Answer request `id` (`msg`) while the session is out ([`signed_out`]), once [`note`] has
+    /// recorded what that answer changes.
+    fn refuse(&self, msg: &Value, id: &Value, why: Option<&str>) -> String {
+        let mut s = self.state();
+        note(&mut s, msg);
+        signed_out(&s, msg, id, why)
     }
 
     /// The session is back: start the server's session if the bridge answered `initialize`, and
     /// tell the host, which can retry what was refused. Whether it did.
     async fn back(self: &Arc<Self>) -> bool {
         if let Err(e) = self.reinitialize(None).await {
-            eprintln!("ssoxy: {}", summary(&e));
+            eprintln!("ssoxy: {}", summary(&e.why));
             return false; // signed out again, or the server failed: the watch goes on
         }
         let Some(asked) = self.state().asked.take() else {
@@ -229,28 +261,41 @@ fn named(asked: &Asked) -> String {
     format!("ssoxy: {}: {}", asked.message, asked.url)
 }
 
+/// What answering request `msg` while the session is out changes. An `initialize` drops the
+/// session the server gave before, which is the host's no more: [`Bridge::back`] starts a new one.
+/// A host whose tool list was refused gets `notifications/tools/list_changed` once signed in, and
+/// one that opens URLs and got `-32042` with the elicitation's id gets
+/// `notifications/elicitation/complete`.
+pub(super) fn note(s: &mut State, msg: &Value) {
+    let method = msg["method"].as_str().unwrap_or_default();
+    let modern = msg.pointer(META_VERSION).is_some();
+    if method == "initialize" {
+        s.signed_out_init = true;
+        s.session = None;
+    }
+    let told = !modern && method != "initialize" && opens_urls(s, Some(msg), false);
+    if let Some(asked) = s.asked.as_mut() {
+        asked.relist |= method == "initialize" || (method == "tools/list" && !modern);
+        asked.told |= told;
+    }
+}
+
 /// The answer to request `id` (`msg`) while the session is out, which `s.asked` describes; `why`
 /// is the proxy's message, `None` when the bridge answers alone. An `initialize` gets the bridge's
 /// own result, with tools to come once signed in, and the server's comes later
 /// ([`Bridge::reinitialize`]). Any other request gets a URL elicitation of ssoxy's sign-in page:
 /// MCP 2025-11-25's `URLElicitationRequiredError` (-32042), which the spec ties to no client
 /// capability and hosts that don't know show as an error, or 2026-07-28's `input_required` where
-/// that revision allows it (`tools/call`, `prompts/get` and `resources/read`, from a host that
-/// declares `elicitation.url`). Other 2026-07-28 requests get an error that names the page.
-pub(super) fn signed_out(s: &mut State, msg: &Value, id: &Value, why: Option<&str>) -> String {
+/// that revision allows it ([`ELICITING`], from a host that declares `elicitation.url`). Other
+/// 2026-07-28 requests get an error that names the page.
+pub(super) fn signed_out(s: &State, msg: &Value, id: &Value, why: Option<&str>) -> String {
     let method = msg["method"].as_str().unwrap_or_default();
     let modern = msg.pointer(META_VERSION).is_some();
-    if method == "initialize" {
-        // A session the server gave before is the host's no more: `back` starts a new one.
-        s.signed_out_init = true;
-        s.session = None;
-    }
-    let Some(asked) = s.asked.as_mut() else {
+    let Some(asked) = &s.asked else {
         return error(id, -32000, why.unwrap_or("ssoxy: sign in first"));
     };
     let alone = named(asked);
     let why = why.unwrap_or(&alone);
-    asked.relist |= method == "initialize" || (method == "tools/list" && !modern);
     let elicitation = json!({"mode": "url", "url": asked.url, "message": asked.message});
     let result = match method {
         // No `instructions`: hosts keep them, and Claude Code puts them in the model's prompt.
@@ -268,18 +313,16 @@ pub(super) fn signed_out(s: &mut State, msg: &Value, id: &Value, why: Option<&st
                 "serverInfo": {"name": "ssoxy", "version": env!("CARGO_PKG_VERSION")},
             })
         }
-        "tools/call" | "prompts/get" | "resources/read"
-            if modern && msg.pointer(META_URL).is_some() =>
-        {
+        _ if modern && ELICITING.contains(&method) && msg.pointer(META_URL).is_some() => {
             json!({
                 "resultType": "input_required",
                 "inputRequests": {"sign-in": {"method": "elicitation/create", "params": elicitation}},
                 "requestState": SIGN_IN_STATE,
             })
         }
-        _ if modern => return error(id, -32000, why),
+        // The proxy's words may say how it guides the sign-in, but not where the page is.
+        _ if modern => return error(id, -32000, &alone),
         _ => {
-            asked.told = true;
             let mut elicitation = elicitation;
             elicitation["elicitationId"] = json!(asked.id);
             let data = json!({"elicitations": [elicitation]});

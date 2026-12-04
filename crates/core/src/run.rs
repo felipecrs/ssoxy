@@ -84,8 +84,8 @@ pub async fn run<U: Upstream>(args: RunArgs, upstream: U) -> Result<u8> {
 }
 
 /// [`run`] for a method that found the user signed out before it started, with dialogs on
-/// ([`ask::available`]): it starts anyway and guides the user through signing in, or for `mcp`
-/// leaves that to the first request. `why` is the [`NoCookies`] it found.
+/// ([`ask::available`]): it starts anyway and guides the user through signing in. `why` is the
+/// [`NoCookies`] it found.
 pub async fn run_signed_out<U: Upstream>(
     args: RunArgs,
     upstream: U,
@@ -95,10 +95,6 @@ pub async fn run_signed_out<U: Upstream>(
     ask::init(args.ask);
     ensure_target_reachable(&args)?;
     eprintln!("ssoxy: {why:#}. {MEANWHILE}");
-    // Not for `mcp`, as in run_with_cookie_source: its first request tells the user.
-    if args.bridge {
-        return serve(args, upstream, None).await;
-    }
     let notice = signed_out_notice(&why, &args);
     serve(args, upstream, Some(notice)).await
 }
@@ -179,16 +175,9 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
                 }
                 found.cookies
             }
-            // Not for `mcp`, which opens nothing at start: only the host's `initialize` says
-            // whether the host opens ssoxy's sign-in page itself. The proxy answers its first
-            // request, and opens the login page and notifies for a host that doesn't
-            // (ADR 0014).
-            Err(e)
-                if e.is::<NoCookies>()
-                    && source.start_logged_out()
-                    && ask::available()
-                    && !args.bridge =>
-            {
+            // For `mcp` too: its bridge answers the host's `initialize` itself while signed out
+            // (ADR 0014), so the host doesn't stop ssoxy, and the dialog with it.
+            Err(e) if e.is::<NoCookies>() && source.start_logged_out() && ask::available() => {
                 eprintln!("ssoxy: {e:#}. {MEANWHILE}");
                 sign_in = Some(signed_out_notice(&e, &args));
                 Vec::new()
@@ -203,10 +192,8 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
                     &format!("Log in to {login_url}"),
                 ))
                 .into();
-                // `mcp` starts anyway and leaves the telling to its first request, as above.
-                let quiet = args.bridge && source.start_logged_out();
-                let first = !quiet
-                    && login::open_once(&target, args.state_dir.as_deref(), args.no_open, || {
+                let first =
+                    login::open_once(&target, args.state_dir.as_deref(), args.no_open, || {
                         source.open_login(&login_url)
                     });
                 if !source.start_logged_out() {

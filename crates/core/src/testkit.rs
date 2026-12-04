@@ -530,8 +530,9 @@ async fn serve(
 ///
 /// [`FakeMcp::log`] records what it saw: `initialize s1`, `refused initialize`, `GET s1`,
 /// `resumed s1`, `DELETE s2`, `404 s1`, `early s1`, `notified <method>`, `answered <id>`,
-/// `listed tools`, `started wait`, `closed wait`, and `stray <method>` for a 2025-11-25 POST
-/// without the session or version.
+/// `listed tools`, `started wait`, `closed wait`, `stray <method>` for a 2025-11-25 POST
+/// without the session or version, and `got ssoxy-sign-in` for a request carrying ssoxy's own
+/// header, which the proxy must keep from the site.
 pub struct FakeMcp {
     pub port: u16,
     state: McpShared,
@@ -688,6 +689,9 @@ async fn mcp(
 ) -> Result<Response<McpBody>, std::convert::Infallible> {
     use serde_json::{Value, json};
     let log = |line: String| state.lock().unwrap().log.push(line);
+    if req.headers().contains_key("ssoxy-sign-in") {
+        log("got ssoxy-sign-in".into());
+    }
     let path = req.uri().path().to_owned();
     if !matches!(
         path.as_str(),

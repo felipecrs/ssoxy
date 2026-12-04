@@ -117,7 +117,7 @@ pub(super) async fn answer<U: Upstream>(
                 state.local_url,
                 &state.target[url::Position::BeforePath..]
             );
-            let out = serve::probe(&page.client, &endpoint, &state.secret).await;
+            let out = serve::probe(&page.client, &endpoint, &state.secret, false).await;
             let reply =
                 json!({ "signed_in": out.is_none(), "message": serve::on_page(out.as_ref()) });
             Some(serve::json_reply(StatusCode::OK, reply))

@@ -38,9 +38,11 @@ use url::Url;
 mod csrf;
 mod page;
 
-/// On a request of the `mcp` bridge whose host signs in through a URL (MCP's URL elicitation), and
-/// on every check for the session: the host guides the sign-in, so an expired session opens
-/// nothing, shows no dialog and notifies nothing, as for `serve`. Never sent on to the site.
+/// On a request of the `mcp` bridge whose refusal the host shows as a URL elicitation of ssoxy's
+/// sign-in page, and on every check for the session: the host guides the sign-in, so an expired
+/// session opens nothing, shows no dialog and notifies nothing, as for `serve`. `watch` is the
+/// bridge's own check while it waits, which reads the session only where a read costs the user
+/// nothing ([`Upstream::reread_after`]); `host` may read. Never sent on to the site.
 pub(crate) const HOST_SIGNS_IN: &str = "ssoxy-sign-in";
 
 /// Cap on a buffered request body; larger ones are rejected rather than held in memory.
@@ -62,9 +64,6 @@ struct State<U> {
     rotation: tokio::sync::Mutex<Option<(Instant, bool)>>,
     /// What the proxy knows of the site's session-bound CSRF token.
     csrf: std::sync::Mutex<csrf::Known>,
-    /// Whether a request has gone through. Until one has, the `mcp` bridge shows no dialog: it
-    /// started signed out, and a host that opens ssoxy's sign-in page guides the sign-in there.
-    served: std::sync::atomic::AtomicBool,
     /// Whether this process's sign-in dialog is open, from the moment it is claimed: requests
     /// that wait for it ([`hold`]) watch it close.
     signing: tokio::sync::watch::Sender<bool>,
@@ -138,7 +137,6 @@ async fn start_as<U: Upstream>(
         direct,
         rotation: Default::default(),
         csrf: Default::default(),
-        served: Default::default(),
         signing: tokio::sync::watch::Sender::new(false),
         serve,
         page: (args.bridge && !serve)
@@ -181,13 +179,10 @@ async fn start_as<U: Upstream>(
 
 /// When dialogs are on, opens the login page and guides the user through signing in, on a thread
 /// of its own ([`login::guide`]), and returns true, as it does while another wrapper's dialog is
-/// open. When they are off, for an `mcp` bridge no request has gone through yet, or when a dialog
-/// closed within the cooldown, it returns false, and the caller tells the user as before.
-/// `fallback` is that notice, for a dialog that could not show.
+/// open. When they are off, or when a dialog closed within the cooldown, it returns false, and the
+/// caller tells the user as before. `fallback` is that notice, for a dialog that could not show.
 fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
-    let unserved_bridge =
-        state.args.bridge && !state.served.load(std::sync::atomic::Ordering::Relaxed);
-    if !ask::available() || unserved_bridge {
+    if !ask::available() {
         return false;
     }
     // Taking the site's lock and marking this process's dialog open are one step, so a request
@@ -298,28 +293,16 @@ fn sign_in_answer<U>(
     code: &str,
     msg: &str,
 ) -> Response<RespBody> {
-    let resp = answer(json, status, code, msg);
-    let (Some(page), Json::Yes) = (&state.page, json) else {
-        return resp;
+    let Some(page) = state.page.as_ref().filter(|_| json == Json::Yes) else {
+        return answer(json, status, code, msg);
     };
-    let body = serde_json::json!({
-        "error": code,
-        "message": msg,
-        "sign_in": {
-            "url": page.url(&state.local_url),
-            "message": format!(
-                "Sign in to {} so that ssoxy can use your browser session there",
-                state.target_origin
-            ),
-        },
-    });
-    let (parts, _) = resp.into_parts();
-    Response::from_parts(
-        parts,
-        Full::new(Bytes::from(body.to_string()))
-            .map_err(|e| -> BoxErr { match e {} })
-            .boxed(),
-    )
+    let message = format!(
+        "Sign in to {} so that ssoxy can use your browser session there",
+        state.target_origin
+    );
+    let page = serde_json::json!({ "url": page.url(&state.local_url), "message": message });
+    let body = serde_json::json!({ "error": code, "message": msg, "sign_in": page });
+    crate::serve::json_reply(status, body)
 }
 
 /// The form of ssoxy's own answer to a request.
@@ -555,8 +538,14 @@ async fn handle<U: Upstream>(
     }
 
     let (parts, body) = req.into_parts();
-    let host_signs_in =
-        state.serve || (state.args.bridge && parts.headers.contains_key(HOST_SIGNS_IN));
+    let signs_in = parts
+        .headers
+        .get(HOST_SIGNS_IN)
+        .filter(|_| state.args.bridge);
+    let host_signs_in = state.serve || signs_in.is_some();
+    // The bridge's check while it waits: from the last read, where a read costs the user something.
+    let from_last_read = signs_in.is_some_and(|v| v == "watch")
+        && state.upstream.reread_after() > crate::cookie::REREAD_AFTER;
     let path_q = parts
         .uri
         .path_and_query()
@@ -672,9 +661,6 @@ async fn handle<U: Upstream>(
             }
         }
         if verdict == Verdict::Fine {
-            state
-                .served
-                .store(true, std::sync::atomic::Ordering::Relaxed);
             if retried {
                 // The session read again works: whoever was signing in is done, Continue or not.
                 login::renewed();
@@ -707,9 +693,10 @@ async fn handle<U: Upstream>(
             }
         }
 
-        // The upstream backend re-reads its session once before we give up. The response waits,
-        // unread, and streams through if it is passed on after all.
-        let (failed, next_read) = match retried {
+        // The upstream backend re-reads its session once before we give up, but not for the
+        // bridge's watch where a read costs the user something. The response waits, unread, and
+        // streams through if it is passed on after all.
+        let (failed, next_read) = match retried || from_last_read {
             true => (None, None),
             false => match state.upstream.refresh(sent).await {
                 Refresh::Renewed => {
@@ -726,10 +713,10 @@ async fn handle<U: Upstream>(
                 // No `Retry-After`: the fix (a browser to start, a keychain to unlock) is the
                 // user's, and a retry within seconds would only fail the same way.
                 Refresh::Failed(why) => (Some(why), None),
-                // The user said no to the screen just now: nothing to notify or open.
+                // The user said no to the screen just now: nothing to notify or open, and no
+                // sign-in to ask for, which would ask again.
                 Refresh::Declined(why) => {
-                    return Ok(sign_in_answer(
-                        &state,
+                    return Ok(answer(
                         json,
                         StatusCode::SERVICE_UNAVAILABLE,
                         "screen_declined",
@@ -1343,12 +1330,12 @@ mod tests {
         assert!(!failed, "no failure notice over the dialog");
     }
 
+    /// The `mcp` bridge answers a signed-out `initialize` itself, so its first request shows the
+    /// dialog as for `run`: the host doesn't stop ssoxy, and the dialog with it.
     #[tokio::test]
-    async fn an_mcp_bridge_is_guided_only_once_a_request_went_through() {
+    async fn an_mcp_bridge_is_guided_from_its_first_request() {
         crate::ask::tests::answering(&[]);
-        let mut site = Fake::new(401);
-        // Jenkins' token issuer answers 200: a request that goes through.
-        site.issuers = Some((200, "{}"));
+        let site = Fake::new(401);
         let mut args = {
             use clap::Parser;
             #[derive(Parser)]
@@ -1370,12 +1357,6 @@ mod tests {
                 .header(header::ACCEPT, "application/json")
                 .send()
         };
-        let body = get("/data").await.unwrap().text().await.unwrap();
-        assert!(body.contains("in your browser"), "{body}");
-        assert_eq!(get("/crumbIssuer/api/json").await.unwrap().status(), 200);
-        // Past the cooldown the first answer's login page started.
-        std::fs::remove_dir_all(dir.path()).unwrap();
-        std::fs::create_dir(dir.path()).unwrap();
         let body = get("/data").await.unwrap().text().await.unwrap();
         assert!(body.contains("as ssoxy's dialog asks"), "{body}");
     }

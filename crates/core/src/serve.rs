@@ -946,7 +946,7 @@ impl Front {
 
     /// Reads the session through the proxy ([`probe`]), and logs a sign-out.
     async fn probe(&self) -> Option<(String, String)> {
-        let out = probe(&self.client, &self.proxy, &self.secret).await;
+        let out = probe(&self.client, &self.proxy, &self.secret, false).await;
         self.note(out.clone().map(|(_, why)| why));
         out
     }
@@ -983,11 +983,14 @@ impl Front {
 /// session: `None` when it does, else the code and message of the proxy's answer. A sign-in page's
 /// check, and the `mcp` bridge's, so it never makes the proxy guide a sign-in itself. The request
 /// is a `ping` without a session, which a server answers at once, but only once it has checked the
-/// sign-in, as it must for every request; a GET could be refused with a 405 before that.
+/// sign-in, as it must for every request; a GET could be refused with a 405 before that. With
+/// `watch`, the proxy reads the session only where a read costs the user nothing
+/// ([`proxy::HOST_SIGNS_IN`]).
 pub(crate) async fn probe(
     client: &reqwest::Client,
     url: &str,
     secret: &str,
+    watch: bool,
 ) -> Option<(String, String)> {
     let sent = client
         .post(url)
@@ -995,7 +998,7 @@ pub(crate) async fn probe(
         // As a host sends it, so a server takes it as MCP, and the proxy answers JSON.
         .header(header::ACCEPT, "application/json, text/event-stream")
         .header(header::CONTENT_TYPE, "application/json")
-        .header(proxy::HOST_SIGNS_IN, "host")
+        .header(proxy::HOST_SIGNS_IN, if watch { "watch" } else { "host" })
         .body(r#"{"jsonrpc":"2.0","id":"ssoxy-probe","method":"ping"}"#)
         .timeout(Duration::from_secs(60))
         .send()
