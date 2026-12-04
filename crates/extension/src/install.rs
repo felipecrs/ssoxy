@@ -6,7 +6,7 @@
 //! [Edge](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
 use crate::{
     CHROME_WEB_STORE_ID, EDGE_ADD_ONS_ID, EXTENSION_ID, HOST_NAME, INSTALL_FROM_STORE, policy,
-    store,
+    store::{self, Store},
 };
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
@@ -138,18 +138,25 @@ impl HostBrowser {
         app.is_dir().then(|| app.join("config").join(profile))
     }
 
-    /// The store ID of the extension this browser added from its store, if one of its profiles
-    /// keeps it in `Extensions/`; `None` means the browser has no store copy, so it runs the
-    /// unpacked one if any. Each browser decides for itself, since the user may add the extension
-    /// from the store in one and load it unpacked in another.
+    /// The store whose copy of the extension this browser has, if one of its profiles keeps it in
+    /// `Extensions/`; `None` means the browser has no store copy, so it runs the unpacked one if
+    /// any. Each browser decides for itself, since the user may add the extension from the store in
+    /// one and load it unpacked in another.
     // shortcut: snap profiles (~/snap/...) aren't searched, so a snap's store copy counts as
     // unpacked here; search them too if that misleads snap users.
-    pub(crate) fn store_copy(self) -> Option<&'static str> {
+    pub(crate) fn store_copy(self) -> Option<Store> {
         let dirs: Vec<_> = default_user_data_dir(self.kind()).into_iter().collect();
         #[cfg(target_os = "linux")]
         let dirs: Vec<_> = dirs.into_iter().chain(self.flatpak_profile()).collect();
-        let id = self.store_id();
-        dirs.iter().any(|d| has_extension(d, id)).then_some(id)
+        self.copy_in(&dirs)
+    }
+
+    /// [`store_copy`](Self::store_copy) in the user data folders `dirs`.
+    fn copy_in(self, dirs: &[PathBuf]) -> Option<Store> {
+        self.stores()
+            .iter()
+            .copied()
+            .find(|s| dirs.iter().any(|d| has_extension(d, s.id())))
     }
 
     /// Where the browser looks for hosts installed for every user. Brave shares Chromium's: Brave
@@ -190,20 +197,22 @@ impl HostBrowser {
         format!(r"Software\{vendor}\NativeMessagingHosts\{HOST_NAME}")
     }
 
-    /// The browser's policies that stop the extension from working: the copy from its store, by
-    /// its ID `store_id`, or the unpacked one when `None`. `entry` says whether `install` just
-    /// wrote an entry for the browser to add it from its store.
+    /// The browser's policies that stop the extension from working: the copy from `store`, or the
+    /// unpacked one when `None`. `entry` says whether `install` just wrote an entry for the browser
+    /// to add it from its store.
     pub(crate) fn policy_problems(
         self,
         policies: &Policies,
-        store_id: Option<&str>,
+        store: Option<Store>,
         entry: bool,
     ) -> policy::Problems {
         let system = self.manifest_path(true).is_ok_and(|p| p.exists());
-        let page = store_id.map(|id| self.store_page(id));
-        let store = page.as_deref().map(|page| (page, self.update_url()));
-        let id = store_id.unwrap_or(EXTENSION_ID);
-        policy::problems(policies, self.kind().name(), system, id, store, entry)
+        let cloud = ssoxy_core::policy::cloud_enrolled(self.kind(), policies);
+        let id = store.map_or(EXTENSION_ID, Store::id);
+        let page = store.map(Store::page);
+        let store = page.as_deref().zip(store.map(Store::update_url));
+        let name = self.kind().name();
+        policy::problems(policies, name, system, cloud, id, store, entry)
     }
 
     /// The browser's policy files ssoxy found but couldn't read, said as a sentence.
@@ -365,10 +374,10 @@ pub fn install(args: InstallArgs) -> Result<u8> {
         unpacked,
     } = args;
     let (browser, page) = (args.browser.name(), args.browser.extensions_page());
-    let store_id =
-        (INSTALL_FROM_STORE && !unpacked && !args.system).then(|| args.browser.store_id());
+    let from_store =
+        (INSTALL_FROM_STORE && !unpacked && !args.system).then(|| args.browser.store());
     // The extension the browser will have, for the checks at the end.
-    let id = store_id.unwrap_or(EXTENSION_ID);
+    let id = from_store.map_or(EXTENSION_ID, Store::id);
     let exe = std::env::current_exe().context("finding the ssoxy executable")?;
     let host = ssoxy_core::shim::stable_exe(&exe);
     let path = args.browser.manifest_path(args.system)?;
@@ -422,18 +431,14 @@ pub fn install(args: InstallArgs) -> Result<u8> {
             "Each user still adds the extension: `ssoxy-extension install --browser {browser}` \
              does it or says how, unless IT installs it by policy."
         );
-    } else if let Some(id) = store_id {
+    } else if let Some(listing) = from_store {
         let entries = store::add(args.browser, id)?;
         entry = !entries.is_empty();
         println!(
             "Registered the ssoxy native messaging host for {browser}: it starts {}{moves}.",
             host.display()
         );
-        let (name, store, page) = (
-            args.browser.kind().name(),
-            args.browser.store_name(),
-            args.browser.store_page(id),
-        );
+        let (name, store, page) = (args.browser.kind().name(), listing.name(), listing.page());
         if entries.is_empty() {
             println!(
                 "\nAdd the ssoxy extension to {name} from {store}: {page}\n{name} on Linux takes \
@@ -537,7 +542,7 @@ pub fn install(args: InstallArgs) -> Result<u8> {
         println!("\nBut {stale}.");
     }
     let policies = Policies::read(args.browser.kind());
-    let problems = args.browser.policy_problems(&policies, store_id, entry);
+    let problems = args.browser.policy_problems(&policies, from_store, entry);
     if problems != policy::Problems::default() {
         println!(
             "\nYour organization's policies for {} {}stop this from working:",
@@ -646,7 +651,7 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
             other.name()
         );
     }
-    if let Some(id) = (!args.system).then(|| args.browser.store_id()) {
+    if let Some(id) = (!args.system).then(|| args.browser.store().id()) {
         let name = args.browser.kind().name();
         // On Windows, Chrome, Brave and Chromium share the entry: keep it while another uses it.
         #[cfg(windows)]
@@ -664,7 +669,7 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
                 "{name} keeps the ssoxy extension from {0}: it reads the same entry as {1}, which \
                  still uses it. Remove the extension on {2}, or run `ssoxy-extension uninstall \
                  --browser {3}` too.",
-                args.browser.store_name(),
+                args.browser.store().name(),
                 other.kind().name(),
                 args.browser.extensions_page(),
                 other.name()
@@ -674,10 +679,10 @@ pub fn uninstall(args: HostArgs) -> Result<u8> {
                 "Removed the entry that adds the ssoxy extension to {name}: {name} removes the \
                  extension the next time it starts."
             );
-        } else if args.browser.store_copy().is_some() {
+        } else if let Some(copy) = args.browser.store_copy() {
             println!(
                 "{name} has the ssoxy extension from {}: remove it on {}.",
-                args.browser.store_name(),
+                copy.name(),
                 args.browser.extensions_page()
             );
         }
@@ -729,6 +734,36 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("Profile 2/Extensions").join(id)).unwrap();
         assert!(has_extension(dir.path(), id));
         assert!(!has_extension(&dir.path().join("missing"), id));
+    }
+
+    #[test]
+    fn edge_may_have_the_chrome_web_store_s_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = [dir.path().to_path_buf()];
+        assert_eq!(HostBrowser::Edge.copy_in(&dirs), None);
+        let cws = dir
+            .path()
+            .join("Default/Extensions")
+            .join(CHROME_WEB_STORE_ID);
+        std::fs::create_dir_all(&cws).unwrap();
+        assert_eq!(
+            HostBrowser::Edge.copy_in(&dirs),
+            Some(Store::ChromeWebStore)
+        );
+        assert_eq!(
+            HostBrowser::Chrome.copy_in(&dirs),
+            Some(Store::ChromeWebStore)
+        );
+        // Edge's own store comes first when a profile has both.
+        let edge = dir
+            .path()
+            .join("Profile 1/Extensions")
+            .join(EDGE_ADD_ONS_ID);
+        std::fs::create_dir_all(edge).unwrap();
+        assert_eq!(HostBrowser::Edge.copy_in(&dirs), Some(Store::EdgeAddOns));
+        // Chrome can't add Edge Add-ons' copy.
+        std::fs::remove_dir_all(cws).unwrap();
+        assert_eq!(HostBrowser::Chrome.copy_in(&dirs), None);
     }
 
     #[test]

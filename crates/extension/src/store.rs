@@ -22,38 +22,62 @@ use std::path::PathBuf;
 const CHROME_WEB_STORE: &str = "https://clients2.google.com/service/update2/crx";
 const EDGE_ADD_ONS: &str = "https://edge.microsoft.com/extensionwebstorebase/v1/crx";
 
-impl HostBrowser {
-    /// The extension's ID in the store this browser adds it from.
-    pub fn store_id(self) -> &'static str {
+/// A store that lists the extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Store {
+    ChromeWebStore,
+    EdgeAddOns,
+}
+
+impl Store {
+    /// The extension's ID there.
+    pub fn id(self) -> &'static str {
         match self {
-            Self::Edge => EDGE_ADD_ONS_ID,
-            Self::Chrome | Self::Brave | Self::Chromium => CHROME_WEB_STORE_ID,
+            Self::ChromeWebStore => CHROME_WEB_STORE_ID,
+            Self::EdgeAddOns => EDGE_ADD_ONS_ID,
         }
     }
 
-    pub(crate) fn store_name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Edge => "Edge Add-ons",
-            Self::Chrome | Self::Brave | Self::Chromium => "the Chrome Web Store",
+            Self::ChromeWebStore => "the Chrome Web Store",
+            Self::EdgeAddOns => "Edge Add-ons",
         }
     }
 
-    /// The extension's page in the store, where the user can add it by hand.
-    pub(crate) fn store_page(self, id: &str) -> String {
+    /// The extension's page there, where the user can add it by hand.
+    pub(crate) fn page(self) -> String {
+        let id = self.id();
         match self {
-            Self::Edge => format!("https://microsoftedge.microsoft.com/addons/detail/{id}"),
-            Self::Chrome | Self::Brave | Self::Chromium => {
-                format!("https://chromewebstore.google.com/detail/{id}")
-            }
+            Self::ChromeWebStore => format!("https://chromewebstore.google.com/detail/{id}"),
+            Self::EdgeAddOns => format!("https://microsoftedge.microsoft.com/addons/detail/{id}"),
         }
     }
 
-    /// The update URL of the store this browser adds the extension from, which a copy from there
-    /// carries in its manifest.
+    /// The update URL that an entry names and a copy from there carries in its manifest.
     pub(crate) fn update_url(self) -> &'static str {
         match self {
-            Self::Edge => EDGE_ADD_ONS,
-            Self::Chrome | Self::Brave | Self::Chromium => CHROME_WEB_STORE,
+            Self::ChromeWebStore => CHROME_WEB_STORE,
+            Self::EdgeAddOns => EDGE_ADD_ONS,
+        }
+    }
+}
+
+impl HostBrowser {
+    /// The store this browser adds the extension from.
+    pub fn store(self) -> Store {
+        match self {
+            Self::Edge => Store::EdgeAddOns,
+            Self::Chrome | Self::Brave | Self::Chromium => Store::ChromeWebStore,
+        }
+    }
+
+    /// The stores whose copy of the extension this browser can have, its own first: Edge also adds
+    /// extensions from the Chrome Web Store.
+    pub(crate) fn stores(self) -> &'static [Store] {
+        match self {
+            Self::Edge => &[Store::EdgeAddOns, Store::ChromeWebStore],
+            Self::Chrome | Self::Brave | Self::Chromium => &[Store::ChromeWebStore],
         }
     }
 
@@ -91,13 +115,18 @@ pub fn add(browser: HostBrowser, id: &str) -> Result<Vec<String>> {
     {
         use anyhow::Context;
         let key = browser.entry_key(id);
-        crate::win::set_registry(false, &key, Some("update_url"), browser.update_url())
-            .with_context(|| format!(r"setting HKCU\{key}"))?;
+        crate::win::set_registry(
+            false,
+            &key,
+            Some("update_url"),
+            browser.store().update_url(),
+        )
+        .with_context(|| format!(r"setting HKCU\{key}"))?;
         Ok(vec![format!(r"HKCU\{key}")])
     }
     #[cfg(unix)]
     {
-        let entry = serde_json::json!({ "external_update_url": browser.update_url() });
+        let entry = serde_json::json!({ "external_update_url": browser.store().update_url() });
         let files = browser.entry_files(id);
         for f in &files {
             crate::install::write(f, format!("{entry:#}\n"), false)?;
@@ -135,14 +164,16 @@ mod tests {
 
     #[test]
     fn each_browser_adds_the_extension_from_its_own_store() {
-        assert_eq!(HostBrowser::Edge.update_url(), EDGE_ADD_ONS);
+        assert_eq!(HostBrowser::Edge.store().update_url(), EDGE_ADD_ONS);
+        assert_eq!(HostBrowser::Edge.store().id(), EDGE_ADD_ONS_ID);
         for b in [
             HostBrowser::Chrome,
             HostBrowser::Brave,
             HostBrowser::Chromium,
         ] {
-            assert_eq!(b.update_url(), CHROME_WEB_STORE);
-            assert_eq!(b.store_id(), CHROME_WEB_STORE_ID);
+            assert_eq!(b.store().update_url(), CHROME_WEB_STORE);
+            assert_eq!(b.store().id(), CHROME_WEB_STORE_ID);
+            assert_eq!(b.stores(), [Store::ChromeWebStore]);
         }
         #[cfg(windows)]
         {

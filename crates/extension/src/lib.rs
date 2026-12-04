@@ -279,7 +279,7 @@ fn policy_blocks(host: &str) -> Option<Blocked> {
         .iter()
         .map(|b| {
             let p = ssoxy_core::policy::Policies::read(b.kind());
-            let id = b.store_copy().unwrap_or(EXTENSION_ID);
+            let id = b.store_copy().map_or(EXTENSION_ID, store::Store::id);
             (b.kind().name(), id, policy::blocked_host(&p, host, id))
         })
         .collect();
@@ -370,7 +370,7 @@ fn not_connected(e: io::Error) -> anyhow::Error {
     };
     let stale = registered.iter().filter_map(|r| {
         let (.., copy) = read.iter().find(|(b, ..)| *b == r.browser)?;
-        r.rejects(copy.unwrap_or(EXTENSION_ID))
+        r.rejects(copy.map_or(EXTENSION_ID, store::Store::id))
     });
     let gone = gone
         .iter()
@@ -380,13 +380,14 @@ fn not_connected(e: io::Error) -> anyhow::Error {
     // Windows and macOS add a store copy turned off, with no icon until the user enables it.
     let off = read
         .iter()
-        .find(|(.., copy)| !cfg!(target_os = "linux") && copy.is_some())
-        .map(|(b, ..)| {
+        .filter(|_| !cfg!(target_os = "linux"))
+        .find_map(|(b, _, copy)| Some((b, (*copy)?)))
+        .map(|(b, copy)| {
             format!(
                 ". If {0} shows no ssoxy icon, the extension it added from {1} may still be off: \
                  open {0}'s menu and click \"New extension added (ssoxy)\"",
                 b.kind().name(),
-                b.store_name()
+                copy.name()
             )
         });
     let cloud = read
