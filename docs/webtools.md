@@ -12,7 +12,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews. `detail: full` adds seller, units sold, shipping and installments. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 
-A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool keeps at most 100 results, products or offers from a page, `search` and `search_site` list the first 10 results, and `fetch` and `search_site` the first 10 products, each saying how many the page had.
+A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool keeps at most 100 results, products or offers from a page. `search` and `search_site` list a whole results page, as their `page` turns the site's own pages, up to 50 results and 50 products, and `fetch` the first 10 products; each says how many the page had when it lists fewer.
 
 Every site it knows is a few lines of JSON, and you can add your own without writing code: see
 [Add a site](#add-a-site).
@@ -244,9 +244,9 @@ come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`,
 `rating`, `reviews`, `sold`, `shipping`, `installments` and `sponsored`; `cashback` reads
 `program` and `rate` per row and `store` from `page`.
 
-A `price` or `original_price` text may hold more than one amount: the first one wins, read next to its
-currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). When the price is
-another, pick it with `matches`. A space groups thousands (`1 099,00 €`), so a count right before
+A `price` or `original_price` text may hold more than one amount: the first one wins, read next to
+its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). When the price
+is another, pick it with `matches`. A space groups thousands (`1 099,00 €`), so a count right before
 a price joins it: `Kit 2 199,00 €` reads 2.199,00.
 
 A field is a CSS selector under the result (`.` is the result itself), a path on JSON items

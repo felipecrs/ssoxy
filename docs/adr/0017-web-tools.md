@@ -256,8 +256,9 @@ The rest:
   net covers both outputs: any string but a page's `content`, which `max_length` bounds, is cut
   to 4,000 characters, as is an error. Counts are capped where items are typed: at most 100
   results, products or offers from one page (a synthetic page listing 5,000 results and 5,000
-  products made an 11.5 MB `search_site` result before), and `search`, `search_site` and
-  `fetch` show the first 10 results or products with how many the page had.
+  products made an 11.5 MB `search_site` result before). `search` and `search_site` list one
+  results page of the site's per `page`, up to 50 results and products, and `fetch` its first
+  10 products, each with how many the page had when it lists fewer.
 - **fetch** pages through long pages by character, `start_index` and `max_length`, the shape of
   the reference [fetch server](https://github.com/modelcontextprotocol/servers/tree/main/src/fetch),
   and keeps a page for ten minutes so the next part needs no new load. `extract: auto` keeps the
