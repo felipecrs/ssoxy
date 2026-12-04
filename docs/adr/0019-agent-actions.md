@@ -98,14 +98,16 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   path segment and can't reach another page or host. A value of `.` or `..` is refused, since a
   URL resolves those segments away; `%2e` stays a segment, as its `%` is encoded too.
 - **The recipe's own words** reach the user's confirmation, the agent or the terminal, so each
-  must be one plain line, with no control or Unicode format characters: `title` and a param's
-  `title` at most 120 characters, `effect` and each `needs_you` or `stop_if` `why` at most 300,
-  a target's `text` at most 120, and a site's `name` at most 60. A selector holds no control or
-  format characters either, and a list's state names are lowercase letters, digits and `_`.
+  must be one plain line, with no control, Unicode format or default-ignorable characters (the
+  ones a site's `name` may not hold either): `title` and a param's `title` at most 120
+  characters, `effect` and each `needs_you` or `stop_if` `why` at most 300, and a target's
+  `text` at most 120. A site's `name` follows the site file's rule (at most 64 characters; ZWJ
+  and ZWNJ allowed for scripts and emoji) and holds no line separator. A selector holds none of
+  those characters either, and a list's state names are lowercase letters, digits and `_`.
   ssoxy refuses a file that breaks this. Text read from a page (an item's id, title, URL, end
-  date and notes) is made one line the same way before anyone sees it: line breaks and control
-  characters become spaces and format characters go, so a title can't add a line that reads
-  like ssoxy's own.
+  date and notes) is made one line the same way before anyone sees it: line breaks, control
+  characters and blank-drawing ones become spaces and the other hidden ones go, so a title
+  can't add a line that reads like ssoxy's own.
 - **`list` is optional.** With one, the action runs on the items the list finds: a page (CSS
   fields) or a public JSON endpoint (JSON pointers, with `when` conditions such as "the price is
   0 and the end date is in the future"). Each item has an id, a title, a URL (left out when it is
