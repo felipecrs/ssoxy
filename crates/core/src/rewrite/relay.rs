@@ -440,9 +440,8 @@ impl Out {
 struct Following {
     job: Job,
     child: tokio::signal::unix::Signal,
-    /// A Ctrl-Z reaches ssoxy too when the command is in its job: ssoxy waits for the command to
-    /// stop instead of stopping at once.
-    tstp: Option<tokio::signal::unix::Signal>,
+    /// Held for its handler alone, which keeps SIGTSTP from stopping ssoxy at once.
+    _tstp: Option<tokio::signal::unix::Signal>,
     winch: Option<tokio::signal::unix::Signal>,
     cont: Option<tokio::signal::unix::Signal>,
     /// The user's terminal is raw, for [`follow`] to pass on the keys.
@@ -459,6 +458,8 @@ fn listen(job: Job) -> Option<Following> {
         return None;
     }
     let child = signal(SignalKind::child()).ok()?;
+    // A Ctrl-Z reaches ssoxy too when the command is in its job: ssoxy waits for the command to
+    // stop instead of stopping at once.
     let tstp = match job {
         Job::Shared => signal(SignalKind::from_raw(libc::SIGTSTP)).ok(),
         _ => None,
@@ -477,7 +478,7 @@ fn listen(job: Job) -> Option<Following> {
     Some(Following {
         job,
         child,
-        tstp,
+        _tstp: tstp,
         winch,
         cont,
         raw,
@@ -498,7 +499,7 @@ fn follow(pid: libc::pid_t, following: Following, wrote: Arc<Notify>) {
     let Following {
         job,
         mut child,
-        mut tstp,
+        _tstp: tstp,
         mut winch,
         mut cont,
         raw,
@@ -510,18 +511,7 @@ fn follow(pid: libc::pid_t, following: Following, wrote: Arc<Notify>) {
     {
         no_keys(&e);
     }
-    // A Ctrl-Z typed while the command was being started reached only ssoxy's handler, which the
-    // command keeps until its exec, and stopped nothing. Passed on, it stops the command, and ssoxy
-    // follows. A command that the Ctrl-Z stopped already drops this one when continued.
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    if let Some(tstp) = tstp.as_mut()
-        && tstp.poll_recv(&mut cx).is_ready()
-    {
-        // SAFETY: a plain call with no pointers.
-        unsafe { libc::kill(pid, libc::SIGTSTP) };
-    }
     tokio::spawn(async move {
-        // Held for its handler alone.
         let _tstp = tstp;
         loop {
             tokio::select! {
