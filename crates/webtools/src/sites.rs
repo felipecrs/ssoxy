@@ -304,9 +304,33 @@ fn one_or_many<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     })
 }
 
+/// The compiled size of one `matches`: the built-ins need at most 7 KB, and Unicode `\w` alone
+/// takes 58 KB.
+const REGEX_SIZE: usize = 64 * 1024;
+
+/// The `matches` one site file may hold: the built-in files hold at most 5. With [`REGEX_SIZE`],
+/// a file compiles to a few MB at most, whatever it holds.
+const REGEXES: usize = 64;
+
+thread_local! {
+    /// The `matches` compiled so far for the file [`Sites::parse`] reads.
+    static COMPILED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Error> {
     let s = String::deserialize(d)?;
-    Regex::new(&s).map(Some).map_err(serde::de::Error::custom)
+    let n = COMPILED.get() + 1;
+    COMPILED.set(n);
+    if n > REGEXES {
+        return Err(serde::de::Error::custom(format!(
+            "a site file holds at most {REGEXES} `matches`"
+        )));
+    }
+    regex::RegexBuilder::new(&s)
+        .size_limit(REGEX_SIZE)
+        .build()
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 /// A result as read: field name to value.
@@ -512,6 +536,7 @@ impl Sites {
     }
 
     fn parse_raw(text: &str) -> Result<Sites> {
+        COMPILED.set(0);
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let opts = jsonc_parser::ParseOptions {
             allow_comments: true,
@@ -703,7 +728,9 @@ impl Kind {
 impl Site {
     /// Catches what would otherwise only fail on a live page: a bad URL template, selector,
     /// path or host pattern. What `add` shows before asking holds no control character, so a
-    /// shared file can't rewrite that listing in the terminal.
+    /// shared file can't rewrite that listing in the terminal, and what reaches the agent or the
+    /// terminal unescaped (the name in tool descriptions, the currency on prices) holds no hidden
+    /// character either.
     fn check(&self) -> Result<()> {
         for (name, a) in &self.actions {
             // An action's id goes into a tool's description, which the model reads.
@@ -724,8 +751,16 @@ impl Site {
             (None, None, None) => bail!("give `kind`, `url` and `items`, or `actions`"),
             _ => bail!("`kind`, `url` and `items` go together"),
         }
-        if self.name.chars().any(char::is_control) {
-            bail!("`name` has a control character: {:?}", self.name);
+        if self.name.chars().any(hidden) {
+            bail!(
+                "`name` has a control or invisible character: {:?}",
+                self.name
+            );
+        }
+        if let Some(c) = &self.currency
+            && !(c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()))
+        {
+            bail!("`currency` is an ISO 4217 code such as `BRL`, not {c:?}");
         }
         // The user reads it in an action's confirmation, so it is one short plain line too.
         crate::actions::recipe::line("`name`", &self.name, 60)?;
@@ -1418,6 +1453,44 @@ mod tests {
         assert_eq!(s.session_hosts()["www.google.com"], ["/search", "/maps"]);
     }
 
+    /// A file of `count` search sites, each reading its title with `matches`.
+    fn with_matches(count: usize, matches: &str) -> String {
+        let site = |i| {
+            format!(
+                r#"{{"id": "s{i}", "name": "S", "kind": "search", "items": "li",
+                    "url": "https://s{i}.example/?q={{query}}",
+                    "fields": {{"title": {{"select": "a", "matches": {matches:?}}}}}}}"#
+            )
+        };
+        let sites: Vec<String> = (0..count).map(site).collect();
+        format!(r#"{{"sites": [{}]}}"#, sites.join(","))
+    }
+
+    #[test]
+    fn a_hostile_files_regexes_stay_small() {
+        let start = std::time::Instant::now();
+        // One rule that would compile to megabytes.
+        let e = format!(
+            "{:#}",
+            Sites::parse(&with_matches(1, r"\w{200}")).err().unwrap()
+        );
+        assert!(e.contains("size limit"), "{e}");
+        // As many small rules as 256 KiB holds: refused at the count, before compiling the rest.
+        let file = with_matches(1500, r"\w");
+        assert!(file.len() > 200 * 1024, "{}", file.len());
+        let e = format!("{:#}", Sites::parse(&file).err().unwrap());
+        assert!(e.contains("at most 64 `matches`"), "{e}");
+        // Up to the count, the largest rule that fits.
+        Sites::parse(&with_matches(REGEXES, r"\w")).unwrap();
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        // The count is per file.
+        Sites::parse(&with_matches(REGEXES, "a")).unwrap();
+    }
+
     #[test]
     fn a_site_files_own_text_comes_back_escaped() {
         // The parser's and checks' errors quote the file: a red color and a right-to-left
@@ -1493,13 +1566,43 @@ mod tests {
             (
                 "t".into(),
                 format!("T{erase}"),
-                "`name` has a control character",
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u202eT".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u200bT".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\udb40\udc41".into(),
+                "`name` has a control or invisible",
             ),
         ] {
             let e = format!("{:#}", named(&id, &name).err().unwrap());
             assert!(e.contains(says), "{e}");
             assert!(crate::browser::tests::shown_safely(&e), "{e}");
         }
+        // A currency is an ISO code, nothing a terminal would act on.
+        for currency in [
+            r#""\u001b]52;c;aGk=\u0007""#,
+            r#""brl""#,
+            r#""R$""#,
+            r#""BRLX""#,
+        ] {
+            let e = format!(
+                "{:#}",
+                with(&format!(r#""currency": {currency}"#)).err().unwrap()
+            );
+            assert!(e.contains("ISO 4217"), "{currency}: {e}");
+            assert!(crate::browser::tests::shown_safely(&e), "{e}");
+        }
+        with(r#""currency": "BRL""#).unwrap();
         // Slashes alone are the whole site.
         for root in [r#""session_paths": ["/"]"#, r#""redirects": ["//"]"#] {
             let e = format!("{:#}", with(root).err().unwrap());

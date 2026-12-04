@@ -646,9 +646,20 @@ fn print(out: &Out, value: &impl serde::Serialize, markdown: String) -> Result<u
     if out.json {
         println!("{}", serde_json::to_string_pretty(value)?);
     } else {
-        println!("{markdown}");
+        println!("{}", printable(&markdown));
     }
     Ok(0)
+}
+
+/// `text` with its control characters but line breaks and tabs escaped: page text must not drive
+/// the terminal. Format characters stay, as emoji and Persian or Indic text need ZWJ and ZWNJ.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| match c.is_control() && c != '\n' && c != '\t' {
+            true => c.escape_unicode().to_string(),
+            false => c.to_string(),
+        })
+        .collect()
 }
 
 /// `--browser`, else the config file's `browser` when it is Chromium-based, else the first
@@ -681,5 +692,14 @@ mod tests {
     #[test]
     fn the_cli_is_well_formed() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn page_text_cannot_drive_the_terminal() {
+        let page = "a \u{1b}]52;c;aGk=\u{7} b\u{9b}2J\n\tc\u{200d}d";
+        assert_eq!(
+            printable(page),
+            r"a \u{1b}]52;c;aGk=\u{7} b\u{9b}2J".to_owned() + "\n\tc\u{200d}d"
+        );
     }
 }

@@ -333,8 +333,10 @@ make it do with the user's browser.
 - **A shared site definition.** It picks which URLs load and how to read them, never code: it is
   checked on load (no empty marks; `session` only hosts as a URL writes them, and wildcards
   only on a domain that isn't a public suffix;
-  `session_paths` and `redirects` only URL paths; no control character in an id or name, so the
-  listing `add` shows can't be rewritten in the terminal), and `add` downloads at most
+  `session_paths` and `redirects` only URL paths; no control or invisible character in an id or
+  name, and a currency only as an ISO code, so the listing `add` shows can't be rewritten in the
+  terminal; at most 64 `matches`, each compiling to at most 64 KiB, so a file can't take the
+  memory), and `add` downloads at most
   256 KiB, shows the hosts that get the user's session and the challenge marks it adds for every
   site, and asks before saving it. Site-specific parsing is data too: count suffixes (`units`), encoded redirect targets
   (`unwrap`), and prices built from their parts (`template`).
