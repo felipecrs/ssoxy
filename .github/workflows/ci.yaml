@@ -409,12 +409,21 @@ jobs:
         run: echo "::warning title=cargo-deny::Not caused by this pull request, which leaves Cargo.lock and deny.toml alone, so it only warns here. A new advisory or yank, or an ignore that no longer matches, fails master's run until deny.toml or Cargo.lock deals with it; see this job's log."
 
   # The e2e suites, each its own workflow, which ci.yaml calls so that required-checks-passed can
-  # need them. A pull request runs a suite only when it changes a path the suite tests: a
-  # workflow-level `paths` filter can't do this, since a required check from a workflow that never
-  # runs blocks the merge. The Windows VM's rebuilds the ~7 GB Windows image on each run. Each suite
-  # can still be started on its own with `gh workflow run <file> --ref <branch>`.
+  # need them. A pull request or a push to master runs a suite only when it changes a path the suite
+  # tests: a workflow-level `paths` filter can't do this, since a required check from a workflow that
+  # never runs blocks the merge. The Windows VM's rebuilds the ~7 GB Windows image on each run. Each
+  # suite can still be started on its own with `gh workflow run <file> --ref <branch>`.
+  #
+  # On a pull request the screen-method suites (VM, macOS, Wayland) leave out core, except the three
+  # files that drive the methods on screen (takeover.rs: one method at a time, after the user agreed;
+  # ask.rs: that dialog; browser.rs: finding and launching the browser), and Cargo.lock. A push to
+  # master runs them for those too, so a core or dependency change that breaks them fails master's
+  # run right after the merge instead. The trade-off: the VM suite takes ~21 minutes, longer than any
+  # other check, and on a pull request that changed only other core code it held every review round
+  # 5 to 10 minutes after ci had finished. e2e-sso keeps core on pull requests: it tests core's proxy
+  # itself and finishes before ci.
   changes:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -427,18 +436,32 @@ jobs:
         with:
           # A pull request's merge commit and its base, for the diff below.
           fetch-depth: 2
-      - name: Pick the suites the pull request's paths need
+      - name: Pick the suites the changed paths need
         id: paths
         shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
-          changed=$(git diff --name-only HEAD^ HEAD)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # Everything since master's previous push, or every file if that commit is gone (a force
+            # push).
+            if git fetch -q --depth=1 origin "$BEFORE"; then
+              changed=$(git diff --name-only "$BEFORE" HEAD)
+            else
+              changed=$(git ls-files)
+            fi
+            core='crates/core/|Cargo\.lock$'
+          else
+            changed=$(git diff --name-only HEAD^ HEAD)
+            core='crates/core/src/(takeover|ask|browser)\.rs$'
+          fi
           # The screen methods' suites leave the SSO lab out.
           screen=$(grep -v '^e2e/sso/' <<< "$changed" || true)
           # Whether a path on stdin matches the extended regex $2.
           pick() { if grep -qE "$2"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"; }
-          pick windows-vm '^(crates/(core|ui|capture)/|e2e/|xtask/|Cargo\.lock$|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)' <<< "$screen"
-          pick macos '^(crates/(core|ui|capture)/|e2e/|Cargo\.lock$|\.github/workflows/e2e-macos\.yml$)' <<< "$screen"
-          pick wayland '^(crates/(core|ui|capture)/|e2e/|xtask/|Cargo\.lock$|\.github/workflows/e2e-wayland\.yml$)' <<< "$screen"
+          pick windows-vm "^($core|crates/(ui|capture)/|e2e/|xtask/|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)" <<< "$screen"
+          pick macos "^($core|crates/(ui|capture)/|e2e/|\.github/workflows/e2e-macos\.yml$)" <<< "$screen"
+          pick wayland "^($core|crates/(ui|capture)/|e2e/|xtask/|\.github/workflows/e2e-wayland\.yml$)" <<< "$screen"
           pick sso '^(crates/(core|cookies)/|e2e/sso/|xtask/|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"
 
   e2e-windows-vm:
