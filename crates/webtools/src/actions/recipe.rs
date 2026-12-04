@@ -512,7 +512,7 @@ pub fn line(what: &str, text: &str, max: usize) -> Result<()> {
     ensure!(!text.trim().is_empty(), "{what} is empty");
     ensure!(
         !text.chars().any(char::is_control) && !INVISIBLE.is_match(text),
-        "{what} must be one line, with no control or invisible formatting characters"
+        "{what} must be one line, with no control characters or invisible formatting ones"
     );
     ensure!(
         text.chars().count() <= max,
