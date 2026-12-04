@@ -497,7 +497,7 @@ fn the_guards_read_the_saved_pages() {
     assert_eq!(guard::check(&claim("epic"), &login), Some(Halt::SignIn));
     let card = snap(
         "https://www.gog.com/en/checkout",
-        r#"<html><body><a id="menuUsername"></a><input autocomplete="cc-number"></body></html>"#,
+        r#"<html><body><input autocomplete="cc-number"></body></html>"#,
     );
     assert!(matches!(
         guard::check(&claim("gog"), &card),
@@ -650,8 +650,26 @@ impl Tab for FakeTab {
 
 const GOG_HOME: &str = "https://www.gog.com/en/";
 
+/// GOG's home page signed in: the account panel's title is the username.
 fn gog_signed_in() -> String {
-    fixture("gog-home.html").replace("<main>", "<main><a id=\"menuUsername\">someone</a>")
+    let page = fixture("gog-home.html");
+    assert!(page.contains(">Account</span>"));
+    page.replace(">Account</span>", ">someone</span>")
+}
+
+/// GOG's giveaway once the game is in the library, as the owner's signed-in page showed it on
+/// 2026-12-04: a success header in place of the offer, its terms, the countdown and the button.
+fn gog_claimed(page: &str) -> String {
+    let start = page.find("<div class=\"giveaway__content ").unwrap();
+    let end = page.find("</giveaway>").unwrap();
+    format!(
+        "{}<div class=\"giveaway__content\"><div selenium-id=\"giveawayHeaderSuccess\">Success! \
+         Overclocked: A History of Violence was added to your library.</div><div \
+         selenium-id=\"giveawayDescriptionSuccess\">You can manage your consents in Privacy &amp; \
+         settings section of your GOG account.</div></div></div></div>{}",
+        &page[..start],
+        &page[end..]
+    )
 }
 
 fn gog_item() -> Item {
@@ -766,9 +784,7 @@ async fn the_login_command_is_never_cut() {
 
 #[tokio::test(start_paused = true)]
 async fn gog_claims_with_one_click_when_signed_in() {
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| {
-        p.replace("Add to library", "In library")
-    });
+    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| gog_claimed(p));
     let out = run_gog(&mut tab).await;
     assert_eq!(
         out,
@@ -781,6 +797,23 @@ async fn gog_claims_with_one_click_when_signed_in() {
     let out = run_gog(&mut tab).await;
     assert!(matches!(out, Outcome::Done { detail } if detail.contains("already")));
     assert_eq!(tab.clicks.len(), 1);
+}
+
+/// Claimed already: the list says so and a run clicks nothing, signed in or not on the panel.
+#[tokio::test(start_paused = true)]
+async fn a_claimed_gog_game_is_done() {
+    let claimed = gog_claimed(&gog_signed_in());
+    let got = listed(&claim("gog"), GOG_HOME, &claimed);
+    assert_eq!(got.signed_in, Some(true));
+    assert_eq!(got.items[0].state, "done");
+    assert_eq!(got.items[0].title, "Overclocked: A History of Violence");
+    let mut tab = FakeTab::new(&[(GOG_HOME, claimed)], |p| p.to_owned());
+    let out = run_gog(&mut tab).await;
+    assert!(
+        matches!(&out, Outcome::Done { detail } if detail.contains("already")),
+        "{out:?}"
+    );
+    assert!(tab.clicks.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1075,9 +1108,7 @@ async fn clicks_on_one_site_keep_the_recipes_pace() {
     let paced = Arc::default();
     let started = tokio::time::Instant::now();
     for _ in 0..2 {
-        let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| {
-            p.replace("Add to library", "In library")
-        });
+        let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| gog_claimed(p));
         tab.paced = Arc::clone(&paced);
         run_gog(&mut tab).await;
     }
@@ -1118,9 +1149,7 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
 
     // Signed in, the click is logged before it happens, then what came of it.
     std::fs::remove_file(log.path()).unwrap();
-    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| {
-        p.replace("Add to library", "In library")
-    });
+    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| gog_claimed(p));
     act(&job, &items[..1], &mut tab, &log, &never, false).await;
     let logged = std::fs::read_to_string(log.path()).unwrap();
     let outcomes: Vec<&str> = logged
