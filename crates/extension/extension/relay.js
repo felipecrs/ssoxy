@@ -20,6 +20,7 @@ const IN_TAB = new Set([
   "Runtime.evaluate",
   "DOM.describeNode",
   "Input.dispatchMouseEvent",
+  "Emulation.setFocusEmulationEnabled",
   "Fetch.enable",
   "Fetch.disable",
   "Fetch.continueRequest",
@@ -152,6 +153,10 @@ async function drive(conn, tabId) {
     waitForDebuggerOnStart: false,
     flatten: true,
   });
+  // A background tab is hidden, and a browser with windows doesn't deliver clicks there. Focus
+  // emulation makes it visible to the page while the user's tab stays in front, as Playwright
+  // does (measured in docs/adr/0020-extension-debugger.md).
+  await chrome.debugger.sendCommand(t, "Emulation.setFocusEmulationEnabled", { enabled: true });
   return targetId;
 }
 

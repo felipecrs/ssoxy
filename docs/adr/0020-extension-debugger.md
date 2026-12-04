@@ -20,7 +20,7 @@ Every DevTools method in `crates/webtools/src/` on `development/more-actions`:
 | Where | Methods |
 |---|---|
 | Browser level | `Target.createTarget` (a background tab), `Target.attachToTarget` (the tab, a cross-site frame, a tab a click opened), `Target.setDiscoverTargets` and `Target.targetCreated` (to follow that tab), `Target.getTargetInfo`, `Target.activateTarget`, `Target.closeTarget`, `Target.createBrowserContext` and `disposeBrowserContext` (isolated reads), `Browser.getVersion`, `Storage.setCookies` (ssoxy's own profile) |
-| In a tab | `Page.navigate`, `Page.createIsolatedWorld`, `Runtime.evaluate`, `DOM.describeNode`, `Input.dispatchMouseEvent`, `Fetch.enable`, `Fetch.disable`, `Fetch.requestPaused`, `Fetch.continueRequest`, `Fetch.failRequest` |
+| In a tab | `Page.navigate`, `Page.createIsolatedWorld`, `Runtime.evaluate`, `DOM.describeNode`, `Input.dispatchMouseEvent`, `Emulation.setFocusEmulationEnabled`, `Fetch.enable`, `Fetch.disable`, `Fetch.requestPaused`, `Fetch.continueRequest`, `Fetch.failRequest` |
 
 ### What `chrome.debugger` allows, measured
 
@@ -171,7 +171,8 @@ frame to the extension as `{cdp, msg}` and each answer back. `extension/relay.js
   action's hand-off, a tab held for the user). After that only its address can be read
   (`Target.getTargetInfo`).
 - **The methods actions use.** `Page.navigate`, `Page.createIsolatedWorld`, `Runtime.evaluate`,
-  `DOM.describeNode`, `Input.dispatchMouseEvent` and `Fetch.*` in a tab. At browser level, the
+  `DOM.describeNode`, `Input.dispatchMouseEvent`, `Emulation.setFocusEmulationEnabled` and
+  `Fetch.*` in a tab. At browser level, the
   `Target` methods above. Everything else is refused, `Network.*` and `Storage.*` among them.
   `crates/extension/tests/relay.rs` checks it in Chrome: an `HttpOnly` cookie of a site the user
   didn't allow stays out of reach by every cookie method, at browser level and in the tab, and
@@ -214,12 +215,17 @@ plain DevTools, a page with a button:
 | Background tab (`createTarget {background}`) | hidden | 0 | 5003 ms | no |
 | The same with `Page.startScreencast` | hidden | 0 | 5003 ms | no |
 | A window of its own, unfocused (`newWindow`) | visible | 60 | 17 ms | yes |
+| Background tab with `Emulation.setFocusEmulationEnabled`, through the relay | visible | | 1002 ms | yes |
 
-Headless Chrome lands the click in the background tab, after the same 5 s on `mouseMoved`. This is
-the same for remote debugging and the relay, so it is not the relay's to fix alone. The relay
-opens a window of its own when asked (`newWindow`). Whether actions should use one, or bring the
-tab forward when they click, is open: Windows hides a minimized or covered window too, which this
-lab could not show.
+Headless Chrome lands the click in the background tab, after the same 5 s on `mouseMoved`. A
+window of its own works but opens a window on the user's desktop, and `Target.activateTarget`
+puts the user's tab behind. Focus emulation, which Playwright uses for the same problem, makes the
+background tab visible to its page while the user's tab stays in front. The agent-actions lab got
+5 of 5 clicks with it and 0 of 5 without, and the remote-debugging path adopted it (#91). Its cost:
+the hidden tab's timers still fire about once a second, so `mouseMoved` waits for the next one.
+
+So the relay turns focus emulation on in every tab it drives: the tabs it opens and the tabs a
+click in them opens. `newWindow` still works when a client asks for it.
 
 ## What the guards keep and lose
 
