@@ -43,9 +43,13 @@ point its own domain at `127.0.0.1` (DNS rebinding).
   as the command's HTTP proxy, `ssoxy.invalid` on port 80. A request line with an absolute URL
   wins over `Host`, as RFC 9112 says. A rebinding attack still sends the attacker's host name,
   and nobody can point `ssoxy.invalid` anywhere, so ssoxy rejects it.
-- ssoxy rejects any request that carries an `Origin` or `Sec-Fetch-Site` header. Browsers
-  send these on cross-origin requests and on most same-origin ones, and the tools ssoxy
-  runs do not.
+- Outside the tunnel to the site (see [HTTPS through the proxy](#https-through-the-proxy)), ssoxy
+  rejects any request that carries an `Origin` or `Sec-Fetch-Site` header. Browsers send these
+  on cross-origin requests and on most same-origin ones, and the tools ssoxy runs do not. As the
+  command's HTTP proxy, it also rejects a `Referer` from another origin: a browser sends no
+  `Origin` on a `GET` without CORS, and no `Sec-Fetch-*` to `http://`. A page that sends no
+  `Referer` still gets through there, so a browser should reach the site at its own `https://`
+  URL, through the tunnel.
 
 ### Other users on the same machine
 
@@ -74,16 +78,44 @@ address the command was given, so a stdio server's calls still go through ssoxy.
 paste into a command goes as it is. The site then gets a credential that means nothing to it: the
 secret is valid only for that run and only on `127.0.0.1`, and it goes only to the site you named.
 
-As the command's HTTP proxy, ssoxy answers only for `http://ssoxy.invalid`, which stands for the
-site, and refuses any other host without naming the site, so it can't be used to reach other sites.
-`.invalid` names don't resolve (RFC 6761), so a command that skips its proxy, because it ignores
+As the command's proxy, ssoxy adds your session only for the site: at `http://ssoxy.invalid`,
+which stands for it, and over HTTPS at the site's own host and port. Any other `http://` host, the
+site's own `http://` URL, and a `CONNECT` to any other host go through without the session. All of
+them need the token, and ssoxy dials those hosts directly, ignoring any `HTTPS_PROXY` that ssoxy
+itself was started with. `.invalid` names don't resolve (RFC 6761), so a command that skips its proxy, because it ignores
 the proxy variables or a `NO_PROXY` entry matches, fails at the DNS lookup and sends nothing. That
 holds while the resolver answers `.invalid` names with NXDOMAIN: a search domain with a wildcard
 record, or a resolver that rewrites NXDOMAIN answers, could give `ssoxy.invalid` an address. When
 `--env` puts `{proxy}` in one of `HTTP_PROXY` and `http_proxy`, ssoxy sets the other spelling too,
-unless `--env` sets it: curl, Python and Node.js prefer the lowercase name and Go the uppercase
-one, so an `http_proxy` the command inherits would otherwise get its requests, its own credentials
-included, in plain text. ssoxy refuses `CONNECT`: it couldn't add your session to a tunnel.
+unless `--env` sets it, and the same for `HTTPS_PROXY`: curl, Python and Node.js prefer the
+lowercase name and Go the uppercase one, so a proxy the command inherits in the other spelling
+would otherwise get its requests, its own credentials included.
+
+### HTTPS through the proxy
+
+For a site on `https://`, ssoxy makes a CA at start, signs one certificate for the site's host with
+it, and drops the CA's key, so nothing can sign with it again. The key never touches disk. A name
+constraint limits the CA to the site's host and, as RFC 5280 has it, that host's subdomains; for a
+site at an IP address, to that address. A client that trusts the CA still checks every other
+site's certificate as usual. `{ca}` writes the CA's certificate, which is public, to a temporary
+file that goes with the run, or stays behind if ssoxy is killed. Trust it per command
+(`--cacert`, `NODE_EXTRA_CA_CERTS`, Chromium's `--ignore-certificate-errors-spki-list`), never in a
+desktop browser's profile or the system's store.
+
+The tunnel is for browsers and scrapers, so its requests keep their `Origin`, `Referer` and
+`Sec-Fetch-*`, and ssoxy follows Fetch Metadata to decide what gets your session, as a
+`SameSite=Lax` cookie would:
+
+| `Sec-Fetch-Site` | Your session |
+| --- | --- |
+| none (a command), `none`, `same-origin` | yes, with the site's CSRF tokens, as for any request through ssoxy |
+| `same-site` | for reads (`GET`, `HEAD`, `OPTIONS`) only |
+| `cross-site` | only for a top-level navigation (`GET` or `HEAD`, mode `navigate`, destination `document`), with no CSRF tokens added |
+
+Any other request goes to the site without the session and without tokens. A browser that sends
+`Origin` but no `Sec-Fetch-Site` gets the session only when `Origin` is the site's. A same-site
+write gets no session: with the browser method, a request with the session runs inside the site's
+own page, which the site takes for its own.
 
 ### Calls without the token
 
@@ -136,8 +168,9 @@ but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
 
 The tokens go only to the site that issued them, and the command never sees them. This gives the
 command nothing new: it could fetch the same crumb through the proxy itself, as mcp-jenkins does.
-A web page still cannot make the proxy write for it, because the checks above refuse its requests
-before anything reaches the site.
+A web page still cannot make the proxy write for it: outside the tunnel, the checks above refuse
+its requests before anything reaches the site, and inside it, another site's write goes without
+the session and without tokens.
 
 ### Leaking cookie values
 

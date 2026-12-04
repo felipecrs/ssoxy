@@ -89,11 +89,14 @@ proposed there separately.
 
 ## Decision
 
-1. `{proxy}` carries HTTPS. ssoxy answers a `CONNECT` to the site's own host with a certificate
-   from a CA it makes at start. The CA's key stays in memory, and a name constraint limits the CA to
-   that host. The requests inside go through the same handler as any other, with the session; a
-   `CONNECT` to another host passes through untouched. Inside a tunnel a request keeps its own
-   `Origin`, `Referer` and `Sec-Fetch-*`, which a browser there set for the site. `{ca}` names the
+1. `{proxy}` carries HTTPS. ssoxy answers a `CONNECT` to the site's own host and port with a
+   certificate from a CA it makes at start, and drops the CA's key once it has signed it. A name
+   constraint limits the CA to that host and, by RFC 5280, its subdomains, or to the site's
+   address. The requests inside go through the same handler as any other; a `CONNECT` to another
+   host, and `http://` to any host but `ssoxy.invalid`, go through without the session. Inside a
+   tunnel a request keeps its own `Origin`, `Referer` and `Sec-Fetch-*`, and gets the session as a
+   `SameSite=Lax` cookie would: a command's and the site's own pages' requests do, another site's
+   page only for a top-level navigation, with no CSRF tokens added. `{ca}` names the
    CA's certificate file, written only when a `run` asks for it and removed after. This is the
    per-run CA that ADR 0016 set aside for later.
 2. ssoxy runs no actors. Six generic actors, which need a `pageFunction` per site and overlap
@@ -107,7 +110,7 @@ scraper that talks only to the site can trust it in whatever way its runtime off
 
 | Client | How | Measured |
 | --- | --- | --- |
-| curl | `--cacert {ca}`; Windows' Schannel build also `--ssl-revoke-best-effort` | Windows 11: site with the session, others untouched. ADR 0016 tried `CURL_CA_BUNDLE`, which Schannel ignores |
+| curl | `--cacert {ca}`; Windows' Schannel build also `--ssl-revoke-best-effort` | Windows 11 (Schannel): the site only; other hosts fail, as `--cacert` replaces Schannel's roots and `--ca-native` doesn't add them back. ADR 0016 tried `CURL_CA_BUNDLE`, which Schannel ignores |
 | Node.js 24+ `fetch` | `NODE_EXTRA_CA_CERTS={ca}`, `NODE_USE_ENV_PROXY=1`, `HTTPS_PROXY={proxy}` | Windows 11, Node 26: both |
 | Python `requests` | `REQUESTS_CA_BUNDLE={ca}` | the site only: other hosts fail, as the file replaces the roots |
 | Python `ssl` | `create_default_context(cafile=...)` | needs the leaf's Authority Key Identifier (Python 3.13 checks strictly); ssoxy adds it |
@@ -123,8 +126,10 @@ scraper that talks only to the site can trust it in whatever way its runtime off
 
 - Any scraper the user trusts gets the session for one site without seeing a cookie, and can use
   the site's real URL.
-- The CA vouches for one host, so `www.mercadolivre.com.br` gets the session and
+- ssoxy answers for one host, so `www.mercadolivre.com.br` gets the session and
   `lista.mercadolivre.com.br` passes through without it. One host per run, as elsewhere in ssoxy.
+- Trusting `{ca}` in a desktop profile or the system's store would outlive the run: the recipes
+  trust it per process, and leave profile-wide ways to throwaway containers.
 - For the owner's sites, ssoxy-webtools stays the tool. Closed store actors stay on Apify, through
   Apify's MCP server.
 
@@ -147,7 +152,7 @@ cookies it gets, and example.com stands for every other host.
 
 | Client | httpbin.org/cookies | example.com |
 | --- | --- | --- |
-| curl 8 (Schannel) | the seeded cookie | untouched |
+| curl 8 (Schannel), `--cacert {ca}` | the seeded cookie | TLS error, as `--cacert` replaces the roots; untouched without it |
 | Node 26 `fetch` | the seeded cookie | untouched |
 | Python `requests` | the seeded cookie | TLS error, as expected |
 | Scrapy | the seeded cookie | untouched |

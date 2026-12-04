@@ -50,7 +50,8 @@ and percent-encoded forms included, so a link that a CLI prints or an MCP server
 agent works outside the run. On Linux and macOS, a command you run from your terminal gets a
 terminal of its own, as under `ssh -t`. A Windows console gets the command's output as it is. With
 `--mcp`, for a stdio MCP server, ssoxy also maps the site's URLs in what the host sends back to the
-address the server was given, so its calls still go through ssoxy; without it, the command reads
+address the server was given, so its calls still go through ssoxy, unless it was given `{ca}`: it
+then uses the site's own URLs through the tunnel (below). Without `--mcp`, the command reads
 ssoxy's stdin itself. `--no-rewrite`, or a site's `"no-rewrite": true`, turns all this off, for
 messages that count their bytes, such as a language server's. See [ADR 0016](docs/adr/0016-show-the-sites-own-urls.md).
 
@@ -114,22 +115,24 @@ ssoxy-cookies run https://argocd.example.org --mcp --browser chrome --env 'HTTP_
 A command that needs the site's own `https://` URL, such as a scraper or a browser, can take
 `{proxy}` as its HTTPS proxy. ssoxy answers its `CONNECT` to the site's host itself, with a
 certificate from a CA it makes for the run, and sends each request on with your session; a
-`CONNECT` to any other host passes through untouched. The command has to trust that CA: `{ca}`
-becomes the path of its certificate, in an argument or an `--env` value, such as
-`NODE_EXTRA_CA_CERTS={ca}` for Node.js. The CA's key never leaves ssoxy's memory, and the CA can
-vouch only for the site's host. Requests through the tunnel keep their own `Origin`, `Referer` and
-`Sec-Fetch-*`, as a browser sets them for the site. curl on Windows checks revocation, which a
+`CONNECT` to any other host, and `http://` to any host but `ssoxy.invalid`, go through without it.
+The command has to trust that CA: `{ca}` becomes the path of its certificate, in an argument or an
+`--env` value, such as `NODE_EXTRA_CA_CERTS={ca}` for Node.js. ssoxy drops the CA's key once it
+has signed the site's certificate, and a name constraint limits the CA to the site's host and its
+subdomains. Requests through the tunnel keep their own `Origin`, `Referer` and `Sec-Fetch-*`, and
+another site's page gets the session only for a top-level navigation, as with a `SameSite=Lax`
+cookie: see [SECURITY.md](SECURITY.md#https-through-the-proxy). curl on Windows checks revocation, which a
 CA made for the run can't answer, so it needs `--ssl-revoke-best-effort`; other builds ignore it:
 
 ```sh
-ssoxy-cookies run https://en.wikipedia.org --browser brave --env 'HTTPS_PROXY={proxy}' -- curl -s --ssl-revoke-best-effort --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
+ssoxy-cookies run https://en.wikipedia.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --ssl-revoke-best-effort --cacert '{ca}' 'https://en.wikipedia.org/w/api.php?action=query&meta=userinfo&format=json'
 ```
 
 [docs/scrapers.md](docs/scrapers.md) has tested recipes for Python, Node.js, Scrapy, Playwright,
 Crawlee and open-source Apify actors.
 
-ssoxy sets `http_proxy` to the same value, or `HTTP_PROXY` for `http_proxy={proxy}`, unless
-`--env` sets it too: curl, Python and Node.js prefer the lowercase name and Go the uppercase one,
+ssoxy sets `http_proxy` to the same value, or `HTTP_PROXY` for `http_proxy={proxy}`, and the same
+for `HTTPS_PROXY`, unless `--env` sets it too: curl, Python and Node.js prefer the lowercase name and Go the uppercase one,
 so a proxy your shell sets in the other spelling would get the command's requests, its own token
 included, in plain text. Clear `NO_PROXY` and `no_proxy` so an inherited `*` doesn't send the
 command around ssoxy. Node.js's `fetch` needs `NODE_USE_ENV_PROXY=1`, from v22.21.0 and v24.0.0
@@ -422,7 +425,7 @@ Name your sites once in `~/.config/ssoxy/config.jsonc`, the same path on every O
 - A site's keys are the flags of the same name: `login-url` is `--login-url`, `env` holds one
   `--env` per variable, and `profile`, `devtools` or `port` go to the commands that take them.
   `run`, `mcp` and `cookies` take a site's name in place of its URL, and so does a shim.
-- `env` takes the placeholders `--env` takes: `{token}`, `{url}` and `{proxy}`. Keep a tool's own
+- `env` takes the placeholders `--env` takes: `{token}`, `{url}`, `{proxy}` and `{ca}`. Keep a tool's own
   token out of the file, which may end up in a public repository; the tool still reads it from its
   config or your environment.
 - A flag you type wins over the file, and so do `SSOXY_ASK`, `SSOXY_NOTIFY` and `SSOXY_QUIET`; a

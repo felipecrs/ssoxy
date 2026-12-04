@@ -4,10 +4,16 @@ A scraper you run under `ssoxy-<method> run` can reach the site with your sessio
 seeing a cookie. It uses ssoxy as its HTTPS proxy, `{proxy}`, and trusts the certificate ssoxy
 makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site's real URLs.
 
-- Only the site's own host gets the session. Every other host passes through ssoxy untouched, with
-  its real certificate: `https://shop.example.org` gets the session, `https://cdn.example.org` and
-  `https://lista.shop.example.org` don't.
-- The CA's key never leaves ssoxy's memory, and the CA can vouch for that one host only.
+- Only the site's own host and port get the session. A `CONNECT` to any other host passes through
+  ssoxy untouched, with its real certificate, and so does `http://` to any host: with
+  `https://shop.example.org` as the site, `https://cdn.example.org`,
+  `https://lista.shop.example.org` and `http://shop.example.org` get no session.
+- In a browser, another site's page gets the session only by opening the site in a tab, as with a
+  `SameSite=Lax` cookie: its fetches, frames and forms go without it. See
+  [SECURITY.md](../SECURITY.md#https-through-the-proxy).
+- ssoxy drops the CA's key once it has signed the site's certificate. A name constraint limits the
+  CA to the site's host and its subdomains, so trusting `{ca}` leaves every other site's
+  certificate checked as usual.
 - Keep the token in `--env` values, as below. ssoxy refuses it in the command's arguments, which
   other users can read.
 - ssoxy adds no stealth and gets around no captchas: the site sees whatever the scraper's
@@ -15,16 +21,18 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
 
 The recipes use `https://shop.example.org` and `ssoxy-cookies --browser brave`; any method works.
 Each was tested on Windows 11 on 2026-12-04, with httpbin.org standing in for the site. See
-[ADR 0018](adr/0018-open-source-actors.md).
+[ADR 0018](adr/0018-open-source-actors.md). `NO_PROXY=` and `no_proxy=` keep an inherited list
+from sending the command around ssoxy; ssoxy sets `https_proxy` and `HTTPS_PROXY` alike.
 
 ## curl
 
 ```sh
-ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' -- curl -s --ssl-revoke-best-effort --cacert '{ca}' https://shop.example.org/account
+ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- curl -s --ssl-revoke-best-effort --cacert '{ca}' https://shop.example.org/account
 ```
 
 `--ssl-revoke-best-effort` is for Windows' own curl, which checks revocation and can't for a CA made
-for the run. Other builds ignore it.
+for the run. Other builds ignore it. On Windows, `--cacert` replaces the system's roots, so a curl
+that needs other HTTPS hosts too reaches them in a second run without it.
 
 ## Node.js
 
@@ -32,7 +40,7 @@ Node 24 and later use `HTTPS_PROXY` for `fetch` once `NODE_USE_ENV_PROXY=1` is s
 `NODE_EXTRA_CA_CERTS` to their own roots:
 
 ```sh
-ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NODE_USE_ENV_PROXY=1 --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x node -- node scrape.mjs
+ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x node -- node scrape.mjs
 ```
 
 ## Python
@@ -40,14 +48,14 @@ ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={p
 Scrapy uses `HTTPS_PROXY` and doesn't check certificates unless told to, so it needs no `{ca}`:
 
 ```sh
-ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' -- mise x pipx:scrapy -- scrapy runspider spider.py -o items.jsonl
+ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= -- mise x pipx:scrapy -- scrapy runspider spider.py -o items.jsonl
 ```
 
 `requests` takes the CA from `REQUESTS_CA_BUNDLE`, which replaces its roots: the site works and
 every other HTTPS host fails. A script that needs both loads `{ca}` into its own SSL context.
 
 ```sh
-ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env 'REQUESTS_CA_BUNDLE={ca}' -- mise x uv -- uv run --with requests scrape.py
+ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env 'REQUESTS_CA_BUNDLE={ca}' -- mise x uv -- uv run --with requests scrape.py
 ```
 
 ## Playwright and other Chromium scrapers
@@ -82,15 +90,22 @@ ssoxy-cookies run https://shop.example.org --browser brave --env 'PROXY={url}' -
 
 ## Other ways to trust `{ca}`
 
-| Client | How |
+Prefer a way that lasts one process, as in the recipes above: `--cacert`, `NODE_EXTRA_CA_CERTS`,
+`REQUESTS_CA_BUNDLE` or Chromium's SPKI flag. Go and OpenSSL-based tools take `SSL_CERT_FILE={ca}`
+for one process too, which replaces their roots, so other HTTPS hosts fail (tested in
+[ADR 0016](adr/0016-show-the-sites-own-urls.md)).
+
+The ways below change trust for a whole profile or machine. Use them only inside a throwaway
+container that goes with the run, never in your desktop browser's profile or your system's store:
+the file changes with every run, and a CA left trusted there outlives it.
+
+| Client | How, inside a throwaway container only |
 | --- | --- |
 | Chromium on Linux | add `{ca}` to the NSS database in `$HOME/.pki/nssdb` with `certutil` |
 | Google Chrome | name `{ca}` in its `CACertificates` policy |
 | Firefox | with the `system-cert-store` policy, append `{ca}` to `/etc/ssl/certs/ca-certificates.crt` |
-| Go, OpenSSL-based tools | `SSL_CERT_FILE={ca}`, which replaces the roots: other HTTPS hosts fail |
 
-The first three were tested in Apify's Linux images, in Docker. `SSL_CERT_FILE` was tested in
-[ADR 0016](adr/0016-show-the-sites-own-urls.md).
+These three were tested in Apify's Linux images, in Docker.
 
 ## Crawlee
 
@@ -99,7 +114,8 @@ default client, impit, takes no extra CA; `FetchHttpClient` uses Node's own `fet
 
 ```js
 // crawl.mjs: run with --env 'SSOXY_PROXY={proxy}' --env 'SSOXY_CA={ca}'
-//   --env 'HTTPS_PROXY={proxy}' --env NODE_USE_ENV_PROXY=1 --env 'NODE_EXTRA_CA_CERTS={ca}'
+//   --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1
+//   --env 'NODE_EXTRA_CA_CERTS={ca}'
 import { CheerioCrawler, PlaywrightCrawler, ProxyConfiguration } from 'crawlee';
 import { FetchHttpClient } from '@crawlee/http-client';
 import { X509Certificate, createHash } from 'node:crypto';
@@ -148,11 +164,16 @@ cd actor-scraper/packages/actor-scraper/cheerio-scraper
 ssoxy-cookies run https://shop.example.org --browser brave --env 'SSOXY_PROXY={proxy}' --env 'NODE_EXTRA_CA_CERTS={ca}' -- mise x npm:apify-cli npm:pnpm -- node run-actor.mjs
 ```
 
-The items land in `storage/datasets/default/`. Tested with Cheerio Scraper from
+The items land in `storage/datasets/default/`. `apify run` also writes its input, the token in
+`proxyUrls` included, to `storage/key_value_stores/default/INPUT.json`, readable by other users on
+Linux and macOS (mode 0644), where it stays if the run is killed. The token is good only for that
+run and only on `127.0.0.1`, but run the actor in a throwaway container or a working directory only
+you can read, and delete `storage/` after. Tested with Cheerio Scraper from
 [apify/actor-scraper](https://github.com/apify/actor-scraper) after `pnpm install` and a build of
 `packages/scraper-tools`. Web, Playwright, Puppeteer and Camoufox Scraper live in the same
 repository, and [RAG Web Browser](https://github.com/apify/actor-rag-web-browser) in its own; a
-browser actor also needs the Chromium flag above, or Firefox's store from the table above. Only
+browser actor also needs the Chromium flag above or, in a throwaway container, Firefox's store from
+the table above. Only
 Cheerio Scraper was run with `apify run`; Playwright Scraper and RAG Web Browser ran in Docker
 through an earlier prototype (ADR 0018). RAG Web Browser's search mode needs Apify Proxy's paid
 `GOOGLE_SERP` group, so only its URL mode works locally.
