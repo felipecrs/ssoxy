@@ -440,6 +440,9 @@ impl Out {
 struct Following {
     job: Job,
     child: tokio::signal::unix::Signal,
+    /// A Ctrl-Z reaches ssoxy too when the command is in its job: ssoxy waits for the command to
+    /// stop instead of stopping at once.
+    tstp: Option<tokio::signal::unix::Signal>,
     winch: Option<tokio::signal::unix::Signal>,
     cont: Option<tokio::signal::unix::Signal>,
     /// The user's terminal is raw, for [`follow`] to pass on the keys.
@@ -456,6 +459,10 @@ fn listen(job: Job) -> Option<Following> {
         return None;
     }
     let child = signal(SignalKind::child()).ok()?;
+    let tstp = match job {
+        Job::Shared => signal(SignalKind::from_raw(libc::SIGTSTP)).ok(),
+        _ => None,
+    };
     let (winch, cont, raw) = match &job {
         Job::Own(own) => {
             let raw = own.start().inspect_err(no_keys).is_ok();
@@ -470,6 +477,7 @@ fn listen(job: Job) -> Option<Following> {
     Some(Following {
         job,
         child,
+        tstp,
         winch,
         cont,
         raw,
@@ -487,10 +495,10 @@ fn no_keys(e: &std::io::Error) {
 /// running.
 #[cfg(unix)]
 fn follow(pid: libc::pid_t, following: Following, wrote: Arc<Notify>) {
-    use tokio::signal::unix::{SignalKind, signal};
     let Following {
         job,
         mut child,
+        mut tstp,
         mut winch,
         mut cont,
         raw,
@@ -502,13 +510,16 @@ fn follow(pid: libc::pid_t, following: Following, wrote: Arc<Notify>) {
     {
         no_keys(&e);
     }
-    // A Ctrl-Z reaches ssoxy too when the command is in its job: ssoxy waits for the command to
-    // stop instead of stopping at once. Only after the spawn: there a Ctrl-Z finds no command that
-    // stops, so it stops ssoxy at once, as it does the command if already forked.
-    let tstp = match job {
-        Job::Shared => signal(SignalKind::from_raw(libc::SIGTSTP)).ok(),
-        _ => None,
-    };
+    // A Ctrl-Z typed while the command was being started reached only ssoxy's handler, which the
+    // command keeps until its exec, and stopped nothing. Passed on, it stops the command, and ssoxy
+    // follows. A command that the Ctrl-Z stopped already drops this one when continued.
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    if let Some(tstp) = tstp.as_mut()
+        && tstp.poll_recv(&mut cx).is_ready()
+    {
+        // SAFETY: a plain call with no pointers.
+        unsafe { libc::kill(pid, libc::SIGTSTP) };
+    }
     tokio::spawn(async move {
         // Held for its handler alone.
         let _tstp = tstp;
