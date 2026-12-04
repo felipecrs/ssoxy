@@ -1,9 +1,11 @@
 //! The command's stdout and stderr reach ssoxy's through a [`Rewrite`]. A stream that goes to a
-//! pipe or a file gets a pipe; on Linux and macOS, one that goes to a terminal gets a
-//! pseudo-terminal, so the command still sees a terminal: colours, progress bars, its size, the
-//! modes a full-screen program sets. A Windows console stays the command's own: there a
-//! pseudo-console takes the keyboard's Ctrl-C from the shell, which ADR 0016 weighs. With `--mcp`,
-//! the host's messages reach the command through [`Rewrite::back`].
+//! pipe or a file gets a pipe. On Linux and macOS, a command run from a terminal, ssoxy's stdin
+//! and stdout both on it, gets a pseudo-terminal of its own, as `ssh -t` and `script` give one:
+//! ssoxy passes the keys on and shows what it prints. A stream that goes to a terminal otherwise
+//! gets a pseudo-terminal for that output alone. A Windows console stays the command's own: there
+//! a pseudo-console takes the keyboard's Ctrl-C from the shell, which ADR 0016 weighs. When ssoxy's
+//! stdin is a pipe that an MCP host opens ([`opens_mcp`]), the host's messages reach the command
+//! through [`Rewrite::back`].
 use super::{FORWARD, Rewrite, Stream};
 use crate::config::RunArgs;
 use std::io::{BufRead, IsTerminal, Read, Write};
@@ -30,19 +32,70 @@ const CHUNKS: usize = 16;
 /// buffer, at most 1 MiB on Linux without root, the chunk the reader holds, and the waiting ones.
 /// What comes after that is from a process the command left running.
 const BACKLOG: usize = (1 << 20) + (CHUNKS + 1) * CHUNK;
+/// The most of the host's first line ssoxy reads to tell an MCP host's first request.
+const FIRST_LINE: u64 = 64 * 1024;
 
 /// The copies from the command's output to ssoxy's, until [`Relay::finish`].
 pub(crate) struct Relay {
     exited: watch::Sender<bool>,
     copies: JoinSet<()>,
+    /// Hears of every write of the command's output.
+    wrote: Arc<Notify>,
+    #[cfg(unix)]
+    job: Job,
+    /// Whether the command runs on a pseudo-terminal of its own.
+    #[cfg(unix)]
+    own: bool,
+}
+
+/// What ssoxy does when the command stops on a Ctrl-Z.
+#[cfg(unix)]
+enum Job {
+    /// Nothing: no terminal shows the command's output through ssoxy.
+    Plain,
+    /// The command is in ssoxy's job and shows some of its output through a pseudo-terminal. ssoxy
+    /// stops once the command has, and what it wrote as it stopped, such as a full-screen program
+    /// putting the terminal back, has reached the terminal.
+    Shared,
+    /// The command runs on a pseudo-terminal of its own: ssoxy puts the user's terminal back too
+    /// before it stops, and on its continue makes it raw again, then continues the command.
+    Own(pty::Own),
 }
 
 impl Relay {
+    /// Whether the command runs on a pseudo-terminal of its own, where the keyboard's signals reach
+    /// it alone: ssoxy then passes them on to its own job.
+    #[cfg(unix)]
+    pub(crate) fn own_terminal(&self) -> bool {
+        self.own
+    }
+
+    /// The command started, as `pid`.
+    pub(crate) fn started(&mut self, pid: Option<u32>) {
+        #[cfg(unix)]
+        if let Some(pid) = pid {
+            let job = std::mem::replace(&mut self.job, Job::Plain);
+            follow(pid as libc::pid_t, job, self.wrote.clone());
+        }
+        #[cfg(windows)]
+        let _ = pid;
+    }
+
     /// The command exited: copy what it wrote, and what what it left running writes until that
-    /// pauses, then stop.
+    /// pauses, then stop, with the user's terminal as it was.
     pub(crate) async fn finish(mut self) {
         self.exited.send_replace(true);
         while self.copies.join_next().await.is_some() {}
+        #[cfg(unix)]
+        pty::restore();
+    }
+}
+
+/// Puts the user's terminal back however `serve` ends.
+#[cfg(unix)]
+impl Drop for Relay {
+    fn drop(&mut self) {
+        pty::restore();
     }
 }
 
@@ -76,25 +129,19 @@ type End = std::os::fd::OwnedFd;
 #[cfg(windows)]
 type End = std::io::PipeWriter;
 
-/// Called after each chunk the command wrote, and once at the end.
-type Hook = Box<dyn FnMut() + Send>;
-
-/// One output stream's ends: what ssoxy reads, and what the command writes to.
-struct Opened {
-    from: Box<dyn Read + Send>,
-    to: End,
-    after: Option<Hook>,
-    /// Called before ssoxy stops with the command on a Ctrl-Z.
-    before_stop: Option<Hook>,
-}
-
-/// Sets up `cmd`'s stdio for the relay and starts it. Call before the spawn, and drop `cmd` right
-/// after it: its copies of the pipes would keep the relay from seeing the command close them. A
-/// stream ssoxy can't set up goes to the command unrewritten, with a note on stderr.
+/// Sets up `cmd`'s stdio for the relay and starts it. Call before the spawn, drop `cmd` right
+/// after it, as its copies of the pipes would keep the relay from seeing the command close them,
+/// then [`Relay::started`]. A stream ssoxy can't set up goes to the command unrewritten, with a note
+/// on stderr.
 pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Command) -> Relay {
     let mut relay = Relay {
         exited: watch::Sender::new(false),
         copies: JoinSet::new(),
+        wrote: Arc::new(Notify::new()),
+        #[cfg(unix)]
+        job: Job::Plain,
+        #[cfg(unix)]
+        own: false,
     };
     // The `mcp` bridge reaches the remote server with the site's own Host and Origin, so what it
     // answers names the site already.
@@ -102,48 +149,50 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
         return relay;
     }
     let rewrite = Arc::new(Rewrite::new(local, &args.target));
-    let wrote = Arc::new(Notify::new());
-    let mut before_stop = Vec::new();
-    let out = Way::of(std::io::stdout());
-    let err = Way::of(std::io::stderr());
+    #[cfg(unix)]
+    let own = std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && relay
+            .run_on_own_terminal(cmd, &rewrite)
+            .inspect_err(|e| {
+                crate::eprintln!("ssoxy: the command gets no terminal of its own: {e}")
+            })
+            .is_ok();
+    #[cfg(windows)]
+    let own = false;
+    let out = Way::of(std::io::stdout()).filter(|_| !own);
+    // stderr shares the command's own terminal when it goes to a terminal too.
+    let err = Way::of(std::io::stderr()).filter(|way| !own || matches!(way, Way::Pipe));
     // `2>&1`: one pipe for both keeps their lines in the order the command wrote them. The same
     // target is a terminal for both or for neither, so both take the same way.
-    let shared = out.is_some() && same_target();
+    let shared = out.is_some() && err.is_some() && same_target();
     if let Some(way) = out {
-        match open(way) {
-            Ok(opened) => {
+        match relay.open(way) {
+            Ok((from, to)) => {
                 if shared {
-                    match opened.to.try_clone() {
+                    match to.try_clone() {
                         Ok(again) => {
                             cmd.stderr(again);
                         }
                         Err(e) => untouched("stderr", &e),
                     }
                 }
-                cmd.stdout(opened.to);
-                before_stop.extend(opened.before_stop);
-                let to = Out::new(std::io::stdout(), &wrote);
-                relay.copy(opened.from, to, &rewrite, opened.after);
+                cmd.stdout(to);
+                relay.copy(from, Out::new(std::io::stdout(), &relay.wrote), &rewrite);
             }
             Err(e) => untouched("stdout", &e),
         }
     }
     if let Some(way) = err.filter(|_| !shared) {
-        match open(way) {
-            Ok(opened) => {
-                cmd.stderr(opened.to);
-                before_stop.extend(opened.before_stop);
-                let to = Out::new(std::io::stderr(), &wrote);
-                relay.copy(opened.from, to, &rewrite, opened.after);
+        match relay.open(way) {
+            Ok((from, to)) => {
+                cmd.stderr(to);
+                relay.copy(from, Out::new(std::io::stderr(), &relay.wrote), &rewrite);
             }
             Err(e) => untouched("stderr", &e),
         }
     }
-    #[cfg(unix)]
-    if !before_stop.is_empty() {
-        stop_with_the_command(before_stop, wrote);
-    }
-    if args.mcp {
+    if !std::io::stdin().is_terminal() && piped() {
         // Back to the address the command was given: {url}'s, or {proxy}'s site name.
         let mut uses_url = args.command.iter().chain(args.env.iter().map(|(_, v)| v));
         let back = match uses_url.any(|s| s.contains(crate::run::URL)) {
@@ -154,7 +203,7 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
             Ok((from, to)) => {
                 cmd.stdin(from);
                 let back = Rewrite::back(&args.target, &back);
-                std::thread::spawn(move || to_server(to, &back));
+                std::thread::spawn(move || to_server(std::io::stdin().lock(), to, &back));
             }
             Err(e) => untouched("stdin", &e),
         }
@@ -166,66 +215,57 @@ fn untouched(stream: &str, e: &std::io::Error) {
     crate::eprintln!("ssoxy: the command's {stream} goes through unchanged: {e}");
 }
 
-fn open(way: Way) -> std::io::Result<Opened> {
-    match way {
-        Way::Pipe => {
-            let (from, to) = std::io::pipe()?;
-            Ok(Opened {
-                from: Box::new(from),
+impl Relay {
+    /// What ssoxy reads, and the command's end.
+    fn open(&mut self, way: Way) -> std::io::Result<(Box<dyn Read + Send>, End)> {
+        match way {
+            Way::Pipe => {
+                let (from, to) = std::io::pipe()?;
                 #[cfg(unix)]
-                to: to.into(),
-                #[cfg(windows)]
-                to,
-                after: None,
-                before_stop: None,
-            })
-        }
-        #[cfg(unix)]
-        Way::Pty(terminal) => {
-            use std::sync::{Mutex, PoisonError};
-            let pty::Pty {
-                master,
-                slave,
-                modes,
-                size,
-            } = pty::open(terminal)?;
-            size.follow();
-            let modes = Arc::new(Mutex::new(modes));
-            let again = modes.clone();
-            Ok(Opened {
-                from: Box::new(master),
-                to: slave,
-                after: Some(Box::new(move || {
-                    modes
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .follow();
-                })),
-                before_stop: Some(Box::new(move || {
-                    again
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .follow();
-                })),
-            })
+                let to = to.into();
+                Ok((Box::new(from), to))
+            }
+            #[cfg(unix)]
+            Way::Pty(terminal) => {
+                let pty = pty::open(terminal, false)?;
+                pty.size.follow();
+                self.job = Job::Shared;
+                Ok((Box::new(pty.master), pty.slave))
+            }
         }
     }
-}
 
-impl Relay {
-    /// Copies what the command writes to `from` into `to`, rewritten.
-    fn copy(
+    /// Runs the command on a pseudo-terminal of its own, its stdin, stdout, and stderr when that
+    /// goes to a terminal too.
+    #[cfg(unix)]
+    fn run_on_own_terminal(
         &mut self,
-        from: Box<dyn Read + Send>,
-        to: Out,
+        cmd: &mut tokio::process::Command,
         rewrite: &Arc<Rewrite>,
-        after: Option<Hook>,
-    ) {
+    ) -> std::io::Result<()> {
+        let pty = pty::open(libc::STDIN_FILENO, true)?;
+        let keys = pty.master.keys()?;
+        let (input, output) = (pty.slave.try_clone()?, pty.slave.try_clone()?);
+        cmd.stdin(input).stdout(output);
+        if std::io::stderr().is_terminal() {
+            cmd.stderr(pty.slave);
+        }
+        // SAFETY: `lead` calls only async-signal-safe functions.
+        unsafe { cmd.pre_exec(pty::lead) };
+        let to = Out::new(std::io::stdout(), &self.wrote);
+        self.copy(Box::new(pty.master), to, rewrite);
+        self.job = Job::Own(pty::Own::new(keys, pty.size));
+        self.own = true;
+        Ok(())
+    }
+
+    /// Copies what the command writes to `from` into `to`, rewritten.
+    fn copy(&mut self, from: Box<dyn Read + Send>, to: Out, rewrite: &Arc<Rewrite>) {
         let chunks = read(from);
         let exited = self.exited.subscribe();
         let rewrite = rewrite.clone();
         self.copies
-            .spawn(async move { copy(chunks, to, &rewrite, exited, after).await });
+            .spawn(async move { copy(chunks, to, &rewrite, exited).await });
     }
 }
 
@@ -258,7 +298,6 @@ async fn copy(
     to: Out,
     rewrite: &Rewrite,
     mut exited: watch::Receiver<bool>,
-    mut after: Option<Hook>,
 ) {
     let mut stream = Stream::new(rewrite);
     let mut out = Vec::new();
@@ -284,9 +323,6 @@ async fn copy(
             biased;
             chunk = chunks.recv() => match chunk {
                 Some(chunk) => {
-                    if let Some(after) = &mut after {
-                        after();
-                    }
                     // What the reader queued meanwhile goes out with it.
                     let queued = std::iter::from_fn(|| chunks.try_recv().ok()).take(CHUNKS);
                     for chunk in std::iter::once(chunk).chain(queued) {
@@ -318,10 +354,6 @@ async fn copy(
             *deadline += writing.elapsed();
         }
     }
-    // A full-screen program gives the terminal back its modes as it exits, after its last output.
-    if let Some(after) = &mut after {
-        after();
-    }
     stream.flush(&mut out);
     if to.send(&mut out).await {
         to.close().await;
@@ -344,6 +376,11 @@ impl Out {
         let (finished, done) = oneshot::channel();
         let wrote = wrote.clone();
         std::thread::spawn(move || {
+            // Under `stty tostop`, a write while another job holds the terminal's foreground sends
+            // SIGTTOU, which would stop ssoxy and the command's output with it. Blocked, the write
+            // goes through.
+            #[cfg(unix)]
+            pty::block(libc::SIGTTOU);
             while let Some(bytes) = rx.blocking_recv() {
                 if to.write_all(&bytes).and_then(|()| to.flush()).is_err() {
                     break;
@@ -370,62 +407,150 @@ impl Out {
     }
 }
 
-/// Ctrl-Z stops the command's job, ssoxy with it. A full-screen program first puts the terminal
-/// back, through the pseudo-terminal: ssoxy copies that, and the modes it set, before it stops too.
+/// On each change of the command's state: when it stopped, ssoxy stops too, once what it wrote
+/// has reached the terminal. ssoxy learns of it from SIGCHLD, and checks that the command itself
+/// stopped, not only ssoxy's job: a Ctrl-Z that the command catches and lets pass leaves both
+/// running.
 #[cfg(unix)]
-fn stop_with_the_command(mut before_stop: Vec<Hook>, wrote: Arc<Notify>) {
+fn follow(pid: libc::pid_t, job: Job, wrote: Arc<Notify>) {
     use tokio::signal::unix::{SignalKind, signal};
-    let Ok(mut tstp) = signal(SignalKind::from_raw(libc::SIGTSTP)) else {
+    if matches!(job, Job::Plain) {
+        return;
+    }
+    let Ok(mut child) = signal(SignalKind::child()) else {
         return;
     };
+    // A Ctrl-Z reaches ssoxy too when the command is in its job: ssoxy waits for the command to
+    // stop instead of stopping at once.
+    let tstp = match job {
+        Job::Shared => signal(SignalKind::from_raw(libc::SIGTSTP)).ok(),
+        _ => None,
+    };
+    let mut winch = match &job {
+        Job::Own(own) => {
+            if let Err(e) = own.start() {
+                crate::eprintln!("ssoxy: the command gets no keys: {e}");
+            }
+            signal(SignalKind::window_change()).ok()
+        }
+        _ => None,
+    };
     tokio::spawn(async move {
-        while tstp.recv().await.is_some() {
-            // Until the output pauses, or for DRAIN at most when the command goes on writing.
+        let _tstp = tstp;
+        loop {
+            tokio::select! {
+                Some(()) = child.recv() => {}
+                Some(()) = async { winch.as_mut()?.recv().await } => {
+                    if let Job::Own(own) = &job {
+                        own.resize();
+                    }
+                    continue;
+                }
+                else => break,
+            }
+            if !stopped(pid) {
+                continue;
+            }
+            // Until the output pauses, or for DRAIN at most when something goes on writing.
             let quiet =
                 async { while tokio::time::timeout(QUIET, wrote.notified()).await.is_ok() {} };
             let _ = tokio::time::timeout(DRAIN, quiet).await;
-            for follow in &mut before_stop {
-                follow();
-            }
-            if resumable() {
+            match &job {
+                Job::Own(own) => own.stop(pid),
                 // SAFETY: a plain call with no pointers. ssoxy carries on here once continued.
-                unsafe { libc::raise(libc::SIGSTOP) };
+                _ => unsafe {
+                    libc::raise(libc::SIGSTOP);
+                },
             }
         }
     });
 }
 
-/// Whether a shell can continue ssoxy once stopped. The kernel ignores a terminal's stop for a
-/// process group that none could: one whose processes' parents are all in it, or in another
-/// session.
+/// Whether `pid`, ssoxy's child, is stopped. Leaves that for another wait to see.
 #[cfg(unix)]
-fn resumable() -> bool {
-    // SAFETY: plain calls with no pointers.
+fn stopped(pid: libc::pid_t) -> bool {
+    // SAFETY: waitid fills `info` only when the child is stopped; zeroed, si_signo stays 0 when it
+    // isn't.
     unsafe {
-        let parent = libc::getppid();
-        libc::getpgid(parent) != libc::getpgrp() && libc::getsid(parent) == libc::getsid(0)
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let flags = libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT;
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) == 0
+            && info.si_signo == libc::SIGCHLD
     }
 }
 
-/// The host's messages to the command, a line each, through [`Rewrite::back`]. A thread of its
-/// own: tokio reads stdin on a thread it can't stop, which would keep ssoxy from exiting until the
-/// host writes again.
-fn to_server(mut to: std::io::PipeWriter, back: &Rewrite) {
-    let mut input = std::io::stdin().lock();
-    let (mut line, mut out) = (Vec::new(), Vec::new());
+/// Whether ssoxy's stdin is a pipe or a socket, as an MCP host gives its stdio server: one ssoxy
+/// can put its own pipe in place of without the command telling, unlike a file it may seek.
+#[cfg(unix)]
+fn piped() -> bool {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileTypeExt;
+    let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() else {
+        return false;
+    };
+    std::fs::File::from(fd).metadata().is_ok_and(|m| {
+        let kind = m.file_type();
+        kind.is_fifo() || kind.is_socket()
+    })
+}
+
+#[cfg(windows)]
+fn piped() -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+    // SAFETY: the handle is this process's stdin, open for its lifetime.
+    unsafe { GetFileType(HANDLE(std::io::stdin().as_raw_handle())) == FILE_TYPE_PIPE }
+}
+
+/// What the host sends, to the command. An MCP host opens with a request on a line of JSON
+/// ([`opens_mcp`]): then every message, a line each, goes through [`Rewrite::back`]. Anything else
+/// passes as it comes, a language server's `Content-Length` framing too. A thread of its own: tokio
+/// reads stdin on a thread it can't stop, which would keep ssoxy from exiting until the host writes
+/// again.
+fn to_server(mut input: impl BufRead, mut to: impl Write, back: &Rewrite) {
+    // A JSON-RPC message opens with `{`; anything else goes on at once.
+    let mut line = Vec::new();
+    let mcp = input.fill_buf().is_ok_and(|b| b.first() == Some(&b'{'))
+        && (&mut input)
+            .take(FIRST_LINE)
+            .read_until(b'\n', &mut line)
+            .is_ok()
+        && opens_mcp(&line);
+    if !mcp {
+        if to.write_all(&line).is_ok() {
+            let _ = std::io::copy(&mut input, &mut to);
+        }
+        return;
+    }
+    let mut out = Vec::new();
     loop {
+        out.clear();
+        back.feed(&line, b'\n', true, &mut out);
+        if to.write_all(&out).and_then(|()| to.flush()).is_err() {
+            break;
+        }
         line.clear();
         match input.read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        out.clear();
-        back.feed(&line, true, &mut out);
-        if to.write_all(&out).is_err() {
-            break;
-        }
     }
     // Dropping `to` tells the command the host is done.
+}
+
+/// Whether `line` is a request an MCP host opens with: `initialize` up to protocol 2025-11-25, and
+/// from 2026-07-28 on `server/discover` or any request, each with its protocol version in `_meta`
+/// (<https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle>).
+fn opens_mcp(line: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(line).is_ok_and(|m| {
+        m["jsonrpc"] == "2.0"
+            && (matches!(m["method"].as_str(), Some("initialize" | "server/discover"))
+                || m["params"]["_meta"].as_object().is_some_and(|meta| {
+                    meta.keys()
+                        .any(|k| k.starts_with("io.modelcontextprotocol/"))
+                }))
+    })
 }
 
 /// Whether ssoxy's stdout and stderr are the same file, pipe or terminal.
@@ -454,17 +579,20 @@ fn same_target() -> bool {
 
 #[cfg(unix)]
 mod pty {
-    //! A pseudo-terminal for an output stream that goes to ssoxy's terminal. Only the command's
-    //! stdout and stderr are on it: its stdin, its controlling terminal and its process group stay
-    //! the real terminal's, so the keyboard and Ctrl-C reach it as before. What the command sets on
-    //! the pseudo-terminal, ssoxy sets on the real one, as if the command had.
+    //! Pseudo-terminals, two ways.
     //!
-    //! A shell with job control in the command takes the real terminal's foreground for its own
-    //! jobs, and with it the SIGWINCH ssoxy waits for: ssoxy then sets modes from the background,
-    //! and checks the size on a timer too.
+    //! A command run from a terminal gets one of its own ([`Own`], [`lead`]): its stdin, stdout and
+    //! controlling terminal, in a session it leads through a process of ssoxy's, as `ssh -t` and
+    //! `script` run one. The user's terminal is raw meanwhile, so every key reaches it as typed:
+    //! Ctrl-C and Ctrl-Z are the pseudo-terminal's to turn into signals, for the command alone.
+    //!
+    //! Otherwise, an output stream that goes to ssoxy's terminal gets one for itself, with output
+    //! processing off, so that the bytes reach the real terminal as written. The command's stdin,
+    //! controlling terminal and job stay ssoxy's.
     use std::fs::File;
-    use std::io::Read;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::io::{IsTerminal, Read, Write};
+    use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::sync::atomic::{AtomicI32, Ordering};
     use std::sync::{Mutex, PoisonError};
 
     fn check(ret: libc::c_int) -> std::io::Result<libc::c_int> {
@@ -483,18 +611,28 @@ mod pty {
         }
     }
 
+    /// Blocks `signal` on the calling thread.
+    pub(super) fn block(signal: libc::c_int) {
+        // SAFETY: the set is initialized by sigemptyset before it is read.
+        unsafe {
+            let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+            libc::sigemptyset(set.as_mut_ptr());
+            libc::sigaddset(set.as_mut_ptr(), signal);
+            libc::pthread_sigmask(libc::SIG_BLOCK, set.as_ptr(), std::ptr::null_mut());
+        }
+    }
+
     pub(super) struct Pty {
         pub(super) master: Master,
         /// The command's end.
         pub(super) slave: OwnedFd,
-        pub(super) modes: Modes,
         pub(super) size: Size,
     }
 
-    /// A new pseudo-terminal for what the command writes to `terminal`, ssoxy's stdout or stderr,
-    /// of its size and with its modes. Output processing is off on it, so the command's bytes reach
-    /// the real terminal as written, and the real terminal's own processing applies to them.
-    pub(super) fn open(terminal: RawFd) -> std::io::Result<Pty> {
+    /// A new pseudo-terminal of the size of `terminal`, one of ssoxy's stdio, and with its modes:
+    /// all of them when the command has it as its `whole` terminal, else with output processing
+    /// off.
+    pub(super) fn open(terminal: RawFd, whole: bool) -> std::io::Result<Pty> {
         // Linux takes O_CLOEXEC here, so that no process ssoxy starts meanwhile inherits the master.
         #[cfg(target_os = "linux")]
         let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
@@ -523,7 +661,9 @@ mod pty {
         };
         // The command sees the real terminal's modes, as before, such as a user's `stty -ixon`.
         let mut t = modes(terminal).or_else(|_| modes(slave.as_raw_fd()))?;
-        t.c_oflag &= !libc::OPOST;
+        if !whole {
+            t.c_oflag &= !libc::OPOST;
+        }
         // SAFETY: `t` is a termios that tcgetattr filled.
         check(unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &t) })?;
         let size = Size {
@@ -532,11 +672,6 @@ mod pty {
         };
         size.copy();
         Ok(Pty {
-            modes: Modes {
-                terminal,
-                last: modes(slave.as_raw_fd())?,
-                pty: master.try_clone()?,
-            },
             master: Master {
                 #[cfg(not(target_os = "linux"))]
                 _slave: slave.try_clone()?,
@@ -557,68 +692,18 @@ mod pty {
         _slave: OwnedFd,
     }
 
+    impl Master {
+        /// Where the keys typed go.
+        pub(super) fn keys(&self) -> std::io::Result<File> {
+            self.file.try_clone()
+        }
+    }
+
     impl Read for Master {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             self.file.read(buf)
         }
     }
-
-    /// The modes the command sets on its terminal: a full-screen program turns off echo and line
-    /// editing on its output, which is the pseudo-terminal, but reads the keyboard from the real
-    /// terminal, which has to get them.
-    pub(super) struct Modes {
-        terminal: RawFd,
-        pty: OwnedFd,
-        last: libc::termios,
-    }
-
-    impl Modes {
-        /// Sets on the real terminal what the command changed on the pseudo-terminal since the last
-        /// call, and nothing else: what the command set on the real terminal itself, through its
-        /// stdin, stays.
-        pub(super) fn follow(&mut self) {
-            let Ok(now) = modes(self.pty.as_raw_fd()) else {
-                return;
-            };
-            let last = &self.last;
-            if (now.c_iflag, now.c_oflag, now.c_lflag, now.c_cc)
-                == (last.c_iflag, last.c_oflag, last.c_lflag, last.c_cc)
-            {
-                return;
-            }
-            if let Ok(mut real) = modes(self.terminal) {
-                let mix = |real: libc::tcflag_t, last: libc::tcflag_t, now: libc::tcflag_t| {
-                    let changed = last ^ now;
-                    real & !changed | now & changed
-                };
-                real.c_iflag = mix(real.c_iflag, last.c_iflag, now.c_iflag);
-                real.c_oflag = mix(real.c_oflag, last.c_oflag, now.c_oflag);
-                real.c_lflag = mix(real.c_lflag, last.c_lflag, now.c_lflag);
-                for (i, (was, is)) in last.c_cc.iter().zip(now.c_cc).enumerate() {
-                    if *was != is {
-                        real.c_cc[i] = is;
-                    }
-                }
-                // From the background, where a shell with job control in the command puts ssoxy,
-                // setting them sends SIGTTOU, which stops ssoxy unless blocked.
-                // SAFETY: `real` is a termios that tcgetattr filled, and the signal sets are
-                // initialized by sigemptyset or filled by pthread_sigmask before they are read.
-                unsafe {
-                    let mut ttou = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
-                    let mut was = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
-                    libc::sigemptyset(ttou.as_mut_ptr());
-                    libc::sigaddset(ttou.as_mut_ptr(), libc::SIGTTOU);
-                    libc::pthread_sigmask(libc::SIG_BLOCK, ttou.as_ptr(), was.as_mut_ptr());
-                    libc::tcsetattr(self.terminal, libc::TCSANOW, &real);
-                    libc::pthread_sigmask(libc::SIG_SETMASK, was.as_ptr(), std::ptr::null_mut());
-                }
-            }
-            self.last = now;
-        }
-    }
-
-    /// How often ssoxy checks the real terminal's size between SIGWINCHs.
-    const POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
     /// Keeps a pseudo-terminal the size of ssoxy's terminal.
     pub(super) struct Size {
@@ -627,7 +712,8 @@ mod pty {
     }
 
     impl Size {
-        /// Gives the pseudo-terminal the real one's size, and says whether that changed it.
+        /// Gives the pseudo-terminal the real one's size, and says whether that changed it. The
+        /// kernel then sends SIGWINCH to the job in its foreground, if it is a session's terminal.
         fn copy(&self) -> bool {
             let get = |fd: RawFd| {
                 let mut size = std::mem::MaybeUninit::<libc::winsize>::zeroed();
@@ -647,113 +733,325 @@ mod pty {
             unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &real) == 0 }
         }
 
-        /// Gives the pseudo-terminal the real one's size, and when that changed it, sends the
-        /// terminal's foreground job a SIGWINCH: no session has the pseudo-terminal as its own, so
-        /// the kernel sends none for it. That job, the command's or one of a shell in it, got the
-        /// terminal's own SIGWINCH and may have asked for the size before ssoxy passed it on.
-        fn update(&self) {
-            if !self.copy() {
-                return;
-            }
-            // SAFETY: plain calls with no pointers.
-            unsafe {
-                match libc::tcgetpgrp(self.terminal) {
-                    job if job > 0 => libc::killpg(job, libc::SIGWINCH),
-                    // ssoxy's own job, when the terminal isn't its controlling one.
-                    _ => libc::kill(0, libc::SIGWINCH),
-                };
-            }
-        }
-
-        /// Resize on every SIGWINCH from now on, and check every [`POLL`] for one ssoxy didn't get:
-        /// the kernel sends SIGWINCH only to the terminal's foreground job, which a shell in the
-        /// command may have taken. When ssoxy's job has the foreground, ssoxy gets the one it sends
-        /// too, and then finds nothing changed.
+        /// For a pseudo-terminal of the command's output alone, which is no session's: on a
+        /// SIGWINCH, or a continue after one ssoxy missed in the background, gives it the real
+        /// terminal's size and, when that changed it, sends SIGWINCH to ssoxy's job, which the
+        /// command is in. ssoxy gets that one too, and finds nothing changed.
         pub(super) fn follow(self) {
             use tokio::signal::unix::{SignalKind, signal};
-            let Ok(mut winch) = signal(SignalKind::window_change()) else {
+            let (Ok(mut winch), Ok(mut cont)) = (
+                signal(SignalKind::window_change()),
+                signal(SignalKind::from_raw(libc::SIGCONT)),
+            ) else {
                 return;
             };
-            let mut poll = tokio::time::interval(POLL);
-            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             tokio::spawn(async move {
                 loop {
                     tokio::select! {
                         Some(()) = winch.recv() => {}
-                        _ = poll.tick() => {}
+                        Some(()) = cont.recv() => {}
                         else => break,
                     }
-                    self.update();
+                    if self.copy() {
+                        // SAFETY: a plain call with no pointers.
+                        unsafe { libc::kill(0, libc::SIGWINCH) };
+                    }
                 }
             });
         }
     }
-}
 
-#[cfg(all(test, unix))]
-mod tests {
-    use super::pty;
-    use std::io::{IsTerminal, Read, Write};
-    use std::os::fd::{AsRawFd, RawFd};
+    /// The modes of the user's terminal, ssoxy's stdin, before ssoxy made it raw, while it is.
+    static SAVED: Mutex<Option<libc::termios>> = Mutex::new(None);
 
-    fn modes(fd: RawFd) -> libc::termios {
-        let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
-        // SAFETY: tcgetattr fills `t`, checked before it is read.
-        unsafe {
-            assert_eq!(libc::tcgetattr(fd, t.as_mut_ptr()), 0);
-            t.assume_init()
+    /// Makes the user's terminal raw: every key reaches the command's pseudo-terminal as typed, and
+    /// the bytes its output processing made reach the terminal as they are.
+    fn raw() -> std::io::Result<()> {
+        static RESTORE_ON_PANIC: std::sync::Once = std::sync::Once::new();
+        RESTORE_ON_PANIC.call_once(|| {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                restore();
+                previous(info);
+            }));
+        });
+        let fd = libc::STDIN_FILENO;
+        let was = modes(fd)?;
+        let mut t = was;
+        // SAFETY: `t` is a termios that tcgetattr filled.
+        unsafe { libc::cfmakeraw(&mut t) };
+        let mut saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: as above.
+        check(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &t) })?;
+        *saved = Some(was);
+        crate::CRLF.store(std::io::stderr().is_terminal(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Puts the user's terminal back as it was before [`raw`], if it is raw.
+    pub(super) fn restore() {
+        let mut saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(was) = saved.take() {
+            crate::CRLF.store(false, Ordering::Relaxed);
+            // SAFETY: `was` is a termios that tcgetattr filled.
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &was) };
         }
     }
 
-    fn set(fd: RawFd, t: &libc::termios) {
-        // SAFETY: `t` is a termios that tcgetattr filled.
-        assert_eq!(unsafe { libc::tcsetattr(fd, libc::TCSANOW, t) }, 0);
+    /// The command's own pseudo-terminal, once it runs there.
+    pub(super) struct Own {
+        keys: File,
+        size: Size,
     }
 
-    /// The command sees a terminal, and its bytes come out as it wrote them: no `\r` added before
-    /// `\n`, which the real terminal adds itself.
-    #[test]
-    fn a_pseudo_terminal_passes_bytes_as_written() {
-        let mut pty = pty::open(-1).unwrap();
-        let mut command = std::fs::File::from(pty.slave);
-        assert!(command.is_terminal());
-        let written = b"a\nb\r\nhttp://127.0.0.1:1\n";
-        command.write_all(written).unwrap();
-        let mut got = vec![0; written.len()];
-        pty.master.read_exact(&mut got).unwrap();
-        assert_eq!(got, written);
+    impl Own {
+        pub(super) fn new(keys: File, size: Size) -> Self {
+            Self { keys, size }
+        }
+
+        /// Makes the user's terminal raw and passes on what is typed there.
+        pub(super) fn start(&self) -> std::io::Result<()> {
+            let mut typed = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+            let mut keys = self.keys.try_clone()?;
+            raw()?;
+            std::thread::spawn(move || {
+                let mut buf = [0; 4096];
+                loop {
+                    match typed.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if keys.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
+            });
+            Ok(())
+        }
+
+        /// The user's terminal changed size: the command's follows, and the kernel tells it.
+        pub(super) fn resize(&self) {
+            self.size.copy();
+        }
+
+        /// The command, run by `leader`, stopped: ssoxy puts the user's terminal back and stops
+        /// its own job, as the terminal's Ctrl-Z would have, such as a script that runs ssoxy.
+        /// Once continued, it makes the terminal raw again and continues the command.
+        pub(super) fn stop(&self, leader: libc::pid_t) {
+            restore();
+            // SIGTSTP's default action, which ssoxy keeps here, stops the job unless no shell
+            // could continue it: the kernel then lets it pass, and the command goes on, as it
+            // would in that job without ssoxy. raise() stops ssoxy before it returns, where the
+            // kill may reach another of its threads first.
+            // SAFETY: plain calls with no pointers.
+            unsafe {
+                libc::kill(0, libc::SIGTSTP);
+                libc::raise(libc::SIGTSTP);
+            }
+            // From the background, after a `bg`, this stops ssoxy again until a `fg`.
+            if let Err(e) = raw() {
+                crate::eprintln!("ssoxy: could not take the terminal back: {e}");
+            }
+            self.size.copy();
+            // SAFETY: as above; `leader` is ssoxy's child, stopped, so not reaped.
+            unsafe { libc::kill(leader, libc::SIGCONT) };
+        }
     }
 
-    /// A full-screen program turns off echo and line editing on its output, the pseudo-terminal, and
-    /// the user's terminal, from which it reads the keyboard, gets the same; and gets them back
-    /// when the program restores them. What else the user's terminal has stays, and the command
-    /// starts from it.
+    /// The command, for [`pass_on`].
+    static COMMAND: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn pass_on(signal: libc::c_int) {
+        // SAFETY: kill is async-signal-safe.
+        unsafe { libc::kill(COMMAND.load(Ordering::Relaxed), signal) };
+    }
+
+    /// Run in the child ssoxy forks for the command, before the exec: makes it a session leader
+    /// with the pseudo-terminal, its stdin, as the controlling terminal, then forks the command as
+    /// a job of its own in that session, in the terminal's foreground, as a shell would. The
+    /// leader stays to wait on it ([`wait_on`]): a job whose parent is in another session, as
+    /// ssoxy is, is orphaned, and the kernel ignores a Ctrl-Z for it.
+    ///
+    /// Only async-signal-safe calls: the child of a multi-threaded process.
+    pub(super) fn lead() -> std::io::Result<()> {
+        // SAFETY: plain calls with no pointers but the sigset, which sigemptyset initializes.
+        unsafe {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let leader = libc::getpid();
+            match libc::fork() {
+                -1 => Err(std::io::Error::last_os_error()),
+                0 => {
+                    libc::setpgid(0, 0);
+                    // A process in the background, as the command is until this, gets SIGTTOU for
+                    // taking the foreground, unless it blocks it.
+                    let mut ttou = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+                    libc::sigemptyset(ttou.as_mut_ptr());
+                    libc::sigaddset(ttou.as_mut_ptr(), libc::SIGTTOU);
+                    libc::sigprocmask(libc::SIG_BLOCK, ttou.as_ptr(), std::ptr::null_mut());
+                    let front = libc::tcsetpgrp(0, libc::getpid());
+                    libc::sigprocmask(libc::SIG_UNBLOCK, ttou.as_ptr(), std::ptr::null_mut());
+                    if front < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    // Killed with the leader, which is killed with ssoxy (`build_child`).
+                    #[cfg(target_os = "linux")]
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
+                        || libc::getppid() != leader
+                    {
+                        return Err(std::io::ErrorKind::Other.into());
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = leader;
+                    Ok(())
+                }
+                command => wait_on(command),
+            }
+        }
+    }
+
+    /// The session leader's life: it passes the signals ssoxy stops the command with on to it,
+    /// stops when the command stops, for ssoxy to see, continues the command once ssoxy continues
+    /// it, and ends as the command ends, by the same signal or with the same code.
+    ///
+    /// # Safety
+    ///
+    /// Only in the child [`lead`] runs in, which never execs.
+    unsafe fn wait_on(command: libc::pid_t) -> ! {
+        COMMAND.store(command, Ordering::Relaxed);
+        // SAFETY: async-signal-safe calls; `pass_on` is one too, and `status` and the rlimit are
+        // valid for the calls that write and read them.
+        unsafe {
+            for signal in 1..32 {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+                let pass_on = pass_on as extern "C" fn(libc::c_int);
+                libc::signal(signal, pass_on as libc::sighandler_t);
+            }
+            // The pipe std reports a failed exec through is the command's to close; holding it,
+            // the leader would keep ssoxy's spawn waiting.
+            close_from(3);
+            loop {
+                let mut status = 0;
+                if libc::waitpid(command, &mut status, libc::WUNTRACED) < 0 {
+                    if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    libc::_exit(1);
+                }
+                if libc::WIFSTOPPED(status) {
+                    libc::kill(libc::getpid(), libc::SIGSTOP);
+                    libc::killpg(command, libc::SIGCONT);
+                } else if libc::WIFSIGNALED(status) {
+                    let signal = libc::WTERMSIG(status);
+                    // Not a core file of this process's for the command's crash.
+                    let none = libc::rlimit {
+                        rlim_cur: 0,
+                        rlim_max: 0,
+                    };
+                    libc::setrlimit(libc::RLIMIT_CORE, &none);
+                    libc::signal(signal, libc::SIG_DFL);
+                    libc::kill(libc::getpid(), signal);
+                    libc::_exit(128 + signal);
+                } else {
+                    libc::_exit(libc::WEXITSTATUS(status));
+                }
+            }
+        }
+    }
+
+    /// Closes every fd from `first` on.
+    ///
+    /// # Safety
+    ///
+    /// Nothing may use those fds afterwards.
+    unsafe fn close_from(first: libc::c_int) {
+        // SAFETY: plain calls; `limit` is valid for getrlimit to fill.
+        unsafe {
+            #[cfg(target_os = "linux")]
+            if libc::syscall(libc::SYS_close_range, first, libc::c_uint::MAX, 0) == 0 {
+                return;
+            }
+            let mut limit = std::mem::zeroed::<libc::rlimit>();
+            let last = match libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) {
+                0 => limit.rlim_cur.min(1 << 16) as libc::c_int,
+                _ => 1024,
+            };
+            for fd in first..last {
+                libc::close(fd);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Rewrite, to_server};
+    use url::Url;
+
+    fn sent(input: &str) -> String {
+        let back = Rewrite::back(
+            &Url::parse("https://app.test").unwrap(),
+            "http://127.0.0.1:5555",
+        );
+        let mut got = Vec::new();
+        to_server(input.as_bytes(), &mut got, &back);
+        String::from_utf8(got).unwrap()
+    }
+
+    /// An MCP host's messages, from its first on, a line each, name the site's URLs back as the
+    /// address the command was given. Anything else passes as it came.
     #[test]
-    fn the_real_terminal_gets_the_modes_the_command_sets() {
-        // The user's terminal: another pseudo-terminal, with flow control off as `stty -ixon` sets.
-        let user = pty::open(-1).unwrap();
-        let user = user.slave.as_raw_fd();
-        let mut t = modes(user);
-        t.c_iflag &= !libc::IXON;
-        set(user, &t);
-        let mut pty = pty::open(user).unwrap();
-        let command = pty.slave.as_raw_fd();
-        let before = modes(user);
-        let mut t = modes(command);
-        assert_eq!(t.c_iflag & libc::IXON, 0);
-        t.c_lflag &= !(libc::ICANON | libc::ECHO);
-        t.c_cc[libc::VMIN] = 1;
-        set(command, &t);
-        pty.modes.follow();
-        let raw = modes(user);
-        assert_eq!(raw.c_lflag & (libc::ICANON | libc::ECHO), 0);
-        assert_eq!(raw.c_cc[libc::VMIN], 1);
-        assert_eq!(raw.c_oflag, before.c_oflag);
-        t.c_lflag |= libc::ICANON | libc::ECHO;
-        set(command, &t);
-        pty.modes.follow();
-        let back = modes(user);
-        // macOS sets PENDIN, retype pending input, itself when ICANON comes back on.
-        assert_eq!(back.c_lflag & !libc::PENDIN, before.c_lflag & !libc::PENDIN);
+    fn maps_back_only_what_an_mcp_host_sends() {
+        let init = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#;
+        let call = r#"{"jsonrpc":"2.0","id":1,"params":{"uri":"https://app.test/x"}}"#;
+        for first in [
+            init,
+            r#"{"jsonrpc":"2.0","id":0,"method":"server/discover"}"#,
+            r#"{"jsonrpc":"2.0","id":0,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+        ] {
+            assert_eq!(
+                sent(&format!("{first}\n{call}\n")),
+                format!(
+                    "{first}\n{}\n",
+                    call.replace("https://app.test", "http://127.0.0.1:5555")
+                )
+            );
+        }
+        for as_is in [
+            // A language server's framing, which counts bytes.
+            format!("Content-Length: {}\r\n\r\n{init}", init.len()),
+            format!("{call}\n{init}\n"),
+            "https://app.test/x\n".to_owned(),
+            r#"{"jsonrpc":"2.0","method":"initialize""#.to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(sent(&as_is), as_is);
+        }
+    }
+
+    #[cfg(unix)]
+    mod pty {
+        use super::super::pty;
+        use std::io::{IsTerminal, Read, Write};
+
+        /// The command sees a terminal, and its bytes come out as it wrote them: no `\r` added
+        /// before `\n`, which the real terminal adds itself.
+        #[test]
+        fn a_pseudo_terminal_for_output_passes_bytes_as_written() {
+            let mut pty = pty::open(-1, false).unwrap();
+            let mut command = std::fs::File::from(pty.slave);
+            assert!(command.is_terminal());
+            let written = b"a\nb\r\nhttp://127.0.0.1:1\n";
+            command.write_all(written).unwrap();
+            let mut got = vec![0; written.len()];
+            pty.master.read_exact(&mut got).unwrap();
+            assert_eq!(got, written);
+        }
     }
 }

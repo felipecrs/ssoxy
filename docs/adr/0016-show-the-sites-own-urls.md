@@ -27,9 +27,9 @@ server's answers name the site, and the host never sees a local address.
 
 ## Decision
 
-ssoxy rewrites the command's stdout and stderr as they go by, for `run` and every shim. For a
-stdio MCP server, `--mcp` also maps the site's URLs in what the host sends back to their local form.
-`--no-rewrite` turns it off.
+ssoxy rewrites the command's stdout and stderr as they go by, for `run` and every shim. When what
+comes in on a pipe starts as an MCP host starts, ssoxy also maps the site's URLs in what the host
+sends back to their local form. `--no-rewrite` turns both off.
 
 ### What changes
 
@@ -56,48 +56,86 @@ letter or digit is another host or an explicit port. Those stay as printed. Noth
 
 ### Where: pipes, terminals and consoles
 
-| The stream goes to | The command gets |
-|--------------------|------------------|
-| a pipe or a file | a pipe, which ssoxy reads, rewrites and writes to its own stdout or stderr |
-| a terminal, on Linux and macOS | a pseudo-terminal of the same size, which ssoxy reads |
+| The command's streams | The command gets |
+|-----------------------|------------------|
+| stdout or stderr to a pipe or a file | a pipe for it, which ssoxy reads, rewrites and writes to its own stdout or stderr |
+| stdin and stdout both the terminal, on Linux and macOS | a pseudo-terminal of its own, as under `script`, `ssh -t` or `docker run -t` |
+| only stdout or stderr the terminal, on Linux and macOS | a pseudo-terminal of the same size for that output, which ssoxy reads |
 | a Windows console | the console itself, untouched |
 
-The pseudo-terminal covers only stdout and stderr. The command's stdin, controlling terminal and
-process group stay the real terminal's, so the keyboard and Ctrl-C reach the command as before.
-Output processing is off on the pseudo-terminal, so `\n` reaches the real terminal as written and
-gets its `\r` there once. ssoxy uses `posix_openpt`, which every libc has, rather than
-`openpty`, which glibc 2.28 (the release builds' floor) keeps in `libutil`.
+ssoxy uses `posix_openpt`, which every libc has, rather than `openpty`, which glibc 2.28 (the
+release builds' floor) keeps in `libutil`.
 
-What the command sets on its terminal has to reach the real one. A full-screen program built on
-ncurses (tig, htop, Python's `curses`) turns off echo and line editing on its output, now the
-pseudo-terminal, while it reads the keyboard from the real terminal. Measured in WSL, that left the
-real terminal with `ECHO` and `ICANON` on: keys echoed, and came a line at a time. So after each
-chunk of output, and once when the command has exited, ssoxy reads the pseudo-terminal's modes, and
-sets on the real terminal the flags and control characters that changed since the last read. What
-the command set on the real terminal through its stdin stays.
+#### A terminal of its own
 
-ssoxy copies the real terminal's size to the pseudo-terminal at start, on every `SIGWINCH`, and
-every 200 ms. The command gets the terminal's `SIGWINCH` at the same moment, and may ask for the
-size before ssoxy has copied it. No session has the pseudo-terminal as its controlling terminal, so the
-kernel sends no `SIGWINCH` when ssoxy sets its size: ssoxy sends one to the real terminal's
-foreground job once the size has changed. That is the command's job, whose `SIGWINCH` ssoxy gets
-too and then finds nothing to change, or a job that a shell in the command started.
+When the command's stdin and stdout are both the terminal, as when a user runs it by hand, the
+command runs on a pseudo-terminal of its own: its stdin, stdout and controlling terminal, and its
+stderr when that is the terminal too, in a session of its own. The pseudo-terminal starts with the
+real terminal's modes and size. ssoxy sets the real terminal raw, passes every key to the
+pseudo-terminal as typed, and copies the size on every `SIGWINCH`. Everything the command does to
+its terminal stays there: `stty`, a curses program's modes, the jobs of a shell in the command and
+which of them is in front. Nothing has to be copied back to the real terminal.
 
-A shell with job control in the command, such as an interactive zsh or dash, gives its jobs the real
-terminal's foreground, which leaves ssoxy in the background. Measured in WSL with zsh, two things
-broke there. Setting the real terminal's modes from the background sends `SIGTTOU`, which stopped
-ssoxy as soon as a curses program in that zsh set its modes, so its screen never showed; ssoxy now
-blocks `SIGTTOU` around that call, as POSIX allows. And the kernel sends `SIGWINCH` only to the
-foreground job, so ssoxy got none, and a program started after a resize read the old size; the
-200 ms check covers that.
+- Ctrl-C, Ctrl-Z and Ctrl-\ reach the pseudo-terminal as bytes, which it turns into signals for the
+  command's foreground job, as the real terminal would.
+- When the command's job stops, ssoxy waits until its output pauses for 100 ms (500 ms at most),
+  which gives a full-screen program time to leave the alternate screen. Then it puts the real
+  terminal back and stops its own job, and the shell that started ssoxy, or the script around it,
+  sees the stop. On `fg`, ssoxy sets the terminal raw again, copies the size, and continues the
+  command.
+- When the command dies of a Ctrl-C, ssoxy puts the terminal back and dies of `SIGINT` itself,
+  after sending it to its own job: a script that runs ssoxy then stops, as it would without ssoxy
+  ([#78](https://github.com/felipecrs/ssoxy/pull/78)).
+- ssoxy's own messages on stderr end in `\r\n` while the terminal is raw.
+- ssoxy puts the terminal back however it ends: the command's exit, an error, a panic, a stop or a
+  signal it can catch. A `SIGKILL` leaves the terminal raw, as it does `script` and `ssh`; `reset`
+  or `stty sane` fixes it.
 
-Ctrl-Z stops the command's job, ssoxy with it. A full-screen program (vim, less, htop) first leaves
-the alternate screen and shows the cursor again, through the pseudo-terminal, which ssoxy, stopped
-at the same moment, could miss: vim under ssoxy in WSL left the terminal on its alternate screen
-with the cursor hidden in 2 of 10 tries. ssoxy now catches its `SIGTSTP`, copies what comes until
-the output pauses for 100 ms (500 ms at most) and the modes the program set, and then stops itself
-with `SIGSTOP`: 10 of 10 tries left the alternate screen. It doesn't stop itself in an orphaned
-process group, which no shell could continue.
+The command doesn't lead its session itself. Its parent, ssoxy, is in another session, so a
+session leader's process group is orphaned, and Linux discards the terminal's stop signals for an
+orphaned group: in WSL, `sleep 30` and vim run as session leaders on a pseudo-terminal kept running
+after Ctrl-Z. So the child that ssoxy starts leads the session and forks the command into a process
+group of its own, the pseudo-terminal's foreground job, whose parent is now in the same session.
+That leader waits for the command, stops when it stops so that ssoxy sees it, passes on the
+`SIGHUP`, `SIGINT` and `SIGTERM` ssoxy sends, and then dies the way the command died. On Linux the
+command gets `SIGKILL` if the leader dies; on macOS the kernel sends it `SIGHUP`.
+
+Before this, the command shared the real terminal and got a pseudo-terminal for its output alone.
+ssoxy then had to copy the modes the command set on its output to the real terminal, and the size
+the other way, and a shell with job control in the command broke both. Measured in WSL by a Python
+driver standing in for the user's terminal, with an interactive bash running each scenario
+directly, under that design (f43a07b) and under this one:
+
+| Scenario | Direct | f43a07b | This design |
+|----------|--------|---------|-------------|
+| Ctrl-Z at the prompt of an interactive bash under ssoxy | ignored, bash answers | stops ssoxy, bash never answers | ignored, bash answers |
+| `echo plain words; echo $U` in an interactive zsh | the lines, then the prompt | the prompt first, then the lines | the lines, then the prompt |
+| `echo` in zsh after `stty tostop` | shown, prompt back | not shown | shown, prompt back |
+| A resize, then the size in zsh | 50 132 | 50 132 | 50 132 |
+| vim then `:q` in zsh, 10 times | prompt clean 10/10 | 10/10 | 10/10 |
+| A curses program in zsh, then `stty -g`, 3 times | modes as before 3/3 | 3/3 | 3/3 |
+| vim, Ctrl-Z, `fg`, `:q!` | stopped in 0.15 s, alternate screen left first | 0.25 s, the same | 0.25 s, the same |
+| `sleep 30`, Ctrl-Z, `fg`, Ctrl-C | exit 130 | 130 | 130 |
+| A loop of ssoxy runs, Ctrl-C | the loop stops | stops | stops |
+| ssoxy in the background, a resize, the job in front counts `SIGWINCH` | 1 | 2 | 1 |
+
+#### Output only
+
+When stdin isn't a terminal but stdout or stderr is, as in `cat x | ssoxy run -- cmd`, the command
+can't have a terminal of its own: the keyboard, if it reads one, is the real terminal, through
+`/dev/tty`. It gets a pseudo-terminal for its output only, and its controlling terminal and process
+group stay the real terminal's. Output processing is off on that pseudo-terminal, so `\n` reaches
+the real terminal as written and gets its `\r` there once.
+
+- ssoxy copies the real terminal's size to the pseudo-terminal at start and on every `SIGWINCH` or
+  `SIGCONT`, and then sends a `SIGWINCH` to its own job, since no session has that pseudo-terminal
+  as its controlling terminal. Never to the terminal's job in front, which may be another job.
+- On Ctrl-Z, the terminal stops the command and ssoxy together. ssoxy catches its `SIGTSTP`, waits
+  for the command to stop, then for its output to pause as above, and stops itself with `SIGSTOP`.
+  A `SIGTSTP` to ssoxy alone, while the command runs on, doesn't stop it: that would stop the
+  command's output.
+- ssoxy writes with `SIGTTOU` blocked, so that under `stty tostop` the output goes on while another
+  job holds the terminal's foreground. POSIX lets a write through when the signal is blocked.
 
 macOS throws away what the command wrote to a pseudo-terminal and ssoxy hasn't read yet when the
 last fd of the command's end closes, so a command's last line could go missing as it exits. There
@@ -131,10 +169,15 @@ which is how an MCP host or a script reads it, is rewritten on every OS.
 - ssoxy finds `http` with a vectorized substring search, and looks further only where `:` or `%`
   follows, as in every form. Text full of `h`s and other URLs costs little: the search alone took
   0.07 s for 256 MiB of log lines, against 0.94 s when it stopped at every `h`.
-- The start of a form at the end of a read waits for the next read. If none comes within 20 ms, it
-  goes out as is, so a prompt that ends in `h` still shows. A URL that the command writes in two
-  parts more than 20 ms apart stays local: in the measurement below, a 5 ms gap was rewritten and a
-  200 ms gap was not.
+- A URL starts a word: `http` after a letter or digit is part of another word, and stays.
+- What may still become a match at the end of a read waits for the next read: from an `h` that
+  starts a word up to a whole local origin, until the byte after it shows whether the host or port
+  goes on. A digit after the port, or a letter, digit, `-` or `_` after `ssoxy.invalid`, goes on,
+  and so does `.` or `:` before a letter or digit. Anything else ends the match at once, so a URL
+  followed by a newline, a space, `/` or `"` doesn't wait. If no read comes within 20 ms, what
+  waits goes out as is, so a prompt that ends in `h` still shows. A URL that the command writes in
+  two parts more than 20 ms apart stays local: in the measurement below, a 5 ms gap was rewritten
+  and a 200 ms gap was not.
 - When the command exits, ssoxy copies all it wrote, however slowly ssoxy's own output is read
   (`| less`), and returns the command's exit code, as before. A process the command left running
   may hold the pipe open, or write on. ssoxy stops once nothing has come for 100 ms, or 500 ms
@@ -144,7 +187,8 @@ which is how an MCP host or a script reads it, is rewritten on every OS.
 - When whoever reads ssoxy's output stops (`| head`), ssoxy stops reading the command's pipe, so
   the command's next write fails as it would have without ssoxy. On Linux, `yes` exits with 141
   (`SIGPIPE`).
-- Signals don't go through the relay. Ctrl-C reaches the command from the terminal, as before.
+- With pipes, signals don't go through the relay: Ctrl-C reaches the command from the terminal, as
+  before. On a terminal of its own, the command's terminal sends it.
 - After a stop signal, what the command last wrote gets 900 ms to go out, then ssoxy exits: an MCP
   host that stops its server may have stopped reading as well. ssoxy writes its output on threads
   of its own, since the tokio runtime waits for a write on its blocking pool as ssoxy exits. In WSL,
@@ -156,34 +200,50 @@ which is how an MCP host or a script reads it, is rewritten on every OS.
 From server to host, the stdout rewrite is enough: JSON-RPC is text, and the JSON-escaped form is
 one of the forms. ssoxy doesn't parse messages for this.
 
-From host to server, `run --mcp` reads the host's messages, one per line, and maps the site's
-origin back in every form the output rewrite knows, in every message: to `{url}`'s address when the
-command was given `{url}`, else to `http://ssoxy.invalid`. A resource URI (`resources/read`) is the
-server's own name for something it listed, so one that went out as the site's has to come back as
-the server knows it. A link the server returned comes back in a tool's arguments the same way, and
-the server would call the site's URL directly, skipping ssoxy and sending the site the per-run
-token as its credentials. The cost is a link that a tool stores, such as one in a dashboard or a
-ticket: it gets the local address, which is dead after the run. The tools measured take IDs, not
-URLs: none of mcp-jenkins' 36 tools has a URL parameter.
+From host to server, ssoxy maps the site's origin back in every form the output rewrite knows, in
+every message: to `{url}`'s address when the command was given `{url}`, else to
+`http://ssoxy.invalid`. A resource URI (`resources/read`) is the server's own name for something it
+listed, so one that went out as the site's has to come back as the server knows it. A link the
+server returned comes back in a tool's arguments the same way, and the server would call the site's
+URL directly, skipping ssoxy and sending the site the per-run token as its credentials. The cost is
+a link that a tool stores, such as one in a dashboard or a ticket: it gets the local address, which
+is dead after the run. The tools measured take IDs, not URLs: none of mcp-jenkins' 36 tools has a
+URL parameter. The host, or the model behind it, may write the origin back in another case or with
+its default port (`HTTPS://App.Example.org:443`), so those match too.
+
+ssoxy maps back only for an MCP host, and finds one from its first message, when stdin is a pipe
+or a socket. The
+[stdio transport](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
+sends JSON-RPC messages one per line, and the first is a request that names MCP:
+
+- Up to protocol 2025-11-25, the client opens with
+  [`initialize`](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle).
+- From 2026-07-28 there is
+  [no handshake](https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle): a
+  client sends `server/discover` first, or any request, and every request carries its protocol
+  version in `_meta`, under a key that starts with `io.modelcontextprotocol/`.
+
+So every host is found, and nothing has to be set. Anything else passes as it was sent: a
+terminal, a file, a script's lines, a first line that isn't such a request or is longer than
+64 KiB, and a language server's `Content-Length` framing. An earlier version had a `--mcp` flag
+instead; a server run without it got the site's URLs back and called the site with the token.
 
 ssoxy doesn't track which URLs it rewrote, so every site URL goes back. A server that lists
 resources under the site's own URLs, taken from what the site answered, would get back local ones
-it never listed: `--mcp` is for a server that builds them from the address it was given. One given
+it never listed: this is for a server that builds them from the address it was given. One given
 both `{url}` and `{proxy}` gets them back as `{url}`'s.
 
-Without `--mcp`, a URL that comes back to the command goes as it is: the user pastes a printed link
-into a CLI, which may call it with the token. The site then gets a credential that means nothing to
-it: the token is valid only for that run and only on `127.0.0.1`, and it goes only to the site the
-user named. SECURITY.md says the same.
+For any other command, a URL that comes back goes as it is: the user pastes a printed link into a
+CLI, which may call it with the token. The site then gets a credential that means nothing to it:
+the token is valid only for that run and only on `127.0.0.1`, and it goes only to the site the user
+named. SECURITY.md says the same.
 
-`--no-rewrite` leaves the command ssoxy's own stdout and stderr, as before. It is for output whose
-framing counts bytes: a language server's `Content-Length` gives the length of the message after
-it, and a rewritten URL changes that length. It conflicts with `--mcp`.
+`--no-rewrite` leaves the command ssoxy's own stdin, stdout and stderr, as before. It is for output
+whose framing counts bytes: a language server's or debug adapter's `Content-Length` gives the
+length of the message after it, and a rewritten URL changes that length.
 
-ssoxy reads the host's messages only with `--mcp`, and doesn't guess from the first one: a script
-that reads JSON lines from stdin gets them as sent. Since `--mcp` sees each of the host's messages,
-it is also where a stdio server can later get the `-32042` error for a URL the user must open, as
-the bridge is to send it.
+Since ssoxy sees each of an MCP host's messages, it is also where a stdio server can later get the
+`-32042` error for a URL the user must open, as the bridge is to send it.
 
 ### Response bodies and `Location`
 
@@ -213,8 +273,11 @@ them goes around ssoxy; none of the tools measured does.
   made to trust it at all. The CA's key would also be a new secret to guard. Rejected for this; it
   may come later for `kubectl` and `gh` alone, with this rewrite still covering everything else.
 - Leaving terminals alone and rewriting only pipes. The user at a terminal is the one who clicks a
-  printed link, and on Linux and macOS a pseudo-terminal, with its modes and size kept in step
-  with the real terminal, gives the command what it saw before, but for bash's job control.
+  printed link, and on Linux and macOS a pseudo-terminal of its own gives the command what it saw
+  before.
+- A pseudo-terminal for the command's output alone, with the real terminal as its stdin and
+  controlling terminal, as an earlier version of this did. ssoxy then has to keep modes and size in
+  step, and a shell with job control in the command breaks both: see the table above.
 - Rewriting by line. A prompt or a progress bar redrawn with `\r` has no line end, and would wait.
   Holding back only what may start a URL delays nothing else.
 - Parsing the server's JSON-RPC messages to rewrite their strings. The byte rewrite already covers
@@ -241,24 +304,23 @@ them goes around ssoxy; none of the tools measured does.
 - A URL written in two parts more than 20 ms apart stays local.
 - A user who prints `{url}` to see the proxy's address sees the site's.
 - Output takes longer to get through. On Windows 11 (16 threads, release builds, medians of 7 runs
-  in three rounds), 256 MiB of log lines, each with an `https://` link, took 0.54 to 0.69 s into a
-  file through ssoxy, against 0.21 to 0.24 s when the command wrote the file itself; 64 MiB of
-  nothing but local URLs took 0.23 to 0.28 s against 0.11 to 0.12 s. A prompt reached a reader 57
-  to 66 ms after ssoxy started, against 53 to 66 ms before, so the relay adds no delay that shows
-  next to startup.
+  in three rounds), 256 MiB of log lines, each with an `https://` link, took 0.29 s into a file
+  through ssoxy, against 0.12 to 0.14 s when the command wrote the file itself; 64 MiB of nothing
+  but local URLs took 0.16 to 0.18 s against 0.04 to 0.06 s. 200,000 short writes took no longer.
+  In WSL on the same machine, the log lines took 0.26 to 0.30 s against 0.10 s.
+- A language server or debug adapter, whose messages count their bytes, needs `--no-rewrite`.
 - ssoxy's own messages on stderr and the command's, which ssoxy now copies, may come out in a
   slightly different order.
 - The TeamCity CLI's `--web` opens the local URL in the browser, which ssoxy refuses, as it refuses
   every request from a browser. The CLI doesn't print that URL, so there is nothing to rewrite.
-- On a resize, a command that asks for the size at once may draw one frame at the old size, then
-  redraws on the second `SIGWINCH` ssoxy sends. Other processes in the job get that one too. Under
-  a shell with job control, ssoxy sees the new size up to 200 ms late.
-- A command that changes its terminal's modes without printing anything after gets the real
-  terminal changed only at its next output, or when it exits.
+- Run from a Linux or macOS terminal, the command has a terminal of its own, and shells, job
+  control, prompts and full-screen programs work as without ssoxy. The real terminal is raw while
+  it runs, so a `SIGKILL` to ssoxy leaves it raw until `reset`.
+- With only its output on a terminal, on a resize a command that asks for the size at once may draw
+  one frame at the old size, then redraws on the second `SIGWINCH` ssoxy sends. Other processes in
+  the job get that one too.
+- With stdin a pipe and stderr a terminal, a program that reads its keys from stderr gets none: in
+  WSL, `echo hi | ssoxy run -- vim -` didn't take `:q!`. `--no-rewrite` runs it as before.
+- Under `stty tostop`, ssoxy in the background with only the command's output on the terminal
+  still shows it, where the command alone would stop until `fg`.
 - In a macOS terminal, ssoxy exits 100 ms after the command, once nothing more has come.
-- An interactive bash under `run` in a Linux or macOS terminal has no job control (Ctrl-Z, `fg`):
-  bash takes its terminal from stderr, now a pseudo-terminal of no session. zsh and dash keep it:
-  in WSL, Ctrl-Z, `jobs`, `fg` and Ctrl-C worked in both as without ssoxy.
-- A shell under `run` writes its prompt to the real terminal directly, while what the command before
-  it printed comes through ssoxy a moment later, so the prompt can show first: in WSL, zsh's prompt
-  came before `echo`'s line.

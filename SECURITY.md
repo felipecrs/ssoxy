@@ -69,8 +69,9 @@ What the command prints shows the site's own URLs, not ssoxy's
 ([ADR 0016](docs/adr/0016-show-the-sites-own-urls.md)), so one can come back to the command: an
 MCP server gets a link it returned in a tool's arguments, or you paste a printed link into a CLI.
 Called with the site's URL, the command skips ssoxy and may send the site the secret as its
-credentials. With `--mcp`, ssoxy maps the site's URLs in what the MCP host sends back to the address
-the command was given, so a stdio server's calls still go through ssoxy. A URL you type or paste
+credentials. When an MCP host runs the command, ssoxy maps the site's URLs in what the host sends
+back to the address the command was given, so a stdio server's calls still go through ssoxy. It
+finds the host from its first message. A URL you type or paste
 into a command goes as it is. The site then gets a credential that means nothing to it: the secret
 is valid only for that run and only on `127.0.0.1`, and it goes only to the site you named.
 

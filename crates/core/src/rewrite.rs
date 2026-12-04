@@ -16,19 +16,17 @@ pub(crate) use relay::relay;
 /// The address a command that uses ssoxy as its HTTP proxy gives the site (ADR 0013).
 const FORWARD: &str = "http://ssoxy.invalid";
 
-/// Bytes past a match that decide whether it ends there: `http://ssoxy.invalid.example` names
-/// another host, and so does `http%3A%2F%2Fssoxy.invalid%3A8080` (`%3A` is a `:`).
-const LOOKAHEAD: usize = 4;
-
 /// Every form of ssoxy's local origins that a command may print, each with the site's origin in the
 /// same form: as is, JSON-escaped (`http:\/\/`), and percent-encoded, as in `?redirect=`, with or
-/// without its `/` encoded. Nothing else changes: a URL that carries credentials
-/// (`http://ssoxy:<token>@127.0.0.1:<port>`, what {proxy} becomes) has them before the host and
-/// stays as it is, token included.
+/// without its `/` encoded. A match starts a word, after a byte that is no letter or digit. Nothing
+/// else changes: a URL that carries credentials (`http://ssoxy:<token>@127.0.0.1:<port>`, what
+/// {proxy} becomes) has them before the host and stays as it is, token included.
 pub(crate) struct Rewrite {
     needles: Vec<Needle>,
     /// The byte after `http` in each needle: `:`, `%`, or the `s` of `https`.
     next: Vec<u8>,
+    /// Matches in any ASCII case: the needles are lowercase.
+    fold: bool,
 }
 
 struct Needle {
@@ -53,18 +51,31 @@ impl Rewrite {
     /// ssoxy's local origins, `local` ({url}'s `http://127.0.0.1:<port>`) and [`FORWARD`]
     /// ({proxy}'s), to the site's.
     pub(crate) fn new(local: &str, site: &Url) -> Self {
-        Self::between(&[local, FORWARD], &site.origin().ascii_serialization())
+        Self::between(
+            &[local, FORWARD],
+            &site.origin().ascii_serialization(),
+            false,
+        )
     }
 
     /// The site's origin back to `back`, the address the command was given, in what an MCP host
-    /// sends a stdio server (`run --mcp`): a resource the server listed, or a link it handed out
-    /// that comes back in a tool's arguments, then reaches the site through ssoxy. Called with the
-    /// site's URL, the server would skip ssoxy and send the site the token as its credentials.
+    /// sends a stdio server: a resource the server listed, or a link it handed out that comes back
+    /// in a tool's arguments, then reaches the site through ssoxy. Called with the site's URL, the
+    /// server would skip ssoxy and send the site the token as its credentials. The host, or the
+    /// model behind it, may write the origin in another case, or with its default port.
     pub(crate) fn back(site: &Url, back: &str) -> Self {
-        Self::between(&[&site.origin().ascii_serialization()], back)
+        let origin = site.origin().ascii_serialization();
+        let mut origins = vec![origin.clone()];
+        if site.port().is_none()
+            && let Some(port) = site.port_or_known_default()
+        {
+            origins.push(format!("{origin}:{port}"));
+        }
+        let origins: Vec<_> = origins.iter().map(String::as_str).collect();
+        Self::between(&origins, back, true)
     }
 
-    fn between(origins: &[&str], to: &str) -> Self {
+    fn between(origins: &[&str], to: &str, fold: bool) -> Self {
         let mut needles = Vec::new();
         for from in origins {
             let host = !from
@@ -75,33 +86,54 @@ impl Rewrite {
             for set in [COMPONENT, PATH] {
                 let percent = |s: &str| utf8_percent_encode(s, set).to_string();
                 let (upper, upper_to) = (percent(from), percent(to));
-                // Hosts are lowercase already, so only the hex digits change case.
-                forms.push((upper.to_ascii_lowercase(), upper_to.to_ascii_lowercase()));
+                // Hosts are lowercase already, so only the hex digits change case. Folded, the
+                // first stays: uppercase, which RFC 3986 prefers.
+                let lower = (upper.to_ascii_lowercase(), upper_to.to_ascii_lowercase());
                 forms.push((upper, upper_to));
+                forms.push(lower);
             }
             for (from, to) in forms {
+                let from = match fold {
+                    true => from.to_ascii_lowercase(),
+                    false => from,
+                };
                 let (from, to) = (from.into_bytes(), to.into_bytes());
-                needles.push(Needle { from, to, host });
+                if !needles.iter().any(|n: &Needle| n.from == from) {
+                    needles.push(Needle { from, to, host });
+                }
             }
         }
         let mut next: Vec<u8> = needles.iter().map(|n| n.from[4]).collect();
         next.sort_unstable();
         next.dedup();
-        Self { needles, next }
+        Self {
+            needles,
+            next,
+            fold,
+        }
     }
 
-    /// Rewrites `data` into `out` and returns how much of it was read. Unless `end` says nothing
-    /// follows, what may be the start of a match is left unread, for the caller to pass again with
-    /// what comes next.
-    fn feed(&self, data: &[u8], end: bool, out: &mut Vec<u8>) -> usize {
+    /// Rewrites `data`, which follows the byte `before`, into `out`, and returns how much of it was
+    /// read. Unless `end` says nothing follows, what may be the start of a match is left unread,
+    /// for the caller to pass again with what comes next.
+    fn feed(&self, data: &[u8], before: u8, end: bool, out: &mut Vec<u8>) -> usize {
+        // What is matched; `data` is what is copied.
+        let hay = match self.fold {
+            true => Cow::Owned(data.to_ascii_lowercase()),
+            false => Cow::Borrowed(data),
+        };
+        let starts_a_word = |i: usize| match i {
+            0 => !before.is_ascii_alphanumeric(),
+            _ => !hay[i - 1].is_ascii_alphanumeric(),
+        };
         let mut copied = 0;
         let mut at = 0;
         let http = memchr::memmem::Finder::new(b"http");
-        'scan: while let Some(i) = http.find(&data[at..]).map(|i| at + i) {
-            let rest = &data[i..];
+        'scan: while let Some(i) = http.find(&hay[at..]).map(|i| at + i) {
+            let rest = &hay[i..];
             at = i + 1;
             // Most URLs in text go on from `http` other than every needle does.
-            if !rest.get(4).is_none_or(|b| self.next.contains(b)) {
+            if !rest.get(4).is_none_or(|b| self.next.contains(b)) || !starts_a_word(i) {
                 continue;
             }
             for n in &self.needles {
@@ -129,9 +161,12 @@ impl Rewrite {
                 }
             }
         }
-        // `h`, `ht` or `htt` at the very end waits for what comes next.
+        // `h`, `ht` or `htt` starting a word at the very end waits for what comes next.
         let tail = data.len().saturating_sub(3).max(at);
-        if !end && let Some(k) = (tail..data.len()).find(|&k| b"http".starts_with(&data[k..])) {
+        if !end
+            && let Some(k) =
+                (tail..data.len()).find(|&k| b"http".starts_with(&hay[k..]) && starts_a_word(k))
+        {
             out.extend_from_slice(&data[copied..k]);
             return k;
         }
@@ -141,23 +176,26 @@ impl Rewrite {
 }
 
 impl Needle {
-    /// Whether a match ends before `after`, or `None` until enough of it has come. It doesn't when
-    /// a digit continues the port, or when a letter, digit, `-` or `_` continues the host name, or
-    /// `.` or `:` (`%3A` encoded) followed by a letter or digit: another host, or a port given.
+    /// Whether a match ends before `after`, or `None` until the bytes that decide it have come. It
+    /// doesn't when a digit continues the port, or when a letter, digit, `-` or `_` continues the
+    /// host name, or `.` or `:` (`%3A` encoded) followed by a letter or digit: another host, or a
+    /// port given.
     fn ends(&self, after: &[u8], end: bool) -> Option<bool> {
-        if after.len() < LOOKAHEAD && !end {
-            return None;
-        }
         let word = |b: u8| b.is_ascii_alphanumeric();
-        let (first, second) = match after {
-            [b'%', b'3', b'A' | b'a', rest @ ..] => (Some(b':'), rest.first().copied()),
-            _ => (after.first().copied(), after.get(1).copied()),
+        let (first, rest) = match after {
+            [b'%', b'3', b'A' | b'a', rest @ ..] => (b':', rest),
+            [b'%'] | [b'%', b'3'] if !end => return None,
+            [first, rest @ ..] => (*first, rest),
+            [] => return end.then_some(true),
         };
-        Some(match (first, second) {
-            (None, _) => true,
-            (Some(b), _) if !self.host && b.is_ascii_digit() => false,
-            (Some(b), _) if self.host && (word(b) || b == b'-' || b == b'_') => false,
-            (Some(b'.' | b':'), Some(b)) => !word(b),
+        Some(match first {
+            b if !self.host && b.is_ascii_digit() => false,
+            b if self.host && (word(b) || b == b'-' || b == b'_') => false,
+            b'.' | b':' => match rest.first() {
+                Some(&b) => !word(b),
+                None if end => true,
+                None => return None,
+            },
             _ => true,
         })
     }
@@ -168,6 +206,8 @@ impl Needle {
 pub(crate) struct Stream<'a> {
     rewrite: &'a Rewrite,
     held: Vec<u8>,
+    /// The byte before `held`, or before what comes next.
+    last: u8,
 }
 
 impl<'a> Stream<'a> {
@@ -175,6 +215,7 @@ impl<'a> Stream<'a> {
         Self {
             rewrite,
             held: Vec::new(),
+            last: b'\n',
         }
     }
 
@@ -187,7 +228,10 @@ impl<'a> Stream<'a> {
             held.extend_from_slice(chunk);
             Cow::Owned(held)
         };
-        let read = self.rewrite.feed(&data, false, out);
+        let read = self.rewrite.feed(&data, self.last, false, out);
+        if read > 0 {
+            self.last = data[read - 1];
+        }
         self.held.extend_from_slice(&data[read..]);
     }
 
@@ -200,7 +244,10 @@ impl<'a> Stream<'a> {
     /// for a moment, so that a prompt is never kept from the user.
     pub(crate) fn flush(&mut self, out: &mut Vec<u8>) {
         let held = std::mem::take(&mut self.held);
-        self.rewrite.feed(&held, true, out);
+        self.rewrite.feed(&held, self.last, true, out);
+        if let Some(&last) = held.last() {
+            self.last = last;
+        }
     }
 }
 
@@ -381,6 +428,56 @@ mod tests {
         assert!(s.holding());
         s.flush(&mut out);
         assert_eq!(out, b"go to https://app.test");
+        // What follows a URL decides it at once, but for a `.` or `:` that may yet start a host
+        // name or a port.
+        for (written, shown) in [
+            ("http://127.0.0.1:5555\n", "https://app.test\n"),
+            ("http://127.0.0.1:5555/x\n", "https://app.test/x\n"),
+            ("http://127.0.0.1:5555 ", "https://app.test "),
+            ("http://127.0.0.1:55556", "http://127.0.0.1:55556"),
+            (
+                "http%3A%2F%2F127.0.0.1%3A5555%2F",
+                "https%3A%2F%2Fapp.test%2F",
+            ),
+        ] {
+            let mut out = Vec::new();
+            let mut s = Stream::new(&r);
+            s.push(written.as_bytes(), &mut out);
+            assert!(!s.holding(), "{written}");
+            assert_eq!(out, shown.as_bytes());
+        }
+        for undecided in [
+            "http://127.0.0.1:5555.",
+            "http://ssoxy.invalid:",
+            "http%3A%2F%2F127.0.0.1%3A5555%",
+        ] {
+            let mut s = Stream::new(&r);
+            s.push(undecided.as_bytes(), &mut Vec::new());
+            assert!(s.holding(), "{undecided}");
+        }
+        // An `h` that ends a word, such as an escape sequence's, starts no URL.
+        for written in ["\x1b[?25h", "on a path", "\x1b[?1049h\x1b[22;0;0t"] {
+            let mut out = Vec::new();
+            let mut s = Stream::new(&r);
+            s.push(written.as_bytes(), &mut out);
+            assert!(!s.holding(), "{written:?}");
+            assert_eq!(out, written.as_bytes());
+        }
+        let mut s = Stream::new(&r);
+        s.push(b"see h", &mut Vec::new());
+        assert!(s.holding());
+    }
+
+    /// A URL starts a word: after a letter or digit, `http` is part of another one, in any
+    /// chunks.
+    #[test]
+    fn rewrites_only_a_url_that_starts_a_word() {
+        let r = rewrite("https://app.test");
+        let input = "xhttp://127.0.0.1:5555/a 5http://ssoxy.invalid/b (http://127.0.0.1:5555/c";
+        let want = "xhttp://127.0.0.1:5555/a 5http://ssoxy.invalid/b (https://app.test/c";
+        for size in 1..=input.len() {
+            assert_eq!(streamed(&r, input, size), want, "chunks of {size}");
+        }
     }
 
     #[test]
@@ -407,7 +504,7 @@ mod tests {
         );
         let to_server = |line: &str| {
             let mut out = Vec::new();
-            back.feed(line.as_bytes(), true, &mut out);
+            back.feed(line.as_bytes(), b'\n', true, &mut out);
             String::from_utf8(out).unwrap()
         };
         for (sent, got) in [
@@ -424,6 +521,16 @@ mod tests {
                 "?next=https%3A%2F%2Fgrafana.example.org%2Fd and https://grafana.example.org\n",
                 "?next=http%3A%2F%2F127.0.0.1%3A5555%2Fd and http://127.0.0.1:5555\n",
             ),
+            // The same origin, as a host or a model may write it: in another case, with the
+            // default port.
+            (
+                "HTTPS://Grafana.Example.ORG/g/d/AbC https://grafana.example.org:443/g/x",
+                "http://127.0.0.1:5555/g/d/AbC http://127.0.0.1:5555/g/x",
+            ),
+            (
+                r#""Https:\/\/grafana.example.org:443\/x" HTTPS%3a%2f%2fGRAFANA.example.org%3A443%2F"#,
+                r#""http:\/\/127.0.0.1:5555\/x" http%3A%2F%2F127.0.0.1%3A5555%2F"#,
+            ),
         ] {
             assert_eq!(to_server(sent), got);
         }
@@ -431,7 +538,10 @@ mod tests {
             "https://other.example.org/d",
             "https://grafana.example.org.evil.test/d",
             "https://grafana.example.org:8443/d",
+            "https://grafana.example.org:4430/d",
+            "https://grafana.example.org:443.evil.test/d",
             "http://grafana.example.org/d",
+            "http://grafana.example.org:443/d",
             "grafana://dash/abc",
         ] {
             assert_eq!(to_server(same), same);
@@ -440,10 +550,19 @@ mod tests {
         let back = Rewrite::back(&Url::parse("http://jenkins.test:8080").unwrap(), FORWARD);
         let mut out = Vec::new();
         back.feed(
-            b"http://jenkins.test:8080/job/a http://jenkins.test:80801",
+            b"http://jenkins.test:8080/job/a http://jenkins.test:80801 HTTP://JENKINS.TEST:8080/b",
+            b'\n',
             true,
             &mut out,
         );
-        assert_eq!(out, b"http://ssoxy.invalid/job/a http://jenkins.test:80801");
+        assert_eq!(
+            out,
+            b"http://ssoxy.invalid/job/a http://jenkins.test:80801 http://ssoxy.invalid/b"
+        );
+        // And a site on port 80 may be written with it.
+        let back = Rewrite::back(&Url::parse("http://jenkins.test").unwrap(), FORWARD);
+        let mut out = Vec::new();
+        back.feed(b"http://jenkins.test:80/x", b'\n', true, &mut out);
+        assert_eq!(out, b"http://ssoxy.invalid/x");
     }
 }

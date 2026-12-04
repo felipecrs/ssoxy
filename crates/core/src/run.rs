@@ -27,16 +27,18 @@ const STOP_GRACE: Duration = Duration::from_millis(900);
 static WIDE_CODE: OnceLock<i32> = OnceLock::new();
 
 /// Set when the command died of a Ctrl-C in ssoxy's terminal; one that caught it and exited keeps
-/// its code. Unix only: on Windows every process on the console gets the Ctrl-C, the shell too, so
-/// no shell reads it from an exit status.
+/// its code. True when the Ctrl-C reached the command alone, on a terminal of its own, and still
+/// has to reach the rest of ssoxy's job, such as a script that runs ssoxy. Unix only: on Windows
+/// every process on the console gets the Ctrl-C, the shell too, so no shell reads it from an exit
+/// status.
 #[cfg(unix)]
-static INTERRUPTED: OnceLock<()> = OnceLock::new();
+static INTERRUPTED: OnceLock<bool> = OnceLock::new();
 
 /// A method binary's exit: the command's own code, or for an error the message on stderr and 70. The
 /// error's first line also goes to the desktop when notifications are on, since an MCP host hides
 /// stderr and the user would otherwise not learn why their server stopped. Either way it first lets
 /// the notifications still pending reach the desktop (see [`notify::flush`]). When the command died
-/// of a terminal's Ctrl-C ([`INTERRUPTED`]), ssoxy then dies of SIGINT itself.
+/// of a terminal's Ctrl-C ([`INTERRUPTED`]), ssoxy then dies of SIGINT itself, with its job.
 pub fn exit(result: Result<u8>) -> ExitCode {
     let code = match result {
         Ok(code) => code,
@@ -50,11 +52,14 @@ pub fn exit(result: Result<u8>) -> ExitCode {
     // A shell running ssoxy stops its script only if ssoxy dies of the SIGINT too; an exit status
     // tells it the command handled the Ctrl-C (bash's "wait and cooperative exit").
     #[cfg(unix)]
-    if INTERRUPTED.get().is_some() {
+    if let Some(&job) = INTERRUPTED.get() {
         // SAFETY: plain calls with no pointers. raise(3) delivers the signal to this thread before
         // it returns, and its default action ends the process.
         unsafe {
             libc::signal(libc::SIGINT, libc::SIG_DFL);
+            if job {
+                libc::kill(0, libc::SIGINT);
+            }
             libc::raise(libc::SIGINT);
         }
     }
@@ -264,12 +269,15 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     let mut shutdown = Shutdown::listen()?;
     let mut cmd = build_child(&args, &local_url, &secret);
     // What the command prints, logs or answers names the site, not ssoxy's local address.
-    let relay = rewrite::relay(&args, &local_url, &mut cmd);
+    let mut relay = rewrite::relay(&args, &local_url, &mut cmd);
+    #[cfg(unix)]
+    let own_terminal = relay.own_terminal();
     let spawned = cmd.spawn();
     // The command holds its ends of the relay's pipes now: without ssoxy's copies, the relay sees
     // them close when it exits.
     drop(cmd);
     let mut child = spawned.map_err(|e| spawn_error(&args.command[0], e))?;
+    relay.started(child.id());
     #[cfg(windows)]
     let job = kill_on_exit(&child);
 
@@ -280,15 +288,17 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     };
     // Whoever reads ssoxy's output may stop reading it and keep it open, as an MCP host that stops
     // its server can. A stop signal, before the command exited or after, leaves what the command
-    // last wrote STOP_GRACE to go out.
-    let mut finish = std::pin::pin!(relay.finish());
-    let signalled = stopped
-        || tokio::select! {
-            () = &mut finish => false,
-            _ = shutdown.recv() => true,
-        };
-    if signalled {
-        let _ = tokio::time::timeout(STOP_GRACE, finish).await;
+    // last wrote STOP_GRACE to go out. Either way the user's terminal is as it was after this.
+    {
+        let mut finish = std::pin::pin!(relay.finish());
+        let signalled = stopped
+            || tokio::select! {
+                () = &mut finish => false,
+                _ = shutdown.recv() => true,
+            };
+        if signalled {
+            let _ = tokio::time::timeout(STOP_GRACE, finish).await;
+        }
     }
     // The child exited on its own: on Windows ssoxy only ever waits for it (see `stop`).
     #[cfg(windows)]
@@ -298,7 +308,7 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     if std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGINT)
         && from_terminal(libc::SIGINT)
     {
-        let _ = INTERRUPTED.set(());
+        let _ = INTERRUPTED.set(own_terminal);
     }
     Ok(exit_code(status))
 }

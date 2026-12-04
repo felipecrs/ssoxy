@@ -47,12 +47,12 @@ would bypass the proxy.
 What the command prints names the site, not the proxy: in its stdout and stderr, ssoxy turns
 `http://127.0.0.1:<port>` and `http://ssoxy.invalid` into `https://app.example.org`, JSON-escaped
 and percent-encoded forms included, so a link that a CLI prints or an MCP server returns to an
-agent works outside the run. On Linux and macOS, a command that prints to your terminal still gets
-a terminal. A Windows console gets the command's output as it is. For a stdio MCP server that names
-its resources by the address ssoxy gave it, or returns links built from it, `--mcp` also maps the
-site's URLs in what the host sends back to that address. `--no-rewrite` turns the rewrite off, for
-output whose framing counts bytes, such as a language server's. See
-[ADR 0016](docs/adr/0016-show-the-sites-own-urls.md).
+agent works outside the run. On Linux and macOS, a command you run from your terminal gets a
+terminal of its own, as under `ssh -t`. A Windows console gets the command's output as it is. When
+an MCP host runs the command as a stdio server, ssoxy also maps the site's URLs in what the host
+sends back to the address the server was given, so its calls still go through ssoxy.
+`--no-rewrite` turns all this off, for messages that count their bytes, such as a language
+server's. See [ADR 0016](docs/adr/0016-show-the-sites-own-urls.md).
 
 The command has to send that token on every request, the way it would send an API token:
 as `Authorization: Bearer <token>`, as `Authorization: <scheme> <token>` with another

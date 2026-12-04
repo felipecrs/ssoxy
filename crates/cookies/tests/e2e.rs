@@ -902,22 +902,18 @@ fn keeps_the_order_of_stdout_and_stderr_on_one_pipe() {
     assert_eq!(lines, want);
 }
 
-/// With `--mcp`, a link the host got as the site's, passed back in a tool's arguments, reaches the
-/// server as ssoxy's: the server's call goes through ssoxy, not to the site with the token.
-#[test]
-fn mcp_gives_the_server_back_the_address_it_was_given() {
+/// The URL in a tool call that `first` is followed by, as the command got it, `http://` left out.
+fn tool_call_url_after(up: &common::FakeUpstream, first: &str) -> String {
     use std::io::Write;
-    let up = common::start();
-    // The command prints the message it got without `http://`, so the way back leaves it alone.
-    #[cfg(windows)]
-    let command = ["cmd", "/d", "/v:on", "/c", "set /p L=&echo !L:http://=!"];
-    #[cfg(unix)]
+    let me = std::env::current_exe().unwrap();
     let command = [
-        "sh",
-        "-c",
-        "read -r l; printf '%s\\n' \"$l\" | sed 's#http://##'",
+        me.to_str().unwrap(),
+        "--exact",
+        "prints_what_it_reads",
+        "--ignored",
+        "--nocapture",
     ];
-    let mut ssoxy = run_command_with(&up, &["--mcp"], &command)
+    let mut ssoxy = run_command(up, &command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -928,19 +924,78 @@ fn mcp_gives_the_server_back_the_address_it_was_given() {
         up.origin()
     );
     let mut stdin = ssoxy.stdin.take().unwrap();
-    writeln!(stdin, "{call}").unwrap();
+    writeln!(stdin, "{first}\n{call}").unwrap();
     drop(stdin);
     let out = ssoxy.wait_with_output().unwrap();
     assert!(out.status.success(), "stderr: {}", stderr(&out));
-    let got: serde_json::Value = serde_json::from_str(stdout(&out).trim())
-        .unwrap_or_else(|e| panic!("{e}: {}", stdout(&out)));
-    let uri = got["params"]["arguments"]["url"].as_str().unwrap();
-    let site = up.origin().replace("http://", "");
+    let got = stdout(&out);
+    let line = got
+        .lines()
+        .find(|l| l.contains("tools/call"))
+        .unwrap_or_else(|| panic!("no tool call in {got:?}"));
+    let got: serde_json::Value = serde_json::from_str(line).unwrap();
+    got["params"]["arguments"]["url"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// When what comes in on a pipe starts as an MCP host starts, a link the host got as the site's,
+/// passed back in a tool's arguments, reaches the server as ssoxy's: the server's call goes through
+/// ssoxy, not to the site with the token. Anything else passes as it is.
+#[test]
+fn an_mcp_server_gets_back_the_address_it_was_given() {
+    let up = common::start();
+    let site = format!("{}/x", up.origin().replace("http://", ""));
+    let initialize = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#;
+    let mapped = tool_call_url_after(&up, initialize);
     assert!(
-        uri.starts_with("127.0.0.1:") && uri.ends_with("/x"),
-        "{uri}"
+        mapped.starts_with("127.0.0.1:") && mapped.ends_with("/x"),
+        "{mapped}"
     );
-    assert_ne!(uri, format!("{site}/x"), "the server got the site's URL");
+    assert_ne!(mapped, site, "the server got the site's URL");
+    let ping = r#"{"jsonrpc":"2.0","id":0,"method":"ping"}"#;
+    assert_eq!(tool_call_url_after(&up, ping), site);
+}
+
+/// The command of `an_mcp_server_gets_back_the_address_it_was_given`: prints each line it reads,
+/// `http://` left out so that ssoxy's way out leaves it alone.
+#[test]
+#[ignore = "runs as the command of an_mcp_server_gets_back_the_address_it_was_given"]
+fn prints_what_it_reads() {
+    use std::io::BufRead;
+    // Set only under ssoxy.
+    if std::env::var_os("SSOXY_PROBE_URL").is_none() {
+        return;
+    }
+    for line in std::io::stdin().lock().lines() {
+        println!("{}", line.unwrap().replace("http://", ""));
+    }
+}
+
+/// With `--no-rewrite`, what the command prints keeps ssoxy's local URLs.
+#[test]
+fn no_rewrite_leaves_the_output_as_it_is() {
+    let up = common::start();
+    #[cfg(windows)]
+    let command = ["cmd", "/d", "/c", "echo {url}/a"];
+    #[cfg(unix)]
+    let command = ["sh", "-c", "echo {url}/a"];
+    let out = run_command_with(&up, &["--no-rewrite"], &command)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let got = stdout(&out);
+    let got = got.trim_end();
+    assert!(
+        got.starts_with("http://127.0.0.1:") && got.ends_with("/a"),
+        "{got}"
+    );
+    assert_ne!(
+        got,
+        format!("{}/a", up.origin()),
+        "ssoxy rewrote the output"
+    );
 }
 
 /// Something the command leaves running with its output open, as a CLI that starts a browser
@@ -1064,8 +1119,9 @@ fn prints_a_lot() {
     out.write_all(b"END\n").unwrap();
 }
 
-/// Ctrl-Z stops ssoxy with the command, once what the command wrote as it stopped, a full-screen
-/// program putting the terminal back, has reached the terminal.
+/// When only the command's output is on a terminal, Ctrl-Z stops ssoxy with the command, once what
+/// the command wrote as it stopped, a full-screen program putting the terminal back, has reached the
+/// terminal; and only once the command stopped.
 #[cfg(unix)]
 #[test]
 fn ctrl_z_lets_the_command_put_the_terminal_back_first() {
@@ -1102,17 +1158,23 @@ fn ctrl_z_lets_the_command_put_the_terminal_back_first() {
         shown.push_str(&String::from_utf8_lossy(&chunk));
     }
     let job = ssoxy.id() as libc::pid_t;
+    let stopped = || {
+        let mut status = 0;
+        // SAFETY: `status` is a valid int; WNOHANG returns at once.
+        let pid = unsafe { libc::waitpid(job, &mut status, libc::WUNTRACED | libc::WNOHANG) };
+        pid == job && libc::WIFSTOPPED(status)
+    };
+    // A stop signal to ssoxy alone, while the command runs on, doesn't stop ssoxy: it would stop
+    // relaying the output of a command that goes on writing.
+    // SAFETY: a plain call with no pointers.
+    unsafe { libc::kill(job, libc::SIGTSTP) };
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!stopped(), "ssoxy stopped while the command ran on");
     // What the terminal sends its foreground job on Ctrl-Z.
     // SAFETY: a plain call with no pointers.
     unsafe { libc::kill(-job, libc::SIGTSTP) };
     let since = Instant::now();
-    loop {
-        let mut status = 0;
-        // SAFETY: `status` is a valid int; WNOHANG returns at once.
-        let pid = unsafe { libc::waitpid(job, &mut status, libc::WUNTRACED | libc::WNOHANG) };
-        if pid == job && libc::WIFSTOPPED(status) {
-            break;
-        }
+    while !stopped() {
         assert!(
             since.elapsed() < Duration::from_secs(10),
             "ssoxy did not stop"
@@ -1151,6 +1213,293 @@ fn puts_the_terminal_back_and_stops() {
     unsafe { libc::signal(libc::SIGTSTP, stop as libc::sighandler_t) };
     println!("READY");
     std::thread::sleep(Duration::from_secs(30));
+}
+
+/// A terminal of the test's own, standing in for the user's: a process started on it leads a
+/// session with it as its controlling terminal, stdin, stdout and stderr, as a terminal emulator
+/// starts a shell.
+#[cfg(unix)]
+struct Terminal {
+    /// The emulator's end: what is typed goes in.
+    keys: std::fs::File,
+    /// The programs' end, kept for the terminal's modes.
+    programs: std::fs::File,
+    /// What it showed so far.
+    shown: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+#[cfg(unix)]
+impl Terminal {
+    fn new() -> Self {
+        use std::io::Read;
+        let (keys, programs) = new_terminal();
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let (mut screen, into) = (keys.try_clone().unwrap(), shown.clone());
+        // Read as an emulator would: on macOS a program can't exit until what it wrote was read.
+        std::thread::spawn(move || {
+            let mut chunk = [0; 4096];
+            while let Ok(n @ 1..) = screen.read(&mut chunk) {
+                let text = String::from_utf8_lossy(&chunk[..n]);
+                into.lock().unwrap().push_str(&text);
+            }
+        });
+        Self {
+            keys,
+            programs,
+            shown,
+        }
+    }
+
+    /// Starts `cmd` on it, leading a session.
+    fn start(&self, mut cmd: Command) -> Child {
+        use std::os::unix::process::CommandExt;
+        let end = || self.programs.try_clone().unwrap();
+        cmd.stdin(end()).stdout(end()).stderr(end());
+        // SAFETY: setsid and ioctl are async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        cmd.spawn().unwrap()
+    }
+
+    /// Waits up to 10 s for `want` to show; past that, kills `leader` and fails the test.
+    fn wait_for(&self, want: &str, leader: &mut Child) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.shown().contains(want) {
+            if Instant::now() > deadline {
+                let _ = leader.kill();
+                panic!("{want:?} did not show: {:?}", self.shown());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn shown(&self) -> String {
+        self.shown.lock().unwrap().clone()
+    }
+
+    fn type_keys(&mut self, keys: &[u8]) {
+        use std::io::Write;
+        self.keys.write_all(keys).unwrap();
+    }
+
+    fn resize(&self, rows: u16, cols: u16) {
+        use std::os::fd::AsRawFd;
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: `size` outlives the call that reads it.
+        assert_eq!(
+            unsafe { libc::ioctl(self.keys.as_raw_fd(), libc::TIOCSWINSZ, &size) },
+            0
+        );
+    }
+
+    /// Its input, output and local modes.
+    fn modes(&self) -> (libc::tcflag_t, libc::tcflag_t, libc::tcflag_t) {
+        use std::os::fd::AsRawFd;
+        let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: tcgetattr fills `t`, checked before it is read.
+        let t = unsafe {
+            assert_eq!(
+                libc::tcgetattr(self.programs.as_raw_fd(), t.as_mut_ptr()),
+                0
+            );
+            t.assume_init()
+        };
+        (t.c_iflag, t.c_oflag, t.c_lflag)
+    }
+}
+
+/// `cmd`, its environment aside, as a line of `sh`.
+#[cfg(unix)]
+fn shell_line(cmd: &Command) -> String {
+    std::iter::once(cmd.get_program())
+        .chain(cmd.get_args())
+        .map(|arg| format!("'{}'", arg.to_str().unwrap().replace('\'', r"'\''")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A shell with job control, as the user's, running `script` on `terminal`.
+#[cfg(unix)]
+fn job_control_shell(terminal: &Terminal, script: &str) -> Child {
+    let mut bash = Command::new("bash");
+    bash.args(["-m", "-c", script])
+        .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_ASK", "never");
+    terminal.start(bash)
+}
+
+/// A command run from a terminal gets one of its own, of the same size: what it sets there, such
+/// as `stty -echo -icanon` left behind, stays there, and the user's terminal is as it was once
+/// ssoxy exits.
+#[cfg(unix)]
+#[test]
+fn a_command_run_from_a_terminal_gets_one_of_its_own() {
+    let up = common::start();
+    let terminal = Terminal::new();
+    terminal.resize(33, 77);
+    let before = terminal.modes();
+    let script = r#"stty -echo -icanon; [ -t 0 ] && echo "own $(stty size) $SSOXY_PROBE_URL/a""#;
+    let mut ssoxy = terminal.start(run_command(&up, &["sh", "-c", script]));
+    terminal.wait_for(&format!("own 33 77 {}/a", up.origin()), &mut ssoxy);
+    let (status, _) = exits_within_10s(&mut ssoxy, "the command's exit");
+    assert!(status.success(), "{:?}", terminal.shown());
+    assert_eq!(terminal.modes(), before);
+}
+
+/// The command's terminal follows the user's size, and the command hears of it.
+#[cfg(unix)]
+#[test]
+fn a_terminal_of_its_own_follows_the_user_s_size() {
+    let up = common::start();
+    let terminal = Terminal::new();
+    let script =
+        r#"trap 'echo "size $(stty size)"' WINCH; echo READY; while :; do sleep 0.1; done"#;
+    let mut ssoxy = terminal.start(run_command(&up, &["sh", "-c", script]));
+    terminal.wait_for("READY", &mut ssoxy);
+    terminal.resize(50, 132);
+    terminal.wait_for("size 50 132", &mut ssoxy);
+    let _ = ssoxy.kill();
+    let _ = ssoxy.wait();
+}
+
+/// On a terminal of its own, Ctrl-Z stops the command, and ssoxy with it, the user's terminal put
+/// back for the shell; `fg` continues both; Ctrl-C ends the command and ssoxy dies of it, so the
+/// shell stops what it was running, with the terminal put back again.
+#[cfg(unix)]
+#[test]
+fn ctrl_z_fg_and_ctrl_c_on_a_terminal_of_its_own() {
+    let up = common::start();
+    let mut terminal = Terminal::new();
+    let before = terminal.modes();
+    let command = r#"trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#;
+    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    // A shell with job control stops a list only when its job dies of SIGINT, as without ssoxy.
+    let script = format!(
+        r#"before=$(stty -g); {ssoxy}; echo "STOPPED $?"; [ "$(stty -g)" = "$before" ] && echo "MODES BACK"; fg; echo "WENT ON $?""#
+    );
+    let mut shell = job_control_shell(&terminal, &script);
+    terminal.wait_for("READY", &mut shell);
+    terminal.type_keys(b"\x1a");
+    terminal.wait_for("STOPPED 148", &mut shell);
+    terminal.wait_for("MODES BACK", &mut shell);
+    terminal.wait_for("CONTINUED", &mut shell);
+    terminal.type_keys(b"\x03");
+    let (status, _) = exits_within_10s(&mut shell, "Ctrl-C");
+    assert!(!status.success());
+    assert!(
+        !terminal.shown().contains("WENT ON"),
+        "{:?}",
+        terminal.shown()
+    );
+    assert_eq!(terminal.modes(), before);
+}
+
+/// Ctrl-C on the command's own terminal reaches the command alone; ssoxy passes it on to its job, so
+/// that a script running ssoxy stops there, as it would without ssoxy.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_on_a_terminal_of_its_own_stops_the_script_that_runs_ssoxy() {
+    use std::os::unix::process::ExitStatusExt;
+    let up = common::start();
+    let mut terminal = Terminal::new();
+    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", "echo READY; sleep 30"]));
+    let mut sh = Command::new("sh");
+    sh.args(["-c", &format!("{ssoxy}; echo SCRIPT WENT ON")])
+        .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_ASK", "never");
+    let mut script = terminal.start(sh);
+    terminal.wait_for("READY", &mut script);
+    terminal.type_keys(b"\x03");
+    let (status, _) = exits_within_10s(&mut script, "Ctrl-C");
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGINT),
+        "{:?}",
+        terminal.shown()
+    );
+    assert!(!terminal.shown().contains("SCRIPT WENT ON"));
+}
+
+/// ssoxy in the background of a terminal, its output on it: under `stty tostop` the command's
+/// output still shows, and when ssoxy finds the terminal resized, as on a SIGCONT, it tells its own
+/// job, not the job in front.
+#[cfg(unix)]
+#[test]
+fn in_the_background_ssoxy_shows_the_output_and_leaves_the_job_in_front_alone() {
+    let up = common::start();
+    let terminal = Terminal::new();
+    let command = [
+        "sh",
+        "-c",
+        "echo STARTED; sleep 2; echo FROM THE BACKGROUND",
+    ];
+    let ssoxy = shell_line(&run_command_with(&up, &["--quiet"], &command));
+    let me = std::env::current_exe().unwrap();
+    let mut counter = Command::new(me);
+    counter.args(["--exact", "counts_sigwinch", "--ignored", "--nocapture"]);
+    let counter = shell_line(&counter);
+    let script = format!(
+        r#"stty tostop; {ssoxy} </dev/null & echo "IN THE BACKGROUND $!"; {counter}; wait"#
+    );
+    let mut bash = Command::new("bash");
+    bash.args(["-m", "-c", &script])
+        .env("SSOXY_NOTIFY", "never")
+        .env("SSOXY_ASK", "never")
+        .env("SSOXY_TEST_COUNT_SIGWINCH", "1");
+    let mut shell = terminal.start(bash);
+    // ssoxy follows the size once the command has started.
+    terminal.wait_for("STARTED", &mut shell);
+    terminal.wait_for("COUNTING", &mut shell);
+    let shown = terminal.shown();
+    let ssoxy: libc::pid_t = shown
+        .split("IN THE BACKGROUND ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no pid in {shown:?}"));
+    terminal.resize(50, 132);
+    // SAFETY: a plain call with no pointers.
+    unsafe { libc::kill(ssoxy, libc::SIGCONT) };
+    terminal.wait_for("FROM THE BACKGROUND", &mut shell);
+    terminal.wait_for("SIGWINCH ", &mut shell);
+    let _ = shell.wait();
+    assert!(
+        terminal.shown().contains("SIGWINCH 1\r"),
+        "{:?}",
+        terminal.shown()
+    );
+}
+
+/// The job in front of `in_the_background_ssoxy_shows_the_output_and_leaves_the_job_in_front_alone`:
+/// counts the SIGWINCHes it gets in 3 s.
+#[cfg(unix)]
+#[test]
+#[ignore = "runs in front of in_the_background_ssoxy_shows_the_output_and_leaves_the_job_in_front_alone"]
+fn counts_sigwinch() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn count(_: libc::c_int) {
+        COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+    if std::env::var_os("SSOXY_TEST_COUNT_SIGWINCH").is_none() {
+        return;
+    }
+    let count = count as extern "C" fn(libc::c_int);
+    // SAFETY: the handler only adds to an atomic.
+    unsafe { libc::signal(libc::SIGWINCH, count as libc::sighandler_t) };
+    println!("COUNTING");
+    std::thread::sleep(Duration::from_secs(3));
+    println!("SIGWINCH {}", COUNT.load(Ordering::Relaxed));
 }
 
 /// A process the command left running that writes all the time doesn't keep ssoxy either, with a

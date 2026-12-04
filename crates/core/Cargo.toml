@@ -51,10 +51,11 @@ flate2 = "1.1.11"
 # feature (tokio for I/O instead of zbus's default async-io stack; its blocking calls run on a small
 # current-thread runtime of its own). macOS runs osascript and needs no crate. On Windows the
 # Win32 features also give the child a kill-on-close job object (src/run.rs), find Program Files
-# and start the browser through Explorer (src/browser.rs), and show the dialogs in src/ask.rs
-# through Common Controls 6's TaskDialogIndirect, loaded at run time.
+# and start the browser through Explorer (src/browser.rs), show the dialogs in src/ask.rs
+# through Common Controls 6's TaskDialogIndirect, loaded at run time, and tell a pipe on stdin
+# (src/rewrite/relay.rs).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.101.0", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Security", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101.0", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.101.0"
 
 # The macOS system proxy settings (src/sysproxy.rs), read as reqwest's `system-proxy` reads them.
@@ -69,8 +70,9 @@ hyper-util = { version = "0.1.21", features = ["client-proxy"] }
 
 # Passing a SIGTERM or SIGINT on to the child and telling a terminal's Ctrl-C (tcgetpgrp,
 # tcgetattr) from a `kill -INT` (src/run.rs); on Linux, ending the child and dialogs with ssoxy
-# (PR_SET_PDEATHSIG, src/run.rs and src/ask.rs); the pseudo-terminal for a command that prints to a
-# terminal, with its modes, size and Ctrl-Z kept in step with the real one (src/rewrite/relay.rs).
+# (PR_SET_PDEATHSIG, src/run.rs and src/ask.rs); the pseudo-terminals for a command run from a
+# terminal or printing to one, with the raw mode, size, job control and session leader that takes
+# (src/rewrite/relay.rs).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
