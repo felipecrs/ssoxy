@@ -46,13 +46,15 @@ point its own domain at `127.0.0.1` (DNS rebinding).
   anywhere, so ssoxy rejects it. A request to ssoxy as a proxy for another host needs the token
   and never gets the session.
 - At ssoxy's own names, `{url}` and `http://ssoxy.invalid`, ssoxy rejects any request that carries
-  an `Origin` or `Sec-Fetch-Site` header. Browsers send these on cross-origin requests and on most
-  same-origin ones; a command usually sends neither, though a tool that imitates a browser may, and
-  then gets `403` there. Inside the tunnel to the site, those headers decide instead (see
-  [HTTPS through the proxy](#https-through-the-proxy)), and an `http://` request through `{proxy}`
-  to any other host, or to the site's own `http://` URL, goes out as it came, without the session.
-  As the command's HTTP proxy, it also rejects a `Referer` from anywhere but `ssoxy.invalid` or the
-  site: a browser sends no `Origin` on a `GET` without CORS, and no `Sec-Fetch-*` to `http://`.
+  an `Origin` or `Sec-Fetch-Site` header, except on `mcp`'s own sign-in page at
+  `{url}/.ssoxy/sign-in`, which has its own checks (see [`serve`](#serve)). Browsers send these on
+  cross-origin requests and on most same-origin ones; a command usually sends neither, though a tool
+  that imitates a browser may, and then gets `403` there. Inside the tunnel to the site, those
+  headers decide instead (see [HTTPS through the proxy](#https-through-the-proxy)), and an `http://`
+  request through `{proxy}` to any other host, or to the site's own `http://` URL, goes out as it
+  came, without the session, except to a loopback or private address, which ssoxy refuses. As the
+  command's HTTP proxy, it also rejects a `Referer` from anywhere but `ssoxy.invalid` or the site: a
+  browser sends no `Origin` on a `GET` without CORS, and no `Sec-Fetch-*` to `http://`.
 - That leaves a page in a browser that uses `{proxy}` and sends no `Referer`: the browser answers
   ssoxy's `407` with the token it holds, so the page's `http://ssoxy.invalid` request gets the
   session. Another site's page still can't make ssoxy open or notify anything, since a request there
@@ -244,10 +246,12 @@ but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
   on every refused write.
 
 The tokens go only to the site that issued them, and the command never sees them. This gives the
-command nothing new: it could fetch the same crumb through the proxy itself, as mcp-jenkins does.
-A web page still cannot make the proxy write for it: outside the tunnel, the checks above refuse
-its requests before anything reaches the site, and inside it, another site's write goes without
-the session and without tokens.
+command nothing new: it could fetch the same crumb through the proxy itself, as mcp-jenkins does. A
+web page still cannot make the proxy write for it with the session: at `{url}` and
+`http://ssoxy.invalid`, the checks above refuse its requests; a request that a browser using
+`{proxy}` sends to the site's own `http://` URL or another host may reach it, but without the
+session and without tokens; and inside the tunnel, another site's write goes without the session and
+without tokens.
 
 ### Leaking cookie values
 
