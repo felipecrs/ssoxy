@@ -5,6 +5,8 @@
 //! executable and user data directory, the running endpoint, and the enterprise policy check.
 mod browser;
 pub use browser::*;
+#[cfg(feature = "mux")]
+pub mod mux;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -274,7 +276,7 @@ impl Drop for Browser {
 /// Gives the browser `child_in` as fd 3 and `child_out` as fd 4, where `--remote-debugging-pipe`
 /// expects them (components/devtools/devtools_pipe/devtools_pipe.h).
 #[cfg(unix)]
-fn pass_pipes(
+pub(crate) fn pass_pipes(
     cmd: &mut Command,
     child_in: &std::io::PipeReader,
     child_out: &std::io::PipeWriter,
@@ -301,7 +303,7 @@ fn pass_pipes(
 /// Windows has no fd 3 and 4 to inherit, so the browser takes the pipe handle values in
 /// `--remote-debugging-io-pipes=<read>,<write>` (content/browser/devtools/devtools_agent_host_impl.cc).
 #[cfg(windows)]
-fn pass_pipes(
+pub(crate) fn pass_pipes(
     cmd: &mut Command,
     child_in: &std::io::PipeReader,
     child_out: &std::io::PipeWriter,

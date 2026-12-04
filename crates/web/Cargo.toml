@@ -1,0 +1,42 @@
+[package]
+name = "ssoxy-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ssoxy web tools for agents: web search, pages as Markdown, product and cashback search, all loaded by your own browser"
+categories = ["command-line-utilities", "web-programming"]
+keywords = ["mcp", "search", "scraping", "browser", "markdown"]
+
+[lib]
+name = "ssoxy_web"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ssoxy-web"
+path = "src/main.rs"
+
+[dependencies]
+ssoxy-core = { path = "../core" }
+ssoxy-cdp = { path = "../cdp", features = ["mux"] }
+# The dedicated profile and its `login`, shared with `ssoxy-devtools --devtools dedicated`.
+ssoxy-devtools = { path = "../devtools" }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std"] }
+url = "2.5.9"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# The official MCP SDK: the stdio server, tool routing, and each tool's input and output schemas.
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
+schemars = "1.2.3"
+# CSS selectors over the rendered page, for the per-site extractors; dom_smoothie's own DOM.
+dom_query = "0.30.0"
+# Readability.js's main-content extraction, ported.
+dom_smoothie = "0.20.0"
+# HTML to Markdown, on Turndown's rules.
+htmd = "0.7.0"
+# Decodes the target of Bing's click-tracking links.
+base64 = "0.23.1"
+# Reads where Google's result links lead from their redirect, which needs no session.
+reqwest = { version = "0.13.5", default-features = false }

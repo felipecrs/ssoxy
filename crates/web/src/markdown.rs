@@ -1,0 +1,204 @@
+//! A rendered page as Markdown: its main content when it reads like an article, else the whole
+//! page without navigation, scripts and forms.
+//!
+//! Readability-style extraction alone loses listings, profiles and search results (many short,
+//! link-heavy blocks), so its answer is kept only when the page reads like an article and the
+//! extract holds a fair share of the page's text: the "gated" method of
+//! <https://gist.github.com/sharmis-tp/d3eadf997be2d29f0d85f8f739c96109>, 86% content recall on
+//! its 15-page set against 73% for dom_smoothie alone.
+use dom_query::Document;
+use url::Url;
+
+/// What [`convert`] keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Extract {
+    /// The main content when the page reads like an article, else the whole page.
+    #[default]
+    Auto,
+    /// The whole page, without navigation, scripts and forms.
+    Page,
+}
+
+pub struct Doc {
+    pub title: String,
+    pub markdown: String,
+}
+
+/// Elements that never carry content for a reader, dropped before anything else.
+const NOISE: &str = "script, style, noscript, template, svg, canvas, iframe, link, meta, img, \
+                     picture, video, audio, source, object, embed";
+/// Page furniture, dropped from the whole-page fallback.
+const FURNITURE: &str = "nav, header, footer, aside, form, button, dialog, [role=navigation], \
+                         [role=banner], [role=contentinfo], [aria-hidden=true]";
+
+/// The extract must hold this much of the cleaned page's text, and at least [`MIN_ARTICLE`]
+/// characters, or the cleaned page is the answer.
+const SHARE: f64 = 0.25;
+const MIN_ARTICLE: usize = 500;
+
+pub fn convert(html: &str, url: &Url, extract: Extract) -> Doc {
+    let doc = Document::from(html);
+    let title = doc.select("title").text().trim().to_owned();
+    doc.select(NOISE).remove();
+    absolutize(&doc, url);
+    let article = (extract == Extract::Auto)
+        .then(|| article(&doc, url))
+        .flatten();
+    doc.select(FURNITURE).remove();
+    let page_html = doc.select("body").html().to_string();
+    let page_text_len = doc.select("body").text().trim().chars().count();
+    let html = match article {
+        Some((html, len)) if len >= MIN_ARTICLE && len as f64 >= SHARE * page_text_len as f64 => {
+            html
+        }
+        _ => page_html,
+    };
+    Doc {
+        title,
+        markdown: to_markdown(&html),
+    }
+}
+
+/// The readability extract's HTML and text length, when the page reads like an article.
+fn article(doc: &Document, url: &Url) -> Option<(String, usize)> {
+    let r = dom_smoothie::Readability::with_document(doc.clone(), Some(url.as_str()), None).ok()?;
+    if !r.is_probably_readable() {
+        return None;
+    }
+    let mut r = r;
+    let a = r.parse().ok()?;
+    Some((a.content.to_string(), a.text_content.trim().chars().count()))
+}
+
+/// Links in the Markdown must work out of context, so each `href` becomes absolute; links that
+/// only run script go.
+fn absolutize(doc: &Document, url: &Url) {
+    for a in doc.select("a[href]").nodes() {
+        let href = a.attr("href").unwrap_or_default();
+        match url.join(&href) {
+            Ok(u) if matches!(u.scheme(), "http" | "https") => a.set_attr("href", u.as_str()),
+            _ => a.remove_attr("href"),
+        }
+    }
+}
+
+fn to_markdown(html: &str) -> String {
+    let md = htmd::HtmlToMarkdown::builder()
+        .scripting_enabled(true)
+        .build()
+        .convert(html)
+        .unwrap_or_default();
+    tidy(&md)
+}
+
+/// At most one blank line in a row, and no trailing spaces.
+fn tidy(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut blank = 0;
+    for line in md.lines().map(str::trim_end) {
+        blank = if line.is_empty() { blank + 1 } else { 0 };
+        if blank < 2 {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// The part of `text` from character `start`, at most `max` characters long, cut at a line end
+/// when one is near, and where the next part starts.
+pub fn window(text: &str, start: usize, max: usize) -> (&str, Option<usize>) {
+    let begin = byte_at(text, start);
+    let rest = &text[begin..];
+    let end = byte_at(rest, max);
+    if end == rest.len() {
+        return (rest, None);
+    }
+    // Back up to a line end in the last fifth, so a part rarely stops mid-sentence.
+    let cut = rest[..end]
+        .rfind('\n')
+        .filter(|&i| i > end - end / 5)
+        .map_or(end, |i| i + 1);
+    let part = &rest[..cut];
+    (part, Some(start + part.chars().count()))
+}
+
+fn byte_at(s: &str, chars: usize) -> usize {
+    s.char_indices().nth(chars).map_or(s.len(), |(i, _)| i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url() -> Url {
+        Url::parse("https://blog.test/posts/a").unwrap()
+    }
+
+    #[test]
+    fn keeps_an_article_and_drops_the_furniture() {
+        let para = "Rust is a language that empowers everyone to build reliable and efficient \
+                    software, with memory safety and no garbage collector. ";
+        let html = format!(
+            "<html><head><title>A post</title><script>var x=1</script></head><body>\
+             <nav><a href='/'>Home</a> <a href='/about'>About</a></nav>\
+             <article><h1>A post</h1><p>{}</p><p>{}</p><p>See <a href='../b'>the next post</a>.</p></article>\
+             <footer>Copyright</footer></body></html>",
+            para.repeat(4),
+            para.repeat(4)
+        );
+        let doc = convert(&html, &url(), Extract::Auto);
+        assert_eq!(doc.title, "A post");
+        assert!(doc.markdown.contains("Rust is a language"));
+        assert!(doc.markdown.contains("[the next post](https://blog.test/b)"));
+        assert!(!doc.markdown.contains("var x"));
+        assert!(!doc.markdown.contains("Copyright"));
+        assert!(!doc.markdown.contains("About"));
+    }
+
+    #[test]
+    fn a_listing_keeps_every_item() {
+        let items: String = (1..=30)
+            .map(|i| format!("<li><a href='/item/{i}'>Item {i}</a> R$ {i},90</li>"))
+            .collect();
+        let html = format!("<html><body><nav>Menu</nav><ul>{items}</ul></body></html>");
+        let doc = convert(&html, &url(), Extract::Auto);
+        for i in [1, 15, 30] {
+            assert!(
+                doc.markdown
+                    .contains(&format!("[Item {i}](https://blog.test/item/{i})")),
+                "{}",
+                doc.markdown
+            );
+        }
+        assert!(!doc.markdown.contains("Menu"));
+    }
+
+    #[test]
+    fn drops_script_links() {
+        let doc = convert(
+            "<body><a href='javascript:void(0)'>Click</a> text</body>",
+            &url(),
+            Extract::Page,
+        );
+        assert_eq!(doc.markdown, "Click text");
+    }
+
+    #[test]
+    fn windows_cover_the_text_once() {
+        let text = "ab\ncd\néf\ngh\n".repeat(50);
+        let (mut start, mut joined) = (0, String::new());
+        loop {
+            let (part, next) = window(&text, start, 37);
+            assert!(part.chars().count() <= 37);
+            joined.push_str(part);
+            match next {
+                Some(n) => start = n,
+                None => break,
+            }
+        }
+        assert_eq!(joined, text);
+        assert_eq!(window(&text, 10_000, 5), ("", None));
+    }
+}
