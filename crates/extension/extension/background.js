@@ -90,15 +90,16 @@ const KEEP_MS = 6 * 60 * 1000;
 // The most screens a read scrolls.
 const SCROLLS = 10;
 // The longest a script in the page may take. One in a frozen tab never settles
-// (https://github.com/w3c/webextensions/issues/527): Energy Saver, or a group the user collapsed.
-// Scripts run at once, not when the page is idle, so a page still loading answers as it is, and
-// only a frozen or blocked tab runs out of time.
+// (https://github.com/w3c/webextensions/issues/527): a tab in a group the user collapsed, or a
+// kept tab Energy Saver froze after five minutes hidden. Scripts run at once, not when the page
+// is idle, so a page still loading answers as it is, and only a frozen or busy tab runs out of
+// time.
 const RUN_MS = 10000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function run(tabId, func, args = [], ms = RUN_MS) {
   let timer;
   const timeout = new Promise((_, no) => {
-    const late = Object.assign(new Error("the tab stopped answering (frozen?)"), { late: true });
+    const late = Object.assign(new Error("the tab didn't answer in time (frozen or busy)"), { late: true });
     timer = setTimeout(() => no(late), ms);
   });
   const ran = chrome.scripting.executeScript({ target: { tabId }, func, args, injectImmediately: true });
@@ -265,18 +266,22 @@ async function keptTab(read) {
 // `watch` saw leave the scope is closed and not read: {url, escaped}.
 async function read_(tabId, read, wait, watch) {
   const escaped = () => watch.escaped && { ...watch.escaped, escaped: true };
+  // Settling takes up to LOAD_MS; the scrolls and the snapshot then share one RUN_MS, so a busy
+  // page fails the read within the host's own wait.
+  const end = Date.now() + (wait ? LOAD_MS : 0) + RUN_MS;
+  const left = () => Math.max(end - Date.now(), 1000);
   try {
     if (wait) {
-      await settle(tabId, read.ready ?? null, read.stop ?? [], watch);
+      await settle(tabId, read.ready ?? null, read.stop ?? [], watch, end - RUN_MS);
       const scrolls = Math.min(Number(read.scroll) || 0, SCROLLS);
-      for (let i = 0; i < scrolls && !watch.escaped; i++) {
-        await run(tabId, () => window.scrollBy(0, innerHeight * 2));
+      for (let i = 0; i < scrolls && !watch.escaped && Date.now() < end - 1000; i++) {
+        await run(tabId, () => window.scrollBy(0, innerHeight * 2), [], left());
         await sleep(600);
       }
     }
     watch.look(await chrome.tabs.get(tabId));
     if (watch.escaped) return escaped();
-    const page = await run(tabId, snapshot, [read.linked ?? null]);
+    const page = await run(tabId, snapshot, [read.linked ?? null], left());
     // The tab may have left the scope while the snapshot ran: the guard closed it then, and the
     // snapshot shows the page from before.
     watch.look(await chrome.tabs.get(tabId));
@@ -316,10 +321,10 @@ function atStop(stop, path) {
   });
 }
 
-// Waits until `ready` matches, or the loaded page's text stops changing, as ssoxy-webtools does.
-// A page at one of the `stop` paths (a captcha, a sign-in) never shows the content: read it at once.
-async function settle(tabId, ready, stop, watch) {
-  const deadline = Date.now() + LOAD_MS;
+// Waits until `ready` matches, or the loaded page's text stops changing, as ssoxy-webtools does,
+// until `deadline`. A page at one of the `stop` paths (a captcha, a sign-in) never shows the
+// content: read it at once.
+async function settle(tabId, ready, stop, watch, deadline) {
   let last = null;
   let stable = 0;
   while (Date.now() < deadline) {
@@ -331,7 +336,7 @@ async function settle(tabId, ready, stop, watch) {
       // At least a second, so a live page near the deadline still answers.
       p = await run(tabId, probe, [ready, stop], Math.max(deadline - Date.now(), 1000));
     } catch (e) {
-      // A frozen tab fails the read at LOAD_MS; a busy one is read once it answers.
+      // A frozen tab fails the read at the deadline; a busy one may still answer the snapshot.
       if (e.late && (await chrome.tabs.get(tabId)).frozen) throw e;
       continue; // a navigation in flight, or a busy page
     }
@@ -354,7 +359,8 @@ function probe(ready, stop) {
     }),
     complete: document.readyState === "complete",
     len: document.body?.innerText.length ?? 0,
-    ready: !!ready && !!document.querySelector(ready),
+    // Only once the page is parsed: while it streams in, `ready` can match its first result.
+    ready: !!ready && document.readyState !== "loading" && !!document.querySelector(ready),
     html: document.contentType.includes("html"),
   };
 }
