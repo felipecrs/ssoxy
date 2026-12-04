@@ -128,9 +128,10 @@ these URLs. A `"browser": "user"` site's page that loads isolated (a redirect, a
 `session_paths`) goes to the user's browser over DevTools in such a context, else to ssoxy's
 profile with a notice in the answer; its hint says the page is isolated on purpose, so the agent
 doesn't ask for `webtools.allow`. Every load goes through one function that also refuses anything
-but http and https. A `session` or `webtools.allow` pattern that names a public suffix
-(`*.com.br`, from the compiled-in Public Suffix List), ends in a dot (`*.com.br.`, which would let
-`evil.com.br.` in) or has capitals (which never match) is an error.
+but http and https. A `session` or `webtools.allow` pattern that puts a wildcard on a public
+suffix (`*.com.br`, from the compiled-in Public Suffix List) or an IP address, ends in a dot
+(`*.com.br.`, which would let `evil.com.br.` in) or isn't written as a URL writes the host
+(capitals, which never match) is an error.
 
 A tab with the session stays on those hosts. Over DevTools, `Fetch.enable` pauses every main-frame
 document request, redirects and script navigations included, and one outside the hosts fails

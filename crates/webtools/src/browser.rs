@@ -129,6 +129,13 @@ pub fn check_pattern(p: &str) -> Result<()> {
     };
     // `*` belongs only at the start, and every label holds something.
     let labels_ok = |d: &str| !d.contains('*') && !d.split('.').any(str::is_empty);
+    if let Some((host, port)) = p.rsplit_once(':')
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && check_pattern(host).is_ok()
+    {
+        bail!("{p:?} has a port: drop it, as in `{host}`");
+    }
     if let Some(rest) = p.strip_prefix("*.") {
         let Ok(host) = url::Host::parse(rest) else {
             return Err(not_host());
@@ -155,18 +162,8 @@ pub fn check_pattern(p: &str) -> Result<()> {
             bail!("{p:?} is not a host: write `{wildcard}` for the domain and its subdomains");
         }
     }
-    let host = match url::Host::parse(p) {
-        Ok(host) => host,
-        Err(_) => {
-            if let Some((host, port)) = p.rsplit_once(':')
-                && !port.is_empty()
-                && port.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(host) = url::Host::parse(host)
-            {
-                bail!("{p:?} has a port: drop it, as in `{host}`");
-            }
-            return Err(not_host());
-        }
+    let Ok(host) = url::Host::parse(p) else {
+        return Err(not_host());
     };
     if let url::Host::Domain(domain) = &host
         && !labels_ok(domain)
@@ -909,7 +906,9 @@ fn cookie_param(c: &Cookie, host: &str) -> Option<Value> {
         true => host == domain || host.ends_with(&format!(".{domain}")),
         false => host == domain,
     };
-    if !applies || !domain.contains('.') {
+    // A domain cookie on a single label would reach every such host; a host-only one is set by
+    // URL (`localhost`, `wiki`, `127.0.0.1`, `[::1]`, as Chrome stores them) and can't widen.
+    if !applies || (c.domain.starts_with('.') && !domain.contains('.')) {
         return None;
     }
     let mut p = json!({
@@ -1324,7 +1323,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn cookie(domain: &str) -> Cookie {
@@ -1338,6 +1337,19 @@ mod tests {
             expires: None,
             partition_key: None,
         }
+    }
+
+    /// Holds no control character and no format character (Cf: bidi overrides, zero-width
+    /// joiners and the like), which a terminal would act on or reorder.
+    pub(crate) fn shown_safely(text: &str) -> bool {
+        !text.chars().any(|c| {
+            c.is_control()
+                || matches!(c,
+                    '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+                    | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
+                    | '\u{fff9}'..='\u{fffb}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
+        })
     }
 
     #[test]
@@ -1391,6 +1403,15 @@ mod tests {
             ("*.0.0.1", "wildcard on an IP address"),
             ("*.Example.com", "write `*.example.com`"),
             (".corp.example.com", "write `*.corp.example.com`"),
+            ("*.example.com:443", "drop it, as in `*.example.com`"),
+            ("[::1]:8080", "drop it, as in `[::1]`"),
+            ("a..b.com:80", "is not a host (`"),
+            ("x.com.:80", "is not a host (`"),
+            (".example.com:443", "is not a host (`"),
+            ("*:80", "is not a host (`"),
+            ("www.t\u{202e}x.example", "is not a host (`"),
+            // The parser drops a soft hyphen: the entry shows only escaped.
+            ("ex\u{ad}ample.com", "write `example.com`"),
             (".com.br", "is not a host (`"),
             (".", "is not a host (`"),
             ("*", "is not a host (`"),
@@ -1411,7 +1432,12 @@ mod tests {
         ] {
             let e = format!("{:#}", check_pattern(bad).unwrap_err());
             assert!(e.contains(says), "{bad:?}: {e}");
-            assert!(!e.chars().any(char::is_control), "{bad:?}: {e}");
+            assert!(shown_safely(&e), "{bad:?}: {e}");
+            // What it suggests passes.
+            if let Some((_, rest)) = e.split_once("write `").or(e.split_once("as in `")) {
+                let suggested = rest.split('`').next().unwrap();
+                check_pattern(suggested).unwrap();
+            }
         }
     }
 
@@ -1457,5 +1483,11 @@ mod tests {
         assert!(cookie_param(&cookie(".other.test"), "www.shop.test").is_none());
         assert!(cookie_param(&cookie("shop.test"), "www.shop.test").is_none());
         assert!(cookie_param(&cookie(".test"), "www.shop.test").is_none());
+        // Single-label and IP hosts: host-only cookies, never a domain cookie on one label.
+        for host in ["localhost", "wiki", "127.0.0.1", "[::1]"] {
+            let p = cookie_param(&cookie(host), host).unwrap();
+            assert_eq!(p["url"], format!("https://{host}/"));
+        }
+        assert!(cookie_param(&cookie(".localhost"), "localhost").is_none());
     }
 }

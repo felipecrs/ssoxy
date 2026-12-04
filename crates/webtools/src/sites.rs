@@ -503,9 +503,14 @@ impl Sites {
             .unwrap_or_default();
         marks.check_marks()?;
         for s in &sites {
-            // Checked first: the errors below name the site by it.
-            if s.id.chars().any(char::is_control) {
-                bail!("a site's `id` has a control character: {:?}", s.id);
+            // Checked first: the errors below name the site by it, and it names files.
+            let id_char =
+                |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(c);
+            if s.id.is_empty() || !s.id.chars().all(id_char) {
+                bail!(
+                    "a site's `id` is lowercase ASCII letters, digits, `_` and `-`, not {:?}",
+                    s.id
+                );
             }
             s.check().with_context(|| format!("site `{}`", s.id))?;
         }
@@ -1408,7 +1413,7 @@ mod tests {
             format!(r#""session": [".t.example{erase}"]"#),
         ] {
             let e = format!("{:#}", with(&field).err().unwrap());
-            assert!(!e.chars().any(char::is_control), "{field}: {e}");
+            assert!(crate::browser::tests::shown_safely(&e), "{field}: {e}");
         }
         let named = |id: &str, name: &str| {
             Sites::parse(&format!(
@@ -1416,13 +1421,28 @@ mod tests {
                     "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#
             ))
         };
-        for (id, name) in [
-            (format!("t{erase}"), "T".into()),
-            ("t".into(), format!("T{erase}")),
+        for (id, name, says) in [
+            (
+                format!("t{erase}"),
+                "T".to_owned(),
+                "a site's `id` is lowercase",
+            ),
+            (
+                r"t\u202egnp.exe".into(),
+                "T".into(),
+                "a site's `id` is lowercase",
+            ),
+            ("Bing".into(), "T".into(), "a site's `id` is lowercase"),
+            ("".into(), "T".into(), "a site's `id` is lowercase"),
+            (
+                "t".into(),
+                format!("T{erase}"),
+                "`name` has a control character",
+            ),
         ] {
             let e = format!("{:#}", named(&id, &name).err().unwrap());
-            assert!(e.contains("control character"), "{e}");
-            assert!(!e.chars().any(char::is_control), "{e}");
+            assert!(e.contains(says), "{e}");
+            assert!(crate::browser::tests::shown_safely(&e), "{e}");
         }
         // Slashes alone are the whole site.
         for root in [r#""session_paths": ["/"]"#, r#""redirects": ["//"]"#] {
