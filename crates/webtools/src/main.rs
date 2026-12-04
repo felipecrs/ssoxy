@@ -560,22 +560,24 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
                 false => format!("{host}, only under {}", paths.join(", ")),
             })
             .collect();
-        eprintln!(
-            "{source} loads these hosts with your signed-in session, in your browser or with \
-             cookies copied from it. Its lists load them without asking you, and what a list \
-             picks from a page goes back to your agent. In ssoxy's own browser profile, your \
-             cookies for them are copied there first:\n  {}",
-            hosts.join("\n  ")
-        );
+        if !hosts.is_empty() {
+            eprintln!(
+                "{source} loads these hosts with your signed-in session, in your browser or \
+                 with cookies copied from it:\n  {}",
+                hosts.join("\n  ")
+            );
+        }
         let mut acts: Vec<String> = sites.action_hosts().collect();
         acts.sort();
         acts.dedup();
         if !acts.is_empty() {
             eprintln!(
                 "Its actions act for you on these hosts, with your session, each run once you \
-                 confirm it. They aren't built in to ssoxy, so nobody reviewed them: an action \
-                 can click any button on these hosts, including ones that pay with a saved \
-                 card:\n  {}",
+                 confirm it. Their lists load them without asking you, and what a list picks \
+                 from a page goes back to your agent; in ssoxy's own browser profile, your \
+                 cookies for them are copied there first. The actions aren't built in to ssoxy, \
+                 so nobody reviewed them: one can click any button on these hosts, including \
+                 ones that pay with a saved card:\n  {}",
                 acts.join("\n  ")
             );
         }

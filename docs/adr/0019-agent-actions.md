@@ -125,7 +125,8 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   or inside it. In a frame, the frame is scrolled into view first, then its place in the page is
   measured and hit-tested too. Reads include what each open shadow root holds, and a click
   aims through open shadow roots: the hit test goes down through them, and the check of what
-  the click activates reads across them. A closed shadow root can't be read, so the guards
+  the click activates walks up the flat tree, from a slotted node to its slot and out of each
+  shadow root, as the click's events go. A closed shadow root can't be read, so the guards
   don't see inside one.
 - **Origins are pinned.** A page, frame or `goto` outside the recipe's `origins` stops the run,
   and a `goto` template can fill in a path but never a host. The run's tab carries the user's
@@ -133,7 +134,9 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   is stopped over DevTools (`Fetch.requestPaused` on top-level documents) before the request
   goes out, the same guard webtools keeps on every tab with the session. The item then comes
   back as `needs_you` at the address it was stopped at: a sign-in there, or a page off the
-  action's sites. The guard is off while the user drives a held tab.
+  action's sites, which ssoxy never waits on. A page on the origins that fails to load is an
+  error, never an empty page a step could take as done. The guard is off while the user drives
+  a held tab.
 - **What isn't stopped.** A page's own frames load where the page sends them; the guards read
   them with the page. A tab a click opens starts loading before ssoxy sees it, so that first
   load goes out with the user's cookies for its host as the browser holds them. The run then
@@ -172,7 +175,9 @@ when it finds any of these, and the item comes back as `needs_you`:
   the user added it isn't: the purchase check is a word list and a price pattern that a page
   can word around, so such a recipe can click any button on its hosts, including a one-click buy
   with a saved card. `ssoxy-webtools add` and the confirmation of every run of such a recipe
-  say so.
+  say so. The check fails safe the other way too: a built-in recipe stops if its claim button
+  also shows a price or one of those words ("Join the giveaway", "Get (was R$ 59,99)", "Ativar
+  até R$ 30 de cashback"), and the user sees the halt.
 - a captcha or a challenge (hCaptcha, reCAPTCHA or Turnstile frames, Cloudflare's "Just a
   moment...", Google's `/sorry/`, Amazon's captcha form);
 - a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark;

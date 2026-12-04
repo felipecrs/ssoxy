@@ -165,6 +165,9 @@ const PURCHASE_VERBS: &[&str] = &[
     "buy",
     "pay",
     "place order",
+    "place your order",
+    "place bid",
+    "confirm bid",
     "order now",
     "pre-order",
     "preorder",
@@ -455,6 +458,9 @@ mod tests {
             "Reservar",
             "Join Prime",
             "Add funds",
+            "Place your order",
+            "Place bid",
+            "Confirm bid",
         ] {
             assert!(purchase(b), "{b}");
         }

@@ -196,11 +196,14 @@ impl CdpTab {
 
     async fn read_top(&mut self) -> Result<Snapshot> {
         let mut s = snapshot(&self.on_top(READ, &Value::Null).await?)?;
-        // The error page of a navigation the guard stopped: DevTools still lists the address
-        // it was stopped at, which is what the guards and the user need to see.
-        if s.url.scheme() == "chrome-error"
-            && let Ok(at) = crate::actions::run::Tab::url(self).await
-        {
+        // An error page. Off the hosts, it is the guard's stop: DevTools still lists the address
+        // it was stopped at, which is what the guards and the user need to see. On them, the
+        // page failed to load, which no step may read as an empty page.
+        if s.url.scheme() == "chrome-error" {
+            let at = crate::actions::run::Tab::url(self).await?;
+            if self.scope.allows(at.host_str().unwrap_or_default()) {
+                bail!("{} did not load", guard::short(&at));
+            }
             s = Snapshot::new(at, "");
         }
         Ok(s)
@@ -417,7 +420,8 @@ const AIM: &str = concat!(
         const within = n => { for (let p = n; p; p = p.parentNode ?? p.host) if (p === e) return true; return false; };
         if (!hit || !within(hit)) return {why: 'covered', by: hit && name(hit)};
         const sel = 'button,a,[role=button],input,summary,label';
-        const up = n => { for (let p = n; p; p = p.getRootNode().host) { const c = p.closest(sel); if (c) return c; } return null; };
+        // Up the flat tree, as the click's events go: a slotted node's slot, then out of each shadow root.
+        const up = n => { for (let p = n; p; p = p.assignedSlot ?? p.parentElement ?? p.getRootNode().host) if (p.matches(sel)) return p; return null; };
         const act = up(hit) ?? hit;
         const ctl = act.tagName === 'LABEL' && act.control ? act.control : act;
         const words = n => [
@@ -658,7 +662,11 @@ mod tests {
                 <label id="lbl" for="place">Confirm</label> <button id="place">Place order</button>
                 <button id="icon"><img alt="Buy" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></button>
                 <div id="open-root"></div><div id="closed-root"></div><div id="wc"></div>
+                <my-btn id="mb"><span id="slot-get">Get</span></my-btn>
+                <a id="broken" href="/broken">Broken</a>
+                <p id="total">R$ 0,00</p>
                 <script>
+                    document.querySelector('#mb').attachShadow({{mode: 'open'}}).innerHTML = '<button>Buy for R$ 9,99 <slot></slot></button>';
                     document.querySelector('#wc').attachShadow({{mode: 'open'}}).innerHTML = '<button>Buy ' + 'now</button>';
                     document.querySelector('#open-root').attachShadow({{mode: 'open'}}).innerHTML = '<p>in an ' + 'open root</p>';
                     document.querySelector('#closed-root').attachShadow({{mode: 'closed'}}).innerHTML = '<p>in a ' + 'closed root</p>';
@@ -700,6 +708,10 @@ mod tests {
                             body.len()
                         ),
                     };
+                    // A page that never loads: the connection closes with no answer.
+                    if path == "/broken" {
+                        return;
+                    }
                     let body = if path == "/away" { String::new() } else { body };
                     let _ = c.write_all(head.as_bytes()).await;
                     let _ = c.write_all(body.as_bytes()).await;
@@ -773,6 +785,7 @@ mod tests {
             ("#lbl", "Place order"),
             ("#icon", "Buy"),
             ("#wc", "Buy now"),
+            ("#slot-get", "Buy for R$ 9,99"),
         ] {
             let t = target(css);
             match tab.click(&locate(&t, &origins), buy, false).await {
@@ -782,6 +795,25 @@ mod tests {
         }
         let under = target("#under");
         assert_eq!(tab.click(&at(&under), buy, false).await.unwrap(), None);
+
+        // The `zero` total is read as the click aims: a built-in recipe's veto lets a purchase
+        // button through at zero, and not once the page shows another amount.
+        let total = target("#total");
+        let in_buy = target("#in-buy");
+        let priced = Locate {
+            target: &in_buy,
+            origins: &origins,
+            zero: Some(&total),
+        };
+        let built_in: Veto = &|a| {
+            let zero = !a.totals.is_empty() && a.totals.iter().all(|t| guard::is_zero(t));
+            (guard::purchase(&a.text) && !zero).then(|| Halt::Payment(a.text.clone()))
+        };
+        assert_eq!(tab.click(&priced, built_in, false).await.unwrap(), None);
+        tab.top_eval("document.querySelector('#total').textContent = 'R$ 4,99'")
+            .await;
+        let refused = tab.click(&priced, built_in, false).await.unwrap();
+        assert!(matches!(refused, Some(Halt::Payment(_))), "{refused:?}");
 
         // Something on top of the button: no click.
         tab.top_eval("document.querySelector('#veil').hidden = false")
@@ -844,6 +876,14 @@ mod tests {
         let stayed = tab.read().await.unwrap();
         assert_eq!(stayed.url.as_str(), format!("{OTHER}/next"));
         assert!(stayed.html.is_empty(), "{}", stayed.html);
+
+        // A page on the action's own hosts that fails to load is an error, never an empty page.
+        let broken = target("#broken");
+        tab.goto(&home).await.unwrap();
+        assert_eq!(tab.click(&at(&broken), pass, false).await.unwrap(), None);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let err = tab.read().await.unwrap_err().to_string();
+        assert!(err.contains("did not load"), "{err}");
         tab.goto(&home).await.unwrap();
         assert_eq!(tab.click(&at(&hand), pass, true).await.unwrap(), None);
         // The hand-off: the other site's page really loads.

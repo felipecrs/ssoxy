@@ -664,6 +664,23 @@ async fn meliuz_hands_off_to_the_store() {
     assert!(a.hands_off());
     assert_eq!(tab.clicks, [".hero-sec__redirect-btn button"]);
 
+    // A run hands off one item: the next would take the store's tab away from the user.
+    let dir = tempfile::tempdir().unwrap();
+    let log = Log::new(dir.path().join("actions.jsonl"));
+    let page = fixture("meliuz-magazine-luiza.html").replace("id=\"btn-header-login\"", "");
+    let mut tab = FakeTab::new(&[(MELIUZ_MAGALU, page)], |p| p.to_owned());
+    tab.redirect = Some("https://www.magazineluiza.com.br/?partner_id=meliuz");
+    let never = CancellationToken::new();
+    let two = [item.clone(), item.clone()];
+    let handing = job("Méliuz", &a, &p, true);
+    let out = act(&handing, &two, &mut tab, &log, &never, false).await;
+    assert!(matches!(out[0].outcome, Outcome::Done { .. }), "{out:?}");
+    assert!(
+        matches!(&out[1].outcome, Outcome::Failed { why } if why.contains("handed you a tab")),
+        "{out:?}"
+    );
+    assert_eq!(tab.clicks.len(), 1);
+
     // No cashback at the store: nothing is clicked.
     let page = fixture("meliuz-amazon.html").replace("id=\"btn-header-login\"", "");
     let url = "https://www.meliuz.com.br/desconto/amazon";
@@ -930,6 +947,19 @@ async fn a_cancelled_run_stops_where_it_is() {
         1,
         "the click before the cancel, and nothing after"
     );
+
+    // Cancelled before anything began: no item runs, none is logged, and none counts.
+    std::fs::remove_file(log.path()).unwrap();
+    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
+    let out = act(&job, &items, &mut tab, &log, &stop, false).await;
+    for o in &out {
+        assert!(
+            matches!(&o.outcome, Outcome::Failed { why } if why == "not run: the run was cancelled"),
+            "{out:?}"
+        );
+    }
+    assert!(tab.clicks.is_empty());
+    assert!(!log.path().exists(), "nothing logged");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

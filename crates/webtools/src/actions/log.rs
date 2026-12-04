@@ -153,6 +153,11 @@ mod tests {
         let now: Timestamp = "2026-12-04T12:00:00Z".parse().unwrap();
         assert_eq!(log.today("gog", now), 2);
         assert_eq!(log.left("gog", now, 20), 18);
+        // The same item run again once the user answered its page: it counted the first time.
+        let mut again = entry("gog", "2026-12-04T13:00:00Z");
+        again.again = true;
+        log.append(&again).unwrap();
+        assert_eq!(log.today("gog", now), 2, "a rerun counts once");
         let line = std::fs::read_to_string(log.path()).unwrap();
         assert!(
             line.lines()

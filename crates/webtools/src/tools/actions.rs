@@ -278,14 +278,14 @@ impl<B: Acts> Web<B> {
         let mut tab = self.browser.tab(via, scope(recipe)).await?;
         let log = &acting.log;
         let mut results = crate::actions::act(&job, &plan.items, &mut tab, log, stop, false).await;
-        let mut leave = false;
+        let (mut leave, mut hold) = (false, None);
         if let Some(i) = results.iter().position(needs_you) {
             match self.wait_in_tab(&mut tab, s, recipe, stop).await {
                 Ok(held) => {
                     let again = &plan.items[i..];
                     let rest = crate::actions::act(&job, again, &mut tab, log, stop, true).await;
                     results.splice(i.., rest);
-                    self.browser.release(held);
+                    hold = Some(held);
                 }
                 Err(Unanswered { why, left }) => {
                     leave = left;
@@ -303,6 +303,12 @@ impl<B: Acts> Web<B> {
         // A hand-off leaves the user in the tab it took them to, to finish there.
         let handed =
             recipe.hands_off() && tab.url().await.is_ok_and(|u| !recipe.allows(&u)) && !leave;
+        // The held tab is the run's own: released, it would close, the store's page with it.
+        match (hold, handed) {
+            (Some(held), true) => self.browser.unhold(held),
+            (Some(held), false) => self.browser.release(held),
+            (None, _) => {}
+        }
         match leave {
             true => drop(tab),
             false => self.browser.close_tab(tab, handed).await,
@@ -329,6 +335,12 @@ impl<B: Acts> Web<B> {
         recipe: &Action,
         stop: &CancellationToken,
     ) -> Result<u64, Unanswered> {
+        // Off the action's origins, the guard stopped the tab before that page loaded: there is
+        // nothing there for the user to answer, and nothing ssoxy reads.
+        let at = tab.url().await.map_err(Unanswered::said)?;
+        if !recipe.allows(&at) {
+            return Err(Unanswered::untold());
+        }
         let page = tab.read().await.map_err(Unanswered::said)?;
         let name = &site.name;
         let what = match guard::check(recipe, &page) {
@@ -836,12 +848,16 @@ pub(crate) mod tests {
         wanders: Option<&'static str>,
         /// The user closes the tab instead of signing in.
         closes: bool,
+        /// Where a click takes the tab: a hand-off to another site.
+        hands_to: Option<&'static str>,
     }
 
-    /// Signed in, clicked, and where the user leaves the tab once signed in.
+    /// Signed in, clicked, where the user leaves the tab once signed in, and where a click
+    /// hands the tab to.
     struct SignInTab(
         Arc<std::sync::atomic::AtomicBool>,
         bool,
+        Option<&'static str>,
         Option<&'static str>,
     );
 
@@ -863,6 +879,9 @@ pub(crate) mod tests {
         }
         async fn read(&mut self) -> Result<Snapshot> {
             let signed_in = self.0.load(std::sync::atomic::Ordering::SeqCst);
+            if let Some(store) = self.3.filter(|_| self.1) {
+                return Ok(Snapshot::new(Url::parse(store).unwrap(), "<p>Store</p>"));
+            }
             let at = self.2.filter(|_| signed_in).unwrap_or("https://shop.test/");
             Ok(Snapshot::new(
                 Url::parse(at).unwrap(),
@@ -913,10 +932,19 @@ pub(crate) mod tests {
     impl Acts for SignsIn {
         type Tab = SignInTab;
         async fn tab(&self, _: Via, _: Scope) -> Result<SignInTab> {
-            Ok(SignInTab(self.signed_in.clone(), false, self.wanders))
+            Ok(SignInTab(
+                self.signed_in.clone(),
+                false,
+                self.wanders,
+                self.hands_to,
+            ))
         }
-        async fn close_tab(&self, _: SignInTab, _: bool) {
-            self.held.lock().unwrap().push("close".into());
+        async fn close_tab(&self, _: SignInTab, hand_over: bool) {
+            let what = match hand_over {
+                true => "close all but the page",
+                false => "close",
+            };
+            self.held.lock().unwrap().push(what.into());
         }
         async fn hold(&self, _: &SignInTab) -> Option<u64> {
             Some(7)
@@ -1068,6 +1096,61 @@ pub(crate) mod tests {
             *w.browser.held.lock().unwrap(),
             ["front 7", "release 7", "close"]
         );
+    }
+
+    /// A hand-off to the store, with the user signed in already or after a wait: the store's
+    /// tab stays open for the user both ways. Outside their browser, it isn't offered at all.
+    #[tokio::test(start_paused = true)]
+    async fn a_hand_off_leaves_the_store_tab_open() {
+        let file = r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"go": {
+            "title": "Go", "effect": "Goes.", "origins": ["https://shop.test"],
+            "signed_out": "#login",
+            "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": "away"}]
+            }}}]}"##;
+        let web = |b: SignsIn, mode| {
+            Web::new(
+                Arc::new(b),
+                mode,
+                Sites::parse(file).unwrap(),
+                Memory::default(),
+                &[],
+            )
+            .showing_challenges(true)
+        };
+        let store = || SignsIn {
+            hands_to: Some("https://store.test/"),
+            ..SignsIn::default()
+        };
+        let none = BTreeMap::new();
+        let e = web(store(), Mode::Dedicated)
+            .plan_action("shop", "go", &none, &[])
+            .await
+            .unwrap_err();
+        assert!(format!("{e:#}").contains("Nothing was done"), "{e:#}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let acting = Acting::new(dir.path().join("actions.jsonl"));
+        let signed_in = store();
+        signed_in
+            .signed_in
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for (b, held) in [
+            (signed_in, &["close all but the page"][..]),
+            (store(), &["front 7", "unhold 7", "close all but the page"]),
+        ] {
+            let w = web(b, Mode::Running);
+            let plan = w.plan_action("shop", "go", &none, &[]).await.unwrap();
+            let stop = CancellationToken::new();
+            let ran = w
+                .act(&plan, &acting, Confirmed::Form, None, &stop)
+                .await
+                .unwrap();
+            match &ran.results[0].outcome {
+                Outcome::Done { detail } => assert!(detail.contains("store.test"), "{detail}"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(*w.browser.held.lock().unwrap(), held);
+        }
     }
 
     #[tokio::test]
