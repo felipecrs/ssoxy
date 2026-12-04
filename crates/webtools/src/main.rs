@@ -81,7 +81,7 @@ enum Command {
     Site {
         site: String,
         query: String,
-        /// The results page, from 1.
+        /// Ten results per page, from 1.
         #[arg(long, default_value_t = 1)]
         page: u32,
         #[command(flatten)]
