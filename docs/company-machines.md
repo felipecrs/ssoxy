@@ -93,7 +93,11 @@ Chrome's [policy list](https://chromeenterprise.google/policies/) and
 | `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so `install --unpacked` doesn't work | `ExtensionDeveloperModeSettings` = `0` |
 | `NativeMessagingBlocklist` contains `*` or `io.github.felipecrs.ssoxy` | The extension can't reach ssoxy | Add `io.github.felipecrs.ssoxy` to `NativeMessagingAllowlist` |
 | `NativeMessagingUserLevelHosts` is `false` | Your own registration is ignored | Register the host machine-wide ([below](#a-machine-wide-native-messaging-host)) |
-| `ExtensionSettings` lists the site under `runtime_blocked_hosts` | The extension can't read that site's cookies | Add the site to `runtime_allowed_hosts` in an entry for the extension, with `"installation_mode": "allowed"` |
+| `ExtensionSettings` lists the site under `runtime_blocked_hosts` | The extension can't read that site's cookies | Add the site to `runtime_allowed_hosts` in the extension's entry. When the `*` entry blocks it, give the extension an entry of its own ([below](#a-site-under-runtime_blocked_hosts)) |
+
+A permission an entry also lists under `allowed_permissions` isn't blocked by that entry. When the
+extension's own entry blocks permissions or sites, change that entry and keep its installation mode,
+which may force-install the extension: `"allowed"` would end the force install.
 
 The examples below allow the unpacked extension. For the store's, use its ID instead and leave out
 `ExtensionDeveloperModeSettings`.
@@ -139,9 +143,11 @@ Linux, merged into the JSON file IT already keeps in `/etc/opt/chrome/policies/m
 }
 ```
 
-A site under `runtime_blocked_hosts` needs an `ExtensionSettings` entry of the extension's own. It
-replaces what the `*` entry says about hosts, but takes the `*` entry's installation mode, and the
-browser reads that before an entry for the store's update URL
+#### A site under `runtime_blocked_hosts`
+
+A site under the `*` entry's `runtime_blocked_hosts` needs an `ExtensionSettings` entry of the
+extension's own. It replaces what the `*` entry says about hosts, but takes the `*` entry's
+installation mode, and the browser reads that before an entry for the store's update URL
 ([below](#when-extensions-are-blocked-by-default)). So where extensions are blocked by default, it
 needs `"installation_mode": "allowed"` too:
 

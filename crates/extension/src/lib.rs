@@ -280,20 +280,20 @@ fn policy_blocks(host: &str) -> Option<Blocked> {
         .map(|b| {
             let p = ssoxy_core::policy::Policies::read(b.kind());
             let id = b.store_copy().map_or(EXTENSION_ID, store::Store::id);
-            (b.kind().name(), id, policy::blocked_host(&p, host, id))
+            (b.kind().name(), policy::blocked_host(&p, host, id))
         })
         .collect();
     blocked(host, &rules)
 }
 
-/// [`policy_blocks`] from each registered browser's name, the extension's ID there, and the rule
-/// that blocks `host` there.
-fn blocked(host: &str, rules: &[(&str, &str, Option<String>)]) -> Option<Blocked> {
+/// [`policy_blocks`] from each registered browser's name and the rule that blocks `host` there,
+/// with its fix.
+fn blocked(host: &str, rules: &[(&str, Option<String>)]) -> Option<Blocked> {
     let blocking: Vec<_> = rules
         .iter()
-        .filter_map(|(name, id, why)| Some((name, id, why.as_ref()?)))
+        .filter_map(|(name, why)| Some((name, why.as_ref()?)))
         .collect();
-    let (name, id, why) = blocking.first()?;
+    let (name, why) = blocking.first()?;
     let everywhere = blocking.len() == rules.len();
     let lead = if everywhere {
         "your organization".to_owned()
@@ -303,10 +303,7 @@ fn blocked(host: &str, rules: &[(&str, &str, Option<String>)]) -> Option<Blocked
     Some(Blocked {
         everywhere,
         why: format!(
-            "{lead} keeps browser extensions away from {host}: {name}'s {why}. IT can exempt the \
-             ssoxy extension by adding {host} to runtime_allowed_hosts, or by giving {id} an \
-             ExtensionSettings entry of its own, with \"installation_mode\": \"allowed\" since it \
-             would otherwise take \"*\"'s. See {}",
+            "{lead} keeps browser extensions away from {host}: {name}'s {why}. See {}",
             policy::DOC
         ),
     })
@@ -378,11 +375,12 @@ fn not_connected(e: io::Error) -> anyhow::Error {
         .cloned()
         .chain(stale)
         .map(|g| format!(". Also, {g}"));
-    // Windows and macOS add a store copy turned off, with no icon until the user enables it.
+    // Windows and macOS add a store copy turned off, with no icon until the user enables it. Only
+    // `install` adds one that way, and only from the browser's own store.
     let off = read
         .iter()
         .filter(|_| !cfg!(target_os = "linux"))
-        .find_map(|(b, _, copy)| Some((b, (*copy)?)))
+        .find_map(|(b, _, copy)| Some((b, copy.filter(|c| *c == b.store())?)))
         .map(|(b, copy)| {
             format!(
                 ". If {0} shows no ssoxy icon, the extension it added from {1} may still be off: \
@@ -725,23 +723,18 @@ mod tests {
 
     #[test]
     fn blames_a_blocking_policy_alone_only_when_every_browser_has_it() {
-        let rule = || Some("runtime_blocked_hosts lists *.example.com".to_owned());
-        let all = blocked(
-            "ci.example.com",
-            &[
-                ("Chrome", EXTENSION_ID, rule()),
-                ("Edge", EXTENSION_ID, rule()),
-            ],
-        )
-        .unwrap();
+        let rule = || Some("runtime_blocked_hosts lists *.example.com. IT can fix it".to_owned());
+        let all = blocked("ci.example.com", &[("Chrome", rule()), ("Edge", rule())]).unwrap();
         assert!(all.everywhere);
-        assert!(all.why.starts_with("your organization keeps browser extensions away from ci.example.com: Chrome's runtime_blocked_hosts"), "{}", all.why);
-        let some = blocked(
-            "ci.example.com",
-            &[("Chrome", EXTENSION_ID, None), ("Edge", "edgeid", rule())],
-        )
-        .unwrap();
-        assert!(some.why.contains("by giving edgeid an"), "{}", some.why);
+        assert_eq!(
+            all.why,
+            format!(
+                "your organization keeps browser extensions away from ci.example.com: Chrome's \
+                 runtime_blocked_hosts lists *.example.com. IT can fix it. See {}",
+                policy::DOC
+            )
+        );
+        let some = blocked("ci.example.com", &[("Chrome", None), ("Edge", rule())]).unwrap();
         assert!(!some.everywhere);
         assert!(
             some.why
@@ -749,10 +742,7 @@ mod tests {
             "{}",
             some.why
         );
-        assert_eq!(
-            blocked("ci.example.com", &[("Chrome", EXTENSION_ID, None)]),
-            None
-        );
+        assert_eq!(blocked("ci.example.com", &[("Chrome", None)]), None);
         assert_eq!(blocked("ci.example.com", &[]), None);
     }
 
