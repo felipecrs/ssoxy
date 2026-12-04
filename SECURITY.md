@@ -370,14 +370,15 @@ fallback, which impersonates SYSTEM. What Microsoft Defender did with both build
 ([ADR 0002](docs/adr/0002-browser-extension.md)). Its setup leaves more on the machine than the
 other methods:
 
-- `ssoxy-extension install` has the browser add the extension from its store with an external
-  extension entry that names the extension's ID and the store's update URL: on Windows an
+- Once the extension is listed in the Chrome Web Store and Edge Add-ons,
+  `ssoxy-extension install` has the browser add it from its store with an external extension
+  entry that names the extension's ID and the store's update URL: on Windows an
   `HKCU\Software\Google\Chrome\Extensions\<ID>` key, which Brave and Chromium read too
   (`HKCU\Software\Microsoft\Edge\Extensions\<ID>` for Edge), and on macOS and Linux an `<ID>.json`
   file in the `External Extensions` folder of the browser's user data folder
   ([HKCU](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95), [user data folder](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445)). The browser keeps the
-  extension in its profile. With `--unpacked`, `install` writes the extension's eight files to
-  `ssoxy/extension` in the local data directory instead (`%LOCALAPPDATA%\ssoxy\extension`,
+  extension in its profile. Until then, and with `--unpacked`, `install` writes the extension's
+  eight files to `ssoxy/extension` in the local data directory instead (`%LOCALAPPDATA%\ssoxy\extension`,
   `~/Library/Application Support/ssoxy/extension` or `~/.local/share/ssoxy/extension`). It writes
   the native messaging host manifest to the
   browser's `NativeMessagingHosts` directory on macOS and Linux, and on Windows to

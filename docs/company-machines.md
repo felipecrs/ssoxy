@@ -28,9 +28,10 @@ administrator rights to run.
   cookies with App-Bound Encryption, which the release build can't read
   (see [App-Bound Encryption](#app-bound-encryption)), so use `ssoxy-extension` with them.
 - `ssoxy-extension install` registers its native messaging host for your user only (`HKCU` on
-  Windows, the browser's data folder in your home on macOS and Linux), and has the browser add the
-  extension from its store the same way, for your user. Policies can stop both, and loading the
-  extension unpacked instead needs Developer mode, which policies can turn off (next section).
+  Windows, the browser's data folder in your home on macOS and Linux). Until the extension is
+  listed in the Chrome Web Store and Edge Add-ons, you load it unpacked, which needs Developer
+  mode; once it is listed, `install` has the browser add it from its store, for your user.
+  Policies can stop each of these (next section).
 - `ssoxy-browser` and `ssoxy-devtools --devtools running` use your browser's remote debugging,
   which you turn on yourself at `chrome://inspect/#remote-debugging` unless a policy forbids it.
   `--devtools dedicated` starts a browser profile of its own.
@@ -175,8 +176,9 @@ Install `ssoxy-extension` itself somewhere every user can read and no user can w
 names. `install --system` warns when someone other than an administrator could change that file: on
 macOS and Linux when root doesn't own it or a folder above it, or others can write to one, and on
 Windows when it is outside Program Files. The Windows folder doesn't count, because users can
-create files in some of its folders, such as `C:\Windows\Temp`. Each user still loads the
-extension and runs `ssoxy-extension install --browser chrome` for the extension's files.
+create files in some of its folders, such as `C:\Windows\Temp`. Each user still runs
+`ssoxy-extension install --browser chrome` for the extension itself, and loads it unpacked until it
+is listed in the stores.
 `ssoxy-extension uninstall --browser chrome --system` removes the registration.
 
 ### When extensions are blocked by default
