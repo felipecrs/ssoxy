@@ -28,8 +28,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
-      # The mbx settings mr-boxington-action sets for its target cache, here so Windows ARM64, which
-      # skips the action, builds the same way. mbx's defaults (the target under %LOCALAPPDATA%,
+      # The mbx settings mr-boxington-action sets for its target cache, here so the Windows jobs,
+      # which skip the action, build the same way. mbx's defaults (the target under %LOCALAPPDATA%,
       # native links cached) compile more and made that job's cold build slower.
       MBX_TARGET_VIEWS: "0"
       MBX_SHARE_OUT_DIR: "0"
@@ -42,10 +42,22 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       # mr-boxington's cache of the target directory and registry: restored on every run, saved
-      # only by pushes to master. Not on Windows ARM64: the repository's 10 GB cache can't hold one
-      # more target directory (x64 Windows' alone is over 6 GB), so that job builds cold.
-      - if: runner.os != 'Windows' || runner.arch != 'ARM64'
+      # only by pushes to master. Not on Windows, where that cache was 8.5 GB of the repository's
+      # 10 GB: restoring it took 4 to 8 minutes, longer than building without it, and saving it on
+      # master 8. It also pushed Linux's out of the cache.
+      - if: runner.os != 'Windows'
         uses: jdx/mr-boxington-action@v1
+      # x64 Windows caches only the dependencies' build output and the registry, about 1 GB, and
+      # builds the workspace crates every time. Saved by pushes to master only, as the action's
+      # README suggests (https://github.com/Swatinem/rust-cache#example-usage); a pull request
+      # restores master's. After mise, since the key includes the installed rustc versions: the
+      # runner image's own Rust counts too, so a new image misses once, until master saves again.
+      # Windows ARM64 builds cold: with its dependencies cached it still spent 5.5 minutes compiling
+      # the workspace crates alone, and the job took as long as without the cache.
+      - if: runner.os == 'Windows' && runner.arch == 'X64'
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # Chrome is preinstalled on all four runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
       - if: runner.os == 'macOS'
@@ -84,7 +96,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
           mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
       # Firefox's test is built first, so the time limit below covers only the test: Windows ARM64
-      # runs no lint before it and compiles the workspace from scratch here.
+      # runs no lint before it and compiles the workspace here.
       - run: mise exec -- cargo test --locked -p ssoxy-cookies --test firefox --no-run
       # Firefox's test on its own, with its output: how long Firefox takes to save each cookie where
       # ssoxy-cookies reads it while Firefox runs, and what it stores for a container tab and a
