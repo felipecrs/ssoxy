@@ -38,8 +38,19 @@ async function onMessage(msg) {
   }
 }
 
+// What the user allows in the popup so `host` is read: the widest parent domain the session
+// `scope` covers it with (`*.example.com`, which the popup offers on any of its hosts, takes the
+// session cookie set on that domain too), else the host itself.
+function grant(host, scope) {
+  const parents = (scope ?? []).filter((p) => {
+    const domain = p.startsWith("*.") ? p.slice(2) : "";
+    return domain.includes(".") && host.endsWith(`.${domain}`);
+  });
+  return parents.sort((a, b) => a.length - b.length)[0] ?? host;
+}
+
 // The URL, if it is an http(s) URL of a site the user allowed; else {error}.
-async function allowed(url, what) {
+async function allowed(url, what, scope) {
   let u;
   try {
     u = new URL(url);
@@ -55,7 +66,8 @@ async function allowed(url, what) {
     return {
       error:
         `the ssoxy extension is not allowed to read ${what} for ${u.hostname}. Open ` +
-        `${u.origin} in the browser, click the ssoxy extension icon and allow the site.`,
+        `${u.origin} in the browser, click the ssoxy extension icon and click ` +
+        `"Allow ${grant(u.hostname, scope)}".`,
     };
   }
   return { url: u };
@@ -121,7 +133,7 @@ function guard(tabId, scope) {
 // instead: `op` "front", "read" (as it is, or once settled with `read.settle`) or "close".
 // Read-only: nothing on the page is clicked or typed into.
 async function readPage(url, read) {
-  const { url: u, error } = await allowed(url, "pages");
+  const { url: u, error } = await allowed(url, "pages", read.scope);
   if (error) return { error };
   if (read.tab != null) return keptTab(read);
   const tab = await chrome.tabs.create({ url: u.href, active: false });
