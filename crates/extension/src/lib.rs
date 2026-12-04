@@ -164,6 +164,31 @@ fn ask(target: &Url) -> Result<Reply> {
     serde_json::from_slice(&body).context("the ssoxy native host sent a malformed answer")
 }
 
+/// Whether the host of a running browser with the extension is listening. Asks it nothing.
+pub fn reachable() -> Result<()> {
+    connect().map(drop).map_err(not_connected)
+}
+
+/// Asks the extension to load `target` in a background tab of the user's browser, wait and read
+/// it as `read` says (`{ready, scroll, state, linked}`, see ssoxy-webtools), and close the tab.
+/// The page as `{url, title, html, status, type, state, linked}`. Only for a site the user allowed
+/// in the extension. Blocking; call from `spawn_blocking`.
+pub fn read_page(target: &Url, read: &serde_json::Value) -> Result<serde_json::Value> {
+    let mut conn = connect().map_err(not_connected)?;
+    let request = serde_json::json!({ "url": target.as_str(), "read": read }).to_string();
+    conn.write_all(&encode(request.as_bytes()))
+        .context("sending the request to the ssoxy native host")?;
+    let mut reply: serde_json::Value = serde_json::from_slice(&read_answer(conn)?)
+        .context("the ssoxy native host sent a malformed answer")?;
+    if let Some(e) = reply.get("error").and_then(|e| e.as_str()) {
+        bail!("the ssoxy browser extension could not read the page: {e}");
+    }
+    match reply.get_mut("page").map(serde_json::Value::take) {
+        Some(page) if page.is_object() => Ok(page),
+        _ => bail!("the ssoxy browser extension sent no page"),
+    }
+}
+
 #[cfg(unix)]
 fn read_answer(mut conn: std::os::unix::net::UnixStream) -> Result<Vec<u8>> {
     read_frame(&mut conn)

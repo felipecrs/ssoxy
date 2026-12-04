@@ -60,10 +60,11 @@ its own.
 
 ### Recipes are data, in the site catalog
 
-An action lives in a site's entry in the catalog of ADR 0017, next to its extractors: the
-built-in `sites.jsonc`, or the user's `webtools.jsonc` in the same format. There is one catalog,
-not a second one for actions. A site can have only actions, with no search. The built-in Méliuz
-action:
+An action lives in a site's file in the catalog of ADR 0017, next to its extractors: a built-in
+file under `crates/webtools/sites/`, or one in the user's `sites` folder, which
+`ssoxy-webtools add` fills from a path or URL. There is one catalog, not a second one for
+actions. A site can have only actions, with no search. The built-in Méliuz action
+(`sites/meliuz.jsonc`):
 
 ```jsonc
 "actions": {
@@ -230,7 +231,7 @@ the user then asks their agent, or runs `actions run`.
 
 ## Consequences
 
-- Built in, each one a catalog entry in the same format any user site uses:
+- Built in, each one a site file in the same format any user site file uses:
   - **GOG, IndieGala, Luna**: claim the free games. Luna's games delivered on Epic need the user
     to link their accounts once, a step ssoxy only signals.
   - **Epic**: the list comes from its public JSON. Its pages turn away the dedicated browser

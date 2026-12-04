@@ -1,0 +1,82 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    // Prime Gaming is Amazon Luna now: gaming.amazon.com redirects there.
+    {
+      "id": "luna",
+      "name": "Amazon Luna",
+      "actions": {
+        "claim_free_games": {
+          "title": "Claim the free games on Amazon Luna (Prime Gaming)",
+          "effect": "Claims each game with your Prime membership. Games given on Amazon go to your Amazon Games library; the others come as a code or need a linked account on their store.",
+          "origins": [
+            "https://luna.amazon.com"
+          ],
+          "signed_out": "[data-a-target=sign-in-button]",
+          "needs_you": [
+            {
+              "css": "[data-a-target=LinkAccountButton]",
+              "why": "Luna gives this game on another store: link that store's account on Luna in your browser, once"
+            },
+            {
+              "css": "[data-a-target=try-prime-button]",
+              "why": "Luna's free games need a Prime membership, which ssoxy never signs you up for"
+            }
+          ],
+          "list": {
+            "page": {
+              "url": "https://luna.amazon.com/claims/home",
+              "ready": "[data-a-target=offer-list-FGWP_FULL]",
+              "each": "[data-a-target=offer-list-FGWP_FULL] [data-a-target=learn-more-card]",
+              "fields": {
+                "id": {
+                  "attr": "href"
+                },
+                "url": {
+                  "attr": "href"
+                },
+                "title": "h3"
+              },
+              "states": {
+                "done": {
+                  "css": "[data-a-target=item-card]",
+                  "text": "collected"
+                }
+              }
+            }
+          },
+          "steps": [
+            {
+              "goto": "{url}"
+            },
+            {
+              "wait": "[data-a-target=buy-box]"
+            },
+            {
+              "stop_if": {
+                "css": "[data-a-target=buy-box]",
+                "text": "collected",
+                "outcome": "done",
+                "why": "already claimed"
+              }
+            },
+            {
+              "click": {
+                "css": "[data-a-target=buy-box_call-to-action]",
+                "text": "get game"
+              }
+            },
+            {
+              "expect": {
+                "gone": {
+                  "css": "[data-a-target=buy-box_call-to-action]",
+                  "text": "get game"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

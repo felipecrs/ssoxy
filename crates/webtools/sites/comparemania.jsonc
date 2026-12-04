@@ -1,0 +1,20 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    {
+      "id": "comparemania",
+      "name": "CompareMania",
+      "kind": "cashback",
+      "url": "https://www.comparemania.com.br/cashback-{query:slug}",
+      "wait": "table",
+      "items": "table tbody tr",
+      "fields": {
+        "program": "td",
+        "rate": "td + td"
+      },
+      "page": {
+        "store": { "select": "h1", "matches": " n[ao] (.+)$" }
+      }
+    }
+  ]
+}

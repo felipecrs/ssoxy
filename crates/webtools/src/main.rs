@@ -1,7 +1,7 @@
 //! `ssoxy-webtools`: web search, pages as Markdown, and product and cashback search for agents, all
 //! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
 //! from the shell.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rmcp::ServiceExt;
 use ssoxy_core::ask::Ask;
@@ -9,6 +9,7 @@ use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind};
 use ssoxy_core::notify::Notify;
 use ssoxy_core::settings::{Config, Method, Paths};
 use ssoxy_webtools::browser::{Browser, Mode};
+use ssoxy_webtools::items::Detail;
 use ssoxy_webtools::markdown::Extract;
 use ssoxy_webtools::mcp::Server;
 use ssoxy_webtools::memory::Memory;
@@ -33,7 +34,7 @@ enum Command {
     /// Search the web.
     Search {
         query: String,
-        /// google, bing, duckduckgo or one defined in webtools.jsonc. Without it, the first
+        /// google, bing, duckduckgo or one in ssoxy's sites folder. Without it, the first
         /// default engine that answers.
         #[arg(long)]
         engine: Option<String>,
@@ -53,7 +54,7 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         start_index: usize,
         /// The most characters to print.
-        #[arg(long, default_value_t = 20_000)]
+        #[arg(long, default_value_t = 10_000)]
         max_length: usize,
         #[command(flatten)]
         out: Out,
@@ -61,21 +62,24 @@ enum Command {
     /// Search stores for a product.
     Shop {
         query: String,
-        /// A store to search: mercadolivre, amazon, aliexpress, google_shopping or one defined in
-        /// webtools.jsonc. Repeatable. Without it, the default stores.
+        /// A store to search: mercadolivre, amazon, aliexpress, google_shopping or one in ssoxy's
+        /// sites folder. Repeatable. Without it, the default stores.
         #[arg(long = "store")]
         stores: Vec<String>,
         /// Sort by price, cheapest first, instead of each store's own order.
         #[arg(long)]
         by_price: bool,
         /// The most products from each store.
-        #[arg(long, default_value_t = 10)]
+        #[arg(long, default_value_t = 5)]
         per_store: usize,
+        /// Also print each product's seller, units sold, shipping and installments.
+        #[arg(long)]
+        full: bool,
         #[command(flatten)]
         out: Out,
     },
     /// Search one website with its own search: a domain or URL, or a site defined in
-    /// webtools.jsonc.
+    /// ssoxy's sites folder.
     Site {
         site: String,
         query: String,
@@ -84,6 +88,15 @@ enum Command {
         page: u32,
         #[command(flatten)]
         out: Out,
+    },
+    /// Add a site definition to your catalog, from a file or an https URL, after checking it.
+    /// See docs/webtools.md for the format.
+    Add {
+        /// A path, or an https URL such as a file's raw link on GitHub.
+        source: String,
+        /// Replace a file of the same name in the catalog.
+        #[arg(long)]
+        force: bool,
     },
     /// What cashback sites and points programs pay at a store.
     Cashback {
@@ -245,6 +258,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
             stores,
             by_price,
             per_store,
+            full,
             out,
         } => {
             let sort = if by_price {
@@ -254,7 +268,8 @@ async fn async_dispatch(command: Command) -> Result<u8> {
             };
             let got = web(&out.browser)?
                 .shop(&query, &stores, sort, per_store.max(1))
-                .await?;
+                .await?
+                .at(if full { Detail::Full } else { Detail::Brief });
             print(&out, &got, got.markdown())
         }
         Command::Site {
@@ -268,6 +283,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
                 .await?;
             print(&out, &got, got.markdown())
         }
+        Command::Add { source, force } => add(&source, force).await,
         Command::Cashback { store, out } => {
             let got = web(&out.browser)?.cashback(&store).await?;
             print(&out, &got, got.markdown())
@@ -440,6 +456,36 @@ fn acting() -> Result<Acting> {
     ))
 }
 
+/// The user's own site files: the `sites` folder next to ssoxy's config file.
+fn catalog(paths: &Paths) -> std::path::PathBuf {
+    paths.config.with_file_name("sites")
+}
+
+/// Saves the site file at `source`, a path or an https URL, in the user's catalog.
+async fn add(source: &str, force: bool) -> Result<u8> {
+    let text = if let Some(url) = source.strip_prefix("https://") {
+        let url = format!("https://{url}");
+        let r = ssoxy_core::upstream::http_client()
+            .build()?
+            .get(&url)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .with_context(|| format!("downloading {url}"))?;
+        r.text()
+            .await
+            .with_context(|| format!("downloading {url}"))?
+    } else if source.contains("://") {
+        bail!("{source}: give an https URL or a path");
+    } else {
+        std::fs::read_to_string(source).with_context(|| format!("reading {source}"))?
+    };
+    let dir = catalog(&Paths::get()?);
+    let (path, sites) = Sites::install(&text, source, &dir, force)?;
+    println!("Saved {}:\n{}", path.display(), sites.summary());
+    Ok(0)
+}
+
 fn web(b: &BrowserArgs) -> Result<Web<Browser>> {
     ssoxy_core::notify::init(b.notify);
     ssoxy_core::ask::init(b.ask);
@@ -447,8 +493,7 @@ fn web(b: &BrowserArgs) -> Result<Web<Browser>> {
     let web = Web::new(
         Browser::new(pick(b.browser)?),
         b.devtools,
-        // The user's own sites: `webtools.jsonc` next to ssoxy's config file.
-        Sites::load(Some(&paths.config.with_file_name("webtools.jsonc")))?,
+        Sites::load(&catalog(&paths))?,
         Memory::load(paths.data.join("webtools").join("browsers.json")),
     )
     .showing_challenges(b.show_challenges);

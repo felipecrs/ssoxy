@@ -2,6 +2,7 @@
 //! `outputSchema`, the same JSON as text (MCP 2025-11-25), and `isError` with what to do next when
 //! a site refused.
 use crate::act::Acts;
+use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::tools::actions::Acting;
 use crate::tools::{Cashback, Fetched, NeedsUser, Searched, Shopped, SiteSearched, Sort, Web};
@@ -73,6 +74,10 @@ pub struct ProductArgs {
     /// The most products from each store.
     #[serde(default = "per_store")]
     pub per_store: usize,
+    /// `brief`: title, price, store, URL, rating, reviews. `full` adds seller, units sold,
+    /// shipping and installments.
+    #[serde(default)]
+    pub detail: Detail,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -97,10 +102,10 @@ fn one() -> u32 {
     1
 }
 fn max_length() -> usize {
-    20_000
+    10_000
 }
 fn per_store() -> usize {
-    10
+    5
 }
 
 /// The answer, or the error with what to do about it, as `isError` text.
@@ -226,7 +231,8 @@ impl<B: Acts + 'static> Server<B> {
         let got = self
             .web
             .shop(&a.query, &a.stores, a.sort, a.per_store.max(1))
-            .await;
+            .await
+            .map(|s| s.at(a.detail));
         answer(got)
     }
 

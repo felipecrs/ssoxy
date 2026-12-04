@@ -144,6 +144,16 @@ pub enum Sort {
     Price,
 }
 
+impl Shopped {
+    /// The products at `detail`.
+    pub fn at(mut self, detail: items::Detail) -> Self {
+        if detail == items::Detail::Brief {
+            self.products.iter_mut().for_each(Product::brief);
+        }
+        self
+    }
+}
+
 impl<B: Browse> Web<B> {
     pub fn new(browser: Arc<B>, mode: Mode, sites: Sites, memory: Memory) -> Self {
         let http = ssoxy_core::upstream::http_client()
@@ -521,7 +531,7 @@ impl<B: Browse> Web<B> {
         let link = opensearch_link(&page).with_context(|| {
             format!(
                 "{host} does not describe its search (no OpenSearch link on {}). Describe it \
-                     as a `site` in webtools.jsonc (docs/webtools.md), or use `search` with \
+                     as a `site` in ssoxy's sites folder (docs/webtools.md), or use `search` with \
                      `site:{host}` in the query.",
                 page.url
             )
@@ -767,9 +777,7 @@ fn home(site: &str) -> Result<Url> {
         _ => Url::parse(&format!("https://{site}/"))
             .ok()
             .filter(|u| u.host_str().is_some_and(|h| h.contains('.')))
-            .with_context(|| {
-                format!("`{site}` is neither a site defined in webtools.jsonc nor a domain")
-            })?,
+            .with_context(|| format!("`{site}` is neither a defined site nor a domain"))?,
     };
     Ok(url.join("/")?)
 }
@@ -957,7 +965,7 @@ mod tests {
         Web::new(
             Arc::new(fake),
             mode,
-            Sites::parse(crate::sites::BUILT_IN).unwrap(),
+            Sites::built_in().unwrap(),
             Memory::default(),
         )
     }

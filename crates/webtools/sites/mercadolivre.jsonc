@@ -1,0 +1,31 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    {
+      "id": "mercadolivre",
+      "name": "Mercado Livre",
+      "kind": "shop",
+      "url": "https://lista.mercadolivre.com.br/{query:slug}",
+      "wait": ".poly-card, .ui-search-result, .ui-search-rescue",
+      "scroll": 1,
+      "items": ".poly-card, .ui-search-result__wrapper",
+      "fields": {
+        "title": ".poly-component__title, .ui-search-item__title",
+        "url": { "select": "a.poly-component__title, a.ui-search-link, h3 a", "attr": "href" },
+        // "419 reais com 90 centavos": the amount as a screen reader says it.
+        "price": [
+          { "select": ".poly-price__current .andes-money-amount", "attr": "aria-label" },
+          ".poly-price__current .andes-money-amount__fraction"
+        ],
+        "original_price": { "select": ".andes-money-amount--previous", "attr": "aria-label" },
+        "currency": { "template": "BRL" },
+        "seller": { "select": ".poly-component__seller", "matches": "^(?:Por )?(.+)$" },
+        "rating": ".poly-reviews__rating",
+        "reviews": ".poly-reviews__total",
+        "shipping": ".poly-component__shipping",
+        "installments": ".poly-price__installments",
+        "sponsored": { "select": ".poly-component__ads-promotions", "matches": "Patrocinado" }
+      }
+    }
+  ]
+}

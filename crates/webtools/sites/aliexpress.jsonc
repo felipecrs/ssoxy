@@ -1,0 +1,28 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    {
+      "id": "aliexpress",
+      "name": "AliExpress",
+      "kind": "shop",
+      "url": "https://www.aliexpress.com/w/wholesale-{query:slug}.html",
+      "wait": "a.search-card-item",
+      // Cards past the first screen load as the page scrolls.
+      "scroll": 3,
+      "items": "a.search-card-item",
+      // Class names carry build hashes (`new--titleText--3nYC...`): match their stable part, or
+      // what the text looks like.
+      "fields": {
+        "title": "h3, [class*=titleText]",
+        "url": { "attr": "href", "strip_query": true },
+        // The price's digits sit in separate spans: the first element whose whole text is one.
+        "price": { "select": "div, span", "matches": "^(?:R\\$|US \\$|€) ?[0-9.,]+$" },
+        "original_price": "[class*=price--originalText], [style*=line-through]",
+        "rating": "[class*=starRating], [class*=evaluation]",
+        "sold": "[class*=trade]",
+        "shipping": { "select": "span, div", "leaves": true, "matches": "Frete|shipping" },
+        "installments": { "select": "span, div", "leaves": true, "matches": "parcelas| X R\\$" }
+      }
+    }
+  ]
+}

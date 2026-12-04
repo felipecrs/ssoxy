@@ -27,9 +27,11 @@ pub struct Doc {
     pub markdown: String,
 }
 
-/// Elements that never carry content for a reader, dropped before anything else.
+/// Elements that never carry content for a reader, dropped before anything else. Hidden ones
+/// too: a stale-session banner or a closed menu, which the reader never sees.
 const NOISE: &str = "script, style, noscript, template, svg, canvas, iframe, link, meta, img, \
-                     picture, video, audio, source, object, embed";
+                     picture, video, audio, source, object, embed, [hidden], \
+                     [style*='display:none'], [style*='display: none']";
 /// Page furniture, dropped from the whole-page fallback.
 const FURNITURE: &str = "nav, header, footer, aside, form, button, dialog, [role=navigation], \
                          [role=banner], [role=contentinfo], [aria-hidden=true]";
@@ -76,10 +78,15 @@ fn article(doc: &Document, url: &Url) -> Option<(String, usize)> {
 }
 
 /// Links in the Markdown must work out of context, so each `href` becomes absolute; links that
-/// only run script go.
+/// only run script go, and so do links within the page (skip links, footnote marks), whose URL
+/// would cost more than their text.
 fn absolutize(doc: &Document, url: &Url) {
     for a in doc.select("a[href]").nodes() {
         let href = a.attr("href").unwrap_or_default();
+        if href.starts_with('#') {
+            a.remove_attr("href");
+            continue;
+        }
         match url.join(&href) {
             Ok(u) if matches!(u.scheme(), "http" | "https") => a.set_attr("href", u.as_str()),
             _ => a.remove_attr("href"),
@@ -203,8 +210,9 @@ mod tests {
         let html = format!(
             "<html><head><title>A post</title><script>var x=1</script></head><body>\
              <nav><a href='/'>Home</a> <a href='/about'>About</a></nav>\
-             <article><h1>A post</h1><p>{}</p><p>{}</p><p>See <a href='../b'>the next post</a>.</p></article>\
-             <svg><title>Facebook icon</title></svg><footer>Copyright</footer></body></html>",
+             <article><h1>A post</h1><p>{}</p><p>{}</p><p>See <a href='../b'>the next post</a>.<a href='#fn1'>[1]</a></p></article>\
+             <svg><title>Facebook icon</title></svg><div hidden>Stale session</div>\
+             <p><a href='#top'>Back to top</a></p><footer>Copyright</footer></body></html>",
             para.repeat(4),
             para.repeat(4)
         );
@@ -218,6 +226,9 @@ mod tests {
         assert!(!doc.markdown.contains("var x"));
         assert!(!doc.markdown.contains("Copyright"));
         assert!(!doc.markdown.contains("About"));
+        assert!(!doc.markdown.contains("Stale session"));
+        assert!(doc.markdown.contains(r"\[1\]"), "{}", doc.markdown);
+        assert!(!doc.markdown.contains("#fn1"), "{}", doc.markdown);
     }
 
     #[test]

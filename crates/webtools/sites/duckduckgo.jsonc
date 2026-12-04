@@ -1,0 +1,21 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    {
+      "id": "duckduckgo",
+      "name": "DuckDuckGo",
+      "kind": "search",
+      // The HTML-only version: every result in the first page load.
+      "url": "https://html.duckduckgo.com/html/?q={query}",
+      "paging": { "param": "s" },
+      "wait": ".result, .no-results",
+      "items": ".result:not(.result--ad)",
+      "fields": {
+        "title": "a.result__a[href]",
+        "url": { "select": "a.result__a[href]", "attr": "href", "unwrap": true },
+        "snippet": ".result__snippet"
+      },
+      "browser": "user"
+    }
+  ]
+}

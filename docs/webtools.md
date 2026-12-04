@@ -7,9 +7,9 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | Tool | What it does |
 |------|--------------|
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
-| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (`start_index` reads on). Products described on the page (schema.org) come with it. |
+| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (10,000 by default; `start_index` reads on). Products described on the page (schema.org) come with it. |
 | `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. |
-| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side: price, store, URL, rating, reviews, units sold, shipping, installments. |
+| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews. `detail: full` adds seller, units sold, shipping and installments. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 | `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for the user](#act-for-the-user). |
 
@@ -42,9 +42,10 @@ There are two, and by default (`--devtools auto`) ssoxy picks one per site:
   closed after five idle minutes. Nothing shows on screen. It is an automated browser and ssoxy
   does not hide that, so some sites (Google, DuckDuckGo) answer it with a captcha.
 - **Your running browser**, your everyday profile, in background tabs that close once read.
-  Sites work here as they do for you. Turn on remote debugging once at
-  `chrome://inspect/#remote-debugging` (`edge://`, `brave://`, ...); then your browser asks you to
-  click Allow once each time the server starts.
+  Sites work here as they do for you. Two ways in, tried in this order:
+  - the [ssoxy browser extension](../README.md), for the sites you allowed in it: nothing to click;
+  - DevTools: turn on remote debugging once at `chrome://inspect/#remote-debugging` (`edge://`,
+    `brave://`, ...); then your browser asks you to click Allow once each time the server starts.
 
 A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping) always loads in your
 browser. Any other site loads in ssoxy's profile first; if that one gets a captcha or a sign-in
@@ -135,9 +136,19 @@ Scheduler or your agent host's scheduled tasks.
 
 ## Add a site
 
-Put your sites in `webtools.jsonc`, next to [ssoxy's config file](../README.md#configuration). It
-uses the format of the [built-in sites](../crates/webtools/sites.jsonc), which are the best
-examples. A site with the `id` of a built-in one replaces it.
+Your sites go in the `sites` folder next to [ssoxy's config file](../README.md#configuration), one
+`.jsonc` file per site, read in file-name order. They use the format of the
+[built-in sites](../crates/webtools/sites/), which are the best examples. A definition with the
+`id` of a built-in one replaces it.
+
+To add a definition someone shared, give its path or https URL. ssoxy checks it, saves it in the
+folder and prints which hosts it will load:
+
+```sh
+ssoxy-webtools add https://raw.githubusercontent.com/felipecrs/ssoxy/master/crates/webtools/sites/bing.jsonc
+```
+
+A site file looks like this:
 
 ```jsonc
 {

@@ -432,7 +432,7 @@ pub(crate) mod tests {
         Web::new(
             Arc::new(Fake(html)),
             mode,
-            Sites::load(None).unwrap(),
+            Sites::built_in().unwrap(),
             Memory::default(),
         )
     }

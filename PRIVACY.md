@@ -14,12 +14,19 @@ name, directly or through the proxy server your system is configured with.
   the site's partitioned cookies, the ones it set while embedded in other sites; the program drops
   all of those but the ones a direct visit to the site would send. For a site you haven't allowed
   the extension answers with an error instead.
+- Pages of the sites you allow, when `ssoxy-webtools` on your computer asks for one. The extension
+  opens the page in a background tab, waits for it to load, reads its HTML (and, when asked, the
+  file the page links as its search description), passes them to that program and closes the
+  tab. It never clicks, types or changes anything on the page. For a site you haven't allowed the
+  extension answers with an error and opens nothing.
 - Addresses: the current tab's, when you click the ssoxy icon, to show the buttons that allow or
   remove that site, and the address of each site the program asks about.
 
 The extension keeps none of this. It has no storage of its own; the browser remembers which sites
 you allowed, and you can remove them from the same popup or from the browser's extension settings.
-It has no content scripts and makes no network requests.
+It has no content scripts that run on their own: it runs a script only in a tab it opened to read
+an allowed page, and makes no network requests besides loading that page and the search
+description it links.
 
 ## Where the cookies go
 

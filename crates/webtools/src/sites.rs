@@ -1,8 +1,9 @@
 //! Sites as data: where a query goes and how to read the answer, in JSONC, so anyone can add a
-//! site without writing Rust. The built-in sites (`sites.jsonc`, compiled in) use the same format
-//! as the user's own file, `webtools.jsonc` next to ssoxy's config file, whose sites add to them
-//! and replace a built-in with the same `id`. docs/webtools.md documents the format. A site can
-//! also have actions (ADR 0019), next to its search or alone.
+//! site without writing Rust. A catalog of one file per site: the built-in ones
+//! (`crates/webtools/sites/`, compiled in), then the user's, in the `sites` folder next to ssoxy's
+//! config file, whose definitions add to them and replace a built-in one with the same `id`.
+//! docs/webtools.md documents the format. A site can also have actions (ADR 0019), next to its
+//! search or alone.
 use crate::browser::Load;
 use crate::dom;
 use crate::page::Page;
@@ -13,10 +14,31 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use url::Url;
 
-/// The sites ssoxy-webtools ships with.
-pub const BUILT_IN: &str = include_str!("../sites.jsonc");
+/// The sites ssoxy-webtools ships with, by file name, in the order searches try them.
+pub const BUILT_IN: &[(&str, &str)] = &[
+    ("google", include_str!("../sites/google.jsonc")),
+    ("bing", include_str!("../sites/bing.jsonc")),
+    ("duckduckgo", include_str!("../sites/duckduckgo.jsonc")),
+    ("mercadolivre", include_str!("../sites/mercadolivre.jsonc")),
+    ("amazon", include_str!("../sites/amazon.jsonc")),
+    ("aliexpress", include_str!("../sites/aliexpress.jsonc")),
+    (
+        "google-shopping",
+        include_str!("../sites/google-shopping.jsonc"),
+    ),
+    ("comparemania", include_str!("../sites/comparemania.jsonc")),
+    ("epic", include_str!("../sites/epic.jsonc")),
+    ("gog", include_str!("../sites/gog.jsonc")),
+    ("indiegala", include_str!("../sites/indiegala.jsonc")),
+    ("luna", include_str!("../sites/luna.jsonc")),
+    ("meliuz", include_str!("../sites/meliuz.jsonc")),
+];
+
+/// The largest site file `add` takes: a definition is a few kilobytes.
+const MAX_FILE: usize = 256 * 1024;
 
 /// Which tool a site serves.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -223,16 +245,92 @@ struct File {
 }
 
 impl Sites {
-    /// The built-in sites, plus the user's file at `user` when there is one.
-    pub fn load(user: Option<&std::path::Path>) -> Result<Sites> {
-        let mut sites = Sites::parse(BUILT_IN).context("the built-in sites")?;
-        if let Some(path) = user.filter(|p| p.exists()) {
-            let text = std::fs::read_to_string(path)
-                .with_context(|| format!("reading {}", path.display()))?;
-            let theirs = Sites::parse(&text).with_context(|| path.display().to_string())?;
-            sites.add(theirs);
+    /// The built-in sites.
+    pub fn built_in() -> Result<Sites> {
+        let mut sites = Sites::default();
+        for (name, text) in BUILT_IN {
+            sites.add(Sites::parse(text).with_context(|| format!("the built-in site `{name}`"))?);
         }
         Ok(sites)
+    }
+
+    /// The built-in sites, plus each `*.jsonc` file in the user's catalog `dir`, by file name.
+    pub fn load(dir: &Path) -> Result<Sites> {
+        let mut sites = Sites::built_in()?;
+        let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
+            Ok(entries) => entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|e| e == "jsonc"))
+                .collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+        };
+        files.sort();
+        for path in files {
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            sites.add(Sites::parse(&text).with_context(|| path.display().to_string())?);
+        }
+        Ok(sites)
+    }
+
+    /// Checks the site file `text`, from `source` (a path or URL, whose file name names it), and
+    /// saves it in the catalog `dir`. A file of that name is replaced only with `force`. Where it
+    /// went, and its definitions.
+    pub fn install(text: &str, source: &str, dir: &Path, force: bool) -> Result<(PathBuf, Sites)> {
+        if text.len() > MAX_FILE {
+            bail!(
+                "{source} is over {} KiB: not a site definition",
+                MAX_FILE / 1024
+            );
+        }
+        let sites = Sites::parse(text).with_context(|| source.to_owned())?;
+        let Some(first) = sites.0.first() else {
+            bail!("{source} defines no site");
+        };
+        let stem = source
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(".jsonc")
+            .trim_end_matches(".json");
+        let name = file_name(stem).unwrap_or_else(|| file_name(&first.id).unwrap_or("site".into()));
+        let path = dir.join(format!("{name}.jsonc"));
+        if path.exists() && !force {
+            bail!("{} exists: pass --force to replace it", path.display());
+        }
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+        Ok((path, sites))
+    }
+
+    /// One line per definition: its id, kind and the host it loads.
+    pub fn summary(&self) -> String {
+        let built_in = Sites::built_in().unwrap_or_default();
+        self.0
+            .iter()
+            .map(|s| {
+                // A site with only actions loads its first action's first origin.
+                let host = s.url("x", 1).ok().or_else(|| {
+                    let a = s.actions.values().next()?;
+                    a.origins.first().cloned()
+                });
+                let host = host.as_ref().and_then(|u| u.host_str()).unwrap_or("?");
+                let replaces = match built_in.0.iter().any(|b| b.id == s.id) {
+                    true => ", in place of the built-in one",
+                    false => "",
+                };
+                format!(
+                    "- `{}` ({}), loads {host}{replaces}",
+                    s.id,
+                    s.kind.map_or("actions", Kind::noun)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub fn parse(text: &str) -> Result<Sites> {
@@ -283,6 +381,20 @@ impl Sites {
             anyhow!("no {} `{id}`: use {}", kind.noun(), ids.join(", "))
         })
     }
+}
+
+/// `stem` as a catalog file name: lowercase letters, digits, `-` and `_`.
+fn file_name(stem: &str) -> Option<String> {
+    let name: String = stem
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | '0'..='9' | '-' | '_' => c,
+            _ => '-',
+        })
+        .collect();
+    let name = name.trim_matches('-');
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 impl Kind {
@@ -727,7 +839,7 @@ mod tests {
 
     #[test]
     fn the_built_in_sites_load() {
-        let s = Sites::parse(BUILT_IN).unwrap();
+        let s = Sites::built_in().unwrap();
         let ids: Vec<_> = s.0.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -751,7 +863,7 @@ mod tests {
 
     #[test]
     fn users_add_and_replace_sites() {
-        let mut s = Sites::parse(BUILT_IN).unwrap();
+        let mut s = Sites::built_in().unwrap();
         s.add(
             Sites::parse(
                 r#"{
@@ -772,6 +884,41 @@ mod tests {
             err.contains("no store `nope`: use mercadolivre, amazon"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn sites_are_added_to_the_catalog_from_a_file() {
+        let dir = std::env::temp_dir().join(format!("ssoxy-webtools-sites-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
+                      "url": "https://d.example/s?q={query}", "items": "li"}]}"#;
+        let url = "https://raw.example/catalog/My%20Docs.jsonc?raw=1";
+        let (path, sites) = Sites::install(text, url, &dir, false).unwrap();
+        assert_eq!(path, dir.join("my-20docs.jsonc"));
+        assert_eq!(sites.summary(), "- `docs` (site), loads d.example");
+        assert!(Sites::install(text, url, &dir, false).is_err());
+        assert!(Sites::install(text, url, &dir, true).is_ok());
+        // Nothing is saved that would not load.
+        assert!(Sites::install("{\"sites\": [{}]}", "bad.jsonc", &dir, false).is_err());
+        assert!(!dir.join("bad.jsonc").exists());
+        let (bing, _) = Sites::install(BUILT_IN[1].1, "C:\\x\\bing.jsonc", &dir, false).unwrap();
+        let loaded = Sites::load(&dir).unwrap();
+        assert!(loaded.get(Kind::Site, "docs").is_ok());
+        assert!(bing.ends_with("bing.jsonc"));
+        // A file with only actions is a site file too.
+        let gog = BUILT_IN.iter().find(|(n, _)| *n == "gog").unwrap().1;
+        let (_, sites) = Sites::install(gog, "gog.jsonc", &dir, false).unwrap();
+        assert_eq!(
+            sites.summary(),
+            "- `gog` (actions), loads www.gog.com, in place of the built-in one"
+        );
+        assert!(
+            Sites::load(&dir)
+                .unwrap()
+                .with_actions()
+                .any(|s| s.id == "gog")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

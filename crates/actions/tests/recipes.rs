@@ -40,18 +40,25 @@ fn parse(id: &str, json: &str) -> Result<Site> {
     Ok(s)
 }
 
-/// The entries of ssoxy-webtools' built-in catalog that have actions.
+/// The site files of ssoxy-webtools' built-in catalog that have actions.
+const FILES: [&str; 5] = [
+    include_str!("../../webtools/sites/epic.jsonc"),
+    include_str!("../../webtools/sites/gog.jsonc"),
+    include_str!("../../webtools/sites/indiegala.jsonc"),
+    include_str!("../../webtools/sites/luna.jsonc"),
+    include_str!("../../webtools/sites/meliuz.jsonc"),
+];
+
+/// Their entries that have actions.
 fn catalog() -> Vec<serde_json::Value> {
-    let text = include_str!("../../webtools/sites.jsonc");
-    let all: Option<serde_json::Value> =
-        jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
-    let all = all.unwrap();
-    all["sites"]
-        .as_array()
-        .unwrap()
+    FILES
         .iter()
+        .flat_map(|text| {
+            let file: Option<serde_json::Value> =
+                jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
+            file.unwrap()["sites"].as_array().unwrap().clone()
+        })
         .filter(|s| s.get("actions").is_some())
-        .cloned()
         .collect()
 }
 

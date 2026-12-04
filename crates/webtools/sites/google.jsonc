@@ -1,0 +1,22 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    {
+      "id": "google",
+      "name": "Google",
+      "kind": "search",
+      "url": "https://www.google.com/search?q={query}",
+      "paging": { "param": "start" },
+      "wait": "#rso h3, #botstuff",
+      // Google's class names change; its structure, a heading in a link, has not.
+      "items": "#rso a h3, #search a h3",
+      "fields": {
+        "title": ".",
+        "url": { "closest": "a[href]", "attr": "href", "resolve": true },
+        "snippet": { "closest": "[data-rpos], .tF2Cxc, .MjjYud", "select": "[data-sncf], .VwiC3b" }
+      },
+      // Google answers an automated browser with a captcha (ADR 0017).
+      "browser": "user"
+    }
+  ]
+}

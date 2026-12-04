@@ -55,6 +55,27 @@ pub struct Product {
     pub sponsored: bool,
 }
 
+/// How much of each product to return.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Detail {
+    /// What compares products: title, price, store, URL, rating, reviews, sponsored.
+    #[default]
+    Brief,
+    /// Also the seller, units sold, shipping and installments.
+    Full,
+}
+
+impl Product {
+    /// Keeps only what [`Detail::Brief`] returns.
+    pub fn brief(&mut self) {
+        self.seller = None;
+        self.sold = None;
+        self.shipping = None;
+        self.installments = None;
+    }
+}
+
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct Offer {
     /// The rewards site or program, such as Méliuz or Livelo.
@@ -159,7 +180,7 @@ mod tests {
     //! The built-in sites against pages saved from them (`tests/fixtures`).
     use super::*;
     use crate::page::Page;
-    use crate::sites::{BUILT_IN, Kind, Sites};
+    use crate::sites::{Kind, Sites};
 
     fn read(kind: Kind, id: &str, fixture: &str, url: &str, query: &str) -> (Vec<Item>, Item) {
         let html = std::fs::read_to_string(format!(
@@ -167,7 +188,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap();
-        let sites = Sites::parse(BUILT_IN).unwrap();
+        let sites = Sites::built_in().unwrap();
         sites
             .get(kind, id)
             .unwrap()

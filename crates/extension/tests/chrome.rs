@@ -198,5 +198,35 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let body = stdout.split_once("\n\n").expect("probe output").1;
     let echo: Value = serde_json::from_str(body.trim()).unwrap();
     assert_eq!(echo["cookie"], "session=from-chrome");
+
+    // ssoxy-webtools reads a page of an allowed site in a background tab, with the session, and
+    // the tab closes.
+    let pages = |browser: &mut cdp::Browser| {
+        browser
+            .session
+            .call("Target.getTargets", json!({}), wait)
+            .unwrap()["targetInfos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["type"] == "page")
+            .count()
+    };
+    let before = pages(&mut browser);
+    let echo_url = url::Url::parse(&target).unwrap().join("/echo").unwrap();
+    let page = ssoxy_extension::read_page(&echo_url, &json!({ "ready": "body" }))
+        .unwrap_or_else(|e| panic!("{e:#}\nbrowser: {}", browser.stderr_tail()));
+    assert_eq!(page["url"], echo_url.as_str());
+    let html = page["html"].as_str().unwrap();
+    assert!(html.contains("session=from-chrome"), "{html}");
+    let closed = Instant::now();
+    while pages(&mut browser) > before && closed.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(pages(&mut browser), before, "the background tab stays open");
+    // A site the user did not allow: no tab, and the error says how to allow it.
+    let other = url::Url::parse("http://localhost:9/").unwrap();
+    let e = ssoxy_extension::read_page(&other, &json!({})).unwrap_err();
+    assert!(format!("{e:#}").contains("not allowed"), "{e:#}");
     browser.close();
 }
