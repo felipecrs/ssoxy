@@ -876,13 +876,13 @@ nothing. Until the browser is up, the command's requests get `401` with a messag
 the first request after that reads your session, with no restart. An MCP host that starts its
 servers when you sign in, before your browser, keeps the server.
 
-The store keeps the extension up to date. The host keeps working across mise upgrades, because the
-registration points at mise's `global` or `latest` link and not at one version's folder. If the
-program the browser starts is gone, `ssoxy-extension run` says so and prints the command that
-repairs it. `ssoxy-extension uninstall --browser <browser>` removes the registration, and the
-browser removes the extension the next time it starts. If you remove the extension in the browser
-instead, the browser won't add it again by itself: add it from its store page, which `install`
-prints.
+Once the extension comes from its store, the store keeps it up to date. The host keeps working
+across mise upgrades, because the registration points at mise's `global` or `latest` link and not
+at one version's folder. If the program the browser starts is gone, `ssoxy-extension run` says so
+and prints the command that repairs it. `ssoxy-extension uninstall --browser <browser>` removes the
+registration, and the entry that adds the store's copy, which the browser then removes the next
+time it starts. If you remove the store's copy in the browser instead, the browser won't add it
+again by itself: add it from its store page, which `install` prints.
 
 If you loaded the extension unpacked before, remove that copy on the extensions page once the
 store's copy is there, and allow your sites again in the store's copy. The two copies have

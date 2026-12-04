@@ -78,7 +78,8 @@ that ID:
 | Edge Add-ons, for Edge | `jiblljakhldaophnamgbdkkalifdfgnj` |
 | Loaded unpacked (`install --unpacked`) | `mgdfnbnppokoknjioeopghebffgomfjk` |
 
-Each row is a policy `ssoxy-extension install` checks, with the fix it prints. All of them are in
+Each row is a policy `ssoxy-extension install` checks, with the fix it prints; it checks
+`BlockExternalExtensions` only once it adds the extension from its store. All of them are in
 Chrome's [policy list](https://chromeenterprise.google/policies/) and
 [Edge's](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies).
 
@@ -86,9 +87,9 @@ Chrome's [policy list](https://chromeenterprise.google/policies/) and
 |---|---|---|
 | `ExtensionInstallBlocklist` contains `*`, `ExtensionSettings` blocks `*`, or `CloudExtensionRequestEnabled` is `true` | Only allowed extensions install, and no unpacked one loads, even one on the allowlist | Put the store ID on `ExtensionInstallAllowlist`. See [When extensions are blocked by default](#when-extensions-are-blocked-by-default) |
 | `ExtensionInstallBlocklist` contains the extension's ID | The extension can't load | Remove it |
-| `BlockExternalExtensions` is `true` | The browser ignores the entry `install` writes, so it doesn't add the extension | Add it from its store page, which `install` prints, or have IT force-install it |
+| `BlockExternalExtensions` is `true` | Once the extension is listed, the browser ignores the entry `install` writes, so it doesn't add the extension | Add it from its store page, which `install` prints, or have IT force-install it |
 | `ExtensionAllowedTypes`, or `allowed_types` in the `*` entry of `ExtensionSettings`, which wins over it, leaves out `extension` | No extension loads | Add `extension` |
-| `blocked_permissions` in the `ExtensionSettings` entry for the extension, or for `*`, has `cookies`, `nativeMessaging`, `activeTab` or `alarms` | The extension can't load | Give the extension an entry of its own without them |
+| `blocked_permissions` in the `ExtensionSettings` entry for the extension or for its store's update URL, or else for `*`, has `cookies`, `nativeMessaging`, `activeTab` or `alarms` | The extension can't load | Give the extension an entry of its own without them. The update URL's entry adds to that one, so take them off there |
 | `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so `install --unpacked` doesn't work | `ExtensionDeveloperModeSettings` = `0` |
 | `NativeMessagingBlocklist` contains `*` or `io.github.felipecrs.ssoxy` | The extension can't reach ssoxy | Add `io.github.felipecrs.ssoxy` to `NativeMessagingAllowlist` |
 | `NativeMessagingUserLevelHosts` is `false` | Your own registration is ignored | Register the host machine-wide ([below](#a-machine-wide-native-messaging-host)) |
@@ -194,7 +195,12 @@ The extension from the store gets past the block once IT allows its store ID
 ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallBlocklist)):
 
 - On `ExtensionInstallAllowlist`, or with an `ExtensionSettings` entry of its own that allows it.
-  `ssoxy-extension install` then has the browser add it as usual.
+  Once the extension is listed, `ssoxy-extension install` has the browser add it as usual.
+- With an `ExtensionSettings` entry that allows every extension from its store, by the store's
+  update URL: `update_url:https://clients2.google.com/service/update2/crx` for the Chrome Web Store
+  and `update_url:https://edge.microsoft.com/extensionwebstorebase/v1/crx` for Edge Add-ons.
+  Chromium checks it after the extension's own entry and before `*`
+  ([`GetConfiguredInstallationMode`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/chrome/browser/extensions/extension_management.cc#L224-L239)).
 - On `ExtensionInstallForcelist`, with the store's update URL, which installs it for every user
   without `install`. For an extension from the store, this works on any managed machine
   ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallForcelist),
