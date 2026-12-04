@@ -200,6 +200,7 @@ impl<B: Acts + 'static> Server<B> {
                     sites.names(Kind::Cashback)
                 ),
             ),
+            ("list_actions", actions::describe(sites)),
         ];
         for (name, text) in described {
             if let Some(route) = tool_router.map.get_mut(name) {
@@ -334,7 +335,10 @@ impl<B: Acts + 'static> Server<B> {
                     them; else it says what happened and what to do. ssoxy never solves \
                     captchas. Search for pages with `search`, read one with `fetch`, search \
                     inside one website with `search_site`, compare products across stores with \
-                    `search_products`, and check cashback with `cashback`. To act for the user on a \n                    site (claim a free game, turn on cashback), find the action with \n                    `list_actions` and run it with `run_action`: the user confirms each run \n                    themselves."
+                    `search_products`, and check cashback with `cashback`. To act for the user \
+                    on a site (claim a free game, turn on cashback), find the action with \
+                    `list_actions` and run it with `run_action`: the user confirms each run \
+                    themselves."
 )]
 impl<B: Acts + 'static> ServerHandler for Server<B> {}
 

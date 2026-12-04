@@ -89,28 +89,43 @@ actions. A site can have only actions, with no search. The built-in Méliuz acti
 
 - **`params`** are the agent's values, typed: a title for the user, an optional `enum` and a
   `max_length` (200 at most). ssoxy refuses a run whose params are missing, unknown, blank, too
-  long or hold control characters. In a URL a param is percent-encoded, so `../../conta` or
-  `x?redirect=...` stays one path segment and can't reach another page or host.
+  long, or hold control characters, Unicode format characters (bidi overrides, zero-width
+  characters) or line and paragraph separators, which would show the user one value and send
+  another. In a URL a param is percent-encoded, so `../../conta` or `x?redirect=...` stays one
+  path segment and can't reach another page or host. A value of `.` or `..`, as typed or
+  percent-encoded (`%2e`), is refused: a URL resolves those segments away.
 - **`list` is optional.** With one, the action runs on the items the list finds: a page (CSS
   fields) or a public JSON endpoint (JSON pointers, with `when` conditions such as "the price is
-  0 and the end date is in the future"). Each item has an id, a title, a URL, an end date, notes
-  (the site's own words about what acting implies) and a **state**: `open`, or a name the recipe
-  gives (`done`, `no_cashback`) from its `states` mapping. Without a list the action runs once.
+  0 and the end date is in the future"). Each item has an id, a title, a URL (left out when it is
+  the id), an end date, notes (the site's own words about what acting implies) and a **state**:
+  `open`, or a name the recipe gives (`done`, `no_cashback`) from its `states` mapping. Without a list the action runs once.
   Whether an item counts is the recipe's call: ssoxy's code has no notion of a price, a claim or
   a library.
 - **`steps`** run once per item, with seven kinds: `goto`, `wait`, `click`, `fill`, `frame`
   (act inside an iframe, such as Epic's checkout on `payment-website-pci.ol.epicgames.com`),
   `stop_if` (a known outcome, such as "already in your library") and `expect` (what success
   looks like, which every action must have). `expect` is `shown`, `gone`, or `away`: the tab
-  ended up off the action's origins, and not on a payment provider. `away` exists for hand-offs
-  like Méliuz's, where success is being sent to the store, and it must be the last step.
+  rests on a web page off the action's origins (an http or https URL with a host, the same on
+  two reads in a row, past the hand-off's redirects), and not on a payment provider. `away`
+  exists for hand-offs like Méliuz's, where success is being sent to the store, and it must be
+  the last step. The guards come before any `expect`: a page that needs the user never counts as
+  done. Leaving the origins is the one guard `away` waits through.
 - **`fill` types only a declared param**, as the whole value (`"{q}"`), never a literal. ssoxy
   refuses to type into a field that takes a password, a one-time code, a PIN or a card
-  (`type=password`, `autocomplete` of `*password`, `one-time-code` or `cc-*`, and names such as
-  `senha`, `otp`, `pin`, `cvv`).
+  (`type=password`, `autocomplete` of `*password`, `one-time-code` or `cc-*`, names, ids, labels
+  or placeholders with words such as `senha`, `otp`, `totp`, `sms`, `2fa`, `pin`, `cvv`, `code`,
+  or ending in `code`, as in `smsCode`). It checks the field that has the focus right before
+  typing, so a page that moves the focus to another field gets nothing, and checks afterwards
+  that the text landed in the field it focused.
 - **No script.** A recipe can run no JavaScript. A recipe added from a URL can't read cookies or
-  send them anywhere. ssoxy reads selectors against the page's DOM and clicks through DevTools
-  input events (`Input.dispatchMouseEvent` at the element's centre), the way Playwright does.
+  send them anywhere. ssoxy reads the page, and finds what it clicks, in an isolated world
+  (`Page.createIsolatedWorld`): the page's DOM through ssoxy's own copy of the DOM functions, so
+  the page's scripts can't change what ssoxy reads or where it clicks. A click finds its element
+  again as it acts, on the action's origins and with the recipe's text, scrolls it into view and
+  sends `Input.dispatchMouseEvent` at its centre only when `elementFromPoint` there is the element
+  or inside it. In a frame, the frame is scrolled into view first, then its place in the page is
+  measured and hit-tested too. Text goes in with `Input.insertText`, to the frame's own process
+  when the frame is cross-site.
 - **Origins are pinned.** A page, frame or `goto` outside the recipe's `origins` stops the run,
   and a `goto` template can fill in a path but never a host.
 - **Every click and fill must match exactly one element.** A redesign shows up as "found
@@ -121,15 +136,23 @@ actions. A site can have only actions, with no search. The built-in Méliuz acti
 Before every click and fill, and after every page load, the runner checks the page. It stops
 the run when it finds any of these, and the item comes back as `needs_you`:
 
-- **ssoxy never pays.** A page or frame on a payment provider (Stripe, PayPal, Adyen,
-  Braintree, Checkout.com, Google Pay, Klarna, Affirm, Mercado Pago, PagSeguro, Pagar.me), a
-  card field (`autocomplete="cc-*"`, card number or CVV names), or a payment mark the recipe
-  declares. A mark can be `zero_ok`, so Epic's order total may read R$ 0,00 and nothing else.
+- **ssoxy never pays.** A page on a payment provider (Stripe, PayPal, Adyen, Braintree,
+  Checkout.com, Google Pay, Klarna, Affirm, Mercado Pago, PagSeguro, Pagar.me), or any iframe
+  from one; a card field (`autocomplete="cc-*"`, card number or CVV names); a payment mark the
+  recipe declares; or a recipe's `zero` total that reads anything but zero. A click on a button
+  that reads like a purchase (buy, pay, place order, purchase, subscribe, checkout, comprar,
+  pagar, finalizar compra, assinar, fazer pedido: a list in the code, easy to extend) stops too,
+  unless the recipe declares a `zero` total and the page shows it at zero. That is how Epic's
+  "Place Order" goes through at R$ 0,00 and at nothing else.
 - a captcha or a challenge (hCaptcha, reCAPTCHA or Turnstile frames, Cloudflare's "Just a
   moment...", Google's `/sorry/`, Amazon's captcha form);
 - a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark;
 - what the recipe names in `needs_you`: account linking, an age gate, a parental PIN, a
-  terms checkbox.
+  terms checkbox;
+- something else on top of the element a click would land on, such as a dialog.
+
+Inside a frame, ssoxy checks the top page too: captchas, `needs_you`, payment marks and the
+origins on both, and the sign-in marks on the top page.
 
 There is no page-wide "a password field means sign-in" check. Méliuz keeps a hidden sign-up form
 with a password field on every page, signed in or not, so that check would stop every run. The
@@ -139,9 +162,11 @@ ssoxy never solves, fills or works around any of them. When the run is in the us
 browser and the page is one they can answer there (a captcha, a sign-in, or a `needs_you` page
 the recipe names), ssoxy waits for them in that tab, as ssoxy-webtools does for any page that
 needs them: it brings the tab to the front, asks through the host's form (or opens it with
-`--show-challenges`), and looks at the tab until the guard no longer stops there. Then it runs
-that item and the ones after it once more; the user confirmed them already. A payment page, a
-secret field or a page off the action's origins is never waited for. Otherwise the result says
+`--show-challenges`), and looks at the tab until the guard no longer stops there. Then, if the
+tab is back on the action's origins and no guard stops there, it runs that item and the ones
+after it once more; the user confirmed them already. If the user took the tab anywhere else,
+ssoxy stops, says where it is, and leaves the tab to them as it is. A payment page, a secret
+field or a page off the action's origins is never waited for. Otherwise the result says
 which page to open, and the agent runs the action again once the user has dealt with it.
 
 ### Each action is confirmed by the user, not the agent
@@ -163,9 +188,12 @@ random id. Then it asks the user:
 
 1. **Form elicitation**
    ([2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation))
-   when the host declares `elicitation.form`. The message says what will happen and quotes each
-   param verbatim (`store = "cupom-magazine-luiza"`). The form has one checkbox per item, all
-   ticked, so the user can untick some. It contains no links, per the spec's SHOULD NOT.
+   when the host declares `elicitation.form`. The message says what will happen, quotes each
+   param as a JSON string (`store = "cupom-magazine-luiza"`), names the hosts the action acts
+   on and the browser it runs in, and, for an action that isn't built in, says it isn't and
+   names the file the user added it in. Item titles and notes come from the site, so their bidi
+   controls are dropped. The form has one checkbox per item, all ticked, so the user can untick
+   some. It contains no links, per the spec's SHOULD NOT.
 2. **`input_required`** ([2026-07-28, multi round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr))
    on hosts that negotiated the 2026 protocol: the same form as an `inputRequest`, with
    `requestState` set to the plan id. The spec warns that the client echoes `requestState`
@@ -173,56 +201,73 @@ random id. Then it asks the user:
    or older than 10 minutes asks again.
 3. **ssoxy's native dialog** (ADR 0011) when the host can't elicit, with "Not now" as the default
    button, as for a screen takeover.
-4. Otherwise the tool refuses (`isError`) and says how to confirm: turn on elicitation in the host
-   (for MCPProxy, `client_features: ["elicitation"]`), or run
-   `ssoxy-webtools actions run <site> <action>` in a terminal, which asks there.
+4. Otherwise the tool refuses (`isError`) and says that the user has to confirm: in the host's
+   form once it allows elicitation (for MCPProxy, `client_features: ["elicitation"]`), in
+   ssoxy's dialog, or by running the action themselves (`ssoxy-webtools actions run <site>
+   <action>`, which asks in the terminal). The refusal names no command for the agent to run.
 
 There is no `confirm` argument: anything the model can set, a prompt injection can set too. An
-answer of decline, cancel or no time changes nothing, and the tool says so.
+answer of decline, cancel or no time changes nothing, and the tool says so. The agent can't
+confirm through MCP. An agent with a shell runs as the user, though: it can run `actions run`
+and answer its prompt, and a terminal prompt doesn't stop that. The prompt is there for a user
+at a terminal, not as a wall between the user and their own agent.
 
 ### Which browser runs it
 
 ssoxy-webtools runs the steps over the same DevTools connection as its other tools: one tab in
-the browser ssoxy picks, opened and closed per run. Actions run in the user's own browser when it
-is reachable, since that is where they are signed in, and in ssoxy's profile otherwise.
-`--devtools` and a site's `browser` key override that, as for reads; Epic says `"browser": "user"`.
+the browser ssoxy picks, opened and closed per run. Actions run in the user's own browser when
+ssoxy can drive it over DevTools, since that is where they are signed in, and in ssoxy's profile
+otherwise; the extension only reads pages, so it doesn't count. `--devtools` and a site's
+`browser` key override that, as for reads; Epic says `"browser": "user"`. ssoxy picks the browser
+and connects to it before it asks the user, so the browser's own "Allow remote debugging?"
+comes first, and nothing more is asked once they said yes.
+
+An action's origins get the user's session only inside the action: while it reads its list and
+while it runs. They are not the catalog's search hosts, so `fetch` loads a page there in a
+private browser context like any page outside the catalog.
 A `frame` step attaches to the iframe's own target when it is cross-site and works in an isolated
 world of the frame when it isn't. A click that opens a tab moves the run to that tab, so
 Méliuz's hand-off to the store is followed.
 
 ### Pace, limits and log
 
-- A recipe sets `limits.pace_ms` (time between clicks on one site, 3 s by default, never under
-  1 s) and `limits.per_day` (items per site per day, 20 by default, never over 50). ssoxy refuses
-  a recipe outside those bounds. Méliuz uses 10 a day: nobody activates cashback at more stores
-  than that. A loop can't keep acting or retrying.
-- Every confirmed item is appended to `webtools/actions.jsonl` in ssoxy's data directory, as it
-  runs and with its outcome: the time, site, action, item, params, how the user confirmed and the
-  host's name. A failure is logged too, and a run stops if the log can't be written. No cookies,
-  and no keys or codes a site hands out: those go only to the user, in the result.
+- A recipe sets `limits.pace_ms` (time between page loads, clicks and fills on one site, 3 s by
+  default, never under 1 s, shared with ssoxy-webtools' own page loads there) and
+  `limits.per_day` (items per site per day, 20 by default, never over 50). ssoxy refuses a recipe
+  outside those bounds. Méliuz uses 10 a day: nobody activates cashback at more stores than
+  that. A loop can't keep acting or retrying. The day's count and the run happen under a lock
+  file per site (`std::fs::File::lock`), so two ssoxy-webtools can't both take the last one.
+- `webtools/actions.jsonl` in ssoxy's data directory gets an `acting` line before every click
+  or fill, saying which, and a line per item with its outcome: the time, site, action, item,
+  params, how the user confirmed and the host's name. If the `acting` line can't be written,
+  nothing is clicked. No cookies, and no keys or codes a site hands out: those go only to the
+  user, in the result.
+- A run stops when the MCP client cancels the call: the item running ends where it is, the rest
+  don't run, and the tab closes.
 
 ### What the agent reads
 
 Every observation is compact text, never a screenshot. The steps run inside ssoxy, so the model
 spends no tokens on them: it reads the list once and the outcome once. Measured on the saved
-pages by `cargo test -p ssoxy-actions --test recipes what_the_agent_reads -- --nocapture`
-(tokens as characters / 4; the page's visible text from the full saved page):
+pages by `mise x -- cargo test -p ssoxy-webtools what_the_agent_reads -- --nocapture` (tokens as
+characters / 4; the page's visible text from the saved page). GOG's saved page is cut down to
+its giveaway, so its text says nothing about the real page, and it is left out:
 
 | Site | `list_actions` result | Page's visible text | One 1280×800 screenshot |
 |---|---|---|---|
-| GOG (1 item) | 557 chars, ~139 tokens | ~17,400 tokens | ~1,365 tokens |
-| IndieGala (9 items) | 1,317 chars, ~329 tokens | ~250 tokens | ~1,365 tokens |
-| Luna (11 items) | 4,299 chars, ~1,074 tokens | ~470 tokens | ~1,365 tokens |
-| Méliuz (1 store) | 192 chars, ~48 tokens | ~3,980 tokens | ~1,365 tokens |
+| IndieGala (9 items) | 849 chars, ~212 tokens | ~230 tokens | ~1,365 tokens |
+| Luna (11 items) | 2,420 chars, ~605 tokens | ~453 tokens | ~1,365 tokens |
+| Méliuz (1 store) | 192 chars, ~48 tokens | ~3,996 tokens | ~1,365 tokens |
 
 A screenshot costs about width × height / 750 tokens
 ([Claude vision docs](https://docs.claude.com/en/docs/build-with-claude/vision)). A
 screenshot-driven agent takes at least one per step, so GOG's claim (open the page, click, check)
 costs about 4,000 tokens of images before any reasoning; Epic's (product page, checkout frame,
-total, place order, check) about 7,000. With a recipe the same claim costs the list (~139 tokens)
-and an outcome line per item (~35 tokens). On pages with little text, such as IndieGala and Luna,
-the list is not smaller than the text: it carries each item's URL, id and state, so the agent
-never needs a second read to act.
+total, place order, check) about 7,000. With a recipe the same claim costs the list (GOG's is
+~121 tokens) and an outcome line per item (~35 tokens). On pages with little text, such as
+IndieGala and Luna, the list is about the size of the text: it carries each item's id (its URL)
+and state, so the agent never needs a second read to act. Luna's ids carry a tracking query
+that the format can't cut, since `strip` only cuts a suffix.
 
 ### Scheduling stays outside ssoxy
 
@@ -239,7 +284,9 @@ the user then asks their agent, or runs `actions run`.
   - **GOG, IndieGala, Luna**: claim the free games. Luna's games delivered on Epic need the user
     to link their accounts once, a step ssoxy only signals.
   - **Epic**: the list comes from its public JSON. Its pages turn away the dedicated browser
-    (measured above), so its entry says `"browser": "user"`.
+    (measured above), so its entry says `"browser": "user"`. Its checkout's "Place Order" is a
+    purchase button, clicked only while the recipe's `zero` total reads zero; the run then waits
+    for the order to go through in the checkout frame before it checks the library.
   - **Méliuz**: activate cashback at a store, an action that isn't a claim and takes a param.
     It shows that the language covers more than free games: a param, a state the recipe names
     and a hand-off to another site. Tests use saved pages only: ssoxy's tests never activate
@@ -247,9 +294,11 @@ the user then asks their agent, or runs `actions run`.
 - Signed-in flows can't be checked without signing in, and ssoxy's tests never act on a real
   account. Each list is tested against a saved page, and each recipe's steps against saved
   signed-out pages and synthetic signed-in ones.
-- Méliuz's button may open the store in a new tab. The run follows a tab a click opens, tested
-  in headless Chrome against local pages; if a site opened it some other way, `expect: away`
-  fails safe as "nothing changed".
+- Méliuz's button may open the store in a new tab. The run follows a tab a click opens
+  (`Target.targetCreated` with the page as its opener), once it has loaded a web page, tested in
+  headless Chrome against local pages; if a site opened it some other way, `expect: away` fails
+  safe as "nothing changed". The tab closes once `away` holds: whether closing it then, rather
+  than later, loses the store's cashback cookie is untested.
 - A third party can add an action, but it can only do what the user confirms, on the origins it
   names, typing only values the user saw.
 - Later: an agent could draft a recipe for a site that has none, from the page's structure, for
@@ -264,8 +313,9 @@ the user then asks their agent, or runs `actions run`.
 - **Run free-games-claimer under ssoxy's session**: AGPL, wants the user's passwords and TOTP
   secrets, and hides automation.
 - **Price or claim logic in ssoxy's code**: simpler for free games, but every new kind of action
-  would need a code change. States and payment marks in the recipe cover both, and the one rule
-  in code is the generic one: ssoxy never pays.
+  would need a code change. States, payment marks and the `zero` total in the recipe cover both,
+  and the rules in code are generic: ssoxy never pays, and a purchase button needs a total of
+  zero.
 - **A `confirm: true` argument, or "the host already asked"**: hosts ask about a tool call, not
   about its effect, and a model can set any argument.
 - **Recipes as JavaScript, or Playwright scripts:** shorter for complex flows, but a recipe

@@ -346,15 +346,29 @@ impl<B: Browse> Web<B> {
         backend: Backend,
         read: impl Fn(&Page) -> (T, bool),
     ) -> Result<(T, Page)> {
+        // A host outside the catalog and `webtools.allow` never sees the user's session: its
+        // tab gets a browser context of its own, without the profile's cookies.
+        let session = self.session(url.host_str().unwrap_or_default());
+        self.visit_as(url, load, backend, read, session).await
+    }
+
+    /// [`Web::visit`], with the user's session only when `session` says so: an action reads its
+    /// list on its own origins with it (ADR 0019).
+    pub(crate) async fn visit_as<T>(
+        &self,
+        url: &Url,
+        load: Load,
+        backend: Backend,
+        read: impl Fn(&Page) -> (T, bool),
+        session: bool,
+    ) -> Result<(T, Page)> {
         // Every page any tool loads comes through here: a site definition's, a search
         // template's, a link an agent passes.
         if !matches!(url.scheme(), "http" | "https") {
             bail!("ssoxy-webtools loads only http and https pages, not {url}");
         }
         let host = url.host_str().unwrap_or_default();
-        // A host outside the catalog and `webtools.allow` never sees the user's session: its
-        // tab gets a browser context of its own, without the profile's cookies.
-        let isolated = !self.session(host);
+        let isolated = !session;
         let load = Load {
             hold: true,
             marks: self.marks.clone(),

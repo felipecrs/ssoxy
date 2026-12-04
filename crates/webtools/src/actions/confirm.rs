@@ -25,6 +25,12 @@ pub struct Plan {
     /// The agent's values, shown to the user as they are.
     pub params: BTreeMap<String, String>,
     pub items: Vec<Item>,
+    /// The hosts it acts on: its origins'.
+    pub hosts: Vec<String>,
+    /// Whether it runs in the user's own browser; else in ssoxy's own profile.
+    pub user_browser: bool,
+    /// The file the user added the action from; none for a built-in one.
+    pub source: Option<String>,
 }
 
 /// Plans waiting for an answer.
@@ -59,8 +65,9 @@ pub fn message(plan: &Plan) -> String {
     let mut m = format!("{} ({})?\n\n{}", plan.title, plan.name, plan.effect);
     if !plan.params.is_empty() {
         m.push_str("\n\nWith the values your agent gave:");
+        // Quoted and escaped as JSON, so what the user reads is what is sent.
         for (k, v) in &plan.params {
-            m.push_str(&format!("\n{k} = \"{v}\""));
+            m.push_str(&format!("\n{k} = {}", Value::from(v.as_str())));
         }
     }
     let mut notes: Vec<&str> = plan
@@ -72,11 +79,20 @@ pub fn message(plan: &Plan) -> String {
     for n in notes {
         m.push_str(&format!("\n\n{} says: \"{n}\"", plan.name));
     }
+    let browser = match plan.user_browser {
+        true => "your browser",
+        false => "ssoxy's own browser profile",
+    };
     m.push_str(&format!(
-        "\n\nssoxy will do this in your browser, only on {}. It stops and tells you if the site \
+        "\n\nssoxy will do this in {browser}, only on {}. It stops and tells you if the site \
          asks for a payment, a sign-in, a captcha or anything only you should answer.",
-        plan.name
+        plan.hosts.join(", ")
     ));
+    if let Some(source) = &plan.source {
+        m.push_str(&format!(
+            "\n\nThis action is not built in to ssoxy: you added it, in {source}."
+        ));
+    }
     m
 }
 
@@ -145,6 +161,9 @@ mod tests {
             effect: "Adds the game to your GOG library.".into(),
             params: BTreeMap::new(),
             items: vec![item("a", "Game A"), item("b", "Game B")],
+            hosts: vec!["www.gog.com".into()],
+            user_browser: true,
+            source: None,
         }
     }
 
@@ -175,10 +194,16 @@ mod tests {
     fn the_question_quotes_the_sites_notes_once_and_every_param() {
         let mut p = plan();
         p.params.insert("store".into(), "magazine-luiza".into());
+        p.params.insert("q".into(), "say \"hi\"".into());
         let m = message(&p);
         assert_eq!(m.matches("marketing email").count(), 1);
         assert!(m.contains("store = \"magazine-luiza\""));
+        assert!(m.contains(r#"q = "say \"hi\"""#), "{m}");
+        assert!(m.contains("in your browser, only on www.gog.com."), "{m}");
+        assert!(!m.contains("not built in"));
         assert!(!m.contains("https://"), "no links in a form's message");
+        p.source = Some(r"C:\Users\me\sites\gog.jsonc".into());
+        assert!(message(&p).contains(r"you added it, in C:\Users\me\sites\gog.jsonc"));
         let (heading, _) = dialog(&p);
         assert_eq!(heading, "Let your agent act on GOG?");
     }

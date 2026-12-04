@@ -5,12 +5,14 @@ use crate::actions::guard::{self, Halt, Snapshot};
 use crate::actions::list::{self, Item, OPEN};
 use crate::actions::log::{Confirmed, Log};
 use crate::actions::recipe::{Action, List, fill_url};
-use crate::actions::run::{self, Outcome, Pace, Tab};
-use crate::actions::{Job, act};
+use crate::actions::run::{self, Locate, Outcome, Tab, Veto};
+use crate::actions::{Job, Stop, act};
 use crate::sites::{BUILT_IN, Sites};
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use url::Url;
 
 fn fixture(name: &str) -> String {
@@ -76,10 +78,12 @@ fn claim(id: &str) -> Action {
 }
 
 fn snap(url: &str, html: &str) -> Snapshot {
-    Snapshot {
-        url: Url::parse(url).unwrap(),
-        html: html.to_owned(),
-    }
+    Snapshot::new(Url::parse(url).unwrap(), html)
+}
+
+/// Lets every click and fill go ahead, as a log that can be written does.
+fn log_ok(_: &str) -> Result<()> {
+    Ok(())
 }
 
 fn listed(a: &Action, page: &str, html: &str) -> list::Listed {
@@ -136,10 +140,13 @@ fn gog_lists_its_giveaway_and_quotes_its_terms() {
     assert_eq!(got.items.len(), 1);
     let i = &got.items[0];
     assert_eq!(i.title, "Overclocked: A History of Violence");
+    // Its id is its URL, said once.
     assert_eq!(
-        i.url.as_deref(),
-        Some("https://www.gog.com/en/game/overclocked_a_history_of_violence")
+        i.id,
+        "https://www.gog.com/en/game/overclocked_a_history_of_violence"
     );
+    assert!(i.url.is_none());
+    assert_eq!(i.fields["url"], i.id, "for the steps");
     assert!(
         i.notes
             .as_deref()
@@ -161,8 +168,8 @@ fn indiegala_lists_its_freebies() {
     assert_eq!(got.items.len(), 9);
     assert_eq!(got.items[0].title, "My Darkest Witch");
     assert_eq!(
-        got.items[0].url.as_deref(),
-        Some("https://freebies.indiegala.com/my-darkest-witch")
+        got.items[0].id,
+        "https://freebies.indiegala.com/my-darkest-witch"
     );
 }
 
@@ -177,12 +184,11 @@ fn luna_lists_each_game_once() {
     let titles: Vec<&str> = got.items.iter().map(|i| i.title.as_str()).collect();
     assert_eq!(titles.len(), 11, "{titles:?}");
     assert!(titles.contains(&"Bloodshed"));
-    assert!(got.items.iter().all(|i| {
-        i.url
-            .as_deref()
-            .unwrap()
-            .starts_with("https://luna.amazon.com/claims/")
-    }));
+    assert!(
+        got.items
+            .iter()
+            .all(|i| { i.url.is_none() && i.id.starts_with("https://luna.amazon.com/claims/") })
+    );
 }
 
 const MELIUZ_MAGALU: &str = "https://www.meliuz.com.br/desconto/cupom-magazine-luiza";
@@ -227,6 +233,13 @@ fn a_param_cant_reshape_a_url() {
         assert_eq!(u.path().matches('/').count(), 2, "{u}");
         assert!(u.query().is_none() && u.fragment().is_none(), "{u}");
     }
+    // A whole segment of dots would resolve the path away: refused, encoded or not.
+    let a = action("meliuz", "activate_cashback");
+    for dots in [".", "..", "%2e", "%2E%2e", ".%2e"] {
+        let p = params(&[("store", dots)]);
+        assert!(fill_url(t, &BTreeMap::new(), &p).is_err(), "{dots}");
+        assert!(a.check_params(&p).is_err(), "{dots}");
+    }
 }
 
 #[test]
@@ -246,6 +259,17 @@ fn params_are_checked_before_anything_runs() {
         a.check_params(&params(&[("store", "a\nb")])).is_err(),
         "control"
     );
+    for invisible in [
+        "amazon\u{202e}moc",
+        "a\u{200b}b",
+        "a\u{2028}b",
+        "a\u{2029}b",
+    ] {
+        assert!(
+            a.check_params(&params(&[("store", invisible)])).is_err(),
+            "{invisible:?}"
+        );
+    }
     assert!(
         a.check_params(&params(&[("store", "  ")])).is_err(),
         "blank"
@@ -330,10 +354,13 @@ struct FakeTab {
     frame: Option<(Url, String)>,
     frames: HashMap<String, (String, String)>,
     on_click: fn(&str) -> String,
+    /// What a click inside a frame does to the frame.
+    on_frame_click: fn(&str) -> String,
     /// Where a click sends the tab, if anywhere.
     redirect: Option<&'static str>,
-    clicks: Vec<(String, usize)>,
-    typed: Vec<(String, usize, String)>,
+    clicks: Vec<String>,
+    typed: Vec<(String, String)>,
+    paced: Arc<Mutex<HashMap<String, std::time::Instant>>>,
 }
 
 impl FakeTab {
@@ -347,18 +374,69 @@ impl FakeTab {
             frame: None,
             frames: HashMap::new(),
             on_click,
+            on_frame_click: str::to_owned,
             redirect: None,
             clicks: vec![],
             typed: vec![],
+            paced: Default::default(),
+        }
+    }
+
+    fn top(&self) -> Snapshot {
+        let html = self.pages.get(self.url.as_str()).cloned();
+        Snapshot::new(self.url.clone(), html.unwrap_or_default())
+    }
+
+    /// The only element `at` locates in the document read, as the browser tab finds it: its
+    /// text and attributes.
+    fn find(&self, at: &Locate<'_>) -> Result<(String, HashMap<String, String>)> {
+        let page = match &self.frame {
+            Some((u, h)) => Snapshot::new(u.clone(), h.clone()),
+            None => self.top(),
+        };
+        if !at.origins.iter().any(|o| o.origin() == page.url.origin()) {
+            bail!("the page moved to {}, off this action's sites", page.url);
+        }
+        let doc = dom_query::Document::from(page.html.as_str());
+        let want = at.target.text.as_deref().map(str::to_lowercase);
+        let found: Vec<_> = doc
+            .select(&at.target.css)
+            .nodes()
+            .iter()
+            .filter(|n| {
+                want.as_ref()
+                    .is_none_or(|w| list::squash(&n.text()).to_lowercase().contains(w))
+            })
+            .map(|n| {
+                let attrs = [
+                    "type",
+                    "autocomplete",
+                    "name",
+                    "id",
+                    "aria-label",
+                    "placeholder",
+                ]
+                .iter()
+                .filter_map(|a| Some((a.to_string(), n.attr(a)?.to_string())))
+                .collect();
+                (list::squash(&n.text()), attrs)
+            })
+            .collect();
+        match <[_; 1]>::try_from(found) {
+            Ok([one]) => Ok(one),
+            Err(all) => bail!("{} elements match `{}`", all.len(), at.target.css),
         }
     }
 }
 
 impl Tab for FakeTab {
-    async fn goto(&mut self, url: &Url) -> Result<()> {
+    async fn pace(&mut self, host: &str, gap: Duration) {
+        crate::browser::pace(&self.paced, host, gap).await;
+    }
+    async fn goto(&mut self, url: &Url) -> Result<Snapshot> {
         self.url = url.clone();
         self.frame = None;
-        Ok(())
+        self.read().await
     }
     async fn enter_frame(&mut self, css: &str) -> Result<()> {
         let Some((u, h)) = self.frames.get(css) else {
@@ -368,35 +446,40 @@ impl Tab for FakeTab {
         Ok(())
     }
     async fn read(&mut self) -> Result<Snapshot> {
-        if let Some((u, h)) = &self.frame {
-            return Ok(Snapshot {
-                url: u.clone(),
-                html: h.clone(),
-            });
-        }
-        let html = self
-            .pages
-            .get(self.url.as_str())
-            .cloned()
-            .unwrap_or_default();
-        Ok(Snapshot {
-            url: self.url.clone(),
-            html,
+        let top = self.top();
+        Ok(match &self.frame {
+            Some((u, h)) => Snapshot {
+                top: Some(Box::new(top)),
+                ..Snapshot::new(u.clone(), h.clone())
+            },
+            None => top,
         })
     }
-    async fn click(&mut self, css: &str, index: usize) -> Result<()> {
-        self.clicks.push((css.to_owned(), index));
+    async fn click(&mut self, at: &Locate<'_>, veto: Veto<'_>) -> Result<Option<Halt>> {
+        let (text, _) = self.find(at)?;
+        if let Some(h) = veto(&text) {
+            return Ok(Some(h));
+        }
+        self.clicks.push(at.target.css.clone());
         let key = self.url.to_string();
         let page = self.pages.get(&key).cloned().unwrap_or_default();
         self.pages.insert(key, (self.on_click)(&page));
+        if let Some((_, h)) = &mut self.frame {
+            *h = (self.on_frame_click)(h);
+        }
         if let Some(to) = self.redirect {
             self.url = Url::parse(to)?;
+            self.frame = None;
         }
-        Ok(())
+        Ok(None)
     }
-    async fn fill(&mut self, css: &str, index: usize, value: &str) -> Result<()> {
-        self.typed.push((css.to_owned(), index, value.to_owned()));
-        Ok(())
+    async fn fill(&mut self, at: &Locate<'_>, value: &str) -> Result<Option<Halt>> {
+        let (_, attrs) = self.find(at)?;
+        if guard::secret(&|a| attrs.get(a).cloned()) {
+            return Ok(Some(Halt::Secret));
+        }
+        self.typed.push((at.target.css.clone(), value.to_owned()));
+        Ok(None)
     }
 }
 
@@ -412,8 +495,16 @@ fn gog_item() -> Item {
         .remove(0)
 }
 
-async fn run_gog(tab: &mut FakeTab, pace: &Pace) -> Outcome {
-    run::run("GOG", &claim("gog"), &gog_item(), &no_params(), tab, pace).await
+async fn run_gog(tab: &mut FakeTab) -> Outcome {
+    run::run(
+        "GOG",
+        &claim("gog"),
+        &gog_item(),
+        &no_params(),
+        tab,
+        &log_ok,
+    )
+    .await
 }
 
 #[tokio::test(start_paused = true)]
@@ -421,16 +512,16 @@ async fn gog_claims_with_one_click_when_signed_in() {
     let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| {
         p.replace("Add to library", "In library")
     });
-    let out = run_gog(&mut tab, &Pace::default()).await;
+    let out = run_gog(&mut tab).await;
     assert_eq!(
         out,
         Outcome::Done {
             detail: "done".into()
         }
     );
-    assert_eq!(tab.clicks, [("[selenium-id=giveawayButton]".to_owned(), 0)]);
+    assert_eq!(tab.clicks, ["[selenium-id=giveawayButton]"]);
     // Run again: the game is in the library, so nothing is clicked.
-    let out = run_gog(&mut tab, &Pace::default()).await;
+    let out = run_gog(&mut tab).await;
     assert!(matches!(out, Outcome::Done { detail } if detail.contains("already")));
     assert_eq!(tab.clicks.len(), 1);
 }
@@ -438,7 +529,7 @@ async fn gog_claims_with_one_click_when_signed_in() {
 #[tokio::test(start_paused = true)]
 async fn signed_out_hands_over_without_a_click() {
     let mut tab = FakeTab::new(&[(GOG_HOME, fixture("gog-home.html"))], |p| p.to_owned());
-    match run_gog(&mut tab, &Pace::default()).await {
+    match run_gog(&mut tab).await {
         Outcome::NeedsYou { why, url } => {
             assert!(why.contains("sign in"), "{why}");
             assert_eq!(url, GOG_HOME);
@@ -455,7 +546,7 @@ async fn two_matching_buttons_mean_no_click() {
         "<button selenium-id=\"giveawayButton\">Add to library</button></main>",
     );
     let mut tab = FakeTab::new(&[(GOG_HOME, twice)], |p| p.to_owned());
-    let out = run_gog(&mut tab, &Pace::default()).await;
+    let out = run_gog(&mut tab).await;
     assert!(matches!(out, Outcome::Failed { why } if why.starts_with("2 elements")));
     assert!(tab.clicks.is_empty());
 }
@@ -463,7 +554,7 @@ async fn two_matching_buttons_mean_no_click() {
 #[tokio::test(start_paused = true)]
 async fn a_button_that_does_nothing_fails_after_the_wait() {
     let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
-    let out = run_gog(&mut tab, &Pace::default()).await;
+    let out = run_gog(&mut tab).await;
     assert!(matches!(out, Outcome::Failed { why } if why.contains("to go away")));
     assert_eq!(tab.clicks.len(), 1);
 }
@@ -497,6 +588,7 @@ fn epic_tab(total: &str) -> FakeTab {
     let mut tab = FakeTab::new(&[(EPIC_PAGE, product.to_owned())], |p| {
         p.replace(">Get<", ">In Library<")
     });
+    tab.on_frame_click = |f| f.replace("Place Order", "Thanks for your order!");
     tab.frames.insert(
         "#webPurchaseContainer iframe".into(),
         (EPIC_CHECKOUT.into(), checkout),
@@ -512,7 +604,7 @@ async fn run_epic(tab: &mut FakeTab) -> Outcome {
         &item,
         &no_params(),
         tab,
-        &Pace::default(),
+        &log_ok,
     )
     .await
 }
@@ -527,7 +619,7 @@ async fn epic_places_an_order_only_at_a_total_of_zero() {
         }
     );
     assert_eq!(tab.clicks.len(), 2, "Get, then Place Order");
-    assert_eq!(tab.clicks[1].0, "button");
+    assert_eq!(tab.clicks[1], "button");
 
     let mut tab = epic_tab("R$ 46,99");
     match run_epic(&mut tab).await {
@@ -545,24 +637,21 @@ async fn meliuz_hands_off_to_the_store() {
     let mut tab = FakeTab::new(&[(MELIUZ_MAGALU, page)], |p| p.to_owned());
     tab.redirect = Some("https://www.magazineluiza.com.br/?partner_id=meliuz");
     let p = params(&[("store", "cupom-magazine-luiza")]);
-    let out = run::run("Méliuz", &a, &item, &p, &mut tab, &Pace::default()).await;
+    let out = run::run("Méliuz", &a, &item, &p, &mut tab, &log_ok).await;
     assert_eq!(
         out,
         Outcome::Done {
             detail: "done".into()
         }
     );
-    assert_eq!(
-        tab.clicks,
-        [(".hero-sec__redirect-btn button".to_owned(), 0)]
-    );
+    assert_eq!(tab.clicks, [".hero-sec__redirect-btn button"]);
 
     // No cashback at the store: nothing is clicked.
     let page = fixture("meliuz-amazon.html").replace("id=\"btn-header-login\"", "");
     let url = "https://www.meliuz.com.br/desconto/amazon";
     let mut tab = FakeTab::new(&[(url, page)], |p| p.to_owned());
     let p = params(&[("store", "amazon")]);
-    let out = run::run("Méliuz", &a, &item, &p, &mut tab, &Pace::default()).await;
+    let out = run::run("Méliuz", &a, &item, &p, &mut tab, &log_ok).await;
     assert!(matches!(out, Outcome::Done { detail } if detail.contains("no cashback")));
     assert!(tab.clicks.is_empty());
 }
@@ -597,7 +686,7 @@ async fn a_single_action_types_only_its_params_and_never_a_secret() {
     let mut tab = FakeTab::new(&[("https://shop.test/searches", form.into())], |p| {
         p.replace("</body>", "<p class=saved>Search saved</p></body>")
     });
-    let out = run::run("Shop", a, &item, &p, &mut tab, &Pace::default()).await;
+    let out = run::run("Shop", a, &item, &p, &mut tab, &log_ok).await;
     assert_eq!(
         out,
         Outcome::Done {
@@ -606,7 +695,7 @@ async fn a_single_action_types_only_its_params_and_never_a_secret() {
     );
     assert_eq!(
         tab.typed,
-        [("input[name=q]".to_owned(), 0, "ssd nvme 1tb".to_owned())]
+        [("input[name=q]".to_owned(), "ssd nvme 1tb".to_owned())]
     );
 
     for secret in [
@@ -615,13 +704,38 @@ async fn a_single_action_types_only_its_params_and_never_a_secret() {
     ] {
         let form = format!("<html><body>{secret}<button>Save</button></body></html>");
         let mut tab = FakeTab::new(&[("https://shop.test/searches", form)], |p| p.to_owned());
-        let out = run::run("Shop", a, &item, &p, &mut tab, &Pace::default()).await;
+        let out = run::run("Shop", a, &item, &p, &mut tab, &log_ok).await;
         assert!(
             matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("nothing was typed")),
             "{out:?}"
         );
         assert!(tab.typed.is_empty() && tab.clicks.is_empty());
     }
+
+    // A button that reads like a purchase, and no total of zero on the page: no click.
+    let form = r#"<html><body><input name="q"><button>Save and buy</button></body></html>"#;
+    let mut tab = FakeTab::new(&[("https://shop.test/searches", form.into())], |p| {
+        p.to_owned()
+    });
+    let out = run::run("Shop", a, &item, &p, &mut tab, &log_ok).await;
+    assert!(
+        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("never pays")),
+        "{out:?}"
+    );
+    assert!(tab.clicks.is_empty());
+
+    // The audit log can't be written: nothing is typed.
+    let form = r#"<html><body><input name="q"><button>Save</button></body></html>"#;
+    let mut tab = FakeTab::new(&[("https://shop.test/searches", form.into())], |p| {
+        p.to_owned()
+    });
+    let broken = |_: &str| -> Result<()> { bail!("not done: the audit log can't be written") };
+    let out = run::run("Shop", a, &item, &p, &mut tab, &broken).await;
+    assert!(
+        matches!(&out, Outcome::Failed { why } if why.contains("audit log")),
+        "{out:?}"
+    );
+    assert!(tab.typed.is_empty());
 }
 
 #[test]
@@ -648,7 +762,9 @@ fn recipes_cant_leave_their_origins_or_run_script() {
     assert!(parse("gog", &base.to_string()).is_ok());
 
     let search: serde_json::Value = serde_json::from_str(SEARCH).unwrap();
-    let edits: [(&str, serde_json::Value); 5] = [
+    let edits: [(&str, serde_json::Value); 7] = [
+        ("/steps/1/fill/css", "input[".into()),
+        ("/steps/2/click/css", "button:nope(".into()),
         ("/steps/1/fill/value", "hello".into()),
         ("/steps/1/fill/value", "{password}".into()),
         ("/steps/1/fill/value", "{q} and more".into()),
@@ -675,13 +791,14 @@ fn recipes_cant_leave_their_origins_or_run_script() {
 
 #[tokio::test(start_paused = true)]
 async fn clicks_on_one_site_keep_the_recipes_pace() {
-    let pace = Pace::default();
+    let paced = Arc::default();
     let started = tokio::time::Instant::now();
     for _ in 0..2 {
         let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| {
             p.replace("Add to library", "In library")
         });
-        run_gog(&mut tab, &pace).await;
+        tab.paced = Arc::clone(&paced);
+        run_gog(&mut tab).await;
     }
     assert!(started.elapsed() >= claim("gog").pace());
 }
@@ -703,13 +820,66 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
         confirmed: Confirmed::Form,
         host: Some("test-host"),
     };
-    let out = act(&job, &items, &mut tab, &Pace::default(), &log).await;
+    let out = act(&job, &items, &mut tab, &log, &mut Stop::never()).await;
     assert!(matches!(out[0].outcome, Outcome::NeedsYou { .. }));
     assert!(matches!(&out[1].outcome, Outcome::Failed { why } if why.contains("earlier item")));
     let logged = std::fs::read_to_string(log.path()).unwrap();
     assert_eq!(logged.lines().count(), 1);
     assert!(logged.contains("\"outcome\":\"needs_you\""));
     assert!(logged.contains("\"host\":\"test-host\""));
+
+    // Signed in, the click is logged before it happens, then what came of it.
+    std::fs::remove_file(log.path()).unwrap();
+    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| {
+        p.replace("Add to library", "In library")
+    });
+    act(&job, &items[..1], &mut tab, &log, &mut Stop::never()).await;
+    let logged = std::fs::read_to_string(log.path()).unwrap();
+    let outcomes: Vec<&str> = logged
+        .lines()
+        .map(|l| {
+            if l.contains("\"acting\"") {
+                "acting"
+            } else {
+                "outcome"
+            }
+        })
+        .collect();
+    assert_eq!(outcomes, ["acting", "outcome"], "{logged}");
+    assert!(
+        logged.contains("click `[selenium-id=giveawayButton]`"),
+        "{logged}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_run_stops_where_it_is() {
+    let dir = std::env::temp_dir().join(format!("ssoxy-actions-cancel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let log = Log::new(dir.join("actions.jsonl"));
+    let gog = site("gog");
+    let items = vec![gog_item(), gog_item()];
+    // The button never changes, so the first item waits for it until the run is cancelled.
+    let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| p.to_owned());
+    let job = Job {
+        site: &gog.id,
+        name: &gog.name,
+        action: "claim_free_games",
+        recipe: &gog.actions["claim_free_games"],
+        params: &no_params(),
+        confirmed: Confirmed::Form,
+        host: None,
+    };
+    let mut stop = Stop::new(tokio::time::sleep(Duration::from_secs(8)));
+    let out = act(&job, &items, &mut tab, &log, &mut stop).await;
+    assert!(matches!(&out[0].outcome, Outcome::Failed { why } if why.contains("cancelled")));
+    assert!(matches!(&out[1].outcome, Outcome::Failed { why } if why.starts_with("not run")));
+    assert_eq!(
+        tab.clicks.len(),
+        1,
+        "the click before the cancel, and nothing after"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

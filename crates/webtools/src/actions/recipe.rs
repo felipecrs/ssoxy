@@ -46,9 +46,13 @@ pub struct Action {
     #[serde(default)]
     pub needs_you: Vec<Wall>,
     /// Signs on the site's pages that money is involved, on top of ssoxy's own (card fields, a
-    /// payment provider's page).
+    /// payment provider's page or frame).
     #[serde(default)]
-    pub payment: Vec<PaymentMark>,
+    pub payment: Vec<Target>,
+    /// The order total, which must read zero: any other amount halts, and a button that reads
+    /// like a purchase ("Place order", "Comprar") is clicked only while it shows zero.
+    #[serde(default)]
+    pub zero: Option<Target>,
     /// What the action could be done to now, read-only. Without one, the action runs once.
     #[serde(default)]
     pub list: Option<List>,
@@ -90,17 +94,6 @@ pub struct Wall {
     pub target: Target,
     /// What the user has to do, said to them: "Link your Epic Games account on Luna".
     pub why: String,
-}
-
-/// A sign that the page wants money. With `zero_ok`, it only counts when it shows an amount
-/// other than zero, like an order total.
-// No `deny_unknown_fields`: serde does not support it next to `flatten`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct PaymentMark {
-    #[serde(flatten)]
-    pub target: Target,
-    #[serde(default)]
-    pub zero_ok: bool,
 }
 
 /// Where the items come from. URLs may hold the params, as `{name}`.
@@ -359,7 +352,54 @@ impl Action {
             self.steps.iter().any(|s| matches!(s, Step::Expect(_))),
             "an action must say what success looks like (an `expect` step)"
         );
+        for (what, css) in self.selectors() {
+            dom_query::Matcher::new(css)
+                .map_err(|e| anyhow::anyhow!("{what}: {css:?} is not a selector ({e:?})"))?;
+        }
         Ok(())
+    }
+
+    /// Every selector the action uses, with where.
+    fn selectors(&self) -> Vec<(&'static str, &str)> {
+        let mut all: Vec<(&str, &str)> = [
+            ("signed_in", &self.signed_in),
+            ("signed_out", &self.signed_out),
+            ("zero", &self.zero),
+        ]
+        .into_iter()
+        .filter_map(|(what, t)| Some((what, t.as_ref()?.css.as_str())))
+        .collect();
+        all.extend(
+            self.needs_you
+                .iter()
+                .map(|w| ("needs_you", w.target.css.as_str())),
+        );
+        all.extend(self.payment.iter().map(|t| ("payment", t.css.as_str())));
+        if let Some(List::Page(p)) = &self.list {
+            all.extend(p.ready.iter().map(|r| ("list.ready", r.as_str())));
+            all.push(("list.each", &p.each));
+            for f in p.fields.values() {
+                match f {
+                    Field::Text(css) | Field::Full { css: Some(css), .. } => {
+                        all.push(("list.fields", css));
+                    }
+                    Field::Full { css: None, .. } => {}
+                }
+            }
+            all.extend(p.states.values().map(|t| ("list.states", t.css.as_str())));
+        }
+        for s in &self.steps {
+            let css = match s {
+                Step::Frame(css) => css,
+                Step::Wait(t) | Step::Click(t) => &t.css,
+                Step::Fill(f) => &f.target.css,
+                Step::StopIf(s) => &s.target.css,
+                Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => &t.css,
+                Step::Goto(_) | Step::Expect(Expect::Away) => continue,
+            };
+            all.push(("steps", css));
+        }
+        all
     }
 
     /// Whether `url` is on one of the action's origins.
@@ -389,7 +429,8 @@ impl Action {
     }
 
     /// Checks the agent's values against the declared params: each one given, no others, no
-    /// control characters, within its length and its `enum`.
+    /// control or invisible formatting characters, no `.` or `..` that a URL would resolve away,
+    /// within its length and its `enum`.
     pub fn check_params(&self, given: &BTreeMap<String, String>) -> Result<()> {
         for k in given.keys() {
             ensure!(
@@ -406,6 +447,12 @@ impl Action {
                 !v.chars().any(char::is_control),
                 "param `{name}` holds a control character"
             );
+            // Bidi overrides and zero-width characters show the user one value and send another.
+            ensure!(
+                !INVISIBLE.is_match(v),
+                "param `{name}` holds an invisible formatting character"
+            );
+            ensure!(!dot_segment(v), "param `{name}` can't be `.` or `..`");
             let max = p.max_length.unwrap_or(PARAM_MAX_LEN).min(PARAM_MAX_LEN);
             ensure!(
                 v.chars().count() <= max,
@@ -440,13 +487,28 @@ pub fn fill(template: &str, fields: &BTreeMap<String, String>) -> String {
     out
 }
 
+/// Unicode's format characters (bidi controls, zero-width joiners) and line and paragraph
+/// separators: invisible, or shown other than they read.
+static INVISIBLE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{Cf}\p{Zl}\p{Zp}]").expect("a valid regex"));
+
+/// A path segment `.` or `..`, as is or percent-encoded, which a URL resolves away.
+fn dot_segment(v: &str) -> bool {
+    let d = v.to_ascii_lowercase().replace("%2e", ".");
+    d == "." || d == ".."
+}
+
 /// Fills a URL template: params are percent-encoded, so a value can't add a path, a query or
-/// another host; the item's own fields (read from the site) go in as they are.
+/// another host, nor be `.` or `..`; the item's own fields (read from the site) go in as they
+/// are.
 pub fn fill_url(
     template: &str,
     fields: &BTreeMap<String, String>,
     params: &BTreeMap<String, String>,
 ) -> Result<Url> {
+    if let Some(k) = params.iter().find_map(|(k, v)| dot_segment(v).then_some(k)) {
+        bail!("param `{k}` can't be `.` or `..`");
+    }
     let encoded: BTreeMap<String, String> = params
         .iter()
         .map(|(k, v)| {

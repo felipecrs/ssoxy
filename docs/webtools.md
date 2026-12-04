@@ -145,18 +145,26 @@ reads the page again, and you confirm the run yourself, seeing every value the a
 
 1. in a form from your MCP host, when it supports elicitation;
 2. else in ssoxy's dialog;
-3. else the tool refuses and says how to confirm. For MCPProxy, add
-   `"client_features": ["elicitation"]`, or run the action from a terminal.
+3. else the tool refuses and tells the agent that you have to confirm. For MCPProxy, add
+   `"client_features": ["elicitation"]`, or run the action yourself from a terminal.
 
-The agent can't confirm for you. ssoxy stops before paying, at a captcha, at a sign-in page and
-at any password, code, PIN or card field, and hands that page to you. When it's a captcha or
-a sign-in in your own browser, it waits for you there as for [a site that says
-no](#when-a-site-says-no), then carries on with the items you confirmed. Actions run in your own browser, where you are
-signed in, when it is reachable, else in ssoxy's profile; `--devtools` and the site's `browser`
-key override that. Each item ssoxy acts on goes to
-`webtools/actions.jsonl` under ssoxy's data folder.
+The agent can't confirm for you through MCP. An agent that has a shell runs as you, though, and
+could run `ssoxy-webtools actions run` and answer its prompt: give such an agent only what you
+would do yourself. The confirmation names the sites the action acts on and the browser it runs
+in, and says so when the action isn't built in but added by you, with the file it is in.
 
-From the shell, `run` asks you to type `yes` (a pipe can't answer for you):
+ssoxy stops before paying, at a captcha, at a sign-in page and at any password, code, PIN or card
+field, and hands that page to you. A button that reads like a purchase ("Buy", "Place order",
+"Comprar") is clicked only on a page whose order total, as the recipe marks it, reads zero.
+When it's a captcha or a sign-in in your own browser, it waits for you there as for [a site
+that says no](#when-a-site-says-no), then carries on with the items you confirmed, if you left
+the tab on that site. Actions run in your own browser, where you are signed in, when ssoxy can
+drive it over DevTools, else in ssoxy's profile; `--devtools` and the site's `browser` key
+override that. ssoxy connects to that browser before it asks you. Before each click or fill,
+and after each item, a line goes to `webtools/actions.jsonl` under ssoxy's data folder.
+Cancelling the tool call stops the run where it is and closes the tab.
+
+From the shell, `run` asks you to type `yes`:
 
 ```sh
 ssoxy-webtools actions list

@@ -118,6 +118,16 @@
                 "text": "place order"
               }
             },
+            // The order goes through before the page is left: the button goes, or the whole
+            // checkout frame closes.
+            {
+              "expect": {
+                "gone": {
+                  "css": "button",
+                  "text": "place order"
+                }
+              }
+            },
             {
               "goto": "{url}"
             },
@@ -130,12 +140,7 @@
               }
             }
           ],
-          "payment": [
-            {
-              "css": "[class*=order-summary] [class*=total]",
-              "zero_ok": true
-            }
-          ]
+          "zero": "[class*=order-summary] [class*=total]"
         }
       }
     }

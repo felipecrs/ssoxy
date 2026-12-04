@@ -1,7 +1,8 @@
 //! An async DevTools client that carries many commands at once: each reply goes to whoever sent
 //! its id, so concurrent callers (one per tab) share one connection. Over a running browser's
 //! WebSocket, where every connection costs the user an "Allow remote debugging?" click, or over
-//! the private pipe of a browser ssoxy starts. Events are dropped: callers poll the page instead.
+//! the private pipe of a browser ssoxy starts. Events go to whoever listens through
+//! [`Mux::events`], and are dropped when no one does.
 use crate::{ConnectError, Stop, start};
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -13,7 +14,7 @@ use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 /// A CDP error reply, kept typed so callers can tell a closed tab (-32001) from other failures.
@@ -41,6 +42,7 @@ pub struct Mux {
     closed: Arc<AtomicBool>,
     /// Set when the browser said a policy disallows remote debugging.
     blocked: Arc<AtomicBool>,
+    events: broadcast::Sender<Value>,
     /// The browser ssoxy started, killed on drop if [`Mux::close`] did not end it.
     child: Option<Mutex<Child>>,
 }
@@ -74,10 +76,11 @@ impl Mux {
         });
         let mux = Mux::new(out, None);
         let (pending, closed) = (mux.pending.clone(), mux.closed.clone());
+        let events = mux.events.clone();
         tokio::spawn(async move {
             while let Some(Ok(msg)) = stream.next().await {
                 if let Message::Text(text) = msg {
-                    dispatch(&pending, &text);
+                    dispatch(&pending, &events, &text);
                 }
             }
             end(&pending, &closed);
@@ -112,12 +115,13 @@ impl Mux {
         let mut mux = Mux::new(out, Some(Mutex::new(started.child)));
         (mux.pending, mux.closed, mux.blocked) = (pending, closed, blocked);
         let (pending, closed) = (mux.pending.clone(), mux.closed.clone());
+        let events = mux.events.clone();
         let from = started.from;
         std::thread::spawn(move || {
             let mut r = BufReader::new(from);
             let mut msg = Vec::new();
             while r.read_until(0, &mut msg).is_ok_and(|n| n > 0) && msg.pop() == Some(0) {
-                dispatch(&pending, &String::from_utf8_lossy(&msg));
+                dispatch(&pending, &events, &String::from_utf8_lossy(&msg));
                 msg.clear();
             }
             end(&pending, &closed);
@@ -132,8 +136,15 @@ impl Mux {
             next_id: AtomicU64::new(0),
             closed: Arc::default(),
             blocked: Arc::default(),
+            events: broadcast::channel(256).0,
             child,
         }
+    }
+
+    /// The events the browser sends from now on, for every session. A listener that falls more
+    /// than 256 behind loses the oldest, and hears so.
+    pub fn events(&self) -> broadcast::Receiver<Value> {
+        self.events.subscribe()
     }
 
     /// Why calls fail once the connection ended.
@@ -226,15 +237,19 @@ impl Drop for Mux {
     }
 }
 
-/// Hands a reply to the caller waiting for its id. Events have no id, and nothing waits for them.
-fn dispatch(pending: &Pending, text: &str) {
+/// Hands a reply to the caller waiting for its id, and an event (it has no id) to the listeners.
+fn dispatch(pending: &Pending, events: &broadcast::Sender<Value>, text: &str) {
     let Ok(v) = serde_json::from_str::<Value>(text) else {
         return;
     };
-    if let Some(id) = v["id"].as_u64()
-        && let Some(tx) = lock(pending).remove(&id)
-    {
-        let _ = tx.send(v);
+    match v["id"].as_u64() {
+        Some(id) => {
+            if let Some(tx) = lock(pending).remove(&id) {
+                let _ = tx.send(v);
+            }
+        }
+        // No listener: dropped.
+        None => drop(events.send(v)),
     }
 }
 
@@ -272,15 +287,22 @@ mod tests {
                 m["id"].as_u64().unwrap(),
             );
         }
-        // Answered out of order, with an event in between.
+        // Answered out of order, with an event in between, which goes to the listener.
+        let mut heard = mux.events();
         dispatch(
             &mux.pending,
+            &mux.events,
             &json!({"id": ids["B"], "result": {"v": "b"}}).to_string(),
         );
-        dispatch(&mux.pending, r#"{"method":"Page.loadEventFired"}"#);
+        dispatch(
+            &mux.pending,
+            &mux.events,
+            r#"{"method":"Page.loadEventFired"}"#,
+        );
         let err = json!({"id": ids["A"], "error": {"code": -32001, "message": "gone"}});
-        dispatch(&mux.pending, &err.to_string());
+        dispatch(&mux.pending, &mux.events, &err.to_string());
         assert_eq!(second.await.unwrap().unwrap()["v"], "b");
+        assert_eq!(heard.try_recv().unwrap()["method"], "Page.loadEventFired");
         let e = first.await.unwrap().unwrap_err();
         assert_eq!(e.downcast_ref::<ProtocolError>().unwrap().code, -32001);
 

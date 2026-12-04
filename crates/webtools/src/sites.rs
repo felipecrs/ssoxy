@@ -116,6 +116,9 @@ pub struct Site {
     /// What an agent can do on the site for the user, each confirmed by them (ADR 0019).
     #[serde(default)]
     pub actions: crate::actions::recipe::Actions,
+    /// The file in the user's catalog it came from; none for a built-in site.
+    #[serde(skip)]
+    pub source: Option<PathBuf>,
 }
 
 fn yes() -> bool {
@@ -287,9 +290,19 @@ impl Sites {
         };
         files.sort();
         for path in files {
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("reading {}", path.display()))?;
-            sites.add(Sites::parse(&text).with_context(|| path.display().to_string())?);
+            // One bad file leaves out its own sites, not the catalog.
+            let read = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))
+                .and_then(|text| Sites::parse(&text).with_context(|| path.display().to_string()));
+            match read {
+                Ok(mut theirs) => {
+                    for s in &mut theirs.0 {
+                        s.source = Some(path.clone());
+                    }
+                    sites.add(theirs);
+                }
+                Err(e) => eprintln!("ssoxy-webtools: left out {e:#}"),
+            }
         }
         Ok(sites)
     }
@@ -394,16 +407,17 @@ impl Sites {
         &self.1
     }
 
-    /// The hosts each site loads: its search's, and its actions' origins.
+    /// The hosts the sites' searches load. An action's origins aren't among them: they get the
+    /// user's session only while the action runs or reads its list (ADR 0019).
     pub fn hosts(&self) -> impl Iterator<Item = String> + '_ {
-        self.0.iter().flat_map(Site::hosts)
+        self.0.iter().filter_map(Site::host)
     }
 
     /// Which browser the site at `host` wants, by its definition; `auto` with none.
     pub fn backend(&self, host: &str) -> Backend {
         self.0
             .iter()
-            .find(|s| s.hosts().any(|h| h == host))
+            .find(|s| s.host().is_some_and(|h| h == host))
             .map_or(Backend::Auto, |s| s.browser)
     }
 
@@ -537,13 +551,6 @@ impl Site {
     /// The host this site's pages are on.
     fn host(&self) -> Option<String> {
         self.url("x", 1).ok()?.host_str().map(str::to_owned)
-    }
-
-    /// Its search's host and its actions' origins' hosts.
-    fn hosts(&self) -> impl Iterator<Item = String> + '_ {
-        let origins = self.actions.values().flat_map(|a| &a.origins);
-        let origins = origins.filter_map(|o| o.host_str().map(str::to_owned));
-        self.host().into_iter().chain(origins)
     }
 
     /// How this site writes its prices.
@@ -1028,17 +1035,18 @@ mod tests {
                 .with_actions()
                 .any(|s| s.id == "gog")
         );
-        // Its origins may load with the user's session, in the browser it asks for.
+        // Its origins are not search hosts: they get the session only inside an action.
         let all = Sites::built_in().unwrap();
         let hosts: Vec<String> = all.hosts().collect();
-        for h in [
-            "www.gog.com",
-            "payment-website-pci.ol.epicgames.com",
-            "www.meliuz.com.br",
-        ] {
-            assert!(hosts.iter().any(|x| x == h), "{h}");
+        for h in ["www.gog.com", "payment-website-pci.ol.epicgames.com"] {
+            assert!(!hosts.iter().any(|x| x == h), "{h}");
         }
-        assert_eq!(all.backend("store.epicgames.com"), Backend::User);
+        // A file that doesn't parse leaves out its sites, not the catalog.
+        std::fs::write(dir.join("broken.jsonc"), "{\"sites\": [{\"id\": \"x\"}]}").unwrap();
+        let loaded = Sites::load(&dir).unwrap();
+        assert!(loaded.get(Kind::Site, "docs").is_ok());
+        let gog = loaded.with_actions().find(|s| s.id == "gog").unwrap();
+        assert!(gog.source.as_ref().unwrap().ends_with("gog.jsonc"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

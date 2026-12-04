@@ -3,6 +3,7 @@
 //! 2026-07-28), else in ssoxy's own dialog, else the tool refuses and says how to confirm.
 use super::{Host, Server, run};
 use crate::act::Acts;
+use crate::actions::Stop;
 use crate::actions::confirm::{self, Plan};
 use crate::actions::log::Confirmed;
 use crate::tools::actions::{Actions, Ran, ask_in_dialog};
@@ -55,14 +56,29 @@ pub struct RunActionArgs {
     pub items: Vec<String>,
 }
 
+/// `list_actions`' description, naming the actions of the catalog this run loaded.
+pub(super) fn describe(sites: &crate::sites::Sites) -> String {
+    let titles: Vec<&str> = sites
+        .with_actions()
+        .flat_map(|s| s.actions.values().map(|a| a.title.as_str()))
+        .collect();
+    format!(
+        "What an agent can do on a site for the user, each run confirmed by them: {}. Without \
+         `site`: every action, with its params, and no page loaded. With `site`: what each \
+         action could be done to now, each item with its id and state (`open` when it can be \
+         run). Changes nothing.",
+        titles.join("; ")
+    )
+}
+
 #[tool_router(router = action_router, vis = "pub(super)")]
 impl<B: Acts + 'static> Server<B> {
+    // `Server::new` names the catalog's actions in the description.
     #[tool(
-        description = "What an agent can do on a site for the user, such as claim a free game \
-                       (Epic, GOG, IndieGala, Amazon Luna) or turn on cashback at a store \
-                       (Méliuz). Without `site`: every action, with its params, and no page \
-                       loaded. With `site`: what each action could be done to now, each item \
-                       with its id and state (`open` when it can be run). Changes nothing.",
+        description = "What an agent can do on a site for the user. Without `site`: every \
+                       action, with its params, and no page loaded. With `site`: what each \
+                       action could be done to now, each item with its id and state (`open` \
+                       when it can be run). Changes nothing.",
         annotations(
             title = "List actions",
             read_only_hint = true,
@@ -125,7 +141,10 @@ impl<B: Acts + 'static> Server<B> {
             let answered = responses
                 .and_then(|mut r| r.remove(CONFIRM))
                 .and_then(|v| serde_json::from_value::<ElicitResult>(v).ok());
-            return self.answered(plan, answered, host.as_deref(), None).await;
+            let stop = Stop::new(ctx.ct.clone().cancelled_owned());
+            return self
+                .answered(plan, answered, host.as_deref(), None, stop)
+                .await;
         }
         let plan = self
             .web
@@ -150,22 +169,25 @@ impl<B: Acts + 'static> Server<B> {
                 .await
                 .ok();
             let peer = Some(ctx.peer.clone());
-            return self.answered(plan, asked, host.as_deref(), peer).await;
+            let stop = Stop::new(ctx.ct.clone().cancelled_owned());
+            return self
+                .answered(plan, asked, host.as_deref(), peer, stop)
+                .await;
         }
         match ask_in_dialog(&plan).await {
             Some(true) => {
-                self.act(plan, Confirmed::Dialog, host.as_deref(), None)
+                let stop = Stop::new(ctx.ct.clone().cancelled_owned());
+                self.act(plan, Confirmed::Dialog, host.as_deref(), None, stop)
                     .await
             }
             Some(false) => Err(declined()),
+            // The agent gets no command to run: confirming is the user's to do.
             None => Err(format!(
                 "{} can't ask the user, and ssoxy can't show its own dialog here, so nothing was \
-                 done: an action runs only after the user says yes. Ask the user to turn on \
-                 elicitation in their MCP host (MCPProxy: `client_features: [\"elicitation\"]`), \
-                 or to run `ssoxy-webtools actions run {} {}` in a terminal.",
+                 done: an action runs only after the user says yes. The user has to confirm it: \
+                 in a form from their MCP host once it allows elicitation, in ssoxy's own dialog \
+                 where one can show, or by running the action themselves.",
                 host.as_deref().unwrap_or("This MCP host"),
-                a.site,
-                a.action
             )),
         }
     }
@@ -179,6 +201,7 @@ impl<B: Acts + 'static> Server<B> {
         answer: Option<ElicitResult>,
         host: Option<&str>,
         peer: Option<Peer<RoleServer>>,
+        stop: Stop<'static>,
     ) -> Result<CallToolResponse, String> {
         let Some(ElicitResult {
             action: ElicitationAction::Accept,
@@ -193,21 +216,24 @@ impl<B: Acts + 'static> Server<B> {
             return Err("The user left every item out: nothing was done.".into());
         }
         let plan = Plan { items, ..plan };
-        self.act(plan, Confirmed::Form, host, peer).await
+        self.act(plan, Confirmed::Form, host, peer, stop).await
     }
 
-    /// Runs `plan`. With `peer`, a host that takes form elicitation within this call, ssoxy can
-    /// ask the user there to answer a page that stopped an item (see
-    /// [`Web::wait_for_user`](crate::tools::Web::wait_for_user)). A 2026-07-28 host can't be
-    /// asked anything more within the call.
+    /// Runs `plan` until the client cancels the call (`stop`). With `peer`, a host that takes
+    /// form elicitation within this call, ssoxy can ask the user there to answer a page that
+    /// stopped an item (see [`Web::wait_for_user`](crate::tools::Web::wait_for_user)). A
+    /// 2026-07-28 host can't be asked anything more within the call.
     async fn act(
         &self,
         plan: Plan,
         confirmed: Confirmed,
         host: Option<&str>,
         peer: Option<Peer<RoleServer>>,
+        mut stop: Stop<'static>,
     ) -> Result<CallToolResponse, String> {
-        let call = self.web.act(&plan, &self.acting, confirmed, host);
+        let call = self
+            .web
+            .act(&plan, &self.acting, confirmed, host, &mut stop);
         let ran = match peer {
             Some(peer) => ASK.scope(Arc::new(Host(peer)) as Arc<dyn Ask>, call).await,
             None => call.await,
@@ -367,9 +393,11 @@ mod tests {
         assert_eq!(got.is_error, Some(true));
         let t = text(&got);
         assert!(
-            t.contains("nothing was done") && t.contains("actions run meliuz"),
+            t.contains("nothing was done") && t.contains("The user has to confirm it"),
             "{t}"
         );
+        // No command for the agent to run in the user's place.
+        assert!(!t.contains("ssoxy-webtools"), "{t}");
         assert!(log.is_empty());
     }
 }

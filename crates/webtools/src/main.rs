@@ -360,7 +360,8 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
                     return Ok(1);
                 }
             };
-            let ran = web.act(&plan, &acting()?, confirmed, None).await?;
+            let stop = &mut ssoxy_webtools::actions::Stop::never();
+            let ran = web.act(&plan, &acting()?, confirmed, None, stop).await?;
             print(&out, &ran, outcomes(&ran))?;
             Ok(u8::from(ran.needs_user()))
         }

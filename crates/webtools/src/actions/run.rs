@@ -1,13 +1,11 @@
 //! Runs a confirmed action's steps on one item, in a browser tab, with the guards of
 //! [`crate::actions::guard`] after every page load and before every click or fill.
-use crate::actions::guard::{self, Halt, Snapshot, matches};
+use crate::actions::guard::{self, Halt, Parsed, Snapshot};
 use crate::actions::list::Item;
 use crate::actions::recipe::{Action, Expect, Step, Stop, Target, fill_url};
 use anyhow::Result;
-use dom_query::Document;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::time::Instant;
 use url::Url;
@@ -16,26 +14,43 @@ use url::Url;
 pub const WAIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(500);
 
+/// The element a click or fill acts on: the only one in the document read that matches
+/// `target`, on a page at one of `origins`. The tab finds it again, live, as it acts.
+pub struct Locate<'a> {
+    pub target: &'a Target,
+    pub origins: &'a [Url],
+}
+
+/// Says whether a button reading this text may be clicked: `Some` stops the click.
+pub type Veto<'a> = &'a (dyn Fn(&str) -> Option<Halt> + Sync);
+
 /// A browser tab the steps drive: ssoxy-webtools' DevTools tab in use, a scripted fake in tests.
 /// It does only what a recipe may do: load a page, read the DOM, click an element, type a value.
 pub trait Tab: Send {
-    /// Loads `url` in the tab's main frame, and reads the main frame from then on.
-    fn goto(&mut self, url: &Url) -> impl Future<Output = Result<()>> + Send;
+    /// Waits until `host` has had `gap` since its last page load, click or fill.
+    fn pace(&mut self, host: &str, gap: Duration) -> impl Future<Output = ()> + Send;
+    /// Loads `url` in the tab's main frame, reads the main frame from then on, and returns it.
+    fn goto(&mut self, url: &Url) -> impl Future<Output = Result<Snapshot>> + Send;
     /// Reads from then on the iframe that `css` matches in the document read now.
     fn enter_frame(&mut self, css: &str) -> impl Future<Output = Result<()>> + Send;
-    /// The document being read: its URL and DOM.
+    /// The document being read, and the top page when that is a frame.
     fn read(&mut self) -> impl Future<Output = Result<Snapshot>> + Send;
-    /// Clicks the `index`th element (from 0, in document order) that `css` matches, with real
-    /// input events at its centre, after scrolling it into view.
-    fn click(&mut self, css: &str, index: usize) -> impl Future<Output = Result<()>> + Send;
-    /// Focuses the `index`th element that `css` matches, clears it, and types `value` as text
-    /// input, so the page sees what a person typing would.
+    /// Clicks the element `at` locates with real input events at its centre, after scrolling it
+    /// into view, unless `veto` refuses its text or something else covers it there. Fails when
+    /// the element isn't the only one, or the page left the origins.
+    fn click(
+        &mut self,
+        at: &Locate<'_>,
+        veto: Veto<'_>,
+    ) -> impl Future<Output = Result<Option<Halt>>> + Send;
+    /// Focuses the element `at` locates, clears it, and types `value` as text input, so the
+    /// page sees what a person typing would; [`Halt::Secret`] instead, without typing, when the
+    /// focused field is a password, code, PIN or card field.
     fn fill(
         &mut self,
-        css: &str,
-        index: usize,
+        at: &Locate<'_>,
         value: &str,
-    ) -> impl Future<Output = Result<()>> + Send;
+    ) -> impl Future<Output = Result<Option<Halt>>> + Send;
 }
 
 /// How an item ended.
@@ -50,36 +65,18 @@ pub enum Outcome {
     Failed { why: String },
 }
 
-/// Paces clicks and fills per site across all runs of one process.
-#[derive(Default)]
-pub struct Pace {
-    last: Mutex<HashMap<String, Instant>>,
-}
-
-impl Pace {
-    async fn wait(&self, site: &str, gap: Duration) {
-        let until = {
-            let mut last = self.last.lock().expect("pace lock");
-            let now = Instant::now();
-            let next = last.get(site).map_or(now, |t| (*t + gap).max(now));
-            last.insert(site.to_owned(), next);
-            next
-        };
-        tokio::time::sleep_until(until).await;
-    }
-}
-
 /// Runs `action`'s steps on `item`, with the params the user confirmed. `site` names the site
-/// in messages.
+/// in messages. `acting` is told each click or fill before it happens, and an error from it
+/// stops the item there.
 pub async fn run<T: Tab>(
     site: &str,
     action: &Action,
     item: &Item,
     params: &BTreeMap<String, String>,
     tab: &mut T,
-    pace: &Pace,
+    acting: &(dyn Fn(&str) -> Result<()> + Sync),
 ) -> Outcome {
-    match steps(site, action, item, params, tab, pace).await {
+    match steps(site, action, item, params, tab, acting).await {
         Ok(o) => o,
         Err(e) => Outcome::Failed {
             why: format!("{e:#}"),
@@ -93,42 +90,51 @@ async fn steps<T: Tab>(
     item: &Item,
     params: &BTreeMap<String, String>,
     tab: &mut T,
-    pace: &Pace,
+    acting: &(dyn Fn(&str) -> Result<()> + Sync),
 ) -> Result<Outcome> {
     let halted = |h: Halt, page: &Snapshot| Outcome::NeedsYou {
         why: h.message(site, &page.url),
         url: guard::short(&page.url),
     };
     let failed = |why: String| Ok(Outcome::Failed { why });
+    // One pace for the whole site, shared with ssoxy's page loads there.
+    let host = action.origins[0].host_str().unwrap_or_default();
     for step in &action.steps {
         match step {
             Step::Goto(t) => {
                 let url = fill_url(t, &item.fields, params)?;
                 if !action.allows(&url) {
-                    return failed(format!("{url} is outside this action's sites"));
+                    return failed(format!(
+                        "{} is outside this action's sites",
+                        guard::short(&url)
+                    ));
                 }
-                tab.goto(&url).await?;
-                let page = tab.read().await?;
+                tab.pace(host, action.pace()).await;
+                let page = tab.goto(&url).await?;
                 if let Some(h) = guard::check(action, &page) {
                     return Ok(halted(h, &page));
                 }
             }
             Step::Frame(css) => {
                 let page = tab.read().await?;
-                let target = Target {
-                    css: css.clone(),
-                    text: None,
+                let found = {
+                    let p = Parsed::new(&page);
+                    match guard::check_in(action, &p) {
+                        Some(h) => Err(h),
+                        None => {
+                            let frames = p.doc.select(css);
+                            let src = frames.attr("src").and_then(|s| page.url.join(&s).ok());
+                            Ok((frames.length(), src))
+                        }
+                    }
                 };
-                if guard::only(&page, &target).is_err() {
-                    return failed(format!("no single frame matches `{css}` on {}", page.url));
-                }
-                let src = Document::from(page.html.as_str())
-                    .select(css)
-                    .attr("src")
-                    .and_then(|s| page.url.join(&s).ok());
-                if let Some(u) = src.as_ref().filter(|u| guard::payment_host(u)) {
-                    let seen = format!("a payment form ({})", u.host_str().unwrap_or_default());
-                    return Ok(halted(Halt::Payment(seen), &page));
+                let (n, src) = match found {
+                    Err(h) => return Ok(halted(h, &page)),
+                    Ok(f) => f,
+                };
+                if n != 1 {
+                    let at = guard::short(&page.url);
+                    return failed(format!("{n} frames match `{css}` on {at}"));
                 }
                 if !src.as_ref().is_some_and(|u| action.allows(u)) {
                     return failed(format!("the frame `{css}` is outside this action's sites"));
@@ -139,16 +145,17 @@ async fn steps<T: Tab>(
                     return Ok(halted(h, &page));
                 }
             }
-            Step::Wait(t) => match until(action, tab, |p| shown(p, t)).await? {
+            Step::Wait(t) => match until(action, tab, Want::Shown(t)).await? {
                 Wait::Held => {}
                 Wait::Halted(h, page) => return Ok(halted(h, &page)),
                 Wait::Timeout(page) => {
-                    return failed(format!("{} never showed on {}", show(t), page.url));
+                    let at = guard::short(&page.url);
+                    return failed(format!("{} never showed on {at}", show(t)));
                 }
             },
             Step::StopIf(s) => {
                 let page = tab.read().await?;
-                if shown(&page, &s.target) {
+                if Parsed::new(&page).shows(&s.target) {
                     return Ok(match s.outcome {
                         Stop::Done => Outcome::Done {
                             detail: s.why.clone(),
@@ -158,43 +165,48 @@ async fn steps<T: Tab>(
                 }
             }
             Step::Click(t) | Step::Fill(crate::actions::recipe::Fill { target: t, .. }) => {
+                // Pace first, so the page is read right before acting on it.
+                tab.pace(host, action.pace()).await;
                 let page = tab.read().await?;
-                if let Some(h) = guard::check(action, &page) {
+                let (halt, zero) = {
+                    let p = Parsed::new(&page);
+                    (guard::check_in(action, &p), guard::zero_total(action, &p))
+                };
+                if let Some(h) = halt {
                     return Ok(halted(h, &page));
                 }
-                let index = match guard::only(&page, t) {
-                    Ok(i) => i,
-                    Err(n) => {
-                        return failed(format!(
-                            "{n} elements match {} on {}, where one should: the page changed, so                              nothing was done",
-                            show(t),
-                            page.url
-                        ));
-                    }
+                let at = Locate {
+                    target: t,
+                    origins: &action.origins,
                 };
-                // `index` counts the elements `css` alone matches, as the tab will.
-                if let Step::Fill(f) = step {
-                    if guard::secret_field(&page, &t.css, index) {
-                        return Ok(halted(Halt::Secret, &page));
-                    }
+                let refused = if let Step::Fill(f) = step {
                     let name = f.value.trim_matches(['{', '}']);
                     let Some(value) = params.get(name) else {
                         return failed(format!("no value for param `{name}`"));
                     };
-                    pace.wait(site, action.pace()).await;
-                    tab.fill(&t.css, index, value).await?;
+                    acting(&format!("fill {} with {name}", show(t)))?;
+                    tab.fill(&at, value).await?
                 } else {
-                    pace.wait(site, action.pace()).await;
-                    tab.click(&t.css, index).await?;
+                    let veto = move |text: &str| {
+                        (guard::purchase(text) && !zero).then(|| {
+                            let text: String = text.chars().take(60).collect();
+                            Halt::Payment(format!("a \"{text}\" button and no total of zero"))
+                        })
+                    };
+                    acting(&format!("click {}", show(t)))?;
+                    tab.click(&at, &veto).await?
+                };
+                if let Some(h) = refused {
+                    return Ok(halted(h, &page));
                 }
             }
             Step::Expect(e) => {
-                let holds = |p: &Snapshot| match e {
-                    Expect::Shown(t) => shown(p, t),
-                    Expect::Gone(t) => !shown(p, t),
-                    Expect::Away => !action.allows(&p.url) && !guard::payment_host(&p.url),
+                let want = match e {
+                    Expect::Shown(t) => Want::Shown(t),
+                    Expect::Gone(t) => Want::Gone(t),
+                    Expect::Away => Want::Away,
                 };
-                match until(action, tab, holds).await? {
+                match until(action, tab, want).await? {
                     Wait::Held => {}
                     Wait::Halted(h, page) => return Ok(halted(h, &page)),
                     Wait::Timeout(page) => {
@@ -206,7 +218,7 @@ async fn steps<T: Tab>(
                         return failed(format!(
                             "waited {}s for {what} on {}; check the page in your browser",
                             WAIT.as_secs(),
-                            page.url
+                            guard::short(&page.url)
                         ));
                     }
                 }
@@ -218,36 +230,53 @@ async fn steps<T: Tab>(
     })
 }
 
+enum Want<'a> {
+    Shown(&'a Target),
+    Gone(&'a Target),
+    /// Off the action's origins, on a real web page.
+    Away,
+}
+
 enum Wait {
     Held,
     Halted(Halt, Snapshot),
     Timeout(Snapshot),
 }
 
-/// Reads the page until `holds`, a guard halts, or [`WAIT`] runs out.
-async fn until<T: Tab>(
-    action: &Action,
-    tab: &mut T,
-    holds: impl Fn(&Snapshot) -> bool,
-) -> Result<Wait> {
+/// Reads the page until `want` holds, a guard halts, or [`WAIT`] runs out. The guards come
+/// first: a page that needs the user never counts as done. Leaving the origins is what `Away`
+/// waits for, so it holds once the tab rests on an http(s) page: the same URL two reads in a
+/// row, past the hand-off's redirects.
+async fn until<T: Tab>(action: &Action, tab: &mut T, want: Want<'_>) -> Result<Wait> {
     let end = Instant::now() + WAIT;
+    let mut last: Option<Url> = None;
     loop {
         let page = tab.read().await?;
-        if holds(&page) {
-            return Ok(Wait::Held);
-        }
-        if let Some(h) = guard::check(action, &page) {
-            return Ok(Wait::Halted(h, page));
+        let verdict = {
+            let p = Parsed::new(&page);
+            match (guard::check_in(action, &p), &want) {
+                (Some(Halt::Offsite), Want::Away) => {
+                    let real = matches!(page.url.scheme(), "http" | "https")
+                        && page.url.host_str().is_some();
+                    (real && last.as_ref() == Some(&page.url)).then_some(None)
+                }
+                (Some(h), _) => Some(Some(h)),
+                (None, Want::Shown(t)) => p.shows(t).then_some(None),
+                (None, Want::Gone(t)) => (!p.shows(t)).then_some(None),
+                (None, Want::Away) => None,
+            }
+        };
+        match verdict {
+            Some(None) => return Ok(Wait::Held),
+            Some(Some(h)) => return Ok(Wait::Halted(h, page)),
+            None => {}
         }
         if Instant::now() >= end {
             return Ok(Wait::Timeout(page));
         }
+        last = Some(page.url);
         tokio::time::sleep(POLL).await;
     }
-}
-
-fn shown(page: &Snapshot, t: &Target) -> bool {
-    matches(&Document::from(page.html.as_str()).select("html"), t) > 0
 }
 
 fn show(t: &Target) -> String {

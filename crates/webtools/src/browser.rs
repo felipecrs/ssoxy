@@ -128,8 +128,8 @@ pub struct Browser {
     user: tokio::sync::Mutex<Option<Arc<Mux>>>,
     /// Tabs open now. An action's tab holds a permit too, so the idle close waits for it.
     pub(crate) tabs: Arc<Semaphore>,
-    /// When each site's last page load started.
-    paced: Mutex<HashMap<String, Instant>>,
+    /// When each site's last page load, or an action's last click or fill, started.
+    pub(crate) paced: Arc<Mutex<HashMap<String, Instant>>>,
     last_use: Mutex<Instant>,
     /// Tabs left open in the user's browser for them to answer, by id.
     held: Mutex<HashMap<u64, Held>>,
@@ -316,14 +316,7 @@ impl Browser {
 
     /// Waits until `host` has had [`PACE`] since its last page load, and books the next one.
     async fn pace(&self, host: &str) {
-        let wait = {
-            let mut paced = lock(&self.paced);
-            let now = Instant::now();
-            let next = paced.get(host).map_or(now, |t| (*t + PACE).max(now));
-            paced.insert(host.to_owned(), next);
-            next - now
-        };
-        tokio::time::sleep(wait).await;
+        pace(&self.paced, host, PACE).await;
     }
 
     /// Quits ssoxy's own profile; the user's browser is theirs and stays as it is.
@@ -343,6 +336,20 @@ impl Browser {
     /// Keeps an action's tab for the user, as [`Page::held`] would.
     pub(crate) fn hold_tab(&self, tab: Tab) -> u64 {
         self.hold(Held::Cdp(tab))
+    }
+
+    /// Lets go of the held tab `id` and leaves it open: it is the user's now.
+    pub(crate) fn unhold(&self, id: u64) {
+        lock(&self.held).remove(&id);
+    }
+
+    /// Why ssoxy can't drive the user's browser over DevTools now, if it can't: actions need
+    /// that, where the extension only reads pages.
+    pub(crate) fn no_devtools(&self) -> Option<String> {
+        if let Some(why) = self.denied() {
+            return Some(why);
+        }
+        cdp::endpoint(self.kind).err().map(|e| e.to_string())
     }
 
     fn held(&self, id: u64) -> Result<Held> {
@@ -675,14 +682,19 @@ impl Tab {
     }
 
     pub(crate) async fn load(&self, url: &Url, load: &Load) -> Result<Page> {
+        self.navigate(url, load).await?;
+        self.read(url, load).await
+    }
+
+    /// Loads `url` and waits for its content, as [`Tab::load`] does, without reading it.
+    pub(crate) async fn navigate(&self, url: &Url, load: &Load) -> Result<()> {
         let nav = self
             .call("Page.navigate", json!({ "url": url.as_str() }))
             .await?;
         if let Some(err) = nav["errorText"].as_str().filter(|e| !e.is_empty()) {
             bail!("{url} did not load: {err}");
         }
-        self.settle(load).await?;
-        self.read(url, load).await
+        self.settle(load).await
     }
 
     /// The page as it is now, after scrolling as `load` says, with the state and linked file it
@@ -786,6 +798,18 @@ impl Tab {
                 .await;
         }
     }
+}
+
+/// Waits until `host` has had `gap` since the last time booked in `paced`, and books the next.
+pub(crate) async fn pace(paced: &Mutex<HashMap<String, Instant>>, host: &str, gap: Duration) {
+    let wait = {
+        let mut paced = lock(paced);
+        let now = Instant::now();
+        let next = paced.get(host).map_or(now, |t| (*t + gap).max(now));
+        paced.insert(host.to_owned(), next);
+        next - now
+    };
+    tokio::time::sleep(wait).await;
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

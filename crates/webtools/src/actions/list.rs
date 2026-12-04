@@ -147,15 +147,29 @@ pub fn from_json(list: &JsonList, body: &Value, now: Timestamp) -> Listed {
 }
 
 fn item(fields: BTreeMap<String, String>, state: &str) -> Option<Item> {
+    let shown = |k: &str| fields.get(k).map(|v| no_bidi(v));
+    let id = fields.get("id")?.clone();
+    // The id is often the url: saying it twice costs the agent tokens.
+    let url = fields.get("url").filter(|u| **u != id).cloned();
     Some(Item {
-        id: fields.get("id")?.clone(),
-        title: fields.get("title")?.clone(),
-        url: fields.get("url").cloned(),
-        until: fields.get("until").cloned(),
-        notes: fields.get("notes").cloned(),
+        title: shown("title")?,
+        until: shown("until"),
+        notes: shown("notes"),
+        id,
+        url,
         state: state.to_owned(),
         fields,
     })
+}
+
+/// Text from a page without bidi controls, which could make it read otherwise in the user's
+/// confirmation than it is.
+pub fn no_bidi(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect()
 }
 
 fn read(node: &NodeRef, f: &Field, base: &Url) -> Option<String> {

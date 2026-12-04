@@ -14,13 +14,15 @@ pub mod log;
 pub mod recipe;
 pub mod run;
 
+use anyhow::Context;
 pub use jiff::Timestamp;
 use list::Item;
-use log::{Confirmed, Entry, Log};
+use log::{ACTING, Confirmed, Entry, Log};
 use recipe::Action;
-use run::{Outcome, Pace, Tab};
+use run::{Outcome, Tab};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::pin::Pin;
 
 /// One confirmed run: which action, on which site, with which values, and how the user said yes.
 pub struct Job<'a> {
@@ -48,58 +50,61 @@ pub struct Acted {
     pub outcome: Outcome,
 }
 
+/// Completes when the run is cancelled, such as by the MCP client, and at once from then on.
+pub struct Stop<'a> {
+    when: Pin<Box<dyn Future<Output = ()> + Send + 'a>>,
+    stopped: bool,
+}
+
+impl<'a> Stop<'a> {
+    pub fn new(when: impl Future<Output = ()> + Send + 'a) -> Stop<'a> {
+        Stop {
+            when: Box::pin(when),
+            stopped: false,
+        }
+    }
+
+    /// A run nothing cancels, such as one in a terminal.
+    pub fn never() -> Stop<'a> {
+        Stop::new(std::future::pending())
+    }
+
+    pub async fn wait(&mut self) {
+        if !self.stopped {
+            self.when.as_mut().await;
+            self.stopped = true;
+        }
+    }
+}
+
 /// Runs a confirmed job on `items`, one after another, logging each. Stops early at the action's
-/// daily limit, when an item needs the user (the rest would too), and when the log can't be
-/// written.
+/// daily limit, when an item needs the user (the rest would too), when the log can't be written,
+/// and when `stop` completes: the item running then ends where it is.
 pub async fn act<T: Tab>(
     job: &Job<'_>,
     items: &[Item],
     tab: &mut T,
-    pace: &Pace,
     log: &Log,
+    stop: &mut Stop<'_>,
 ) -> Vec<Acted> {
     let mut out = Vec::new();
-    let mut stop: Option<String> = None;
+    let mut halt: Option<String> = None;
     for item in items {
-        let outcome = match &stop {
+        let outcome = match &halt {
             Some(why) => Outcome::Failed { why: why.clone() },
             None if !item.is_open() => Outcome::Failed {
                 why: format!("not run: it is `{}`, not `open`", item.state),
             },
-            None if log.left(job.site, Timestamp::now(), job.recipe.per_day()) == 0 => {
-                Outcome::Failed {
-                    why: format!(
-                        "this action runs on at most {} items a day on {}; try again tomorrow",
-                        job.recipe.per_day(),
-                        job.name
-                    ),
-                }
-            }
             None => {
-                let o = run::run(job.name, job.recipe, item, job.params, tab, pace).await;
-                let (kind, detail) = match &o {
-                    Outcome::Done { detail } => ("done", detail.clone()),
-                    Outcome::NeedsYou { why, .. } => ("needs_you", why.clone()),
-                    Outcome::Failed { why } => ("failed", why.clone()),
+                let (o, why) = tokio::select! {
+                    biased;
+                    () = stop.wait() => (
+                        Outcome::Failed { why: "stopped: the run was cancelled".into() },
+                        Some("not run: the run was cancelled".to_owned()),
+                    ),
+                    done = one(job, item, tab, log) => done,
                 };
-                let entry = Entry {
-                    at: Timestamp::now(),
-                    site: job.site.to_owned(),
-                    action: job.action.to_owned(),
-                    item: item.title.clone(),
-                    url: item.url.clone().unwrap_or_default(),
-                    params: job.params.clone(),
-                    confirmed: job.confirmed,
-                    host: job.host.map(str::to_owned),
-                    outcome: kind.into(),
-                    detail,
-                };
-                if let Err(e) = log.append(&entry) {
-                    stop = Some(format!("not run: the audit log can't be written ({e:#})"));
-                }
-                if matches!(o, Outcome::NeedsYou { .. }) {
-                    stop = Some("not run: an earlier item needs you first".into());
-                }
+                halt = why;
                 o
             }
         };
@@ -111,6 +116,61 @@ pub async fn act<T: Tab>(
         });
     }
     out
+}
+
+/// Runs the job on one item under the site's lock, within the daily limit, and logs it. Gives
+/// the reason to stop the items after it, if there is one.
+async fn one<T: Tab>(
+    job: &Job<'_>,
+    item: &Item,
+    tab: &mut T,
+    log: &Log,
+) -> (Outcome, Option<String>) {
+    let entry = |outcome: &str, detail: String| Entry {
+        at: Timestamp::now(),
+        site: job.site.to_owned(),
+        action: job.action.to_owned(),
+        item: item.title.clone(),
+        url: item.url.clone().unwrap_or_default(),
+        params: job.params.clone(),
+        confirmed: job.confirmed,
+        host: job.host.map(str::to_owned),
+        outcome: outcome.into(),
+        detail,
+    };
+    let _lock = match log.lock(job.site).await {
+        Ok(l) => l,
+        Err(e) => {
+            let why = format!("not run: the audit log can't be locked ({e:#})");
+            return (Outcome::Failed { why: why.clone() }, Some(why));
+        }
+    };
+    if log.left(job.site, Timestamp::now(), job.recipe.per_day()) == 0 {
+        let why = format!(
+            "this action runs on at most {} items a day on {}; try again tomorrow",
+            job.recipe.per_day(),
+            job.name
+        );
+        return (Outcome::Failed { why }, None);
+    }
+    let acting = |what: &str| {
+        log.append(&entry(ACTING, what.to_owned()))
+            .context("not done: the audit log can't be written")
+    };
+    let o = run::run(job.name, job.recipe, item, job.params, tab, &acting).await;
+    let (kind, detail) = match &o {
+        Outcome::Done { detail } => ("done", detail.clone()),
+        Outcome::NeedsYou { why, .. } => ("needs_you", why.clone()),
+        Outcome::Failed { why } => ("failed", why.clone()),
+    };
+    let mut next = None;
+    if let Err(e) = log.append(&entry(kind, detail)) {
+        next = Some(format!("not run: the audit log can't be written ({e:#})"));
+    }
+    if matches!(o, Outcome::NeedsYou { .. }) {
+        next = Some("not run: an earlier item needs you first".into());
+    }
+    (o, next)
 }
 
 #[cfg(test)]

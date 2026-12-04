@@ -1,6 +1,7 @@
-//! The audit log: one JSON line per item an action ran on, whatever came of it, in a file the
-//! caller names (`actions.jsonl` in ssoxy-webtools' data folder). It holds no cookies and none of the keys or codes a
-//! store hands out: those go only to the user, in the result.
+//! The audit log, in a file the caller names (`actions.jsonl` in ssoxy-webtools' data folder):
+//! an `acting` line before each click or fill, and one line per item an action ran on, whatever
+//! came of it. It holds no cookies and none of the keys or codes a store hands out: those go
+//! only to the user, in the result.
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -34,10 +35,13 @@ pub struct Entry {
     /// The MCP host's name, when it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    /// `done`, `needs_you` or `failed`.
+    /// `done`, `needs_you` or `failed`; [`ACTING`] before a click or fill.
     pub outcome: String,
     pub detail: String,
 }
+
+/// The outcome of a line written before a click or fill, saying which.
+pub const ACTING: &str = "acting";
 
 pub struct Log {
     path: PathBuf,
@@ -67,6 +71,24 @@ impl Log {
             .with_context(|| format!("writing {}", self.path.display()))
     }
 
+    /// Holds `site`'s lock until the file is dropped, so that one process at a time counts the
+    /// day's items and acts: two ssoxy-webtools can't both take the last one.
+    pub async fn lock(&self, site: &str) -> Result<std::fs::File> {
+        let path = self.path.with_file_name(format!("actions-{site}.lock"));
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        tokio::task::spawn_blocking(move || f.lock().map(|()| f))
+            .await?
+            .with_context(|| format!("locking {}", path.display()))
+    }
+
     /// Items acted on for `site` on `now`'s day (UTC). Lines it can't read count too: better to
     /// stop early than to let a damaged log lift the limit.
     pub fn today(&self, site: &str, now: Timestamp) -> usize {
@@ -78,7 +100,7 @@ impl Log {
             .lines()
             .map_while(Result::ok)
             .filter(|l| match serde_json::from_str::<Entry>(l) {
-                Ok(e) => e.site == site && day(e.at) == day(now),
+                Ok(e) => e.site == site && day(e.at) == day(now) && e.outcome != ACTING,
                 Err(_) => !l.trim().is_empty(),
             })
             .count()
@@ -119,6 +141,9 @@ mod tests {
         log.append(&entry("gog", "2026-12-04T23:59:00Z")).unwrap();
         log.append(&entry("gog", "2026-12-03T23:59:00Z")).unwrap();
         log.append(&entry("epic", "2026-12-04T12:00:00Z")).unwrap();
+        let mut acting = entry("gog", "2026-12-04T12:00:00Z");
+        acting.outcome = ACTING.into();
+        log.append(&acting).unwrap();
         let now: Timestamp = "2026-12-04T12:00:00Z".parse().unwrap();
         assert_eq!(log.today("gog", now), 2);
         assert_eq!(log.left("gog", now, 20), 18);
@@ -136,6 +161,24 @@ mod tests {
             .write_all(b"{broken\n")
             .unwrap();
         assert_eq!(log.today("gog", now), 3, "an unreadable line counts");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_holder_of_a_sites_lock_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("ssoxy-actions-lock-{}", std::process::id()));
+        let log = Log::new(dir.join("actions.jsonl"));
+        let held = log.lock("gog").await.unwrap();
+        let path = dir.join("actions-gog.lock");
+        let other = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(other.try_lock().is_err(), "a second holder waits");
+        assert!(
+            log.lock("epic").await.is_ok(),
+            "another site's lock is free"
+        );
+        drop(held);
+        assert!(other.try_lock().is_ok());
+        drop(other);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -4,15 +4,65 @@
 use crate::actions::list::squash;
 use crate::actions::recipe::{Action, Target};
 use dom_query::{Document, Selection};
+use regex::Regex;
+use std::sync::LazyLock;
 use url::Url;
 
 /// The tab's page as the runner reads it.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
-    /// Where the tab is, after redirects.
+    /// Where the document is, after redirects.
     pub url: Url,
     /// The document's DOM.
     pub html: String,
+    /// The tab's top page, when the document read is a frame in it.
+    pub top: Option<Box<Snapshot>>,
+}
+
+impl Snapshot {
+    pub fn new(url: Url, html: impl Into<String>) -> Snapshot {
+        Snapshot {
+            url,
+            html: html.into(),
+            top: None,
+        }
+    }
+}
+
+/// A snapshot with its documents parsed once: the document read and, inside a frame, the top
+/// page. Not `Send`: build it, use it and drop it between two awaits.
+pub struct Parsed<'a> {
+    pub page: &'a Snapshot,
+    pub doc: Document,
+    top: Option<(&'a Snapshot, Document)>,
+}
+
+impl<'a> Parsed<'a> {
+    pub fn new(page: &'a Snapshot) -> Parsed<'a> {
+        Parsed {
+            page,
+            doc: Document::from(page.html.as_str()),
+            top: page
+                .top
+                .as_deref()
+                .map(|t| (t, Document::from(t.html.as_str()))),
+        }
+    }
+
+    /// The document read, then the top page when that is a frame.
+    fn all(&self) -> impl Iterator<Item = (&Snapshot, &Document)> {
+        std::iter::once((self.page, &self.doc)).chain(self.top.iter().map(|(t, d)| (*t, d)))
+    }
+
+    /// The page that says who is signed in: the top page.
+    fn main(&self) -> &Document {
+        self.top.as_ref().map_or(&self.doc, |(_, d)| d)
+    }
+
+    /// Whether the document read shows `t`.
+    pub fn shows(&self, t: &Target) -> bool {
+        matches(&self.doc.select("html"), t) > 0
+    }
 }
 
 /// Why an action stopped and handed over to the user.
@@ -30,6 +80,8 @@ pub enum Halt {
     Wall(String),
     /// The field to fill is one only the user fills in.
     Secret,
+    /// Something else is on top of the element at the point a click would land.
+    Covered(String),
 }
 
 impl Halt {
@@ -57,6 +109,10 @@ impl Halt {
             Halt::Secret => format!(
                 "The action was about to type into a password, code, PIN or card field on {at}. \
                  ssoxy never does: nothing was typed."
+            ),
+            Halt::Covered(by) => format!(
+                "{by} sits on top of what the action would click on {at}, so nothing was \
+                 clicked: deal with it in your browser, then run the action again."
             ),
         }
     }
@@ -105,6 +161,36 @@ const CARD_FIELDS: &str = "input[autocomplete^='cc-'], input[name*='cardnumber']
                            input[name*='card_number'], input[name*='card-number'], \
                            input[name*='cvv'], input[name*='cvc'], input[id*='cardnumber']";
 
+/// What a button that spends money says, as whole words in any case. A click on one halts
+/// unless the recipe's `zero` total reads zero. Add a language's words here.
+const PURCHASE_VERBS: &[&str] = &[
+    "buy",
+    "pay",
+    "place order",
+    "purchase",
+    "subscribe",
+    "checkout",
+    "check out",
+    "comprar",
+    "pagar",
+    "finalizar compra",
+    "assinar",
+    "fazer pedido",
+];
+
+static PURCHASE: LazyLock<Regex> = LazyLock::new(|| {
+    let words: Vec<String> = PURCHASE_VERBS
+        .iter()
+        .map(|v| regex::escape(v).replace(' ', r"\s+"))
+        .collect();
+    Regex::new(&format!(r"(?i)\b(?:{})\b", words.join("|"))).expect("purchase verbs")
+});
+
+/// Whether a button reading `text` spends money.
+pub fn purchase(text: &str) -> bool {
+    PURCHASE.is_match(text)
+}
+
 /// Whether `url` is a payment provider's.
 pub fn payment_host(url: &Url) -> bool {
     url.host_str().is_some_and(|h| {
@@ -116,6 +202,26 @@ pub fn payment_host(url: &Url) -> bool {
 
 /// The first reason the page must go to the user, if any.
 pub fn check(action: &Action, page: &Snapshot) -> Option<Halt> {
+    check_in(action, &Parsed::new(page))
+}
+
+/// [`check`] on a page already parsed. Inside a frame, both the frame and the top page.
+pub fn check_in(action: &Action, p: &Parsed) -> Option<Halt> {
+    if let Some(h) = p
+        .all()
+        .find_map(|(page, doc)| where_it_is(action, page, doc))
+    {
+        return Some(h);
+    }
+    if crate::actions::list::signed_in(action, p.main()) == Some(false) {
+        return Some(Halt::SignIn);
+    }
+    p.all()
+        .find_map(|(page, doc)| what_it_shows(action, page, doc))
+}
+
+/// A payment provider, another site, a captcha, a sign-in page.
+fn where_it_is(action: &Action, page: &Snapshot, doc: &Document) -> Option<Halt> {
     let path = page.url.path().to_ascii_lowercase();
     if payment_host(&page.url) {
         return Some(Halt::Payment(format!(
@@ -131,7 +237,6 @@ pub fn check(action: &Action, page: &Snapshot) -> Option<Halt> {
             Halt::Offsite
         });
     }
-    let doc = Document::from(page.html.as_str());
     let title = squash(&doc.select("title").text()).to_ascii_lowercase();
     if CHALLENGE_PATH.iter().any(|p| path.contains(p))
         || CHALLENGE_TITLE.iter().any(|t| title.contains(t))
@@ -139,11 +244,14 @@ pub fn check(action: &Action, page: &Snapshot) -> Option<Halt> {
     {
         return Some(Halt::Challenge);
     }
-    if SIGNIN_PATH.iter().any(|p| path.contains(p))
-        || crate::actions::list::signed_in(action, &doc) == Some(false)
-    {
-        return Some(Halt::SignIn);
-    }
+    SIGNIN_PATH
+        .iter()
+        .any(|p| path.contains(p))
+        .then_some(Halt::SignIn)
+}
+
+/// What only the user may deal with, and signs of money.
+fn what_it_shows(action: &Action, page: &Snapshot, doc: &Document) -> Option<Halt> {
     let root = doc.select("html");
     for w in &action.needs_you {
         if matches(&root, &w.target) > 0 {
@@ -153,55 +261,80 @@ pub fn check(action: &Action, page: &Snapshot) -> Option<Halt> {
     if doc.select(CARD_FIELDS).exists() {
         return Some(Halt::Payment("a card field".into()));
     }
-    for m in &action.payment {
-        for n in root.select(&m.target.css).nodes() {
-            let text = squash(&n.text());
-            if !has_text(&text, m.target.text.as_deref()) {
-                continue;
-            }
-            if !m.zero_ok || !is_zero(&text) {
-                return Some(Halt::Payment(format!("\"{text}\"")));
-            }
+    for n in doc.select("iframe[src]").nodes() {
+        let src = n.attr("src").and_then(|s| page.url.join(&s).ok());
+        if let Some(u) = src.filter(payment_host) {
+            let host = u.host_str().unwrap_or_default();
+            return Some(Halt::Payment(format!("a payment form ({host})")));
         }
+    }
+    for m in &action.payment {
+        if let Some(n) = hits(&root, m).next() {
+            return Some(Halt::Payment(format!("\"{}\"", squash(&n.text()))));
+        }
+    }
+    if let Some(z) = &action.zero
+        && let Some(text) = hits(&root, z)
+            .map(|n| squash(&n.text()))
+            .find(|t| !is_zero(t))
+    {
+        return Some(Halt::Payment(format!("a total of \"{text}\"")));
     }
     None
 }
 
-/// Whether the field a `fill` would type into is one only the user fills in: a password, a
-/// one-time code, a PIN or a card.
-pub fn secret_field(page: &Snapshot, css: &str, index: usize) -> bool {
-    let doc = Document::from(page.html.as_str());
-    let sel = doc.select(css);
-    let Some(n) = sel.nodes().get(index) else {
-        return true;
+/// Whether the recipe's `zero` total shows on the page and reads zero everywhere it shows.
+pub fn zero_total(action: &Action, p: &Parsed) -> bool {
+    let Some(z) = &action.zero else {
+        return false;
     };
-    let attr = |a: &str| n.attr(a).map(|v| v.to_lowercase()).unwrap_or_default();
-    let kind = attr("type");
-    let auto = attr("autocomplete");
-    let named = format!(
-        "{} {} {} {}",
-        attr("name"),
-        attr("id"),
-        attr("aria-label"),
-        attr("placeholder")
-    );
-    kind == "password"
+    let totals: Vec<String> = p
+        .all()
+        .flat_map(|(_, d)| {
+            hits(&d.select("html"), z)
+                .map(|n| squash(&n.text()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    !totals.is_empty() && totals.iter().all(|t| is_zero(t))
+}
+
+/// Whether the field a `fill` would type into is one only the user fills in: a password, a
+/// one-time code, a PIN or a card. `attr` reads the field's attributes.
+pub fn secret(attr: &dyn Fn(&str) -> Option<String>) -> bool {
+    /// Whole words in a field's name, id, label or placeholder.
+    const WORDS: &[&str] = &[
+        "password", "passwd", "senha", "otp", "totp", "pin", "cvv", "cvc", "card", "cartao",
+        "cartão", "token", "2fa", "mfa", "sms", "code", "codigo", "código",
+    ];
+    /// Word endings, for names run together: `smsCode`, `verificationcode`.
+    const ENDS: &[&str] = &["code", "codigo", "código", "password", "senha"];
+    let get = |a: &str| attr(a).unwrap_or_default().to_lowercase();
+    let auto = get("autocomplete");
+    let named = ["name", "id", "aria-label", "placeholder"]
+        .map(get)
+        .join(" ");
+    get("type") == "password"
         || auto.contains("password")
         || auto.contains("one-time-code")
-        || auto.starts_with("cc-")
-        || auto.contains(" cc-")
-        || [
-            "password", "senha", "otp", "pin", "cvv", "cvc", "card", "cartao", "cartão", "token",
-            "2fa", "mfa",
-        ]
-        .iter()
-        .any(|w| {
-            named
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|part| part == *w)
-                || named.contains(&format!("{w}code"))
-                || named.contains(&format!("{w}number"))
-        })
+        || auto.split_whitespace().any(|t| t.starts_with("cc-"))
+        || named
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .any(|w| {
+                WORDS.contains(&w)
+                    || ENDS.iter().any(|e| w.ends_with(e))
+                    || WORDS.iter().any(|s| w.contains(&format!("{s}number")))
+            })
+}
+
+/// The elements under `root` that match the target.
+fn hits<'a>(root: &Selection<'a>, t: &'a Target) -> impl Iterator<Item = dom_query::NodeRef<'a>> {
+    root.select(&t.css)
+        .nodes()
+        .to_vec()
+        .into_iter()
+        .filter(move |n| has_text(&n.text(), t.text.as_deref()))
 }
 
 /// How many elements under `root` match the target.
@@ -211,24 +344,6 @@ pub fn matches(root: &Selection, t: &Target) -> usize {
         .iter()
         .filter(|n| has_text(&n.text(), t.text.as_deref()))
         .count()
-}
-
-/// The index, among the elements matching `t.css`, of the only one that matches `t` as a whole.
-/// `Err` with how many did when none or several do: a click must never guess.
-pub fn only(page: &Snapshot, t: &Target) -> Result<usize, usize> {
-    let doc = Document::from(page.html.as_str());
-    let hits: Vec<usize> = doc
-        .select(&t.css)
-        .nodes()
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| has_text(&n.text(), t.text.as_deref()))
-        .map(|(i, _)| i)
-        .collect();
-    match hits.as_slice() {
-        [i] => Ok(*i),
-        other => Err(other.len()),
-    }
 }
 
 /// "Free", "Grátis", "R$ 0,00", "$0.00", "0": a price of zero. Any other digit is a price.
@@ -269,6 +384,31 @@ mod tests {
     }
 
     #[test]
+    fn purchase_buttons() {
+        for b in [
+            "Buy now",
+            "PLACE ORDER",
+            "Place\u{a0}order",
+            "Pay R$ 10",
+            "Finalizar compra",
+            "Checkout",
+            "Subscribe",
+        ] {
+            assert!(purchase(b), "{b}");
+        }
+        for b in [
+            "Get",
+            "Claim",
+            "Add to library",
+            "PayPal",
+            "Payment methods",
+            "Ativar",
+        ] {
+            assert!(!purchase(b), "{b}");
+        }
+    }
+
+    #[test]
     fn payment_providers_and_their_subdomains() {
         for u in [
             "https://checkout.stripe.com/c/pay/x",
@@ -284,9 +424,10 @@ mod tests {
 
     #[test]
     fn secret_fields_are_never_filled() {
-        let page = |html: &str| Snapshot {
-            url: Url::parse("https://shop.test/").unwrap(),
-            html: format!("<html><body>{html}</body></html>"),
+        let field = |html: &str| {
+            let doc = Document::from(format!("<html><body>{html}</body></html>").as_str());
+            let n = doc.select("input").nodes()[0];
+            secret(&|a| n.attr(a).map(|v| v.to_string()))
         };
         for f in [
             r#"<input type="password" name="q">"#,
@@ -296,15 +437,21 @@ mod tests {
             r#"<input id="otpCode">"#,
             r#"<input name="cardNumber">"#,
             r#"<input aria-label="Senha">"#,
+            r#"<input name="verification_code">"#,
+            r#"<input name="smsCode">"#,
+            r#"<input name="sms">"#,
+            r#"<input id="totp">"#,
+            r#"<input placeholder="2FA">"#,
+            r#"<input aria-label="Código de verificação">"#,
         ] {
-            assert!(secret_field(&page(f), "input", 0), "{f}");
+            assert!(field(f), "{f}");
         }
         for f in [
             r#"<input type="search" name="q" placeholder="Buscar lojas">"#,
             r#"<input name="shipping-option">"#,
             r#"<input name="spinner">"#,
         ] {
-            assert!(!secret_field(&page(f), "input", 0), "{f}");
+            assert!(!field(f), "{f}");
         }
     }
 }
