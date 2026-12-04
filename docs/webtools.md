@@ -244,9 +244,10 @@ A site file looks like this:
 | `default` | `false` to search it only when named. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
-come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`, `seller`,
-`rating`, `reviews`, `sold`, `shipping`, `installments` and `sponsored`; `cashback` reads
-`program` and `rate` per row and `store` from `page`.
+come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`,
+`availability`, `seller`, `rating`, `reviews`, `sold`, `shipping`, `installments` and
+`sponsored`; `cashback` reads `program` and `rate` per row and `store` from `page`. A price of 0
+is no price: an unavailable listing shows that, so the product comes without one.
 
 A `price` or `original_price` text may hold more than one amount: the first one wins, read next to
 its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). With a number

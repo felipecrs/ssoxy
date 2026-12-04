@@ -972,6 +972,7 @@ const PRODUCT: &[(&str, &[&str])] = &[
         ],
     ),
     ("currency", &["offers.priceCurrency"]),
+    ("availability", &["offers.availability"]),
     ("rating", &["aggregateRating.ratingValue"]),
     (
         "reviews",

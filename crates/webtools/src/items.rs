@@ -61,9 +61,13 @@ pub struct Hit {
 #[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
 pub struct Product {
     pub title: String,
-    /// The price now, in `currency`.
+    /// The price now, in `currency`. Absent when the store shows none, never 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price: Option<f64>,
+    /// Whether it can be bought now, as the store says: schema.org's `OutOfStock`, `InStock`,
+    /// or the store's own words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub availability: Option<String>,
     /// ISO 4217 code, such as BRL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
@@ -168,17 +172,27 @@ pub fn products(items: Vec<Item>, store: &str, how: dom::Style) -> (Vec<Product>
         let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
             continue;
         };
-        let price = i.get("price").and_then(|t| dom::money(t, how));
+        // A price of 0 is a listing that shows none, as an unavailable one does.
+        let money = |k: &str| {
+            i.get(k)
+                .and_then(|t| dom::money(t, how))
+                .filter(|p| p.0 > 0.0)
+        };
+        let price = money("price");
+        let original_price = money("original_price").map(|p| p.0);
         out.push(Product {
             title,
             price: price.as_ref().map(|p| p.0),
             currency: i
                 .remove("currency")
                 .or_else(|| price.as_ref().and_then(|p| p.1.clone())),
-            original_price: i
-                .get("original_price")
-                .and_then(|t| dom::money(t, how))
-                .map(|p| p.0),
+            original_price,
+            // schema.org's own URL for it, as its short name.
+            availability: i.remove("availability").map(|a| {
+                (a.trim_start_matches("https://schema.org/"))
+                    .trim_start_matches("http://schema.org/")
+                    .to_owned()
+            }),
             store: store.to_owned(),
             seller: i.remove("seller"),
             url,
@@ -500,5 +514,15 @@ mod tests {
         assert_eq!(p.currency.as_deref(), Some("BRL"));
         assert_eq!(p.rating, Some(4.5));
         assert_eq!(p.reviews, Some(120));
+        assert_eq!(p.availability, None);
+        // An unavailable listing's offer: price 0, which means none.
+        let gone = r#"<script type="application/ld+json">{"@type": "Product", "name": "Kettle",
+            "url": "/p/kettle", "offers": {"@type": "Offer", "price": 0, "priceCurrency": "BRL",
+            "availability": "https://schema.org/OutOfStock"}}</script>"#;
+        let page = Page::from_html("https://s.example/?q=kettle", gone);
+        let (items, _) = sites.get(Kind::Shop, "s").unwrap().read(&page, "kettle");
+        let p = &products(items, "s", Default::default()).0[0];
+        assert_eq!(p.price, None);
+        assert_eq!(p.availability.as_deref(), Some("OutOfStock"));
     }
 }

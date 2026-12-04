@@ -1567,6 +1567,7 @@ fn products_markdown(products: &[Product], from: usize) -> String {
             }
             facts.insert(0, f.trim().to_owned());
         }
+        facts.extend(p.availability.as_deref().map(net));
         if let Some(s) = &p.seller {
             facts.push(format!("seller {}", net(s)));
         }
