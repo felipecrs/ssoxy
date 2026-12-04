@@ -367,8 +367,8 @@ mod tests {
         ("49,99 € 20% Rabatt", Some(49.99), Some(49.99)),
         // Limit: the label goes on after 305, as after a quantity.
         ("4,75 R$ 305 à vista", Some(4.75), Some(4.75)),
-        // Limit: a count after the sign reads as `4,75 R$ 305` does, and nothing in the label
-        // says which side of its numbers it writes the sign on.
+        // Limit: a count after the sign reads as `4,75 R$ 305` does. Only the currency's habit
+        // tells them apart (`R$` comes first, `€` either way), which ssoxy doesn't keep.
         ("29,99 € 2", Some(2.0), Some(2.0)),
         // Limit: cents on both sides, or on neither, leave the number after the sign.
         ("7,99 € 0,75 l", Some(0.75), Some(0.75)),
