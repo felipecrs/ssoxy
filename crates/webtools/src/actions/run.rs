@@ -204,7 +204,7 @@ async fn steps<T: Tab>(
                 Wait::Halted(h, page) => return Ok(halted(h, &page)),
                 Wait::Timeout(page) => {
                     let at = guard::short(&page.url);
-                    return failed(format!("{} never showed on {at}", show(t)));
+                    return failed(format!("{} never showed on {at}{}", show(t), seen(&page)));
                 }
             },
             Step::StopIf(s) => {
@@ -277,9 +277,10 @@ async fn steps<T: Tab>(
                             Expect::Away => "the page to move on to the next site".into(),
                         };
                         return failed(format!(
-                            "waited {}s for {what} on {}; check the page in your browser",
+                            "waited {}s for {what} on {}{}; check the page in your browser",
                             WAIT.as_secs(),
-                            guard::short(&page.url)
+                            guard::short(&page.url),
+                            seen(&page)
                         ));
                     }
                 }
@@ -345,6 +346,41 @@ async fn until<T: Tab>(action: &Action, tab: &mut T, want: Want<'_>) -> Result<W
         last = Some(page.url);
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// What a page had instead of what a step waited for, for its error: its open dialogs and the
+/// frames in it, each by host and path only (a query can hold tokens). Inside a frame, the top
+/// page's too.
+fn seen(page: &Snapshot) -> String {
+    let (mut dialogs, mut frames) = (0, Vec::<String>::new());
+    for p in std::iter::once(page).chain(page.top.as_deref()) {
+        let doc = dom_query::Document::from(p.html.as_str());
+        dialogs += doc
+            .select("dialog[open], [role=dialog], [role=alertdialog]")
+            .length();
+        for n in doc.select("iframe[src]").nodes() {
+            let Some(u) = n.attr("src").and_then(|s| p.url.join(&s).ok()) else {
+                continue;
+            };
+            let at = guard::quote(
+                &format!("{}{}", u.host_str().unwrap_or_default(), u.path()),
+                80,
+            );
+            if u.has_host() && !frames.contains(&at) {
+                frames.push(at);
+            }
+        }
+    }
+    let n = frames.len();
+    frames.truncate(3);
+    let frames = match n {
+        0 => "no frames".to_owned(),
+        1 => format!("a frame at {}", frames[0]),
+        2 | 3 => format!("frames at {}", frames.join(", ")),
+        _ => format!("frames at {} and {} more", frames.join(", "), n - 3),
+    };
+    let s = if dialogs == 1 { "" } else { "s" };
+    format!(" (the page had {dialogs} dialog{s} and {frames})")
 }
 
 fn show(t: &Target) -> String {
