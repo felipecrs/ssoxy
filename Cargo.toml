@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cdp", "crates/cookies", "crates/devtools", "crates/browser", "crates/extension", "crates/ui", "crates/capture", "crates/web", "e2e", "xtask"]
+members = ["crates/core", "crates/cdp", "crates/cookies", "crates/devtools", "crates/browser", "crates/extension", "crates/ui", "crates/capture", "crates/webtools", "e2e", "xtask"]
 # `e2e` and `xtask` are the Windows-VM end-to-end harness (see docs/e2e-tests.md). They are not
 # default members, so a plain `cargo build`/`cargo test` never builds them and their dev-only
 # dependencies stay out of every shipping binary. `mise run e2e` (`cargo xtask e2e`) runs them.
-default-members = ["crates/core", "crates/cdp", "crates/cookies", "crates/devtools", "crates/browser", "crates/extension", "crates/ui", "crates/capture", "crates/web"]
+default-members = ["crates/core", "crates/cdp", "crates/cookies", "crates/devtools", "crates/browser", "crates/extension", "crates/ui", "crates/capture", "crates/webtools"]
 
 # One binary per cookie-source method, each a crate under `crates/`. `core` holds everything that
 # is method-independent; a method crate adds only its own cookie source or request backend plus a

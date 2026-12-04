@@ -3502,7 +3502,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ssoxy-web"
+name = "ssoxy-webtools"
 version = "0.0.0-development"
 dependencies = [
  "anyhow",
@@ -3510,6 +3510,7 @@ dependencies = [
  "clap",
  "dom_query",
  "dom_smoothie",
+ "futures-util",
  "htmd",
  "reqwest",
  "rmcp",

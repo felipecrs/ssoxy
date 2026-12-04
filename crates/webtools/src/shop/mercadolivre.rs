@@ -22,7 +22,8 @@ impl Store for MercadoLivre {
         let slug: String = query
             .split_whitespace()
             .map(|w| {
-                url::form_urlencoded::byte_serialize(w.to_lowercase().as_bytes()).collect::<String>()
+                url::form_urlencoded::byte_serialize(w.to_lowercase().as_bytes())
+                    .collect::<String>()
             })
             .collect::<Vec<_>>()
             .join("-");
@@ -104,10 +105,12 @@ fn reais(label: &str) -> String {
 /// The fraction and cents of the first money amount under `sel`, as "419,90".
 fn money_text(card: &dom_query::NodeRef, sel: &str) -> Option<String> {
     let whole = first_text(card, &format!("{sel} .andes-money-amount__fraction"))?;
-    Some(match first_text(card, &format!("{sel} .andes-money-amount__cents")) {
-        Some(c) => format!("{whole} reais com {c} centavos"),
-        None => whole,
-    })
+    Some(
+        match first_text(card, &format!("{sel} .andes-money-amount__cents")) {
+            Some(c) => format!("{whole} reais com {c} centavos"),
+            None => whole,
+        },
+    )
 }
 
 #[cfg(test)]

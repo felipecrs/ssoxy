@@ -6,11 +6,13 @@
 //! extract holds a fair share of the page's text: the "gated" method of
 //! <https://gist.github.com/sharmis-tp/d3eadf997be2d29f0d85f8f739c96109>, 86% content recall on
 //! its 15-page set against 73% for dom_smoothie alone.
-use dom_query::Document;
+use dom_query::{Document, Selection};
 use url::Url;
 
 /// What [`convert`] keeps.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Extract {
     /// The main content when the page reads like an article, else the whole page.
@@ -42,6 +44,7 @@ pub fn convert(html: &str, url: &Url, extract: Extract) -> Doc {
     let title = doc.select("title").text().trim().to_owned();
     doc.select(NOISE).remove();
     absolutize(&doc, url);
+    flatten_links(&doc);
     let article = (extract == Extract::Auto)
         .then(|| article(&doc, url))
         .flatten();
@@ -83,6 +86,19 @@ fn absolutize(doc: &Document, url: &Url) {
     }
 }
 
+/// A link around blocks (a news card: kicker, headline, summary) becomes a link around its text:
+/// Markdown has no block links, and converters write the line breaks as `&#10;`.
+fn flatten_links(doc: &Document) {
+    for a in doc.select("a").nodes() {
+        if Selection::from(*a).select(BLOCKS).exists() {
+            a.set_text(crate::dom::words(a));
+        }
+    }
+}
+
+const BLOCKS: &str =
+    "div, p, ul, ol, li, h1, h2, h3, h4, h5, h6, section, article, figure, table, br";
+
 fn to_markdown(html: &str) -> String {
     let md = htmd::HtmlToMarkdown::builder()
         .scripting_enabled(true)
@@ -92,18 +108,43 @@ fn to_markdown(html: &str) -> String {
     tidy(&md)
 }
 
-/// At most one blank line in a row, and no trailing spaces.
+/// At most one blank line in a row, no trailing spaces, and table rows without the padding that
+/// lines up their columns: one wide cell would pad every row with hundreds of spaces.
 fn tidy(md: &str) -> String {
     let mut out = String::with_capacity(md.len());
     let mut blank = 0;
     for line in md.lines().map(str::trim_end) {
         blank = if line.is_empty() { blank + 1 } else { 0 };
-        if blank < 2 {
-            out.push_str(line);
-            out.push('\n');
+        if blank >= 2 {
+            continue;
         }
+        if line.starts_with('|') {
+            out.push_str(&table_row(line));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
     }
     out.trim().to_owned()
+}
+
+/// `|  a   | --------- |` as `| a | --- |`.
+fn table_row(line: &str) -> String {
+    let cells: Vec<String> = line
+        .trim_matches('|')
+        .split('|')
+        .map(|c| {
+            let c = crate::dom::squash(c);
+            if !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':') {
+                let left = if c.starts_with(':') { ":" } else { "" };
+                let right = if c.ends_with(':') { ":" } else { "" };
+                format!("{left}---{right}")
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!("| {} |", cells.join(" | "))
 }
 
 /// The part of `text` from character `start`, at most `max` characters long, cut at a line end
@@ -151,7 +192,10 @@ mod tests {
         let doc = convert(&html, &url(), Extract::Auto);
         assert_eq!(doc.title, "A post");
         assert!(doc.markdown.contains("Rust is a language"));
-        assert!(doc.markdown.contains("[the next post](https://blog.test/b)"));
+        assert!(
+            doc.markdown
+                .contains("[the next post](https://blog.test/b)")
+        );
         assert!(!doc.markdown.contains("var x"));
         assert!(!doc.markdown.contains("Copyright"));
         assert!(!doc.markdown.contains("About"));
@@ -183,6 +227,23 @@ mod tests {
             Extract::Page,
         );
         assert_eq!(doc.markdown, "Click text");
+    }
+
+    #[test]
+    fn a_link_around_blocks_is_one_line() {
+        let html = r#"<body><a href="/n/1"><div><ul><li>Kicker</li></ul><h2>Headline</h2>
+            <p>Summary</p></div></a><table><tr><th>Name</th><th>Value</th></tr>
+            <tr><td>Rust</td><td>a language with a very long description</td></tr></table></body>"#;
+        let md = convert(html, &url(), Extract::Page).markdown;
+        assert!(
+            md.starts_with("[Kicker Headline Summary](https://blog.test/n/1)"),
+            "{md}"
+        );
+        assert!(!md.contains("&#10;"), "{md}");
+        assert!(
+            md.contains("| Name | Value |\n| --- | --- |\n| Rust |"),
+            "{md}"
+        );
     }
 
     #[test]

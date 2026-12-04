@@ -252,9 +252,8 @@ mod tests {
         let (out, mut sent) = mpsc::unbounded_channel();
         let mux = Arc::new(Mux::new(out, None));
         let (a, b) = (mux.clone(), mux.clone());
-        let first = tokio::spawn(async move {
-            a.call("A", json!({}), None, Duration::from_secs(5)).await
-        });
+        let first =
+            tokio::spawn(async move { a.call("A", json!({}), None, Duration::from_secs(5)).await });
         let second = tokio::spawn(async move {
             b.call("B", json!({}), Some("s"), Duration::from_secs(5))
                 .await
@@ -262,10 +261,16 @@ mod tests {
         let mut ids = HashMap::new();
         for _ in 0..2 {
             let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
-            ids.insert(m["method"].as_str().unwrap().to_owned(), m["id"].as_u64().unwrap());
+            ids.insert(
+                m["method"].as_str().unwrap().to_owned(),
+                m["id"].as_u64().unwrap(),
+            );
         }
         // Answered out of order, with an event in between.
-        dispatch(&mux.pending, &json!({"id": ids["B"], "result": {"v": "b"}}).to_string());
+        dispatch(
+            &mux.pending,
+            &json!({"id": ids["B"], "result": {"v": "b"}}).to_string(),
+        );
         dispatch(&mux.pending, r#"{"method":"Page.loadEventFired"}"#);
         let err = json!({"id": ids["A"], "error": {"code": -32001, "message": "gone"}});
         dispatch(&mux.pending, &err.to_string());

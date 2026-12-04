@@ -421,7 +421,7 @@ jobs:
       CARGO_TERM_COLOR: always
       # The method binaries. `cargo build` builds the whole workspace, so each is in
       # target/<triple>/release.
-      METHODS: ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui ssoxy-capture
+      METHODS: ssoxy-cookies ssoxy-devtools ssoxy-browser ssoxy-extension ssoxy-ui ssoxy-capture ssoxy-webtools
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -627,7 +627,7 @@ jobs:
       fail-fast: false
       matrix:
         # Keep in step with `METHODS` in the build job; the release job checks it.
-        method: [ssoxy-cookies, ssoxy-devtools, ssoxy-browser, ssoxy-extension, ssoxy-ui, ssoxy-capture]
+        method: [ssoxy-cookies, ssoxy-devtools, ssoxy-browser, ssoxy-extension, ssoxy-ui, ssoxy-capture, ssoxy-webtools]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

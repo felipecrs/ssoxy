@@ -64,7 +64,12 @@ impl Store for AmazonBr {
                     .map(dom::text)
                     .find(|t| t.contains("compras no mês") || t.contains("bought in past"))
                     .and_then(|t| count(&t)),
-                shipping: first_text(card, "[data-cy=delivery-recipe]")
+                // The delivery line, without the "arrives before Christmas" and stock notes.
+                shipping: Selection::from(*card)
+                    .select("[data-cy=delivery-recipe]")
+                    .nodes()
+                    .first()
+                    .map(dom::words)
                     .map(|t| t.split(" Chega").next().unwrap_or_default().to_owned()),
                 sponsored: label.starts_with("Anúncio patrocinado")
                     || label.starts_with("Sponsored")
@@ -100,8 +105,13 @@ mod tests {
         assert_eq!(p.currency.as_deref(), Some("BRL"));
         assert_eq!(p.rating, Some(4.7));
         assert!(p.sponsored);
-        assert!(p.shipping.as_deref().unwrap().starts_with("Entrega GRÁTIS"));
-        let patriot = got.iter().find(|p| p.title.contains("PATRIOT P300")).unwrap();
+        let shipping = p.shipping.as_deref().unwrap();
+        assert!(shipping.starts_with("Entrega GRÁTIS"), "{shipping}");
+        assert!(!shipping.contains("Chega"), "{shipping}");
+        let patriot = got
+            .iter()
+            .find(|p| p.title.contains("PATRIOT P300"))
+            .unwrap();
         assert_eq!(patriot.reviews, Some(5_546));
         assert_eq!(patriot.sold, Some(50));
         assert!(got.iter().all(|p| p.price.is_none_or(|v| v > 1.0)));

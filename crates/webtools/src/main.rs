@@ -1,0 +1,242 @@
+//! `ssoxy-webtools`: web search, pages as Markdown, and product and cashback search for agents, all
+//! loaded by the user's own browser. `mcp` serves them to an MCP host; the other commands run one
+//! from the shell.
+use anyhow::{Context, Result};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use rmcp::ServiceExt;
+use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind, DevtoolsMode};
+use ssoxy_core::notify::Notify;
+use ssoxy_core::settings::{Config, Paths};
+use ssoxy_webtools::browser::Browser;
+use ssoxy_webtools::markdown::Extract;
+use ssoxy_webtools::mcp::Server;
+use ssoxy_webtools::tools::{Sort, Web};
+use url::Url;
+
+#[derive(Parser, Debug)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Serve the tools on stdio, for any MCP host.
+    Mcp(BrowserArgs),
+    /// Search the web.
+    Search {
+        query: String,
+        /// google, bing or duckduckgo. Without it, the first of them that answers.
+        #[arg(long)]
+        engine: Option<String>,
+        /// The results page, from 1.
+        #[arg(long, default_value_t = 1)]
+        page: u32,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Print a page as Markdown.
+    Fetch {
+        url: String,
+        /// auto: the main content when the page has one; page: the whole page.
+        #[arg(long, value_enum, default_value = "auto")]
+        extract: ExtractArg,
+        /// Start at this character.
+        #[arg(long, default_value_t = 0)]
+        start_index: usize,
+        /// The most characters to print.
+        #[arg(long, default_value_t = 20_000)]
+        max_length: usize,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Search stores for a product.
+    Shop {
+        query: String,
+        /// A store to search: mercadolivre, amazon, aliexpress, google_shopping. Repeatable.
+        /// Without it, all of them.
+        #[arg(long = "store")]
+        stores: Vec<String>,
+        /// Sort by price, cheapest first, instead of each store's own order.
+        #[arg(long)]
+        by_price: bool,
+        /// The most products from each store.
+        #[arg(long, default_value_t = 10)]
+        per_store: usize,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// What cashback sites and points programs pay at a store.
+    Cashback {
+        store: String,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Open ssoxy's own profile of the browser at URL in a window, to sign in to a site or pass
+    /// its check once. Close the window when done.
+    Login {
+        url: Url,
+        /// The browser whose ssoxy profile to open.
+        #[arg(long, value_enum)]
+        browser: Option<BrowserKind>,
+    },
+}
+
+#[derive(Args, Debug)]
+struct BrowserArgs {
+    /// The browser that loads the pages. Default: `browser` in the ssoxy config file when it is
+    /// Chromium-based, else the first of these that is installed.
+    #[arg(long, value_enum)]
+    browser: Option<BrowserKind>,
+    /// `dedicated`: ssoxy's own profile, started without a window (sign in with `ssoxy-webtools
+    /// login`). `running`: your running browser and profile, after you click Allow in its
+    /// "Allow remote debugging?" dialog.
+    #[arg(long, value_enum, default_value = "dedicated")]
+    devtools: DevtoolsMode,
+    /// Desktop notifications, such as the one asking to click Allow for `--devtools running`.
+    /// `auto` turns them off when `CI` is set.
+    #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
+    notify: Notify,
+}
+
+#[derive(Args, Debug)]
+struct Out {
+    #[command(flatten)]
+    browser: BrowserArgs,
+    /// Print the answer as JSON, as the MCP tool's `structuredContent`.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum ExtractArg {
+    Auto,
+    Page,
+}
+
+fn main() -> std::process::ExitCode {
+    ssoxy_core::run::exit(dispatch(Cli::parse()))
+}
+
+fn dispatch(cli: Cli) -> Result<u8> {
+    if let Command::Login { url, browser } = &cli.command {
+        return ssoxy_devtools::login(pick(*browser)?, url);
+    }
+    ssoxy_core::run::runtime()?.block_on(async_dispatch(cli.command))
+}
+
+async fn async_dispatch(command: Command) -> Result<u8> {
+    match command {
+        Command::Mcp(b) => {
+            let server = Server::new(web(&b)?);
+            server
+                .serve(rmcp::transport::stdio())
+                .await
+                .context("starting the MCP server")?
+                .waiting()
+                .await?;
+            Ok(0)
+        }
+        Command::Search {
+            query,
+            engine,
+            page,
+            out,
+        } => {
+            let got = web(&out.browser)?
+                .search(&query, engine.as_deref(), page.max(1))
+                .await?;
+            print(&out, &got, got.markdown())
+        }
+        Command::Fetch {
+            url,
+            extract,
+            start_index,
+            max_length,
+            out,
+        } => {
+            let extract = match extract {
+                ExtractArg::Auto => Extract::Auto,
+                ExtractArg::Page => Extract::Page,
+            };
+            let got = web(&out.browser)?
+                .fetch(&url, extract, start_index, max_length)
+                .await?;
+            print(&out, &got, got.markdown())
+        }
+        Command::Shop {
+            query,
+            stores,
+            by_price,
+            per_store,
+            out,
+        } => {
+            let sort = if by_price {
+                Sort::Price
+            } else {
+                Sort::Relevance
+            };
+            let got = web(&out.browser)?
+                .shop(&query, &stores, sort, per_store.max(1))
+                .await?;
+            print(&out, &got, got.markdown())
+        }
+        Command::Cashback { store, out } => {
+            let got = web(&out.browser)?.cashback(&store).await?;
+            print(&out, &got, got.markdown())
+        }
+        Command::Login { .. } => unreachable!("handled before the runtime starts"),
+    }
+}
+
+fn web(b: &BrowserArgs) -> Result<Web<Browser>> {
+    ssoxy_core::notify::init(b.notify);
+    let automated = b.devtools == DevtoolsMode::Dedicated;
+    Ok(Web::new(
+        Browser::new(pick(b.browser)?, b.devtools),
+        automated,
+    ))
+}
+
+fn print(out: &Out, value: &impl serde::Serialize, markdown: String) -> Result<u8> {
+    if out.json {
+        println!("{}", serde_json::to_string_pretty(value)?);
+    } else {
+        println!("{markdown}");
+    }
+    Ok(0)
+}
+
+/// `--browser`, else the config file's `browser` when it is Chromium-based, else the first
+/// Chromium-based browser installed.
+fn pick(flag: Option<BrowserKind>) -> Result<BrowserKind> {
+    if let Some(b) = flag {
+        return Ok(b);
+    }
+    let config = Config::load(&Paths::get()?.config)?;
+    if let Some(choice) = config.browser
+        && let AnyBrowser::Chromium(b) = choice.0
+    {
+        return Ok(b);
+    }
+    BrowserKind::value_variants()
+        .iter()
+        .copied()
+        .find(|&b| ssoxy_core::browser::installed(b).is_some())
+        .context(
+            "no Chromium-based browser (Chrome, Edge, Brave, Chromium, Vivaldi) is installed in \
+             a standard location: install one, or pass --browser and set SSOXY_BROWSER_PATH",
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn the_cli_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+}

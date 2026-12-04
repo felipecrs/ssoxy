@@ -183,7 +183,12 @@ impl Engine for DuckDuckGo {
                 .query_pairs()
                 .find(|(k, _)| k == "uddg")
                 .map_or_else(|| link.to_string(), |(_, v)| v.into_owned());
-            push(&mut hits, dom::text(&a), url, first_text(r, ".result__snippet"));
+            push(
+                &mut hits,
+                dom::text(&a),
+                url,
+                first_text(r, ".result__snippet"),
+            );
         }
         hits
     }
@@ -262,7 +267,11 @@ mod tests {
         let hits = Bing.parse(&page);
         assert!(hits.len() >= 8, "{hits:#?}");
         assert_eq!(hits[0].title, "markdown - Rust - Docs.rs");
-        assert!(hits[0].url.starts_with("https://docs.rs/"), "{}", hits[0].url);
+        assert!(
+            hits[0].url.starts_with("https://docs.rs/"),
+            "{}",
+            hits[0].url
+        );
         assert!(hits[0].snippet.as_deref().unwrap().contains("to_html"));
     }
 
@@ -297,6 +306,9 @@ mod tests {
     #[test]
     fn decodes_bing_links() {
         let href = "https://www.bing.com/ck/a?!&&p=x&u=a1aHR0cHM6Ly9kb2NzLnJzL21hcmtkb3duLw&ntb=1";
-        assert_eq!(bing_target(href).as_deref(), Some("https://docs.rs/markdown/"));
+        assert_eq!(
+            bing_target(href).as_deref(),
+            Some("https://docs.rs/markdown/")
+        );
     }
 }

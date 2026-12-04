@@ -25,8 +25,10 @@ impl Store for AliExpress {
             .map(|w| url::form_urlencoded::byte_serialize(w.as_bytes()).collect::<String>())
             .collect::<Vec<_>>()
             .join("-");
-        Url::parse(&format!("https://www.aliexpress.com/w/wholesale-{slug}.html"))
-            .expect("a valid URL")
+        Url::parse(&format!(
+            "https://www.aliexpress.com/w/wholesale-{slug}.html"
+        ))
+        .expect("a valid URL")
     }
 
     /// Cards past the first screen load as the page scrolls.
@@ -64,7 +66,10 @@ impl Store for AliExpress {
                 sold: first_text(card, "[class*=trade]").and_then(|t| count(&t)),
                 rating: first_text(card, "[class*=starRating], [class*=evaluation]")
                     .and_then(|r| rating(&r)),
-                shipping: leaves.iter().find(|t| t.contains("Frete") || t.contains("shipping")).cloned(),
+                shipping: leaves
+                    .iter()
+                    .find(|t| t.contains("Frete") || t.contains("shipping"))
+                    .cloned(),
                 installments: leaves
                     .iter()
                     .find(|t| t.contains("parcelas") || t.contains(" X R$"))
@@ -83,8 +88,9 @@ impl Store for AliExpress {
             if let Some(now) = amounts.first() {
                 set_price(&mut p, now);
             }
-            p.original_price = first_text(card, "[class*=price--originalText], [style*=line-through]")
-                .and_then(|t| dom::money(&t).map(|m| m.0));
+            p.original_price =
+                first_text(card, "[class*=price--originalText], [style*=line-through]")
+                    .and_then(|t| dom::money(&t).map(|m| m.0));
             out.push(p);
         }
         out
@@ -120,13 +126,19 @@ mod tests {
         assert!(got.len() >= 12, "{got:#?}");
         let p = &got[0];
         assert!(p.title.starts_with("SSD CUSU M2 1TB"), "{}", p.title);
-        assert_eq!(p.url, "https://pt.aliexpress.com/item/1005008518479099.html");
+        assert_eq!(
+            p.url,
+            "https://pt.aliexpress.com/item/1005008518479099.html"
+        );
         assert_eq!(p.price, Some(200.8));
         assert_eq!(p.currency.as_deref(), Some("BRL"));
         assert_eq!(p.sold, Some(40_000));
         assert_eq!(p.rating, Some(4.8));
         assert_eq!(p.shipping.as_deref(), Some("Frete grátis"));
-        let kingston = got.iter().find(|p| p.title.contains("Kingston NV3")).unwrap();
+        let kingston = got
+            .iter()
+            .find(|p| p.title.contains("Kingston NV3"))
+            .unwrap();
         assert_eq!(kingston.price, Some(1274.15));
     }
 

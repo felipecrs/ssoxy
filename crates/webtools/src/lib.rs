@@ -4,6 +4,8 @@ pub mod browser;
 pub mod cashback;
 mod dom;
 pub mod markdown;
+pub mod mcp;
 pub mod page;
 pub mod search;
 pub mod shop;
+pub mod tools;

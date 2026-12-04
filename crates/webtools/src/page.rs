@@ -9,6 +9,8 @@ pub struct Page {
     /// The main document's HTTP status, or 0 when the browser did not say.
     pub status: u16,
     pub title: String,
+    /// The document's MIME type, such as `text/html` or `application/pdf`.
+    pub content_type: String,
     /// The DOM at the time of reading, scripts' changes included.
     pub html: String,
 }
@@ -20,6 +22,7 @@ impl Page {
             url: Url::parse(url).expect("a valid fixture URL"),
             status: 200,
             title: String::new(),
+            content_type: "text/html".into(),
             html: html.into(),
         }
     }
@@ -49,14 +52,15 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::Challenge { site, url } => write!(
                 f,
-                "{site} showed a captcha or bot check ({url}). ssoxy does not solve them. Don't \
-                 retry this site for a few minutes: use another engine or store, or ask the user \
-                 to open {site} in the browser ssoxy uses (`ssoxy-web login https://{site}`) and \
-                 pass the check there."
+                "{site} showed a captcha or bot check ({}). ssoxy does not solve them or hide \
+                 that its browser is automated. Don't retry {site} for a few minutes: use \
+                 another engine or store. If {site} matters, the user can run ssoxy-webtools with \
+                 `--devtools running`, which loads pages in their own browser.",
+                short(url)
             ),
             Refusal::Consent { site, url } => write!(
                 f,
-                "{site} asks for cookie consent first ({url}). Ask the user to run `ssoxy-web \
+                "{site} asks for cookie consent first ({url}). Ask the user to run `ssoxy-webtools \
                  login https://{site}` and answer it once; ssoxy does not answer it for them."
             ),
             Refusal::RateLimited { site } => write!(
@@ -67,12 +71,12 @@ impl std::fmt::Display for Refusal {
             Refusal::Denied { site, status } => write!(
                 f,
                 "{site} refused the request (HTTP {status}). The page may need a signed-in \
-                 session: ask the user to run `ssoxy-web login https://{site}`."
+                 session: ask the user to run `ssoxy-webtools login https://{site}`."
             ),
             Refusal::SignIn { site, url } => write!(
                 f,
                 "{site} sent the browser to a sign-in page ({url}). Ask the user to run \
-                 `ssoxy-web login https://{site}` and sign in once."
+                 `ssoxy-webtools login https://{site}` and sign in once."
             ),
         }
     }
@@ -80,8 +84,13 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// A URL without its query, which on a bot check carries tokens that mean nothing to an agent.
+fn short(url: &str) -> &str {
+    url.split_once('?').map_or(url, |(u, _)| u)
+}
+
 /// Marks of a bot check in a page's HTML: Google, reCAPTCHA, hCaptcha, Cloudflare, Akamai,
-/// AliExpress (Alibaba's "baxia" slider), Amazon and Mercado Livre.
+/// AliExpress (Alibaba's "baxia" slider), Amazon, Mercado Livre and DuckDuckGo.
 const CHALLENGE_HTML: &[&str] = &[
     "g-recaptcha",
     "h-captcha",
@@ -94,16 +103,16 @@ const CHALLENGE_HTML: &[&str] = &[
     "nc_1_n1z",
     "/errors/validateCaptcha",
     "captcha-delivery.com",
+    "anomaly.js",
+    "id=\"challenge-form\"",
 ];
 
 /// Paths sites send a suspected bot to.
-const CHALLENGE_PATH: &[&str] = &[
-    "/sorry/",
-    "/captcha",
-    "punish",
-    "account-verification",
-    "/challenge",
-];
+const CHALLENGE_PATH: &[&str] = &["/sorry/", "/captcha", "punish", "/challenge"];
+
+/// Paths of sign-in pages a site sends a visitor it does not know to. Mercado Livre sends every
+/// browser without its session cookie to `account-verification`.
+const SIGNIN_PATH: &[&str] = &["account-verification", "/login", "/signin"];
 
 /// Turns a page that is not the content asked for into the [`Refusal`] that says so. `site` names
 /// the site in messages; `has_content` tells a page that merely mentions a captcha (an article
@@ -115,14 +124,16 @@ pub fn check(page: &Page, has_content: bool) -> Result<(), Refusal> {
     if host.starts_with("consent.") {
         return Err(Refusal::Consent { site, url });
     }
-    if host.starts_with("accounts.") || host.starts_with("login.") || host.starts_with("signin.")
-    {
+    if host.starts_with("accounts.") || host.starts_with("login.") || host.starts_with("signin.") {
         return Err(Refusal::SignIn { site, url });
     }
     if has_content {
         return Ok(());
     }
     let path = page.url.path().to_ascii_lowercase();
+    if SIGNIN_PATH.iter().any(|p| path.contains(p)) {
+        return Err(Refusal::SignIn { site, url });
+    }
     if CHALLENGE_PATH.iter().any(|p| path.contains(p)) {
         return Err(Refusal::Challenge { site, url });
     }
@@ -131,9 +142,14 @@ pub fn check(page: &Page, has_content: bool) -> Result<(), Refusal> {
     }
     let title = page.title.to_ascii_lowercase();
     if CHALLENGE_HTML.iter().any(|m| page.html.contains(m))
-        || ["just a moment", "attention required", "access denied", "robot check"]
-            .iter()
-            .any(|t| title.contains(t))
+        || [
+            "just a moment",
+            "attention required",
+            "access denied",
+            "robot check",
+        ]
+        .iter()
+        .any(|t| title.contains(t))
     {
         return Err(Refusal::Challenge { site, url });
     }
@@ -157,15 +173,26 @@ mod tests {
     #[test]
     fn tells_refusals_apart() {
         let sorry = page("https://www.google.com/sorry/index?continue=x", "");
-        assert!(matches!(check(&sorry, false), Err(Refusal::Challenge { .. })));
+        assert!(matches!(
+            check(&sorry, false),
+            Err(Refusal::Challenge { .. })
+        ));
         let consent = page("https://consent.google.com/m?continue=x", "");
-        assert!(matches!(check(&consent, false), Err(Refusal::Consent { .. })));
+        assert!(matches!(
+            check(&consent, false),
+            Err(Refusal::Consent { .. })
+        ));
         let ml = page(
             "https://www.mercadolivre.com.br/gz/account-verification?go=x",
             "",
         );
-        assert!(matches!(check(&ml, false), Err(Refusal::Challenge { .. })));
+        assert!(matches!(check(&ml, false), Err(Refusal::SignIn { .. })));
         let cf = page("https://shop.test/", "<div class=\"cf-turnstile\"></div>");
+        let ddg = page(
+            "https://html.duckduckgo.com/html/?q=x",
+            "<form id=\"challenge-form\" action=\"//duckduckgo.com/anomaly.js?sv=html\">",
+        );
+        assert!(matches!(check(&ddg, false), Err(Refusal::Challenge { .. })));
         assert!(matches!(check(&cf, false), Err(Refusal::Challenge { .. })));
         let mut limited = page("https://shop.test/", "");
         limited.status = 429;

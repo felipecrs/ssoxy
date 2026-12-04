@@ -139,12 +139,22 @@ mod tests {
             "/tests/fixtures/comparemania.html"
         ))
         .unwrap();
-        let page = Page::from_html("https://www.comparemania.com.br/cashback-mercado-livre", html);
+        let page = Page::from_html(
+            "https://www.comparemania.com.br/cashback-mercado-livre",
+            html,
+        );
         let (store, offers) = CompareMania.parse(&page);
         assert_eq!(store.as_deref(), Some("Mercado Livre"));
         let rows: Vec<_> = offers
             .iter()
-            .map(|o| (o.program.as_str(), o.kind.as_str(), o.rate.as_str(), o.value))
+            .map(|o| {
+                (
+                    o.program.as_str(),
+                    o.kind.as_str(),
+                    o.rate.as_str(),
+                    o.value,
+                )
+            })
             .collect();
         assert_eq!(
             rows,

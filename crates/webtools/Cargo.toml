@@ -1,5 +1,5 @@
 [package]
-name = "ssoxy-web"
+name = "ssoxy-webtools"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,11 +9,11 @@ categories = ["command-line-utilities", "web-programming"]
 keywords = ["mcp", "search", "scraping", "browser", "markdown"]
 
 [lib]
-name = "ssoxy_web"
+name = "ssoxy_webtools"
 path = "src/lib.rs"
 
 [[bin]]
-name = "ssoxy-web"
+name = "ssoxy-webtools"
 path = "src/main.rs"
 
 [dependencies]
@@ -27,6 +27,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "
 url = "2.5.9"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+futures-util = { version = "0.3.34", default-features = false }
 # The official MCP SDK: the stdio server, tool routing, and each tool's input and output schemas.
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
 schemars = "1.2.3"

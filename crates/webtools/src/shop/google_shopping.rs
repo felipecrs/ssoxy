@@ -124,13 +124,20 @@ mod tests {
         let got = GoogleShopping.parse(&page);
         assert!(got.len() >= 10, "{got:#?}");
         let p = &got[0];
-        assert_eq!(p.title, "Fritadeira Sem Óleo Air Fryer 5L Mondial AFN-50-BI");
+        assert_eq!(
+            p.title,
+            "Fritadeira Sem Óleo Air Fryer 5L Mondial AFN-50-BI"
+        );
         assert_eq!(p.price, Some(273.6));
         assert_eq!(p.currency.as_deref(), Some("BRL"));
         assert_eq!(p.seller.as_deref(), Some("Amazon.com.br - Seller"));
         assert_eq!(p.rating, Some(4.8));
         assert_eq!(p.reviews, Some(5_900));
-        assert!(p.url.contains("catalogid%3A14926386233316141604"), "{}", p.url);
+        assert!(
+            p.url.contains("catalogid%3A14926386233316141604"),
+            "{}",
+            p.url
+        );
         assert!(got.iter().all(|p| p.price.is_some()), "{got:#?}");
     }
 }

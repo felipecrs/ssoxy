@@ -6,6 +6,17 @@ pub fn text(node: &NodeRef) -> String {
     squash(&node.text())
 }
 
+/// The element's text nodes joined by spaces, so words in separate blocks stay apart:
+/// `<div>18 de dez.</div><div>Chega antes</div>` is "18 de dez. Chega antes", not "dez.Chega".
+pub fn words(node: &NodeRef) -> String {
+    let parts: Vec<String> = node
+        .descendants_it()
+        .filter(|n| n.is_text())
+        .map(|n| n.text().to_string())
+        .collect();
+    squash(&parts.join(" "))
+}
+
 pub fn squash(s: &str) -> String {
     s.split(|c: char| c.is_whitespace() || c == '\u{a0}')
         .filter(|w| !w.is_empty())
@@ -34,7 +45,8 @@ pub fn closest<'a>(node: &NodeRef<'a>, sel: &str) -> Option<NodeRef<'a>> {
     if node.is(sel) {
         return Some(*node);
     }
-    node.ancestors_it(None).find(|a| a.is_element() && a.is(sel))
+    node.ancestors_it(None)
+        .find(|a| a.is_element() && a.is(sel))
 }
 
 /// An amount of money as a page shows it: `R$ 1.274,15`, `R$200,8`, `US $12.34`, `€ 9,99`.
@@ -119,7 +131,10 @@ pub fn number(s: &str) -> Option<f64> {
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
         .collect();
-    num.trim_end_matches(['.', ',']).replace(',', ".").parse().ok()
+    num.trim_end_matches(['.', ','])
+        .replace(',', ".")
+        .parse()
+        .ok()
 }
 
 #[cfg(test)]

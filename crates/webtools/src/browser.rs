@@ -4,11 +4,13 @@
 //!
 //! - `dedicated` (the default): ssoxy's own profile of the browser, started without a window on
 //!   the first request and closed after a few idle minutes. Nothing shows on screen, and nobody
-//!   clicks anything. `ssoxy-web login <url>` opens it in a window to sign in to a site once.
+//!   clicks anything. `ssoxy-webtools login <url>` opens it in a window to sign in to a site once. It
+//!   is an automated browser and says so (`navigator.webdriver`, "HeadlessChrome"): ssoxy does
+//!   not hide that, so sites that turn automated browsers away, Google among them, refuse it.
 //! - `running`: the user's running browser and everyday profile, through its "Allow remote
 //!   debugging?" dialog, answered once per run. Pages open in background tabs there.
 //!
-//! See docs/adr/0016-web-tools.md for why pages are rendered and not fetched.
+//! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
 use crate::page::Page;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -27,7 +29,7 @@ const LOAD: Duration = Duration::from_secs(25);
 /// Tabs open at once. A search across four stores loads them side by side.
 const TABS: usize = 4;
 /// A started browser quits after this long without a request, which frees the profile for
-/// `ssoxy-web login` and `ssoxy-devtools --devtools dedicated`.
+/// `ssoxy-webtools login` and `ssoxy-devtools --devtools dedicated`.
 const IDLE: Duration = Duration::from_secs(300);
 /// The least time between two page loads on one site: a person's pace, not a crawler's.
 const PACE: Duration = Duration::from_millis(1500);
@@ -50,17 +52,11 @@ pub trait Browse: Send + Sync {
 pub struct Browser {
     kind: BrowserKind,
     mode: DevtoolsMode,
-    conn: tokio::sync::Mutex<Option<Conn>>,
+    mux: tokio::sync::Mutex<Option<Arc<Mux>>>,
     tabs: Semaphore,
     /// When each site's last page load started.
     paced: Mutex<HashMap<String, Instant>>,
     last_use: Mutex<Instant>,
-}
-
-struct Conn {
-    mux: Arc<Mux>,
-    /// The browser's own user agent without "Headless": see [`Browser::connect`].
-    user_agent: Option<String>,
 }
 
 impl Browser {
@@ -68,7 +64,7 @@ impl Browser {
         let b = Arc::new(Browser {
             kind,
             mode,
-            conn: Default::default(),
+            mux: Default::default(),
             tabs: Semaphore::new(TABS),
             paced: Default::default(),
             last_use: Mutex::new(Instant::now()),
@@ -84,18 +80,17 @@ impl Browser {
     }
 
     /// The connection, made on first use and again after the browser went away.
-    async fn mux(&self) -> Result<(Arc<Mux>, Option<String>)> {
-        let mut conn = self.conn.lock().await;
-        if let Some(c) = conn.as_ref().filter(|c| !c.mux.is_closed()) {
-            return Ok((c.mux.clone(), c.user_agent.clone()));
+    async fn mux(&self) -> Result<Arc<Mux>> {
+        let mut mux = self.mux.lock().await;
+        if let Some(m) = mux.as_ref().filter(|m| !m.is_closed()) {
+            return Ok(m.clone());
         }
-        let c = self.connect().await?;
-        let out = (c.mux.clone(), c.user_agent.clone());
-        *conn = Some(c);
-        Ok(out)
+        let m = Arc::new(self.connect().await?);
+        *mux = Some(m.clone());
+        Ok(m)
     }
 
-    async fn connect(&self) -> Result<Conn> {
+    async fn connect(&self) -> Result<Mux> {
         let kind = self.kind;
         tokio::task::spawn_blocking(move || cdp::check_policies(kind))
             .await
@@ -107,17 +102,13 @@ impl Browser {
                     "needs you to click Allow",
                     &format!(
                         "click Allow in {}'s \"Allow remote debugging?\" dialog so ssoxy can load \
-                         pages for your agent; it asks once while ssoxy-web runs",
+                         pages for your agent; it asks once while ssoxy-webtools runs",
                         kind.name()
                     ),
                 );
-                let mux = Mux::connect(port, &path, cdp::APPROVAL)
+                Mux::connect(port, &path, cdp::APPROVAL)
                     .await
-                    .map_err(|e| cdp::connect_error(kind, e))?;
-                Ok(Conn {
-                    mux: Arc::new(mux),
-                    user_agent: None,
-                })
+                    .map_err(|e| cdp::connect_error(kind, e))
             }
             DevtoolsMode::Dedicated => {
                 let dir = ssoxy_devtools::dedicated_dir(kind)?;
@@ -130,28 +121,19 @@ impl Browser {
                     &dir,
                     &["--headless", "--restore-last-session", "--lang=pt-BR,en"],
                 )?;
-                let version = mux
-                    .call("Browser.getVersion", json!({}), None, cdp::ANSWER)
+                // Asked once, so a browser that quit at once says why.
+                mux.call("Browser.getVersion", json!({}), None, cdp::ANSWER)
                     .await
                     .map_err(|e| match e.downcast_ref::<cdp::Stop>() {
                         Some(cdp::Stop::Closed) => anyhow::anyhow!(
                             "{} exited at once. If a window of the ssoxy {} profile is open \
-                             (`ssoxy-web login`), close it: one browser at a time can use it.",
+                             (`ssoxy-webtools login`), close it: one browser at a time can use it.",
                             kind.name(),
                             kind.name()
                         ),
                         _ => e,
                     })?;
-                // Without a window the browser calls itself "HeadlessChrome" in its user agent,
-                // and Google answers that with a captcha on every search (ADR 0016). It is the
-                // same browser and version, so ssoxy sends its usual name.
-                let user_agent = version["userAgent"]
-                    .as_str()
-                    .map(|ua| ua.replace("HeadlessChrome", "Chrome"));
-                Ok(Conn {
-                    mux: Arc::new(mux),
-                    user_agent,
-                })
+                Ok(mux)
             }
         }
     }
@@ -169,8 +151,8 @@ impl Browser {
     }
 
     async fn close(&self) {
-        if let Some(c) = self.conn.lock().await.take() {
-            c.mux.close().await;
+        if let Some(m) = self.mux.lock().await.take() {
+            m.close().await;
         }
     }
 }
@@ -180,9 +162,9 @@ impl Browse for Browser {
         self.pace(url.host_str().unwrap_or_default()).await;
         let _tab = self.tabs.acquire().await?;
         *lock(&self.last_use) = Instant::now();
-        let (mux, user_agent) = self.mux().await?;
+        let mux = self.mux().await?;
         let tab = Tab::open(&mux, self.mode).await?;
-        let page = tab.load(url, load, user_agent.as_deref()).await;
+        let page = tab.load(url, load).await;
         tab.close().await;
         *lock(&self.last_use) = Instant::now();
         page
@@ -212,10 +194,14 @@ impl<'a> Tab<'a> {
     async fn open(mux: &'a Mux, mode: DevtoolsMode) -> Result<Tab<'a>> {
         // In the user's browser, a background tab, so their window keeps its focus.
         let params = json!({ "url": "about:blank", "background": mode == DevtoolsMode::Running });
-        let made = mux.call("Target.createTarget", params, None, COMMAND).await?;
+        let made = mux
+            .call("Target.createTarget", params, None, COMMAND)
+            .await?;
         let target = made["targetId"].as_str().unwrap_or_default().to_owned();
         let params = json!({ "targetId": target, "flatten": true });
-        let attached = mux.call("Target.attachToTarget", params, None, COMMAND).await;
+        let attached = mux
+            .call("Target.attachToTarget", params, None, COMMAND)
+            .await;
         let session = match attached {
             Ok(v) => v["sessionId"].as_str().unwrap_or_default().to_owned(),
             Err(e) => {
@@ -238,7 +224,8 @@ impl<'a> Tab<'a> {
     }
 
     async fn eval(&self, expression: &str) -> Result<Value> {
-        let params = json!({ "expression": expression, "returnByValue": true, "awaitPromise": true });
+        let params =
+            json!({ "expression": expression, "returnByValue": true, "awaitPromise": true });
         let v = self.call("Runtime.evaluate", params).await?;
         if let Some(ex) = v.get("exceptionDetails") {
             bail!("{}", ex["text"].as_str().unwrap_or("script failed"));
@@ -246,11 +233,7 @@ impl<'a> Tab<'a> {
         Ok(v["result"]["value"].clone())
     }
 
-    async fn load(&self, url: &Url, load: Load, user_agent: Option<&str>) -> Result<Page> {
-        if let Some(ua) = user_agent {
-            self.call("Network.setUserAgentOverride", json!({ "userAgent": ua }))
-                .await?;
-        }
+    async fn load(&self, url: &Url, load: Load) -> Result<Page> {
         let nav = self
             .call("Page.navigate", json!({ "url": url.as_str() }))
             .await?;
@@ -265,7 +248,8 @@ impl<'a> Tab<'a> {
         let v = self
             .eval(
                 "({url: location.href, title: document.title, html: document.documentElement.outerHTML, \
-                  status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0})",
+                  status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0, \
+                  type: document.contentType})",
             )
             .await?;
         Ok(Page {
@@ -275,45 +259,53 @@ impl<'a> Tab<'a> {
                 .unwrap_or_else(|| url.clone()),
             status: v["status"].as_u64().unwrap_or_default() as u16,
             title: v["title"].as_str().unwrap_or_default().to_owned(),
+            content_type: v["type"].as_str().unwrap_or("text/html").to_owned(),
             html: v["html"].as_str().unwrap_or_default().to_owned(),
         })
     }
 
     /// Waits until the page has its content: `load.ready` matches, or, without one, the page's
-    /// text stops growing once it has loaded. Gives up after [`LOAD`] and reads what is there;
-    /// the extractor then says what is missing.
+    /// text stops growing once it has loaded. A loaded page whose text has not changed for 3 s is
+    /// read even when `load.ready` never matched (a redirect, an empty result): what it waits for
+    /// is not coming. Gives up after [`LOAD`] and reads what is there; the extractor then says
+    /// what is missing.
     async fn settle(&self, load: Load) -> Result<()> {
-        let ready = load
-            .ready
-            .map_or("false".to_owned(), |s| format!("!!document.querySelector({s:?})"));
+        let ready = load.ready.map_or("false".to_owned(), |s| {
+            format!("!!document.querySelector({s:?})")
+        });
         let probe = format!(
-            "[document.readyState, document.body?.innerText.length ?? 0, {ready}, location.pathname]"
+            "[document.readyState, document.body?.innerText.length ?? 0, {ready}, location.pathname, document.contentType]"
         );
+        let enough = if load.ready.is_some() { 8 } else { 1 };
         let deadline = Instant::now() + LOAD;
-        let mut last_len = None;
-        loop {
+        let (mut last_len, mut stable) = (None, 0);
+        while Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(400)).await;
             // A navigation in flight destroys the context the probe runs in; try again.
             let Ok(v) = self.eval(&probe).await else {
                 continue;
             };
-            let complete = v[0] == "complete";
-            let len = v[1].as_u64();
+            let len = v[1].as_u64().filter(|&l| l > 0);
             // A bot check never shows the content: read it at once and say so.
             let blocked = v[3]
                 .as_str()
                 .is_some_and(|p| p.contains("/sorry/") || p.contains("account-verification"));
-            if v[2] == true || blocked {
+            // A PDF or an image has no DOM to wait for.
+            let html = v[4].as_str().is_none_or(|t| t.contains("html"));
+            if v[2] == true || blocked || !html {
                 return Ok(());
             }
-            if complete && load.ready.is_none() && len.is_some_and(|l| l > 0) && len == last_len {
+            stable = if v[0] == "complete" && len.is_some() && len == last_len {
+                stable + 1
+            } else {
+                0
+            };
+            if stable >= enough {
                 return Ok(());
             }
             last_len = len;
-            if Instant::now() > deadline {
-                return Ok(());
-            }
         }
+        Ok(())
     }
 
     async fn close(self) {

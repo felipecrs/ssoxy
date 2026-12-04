@@ -1,0 +1,200 @@
+//! The MCP server: the four tools over stdio. Each answers with Markdown for the agent to read,
+//! the same answer as `structuredContent` for clients that parse it, and `isError` with what to do
+//! next when a site refused.
+use crate::browser::Browse;
+use crate::markdown::Extract;
+use crate::tools::{Cashback, Fetched, Searched, Shopped, Sort, Web};
+use rmcp::handler::server::common::schema_for_output;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::{ServerHandler, tool, tool_handler, tool_router};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+pub struct Server<B: Browse + 'static> {
+    web: Arc<Web<B>>,
+    tool_router: rmcp::handler::server::router::tool::ToolRouter<Self>,
+}
+
+impl<B: Browse + 'static> Clone for Server<B> {
+    fn clone(&self) -> Self {
+        Server {
+            web: self.web.clone(),
+            tool_router: self.tool_router.clone(),
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SearchArgs {
+    /// What to search for, as you would type it into the engine.
+    pub query: String,
+    /// `google`, `bing` or `duckduckgo`. Leave it out to try them in that order until one answers.
+    pub engine: Option<String>,
+    /// The results page, from 1.
+    #[serde(default = "one")]
+    pub page: u32,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct FetchArgs {
+    /// The http or https URL of the page.
+    pub url: String,
+    /// `auto` keeps the main content (an article's text) when the page has one, else the whole
+    /// page without menus; `page` always keeps the whole page.
+    #[serde(default)]
+    pub extract: Extract,
+    /// Start at this character, to read on from `next_start_index` of the last call.
+    #[serde(default)]
+    pub start_index: usize,
+    /// The most characters to return.
+    #[serde(default = "max_length")]
+    pub max_length: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ProductArgs {
+    /// The product, as you would search for it in a store: "ssd nvme 1tb", "air fryer 5l".
+    pub query: String,
+    /// Stores to search: `mercadolivre`, `amazon`, `aliexpress`, `google_shopping`. Leave it out
+    /// to search all of them.
+    #[serde(default)]
+    pub stores: Vec<String>,
+    /// `relevance` (each store's order, taking turns) or `price` (cheapest first).
+    #[serde(default)]
+    pub sort: Sort,
+    /// The most products from each store.
+    #[serde(default = "per_store")]
+    pub per_store: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct CashbackArgs {
+    /// The store, by the name people know it: "Mercado Livre", "Amazon", "Magazine Luiza".
+    pub store: String,
+}
+
+fn one() -> u32 {
+    1
+}
+fn max_length() -> usize {
+    20_000
+}
+fn per_store() -> usize {
+    10
+}
+
+/// The answer as Markdown, with the same as `structuredContent`; an error as text with `isError`.
+fn answer<T: Serialize>(got: anyhow::Result<T>, markdown: impl Fn(&T) -> String) -> CallToolResult {
+    match got {
+        Ok(v) => {
+            let mut r = CallToolResult::structured(serde_json::to_value(&v).unwrap_or_default());
+            r.content = vec![ContentBlock::text(markdown(&v))];
+            r
+        }
+        Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("{e:#}"))]),
+    }
+}
+
+#[tool_router]
+impl<B: Browse + 'static> Server<B> {
+    pub fn new(web: Web<B>) -> Self {
+        Server {
+            web: Arc::new(web),
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    #[tool(
+        description = "Search the web with Google, Bing or DuckDuckGo, in a real browser. \
+                       Returns each result's title, URL and snippet.",
+        output_schema = schema_for_output::<Searched>(),
+        annotations(
+            title = "Web search",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn search(&self, Parameters(a): Parameters<SearchArgs>) -> CallToolResult {
+        let got = self
+            .web
+            .search(&a.query, a.engine.as_deref(), a.page.max(1))
+            .await;
+        answer(got, Searched::markdown)
+    }
+
+    #[tool(
+        description = "Read a web page as Markdown, loaded and rendered by a real browser, with \
+                       the sign-ins of the profile ssoxy uses. Long pages come in parts: call again with \
+                       `start_index` set to the last answer's `next_start_index`.",
+        output_schema = schema_for_output::<Fetched>(),
+        annotations(
+            title = "Fetch a page",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn fetch(&self, Parameters(a): Parameters<FetchArgs>) -> CallToolResult {
+        let got = self
+            .web
+            .fetch(&a.url, a.extract, a.start_index, a.max_length)
+            .await;
+        answer(got, Fetched::markdown)
+    }
+
+    #[tool(
+        description = "Search stores for a product and compare offers: Mercado Livre, Amazon \
+                       Brazil, AliExpress and Google Shopping, side by side. Each product has its \
+                       title, price, store, URL and, where the store shows them, rating, reviews, \
+                       units sold, shipping and installments.",
+        output_schema = schema_for_output::<Shopped>(),
+        annotations(
+            title = "Product search",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn search_products(&self, Parameters(a): Parameters<ProductArgs>) -> CallToolResult {
+        let got = self
+            .web
+            .shop(&a.query, &a.stores, a.sort, a.per_store.max(1))
+            .await;
+        answer(got, Shopped::markdown)
+    }
+
+    #[tool(
+        description = "What each cashback site (Méliuz, Cuponomia, Inter, ...) and points program \
+                       (Livelo, Esfera, Smiles, ...) pays at a store in Brazil, best first, from \
+                       CompareMania.",
+        output_schema = schema_for_output::<Cashback>(),
+        annotations(
+            title = "Cashback rates",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn cashback(&self, Parameters(a): Parameters<CashbackArgs>) -> CallToolResult {
+        answer(self.web.cashback(&a.store).await, Cashback::markdown)
+    }
+}
+
+#[tool_handler(
+    router = self.tool_router,
+    name = "ssoxy-webtools",
+    instructions = "Web tools that load pages in a real browser: ssoxy's own profile of the \
+                    user's browser, or the user's running browser. Pages load at a person's pace, \
+                    a few seconds each. When a site shows a captcha or a sign-in page, the tool \
+                    says so and what to do; ssoxy never solves captchas. Search for pages with \
+                    `search`, read one with `fetch`, compare products across stores with \
+                    `search_products`, and check cashback with `cashback`."
+)]
+impl<B: Browse + 'static> ServerHandler for Server<B> {}
