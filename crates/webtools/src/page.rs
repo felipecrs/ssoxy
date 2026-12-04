@@ -229,6 +229,27 @@ pub struct Mark {
     pub titles: Vec<String>,
 }
 
+/// A page's DOM without what a reader doesn't read as its text: forms, scripts, links, styles.
+fn readable(html: &str) -> dom_query::Document {
+    let doc = dom_query::Document::from(html);
+    doc.select("form, script, link, style").remove();
+    doc
+}
+
+/// The letters of the outermost `main` and `article` elements of a [`readable`] page: nested
+/// ones are in their text already.
+fn letters(doc: &dom_query::Document) -> usize {
+    (doc.select("main, article").nodes().iter())
+        .filter(|n| !n.ancestors_it(None).any(|a| a.is("main, article")))
+        .map(|n| n.text().split_whitespace().map(str::len).sum::<usize>())
+        .sum()
+}
+
+/// [`letters`] of `html`: how much main or article text the captcha test sees.
+pub(crate) fn main_letters(html: &str) -> usize {
+    letters(&readable(html))
+}
+
 impl Mark {
     /// The host mark `page` is on, if any.
     fn host(&self, page: &Page) -> Option<&String> {
@@ -254,13 +275,8 @@ impl Mark {
             return Some(format!("title {t:?}"));
         }
         let m = self.html.iter().find(|m| page.html.contains(m.as_str()))?;
-        let doc = dom_query::Document::from(page.html.as_str());
-        doc.select("form, script, link, style").remove();
-        // The outermost `main` or `article` only: nested ones are in its text already.
-        let letters: usize = (doc.select("main, article").nodes().iter())
-            .filter(|n| !n.ancestors_it(None).any(|a| a.is("main, article")))
-            .map(|n| n.text().split_whitespace().map(str::len).sum::<usize>())
-            .sum();
+        let doc = readable(&page.html);
+        let letters = letters(&doc);
         if letters >= PAGE {
             return None;
         }

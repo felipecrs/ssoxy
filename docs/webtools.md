@@ -164,6 +164,14 @@ the tab closes.
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.
 
+To see what ssoxy judged when a refusal looks wrong, set `SSOXY_WEBTOOLS_DUMP` to a folder. Each
+page that ends refused, or without what the tool looked for, is written there as it was read:
+`<time>-<n>-<host>.html` with its HTML, and a `.json` beside it with the URL, title, HTTP status,
+the browser that loaded it (`dedicated` or `user`), whether the site's reader found anything,
+the letters of main or article text the captcha test counted, and the refusal. A page from a
+signed-in session holds what that session shows you: keep the folder to yourself, and delete it
+when done.
+
 ## From the shell
 
 The same tools are commands, printing Markdown, or with `--json` the JSON the MCP tool returns:

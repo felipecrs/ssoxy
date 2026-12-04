@@ -697,7 +697,7 @@ impl<B: Browse> Web<B> {
                     continue;
                 }
             };
-            let (mut got, found) = read(&page);
+            let (mut got, mut found) = read(&page);
             let mut verdict = self.marks.check(&page, found);
             let mut waited = None;
             if let Some(tab) = page.held.take() {
@@ -706,7 +706,6 @@ impl<B: Browse> Web<B> {
                         match self.answered(tab, url, e, &load, |p| read(p).1).await {
                             Ok(answered) => {
                                 page = answered;
-                                let found;
                                 (got, found) = read(&page);
                                 verdict = self.marks.check(&page, found);
                             }
@@ -715,6 +714,9 @@ impl<B: Browse> Web<B> {
                     }
                     _ => self.browser.release(tab),
                 }
+            }
+            if !found || verdict.is_err() {
+                dump(&page, via, found, &verdict);
             }
             match verdict {
                 Ok(()) => {
@@ -1415,6 +1417,48 @@ impl Searched {
 }
 
 /// `out`, then the run's notice, if any.
+/// With `SSOXY_WEBTOOLS_DUMP` set to a folder: each page that ends refused or without what was
+/// asked for, as ssoxy judged it, for debugging (docs/webtools.md). `<time>-<n>-<host>.html` holds
+/// its HTML and `.json` the rest.
+fn dump(page: &Page, via: Via, found: bool, verdict: &Result<(), Refusal>) {
+    if let Some(dir) = std::env::var_os("SSOXY_WEBTOOLS_DUMP") {
+        dump_to(std::path::Path::new(&dir), page, via, found, verdict);
+    }
+}
+
+fn dump_to(
+    dir: &std::path::Path,
+    page: &Page,
+    via: Via,
+    found: bool,
+    verdict: &Result<(), Refusal>,
+) {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let time = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .unwrap_or_default()
+        .as_millis();
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("{time}-{n}-{}", page.host());
+    let about = serde_json::json!({
+        "url": page.url.as_str(),
+        "title": page.title,
+        "status": page.status,
+        "via": via,
+        "found": found,
+        "main_letters": crate::page::main_letters(&page.html),
+        "refusal": verdict.as_ref().err().map(ToString::to_string),
+    });
+    let wrote = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(dir.join(format!("{name}.html")), &page.html))
+        .and_then(|()| {
+            let json = serde_json::to_vec_pretty(&about).unwrap_or_default();
+            std::fs::write(dir.join(format!("{name}.json")), json)
+        });
+    if let Err(e) = wrote {
+        ssoxy_core::eprintln!("ssoxy: can't write the page to {}: {e}", dir.display());
+    }
+}
+
 /// Whether `got` is another page than `asked`: another host (`www.` aside) or path.
 fn moved(asked: &Url, got: &Url) -> bool {
     let host = |u: &Url| {
@@ -2523,6 +2567,29 @@ pub(crate) mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn a_dump_holds_the_page_as_judged() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = Page::from_html("https://shop.test/s?q=x", "<main><p>Kettle</p></main>");
+        let refused = Err(Refusal::RateLimited {
+            site: "shop.test".into(),
+        });
+        dump_to(dir.path(), &page, Via::User, false, &refused);
+        let mut files: Vec<_> = (std::fs::read_dir(dir.path()).unwrap())
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), page.html);
+        let about: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&files[1]).unwrap()).unwrap();
+        assert_eq!(about["url"], "https://shop.test/s?q=x");
+        assert_eq!(about["via"], "user");
+        assert_eq!(about["found"], false);
+        assert_eq!(about["main_letters"], 6);
+        assert!(about["refusal"].as_str().unwrap().contains("slow down"));
     }
 
     #[tokio::test]
