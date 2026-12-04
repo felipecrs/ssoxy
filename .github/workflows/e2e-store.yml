@@ -2,23 +2,19 @@ name: e2e-store
 # Checks, in real browsers, that the entry `ssoxy-extension install` writes has the browser add the
 # extension from its store, and that `uninstall` has it removed again. A public extension that is in
 # both stores stands in for ssoxy's. See crates/extension/tests/store.rs.
+# ci.yaml calls this on the pull requests that change what it tests (see its changes job).
 on:
-  # The code that writes and removes the entries, and where it finds the browsers' folders.
-  pull_request:
-    paths:
-      - crates/extension/src/store.rs
-      - crates/extension/src/install.rs
-      - crates/extension/tests/store.rs
-      - crates/core/src/browser.rs
-      - .github/workflows/e2e-store.yml
+  workflow_call:
   # The browsers, the stores and the stand-in change without this repository: check weekly.
   schedule:
     - cron: "17 5 * * 1"
   workflow_dispatch:
 permissions:
   contents: read
+# Named here, not with github.workflow: called from ci.yaml, that is "ci", and the group would be
+# ci's own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: e2e-store-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   store:

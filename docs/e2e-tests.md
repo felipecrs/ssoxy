@@ -12,7 +12,8 @@ through `ssoxy-cookies` against real apps behind single sign-on. One test with i
 of the normal suite: `crates/extension/tests/store.rs` has Chrome, Edge, Brave and Chromium add a
 public extension from their stores, as `ssoxy-extension install` does, and remove it again. It
 changes what the user's own browsers add, so it runs only in CI, in the e2e-store workflow on
-Linux, macOS and Windows runners.
+Linux, macOS and Windows runners: weekly, and from ci.yaml for pull requests that change the store
+code.
 
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
 `cargo build` never touches them and their dependencies stay out of every shipping binary. The screen

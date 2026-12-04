@@ -410,6 +410,7 @@ jobs:
       macos: ${{ steps.paths.outputs.macos }}
       wayland: ${{ steps.paths.outputs.wayland }}
       sso: ${{ steps.paths.outputs.sso }}
+      store: ${{ steps.paths.outputs.store }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -428,6 +429,9 @@ jobs:
           pick macos '^(crates/(core|ui|capture)/|e2e/|Cargo\.lock$|\.github/workflows/e2e-macos\.yml$)' <<< "$screen"
           pick wayland '^(crates/(core|ui|capture)/|e2e/|xtask/|Cargo\.lock$|\.github/workflows/e2e-wayland\.yml$)' <<< "$screen"
           pick sso '^(crates/(core|cookies)/|e2e/sso/|xtask/|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"
+          # The code that writes and removes the store entries, and where it finds the browsers'
+          # folders.
+          pick store '^(crates/extension/(src/store|src/install|tests/store)\.rs$|crates/core/src/browser\.rs$|\.github/workflows/e2e-store\.yml$)' <<< "$changed"
 
   e2e-windows-vm:
     needs: changes
@@ -449,13 +453,18 @@ jobs:
     if: needs.changes.outputs.sso == 'true'
     uses: ./.github/workflows/e2e-sso.yml
 
+  e2e-store:
+    needs: changes
+    if: needs.changes.outputs.store == 'true'
+    uses: ./.github/workflows/e2e-store.yml
+
   # The one check master's ruleset requires: it needs every job a pull request runs, so it passes
   # only when they all did. `always()`, or it would be skipped when one fails, and a skipped check
   # counts as passed. A job may be skipped (a suite the pull request doesn't touch); one skipped
   # because a job it needs failed is caught by that job, which is here too. Release-only jobs are
   # left out.
   required-checks-passed:
-    needs: [ci, deny, extension, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso]
+    needs: [ci, deny, extension, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso, e2e-store]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
