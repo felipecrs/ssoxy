@@ -90,48 +90,73 @@ const SIGNS: [(&str, Option<&str>); 6] = [
     ("$", None),
 ];
 
-/// Whether `s` starts with a group of three digits that ends there: `099` in `099,00`.
+/// Whether `s` starts with a group of three digits that ends a number there: `099` in
+/// `099,00`, `1 099 €` or `1 099`, not `100` in `100+` or `100 vendidos`.
 fn group(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 3
         && b[..3].iter().all(u8::is_ascii_digit)
-        && !b.get(3).is_some_and(u8::is_ascii_digit)
+        && match b.get(3) {
+            None | Some(b'.' | b',') => true,
+            Some(b' ') => !b.get(4).is_some_and(u8::is_ascii_alphabetic),
+            Some(_) => false,
+        }
 }
 
-/// How long the number at the start of `s` is: digits, `.` and `,`, and a space before a group
-/// of three digits (`1 099,00`, after [`squash`] made a no-break space one).
+/// How long the number at the start of `s` is: digits, `.` and `,`, and before any of those, a
+/// space between one to three digits and a [`group`] (`1 099,00`, after [`squash`] made a
+/// no-break space one). `49,90 100 vendidos` is `49,90`.
 fn number_len(s: &str) -> usize {
     let b = s.as_bytes();
-    let mut i = 0;
+    // Digits since the start or the last space, and whether a separator came.
+    let (mut i, mut run, mut separated) = (0, 0, false);
     while i < b.len() {
         match b[i] {
-            b'0'..=b'9' | b'.' | b',' => i += 1,
-            b' ' if i > 0 && b[i - 1].is_ascii_digit() && group(&s[i + 1..]) => i += 1,
+            b'0'..=b'9' => run += 1,
+            b'.' | b',' => separated = true,
+            b' ' if !separated && (1..=3).contains(&run) && group(&s[i + 1..]) => run = 0,
             _ => break,
         }
+        i += 1;
     }
     i
 }
 
-/// Where the number that ends at `end` of `s` starts.
+/// Where the number that ends at `end` of `s` starts, read back as [`number_len`] reads it
+/// forward. The digits before a space join only when they don't end a word (`PS5 499,99`).
 fn number_start(s: &str, end: usize) -> usize {
     let b = s.as_bytes();
     let mut i = end;
-    while i > 0 {
-        match b[i - 1] {
-            b'0'..=b'9' | b'.' | b',' => i -= 1,
-            b' ' if i > 1 && b[i - 2].is_ascii_digit() && group(&s[i..]) => i -= 1,
-            _ => break,
+    while i > 0 && matches!(b[i - 1], b'0'..=b'9' | b'.' | b',') {
+        i -= 1;
+    }
+    while i > 1 && b[i - 1] == b' ' && group(&s[i..]) {
+        let head = &s[..i - 1];
+        let lead = head.len() - head.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let j = i - 1 - lead;
+        let glued = j > 0
+            && (b[j - 1].is_ascii_alphanumeric()
+                || !b[j - 1].is_ascii()
+                || b".,".contains(&b[j - 1]));
+        if !(1..=3).contains(&lead) || glued {
+            break;
+        }
+        i = j;
+        if lead < 3 {
+            break;
         }
     }
     i + s[i..end].len() - s[i..end].trim_start_matches(['.', ',']).len()
 }
 
 /// Where the amount in `s` starts, and the currency its sign names. Each sign, first to last,
-/// takes the number right after it (`R$ 206,99`), unless that number is written before a sign
-/// of its own (`12,99 € 9,99 €`), and else the number right before it (`9,99 € statt`). A
-/// product label such as `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price.
-/// Without a sign, the first number; with signs but no number at any (a label cut short), none.
+/// takes the number right after it (`R$ 206,99`), else the one right before it (`9,99 €`). A
+/// label that writes its signs after their numbers (some sign has a number before it and none
+/// after) takes the one before (`2,49 € 1 kg = 4,98 €`), and a sign skips the number after it
+/// when that is the next sign's (`€ 12,99 € statt`). So the first amount wins: `R$ 199,90 R$
+/// 149,90` reads 199,90, and a site's `matches` picks another. A product label such as
+/// `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price. Without a sign, the first
+/// number; with signs but no number at any (a label cut short), none.
 fn amount<'a>(s: &str, code: Option<&'a str>) -> Option<(usize, Option<&'a str>)> {
     let mut found: Vec<(usize, usize, Option<&str>)> = (SIGNS.into_iter())
         .chain(code.map(|c| (c, Some(c))))
@@ -149,17 +174,29 @@ fn amount<'a>(s: &str, code: Option<&'a str>) -> Option<(usize, Option<&'a str>)
     if signs.is_empty() {
         return Some((s.find(digit)?, None));
     }
+    // The number right after the sign ending at `end`: where it starts and ends.
+    let after = |end: usize| {
+        let a = s[end..].trim_start();
+        let at = s.len() - a.len();
+        a.starts_with(digit).then(|| (at, at + number_len(a)))
+    };
+    // Where the number right before the sign at `i` starts.
+    let before = |i: usize| {
+        let b = s[..i].trim_end();
+        b.ends_with(digit).then(|| number_start(s, b.len()))
+    };
+    let suffix = (signs.iter()).any(|&(i, end, _)| before(i).is_some() && after(end).is_none());
     signs.iter().find_map(|&(i, end, iso)| {
-        let after = s[end..].trim_start();
-        let at = s.len() - after.len();
-        if after.starts_with(digit) {
-            let next = s.len() - after[number_len(after)..].trim_start().len();
-            if !signs.iter().any(|&(j, ..)| j == next) {
-                return Some((at, iso));
+        let start = match (before(i), after(end)) {
+            (Some(b), Some(_)) if suffix => Some(b),
+            (b, Some((at, to))) => {
+                let next = s.len() - s[to..].trim_start().len();
+                let theirs = (signs.iter()).any(|&(j, e, _)| j == next && after(e).is_none());
+                if theirs { b } else { Some(at) }
             }
-        }
-        let before = s[..i].trim_end();
-        (before.ends_with(digit)).then(|| (number_start(s, before.len()), iso))
+            (b, None) => b,
+        };
+        start.map(|start| (start, iso))
     })
 }
 
@@ -257,6 +294,25 @@ mod tests {
             );
         }
         assert_eq!(m("Kit 2 99,00 €"), eur(99.0));
+        // The first amount wins, whatever follows it.
+        let usd = |v: f64| Some((v, None));
+        assert_eq!(m("R$ 1.099,90 R$ 91,66 em 12x"), brl(1099.9));
+        assert_eq!(m("R$ 29,90 R$ 10,00/kg"), brl(29.9));
+        assert_eq!(m("$19.99 $24.99"), usd(19.99));
+        assert_eq!(m("2,49 € 1 kg = 4,98 €"), eur(2.49));
+        assert_eq!(m("4,99 € 100 g (4,99 € / 100 g)"), eur(4.99));
+        assert_eq!(m("12,99 € 3 für 30,00 €"), eur(12.99));
+        assert_eq!(m("R$ 199,90 R$ 149,90"), brl(199.9));
+        // A space joins thousands, not the numbers around a price.
+        assert_eq!(m("PS5 499,99 €"), eur(499.99));
+        assert_eq!(m("R$ 49,90 100 vendidos"), brl(49.9));
+        assert_eq!(m("R$ 305 100 vendidos"), brl(305.0));
+        assert_eq!(m("$19 100+ bought"), usd(19.0));
+        assert_eq!(m("1 099 €"), eur(1099.0));
+        assert_eq!(m("(1 099,00 €)"), eur(1099.0));
+        // shortcut: a count before a price joins it (`Kit 2 199,00 €` reads 2,199), as
+        // `ab 1 099,00 €` must; a per-site thousands separator would settle both.
+        assert_eq!(m("Kit 2 199,00 €"), eur(2199.0));
         // The currency is the sign of the amount read, not the first in the text.
         assert_eq!(m("US$ 10 (R$ 50)"), Some((10.0, Some("USD".into()))));
         assert_eq!(m("1,274.50"), Some((1274.5, None)));
