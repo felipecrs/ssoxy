@@ -1014,6 +1014,7 @@ pub(crate) mod tests {
         assert_eq!(
             ids,
             [
+                "mercadolivre/activate_coupons",
                 "epic/claim_free_games",
                 "gog/claim_free_games",
                 "luna/claim_free_games",

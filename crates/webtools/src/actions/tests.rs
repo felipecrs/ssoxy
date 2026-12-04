@@ -132,7 +132,7 @@ fn params(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 #[test]
 fn every_builtin_recipe_is_valid() {
     let ids: Vec<String> = builtin().into_iter().map(|s| s.id).collect();
-    assert_eq!(ids, ["epic", "gog", "luna", "meliuz"]);
+    assert_eq!(ids, ["mercadolivre", "epic", "gog", "luna", "meliuz"]);
 }
 
 /// A title from the site that tries to add a line of ssoxy's own to the user's confirmation,
@@ -840,6 +840,137 @@ async fn a_button_that_does_nothing_fails_after_the_wait() {
     assert_eq!(tab.clicks.len(), 1);
 }
 
+const ML_CUPONS: &str = "https://www.mercadolivre.com.br/cupons";
+const ML_APPLY: &str = "button[aria-label^='Aplicar cupom']";
+
+fn coupons() -> Action {
+    action("mercadolivre", "activate_coupons")
+}
+
+/// The owner's signed-in coupons page on 2026-12-04, cut to four cards: one to activate, one
+/// active, and two titled alike.
+fn ml_page() -> String {
+    fixture("mercadolivre-cupons.html")
+}
+
+fn ml_item(title: &str) -> Item {
+    let got = listed(&coupons(), ML_CUPONS, &ml_page());
+    got.items.into_iter().find(|i| i.title == title).unwrap()
+}
+
+/// The page once the first card titled `title` is active, as an active card shows on it.
+fn ml_activated(page: &str, title: &str) -> String {
+    let at = page.find(&format!("title=\"{title}\"")).unwrap();
+    let start = page[..at].rfind("<div class=\"coupon-card").unwrap();
+    let end = page[at..]
+        .find("<div class=\"coupon-card")
+        .map_or(page.len(), |e| at + e);
+    let card = page[start..end]
+        .replace(
+            &format!(">Cupom {title}<"),
+            &format!(">Cupom ativado de {title}<"),
+        )
+        .replace(
+            "aria-label=\"Aplicar cupom",
+            "aria-label=\"Conferir produtos do cupom",
+        )
+        .replace(">Aplicar<", ">Conferir<");
+    format!("{}{card}{}", &page[..start], &page[end..])
+}
+
+async fn run_ml(tab: &mut FakeTab, item: &Item) -> Outcome {
+    let (a, p) = (coupons(), no_params());
+    run::run(&job("Mercado Livre", &a, &p, true), item, tab, &log_ok).await
+}
+
+#[test]
+fn mercadolivre_lists_its_coupons_once_each() {
+    let got = listed(&coupons(), ML_CUPONS, &ml_page());
+    assert_eq!(got.signed_in, Some(true));
+    let seen: Vec<(&str, &str)> = got
+        .items
+        .iter()
+        .map(|i| (i.title.as_str(), i.state.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("10% OFF Itens de construção", "open"),
+            ("5% OFF Seguidor", "done"),
+            ("8% OFF INTERNACIONAL", "open"),
+        ]
+    );
+    let out = ml_page().replace("nav-header-user-myml", "nav-header-guest");
+    assert_eq!(listed(&coupons(), ML_CUPONS, &out).signed_in, Some(false));
+}
+
+/// Three cards on the page have an "Aplicar" button: the click finds the one in the item's own
+/// card, and the coupon is active once the page, loaded again, says so in that card.
+#[tokio::test(start_paused = true)]
+async fn a_coupon_is_activated_in_its_own_card() {
+    let title = "10% OFF Itens de construção";
+    let mut tab = FakeTab::new(&[(ML_CUPONS, ml_page())], |p| {
+        ml_activated(p, "10% OFF Itens de construção")
+    });
+    let out = run_ml(&mut tab, &ml_item(title)).await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            detail: "done".into()
+        }
+    );
+    assert_eq!(tab.clicks, [ML_APPLY]);
+    let after = &tab.pages[ML_CUPONS];
+    assert_eq!(
+        after.matches(">Aplicar<").count(),
+        2,
+        "the other cards are as they were"
+    );
+    // Run again: active, so nothing is clicked.
+    let out = run_ml(&mut tab, &ml_item(title)).await;
+    assert!(matches!(out, Outcome::Done { detail } if detail.contains("already")));
+    assert_eq!(tab.clicks.len(), 1);
+}
+
+/// Cards titled alike are one item, activated in the first of them.
+#[tokio::test(start_paused = true)]
+async fn coupons_titled_alike_are_activated_in_the_first_card() {
+    let mut tab = FakeTab::new(&[(ML_CUPONS, ml_page())], |p| {
+        ml_activated(p, "8% OFF INTERNACIONAL")
+    });
+    let out = run_ml(&mut tab, &ml_item("8% OFF INTERNACIONAL")).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    let after = &tab.pages[ML_CUPONS];
+    assert!(after.contains("Aplicar cupom 8 por cento OFF INTERNACIONAL Em eletrônicos"));
+    assert!(!after.contains("Aplicar cupom 8 por cento OFF INTERNACIONAL Em produtos"));
+}
+
+/// An active coupon's card offers "Conferir" (its products): never clicked.
+#[tokio::test(start_paused = true)]
+async fn an_active_coupon_is_done_without_a_click() {
+    let mut tab = FakeTab::new(&[(ML_CUPONS, ml_page())], |p| p.to_owned());
+    let out = run_ml(&mut tab, &ml_item("5% OFF Seguidor")).await;
+    assert!(
+        matches!(&out, Outcome::Done { detail } if detail.contains("already")),
+        "{out:?}"
+    );
+    assert!(tab.clicks.is_empty());
+}
+
+/// A coupon no longer on the page: nothing else is clicked in its place.
+#[tokio::test(start_paused = true)]
+async fn a_coupon_gone_from_the_page_is_not_clicked() {
+    let item = ml_item("10% OFF Itens de construção");
+    let page = ml_page().replace("10% OFF Itens de construção", "12% OFF Outra coisa");
+    let mut tab = FakeTab::new(&[(ML_CUPONS, page)], |p| p.to_owned());
+    let out = run_ml(&mut tab, &item).await;
+    assert!(
+        matches!(&out, Outcome::Failed { why } if why.contains("no longer on")),
+        "{out:?}"
+    );
+    assert!(tab.clicks.is_empty());
+}
+
 const EPIC_PAGE: &str = "https://store.epicgames.com/en-US/p/strange-antiquities-e37660";
 const EPIC_CHECKOUT: &str = "https://payment-website-pci.ol.epicgames.com/purchase?offers=x";
 
@@ -1262,6 +1393,12 @@ async fn a_cancelled_run_stops_where_it_is() {
 fn what_the_agent_reads_stays_small() {
     let pages = [
         ("gog", "claim_free_games", GOG_HOME, "gog-home.html"),
+        (
+            "mercadolivre",
+            "activate_coupons",
+            ML_CUPONS,
+            "mercadolivre-cupons.html",
+        ),
         (
             "luna",
             "claim_free_games",

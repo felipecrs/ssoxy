@@ -370,6 +370,15 @@ in at a sign-in wall as for any read.
     (measured above), so its entry says `"browser": "user"`. Its checkout's "Place Order" is a
     purchase button, clicked only while the recipe's `zero` total reads zero; the run then waits
     for the order to go through in the checkout frame before it checks the library.
+  - **Mercado Livre**: activate the coupons on its `/cupons` page, each in its own card
+    (`in_item`). Only a card's "Aplicar cupom" button is clicked, never "Conferir" (an active
+    coupon's products), "Inserir código" or a store's follow button, and a coupon counts as
+    active once the page, loaded again, says "ativado" in its card. Mercado Livre then applies
+    it by itself at checkout. Cards carry no id, so a coupon is known by its title; cards
+    titled alike are one item, activated in the first of them. The page shows about 80 cards
+    and a list keeps 50, so the rest wait for a later run, within the daily limit like any
+    action. Its aria-labels read "Aplicar cupom 20 reais OFF", so the purchase check takes an
+    amount followed by "OFF" or "de desconto" as a discount, not a price.
   - **Méliuz**: activate cashback at a store, an action that isn't a claim and takes a param.
     It shows that the language covers more than free games: a param, a state the recipe names
     and a hand-off to another site. Tests use saved pages only: ssoxy's tests never activate
