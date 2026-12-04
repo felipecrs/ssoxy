@@ -428,6 +428,61 @@ fn params_are_checked_before_anything_runs() {
     );
 }
 
+/// A captcha counts once the browser sees it rendered; read without a browser, only a frame or
+/// widget that shows a challenge does, never an invisible reCAPTCHA or its button.
+#[test]
+fn only_a_shown_captcha_is_a_challenge() {
+    const STORE: &str = "https://store.epicgames.com/p/x";
+    let hc = r#"<div style="visibility: hidden"><iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge"></iframe></div>"#;
+    let seen = |html: &str, rendered: &[&str]| Snapshot {
+        challenges: Some(rendered.iter().map(|s| s.to_string()).collect()),
+        ..snap(STORE, html)
+    };
+    let epic = claim("epic");
+    assert_eq!(guard::check(&epic, &seen(hc, &[])), None);
+    let frame = "iframe newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html";
+    let shown = seen(hc, &[frame]);
+    assert_eq!(guard::check(&epic, &shown), Some(Halt::Challenge));
+    // The log says what matched, and where.
+    let cause = guard::cause(&epic, &shown).unwrap();
+    assert_eq!(cause, format!("{frame} on {STORE}"));
+
+    let invisible = r#"<iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=invisible"></iframe>
+        <button class="g-recaptcha" data-sitekey="x">Submit</button>
+        <button class="h-captcha" data-sitekey="x">Send</button>
+        <iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox-invisible"></iframe>"#;
+    assert_eq!(guard::check(&epic, &snap(STORE, invisible)), None);
+    for shows in [
+        r#"<iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=normal"></iframe>"#,
+        r#"<iframe src="https://www.google.com/recaptcha/enterprise/bframe?k=x"></iframe>"#,
+        hc,
+    ] {
+        let page = snap(STORE, shows);
+        assert_eq!(guard::check(&epic, &page), Some(Halt::Challenge), "{shows}");
+        let cause = guard::cause(&epic, &page).unwrap();
+        assert!(
+            cause.starts_with("iframe www.google.com/recaptcha/") || cause.contains("hcaptcha"),
+            "{cause}"
+        );
+    }
+
+    // A sign-in says which path or mark: the store's accounts host, or its own signed-out mark.
+    let login = snap("https://www.epicgames.com/id/login?redirect=x", "");
+    assert_eq!(
+        guard::cause(&epic, &login).unwrap(),
+        "sign-in path `/login` at https://www.epicgames.com/id/login"
+    );
+    let out = snap(
+        STORE,
+        "<egs-navigation isloggedin=\"false\"></egs-navigation>",
+    );
+    assert_eq!(guard::check(&epic, &out), Some(Halt::SignIn));
+    assert_eq!(
+        guard::cause(&epic, &out).unwrap(),
+        format!("the `signed_out` mark `egs-navigation[isloggedin=false]` on {STORE}")
+    );
+}
+
 #[test]
 fn the_guards_read_the_saved_pages() {
     let epic = snap(
