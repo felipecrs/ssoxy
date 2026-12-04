@@ -2517,29 +2517,56 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_page_still_loading_is_not_an_empty_result() {
-        let host = "www.amazon.com.br";
-        let shown = |html: &str| Page::from_html("about:blank", html);
         let amazon = ["amazon".to_owned()];
-        // Read before its results drew (a background tab can stall them).
-        let fake = Fake {
-            theirs: [(host, shown("<main></main><div class=\"spinner\"></div>"))].into(),
-            ..Fake::default()
+        let amazon = &amazon;
+        let error = |html: &'static str| async move {
+            let fake = Fake {
+                theirs: [("www.amazon.com.br", Page::from_html("about:blank", html))].into(),
+                ..Fake::default()
+            };
+            let w = web_with(Mode::Running, fake);
+            let got = w.shop("ssd", amazon, Sort::Relevance, 5).await.unwrap();
+            got.stores[0].error.clone().unwrap()
         };
-        let w = web_with(Mode::Running, fake);
-        let got = w.shop("ssd", &amazon, Sort::Relevance, 5).await.unwrap();
-        let e = got.stores[0].error.clone().unwrap();
-        assert!(e.contains("may not have finished loading"), "{e}");
-        assert!(!e.contains("found nothing"), "{e}");
-        // What it waits for showed, with nothing to read in it: that one found nothing.
-        let none = "<main><div data-component-type=\"s-search-result\"></div></main>";
-        let fake = Fake {
-            theirs: [(host, shown(none))].into(),
-            ..Fake::default()
-        };
-        let w = web_with(Mode::Running, fake);
-        let got = w.shop("ssd", &amazon, Sort::Relevance, 5).await.unwrap();
-        let e = got.stores[0].error.clone().unwrap();
-        assert!(e.contains("found nothing"), "{e}");
+        // Read before its results drew (a background tab can stall them): an empty main part,
+        // or nothing but its footer.
+        for shell in [
+            "<main></main><div class=\"spinner\"></div>",
+            "<footer><a href=\"/ajuda\">Ajuda</a> Amazon.com.br</footer>",
+        ] {
+            let e = error(shell).await;
+            assert!(e.contains("may not have finished loading"), "{e}");
+            assert!(!e.contains("found nothing"), "{e}");
+        }
+        // Its own text without results, or what it waits for with nothing to read in it: an
+        // empty result.
+        for none in [
+            "<div><span>Nenhum resultado para ssd.</span></div><footer>Amazon.com.br</footer>",
+            "<main><div data-component-type=\"s-search-result\"></div></main>",
+        ] {
+            let e = error(none).await;
+            assert!(e.contains("found nothing"), "{e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn search_site_past_the_end_of_a_site_that_waits_for_results() {
+        let mut w = web(vec![
+            ("https://docs.test/search?q=r", listing_of(1, 10)),
+            (
+                "https://docs.test/search?q=r&p=2",
+                Page::from_html("about:blank", "<p>No more results for r.</p>"),
+            ),
+        ]);
+        w.sites = Sites::parse(
+            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "wait": "li", "items": "li",
+            "paging": {"param": "p", "first": 1, "step": 1},
+            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+        )
+        .unwrap();
+        let got = w.search_site("docs", "r", 2).await.unwrap();
+        assert!(got.past_end, "{}", got.markdown());
     }
 
     #[tokio::test]
