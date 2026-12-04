@@ -88,6 +88,13 @@ pub trait CookieSource: Send + Sync + 'static {
     fn reread_after(&self) -> Duration {
         REREAD_AFTER
     }
+
+    /// Whether a read shows the user nothing and starts nothing they could see: no dialog, prompt,
+    /// window or browser process. Only such a source is read for a request a page sent, which may
+    /// come in a loop ([`crate::proxy`]'s quiet requests).
+    fn reads_silently(&self) -> bool {
+        false
+    }
 }
 
 /// The least time between two session reads for a source that asks for no more: enough for a

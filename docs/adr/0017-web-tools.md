@@ -334,10 +334,12 @@ make it do with the user's browser.
   checked on load (no empty marks; `session` only hosts as a URL writes them, and wildcards
   only on a domain that isn't a public suffix;
   `session_paths` and `redirects` only URL paths; no control or invisible character in an id or
-  name (a name keeps ZWJ and ZWNJ, and at most 64 characters), and a currency only as an ISO code,
+  name (a name keeps ZWJ, ZWNJ and the emoji and text style selectors; each is at most 64
+  characters), and a currency only as an ISO code,
   so the listing `add` shows can't be rewritten in the terminal; at most 64 `matches`, each
-  compiling to at most 256 KiB plus the regex crate's 1 MiB one-pass DFA, so a file takes tens of
-  MB at most), and `add` downloads at most
+  compiling to at most 256 KiB with at most 4 groups and a 256 KiB lazy DFA cache each way, so a
+  rule measured at most about 1.2 MB after searching a hostile page, and a file about 80 MB), and
+  `add` downloads at most
   256 KiB, shows the hosts that get the user's session and the challenge marks it adds for every
   site, and asks before saving it. Site-specific parsing is data too: count suffixes (`units`), encoded redirect targets
   (`unwrap`), and prices built from their parts (`template`).

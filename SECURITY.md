@@ -39,13 +39,31 @@ times out or you revoke it there (in Grafana, under Profile > Sessions). See
 A page you visit could send requests to the proxy port and ride your session (CSRF), or
 point its own domain at `127.0.0.1` (DNS rebinding).
 
-- Every request must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`, or, made to ssoxy
-  as the command's HTTP proxy, `ssoxy.invalid` on port 80. A request line with an absolute URL
-  wins over `Host`, as RFC 9112 says. A rebinding attack still sends the attacker's host name,
-  and nobody can point `ssoxy.invalid` anywhere, so ssoxy rejects it.
-- ssoxy rejects any request that carries an `Origin` or `Sec-Fetch-Site` header. Browsers
-  send these on cross-origin requests and on most same-origin ones, and the tools ssoxy
-  runs do not.
+- A request that gets your session must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`,
+  or, made to ssoxy as the command's HTTP proxy, `ssoxy.invalid` on port 80, or come through
+  the tunnel to the site. A request line with an absolute URL wins over `Host`, as RFC 9112 says.
+  A rebinding attack still sends the attacker's host name, and nobody can point `ssoxy.invalid`
+  anywhere, so ssoxy rejects it. A request to ssoxy as a proxy for another host needs the token
+  and never gets the session.
+- At ssoxy's own names, `{url}` and `http://ssoxy.invalid`, ssoxy rejects any request that carries
+  an `Origin` or `Sec-Fetch-Site` header, except on `mcp`'s own sign-in page at
+  `{url}/.ssoxy/sign-in`, which has its own checks (see [`serve`](#serve)). Browsers send these on
+  cross-origin requests and on most same-origin ones; a command usually sends neither, though a tool
+  that imitates a browser may, and then gets `403` there. Inside the tunnel to the site, those
+  headers decide instead (see [HTTPS through the proxy](#https-through-the-proxy)), and an `http://`
+  request through `{proxy}` to any other host, or to the site's own `http://` URL, goes out as it
+  came, without the session, except to a loopback, private or other special-use address, which ssoxy
+  refuses. As the command's HTTP proxy, it also rejects a `Referer` from anywhere but
+  `ssoxy.invalid` or the site: a browser sends no `Origin` on a `GET` without CORS, and no
+  `Sec-Fetch-*` to `http://`.
+- That leaves a page in a browser that uses `{proxy}` and sends no `Referer`: the browser answers
+  ssoxy's `407` with the token it holds, so the page's `http://ssoxy.invalid` request gets the
+  session. Another site's page still can't make ssoxy open or notify anything, since a request there
+  with a browser's `User-Agent` counts as a page's, though the site's own pages served there can
+  (see [HTTPS through the proxy](#https-through-the-proxy)). A browser that uses `{proxy}` must
+  leave `ssoxy.invalid` out of its proxy (in Playwright, `bypass: "ssoxy.invalid"`), so it can't
+  resolve that name at all, and reach the site at its own `https://` URL, through the tunnel. The
+  recipes in [docs/scrapers.md](docs/scrapers.md) do.
 
 ### Other users on the same machine
 
@@ -65,16 +83,119 @@ never forwards it: it drops `Proxy-Authorization` and every `Authorization` fiel
 secret, as written or Base64-encoded. Another `Authorization` field is the command's own
 credentials for the site, and goes on ([ADR 0013](docs/adr/0013-proxy-authorization.md)).
 
-As the command's HTTP proxy, ssoxy answers only for `http://ssoxy.invalid`, which stands for the
-site, and refuses any other host without naming the site, so it can't be used to reach other sites.
-`.invalid` names don't resolve (RFC 6761), so a command that skips its proxy, because it ignores
-the proxy variables or a `NO_PROXY` entry matches, fails at the DNS lookup and sends nothing. That
-holds while the resolver answers `.invalid` names with NXDOMAIN: a search domain with a wildcard
-record, or a resolver that rewrites NXDOMAIN answers, could give `ssoxy.invalid` an address. When
-`--env` puts `{proxy}` in one of `HTTP_PROXY` and `http_proxy`, ssoxy sets the other spelling too,
-unless `--env` sets it: curl, Python and Node.js prefer the lowercase name and Go the uppercase
-one, so an `http_proxy` the command inherits would otherwise get its requests, its own credentials
-included, in plain text. ssoxy refuses `CONNECT`: it couldn't add your session to a tunnel.
+What the command prints shows the site's own URLs, not ssoxy's
+([ADR 0016](docs/adr/0016-show-the-sites-own-urls.md)), so one can come back to the command: an
+MCP server gets a link it returned in a tool's arguments, or you paste a printed link into a CLI.
+Called with the site's URL, the command skips ssoxy and may send the site the secret as its
+credentials. With `--mcp`, ssoxy maps the site's URLs in what an MCP host sends back to the
+address the command was given, so a stdio server's calls still go through ssoxy. A URL you type or
+paste into a command goes as it is. The site then gets a credential that means nothing to it: the
+secret is valid only for that run and only on `127.0.0.1`, and it goes only to the site you named.
+
+As the command's proxy, ssoxy adds your session only for the site: at `http://ssoxy.invalid`, which
+stands for it, and over HTTPS at the site's own host and port. Any other `http://` host, the site's
+own `http://` URL, and a `CONNECT` to any other host go through without the session. All of them
+need the token, and none goes to a host with a loopback, private or other special-use address, which
+a web page could reach through a name it rebinds: put an internal host the command needs in
+`NO_PROXY`. ssoxy sends that `http://` through the proxy it was started with, if any, and dials a
+`CONNECT` directly. `.invalid` names don't resolve (RFC 6761), so a command that skips its proxy,
+because it ignores the proxy variables or a `NO_PROXY` entry matches, fails at the DNS lookup and
+sends nothing. That holds while the resolver answers `.invalid` names with NXDOMAIN: a search domain
+with a wildcard record, or a resolver that rewrites NXDOMAIN answers, could give `ssoxy.invalid` an
+address. When `--env` puts `{proxy}` in one of `HTTP_PROXY` and `http_proxy`, ssoxy sets the other
+spelling too, unless `--env` sets it, and the same for `HTTPS_PROXY`: curl, Python and Node.js
+prefer the lowercase name and Go the uppercase one, so a proxy the command inherits in the other
+spelling would otherwise get its requests, its own credentials included.
+
+### HTTPS through the proxy
+
+For a site on `https://`, ssoxy makes a CA at start, signs one certificate for the site's host with
+it, and drops the CA's key, so nothing can sign with it again. The key never touches disk. A name
+constraint limits the CA to the site's host and, as RFC 5280 has it, that host's subdomains; for a
+site at an IP address, to that address. A client that trusts the CA as a root, as curl, Node.js
+and Python do, still checks every other site's certificate as usual. Chromium's
+`--ignore-certificate-errors-spki-list` is looser: it takes any chain that holds the CA's
+certificate, for any host, with no signature check. So with that flag the certificate must stay
+private, or anyone who holds it and sits on the browser's path could stand in for any site. `{ca}`
+writes it to a temporary file only you can read (mode 0600 on Linux and macOS; Windows gives each
+user a temporary folder), which goes with the run, or stays behind if ssoxy is killed. Trust it per
+command (`--cacert`, `NODE_EXTRA_CA_CERTS`, the SPKI flag), never in a desktop browser's profile or
+the system's store.
+
+The tunnel is for browsers and scrapers. A browser's requests keep their `Origin`, `Referer` and
+`Sec-Fetch-*`; a command's get the site's `Origin` and `Referer`, as at `{url}`. ssoxy follows Fetch
+Metadata to decide what gets your session:
+
+| `Sec-Fetch-Site` | Your session |
+| --- | --- |
+| none (a command), `none`, `same-origin` | yes, with the site's CSRF tokens, as for any request through ssoxy |
+| `same-site` | for reads (`GET`, `HEAD`, `OPTIONS`) only |
+| `cross-site` | never, not even a link to the site: ssoxy can't tell a `SameSite=Lax` cookie from a `Strict` one |
+
+A request with `Sec-Fetch-Storage-Access` (Chromium's Storage Access API) counts as `cross-site`.
+ssoxy answers `403` to another site that loads the site in a frame (`Sec-Fetch-Dest` `iframe`,
+`frame`, `embed` or `object`): inside it, the site's own page would send `same-origin` requests with
+the session, driven by the page around it. A sibling subdomain's frame follows the `same-site` row.
+Any other request goes to the site without the session and without tokens. A browser that sends
+`Origin` but no `Sec-Fetch-Site` gets the session only when `Origin` is the site's. A client that
+sends Fetch Metadata counts as the page it claims to be: with `same-site`, its writes go without the
+session. A same-site write gets no session: with the browser method, a request with the session runs
+inside the site's own page, which the site takes for its own.
+
+In the tunnel, a redirect goes to the client, which follows it itself; only one to the login page's
+host (`--login-url`) counts as an expired session. Only a command's request, or a page the user
+opened, may open the login page or notify when it finds the session expired, and ssoxy tells them
+apart by the headers it sees. In the tunnel, `Sec-Fetch-Site` decides, as the table says: a request
+with none, or with `none`, is a command's or the user's. At `http://ssoxy.invalid`, a request with
+`Sec-Fetch-Site` gets `403`; one whose `User-Agent` names a browser or engine (such as
+`AppleWebKit/`, `Gecko`, `Firefox/`, `Chrome/`, `Safari/`, `Trident/`, `Servo/`, `Ladybird/`,
+`NetSurf/` or `Lightpanda/`) is a page's; anything else is a command's, PowerShell's `Mozilla/`
+included, since it names none. Tools that imitate a browser (got-scraping, impit, yt-dlp, curl_cffi)
+can land in any of these, depending on the fingerprint they pick, so check what yours sends. Another
+site's page can't send another `User-Agent` there: Chromium ignores the one a page sets, and Firefox
+sends it only after a CORS preflight that carries `Origin`, which ssoxy refuses (tested with
+Chromium 159 and Firefox 152, in `no-cors` and `cors` mode, from a page and a Worker). Script on the
+site's own pages, served at `http://ssoxy.invalid` to a Firefox-based browser that doesn't bypass
+that name, can send another `User-Agent` with a same-origin fetch, and its `Referer` is its own, so
+ssoxy acts as for a command: it may open the login page, notify, read Chromium's cookies (which can
+ask for your keychain), or with `ssoxy-ui` use the screen. Bypassing `ssoxy.invalid`, as these docs
+require, prevents it: the browser then can't load that origin at all. Apify's browser actors can't
+bypass it, and three of them can run Firefox: Playwright Scraper (`launcher: firefox`), Camoufox
+Scraper, and RAG Web Browser in its image. The Playwright `route` hook in docs/scrapers.md was
+tested with Crawlee's `PlaywrightCrawler` in Chromium, as Playwright Scraper runs by default; it is
+expected to cover Playwright Scraper on Firefox and Camoufox Scraper, but wasn't run there. RAG Web
+Browser takes no hooks. Any other request, the site's own pages' in the tunnel included, gets
+ssoxy's `401` and opens nothing, so another site's page can't make ssoxy open windows. A page's
+request, in the tunnel or at `http://ssoxy.invalid`, reads the session again only where a read shows
+nothing and starts nothing: Firefox's cookie database, the extension, `ssoxy-browser`'s live
+browser. Chromium's cookies are not read for it, since on macOS the read can ask for your login
+password, on Linux to unlock the keyring, and on Windows it can start the browser; its `401` says to
+sign in and run the command again, which reads them, or to use a method that reads silently. Those
+reads come at most once every 10 seconds, and a `401` in between says when to retry (`Retry-After`),
+or repeats the error the last read met. Requests at the same moment share one read. `ssoxy-ui`
+drives the browser on your screen for every request, so only a command's request and a page the user
+opened use it; any other goes to the site without the session. `ssoxy-browser` does take a page's
+requests: its `fetch` opens no window or dialog, though it may open a background tab on the site in
+that browser and, once a run, notify that the browser needs a restart. A WebSocket inside the tunnel
+gets `501`, as at `{url}`.
+
+ssoxy dials a `CONNECT` to any other host directly, past the proxy that its own requests use
+([docs/company-machines.md](docs/company-machines.md#proxies-and-tls-inspection)). On a network
+that allows the internet only through that proxy, those hosts fail with `502`.
+
+A browser that can't take `bypass` stays open to one blind attack: any page it loads can send a
+`GET` to `http://ssoxy.invalid/<path>` with no `Referer`, `Origin` or `Sec-Fetch-*`, an `https://`
+page by navigating there or opening a window (a fetch from it is mixed content, which the browser
+blocks), an `http://` page with a fetch too. The browser answers ssoxy's `407` with the token, so
+that `GET` reaches the site with your session. The page can't read the answer, but a `GET` that
+changes something on the site still runs. Apify's browser actors are such browsers: their input
+takes no Chromium arguments. A `preNavigationHooks` that aborts requests to `ssoxy.invalid` closed
+it in a test with Crawlee's `PlaywrightCrawler` in Chromium, as Playwright Scraper runs by default,
+and is expected to for Camoufox Scraper, where it wasn't run; for Web and Puppeteer Scraper it
+closes all but what a new window sends while it first loads; RAG Web Browser takes no hooks. ssoxy
+accepts what is left, and [docs/scrapers.md](docs/scrapers.md#an-open-source-apify-actor) says so
+next to their recipe. ssoxy can't tell them apart by their headers, which tools that imitate a
+browser fake.
 
 ### Calls without the token
 
@@ -126,9 +247,12 @@ but `GET`, `HEAD`, `OPTIONS` and `TRACE`) as those pages do:
   on every refused write.
 
 The tokens go only to the site that issued them, and the command never sees them. This gives the
-command nothing new: it could fetch the same crumb through the proxy itself, as mcp-jenkins does.
-A web page still cannot make the proxy write for it, because the checks above refuse its requests
-before anything reaches the site.
+command nothing new: it could fetch the same crumb through the proxy itself, as mcp-jenkins does. A
+web page still cannot make the proxy write for it with the session: at `{url}` and
+`http://ssoxy.invalid`, the checks above refuse its requests; a request that a browser using
+`{proxy}` sends to the site's own `http://` URL or another host may reach it, but without the
+session and without tokens; and inside the tunnel, another site's write goes without the session and
+without tokens.
 
 ### Leaking cookie values
 
@@ -508,6 +632,18 @@ through a proxy, the proxy resolves the name. The fetch follows no redirects and
 seconds or 5 KB. ssoxy keeps a document as long as its `max-age` says (at most a day, an hour
 without one), 64 documents at most, and refuses one it couldn't fetch for a minute before trying
 again. A `client_id` is at most 4096 bytes, and 64 sign-in pages at most are open at once.
+
+`mcp` serves the same sign-in page from its proxy, at `/.ssoxy/sign-in?id=<random>`, for hosts that
+open it through MCP's URL elicitation. The secret doesn't apply there, since the browser opens the
+page, so the page gets `serve`'s checks instead: `Host` must be the proxy's address, the id must
+match, only a program of the same user can connect, the button takes a post only as `serve`'s
+form does (the page's own `Origin`, or none and `Sec-Fetch-Site: same-origin`), and the session
+check refuses other sites' pages (`Sec-Fetch-Site`). The page tells nothing but whether ssoxy has
+the session, and has no form: the host gets nothing from it. The bridge passes on only a sign-in
+page on the proxy's own address, so a server's error can't send the host elsewhere. It marks the
+tool calls, prompt and resource reads of a host that opens such pages with the header
+`ssoxy-sign-in`, which the proxy removes before the site; for those, ssoxy opens and notifies
+nothing.
 
 ## Reporting a vulnerability
 

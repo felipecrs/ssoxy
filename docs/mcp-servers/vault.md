@@ -22,7 +22,7 @@ with `X-Vault-` in `VAULT_HEADERS`, and the CLI and `vault-mcp-server` then fail
     "vault": {
       "command": "ssoxy-cookies",
       "args": [
-        "run", "https://vault.example.com", "--browser", "chrome",
+        "run", "https://vault.example.com", "--mcp", "--browser", "chrome",
         "--env", "VAULT_ADDR={url}",
         "--env", "VAULT_HEADERS={\"Authorization\":\"Bearer {token}\"}", "--",
         "mise", "x", "http:vault-mcp-server[url=https://releases.hashicorp.com/vault-mcp-server/{{version}}/vault-mcp-server_{{version}}_{{os(macos='darwin')}}_{{arch(x64='amd64')}}.zip]@0.2.0", "--",

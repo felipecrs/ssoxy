@@ -305,13 +305,23 @@ fn one_or_many<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 /// The compiled size of one `matches`: the built-ins need at most 7 KB, one Unicode `\w` takes
-/// 58 KB, and `(\w+)\s(\w+)\s(\w+)\s(\w+)` fits. It bounds only the NFA: the regex crate's
-/// one-pass DFA takes up to 1 MiB more per rule, whatever this says.
+/// 58 KB, and `(\w+)\s(\w+)\s(\w+)\s(\w+)` fits. It bounds the NFA, not the caches a search
+/// fills: with [`GROUPS`] and [`DFA_SIZE`], a rule measured at most about 1.2 MB once it has
+/// searched a hostile page.
 const REGEX_SIZE: usize = 256 * 1024;
 
-/// The `matches` one site file may hold: the built-in files hold at most 5. At about 1 MiB a rule
-/// at worst, a file compiles to tens of MB at most, whatever it holds.
+/// The `matches` one site file may hold: the built-in files hold at most 5. At about 1.2 MB a
+/// rule, a file takes about 80 MB at most, whatever it holds.
 const REGEXES: usize = 64;
+
+/// The groups one `matches` may hold: only the first is read, and a search keeps a table of NFA
+/// states × groups for each rule, for the life of the process. The built-ins use at most 1, and
+/// 15 groups doubled a file's worst case.
+const GROUPS: usize = 4;
+
+/// The lazy DFA's cache for each direction of one `matches`: the regex crate's default of 2 MiB
+/// took a file to 222 MB on hostile text, 256 KiB to 35 MB, and it searched faster.
+const DFA_SIZE: usize = 256 << 10;
 
 thread_local! {
     /// The `matches` compiled so far for the file [`Sites::parse`] reads.
@@ -327,14 +337,33 @@ fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Err
             "a site file holds at most {REGEXES} `matches`"
         )));
     }
-    match regex::RegexBuilder::new(&s).size_limit(REGEX_SIZE).build() {
-        Ok(r) => Ok(Some(r)),
-        Err(regex::Error::CompiledTooBig(_)) => Err(serde::de::Error::custom(format!(
-            r"`matches` compiles to more than {} KiB: ASCII classes such as `(?-u:\w)` are far smaller",
-            REGEX_SIZE / 1024
-        ))),
-        Err(e) => Err(serde::de::Error::custom(e)),
+    compile(&s).map(Some).map_err(serde::de::Error::custom)
+}
+
+/// One `matches`, within the bounds that keep its memory small when it compiles and when it
+/// searches.
+fn compile(s: &str) -> Result<Regex, String> {
+    let r = match (regex::RegexBuilder::new(s).size_limit(REGEX_SIZE))
+        .dfa_size_limit(DFA_SIZE)
+        .build()
+    {
+        Ok(r) => r,
+        Err(regex::Error::CompiledTooBig(_)) => {
+            return Err(format!(
+                r"`matches` compiles to more than {} KiB: ASCII classes such as `(?-u:\w)` are far smaller",
+                REGEX_SIZE / 1024
+            ));
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    // The whole match is group 0.
+    let groups = r.captures_len() - 1;
+    if groups > GROUPS {
+        return Err(format!(
+            "`matches` has {groups} groups: only the first is read, so use at most {GROUPS}, and `(?:…)` for the rest"
+        ));
     }
+    Ok(r)
 }
 
 /// A result as read: field name to value.
@@ -570,6 +599,13 @@ impl Sites {
             // Checked first: the errors below name the site by it, and it names files.
             let id_char =
                 |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(c);
+            // Like `name`, it goes into every tool description that lists the site.
+            if s.id.len() > NAME_MAX {
+                bail!(
+                    "a site's `id` is at most {NAME_MAX} characters, not {}",
+                    s.id.len()
+                );
+            }
             if s.id.is_empty() || !s.id.chars().all(id_char) {
                 bail!(
                     "a site's `id` is lowercase ASCII letters, digits, `_` and `-`, not {:?}",
@@ -761,8 +797,10 @@ impl Site {
             (None, None, None) => bail!("give `kind`, `url` and `items`, or `actions`"),
             _ => bail!("`kind`, `url` and `items` go together"),
         }
-        // ZWNJ and ZWJ spell Persian and Indic names and emoji.
-        if (self.name.chars()).any(|c| hidden(c) && !matches!(c, '\u{200c}' | '\u{200d}')) {
+        // ZWNJ and ZWJ spell Persian and Indic names and emoji, and VS15 and VS16 pick text or
+        // emoji style (`☕️`, `1️⃣`); each says one bit, which the length cap keeps small.
+        let spells = |c| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}');
+        if (self.name.chars()).any(|c| hidden(c) && !spells(c)) {
             bail!(
                 "`name` has a control or invisible character: {:?}",
                 self.name
@@ -1523,14 +1561,26 @@ mod tests {
                     "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#
             ))
         };
-        // Persian with ZWNJ, an emoji with ZWJ, and the longest name.
+        // Persian with ZWNJ, emoji with ZWJ and VS16, text style with VS15, and the longest name.
         for name in [
-            r"دیجی\u200cکالا".to_owned(),
-            r"\ud83d\udc68\u200d\ud83d\udcbb".to_owned(),
-            "T".repeat(NAME_MAX),
+            r"دیجی\u200cکالا",
+            r"\ud83d\udc68\u200d\ud83d\udcbb",
+            r"\ud83c\udff3\ufe0f\u200d\ud83c\udf08 Pride",
+            r"Caf\u00e9 \u2615\ufe0f",
+            r"1\ufe0f\u20e3 Shop",
+            r"\u2764\ufe0f\u200d\ud83d\udd25 \ud83e\uddd1\u200d\u2695\ufe0f \ud83d\udc3b\u200d\u2744\ufe0f",
+            r"\u2615\ufe0e Tea",
         ] {
-            named(&name).unwrap();
+            named(name).unwrap();
         }
+        named(&"T".repeat(NAME_MAX)).unwrap();
+        // So is the longest id.
+        Sites::parse(&format!(
+            r#"{{"sites": [{{"id": "{}", "name": "T", "kind": "search",
+                "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#,
+            "t".repeat(NAME_MAX)
+        ))
+        .unwrap();
     }
 
     #[test]
@@ -1543,6 +1593,16 @@ mod tests {
         );
         assert!(
             e.contains("more than 256 KiB") && e.contains(r"(?-u:\w)"),
+            "{e}"
+        );
+        // Groups past the first are never read, and each one grows what a search keeps.
+        let groups = format!("{}(.*)", "()".repeat(2700));
+        let e = format!(
+            "{:#}",
+            Sites::parse(&with_matches(1, &groups)).err().unwrap()
+        );
+        assert!(
+            e.contains("has 2701 groups") && e.contains("at most 4"),
             "{e}"
         );
         // Ordinary Unicode rules fit.
@@ -1665,7 +1725,12 @@ mod tests {
             // Default_Ignorable: variation selectors, a grapheme joiner, a Hangul filler.
             (
                 "t".into(),
-                r"T\ufe0fT".into(),
+                r"T\ufe00T".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u180bT".into(),
                 "`name` has a control or invisible",
             ),
             (
@@ -1692,6 +1757,11 @@ mod tests {
                 "t".into(),
                 "T".repeat(NAME_MAX + 1),
                 "`name` is at most 64 characters",
+            ),
+            (
+                "t".repeat(NAME_MAX + 1),
+                "T".into(),
+                "`id` is at most 64 characters",
             ),
         ] {
             let e = format!("{:#}", named(&id, &name).err().unwrap());

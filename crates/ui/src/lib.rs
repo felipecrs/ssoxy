@@ -174,6 +174,11 @@ impl Takeover {
 }
 
 impl Upstream for ScreenUpstream {
+    /// Every request asks to use the screen, and then drives the browser on it.
+    fn sends_silently(&self) -> bool {
+        false
+    }
+
     async fn send(&self, req: UpstreamRequest) -> Result<UpstreamResponse> {
         // The address bar can only GET: it sends no method, headers or body.
         if req.method != Method::GET {
@@ -396,6 +401,8 @@ mod tests {
             user_data_dir: None,
         };
         let upstream = ScreenUpstream::new(&target, opts, Some(dir.path().to_owned()));
+        // Its every request drives the screen, so a page's requests never reach it.
+        assert!(!upstream.sends_silently());
         let req = UpstreamRequest {
             method: Method::GET,
             path_and_query: "/data".into(),
