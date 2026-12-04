@@ -2551,10 +2551,13 @@ pub(crate) mod tests {
             got.markdown()
         };
         // Read before its results drew (a background tab can stall them): an empty main part,
-        // or nothing but its footer.
+        // or nothing but the page's header and footer, wherever they are marked as the page's,
+        // or what shows only without scripts.
         for shell in [
             "<main></main><div class=\"spinner\"></div>",
             "<footer><a href=\"/ajuda\">Ajuda</a> Amazon.com.br</footer>",
+            "<main><div role=banner>Loja</div><div id=r></div><p role=contentinfo>(c)</p></main>",
+            "<html><head><noscript>Ative o JavaScript</noscript></head><body><main></main></body>",
         ] {
             let e = error(shell).await;
             assert!(e.contains("may not have finished loading"), "{e}");
@@ -2569,6 +2572,10 @@ pub(crate) mod tests {
             "<main></main><p>Nenhum resultado para ssd.</p>",
             "<article></article><p>Mostrando 0 resultados</p>",
             "<form><p>Nenhum resultado.</p><select><option>Ordenar</option></select></form>",
+            "<div role=region><header>0 resultados para ssd</header></div>",
+            // A header in the main part is that part's, as ARIA has it, whatever it says: the
+            // page may say there are no results there.
+            "<main><header>Loja</header><div id=r></div><footer>(c)</footer></main>",
         ] {
             let e = error(none).await;
             assert!(e.contains("found nothing"), "{e}");
