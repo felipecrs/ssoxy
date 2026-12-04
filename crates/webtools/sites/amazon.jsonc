@@ -6,6 +6,8 @@
       "id": "amazon",
       "name": "Amazon.com.br",
       "kind": "shop",
+      // Count suffixes, as in "5K+ vendido(s)" or "5,9 mil".
+      "units": { "mil": 1000 },
       "currency": "BRL",
       "decimal": ",",
       "url": "https://www.amazon.com.br/s?k={query}",

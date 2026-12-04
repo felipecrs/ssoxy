@@ -97,6 +97,9 @@ enum Command {
         /// Replace a file of the same name in the catalog.
         #[arg(long)]
         force: bool,
+        /// Add it without asking: its sites get your signed-in session on the hosts it lists.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// What cashback sites and points programs pay at a store.
     Cashback {
@@ -216,8 +219,8 @@ fn dispatch(cli: Cli) -> Result<u8> {
 }
 
 async fn async_dispatch(command: Command) -> Result<u8> {
-    if let Command::Add { source, force } = &command {
-        return add(source, *force).await;
+    if let Command::Add { source, force, yes } = &command {
+        return add(source, *force, *yes).await;
     }
     let args = match &command {
         Command::Mcp(b) => b,
@@ -478,8 +481,9 @@ fn catalog(paths: &Paths) -> std::path::PathBuf {
     paths.config.with_file_name("sites")
 }
 
-/// Saves the site file at `source`, a path or an https URL, in the user's catalog.
-async fn add(source: &str, force: bool) -> Result<u8> {
+/// Saves the site file at `source`, a path or an https URL, in the user's catalog, once the
+/// user has seen which hosts its sites load with their session and said yes (or passed `yes`).
+async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
     let text = if let Some(url) = source.strip_prefix("https://") {
         let url = format!("https://{url}");
         let r = ssoxy_core::upstream::http_client()
@@ -498,7 +502,40 @@ async fn add(source: &str, force: bool) -> Result<u8> {
         std::fs::read_to_string(source).with_context(|| format!("reading {source}"))?
     };
     let dir = catalog(&Paths::get()?);
-    let (path, sites) = Sites::install(&text, source, &dir, force)?;
+    let (path, sites) = Sites::install(&text, source, &dir, force, |sites| {
+        let mut hosts: Vec<String> = sites.hosts().collect();
+        hosts.sort();
+        hosts.dedup();
+        eprintln!(
+            "{source} loads these hosts with your signed-in session, in your browser or with \
+             cookies copied from it:\n  {}",
+            hosts.join("\n  ")
+        );
+        let mut acts: Vec<String> = sites.action_hosts().collect();
+        acts.sort();
+        acts.dedup();
+        if !acts.is_empty() {
+            eprintln!(
+                "Its actions act for you on these hosts, with your session, each run once you \
+                 confirm it:\n  {}",
+                acts.join("\n  ")
+            );
+        }
+        if yes {
+            return Ok(());
+        }
+        use std::io::IsTerminal as _;
+        if !std::io::stdin().is_terminal() {
+            bail!("not added: pass --yes to add it without a terminal to ask in");
+        }
+        eprint!("Add it? [y/N] ");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        match answer.trim().to_lowercase().as_str() {
+            "y" | "yes" => Ok(()),
+            _ => bail!("not added"),
+        }
+    })?;
     println!("Saved {}:\n{}", path.display(), sites.summary());
     Ok(0)
 }

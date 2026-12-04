@@ -113,13 +113,31 @@ automated; that is the way to Google. ssoxy reaches it two ways, in this order:
   listed under `skipped` with the reason.
 
 **The user's session only for the catalog's sites.** The user's browser, and cookies copied from
-it, serve only the hosts of the sites in the catalog and those the user lists in `webtools.allow`
-in ssoxy's config file. Any other URL, such as a link an agent passes to `fetch`, loads in a
+it, serve only the catalog sites' hosts (each site's `session` patterns, by default its results
+page's host) and those the user lists in `webtools.allow` in ssoxy's config file. Any other URL, such as a link an agent passes to `fetch`, loads in a
 browser context of its own (`Target.createBrowserContext`, disposed with its tab): no cookies,
 storage or cache from the profile, like a private window. In ssoxy's profile and in the user's
 browser over DevTools alike (there as a hidden background tab), so `fetch` and `search_site` on
 such a host never carry a session; the extension, whose tabs share the user's profile, never gets
 these URLs. Every load goes through one function that also refuses anything but http and https.
+
+A tab with the session stays on those hosts. Over DevTools, `Fetch.enable` pauses every main-frame
+document request, redirects and script navigations included, and one outside the hosts fails
+(`BlockedByClient`) before it is sent; its target then loads in a private context. The final URL is
+checked again after every load. The extension can't pause a request: Chrome follows a redirect
+before the extension sees the tab, so the target gets one GET with the user's cookies for it. The
+extension then closes the tab unread, and the target loads in a private context, over DevTools when
+the user lets ssoxy in, else in ssoxy's profile.
+
+The known open redirects on catalog hosts close that gap with data. Google's `/goto` and `/url`
+and Bing's `/ck/a` forward to any URL, and search results hand them to the agent, so an injected
+agent could otherwise make the user's browser send a cookie-carrying GET anywhere. A definition
+lists its redirect paths (`"redirects"`, matched as whole segments). A URL on one goes straight to
+the target the site's `unwrap` rules read, scoped as usual; one they can't read (Google's opaque
+`/goto`) loads isolated, and the redirect follows in the private context. That also saves the
+stopped hop and the second load over DevTools. Blocking the hop in the extension
+(`declarativeNetRequest`) was rejected: it needs the "Block content on any page" install warning,
+and a new store review, to stop a GET whose response ssoxy never reads.
 
 `--devtools dedicated` and `--devtools running` keep one browser each.
 
@@ -137,8 +155,9 @@ only to the browser; they are never logged.
 **Sites are data.** Every engine, store and cashback source is a JSON definition, kept in a
 catalog of one file per site: built-ins in `crates/webtools/sites/`, compiled in, and the user's
 own in the `sites` folder next to ssoxy's config file, same format, replacing a built-in by `id`.
-`ssoxy-webtools add <path or https URL>` checks a shared file and saves it there, and says which
-hosts it loads. A definition gives the results
+`ssoxy-webtools add <path or https URL>` checks a shared file, shows the hosts it would load
+with the user's session, and saves it only once the user says yes on a terminal (`--yes`
+otherwise). A definition gives the results
 URL, what to wait for, how far to scroll, what a result is (a CSS selector, schema.org items, or a
 path into the page's app state such as `__NEXT_DATA__`) and how to read each field (selector,
 attribute, regular expression, template, URL clean-ups). ssoxy checks every selector, regular
@@ -167,11 +186,15 @@ MCP host declared form elicitation
    `chrome.tabs.update` through the extension, which acts only on tabs it opened for ssoxy).
 2. The server asks the host to tell the user to answer it there, with a form that has nothing to
    fill. Declining ends the call.
-3. ssoxy reads the same tab every two seconds, without reloading it, for up to five minutes, and
-   stops when the host cancels the request.
-4. Once the page no longer needs the user, the tool reads it there and answers.
+3. ssoxy looks at the same tab every two seconds, without reloading it (its address, title and
+   which markers its HTML holds, not the HTML), and stops when the host cancels the request. A
+   look that fails, as one does mid-navigation, counts as "not yet".
+4. Once the page no longer needs the user, the tool reads it there, first going back to the URL
+   it asked for if the user's answer led elsewhere, and answers.
 
-Five minutes without an answer end the call with "don't retry right away", and the tab closes
+Through the extension, a tab is kept only when its page is at one of the marks' paths, and the
+extension closes a kept tab after six minutes in any case. Five minutes in all, the question
+included, without an answer end the call with "don't retry right away", and the tab closes
 however the call ends. Loading the page again would cost a second challenge and could lose the
 one the user is answering. The shell, and a host without elicitation, get the same wait with
 `--show-challenges`, minus the question. Nothing comes to the front otherwise, and never for a
@@ -256,8 +279,13 @@ make it do with the user's browser.
   context with no cookies at all, so cookies copied for a sign-in wall, which keep the domain
   they were set for, reach only the catalog's own hosts. Checked live: with one profile holding a
   cookie for a host, a `fetch` sent it when the host was in `webtools.allow` and sent none when it
-  wasn't. What stays: a page on a catalog host that shows account data, such as a store's order
-  history. The host's own approval of tool calls is the other check; the hints don't replace it.
+  wasn't. A redirect from a catalog host can't carry the session elsewhere (above), and a test
+  against a local cookie lab in real headless Chrome checks both. When a host is missing, the
+  agent is told to ask the user, who adds it to `webtools.allow`; `"*"` there turns the private
+  context off, and the docs say so. What stays: a page on a catalog host that shows account
+  data, such as a store's order history, and with the extension, the one request that the
+  target of a server-side redirect the catalog doesn't list gets before the tab closes. The host's own approval of tool calls is the other check;
+  the hints don't replace it.
 - **The user's account flagged for automation.** Loads in the user's browser come from their
   account. ssoxy keeps them to what a person would do: one page per site every 1.5 seconds, four
   tabs at a time, read-only (no click, type or submit), the user's browser only for sites that
@@ -267,7 +295,9 @@ make it do with the user's browser.
 - **Other local processes.** ssoxy's own browser listens on a pipe, never a port, and the
   extension takes requests only over the owner-checked native host pipe (ADR 0002, ADR 0003).
 - **A shared site definition.** It picks which URLs load and how to read them, never code: it is
-  checked on load and shows the hosts it will load before `add` saves it.
+  checked on load, and `add` shows the hosts that get the user's session and asks before saving
+  it. Site-specific parsing is data too: count suffixes (`units`), encoded redirect targets
+  (`unwrap`), and prices built from their parts (`template`).
 
 ## Deferred
 

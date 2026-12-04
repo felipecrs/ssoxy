@@ -114,6 +114,7 @@ impl<B: Acts + 'static> Server<B> {
                        code, and never pays; where the user can answer that page in their \
                        browser, ssoxy may wait for them there. Returns each item's outcome: \
                        `done`, `needs_you` (with the page) or `failed`.",
+        output_schema = rmcp::handler::server::tool::schema_for_output::<Ran>(),
         annotations(
             title = "Run an action",
             read_only_hint = false,

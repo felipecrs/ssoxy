@@ -17,10 +17,12 @@ name, directly or through the proxy server your system is configured with.
 - Pages of the sites you allow, when `ssoxy-webtools` on your computer asks for one. The extension
   opens the page in a background tab, waits for it to load, reads its HTML (and, when asked, the
   file the page links as its search description), passes them to that program and closes the
-  tab. When the page shows a captcha or a sign-in page instead, the program can ask it to keep
-  that tab, bring it to the front for you to answer, read it again, and close it after. It never
-  clicks, types or changes anything on the page. For a site you haven't allowed the
-  extension answers with an error and opens nothing.
+  tab. When the page is at a captcha or sign-in address instead, the program can ask it to keep
+  that tab, bring it to the front for you to answer, read it again, and close it after; the
+  extension closes a kept tab after six minutes in any case, and keeps no other tab. When the
+  page ended up on a site the program didn't ask for (a redirect), the extension closes the tab
+  without reading it. It never clicks, types or changes anything on the page. For a site you
+  haven't allowed the extension answers with an error and opens nothing.
 - Addresses: the current tab's, when you click the ssoxy icon, to show the buttons that allow or
   remove that site, and the address of each site the program asks about.
 

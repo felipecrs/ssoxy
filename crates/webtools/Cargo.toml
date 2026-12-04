@@ -33,7 +33,7 @@ futures-util = { version = "0.3.34", default-features = false }
 # The official MCP SDK: the stdio server, tool routing, and each tool's input and output schemas.
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "schemars", "transport-io", "elicitation"] }
 schemars = "1.2.3"
-# CSS selectors over the rendered page, for the per-site extractors; dom_smoothie's own DOM.
+# CSS selectors over the rendered page, for site definitions; dom_smoothie's own DOM.
 dom_query = "0.30.0"
 # Readability.js's main-content extraction, ported.
 dom_smoothie = "0.20.0"
@@ -48,10 +48,12 @@ regex = "1.13.2"
 jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
 # Plan ids the user's confirmation is bound to.
 getrandom = "0.4.3"
+# Accents off for `{query:ascii-slug}`.
+unicode-normalization = "0.1.26"
+# A private folder for the fallback profile.
+tempfile = "3.27.0"
 
 [dev-dependencies]
-# Throwaway browser profiles for the real-browser test of actions' tab.
-tempfile = "3.27.0"
 # A host for `run_action`'s confirmation tests, over an in-memory stream.
 rmcp = { version = "3.12.1", default-features = false, features = ["client", "server", "macros", "schemars", "elicitation"] }
 # A paused clock, for the five-minute wait for the user.

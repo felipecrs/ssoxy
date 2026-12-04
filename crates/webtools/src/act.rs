@@ -9,15 +9,14 @@
 //! the recipe's text, and lands only where that element is the one on top.
 use crate::actions::guard::{self, Halt, Snapshot};
 use crate::actions::run::{Locate, Veto};
-use crate::browser::{Browse, Browser, Load, Tab, Via};
+use crate::browser::{Browse, Browser, Load, Scope, Tab, Via};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use ssoxy_cdp::mux::Mux;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::OwnedSemaphorePermit;
-use tokio::sync::broadcast::{Receiver, error::RecvError};
 use url::Url;
 
 /// How long a DevTools command may take.
@@ -30,13 +29,15 @@ const COMMIT: Duration = Duration::from_secs(10);
 /// A browser that can run an action: [`Browser`] in use, a fake in tests.
 pub trait Acts: Browse {
     type Tab: crate::actions::run::Tab + 'static;
-    /// Opens a tab in `via` for one action's steps.
-    fn tab(&self, via: Via) -> impl Future<Output = Result<Self::Tab>> + Send;
+    /// Opens a tab in `via` for one action's steps, whose pages keep to `scope`'s hosts: a
+    /// redirect or a click that would take the tab elsewhere is stopped before it goes out.
+    fn tab(&self, via: Via, scope: Scope) -> impl Future<Output = Result<Self::Tab>> + Send;
     /// Closes `tab` and every tab it followed.
     fn close_tab(&self, tab: Self::Tab) -> impl Future<Output = ()> + Send;
     /// Leaves the page `tab` shows open for the user, as a held tab for [`Browse::front`] and
-    /// [`Browse::peek`]; `None` when it isn't in the user's browser.
-    fn hold(&self, tab: &Self::Tab) -> Option<u64>;
+    /// [`Browse::peek`], free to go anywhere the user takes it; `None` when it isn't in the
+    /// user's browser.
+    fn hold(&self, tab: &Self::Tab) -> impl Future<Output = Option<u64>> + Send;
     /// Lets go of a held tab and leaves it open: the user's now.
     fn unhold(&self, id: u64);
     /// Connects to `via`, asking the user's leave to drive their browser when it is theirs.
@@ -48,24 +49,31 @@ pub trait Acts: Browse {
 impl Acts for Browser {
     type Tab = CdpTab;
 
-    async fn tab(&self, via: Via) -> Result<CdpTab> {
+    async fn tab(&self, via: Via, scope: Scope) -> Result<CdpTab> {
         // Held until the action ends, so the idle close leaves ssoxy's own profile running.
         let permit = self.tabs.clone().acquire_owned().await?;
-        CdpTab::open(self.mux(via).await?, via, self.paced.clone(), permit).await
+        let mux = self.mux(via).await?;
+        CdpTab::open(mux, via, scope, self.paced.clone(), permit).await
     }
 
     async fn close_tab(&self, tab: CdpTab) {
-        for target in &tab.opened {
+        for target in &tab.opened[1..] {
             let params = json!({ "targetId": target });
             let _ = tab
                 .mux
                 .call("Target.closeTarget", params, None, COMMAND)
                 .await;
         }
+        tab.own.close().await;
     }
 
-    fn hold(&self, tab: &CdpTab) -> Option<u64> {
-        (tab.via == Via::User).then(|| self.hold_tab(tab.page()))
+    async fn hold(&self, tab: &CdpTab) -> Option<u64> {
+        if tab.via != Via::User {
+            return None;
+        }
+        // The user drives it now, wherever their answer takes them.
+        tab.own.unguard().await;
+        Some(self.hold_tab(tab.page()))
     }
 
     fn unhold(&self, id: u64) {
@@ -85,6 +93,12 @@ impl Acts for Browser {
 pub struct CdpTab {
     mux: Arc<Mux>,
     via: Via,
+    /// The hosts its pages keep to.
+    scope: Scope,
+    /// The tab the action opened, which closes with it unless the user keeps it.
+    own: Tab,
+    /// The page read and clicked now, as a [`Tab`]: `own`, or a tab a click opened.
+    page: Tab,
     paced: Arc<Mutex<HashMap<String, Instant>>>,
     /// The page read and clicked now. A tab that a click opened takes over.
     target: String,
@@ -114,32 +128,26 @@ impl CdpTab {
     async fn open(
         mux: Arc<Mux>,
         via: Via,
+        scope: Scope,
         paced: Arc<Mutex<HashMap<String, Instant>>>,
         permit: OwnedSemaphorePermit,
     ) -> Result<CdpTab> {
         // Never isolated: an action acts in the user's session, on its own origins.
-        let Tab {
-            target, session, ..
-        } = Tab::open(mux.clone(), via, false).await?;
-        // For the tabs a click opens: `Target.targetCreated`, with the page as their opener.
-        mux.call(
-            "Target.setDiscoverTargets",
-            json!({ "discover": true }),
-            None,
-            COMMAND,
-        )
-        .await?;
+        let own = Tab::open(mux.clone(), via, false).await?;
         Ok(CdpTab {
             mux,
             via,
-            paced,
-            opened: vec![target.clone()],
+            scope,
+            opened: vec![own.target.clone()],
             top: Doc {
-                session,
-                frame: target.clone(),
+                session: own.session.clone(),
+                frame: own.target.clone(),
                 world: None,
             },
-            target,
+            target: own.target.clone(),
+            page: own.clone(),
+            own,
+            paced,
             frame: None,
             _permit: permit,
         })
@@ -147,12 +155,20 @@ impl CdpTab {
 
     /// The page's own tab, for [`Tab`]'s calls.
     fn page(&self) -> Tab {
-        Tab {
-            mux: self.mux.clone(),
-            target: self.target.clone(),
-            session: self.top.session.clone(),
-            context: None,
-        }
+        self.page.clone()
+    }
+
+    /// The pages the page opened, by target id.
+    async fn children(&self) -> Result<HashSet<String>> {
+        let v = self
+            .mux
+            .call("Target.getTargets", json!({}), None, COMMAND)
+            .await?;
+        let all = v["targetInfos"].as_array().into_iter().flatten();
+        Ok(all
+            .filter(|t| t["type"] == "page" && t["openerId"] == self.target.as_str())
+            .filter_map(|t| t["targetId"].as_str().map(str::to_owned))
+            .collect())
     }
 
     /// Runs the function `js` with `args` in the document being read: the frame entered, or
@@ -176,22 +192,22 @@ impl CdpTab {
 
     /// Moves to the tab the last click opened, if it opened one, once it loads a web page: a store
     /// a cashback site sends the user to opens in a new tab.
-    async fn follow(&mut self, events: &mut Receiver<Value>) -> Result<()> {
+    /// `before`: the pages it had opened before the click.
+    async fn follow(&mut self, before: &HashSet<String>) -> Result<()> {
         let end = tokio::time::Instant::now() + NEW_TAB;
         let new = loop {
-            let ev = match tokio::time::timeout_at(end, events.recv()).await {
-                Err(_) | Ok(Err(RecvError::Closed)) => return Ok(()),
-                Ok(Err(RecvError::Lagged(_))) => continue,
-                Ok(Ok(ev)) => ev,
-            };
-            let info = &ev["params"]["targetInfo"];
-            if ev["method"] == "Target.targetCreated"
-                && info["type"] == "page"
-                && info["openerId"] == self.target.as_str()
-                && let Some(id) = info["targetId"].as_str()
+            if let Some(id) = self
+                .children()
+                .await?
+                .into_iter()
+                .find(|t| !before.contains(t))
             {
-                break id.to_owned();
+                break id;
             }
+            if tokio::time::Instant::now() >= end {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         };
         self.opened.push(new.clone());
         let params = json!({ "targetId": new, "flatten": true });
@@ -213,11 +229,13 @@ impl CdpTab {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
+        let session = attached["sessionId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        self.page = Tab::borrowed(self.mux.clone(), new.clone(), session.clone());
         self.top = Doc {
-            session: attached["sessionId"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
+            session,
             frame: new.clone(),
             world: None,
         };
@@ -426,9 +444,10 @@ impl crate::actions::run::Tab for CdpTab {
         self.frame = None;
         let load = Load {
             via: self.via,
+            scope: self.scope.clone(),
             ..Load::default()
         };
-        self.page().navigate(url, &load).await?;
+        self.page().go(url, &load).await?;
         self.top.world = None;
         self.read().await
     }
@@ -542,7 +561,7 @@ impl crate::actions::run::Tab for CdpTab {
             }
             (x, y) = (v["x"].clone(), v["y"].clone());
         }
-        let mut events = self.mux.events();
+        let before = self.children().await?;
         let page = self.page();
         for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
             let mut e = json!({ "type": kind, "x": x, "y": y });
@@ -552,7 +571,7 @@ impl crate::actions::run::Tab for CdpTab {
             }
             page.call("Input.dispatchMouseEvent", e).await?;
         }
-        self.follow(&mut events).await?;
+        self.follow(&before).await?;
         Ok(None)
     }
 
@@ -646,10 +665,16 @@ mod tests {
                     let req = String::from_utf8_lossy(&buf[..n]);
                     let path = req.split(' ').nth(1).unwrap_or("/").to_owned();
                     let body = page(&path);
-                    let head = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
+                    let head = match path.as_str() {
+                        "/away" => format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {OTHER}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        ),
+                        _ => format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        ),
+                    };
+                    let body = if path == "/away" { String::new() } else { body };
                     let _ = c.write_all(head.as_bytes()).await;
                     let _ = c.write_all(body.as_bytes()).await;
                 });
@@ -686,9 +711,17 @@ mod tests {
             .acquire_owned()
             .await
             .unwrap();
-        let mut tab = CdpTab::open(mux.clone(), Via::Dedicated, Default::default(), permit)
-            .await
-            .unwrap();
+        // The main origin's host only: `localhost` is the other site's.
+        let scope = Scope::new(["127.0.0.1".to_owned()]);
+        let mut tab = CdpTab::open(
+            mux.clone(),
+            Via::Dedicated,
+            scope,
+            Default::default(),
+            permit,
+        )
+        .await
+        .unwrap();
         let home = Url::parse(&format!("{MAIN}/")).unwrap();
         let origins = [home.clone(), Url::parse(&format!("{OTHER}/")).unwrap()];
         let (t_c, t_f, t_pin, t_open) =
@@ -785,6 +818,13 @@ mod tests {
             .await
             .unwrap();
         assert!(fake.html.contains("<p>real</p>"), "{}", fake.html);
+
+        // A redirect off the action's hosts: stopped before it goes out.
+        let err = tab
+            .goto(&Url::parse(&format!("{MAIN}/away")).unwrap())
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("localhost"), "{err:#}");
 
         // A link to a new tab: the tab follows it, once it has loaded a page.
         tab.goto(&home).await.unwrap();

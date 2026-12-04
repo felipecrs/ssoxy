@@ -7,7 +7,11 @@
       "id": "aliexpress",
       "name": "AliExpress",
       "kind": "shop",
+      // Count suffixes, as in "5K+ vendido(s)" or "5,9 mil".
+      "units": { "k": 1000, "m": 1000000 },
       "url": "https://www.aliexpress.com/w/wholesale-{query:slug}.html",
+      // Its listings and product pages are on other hosts of the domain.
+      "session": ["*.aliexpress.com"],
       "wait": "a.search-card-item",
       // Cards past the first screen load as the page scrolls.
       "scroll": 3,

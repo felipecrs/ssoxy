@@ -19,11 +19,12 @@
 use crate::page::{Marks, Page};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
+use ssoxy_cdp::ConnectError;
 use ssoxy_cdp::{self as cdp, mux::Mux};
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::Cookie;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -46,6 +47,10 @@ const PACE: Duration = Duration::from_millis(1500);
 const DENIED_FOR: Duration = Duration::from_secs(600);
 /// How long ssoxy's own browser has to quit and save its profile when ssoxy-webtools exits.
 const CLOSE: Duration = Duration::from_secs(2);
+/// The most screens a page scrolls before it is read.
+pub const SCROLLS: u8 = 10;
+/// How long a look at whether the extension and DevTools can be reached holds.
+const REACH_FOR: Duration = Duration::from_secs(5);
 /// Chromium's exit code when another process holds the profile
 /// (chrome/common/chrome_result_codes.h, `RESULT_CODE_PROFILE_IN_USE`).
 const PROFILE_IN_USE: i32 = 21;
@@ -74,6 +79,43 @@ pub enum Via {
     User,
 }
 
+/// The hosts whose pages may load with the user's session, in their browser or with their
+/// cookies copied into ssoxy's profile: the catalog's sites and the config's `webtools.allow`.
+/// Each is a host (`www.example.com`), a domain with its subdomains (`*.example.com`), or `*`
+/// for every host.
+#[derive(Clone, Debug, Default)]
+pub struct Scope(Arc<Vec<String>>);
+
+impl Scope {
+    pub fn new(patterns: impl IntoIterator<Item = String>) -> Scope {
+        Scope(Arc::new(
+            patterns
+                .into_iter()
+                .map(|p| p.to_ascii_lowercase())
+                .collect(),
+        ))
+    }
+
+    pub fn allows(&self, host: &str) -> bool {
+        self.0.iter().any(|p| matches(p, host))
+    }
+
+    pub fn patterns(&self) -> &[String] {
+        &self.0
+    }
+}
+
+/// Whether `host` is the host `pattern` names: itself, `*.domain` for the domain and its
+/// subdomains, or `*`.
+pub fn matches(pattern: &str, host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    pattern == "*"
+        || pattern == host
+        || pattern
+            .strip_prefix("*.")
+            .is_some_and(|d| host == d || host.ends_with(&format!(".{d}")))
+}
+
 /// How to load a page and tell that it has its content.
 #[derive(Clone, Debug, Default)]
 pub struct Load {
@@ -98,26 +140,100 @@ pub struct Load {
     /// tab: for a page whose host may not see the user's session. Never through the extension,
     /// whose tabs share the user's profile, and never held.
     pub isolated: bool,
+    /// Where a tab that isn't isolated may go with the session. A redirect or navigation
+    /// anywhere else is stopped before it is sent, and its target loads isolated instead.
+    pub scope: Scope,
 }
 
 /// Something that loads pages. [`Browser`] in use; a fake in tests.
 pub trait Browse: Send + Sync {
+    /// Loads `url` as `load` says. A tab that isn't isolated never takes the session to a host
+    /// outside `load.scope`: a redirect or navigation there is stopped before it goes out, and
+    /// its target loads in an isolated tab instead.
     fn open(&self, url: &Url, load: Load) -> impl Future<Output = Result<Page>> + Send;
     /// Why the user's browser cannot be reached, if it cannot: not running, remote debugging
     /// off, or the user denied it lately. Asks nothing of the user.
-    fn unreachable(&self) -> Option<String>;
+    fn unreachable(&self) -> impl Future<Output = Option<String>> + Send;
     /// Adds `cookies`, the user's session on `host`, to ssoxy's own profile. Cookies that don't
     /// belong to `host` are left out.
     fn seed(&self, host: &str, cookies: Vec<Cookie>) -> impl Future<Output = Result<()>> + Send;
     /// Brings the held tab `tab` to the front of the user's browser, for them to answer.
     fn front(&self, tab: u64) -> impl Future<Output = Result<()>> + Send;
-    /// Reads the held tab `tab` again as it is, without reloading it; with `load`, once it has
-    /// its content as `load` says.
-    fn peek(&self, tab: u64, load: Option<Load>) -> impl Future<Output = Result<Page>> + Send;
+    /// Looks at the held tab `tab` again, as [`Peek`] says, without reloading it. [`Gone`] when
+    /// the tab is no longer there.
+    fn peek(&self, tab: u64, how: Peek) -> impl Future<Output = Result<Page>> + Send;
     /// Closes the held tab `tab`, in the background.
     fn release(&self, tab: u64);
     /// Something the agent should hear once, such as a fallback profile in use; taken.
     fn notice(&self) -> Option<String>;
+}
+
+/// What to read of a held tab.
+pub enum Peek {
+    /// Whether it still needs the user: its address, title and status, and the HTML markers of
+    /// these marks it holds in place of its HTML.
+    Check(Arc<Marks>),
+    /// The page at the URL, once it has its content as the [`Load`] says. A tab that is
+    /// elsewhere (a sign-in that ended on the home page) goes there first.
+    Read(Url, Load),
+}
+
+/// The held tab is no longer there: the user closed it, or the browser went away.
+#[derive(Debug)]
+pub struct Gone;
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the tab is gone")
+    }
+}
+
+impl std::error::Error for Gone {}
+
+/// A tab with the session was about to leave its hosts for `to`, by a redirect or a
+/// navigation: stopped before the request went out. `to` loads isolated, in `via`.
+#[derive(Debug)]
+struct Escaped {
+    to: Url,
+    via: Via,
+}
+
+impl std::fmt::Display for Escaped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the page went on to {}, outside the hosts that load with the user's session",
+            self.to
+        )
+    }
+}
+
+impl std::error::Error for Escaped {}
+
+/// The user refused the "Allow remote debugging?" dialog, or left it unanswered.
+#[derive(Debug)]
+struct Denied(String);
+
+impl std::fmt::Display for Denied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Denied {}
+
+/// Whether a tab with the session at `url` has left `scope`. Only web pages count: an error
+/// page or `about:blank` sends nothing.
+fn outside(scope: &Scope, url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && !scope.allows(url.host_str().unwrap_or_default())
+}
+
+/// What [`Browser::reach`] found: whether the extension's host listens, and why DevTools can't
+/// be reached, if it can't.
+#[derive(Clone)]
+struct Reach {
+    extension: bool,
+    devtools: Option<String>,
 }
 
 pub struct Browser {
@@ -137,8 +253,10 @@ pub struct Browser {
     /// When the user last denied DevTools access, or let the dialog time out, and the error.
     denied: Mutex<Option<(Instant, String)>>,
     /// A throwaway profile, used while another process holds ssoxy's own; deleted on exit.
-    temp: Mutex<Option<PathBuf>>,
+    temp: Mutex<Option<tempfile::TempDir>>,
     notice: Mutex<Option<String>>,
+    /// The last look at what can be reached, and when.
+    reach: Mutex<Option<(Instant, Reach)>>,
 }
 
 /// A tab ssoxy left open in the user's browser.
@@ -163,6 +281,7 @@ impl Browser {
             denied: Default::default(),
             temp: Default::default(),
             notice: Default::default(),
+            reach: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));
         b
@@ -172,12 +291,17 @@ impl Browser {
         self.kind
     }
 
-    /// Ends the run: ssoxy's own browser quits, so it saves its profile, and a temporary profile
-    /// goes. The user's browser and the tabs held there stay.
+    /// Ends the run: the tabs held for the user close, ssoxy's own browser quits, so it saves
+    /// its profile, and a temporary profile goes. The user's browser stays.
     pub async fn shutdown(&self) {
+        let held: Vec<Held> = lock(&self.held).drain().map(|(_, h)| h).collect();
+        for h in held {
+            close_held(h).await;
+        }
         self.close_dedicated(CLOSE).await;
         let temp = lock(&self.temp).take();
         if let Some(dir) = temp {
+            let dir = dir.keep();
             // The browser may take a moment to let go of its files.
             for _ in 0..20 {
                 if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
@@ -186,6 +310,28 @@ impl Browser {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
+    }
+
+    /// Whether the extension's host listens and DevTools answers, looked at off the async
+    /// threads (both touch the file system or a socket) and kept for [`REACH_FOR`].
+    async fn reach(&self) -> Reach {
+        if let Some((at, r)) = lock(&self.reach).clone()
+            && at.elapsed() < REACH_FOR
+        {
+            return r;
+        }
+        let kind = self.kind;
+        let r = tokio::task::spawn_blocking(move || Reach {
+            extension: ssoxy_extension::reachable().is_ok(),
+            devtools: cdp::endpoint(kind).err().map(|e| e.to_string()),
+        })
+        .await
+        .unwrap_or(Reach {
+            extension: false,
+            devtools: Some("ssoxy could not look for the user's browser".into()),
+        });
+        *lock(&self.reach) = Some((Instant::now(), r.clone()));
+        r
     }
 
     /// The connection to `via`, made on first use and again after the browser went away. The
@@ -212,7 +358,9 @@ impl Browser {
                 *mux = Some(m.clone());
                 Ok(m)
             }
-            Err(e) if via == Via::User => {
+            // Only the user's answer to the dialog stands: a stale `DevToolsActivePort` or a
+            // policy says nothing about what they want.
+            Err(e) if e.is::<Denied>() => {
                 let why = format!(
                     "{e:#} ssoxy won't ask again for {} minutes.",
                     DENIED_FOR.as_secs() / 60
@@ -250,17 +398,26 @@ impl Browser {
                         kind.name()
                     ),
                 );
-                Mux::connect(port, &path, cdp::APPROVAL)
-                    .await
-                    .map_err(|e| cdp::connect_error(kind, e))
+                Mux::connect(port, &path, cdp::APPROVAL).await.map_err(|e| {
+                    let refused = matches!(e, ConnectError::Refused(_));
+                    let e = cdp::connect_error(kind, e);
+                    match refused {
+                        true => Denied(format!("{e:#}")).into(),
+                        false => e,
+                    }
+                })
             }
             Via::Dedicated => {
                 let dir = ssoxy_devtools::dedicated_dir(kind)?;
                 match self.launch(&dir).await {
                     Err(e) if e.is::<InUse>() => {
-                        let temp = std::env::temp_dir()
-                            .join(format!("ssoxy-webtools-{}", std::process::id()));
-                        let mux = self.launch(&temp).await?;
+                        // A fresh private folder (0700 on Unix), not a name another user could
+                        // guess and create first.
+                        let temp = tempfile::Builder::new()
+                            .prefix("ssoxy-webtools-")
+                            .tempdir()
+                            .context("creating a temporary profile")?;
+                        let mux = self.launch(temp.path()).await?;
                         *lock(&self.temp) = Some(temp);
                         *lock(&self.notice) = Some(format!(
                             "Another program holds ssoxy's own {} profile (another ssoxy-webtools, \
@@ -340,7 +497,9 @@ impl Browser {
 
     /// Lets go of the held tab `id` and leaves it open: it is the user's now.
     pub(crate) fn unhold(&self, id: u64) {
-        lock(&self.held).remove(&id);
+        if let Some(Held::Cdp(tab)) = lock(&self.held).remove(&id) {
+            tab.keep();
+        }
     }
 
     /// Why ssoxy can't drive the user's browser over DevTools now, if it can't: actions need
@@ -372,41 +531,35 @@ impl std::fmt::Display for InUse {
 
 impl std::error::Error for InUse {}
 
-impl Browse for Browser {
-    async fn open(&self, url: &Url, load: Load) -> Result<Page> {
+impl Browser {
+    /// [`Browse::open`] once: an [`Escaped`] error when the page left the session's hosts.
+    async fn open_once(&self, url: &Url, load: &Load) -> Result<Page> {
         self.pace(url.host_str().unwrap_or_default()).await;
         let _tab = self.tabs.acquire().await?;
         *lock(&self.last_use) = Instant::now();
         let hold = load.hold && load.via == Via::User && !load.isolated;
-        if load.via == Via::User && !load.isolated && extension_reachable() {
-            match extension(url, read_args(&load, json!({ "keep": hold }))).await {
-                Ok(v) => {
-                    let mut page = page_from(&v, url);
-                    if let Some(tab) = v["tab"].as_i64() {
-                        let held = Held::Extension {
-                            tab,
-                            url: url.clone(),
-                        };
-                        match load.marks.needs_user(&page) {
-                            true => page.held = Some(self.hold(held)),
-                            false => drop_held(held),
-                        }
+        if load.via == Via::User && !load.isolated {
+            let reach = self.reach().await;
+            if reach.extension {
+                match self.through_extension(url, load, hold, &reach).await {
+                    Ok(page) => return Ok(page),
+                    Err(e) if e.is::<Escaped>() => return Err(e),
+                    // A site not allowed in the extension: DevTools, when the browser takes it.
+                    Err(e) if reach.devtools.is_some() || self.denied().is_some() => {
+                        return Err(e);
                     }
-                    return Ok(page);
+                    Err(_) => {}
                 }
-                // A site not allowed in the extension: DevTools, when the browser takes it.
-                Err(e) if cdp::endpoint(self.kind).is_err() || self.denied().is_some() => {
-                    return Err(e);
-                }
-                Err(_) => {}
             }
         }
         let mux = self.mux(load.via).await?;
         let tab = Tab::open(mux, load.via, load.isolated).await?;
-        let page = tab.load(url, &load).await;
+        let page = tab.load(url, load).await;
         *lock(&self.last_use) = Instant::now();
         match page {
             Ok(mut page) if hold && load.marks.needs_user(&page) => {
+                // The user drives the tab from here: their sign-in may take them anywhere.
+                tab.unguard().await;
                 page.held = Some(self.hold(Held::Cdp(tab)));
                 Ok(page)
             }
@@ -417,14 +570,74 @@ impl Browse for Browser {
         }
     }
 
-    fn unreachable(&self) -> Option<String> {
-        if extension_reachable() {
+    /// Loads `url` through the ssoxy extension, in a background tab of the user's browser that
+    /// it keeps only for a page at one of the marks' stop paths.
+    async fn through_extension(
+        &self,
+        url: &Url,
+        load: &Load,
+        hold: bool,
+        reach: &Reach,
+    ) -> Result<Page> {
+        let v = extension(url, read_args(load, json!({ "keep": hold }))).await?;
+        let mut page = page_from(&v, url);
+        let kept = v["tab"].as_i64().map(|tab| Held::Extension {
+            tab,
+            url: url.clone(),
+        });
+        if v["escaped"] == true || outside(&load.scope, &page.url) {
+            if let Some(held) = kept {
+                drop_held(held);
+            }
+            // The extension read nothing there, but the request already went out with the
+            // user's cookies: the browser follows a redirect before the extension sees it.
+            // What remains loads without them, over DevTools when the user lets ssoxy in,
+            // else in ssoxy's profile.
+            let via = match reach.devtools.is_none() && self.denied().is_none() {
+                true => Via::User,
+                false => Via::Dedicated,
+            };
+            return Err(Escaped { to: page.url, via }.into());
+        }
+        if let Some(held) = kept {
+            match load.marks.needs_user(&page) {
+                true => page.held = Some(self.hold(held)),
+                false => drop_held(held),
+            }
+        }
+        Ok(page)
+    }
+}
+
+impl Browse for Browser {
+    async fn open(&self, url: &Url, load: Load) -> Result<Page> {
+        match self.open_once(url, &load).await {
+            Err(e) => match e.downcast::<Escaped>() {
+                // The rest of the way in a context of its own, without the session.
+                Ok(Escaped { to, via }) => {
+                    let load = Load {
+                        via,
+                        isolated: true,
+                        hold: false,
+                        ..load
+                    };
+                    self.open_once(&to, &load).await
+                }
+                Err(e) => Err(e),
+            },
+            page => page,
+        }
+    }
+
+    async fn unreachable(&self) -> Option<String> {
+        let reach = self.reach().await;
+        if reach.extension {
             return None;
         }
         if let Some(why) = self.denied() {
             return Some(why);
         }
-        cdp::endpoint(self.kind).err().map(|e| {
+        reach.devtools.map(|e| {
             format!(
                 "{e} Or install the ssoxy browser extension there (`ssoxy-extension install`) and \
                  allow the site in it."
@@ -462,29 +675,45 @@ impl Browse for Browser {
         }
     }
 
-    async fn peek(&self, id: u64, load: Option<Load>) -> Result<Page> {
-        let mut page = match self.held(id)? {
-            Held::Cdp(tab) => {
-                let url = Url::parse("about:blank").expect("a valid URL");
-                match &load {
-                    Some(load) => {
-                        tab.settle(load).await?;
-                        tab.read(&url, load).await?
-                    }
-                    None => tab.read(&url, &Load::default()).await?,
+    async fn peek(&self, id: u64, how: Peek) -> Result<Page> {
+        let held = self.held(id).map_err(|_| Gone)?;
+        let got = match (held, how) {
+            (Held::Cdp(tab), how) => {
+                let got = match how {
+                    Peek::Check(marks) => tab.check(&marks).await,
+                    Peek::Read(url, load) => tab.revisit(&url, &load).await,
+                };
+                match got {
+                    Err(_) if tab.mux.is_closed() => Err(Gone.into()),
+                    got => got,
                 }
             }
-            Held::Extension { tab, url } => {
-                let args = match &load {
-                    Some(load) => read_args(load, json!({ "settle": true })),
-                    None => json!({}),
+            (Held::Extension { tab, url }, how) => {
+                let mut args = match how {
+                    Peek::Check(marks) => json!({ "op": "check", "marks": marks.html() }),
+                    Peek::Read(to, load) => read_args(
+                        &load,
+                        json!({ "op": "read", "settle": true, "goto": to.as_str() }),
+                    ),
                 };
-                let mut args = args;
                 args["tab"] = json!(tab);
-                args["op"] = json!("read");
-                page_from(&extension(&url, args).await?, &url)
+                match extension(&url, args).await {
+                    Ok(v) if v["escaped"] == true => Err(anyhow!(
+                        "the page went on to a host outside the user's session"
+                    )),
+                    Ok(v) => Ok(page_from(&v, &url)),
+                    // The extension let the tab go: closed by the user, or a read that failed.
+                    Err(e) if format!("{e:#}").contains("does not keep that tab") => {
+                        Err(Gone.into())
+                    }
+                    Err(e) => Err(e),
+                }
             }
         };
+        if got.as_ref().is_err_and(|e| e.is::<Gone>()) {
+            self.release(id);
+        }
+        let mut page = got?;
         page.held = Some(id);
         Ok(page)
     }
@@ -502,19 +731,16 @@ impl Browse for Browser {
 
 /// Closes a tab ssoxy held, in the background.
 fn drop_held(held: Held) {
-    tokio::spawn(async move {
-        match held {
-            Held::Cdp(tab) => tab.close().await,
-            Held::Extension { tab, url } => {
-                let _ = extension(&url, json!({ "tab": tab, "op": "close" })).await;
-            }
-        }
-    });
+    tokio::spawn(close_held(held));
 }
 
-/// Whether the ssoxy extension's host listens, in a browser the user runs.
-fn extension_reachable() -> bool {
-    ssoxy_extension::reachable().is_ok()
+async fn close_held(held: Held) {
+    match held {
+        Held::Cdp(tab) => tab.close().await,
+        Held::Extension { tab, url } => {
+            let _ = extension(&url, json!({ "tab": tab, "op": "close" })).await;
+        }
+    }
 }
 
 /// The `read` the ssoxy extension gets for `load`, plus `extra`'s keys.
@@ -525,6 +751,8 @@ fn read_args(load: &Load, extra: Value) -> Value {
         "state": load.state,
         "linked": load.linked,
         "stop": load.marks.stops(),
+        // Where the tab may be when it is read; the extension reads nothing elsewhere.
+        "scope": (!load.isolated).then(|| load.scope.patterns()),
     });
     if let (Some(read), Value::Object(extra)) = (read.as_object_mut(), extra) {
         read.extend(extra);
@@ -599,17 +827,83 @@ async fn close_when_idle(b: std::sync::Weak<Browser>) {
     }
 }
 
-/// A tab ssoxy opened, and closes when done.
+/// A tab ssoxy opened. It closes when the last copy of it goes, unless closed already, so a
+/// tool call cancelled mid-load leaves no tab behind.
 #[derive(Clone)]
 pub(crate) struct Tab {
     pub(crate) mux: Arc<Mux>,
     pub(crate) target: String,
     pub(crate) session: String,
-    /// The browser context the tab has to itself, when isolated.
-    pub(crate) context: Option<String>,
+    open: Arc<Open>,
+}
+
+/// What closing a tab takes: its target, and the browser context it has to itself, if any.
+struct Open {
+    mux: Arc<Mux>,
+    target: String,
+    context: Option<String>,
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl Open {
+    async fn close(&self) {
+        if !self.closed.swap(true, Ordering::Relaxed) {
+            close_target(&self.mux, &self.target, self.context.as_deref()).await;
+        }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if !*self.closed.get_mut()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let (mux, target, context) = (
+                self.mux.clone(),
+                std::mem::take(&mut self.target),
+                self.context.take(),
+            );
+            rt.spawn(async move { close_target(&mux, &target, context.as_deref()).await });
+        }
+    }
+}
+
+async fn close_target(mux: &Mux, target: &str, context: Option<&str>) {
+    if !target.is_empty() {
+        let params = json!({ "targetId": target });
+        let _ = mux.call("Target.closeTarget", params, None, COMMAND).await;
+    }
+    if let Some(id) = context {
+        let params = json!({ "browserContextId": id });
+        let _ = mux
+            .call("Target.disposeBrowserContext", params, None, COMMAND)
+            .await;
+    }
 }
 
 impl Tab {
+    /// A handle on the tab `target`, attached as `session`, that never closes it: for a tab a
+    /// page opened, which its owner closes.
+    pub(crate) fn borrowed(mux: Arc<Mux>, target: String, session: String) -> Tab {
+        let open = Arc::new(Open {
+            mux: mux.clone(),
+            target: target.clone(),
+            context: None,
+            closed: true.into(),
+        });
+        Tab {
+            mux,
+            target,
+            session,
+            open,
+        }
+    }
+
+    /// Leaves the tab open when its last copy goes: it is the user's now.
+    pub(crate) fn keep(&self) {
+        self.open.closed.store(true, Ordering::Relaxed);
+    }
+
     /// A new tab. `isolated` puts it in a new browser context, like a private window: no
     /// cookies, storage or cache from the profile, and disposed with the tab.
     pub(crate) async fn open(mux: Arc<Mux>, via: Via, isolated: bool) -> Result<Tab> {
@@ -630,39 +924,83 @@ impl Tab {
             params["browserContextId"] = json!(id);
             params["hidden"] = json!(via == Via::User);
         }
-        let tab = Tab {
-            mux,
-            target: String::new(),
-            session: String::new(),
-            context,
-        };
-        let made = tab
-            .mux
-            .call("Target.createTarget", params, None, COMMAND)
-            .await;
-        let target = match made {
+        let target = match mux.call("Target.createTarget", params, None, COMMAND).await {
             Ok(v) => v["targetId"].as_str().unwrap_or_default().to_owned(),
             Err(e) => {
-                tab.close().await;
+                close_target(&mux, "", context.as_deref()).await;
                 return Err(e);
             }
         };
-        let tab = Tab { target, ..tab };
-        let params = json!({ "targetId": tab.target, "flatten": true });
-        let attached = tab
-            .mux
+        let open = Arc::new(Open {
+            mux: mux.clone(),
+            target: target.clone(),
+            context,
+            closed: Default::default(),
+        });
+        let params = json!({ "targetId": target, "flatten": true });
+        let session = match mux
             .call("Target.attachToTarget", params, None, COMMAND)
-            .await;
-        match attached {
-            Ok(v) => {
-                let session = v["sessionId"].as_str().unwrap_or_default().to_owned();
-                Ok(Tab { session, ..tab })
-            }
+            .await
+        {
+            Ok(v) => v["sessionId"].as_str().unwrap_or_default().to_owned(),
             Err(e) => {
-                tab.close().await;
-                Err(e)
+                open.close().await;
+                return Err(e);
             }
-        }
+        };
+        Ok(Tab {
+            mux,
+            target,
+            session,
+            open,
+        })
+    }
+
+    /// Stops the tab's top-level requests to hosts outside `scope` before they go out:
+    /// `Fetch` pauses each one, each redirect hop included, and one outside is failed and kept.
+    /// The first host it stopped, once it has.
+    pub(crate) async fn guard(&self, scope: &Scope) -> Result<Arc<Mutex<Option<Url>>>> {
+        let left: Arc<Mutex<Option<Url>>> = Arc::default();
+        let mut events = self.mux.events(&self.session);
+        let (mux, session, main) = (self.mux.clone(), self.session.clone(), self.target.clone());
+        let (scope, out) = (scope.clone(), left.clone());
+        tokio::spawn(async move {
+            while let Some(ev) = events.recv().await {
+                if ev["method"] != "Fetch.requestPaused" {
+                    continue;
+                }
+                let p = &ev["params"];
+                let to = p["request"]["url"]
+                    .as_str()
+                    .and_then(|u| Url::parse(u).ok());
+                // The tab's own page only: frames keep loading as the page asks.
+                let stop = p["frameId"].as_str() == Some(main.as_str())
+                    && to.as_ref().is_some_and(|u| outside(&scope, u));
+                let id = p["requestId"].clone();
+                let (method, params) = match (stop, to) {
+                    (true, Some(to)) => {
+                        lock(&out).get_or_insert(to);
+                        let reason = "BlockedByClient";
+                        (
+                            "Fetch.failRequest",
+                            json!({ "requestId": id, "errorReason": reason }),
+                        )
+                    }
+                    _ => ("Fetch.continueRequest", json!({ "requestId": id })),
+                };
+                let _ = mux.call(method, params, Some(&session), COMMAND).await;
+            }
+        });
+        let patterns = json!([{ "resourceType": "Document", "requestStage": "Request" }]);
+        self.call("Fetch.enable", json!({ "patterns": patterns }))
+            .await?;
+        Ok(left)
+    }
+
+    /// Lets the tab go anywhere again, for the user to drive.
+    pub(crate) async fn unguard(&self) {
+        self.mux.unlisten(&self.session);
+        let _ = self.call("Fetch.disable", json!({})).await;
     }
 
     pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -681,26 +1019,81 @@ impl Tab {
         Ok(v["result"]["value"].clone())
     }
 
-    pub(crate) async fn load(&self, url: &Url, load: &Load) -> Result<Page> {
-        self.navigate(url, load).await?;
-        self.read(url, load).await
+    async fn load(&self, url: &Url, load: &Load) -> Result<Page> {
+        self.go(url, load).await?;
+        let page = self.read(url, load).await?;
+        // A page can change its address without a request (`history.pushState`).
+        if !load.isolated && outside(&load.scope, &page.url) {
+            return Err(Escaped {
+                to: page.url,
+                via: load.via,
+            }
+            .into());
+        }
+        Ok(page)
     }
 
-    /// Loads `url` and waits for its content, as [`Tab::load`] does, without reading it.
-    pub(crate) async fn navigate(&self, url: &Url, load: &Load) -> Result<()> {
+    /// Loads `url` as [`Tab::load`] does, kept within `load.scope` when it isn't isolated, and
+    /// waits for its content without reading it.
+    pub(crate) async fn go(&self, url: &Url, load: &Load) -> Result<()> {
+        let left = match load.isolated {
+            true => None,
+            false => Some(self.guard(&load.scope).await?),
+        };
+        let left = || left.as_ref().and_then(|l| lock(l).clone());
+        let escaped = |to: Url| -> anyhow::Error { Escaped { to, via: load.via }.into() };
         let nav = self
             .call("Page.navigate", json!({ "url": url.as_str() }))
-            .await?;
-        if let Some(err) = nav["errorText"].as_str().filter(|e| !e.is_empty()) {
+            .await;
+        if let Some(to) = left() {
+            return Err(escaped(to));
+        }
+        if let Some(err) = nav?["errorText"].as_str().filter(|e| !e.is_empty()) {
             bail!("{url} did not load: {err}");
         }
-        self.settle(load).await
+        self.settle(load).await?;
+        match left() {
+            Some(to) => Err(escaped(to)),
+            None => Ok(()),
+        }
+    }
+
+    /// The held tab's page at `url` once it has its content: where the user left it, or `url`
+    /// loaded again in the same tab when they ended up elsewhere.
+    async fn revisit(&self, url: &Url, load: &Load) -> Result<Page> {
+        let here = self.eval("location.href").await?;
+        if here.as_str() == Some(url.as_str()) {
+            self.settle(load).await?;
+            return self.read(url, load).await;
+        }
+        let page = self.load(url, load).await;
+        // Let the user's tab go anywhere again.
+        self.unguard().await;
+        page
+    }
+
+    /// The tab's address, title and status, and which of `marks`' HTML markers it holds, in
+    /// place of its HTML: enough to tell whether it still needs the user.
+    async fn check(&self, marks: &Marks) -> Result<Page> {
+        let html = serde_json::to_string(&marks.html()).expect("strings serialize");
+        let v = self
+            .eval(&format!(
+                "(() => {{ const h = document.documentElement.outerHTML; return {{ \
+                 url: location.href, title: document.title, type: document.contentType, \
+                 status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0, \
+                 html: {html}.filter(m => h.includes(m)).join('\\n') }} }})()"
+            ))
+            .await?;
+        Ok(page_from(
+            &v,
+            &Url::parse("about:blank").expect("a valid URL"),
+        ))
     }
 
     /// The page as it is now, after scrolling as `load` says, with the state and linked file it
     /// asks for.
     async fn read(&self, url: &Url, load: &Load) -> Result<Page> {
-        for _ in 0..load.scroll {
+        for _ in 0..load.scroll.min(SCROLLS) {
             self.eval("window.scrollBy(0, innerHeight * 2)").await?;
             tokio::time::sleep(Duration::from_millis(600)).await;
         }
@@ -738,9 +1131,10 @@ impl Tab {
             format!("!!document.querySelector({s:?})")
         });
         let stops = serde_json::to_string(&load.marks.stops()).expect("strings serialize");
+        let at = crate::page::AT_PATH_JS;
         let probe = format!(
             "[document.readyState, document.body?.innerText.length ?? 0, {ready}, \
-             {stops}.some(p => location.pathname.toLowerCase().includes(p)), document.contentType]"
+             {at}({stops}, location.pathname), document.contentType]"
         );
         let enough = if load.ready.is_some() { 8 } else { 1 };
         let deadline = Instant::now() + LOAD;
@@ -783,20 +1177,8 @@ impl Tab {
     }
 
     pub(crate) async fn close(&self) {
-        if !self.target.is_empty() {
-            let params = json!({ "targetId": self.target });
-            let _ = self
-                .mux
-                .call("Target.closeTarget", params, None, COMMAND)
-                .await;
-        }
-        if let Some(id) = &self.context {
-            let params = json!({ "browserContextId": id });
-            let _ = self
-                .mux
-                .call("Target.disposeBrowserContext", params, None, COMMAND)
-                .await;
-        }
+        self.mux.unlisten(&self.session);
+        self.open.close().await;
     }
 }
 

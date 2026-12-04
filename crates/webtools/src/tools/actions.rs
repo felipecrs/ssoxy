@@ -11,13 +11,23 @@ use crate::actions::log::{Confirmed, Log};
 use crate::actions::recipe::{Action, List};
 use crate::actions::run::{Outcome, Tab};
 use crate::actions::{Acted, Job, Stop};
-use crate::browser::{Load, Mode, Via};
+use crate::browser::{Load, Mode, Scope, Via};
 use crate::page::Page;
 use crate::sites::{Backend, Site};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+/// The hosts an action's pages keep to, with the user's session: its origins'.
+fn scope(action: &Action) -> Scope {
+    Scope::new(
+        action
+            .origins
+            .iter()
+            .filter_map(|o| o.host_str().map(str::to_owned)),
+    )
+}
 
 /// What one process keeps for actions: plans waiting for the user's answer, and the audit log.
 pub struct Acting {
@@ -207,7 +217,7 @@ impl<B: Acts> Web<B> {
             confirmed,
             host,
         };
-        let mut tab = self.browser.tab(via).await?;
+        let mut tab = self.browser.tab(via, scope(recipe)).await?;
         let log = &acting.log;
         let mut results = crate::actions::act(&job, &plan.items, &mut tab, log, stop).await;
         let mut leave = false;
@@ -267,14 +277,31 @@ impl<B: Acts> Web<B> {
         if super::ASK.try_with(|_| ()).is_err() && !self.show_challenges {
             return Err(Unanswered::untold());
         }
-        let held = self.browser.hold(tab).ok_or_else(Unanswered::untold)?;
-        let still = |p: &Page| {
-            let page = Snapshot::new(p.url.clone(), p.html.clone());
-            let halt = guard::check(recipe, &page);
+        let held = self
+            .browser
+            .hold(tab)
+            .await
+            .ok_or_else(Unanswered::untold)?;
+        let still = |p: &Snapshot| {
+            let halt = guard::check(recipe, p);
             matches!(halt, Some(Halt::Challenge | Halt::SignIn | Halt::Wall(_)))
         };
+        // Looks at the tab as the action does, with the whole page, without reloading it.
+        let wait = async {
+            let deadline = self.ask_user(held, &what).await?;
+            while tokio::time::Instant::now() + super::POLL < deadline {
+                tokio::time::sleep(super::POLL).await;
+                // A read that fails is a navigation in flight, as the user answers: look again.
+                if let Ok(p) = tab.read().await
+                    && !still(&p)
+                {
+                    return Ok(());
+                }
+            }
+            Err(super::late())
+        };
         let waited = tokio::select! {
-            w = self.wait_for_user(held, &what, still) => w,
+            w = wait => w,
             () = stop.wait() => Err(Some("The run was cancelled.".into())),
         };
         if let Err(why) = waited {
@@ -390,8 +417,8 @@ impl<B: Acts> Web<B> {
                     let found = !got.items.is_empty() || got.signed_in.is_some();
                     (got, found)
                 };
-                let session = action.allows(&url);
-                let (got, _) = self.visit_as(&url, load, backend, read, session).await?;
+                let own = Some(scope(action));
+                let (got, _) = self.visit_as(&url, load, backend, read, own).await?;
                 Ok(got)
             }
         }
@@ -512,7 +539,7 @@ pub async fn ask_in_dialog(plan: &Plan) -> Option<bool> {
 pub(crate) mod tests {
     use super::*;
     use crate::actions::run::{Locate, Veto};
-    use crate::browser::Browse;
+    use crate::browser::{Browse, Peek};
     use crate::memory::Memory;
     use crate::sites::Sites;
     use ssoxy_core::cookie::Cookie;
@@ -531,7 +558,7 @@ pub(crate) mod tests {
             }
             Ok(Page::from_html(url.as_str(), self.0.clone()))
         }
-        fn unreachable(&self) -> Option<String> {
+        async fn unreachable(&self) -> Option<String> {
             None
         }
         async fn seed(&self, _: &str, _: Vec<Cookie>) -> Result<()> {
@@ -540,7 +567,7 @@ pub(crate) mod tests {
         async fn front(&self, _: u64) -> Result<()> {
             Ok(())
         }
-        async fn peek(&self, _: u64, _: Option<Load>) -> Result<Page> {
+        async fn peek(&self, _: u64, _: Peek) -> Result<Page> {
             bail!("no held tabs in tests")
         }
         fn release(&self, _: u64) {}
@@ -575,11 +602,11 @@ pub(crate) mod tests {
         ($fake:ty) => {
             impl Acts for $fake {
                 type Tab = NoTab;
-                async fn tab(&self, _: Via) -> Result<NoTab> {
+                async fn tab(&self, _: Via, _: Scope) -> Result<NoTab> {
                     Ok(NoTab)
                 }
                 async fn close_tab(&self, _: NoTab) {}
-                fn hold(&self, _: &NoTab) -> Option<u64> {
+                async fn hold(&self, _: &NoTab) -> Option<u64> {
                     None
                 }
                 fn unhold(&self, _: u64) {}
@@ -756,7 +783,7 @@ pub(crate) mod tests {
         async fn open(&self, _: &Url, _: Load) -> Result<Page> {
             bail!("not used")
         }
-        fn unreachable(&self) -> Option<String> {
+        async fn unreachable(&self) -> Option<String> {
             None
         }
         async fn seed(&self, _: &str, _: Vec<Cookie>) -> Result<()> {
@@ -764,19 +791,13 @@ pub(crate) mod tests {
         }
         async fn front(&self, id: u64) -> Result<()> {
             self.held.lock().unwrap().push(format!("front {id}"));
-            Ok(())
-        }
-        async fn peek(&self, _: u64, _: Option<Load>) -> Result<Page> {
-            // The user signs in while ssoxy waits.
+            // The user signs in once the tab is in front of them.
             self.signed_in
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            if let Some(to) = self.wanders {
-                return Ok(Page::from_html(to, "<p>elsewhere</p>"));
-            }
-            Ok(Page::from_html(
-                "https://shop.test/",
-                shop_page(true, false),
-            ))
+            Ok(())
+        }
+        async fn peek(&self, _: u64, _: Peek) -> Result<Page> {
+            bail!("an action's wait reads its own tab")
         }
         fn release(&self, id: u64) {
             self.held.lock().unwrap().push(format!("release {id}"));
@@ -788,13 +809,13 @@ pub(crate) mod tests {
 
     impl Acts for SignsIn {
         type Tab = SignInTab;
-        async fn tab(&self, _: Via) -> Result<SignInTab> {
+        async fn tab(&self, _: Via, _: Scope) -> Result<SignInTab> {
             Ok(SignInTab(self.signed_in.clone(), false, self.wanders))
         }
         async fn close_tab(&self, _: SignInTab) {
             self.held.lock().unwrap().push("close".into());
         }
-        fn hold(&self, _: &SignInTab) -> Option<u64> {
+        async fn hold(&self, _: &SignInTab) -> Option<u64> {
             Some(7)
         }
         fn unhold(&self, id: u64) {
@@ -906,7 +927,7 @@ pub(crate) mod tests {
             "https://store.epicgames.com/en-US/",
         ] {
             let u = Url::parse(o).unwrap();
-            assert!(!w.session(u.host_str().unwrap()), "{o}");
+            assert!(!w.session.allows(u.host_str().unwrap()), "{o}");
             let _ = w
                 .visit(&u, Load::default(), Backend::Auto, |_| ((), true))
                 .await;

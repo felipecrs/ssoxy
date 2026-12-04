@@ -1,0 +1,298 @@
+//! ssoxy-webtools' own browser against a local cookie lab: a real headless Chrome over its pipe,
+//! on a throwaway profile, never a window. It needs Chrome and runs only when
+//! `SSOXY_REQUIRE_BROWSER` is set (as it is in CI), so a routine check never starts a browser.
+//!
+//! The lab answers on two hosts, `127.0.0.1` (the session's) and `localhost` (outside it), which
+//! keep separate cookies. Each holds a `secret` cookie, and the lab records the cookies of every
+//! request, so a test sees what each host was sent, not only what the page shows.
+use ssoxy_core::config::BrowserKind;
+use ssoxy_webtools::browser::{Browse, Browser, Load, Mode, Scope, Via};
+use ssoxy_webtools::markdown::Extract;
+use ssoxy_webtools::memory::Memory;
+use ssoxy_webtools::sites::Sites;
+use ssoxy_webtools::tools::Web;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use url::Url;
+
+/// What reached the lab: (host, path, the `Cookie` header).
+type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+
+struct Lab {
+    port: u16,
+    seen: Seen,
+    /// Set once the browser hung up on `/slow`.
+    slow_closed: Arc<AtomicUsize>,
+}
+
+impl Lab {
+    /// `/set` sets `secret=<host>`, `/echo` shows the request's cookies, `/redir?to=` redirects,
+    /// and `/slow` never answers.
+    fn start() -> Lab {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen, slow_closed) = (Seen::default(), Arc::new(AtomicUsize::new(0)));
+        let (s, c) = (seen.clone(), slow_closed.clone());
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let (s, c) = (s.clone(), c.clone());
+                std::thread::spawn(move || answer(conn, &s, &c));
+            }
+        });
+        Lab {
+            port,
+            seen,
+            slow_closed,
+        }
+    }
+
+    fn url(&self, host: &str, path: &str) -> Url {
+        Url::parse(&format!("http://{host}:{}{path}", self.port)).unwrap()
+    }
+
+    /// The cookies `host` was sent on `path`, request by request.
+    fn sent(&self, host: &str, path: &str) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(h, p, _)| h == host && p.starts_with(path))
+            .map(|(_, _, c)| c.clone())
+            .collect()
+    }
+}
+
+fn answer(mut conn: TcpStream, seen: &Seen, slow_closed: &AtomicUsize) {
+    let mut reader = BufReader::new(conn.try_clone().unwrap());
+    let mut first = String::new();
+    if reader.read_line(&mut first).is_err() {
+        return;
+    }
+    let path = first.split_whitespace().nth(1).unwrap_or("/").to_owned();
+    let (mut host, mut cookie) = (String::new(), String::new());
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+            break;
+        }
+        let (name, value) = line.split_once(':').unwrap_or_default();
+        match name.to_ascii_lowercase().as_str() {
+            "host" => {
+                host = value
+                    .trim()
+                    .split(':')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            }
+            "cookie" => cookie = value.trim().to_owned(),
+            _ => {}
+        }
+    }
+    seen.lock()
+        .unwrap()
+        .push((host.clone(), path.clone(), cookie.clone()));
+    let page = |head: &str, body: &str| {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n{head}\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let reply = match path.split('?').next().unwrap_or_default() {
+        "/set" => page(
+            &format!("Set-Cookie: secret={host}; Path=/; Max-Age=600\r\n"),
+            "<title>set</title><main>set</main>",
+        ),
+        "/echo" => page(
+            "",
+            &format!("<title>echo</title><main>cookie=[{cookie}]</main>"),
+        ),
+        "/redir" => {
+            let to = path.split_once("to=").map(|(_, t)| t).unwrap_or("/");
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {to}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            )
+        }
+        "/slow" => {
+            // Wait for the browser to give up on the request: it hangs up.
+            let _ = conn.set_read_timeout(Some(Duration::from_secs(60)));
+            if matches!(reader.read(&mut [0; 1]), Ok(0) | Err(_)) {
+                slow_closed.fetch_add(1, Ordering::SeqCst);
+            }
+            return;
+        }
+        _ => page("", "<title>none</title>"),
+    };
+    let _ = conn.write_all(reply.as_bytes());
+}
+
+/// A DevTools endpoint that hangs up on every connection, as Chrome does when the user clicks
+/// Deny: written into `dir`'s `DevToolsActivePort`. Counts the connections.
+fn denying_devtools(dir: &Path) -> Arc<AtomicUsize> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::fs::write(
+        dir.join("DevToolsActivePort"),
+        format!("{port}\n/devtools/browser/lab"),
+    )
+    .unwrap();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let t = tries.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            t.fetch_add(1, Ordering::SeqCst);
+            drop(conn);
+        }
+    });
+    tries
+}
+
+fn load(via: Via, isolated: bool, scope: &[&str]) -> Load {
+    Load {
+        via,
+        isolated,
+        ready: Some("main".into()),
+        scope: Scope::new(scope.iter().map(|s| s.to_string())),
+        ..Load::default()
+    }
+}
+
+/// One test, as the environment it sets is the whole process's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_session_stays_on_its_hosts() {
+    if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+        eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+        return;
+    }
+    let profile = tempfile::tempdir().unwrap();
+    // SAFETY: set before anything reads them, and this file holds a single test.
+    unsafe {
+        std::env::set_var("SSOXY_USER_DATA_DIR", profile.path());
+        // No extension host: the user's browser is reached over DevTools only.
+        #[cfg(windows)]
+        std::env::set_var("SSOXY_ENDPOINT", r"\\.\pipe\ssoxy-webtools-test-none");
+        #[cfg(unix)]
+        std::env::set_var("SSOXY_ENDPOINT", profile.path().join("none.sock"));
+    }
+    let lab = Lab::start();
+    let browser = Browser::new(BrowserKind::Chrome, None);
+
+    // Denying the "Allow remote debugging?" dialog stands: two loads at once ask once, and
+    // neither asks again.
+    let tries = denying_devtools(profile.path());
+    let url = lab.url("127.0.0.1", "/echo");
+    let (a, b) = tokio::join!(
+        browser.open(&url, load(Via::User, false, &["127.0.0.1"])),
+        browser.open(&url, load(Via::User, false, &["127.0.0.1"])),
+    );
+    for e in [a.err().unwrap(), b.err().unwrap()] {
+        assert!(format!("{e:#}").contains("won't ask again"), "{e:#}");
+    }
+    assert_eq!(tries.load(Ordering::SeqCst), 1);
+    assert!(
+        browser
+            .unreachable()
+            .await
+            .unwrap()
+            .contains("won't ask again")
+    );
+    std::fs::remove_file(profile.path().join("DevToolsActivePort")).unwrap();
+
+    // Both hosts hold a cookie. Two loads at once start one browser on the profile: a second
+    // would find it in use and fall back to a temporary one, with a notice.
+    let (set_ip, set_name) = (lab.url("127.0.0.1", "/set"), lab.url("localhost", "/set"));
+    let (a, b) = tokio::join!(
+        browser.open(&set_ip, load(Via::Dedicated, false, &["127.0.0.1"])),
+        browser.open(&set_name, load(Via::Dedicated, false, &["localhost"])),
+    );
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(browser.notice(), None);
+
+    // The session's host gets its cookie.
+    let page = browser
+        .open(
+            &lab.url("127.0.0.1", "/echo"),
+            load(Via::Dedicated, false, &["127.0.0.1"]),
+        )
+        .await
+        .unwrap();
+    assert!(
+        page.html.contains("cookie=[secret=127.0.0.1]"),
+        "{}",
+        page.html
+    );
+
+    // An isolated tab sends none, though the profile holds one for the host.
+    let page = browser
+        .open(
+            &lab.url("localhost", "/echo"),
+            load(Via::Dedicated, true, &["localhost"]),
+        )
+        .await
+        .unwrap();
+    assert!(page.html.contains("cookie=[]"), "{}", page.html);
+    assert_eq!(lab.sent("localhost", "/echo"), [""]);
+
+    // A redirect from the session's host to another is stopped before it goes out, and the
+    // target loads isolated: it never sees its cookie.
+    let to = lab.url("localhost", "/echo?via=redirect");
+    let page = browser
+        .open(
+            &lab.url("127.0.0.1", &format!("/redir?to={to}")),
+            load(Via::Dedicated, false, &["127.0.0.1"]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.url.host_str(), Some("localhost"));
+    assert!(page.html.contains("cookie=[]"), "{}", page.html);
+    assert_eq!(lab.sent("localhost", "/echo?via=redirect"), [""]);
+
+    // A redirect path the site lists loads without the session from the first request, so not
+    // even the session's host sees its cookie on it.
+    let lab_site = format!(
+        r#"{{"sites": [{{"id": "lab", "name": "Lab", "kind": "site", "items": "li",
+            "url": "http://127.0.0.1:{}/echo?q={{query}}", "redirects": ["/redir"]}}]}}"#,
+        lab.port
+    );
+    let web = Web::new(
+        browser.clone(),
+        Mode::Dedicated,
+        Sites::parse(&lab_site).unwrap(),
+        Memory::default(),
+        &[],
+    );
+    let to = lab.url("localhost", "/echo?via=listed");
+    let listed = lab.url("127.0.0.1", &format!("/redir?via=listed&to={to}"));
+    let got = web
+        .fetch(listed.as_str(), Extract::Page, 0, 1000)
+        .await
+        .unwrap();
+    assert_eq!(Url::parse(&got.url).unwrap().host_str(), Some("localhost"));
+    assert_eq!(lab.sent("127.0.0.1", "/redir?via=listed"), [""]);
+    assert_eq!(lab.sent("localhost", "/echo?via=listed"), [""]);
+
+    // A load given up on closes its tab: the browser hangs up on the request.
+    let slow = lab.url("127.0.0.1", "/slow");
+    let slow = browser.open(&slow, load(Via::Dedicated, false, &["127.0.0.1"]));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), slow)
+            .await
+            .is_err()
+    );
+    let start = Instant::now();
+    while lab.slow_closed.load(Ordering::SeqCst) == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "the tab stayed open"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    browser.shutdown().await;
+}

@@ -109,8 +109,10 @@ pub struct Webtools {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
     /// Hosts, besides those of the sites in the catalog, whose pages may load with your session:
-    /// in your running browser, or with your cookies copied into ssoxy's profile. Any other page
-    /// loads only in ssoxy's profile.
+    /// in your running browser, or with your cookies copied into ssoxy's profile. `www.example.com`
+    /// or `*.example.com`. Any other page loads in a private browser context, with no cookies (in
+    /// your browser with `--devtools running`). `*` lets every host load with your session and
+    /// turns that private context off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
 }

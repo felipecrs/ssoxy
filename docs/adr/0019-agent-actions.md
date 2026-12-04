@@ -62,8 +62,10 @@ its own.
 
 An action lives in a site's file in the catalog of ADR 0017, next to its extractors: a built-in
 file under `crates/webtools/sites/`, or one in the user's `sites` folder, which
-`ssoxy-webtools add` fills from a path or URL. There is one catalog, not a second one for
-actions. A site can have only actions, with no search. The built-in Méliuz action
+`ssoxy-webtools add` fills from a path or URL, after listing the hosts the file's actions act
+on and asking. There is one catalog, not a second one for actions. An action's origins aren't
+among the catalog's session hosts: they get the user's session only while one of its actions
+runs or reads its list, and `fetch` loads them in a private context like any other host. A site can have only actions, with no search. The built-in Méliuz action
 (`sites/meliuz.jsonc`):
 
 ```jsonc
@@ -127,7 +129,12 @@ actions. A site can have only actions, with no search. The built-in Méliuz acti
   measured and hit-tested too. Text goes in with `Input.insertText`, to the frame's own process
   when the frame is cross-site.
 - **Origins are pinned.** A page, frame or `goto` outside the recipe's `origins` stops the run,
-  and a `goto` template can fill in a path but never a host.
+  and a `goto` template can fill in a path but never a host. The run's tab carries the user's
+  session only to the origins' hosts: a redirect or a click that would take its page elsewhere
+  is stopped over DevTools (`Fetch.requestPaused` on top-level documents) before the request
+  goes out, the same guard webtools keeps on every tab with the session. A tab a click opens
+  isn't held to it, since a hand-off to the store is where `away` goes, and the guard is off
+  while the user drives a held tab.
 - **Every click and fill must match exactly one element.** A redesign shows up as "found
   nothing" or `needs_you`, never as a click on the wrong thing.
 
@@ -294,9 +301,9 @@ the user then asks their agent, or runs `actions run`.
 - Signed-in flows can't be checked without signing in, and ssoxy's tests never act on a real
   account. Each list is tested against a saved page, and each recipe's steps against saved
   signed-out pages and synthetic signed-in ones.
-- Méliuz's button may open the store in a new tab. The run follows a tab a click opens
-  (`Target.targetCreated` with the page as its opener), once it has loaded a web page, tested in
-  headless Chrome against local pages; if a site opened it some other way, `expect: away` fails
+- Méliuz's button may open the store in a new tab. The run follows a tab a click opens (a new
+  page in `Target.getTargets` with the page as its opener), once it has loaded a web page,
+  tested in headless Chrome against local pages; if a site opened it some other way, `expect: away` fails
   safe as "nothing changed". The tab closes once `away` holds: whether closing it then, rather
   than later, loses the store's cashback cookie is untested.
 - A third party can add an action, but it can only do what the user confirms, on the origins it

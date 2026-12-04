@@ -181,7 +181,7 @@ impl Mark {
     }
 
     fn path(&self, path: &str) -> bool {
-        self.paths.iter().any(|p| path.contains(p.as_str()))
+        self.paths.iter().any(|p| at_path(p, path))
     }
 
     fn body(&self, page: &Page, title: &str) -> bool {
@@ -213,7 +213,17 @@ impl Marks {
         self.consent.add(other.consent);
     }
 
+    /// Every HTML marker, of captchas, sign-ins and consent pages alike.
+    pub fn html(&self) -> Vec<String> {
+        [&self.captcha.html, &self.signin.html, &self.consent.html]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
     /// The paths that mark a page that will never show the content: no need to wait for it.
+    /// Matched as [`at_path`] does.
     pub fn stops(&self) -> Vec<String> {
         [&self.captcha.paths, &self.signin.paths]
             .into_iter()
@@ -272,9 +282,45 @@ impl Marks {
     }
 }
 
+/// Whether `path` holds the segments of the mark `mark` in a row, case aside: `/sorry/` matches
+/// `/sorry/index`, `/login` matches `/en/login` but not `/docs/login-flow`.
+pub fn at_path(mark: &str, path: &str) -> bool {
+    let want: Vec<String> = segments(mark).collect();
+    let have: Vec<String> = segments(path).collect();
+    !want.is_empty() && have.windows(want.len()).any(|w| w == want)
+}
+
+fn segments(path: &str) -> impl Iterator<Item = String> + '_ {
+    path.split('/')
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+}
+
+/// [`at_path`] in JavaScript, for the probes that run in a page: `atPath(stops, path)`.
+pub const AT_PATH_JS: &str = "((stops, path) => { \
+    const segs = p => p.toLowerCase().split('/').filter(Boolean); const have = segs(path); \
+    return stops.some(m => { const want = segs(m); \
+    return want.length > 0 && have.some((_, i) => want.every((w, j) => have[i + j] === w)); }); })";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_marks_match_whole_segments() {
+        assert!(at_path("/sorry/", "/sorry/index"));
+        assert!(at_path("/login", "/en/LOGIN"));
+        assert!(at_path(
+            "/gz/account-verification",
+            "/gz/account-verification"
+        ));
+        assert!(!at_path("/login", "/docs/login-flow"));
+        assert!(!at_path(
+            "/gz/account-verification",
+            "/gz/other/account-verification"
+        ));
+        assert!(!at_path("/", "/anything"));
+    }
 
     fn page(url: &str, html: &str) -> Page {
         Page::from_html(url, html)

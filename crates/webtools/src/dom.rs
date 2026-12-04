@@ -1,5 +1,6 @@
 //! Small helpers the extractors share: text, money and counts as sites write them.
 use dom_query::{NodeRef, Selection};
+use std::collections::BTreeMap;
 
 /// The element's text with runs of whitespace (non-breaking spaces too) collapsed to one space.
 pub fn text(node: &NodeRef) -> String {
@@ -39,22 +40,25 @@ pub fn closest<'a>(node: &NodeRef<'a>, sel: &str) -> Option<NodeRef<'a>> {
         .find(|a| a.is_element() && a.is(sel))
 }
 
-/// How a site writes money: its currency and decimal separator, from its definition.
+/// How a site writes numbers, from its definition: its prices' currency and decimal separator,
+/// and the suffixes it writes counts with.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Money<'a> {
+pub struct Style<'a> {
     /// The ISO code of the site's prices, such as `ARS`, when the text alone can't say (`$`).
     pub currency: Option<&'a str>,
     /// `,` or `.`: the separator before the decimals. Without it, a lone separator followed by
     /// exactly three digits groups thousands (`1.274`, `1,274`), and any other marks the decimals.
     pub decimal: Option<char>,
+    /// Count suffixes and what they multiply by: with `{"mil": 1000}`, `5,9 mil` is 5,900.
+    pub units: Option<&'a BTreeMap<String, u64>>,
 }
 
 /// An amount of money as a page shows it: `R$ 1.274,15`, `R$200,8`, `US $12.34`, `€ 9,99`.
 /// Returns the amount and its ISO currency code: the site's, else the one the text names
 /// unambiguously (`$` alone could be any dollar or peso, so it names none).
-pub fn money(s: &str, how: Money) -> Option<(f64, Option<String>)> {
+pub fn money(s: &str, how: Style) -> Option<(f64, Option<String>)> {
     let s = squash(s);
-    let named = if s.contains("R$") || s.contains(" reais") {
+    let named = if s.contains("R$") {
         Some("BRL")
     } else if s.contains("US$") || s.contains("US $") {
         Some("USD")
@@ -66,11 +70,6 @@ pub fn money(s: &str, how: Money) -> Option<(f64, Option<String>)> {
         None
     };
     let currency = how.currency.or(named).map(str::to_owned);
-    if currency.as_deref() == Some("BRL")
-        && let Some(v) = spoken_reais(&s)
-    {
-        return Some((v, currency));
-    }
     // The first run of digits and separators after the symbol.
     let start = s.find(|c: char| c.is_ascii_digit())?;
     let num: String = s[start..]
@@ -96,21 +95,9 @@ pub fn money(s: &str, how: Money) -> Option<(f64, Option<String>)> {
     plain.parse().ok().map(|v| (v, currency))
 }
 
-/// An amount as a Brazilian screen reader says it: "419 reais com 90 centavos", "Antes: 1.249
-/// reais".
-fn spoken_reais(s: &str) -> Option<f64> {
-    let (before, after) = s.split_once(" reais")?;
-    let whole: f64 = before.rsplit(' ').next()?.replace('.', "").parse().ok()?;
-    let cents = after
-        .split_once(" centavo")
-        .and_then(|(c, _)| c.rsplit(' ').next()?.parse::<f64>().ok())
-        .unwrap_or_default();
-    Some(whole + cents / 100.0)
-}
-
-/// A count as stores write it: `40K+`, `5,9 mil`, `5.546`, `(1.2k)`, `+10mil vendidos`. The
-/// lower bound, as a whole number.
-pub fn count(s: &str) -> Option<u64> {
+/// A count as stores write it: `5.546`, `(123)`, and with the site's `units`, `40K+`, `5,9 mil`
+/// or `+10mil vendidos`. The lower bound, as a whole number.
+pub fn count(s: &str, how: Style) -> Option<u64> {
     let s = squash(s).to_lowercase();
     let start = s.find(|c: char| c.is_ascii_digit())?;
     let num: String = s[start..]
@@ -118,19 +105,24 @@ pub fn count(s: &str) -> Option<u64> {
         .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
         .collect();
     let rest = s[start + num.len()..].trim_start();
-    let factor = if rest.starts_with("mil") || rest.starts_with('k') {
-        1_000.0
-    } else if rest.starts_with("mi") || rest.starts_with('m') {
-        1_000_000.0
-    } else {
-        1.0
-    };
-    let value: f64 = if factor > 1.0 {
+    // The longest suffix that ends a word: `mil` before `mi`, and `mi` not in `minutos`.
+    let factor = how
+        .units
+        .into_iter()
+        .flatten()
+        .filter(|(unit, _)| {
+            let unit = unit.to_lowercase();
+            rest.strip_prefix(unit.as_str())
+                .is_some_and(|after| !after.starts_with(char::is_alphabetic))
+        })
+        .max_by_key(|(unit, _)| unit.len())
+        .map_or(1, |(_, f)| *f);
+    let value: f64 = if factor > 1 {
         num.replace(',', ".").parse().ok()?
     } else {
         num.replace(['.', ','], "").parse().ok()?
     };
-    Some((value * factor).round() as u64)
+    Some((value * factor as f64).round() as u64)
 }
 
 /// A rating out of five: `4,8`, `4.5 de 5 estrelas`, `Avaliação: 4,8 de 5`.
@@ -160,7 +152,7 @@ mod tests {
 
     #[test]
     fn reads_money_as_stores_write_it() {
-        let m = |s| money(s, Money::default());
+        let m = |s| money(s, Style::default());
         let brl = |v: f64| Some((v, Some("BRL".to_owned())));
         assert_eq!(m("R$ 1.274,15"), brl(1274.15));
         assert_eq!(m("R$200,8"), brl(200.8));
@@ -171,33 +163,48 @@ mod tests {
         assert_eq!(m("$12.34"), Some((12.34, None)));
         assert_eq!(m("€ 9,99"), Some((9.99, Some("EUR".into()))));
         assert_eq!(m("grátis"), None);
-        assert_eq!(m("419 reais com 90 centavos"), brl(419.9));
-        assert_eq!(m("Antes: 1.249 reais"), brl(1249.0));
         assert_eq!(m("1,274.50"), Some((1274.5, None)));
         // The site's own currency and separator.
-        let ars = Money {
+        let ars = Style {
             currency: Some("ARS"),
             decimal: Some(','),
+            units: None,
         };
         assert_eq!(money("$ 1.274", ars), Some((1274.0, Some("ARS".into()))));
         assert_eq!(money("$ 1.274,5", ars), Some((1274.5, Some("ARS".into()))));
-        let usd = Money {
+        let usd = Style {
             currency: Some("USD"),
             decimal: Some('.'),
+            units: None,
         };
         assert_eq!(money("1,274.50", usd), Some((1274.5, Some("USD".into()))));
-        assert_eq!(money("$ 1.274", Money::default()), Some((1274.0, None)));
+        assert_eq!(money("$ 1.274", Style::default()), Some((1274.0, None)));
     }
 
     #[test]
     fn reads_counts_as_stores_write_them() {
+        let units: BTreeMap<String, u64> = [
+            ("k".into(), 1_000),
+            ("mil".into(), 1_000),
+            ("mi".into(), 1_000_000),
+        ]
+        .into();
+        let how = Style {
+            units: Some(&units),
+            ..Style::default()
+        };
+        let count = |s| count(s, how);
         assert_eq!(count("40K+ vendido(s)"), Some(40_000));
         assert_eq!(count("(5,9\u{a0}mil)"), Some(5_900));
+        assert_eq!(count("1,2 mi de vendas"), Some(1_200_000));
         assert_eq!(count("5.546 classificações"), Some(5_546));
         assert_eq!(count("+10mil vendidos"), Some(10_000));
         assert_eq!(count("Mais de 50 compras no mês passado"), Some(50));
+        assert_eq!(count("3 minutos"), Some(3));
         assert_eq!(count("(123)"), Some(123));
         assert_eq!(count("vendido"), None);
+        // Without units, a suffix is only text.
+        assert_eq!(super::count("40K+", Style::default()), Some(40));
     }
 
     #[test]
