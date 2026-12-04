@@ -313,6 +313,9 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
              cookies copied from it:\n  {}",
             hosts.join("\n  ")
         );
+        for line in sites.replacing() {
+            eprintln!("It {line}.");
+        }
         let marks = sites.marks().summary();
         if !marks.is_empty() {
             eprintln!(
@@ -345,9 +348,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     let paths = Paths::get()?;
     let config = Config::load(&paths.config)?;
     let settings = config.webtools.clone().unwrap_or_default();
-    for p in settings.allow.iter().filter(|p| *p != "*") {
-        ssoxy_webtools::browser::check_pattern(p).context("webtools.allow")?;
-    }
+    ssoxy_webtools::browser::check_allow(&settings.allow)?;
     let browser = Browser::new(pick(b.browser)?, settings.lang);
     let web = Web::new(
         browser.clone(),

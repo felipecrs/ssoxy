@@ -65,7 +65,7 @@ browser when ssoxy reaches it over DevTools; otherwise it is in ssoxy's own, and
 so.
 
 `session_paths` hold per host, across every site file: on a host where any site lists them, only
-the paths all of them list get your session, and a site there without a list adds none. So a site
+the union of the paths they list gets your session, and a site there without a list adds none. So a site
 of your own on Google's host, such as Maps at `https://www.google.com/maps/search/{query}`, loads
 without your session until its file says `"session_paths": ["/maps"]`.
 
@@ -179,8 +179,9 @@ Your sites go in the `sites` folder next to [ssoxy's config file](../README.md#c
 `id` of a built-in one replaces it.
 
 To add a definition someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
-it, shows which hosts will load with your signed-in session and the marks it adds for
-[pages that need you](#pages-that-need-you), and asks before saving it in the folder (`--yes`
+it, shows which hosts will load with your signed-in session, the marks it adds for
+[pages that need you](#pages-that-need-you) and what a built-in site it replaces had that it
+drops (its `session_paths` and `redirects`), and asks before saving it in the folder (`--yes`
 skips the question; without a terminal to ask in, it's required):
 
 ```sh

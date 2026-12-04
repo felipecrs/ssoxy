@@ -399,6 +399,36 @@ impl Sites {
             .join("\n")
     }
 
+    /// For each definition that replaces a built-in one, what the built-in had that it drops.
+    pub fn replacing(&self) -> Vec<String> {
+        let built_in = Sites::built_in().unwrap_or_default();
+        let dropped = |old: &[String], new: &[String]| -> Vec<String> {
+            old.iter().filter(|p| !new.contains(p)).cloned().collect()
+        };
+        (self.0.iter())
+            .filter_map(|s| {
+                let b = built_in.0.iter().find(|b| b.id == s.id)?;
+                let mut gone = Vec::new();
+                let paths = dropped(&b.session_paths, &s.session_paths);
+                if !paths.is_empty() {
+                    gone.push(format!("its session paths {}", paths.join(", ")));
+                }
+                let redirects = dropped(&b.redirects, &s.redirects);
+                if !redirects.is_empty() {
+                    gone.push(format!("its redirects {}", redirects.join(", ")));
+                }
+                Some(match gone.is_empty() {
+                    true => format!("replaces the built-in `{}`", s.id),
+                    false => format!(
+                        "replaces the built-in `{}`: {} go away",
+                        s.id,
+                        gone.join(" and ")
+                    ),
+                })
+            })
+            .collect()
+    }
+
     pub fn parse(text: &str) -> Result<Sites> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let opts = jsonc_parser::ParseOptions {
@@ -1044,6 +1074,25 @@ mod tests {
         assert!(format!("{e:#}").contains("empty mark"), "{e:#}");
         let s = Sites::parse(r#"{"challenges": {"signin": {"paths": ["/entrar"]}}}"#).unwrap();
         assert_eq!(s.marks().summary(), [r#"sign-in: paths ["/entrar"]"#]);
+    }
+
+    #[test]
+    fn a_replacement_names_what_it_drops() {
+        let bing = |extra: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "bing", "name": "Bing", "kind": "search", "items": "li",
+                    "url": "https://www.bing.com/search?q={{query}}"{extra},
+                    "fields": {{"url": {{"select": "a", "attr": "href"}}}}}}]}}"#
+            ))
+            .unwrap()
+            .replacing()
+        };
+        let all = "replaces the built-in `bing`: its session paths /search and its redirects /ck/a";
+        assert_eq!(bing(""), [format!("{all} go away")]);
+        assert_eq!(
+            bing(r#", "session_paths": ["/search"], "redirects": ["/ck/a"]"#),
+            ["replaces the built-in `bing`"]
+        );
     }
 
     #[test]
