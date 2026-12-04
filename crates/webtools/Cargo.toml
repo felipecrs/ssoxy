@@ -42,7 +42,7 @@ htmd = "0.7.0"
 # Decodes click-tracking links that carry their target in base64url (Bing).
 base64 = "0.23.1"
 # Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns.
-jsonc-parser = { version = "0.34.0", features = ["serde"] }
+jsonc-parser = { version = "0.34.2", features = ["serde"] }
 regex = "1.13.2"
 # `matches`, built with bounds the regex crate doesn't offer: the features regex itself uses.
 regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "perf", "unicode", "meta", "nfa-backtrack", "hybrid"] }
