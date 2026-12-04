@@ -305,11 +305,24 @@ pub fn check_in(action: &Action, p: &Parsed) -> Option<Halt> {
     {
         return Some(h);
     }
-    if crate::actions::list::signed_in(action, p.main()) == Some(false) {
+    // A `signed_in` mark that isn't there yet proves nothing: a page's script may draw it after
+    // the load. [`settled`] judges it once the page has had its time.
+    let root = p.main().select("html");
+    if (action.signed_out.as_ref()).is_some_and(|t| matches(&root, t) > 0) {
         return Some(Halt::SignIn);
     }
     p.all()
         .find_map(|(page, doc)| what_it_shows(action, page, doc))
+}
+
+/// [`check`], for a page that has had its time to draw itself: right before a click, once a
+/// wait runs out, while the user is asked. A recipe's `signed_in` mark that still isn't there
+/// then means the user is signed out.
+pub fn settled(action: &Action, page: &Snapshot) -> Option<Halt> {
+    let p = Parsed::new(page);
+    check_in(action, &p).or_else(|| {
+        (crate::actions::list::signed_in(action, p.main()) == Some(false)).then_some(Halt::SignIn)
+    })
 }
 
 /// A payment provider, another site, a captcha, a sign-in page.

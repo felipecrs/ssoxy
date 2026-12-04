@@ -206,7 +206,10 @@ when it finds any of these, and the item comes back as `needs_you`:
   the halt.
 - a captcha or a challenge (hCaptcha, reCAPTCHA or Turnstile frames, Cloudflare's "Just a
   moment...", Google's `/sorry/`, Amazon's captcha form);
-- a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark;
+- a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark. A `signed_out`
+  mark stops the run as soon as it shows. A missing `signed_in` mark counts only once the page
+  has had its time (right before a click, when a wait runs out, while the user is asked), since
+  some sites send every visitor the same page and draw the account menu by script (IndieGala);
 - what the recipe names in `needs_you`: account linking, an age gate, a parental PIN, a
   terms checkbox;
 - something else on top of the element a click would land on, such as a dialog.

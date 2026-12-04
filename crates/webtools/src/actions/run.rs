@@ -215,7 +215,7 @@ async fn steps<T: Tab>(
                 // Pace first, so the page is read right before acting on it.
                 tab.pace(host, action.pace()).await;
                 let page = tab.read().await?;
-                if let Some(h) = guard::check(action, &page) {
+                if let Some(h) = guard::settled(action, &page) {
                     return Ok(halted(h, &page));
                 }
                 let row = match (t.in_item, &action.list) {
@@ -316,7 +316,8 @@ enum Wait {
 }
 
 /// Reads the page until `want` holds, a guard halts, or [`WAIT`] runs out. The guards come
-/// first: a page that needs the user never counts as done. Leaving the origins is what `Away`
+/// first: a page that needs the user never counts as done. Once the wait runs out, a missing
+/// `signed_in` mark counts too ([`guard::settled`]). Leaving the origins is what `Away`
 /// waits for, so it holds once the tab rests on an http(s) page: the same URL two reads in a
 /// row, past the hand-off's redirects. Off the origins it reads only the address, never the
 /// page: the store's page is the user's.
@@ -351,7 +352,10 @@ async fn until<T: Tab>(action: &Action, item: &Item, tab: &mut T, want: Want<'_>
             None => {}
         }
         if Instant::now() >= end {
-            return Ok(Wait::Timeout(page));
+            return Ok(match guard::settled(action, &page) {
+                Some(h) if !matches!(want, Want::Away) => Wait::Halted(h, page),
+                _ => Wait::Timeout(page),
+            });
         }
         last = Some(page.url);
         tokio::time::sleep(POLL).await;
