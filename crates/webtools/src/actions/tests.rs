@@ -163,6 +163,11 @@ fn a_page_title_stays_one_line() {
         notice: None,
     };
     let message = crate::actions::confirm::message(&plan);
+    let lines: Vec<&str> = message.lines().collect();
+    assert!(
+        lines.iter().all(|l| crate::browser::tests::shown_safely(l)),
+        "{message:?}"
+    );
     assert!(
         !message.lines().any(|l| l.starts_with("ssoxy:")),
         "{message}"

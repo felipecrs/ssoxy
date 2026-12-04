@@ -676,11 +676,6 @@ impl Site {
     /// path or host pattern. What `add` shows before asking holds no control character, so a
     /// shared file can't rewrite that listing in the terminal.
     fn check(&self) -> Result<()> {
-        // It names an audit log's lock file, and a file in the user's catalog.
-        if !safe_name(&self.id) {
-            bail!("`id` is lowercase letters, digits, `-` and `_`");
-        }
-        crate::actions::recipe::line("`name`", &self.name, 60)?;
         for (name, a) in &self.actions {
             // An action's id goes into a tool's description, which the model reads.
             if !safe_name(name) {
@@ -703,6 +698,8 @@ impl Site {
         if self.name.chars().any(char::is_control) {
             bail!("`name` has a control character: {:?}", self.name);
         }
+        // The user reads it in an action's confirmation, so it is one short plain line too.
+        crate::actions::recipe::line("`name`", &self.name, 60)?;
         let paths = || self.redirects.iter().chain(&self.session_paths);
         // RFC 3986's path characters, as a URL carries them.
         let path = |p: &str| {
@@ -1606,7 +1603,7 @@ mod tests {
         for id in ["../../evil", "GOG", "a b", ""] {
             let bad = gog_with(&format!("\"id\": {id:?}"));
             let e = format!("{:#}", Sites::parse(&bad).unwrap_err());
-            assert!(e.contains("`id` is lowercase letters"), "{id}: {e}");
+            assert!(e.contains("a site's `id` is lowercase"), "{id}: {e}");
         }
     }
 

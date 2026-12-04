@@ -266,6 +266,7 @@ mod tests {
             &i.url.unwrap(),
         ] {
             assert!(shown.ends_with(" a ssoxy: bc [2J"), "{shown:?}");
+            assert!(crate::browser::tests::shown_safely(shown), "{shown:?}");
         }
     }
 }
