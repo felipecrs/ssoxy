@@ -233,7 +233,7 @@ A site file looks like this:
 | `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), written as a URL writes them: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. A port or another spelling (capitals) is refused with the right form; so is an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com.br`). Default: the `url`'s host. |
 | `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else), and slashes alone (`"/"`) are refused: leave the key out for every path. Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
 | `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), written as `session_paths` are, matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
-| `currency`, `decimal` | For a `shop`: its prices' currency (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
+| `currency`, `decimal` | For a `shop`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `default` | `false` to search it only when named. |
 
@@ -251,7 +251,7 @@ value wins.
 | `select` | CSS selector; every match is tried in order. |
 | `closest` | Move up to the nearest ancestor matching this first. |
 | `attr` | Read this attribute instead of the text. |
-| `matches` | A regular expression the value must match; its first group, if any, is the value. |
+| `matches` | A regular expression the value must match; its first group, if any, is the value. A site file holds at most 64, each compiling to at most 64 KiB. |
 | `template` | Build the value: `{@attr}` an attribute, `{query}` the query, `{selector}` that element's text. |
 | `path` | A path into a JSON item. |
 | `words`, `leaves` | Join separate elements' text with spaces; only elements with no children. |
