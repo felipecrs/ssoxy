@@ -11,7 +11,8 @@ AliExpress, Google Shopping, CompareMania) either need JavaScript or answer such
 captcha.
 
 ssoxy already drives the user's browser over the DevTools protocol (ADR 0003): its own profile,
-started without a window (`dedicated`), or the user's running browser after one click
+started without a window over `--remote-debugging-pipe` (`dedicated`), or the user's running
+browser over the debugging port its `DevToolsActivePort` file names, after one click
 (`running`). The question was which way of getting a page returns the real page most often, and
 what ssoxy may do to get there.
 
@@ -71,24 +72,64 @@ place of the pipe.
 ## Decision
 
 ssoxy-webtools, a binary of its own, loads every page in a real browser tab over the DevTools
-protocol and reads the rendered DOM. It reaches the browser as ssoxy-devtools does: `dedicated` by
-default, so nothing shows on screen and nobody clicks, or `running` with `--devtools running`.
+protocol and reads the rendered DOM.
 
 **ssoxy does not hide that its browser is automated.** No renamed user agent, no
-`navigator.webdriver` cleared, no stealth flags, and it never solves or works around a captcha. A
-site that turns the automated browser away gets a refusal the agent can act on: what happened, to
-leave the site alone for a few minutes, and the other engines or stores to try. In `dedicated`
-mode, searches and product searches leave out Google and Google Shopping unless the agent names
-them, rather than asking Google only to get its captcha. `--devtools running` loads pages in the
-user's own browser, which is a person's browser and not marked as automated; that is the way to
-Google.
+`navigator.webdriver` cleared, no stealth flags or fingerprint changes, no proxy or identity
+rotation, and it never solves or works around a captcha. A site that turns the automated browser
+away gets a refusal the agent can act on: what happened, to leave the site alone for a few
+minutes, and the other engines or stores to try.
+
+**Two browsers, chosen per site.** ssoxy's own profile, started over the pipe without a window,
+needs nothing from the user. The user's running browser, reached over its debugging port after
+they turn remote debugging on and click Allow, is a person's browser and not marked as automated;
+that is the way to Google. `--devtools auto`, the default, uses both:
+
+- A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping, from the measurement
+  above) loads in the user's browser only. ssoxy never asks Google only to get its captcha.
+- Any other site loads in ssoxy's profile first. On a captcha, a sign-in or a consent page there,
+  the same page loads in the user's browser, and ssoxy notes the site in
+  `<data>/webtools/browsers.json` so the next request skips the profile that failed. A later
+  success in ssoxy's profile removes the note. A rate limit moves nowhere: the user's browser
+  would hit the same limit.
+- When the user's browser isn't reachable, the error says why and how to turn remote debugging
+  on (`chrome://inspect/#remote-debugging`), and searches leave its sites out unless named.
+
+`--devtools dedicated` and `--devtools running` keep one browser each.
+
+**The user's session, copied on a wall.** When a site sends ssoxy's profile to a sign-in page (or
+answers 401/403) and the user's ssoxy config uses the `extension` method, ssoxy reads their
+cookies for that site through the extension, sets them in its profile with
+`Storage.setCookies` (partitioned cookies left out), and loads the page again, once per site and
+run. The other methods don't copy: `cookies` reads the browser's cookie store, which only
+`ssoxy-cookies` links, and `devtools` reaches the same running browser the fallback above already
+uses. Cookie values go only to the browser; they are never logged.
+
+**Sites are data.** Every engine, store and cashback source is a JSON definition: built-ins in
+`crates/webtools/sites.jsonc`, compiled in, and the user's own in `webtools.jsonc` next to
+ssoxy's config file, same format, replacing a built-in by `id`. A definition gives the results
+URL, what to wait for, how far to scroll, what a result is (a CSS selector, schema.org items, or a
+path into the page's app state such as `__NEXT_DATA__`) and how to read each field (selector,
+attribute, regular expression, template, URL clean-ups). ssoxy checks every selector, regular
+expression and path when it loads the file; a state path is only a path, never code run in the
+page. The format is in [docs/webtools.md](../webtools.md#add-a-site). Three generic readers need
+no definition at all: Markdown of any page, schema.org `Product` and `ItemList` on any page
+(KaBuM, with only `"items": {"schema": "Product"}`, returned priced products on the first try),
+and any site's own search through the OpenSearch description its home page links (Wikipedia,
+GitHub).
+
+**The user is told when a page needs them.** A captcha, sign-in or consent page that ends a
+request is a tool error, and also a line on stderr and a desktop notification, once per site and
+run. With `--show-challenges`, a page that the user's own browser showed opens there in a
+foreground tab, for them to answer themselves; nothing opens otherwise, and never a page that
+answered.
 
 The rest:
 
-- **Tools.** Four MCP tools over stdio, `search`, `fetch`, `search_products` and `cashback`, and
-  the same four as commands. Each returns `structuredContent` with an `outputSchema`, the same
-  JSON as its text content, and annotations: `readOnlyHint`, `idempotentHint`, `openWorldHint`,
-  not destructive, and a `title`
+- **Tools.** Five MCP tools over stdio, `search`, `fetch`, `search_site`, `search_products` and
+  `cashback`, and the same five as commands. Each returns `structuredContent` with an
+  `outputSchema`, the same JSON as its text content, and annotations: `readOnlyHint`,
+  `idempotentHint`, `openWorldHint`, not destructive, and a `title`
   ([MCP 2025-11-25, Tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)).
   Markdown text in place of the JSON would have broken the spec's SHOULD for little: it measured
   8% shorter than compact JSON for a search (2,746 against 2,981 characters), and a page's
@@ -100,9 +141,6 @@ The rest:
   main content when [dom_smoothie](https://crates.io/crates/dom_smoothie) (Readability.js, ported)
   finds an article holding at least a quarter of the page's text, else the whole page without
   menus; [htmd](https://crates.io/crates/htmd) (Turndown's rules) writes the Markdown.
-- **Extractors.** One file per search engine, store and cashback source, behind the `Engine`,
-  `Store` and `Source` traits, each with a saved page as its test fixture. Adding a store is one
-  file and one line in `STORES`.
 - **Pace.** At most one page load per site every 1.5 seconds, and four tabs at a time, a person's
   pace for one person's use. A product search loads its stores side by side.
 - **Name.** `ssoxy-webtools`, not `ssoxy-web`: mise's github backend picks a release asset by
@@ -111,15 +149,33 @@ The rest:
 
 ## Consequences
 
-- With no setup, Bing, Amazon, AliExpress, CompareMania and ordinary pages work. Google, Google
-  Shopping and DuckDuckGo need `--devtools running`; Mercado Livre needs a signed-in profile
-  (`ssoxy-webtools login`).
+- With no setup, Bing, Amazon, AliExpress, CompareMania, schema.org shops, OpenSearch sites and
+  ordinary pages work. Google, Google Shopping and DuckDuckGo need the user's browser with remote
+  debugging on. Mercado Livre needs a signed-in profile: the `extension` method copies it, else the
+  user's browser loads it, else `ssoxy-webtools login`.
 - Bing answers the automated browser, but not always well: of seven live searches, one came back
   with results for only its first word and one empty.
-- `running` mode opens and closes background tabs in the user's window, and the user clicks Allow
-  once each time the MCP server starts.
-- Site layouts change. Each extractor reads stable hooks (`data-*` attributes, ARIA labels, the
-  stable part of a hashed class name) and fails as "found nothing", which the agent sees per store.
+- The user's browser opens and closes background tabs in their window, and they click Allow once
+  each time the MCP server starts.
+- Site layouts change. Definitions read stable hooks (`data-*` attributes, ARIA labels, the stable
+  part of a hashed class name), and a broken one fails as "found nothing", which the agent sees
+  per store; fixing it is an edit to a JSON file, not a release.
+- A user's definition is trusted like their config file: it chooses which URLs ssoxy loads, but
+  it can't run code in a page.
+
+## Deferred
+
+- **JSON the page fetches.** Many shops render from an API response that a definition could read
+  through `Network.getResponseBody`, sturdier than the DOM. Not now: app state and schema.org
+  cover the built-ins, and capturing responses means holding every body a page fetches until it
+  is read. A definition key (`"items": {"response": "/api/search"}`) can add it without changing
+  the others.
+- **The extension as a backend.** The ssoxy extension could load a page in the user's browser
+  without remote debugging or the Allow click. It needs a new message in the extension and its
+  native host, which [#82](https://github.com/felipecrs/ssoxy/pull/82) is changing.
+- **Asking through the MCP host.** URL elicitation (`-32042`) would put a captcha's page in front
+  of the user where the agent runs. It waits on the bridge's sign-in work in
+  [#86](https://github.com/felipecrs/ssoxy/pull/86).
 
 ## Alternatives
 
@@ -127,9 +183,13 @@ The rest:
   pipe). The measurement shows it gets Google and DuckDuckGo to answer the dedicated browser. It is
   also evading bot detection, which these sites use to decide who they serve; ssoxy acts for one
   person in their own browser, and says so when it is a robot.
+- **A stealth browser stack** (Camoufox, Botasaurus). The same evasion, packaged, plus a second
+  browser to install and keep up to date.
 - **Plain HTTP or in-page fetch.** Faster (0.1 to 1.5 s a page against 2 to 15 s for a render), but
   never reads Google or DuckDuckGo, and misses AliExpress's lazy cards.
 - **Search APIs** (Google Programmable Search, Bing Web Search, Brave): keys, quotas and sign-up,
   where ssoxy's point is none of those.
-- **`running` by default.** Every site works as in the user's own browser, but each start needs a
-  click and the user must turn on remote debugging first: not zero-config.
+- **One Rust extractor per site.** The first version had them. Adding a site meant a release, and
+  each extractor repeated the same select-and-clean steps that a definition now names.
+- **The user's browser for every site.** Every site works as in their own browser, but each start
+  needs a click and remote debugging on: not zero-config, and their window fills with tabs.

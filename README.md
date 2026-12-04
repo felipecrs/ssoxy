@@ -318,9 +318,9 @@ stops rather than type into it. See [ADR 0008](docs/adr/0008-notifications.md).
 
 ## Web tools for agents
 
-`ssoxy-webtools` is an MCP server with four tools that load pages in a real browser: web search,
-a page as Markdown, product search across Mercado Livre, Amazon Brazil, AliExpress and Google
-Shopping, and cashback rates from CompareMania. No API key, no sign-up:
+`ssoxy-webtools` is an MCP server with five tools that load pages in a real browser: web search,
+a page as Markdown, a website's own search, product search across Mercado Livre, Amazon Brazil,
+AliExpress and Google Shopping, and cashback rates from CompareMania. No API key, no sign-up:
 
 ```json
 {
@@ -333,10 +333,12 @@ Shopping, and cashback rates from CompareMania. No API key, no sign-up:
 }
 ```
 
-By default it runs ssoxy's own profile of your browser without a window. ssoxy does not hide that
-this browser is automated and never solves a captcha, so a site that turns it away, such as
-Google, gets reported to the agent with what to do; `--devtools running` uses your own browser
-instead. See [docs/webtools.md](docs/webtools.md) and [ADR 0017](docs/adr/0017-web-tools.md).
+It loads pages in ssoxy's own profile of your browser, without a window, and in your running
+browser for sites that turn an automated browser away, such as Google, once you turn on remote
+debugging. ssoxy does not hide that its browser is automated and never solves a captcha: a site
+that says no is reported to the agent with what to do. Each site is a few lines of JSON, and you
+can add your own in `webtools.jsonc`. See [docs/webtools.md](docs/webtools.md) and
+[ADR 0017](docs/adr/0017-web-tools.md).
 
 ## Use it with a CLI
 

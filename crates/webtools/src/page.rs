@@ -164,6 +164,8 @@ pub fn check(page: &Page, has_content: bool) -> Result<(), Refusal> {
             "attention required",
             "access denied",
             "robot check",
+            // Fastly's bot check, on PyPI among others.
+            "client challenge",
         ]
         .iter()
         .any(|t| title.contains(t))
@@ -211,6 +213,12 @@ mod tests {
         );
         assert!(matches!(check(&ddg, false), Err(Refusal::Challenge { .. })));
         assert!(matches!(check(&cf, false), Err(Refusal::Challenge { .. })));
+        let mut fastly = page("https://pypi.org/search/?q=x", "");
+        fastly.title = "Client Challenge".into();
+        assert!(matches!(
+            check(&fastly, false),
+            Err(Refusal::Challenge { .. })
+        ));
         let mut limited = page("https://shop.test/", "");
         limited.status = 429;
         assert_eq!(
