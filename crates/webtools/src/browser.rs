@@ -1204,11 +1204,13 @@ impl Tab {
 
     /// Waits until the page has its content: `load.ready` matches once the page is parsed, or,
     /// without one, the page's text stops growing once it has loaded, or for 3 s while it still
-    /// loads. A loaded page
-    /// whose text has not changed for 3 s is read even when `load.ready` never matched (a
-    /// redirect, an empty result): what it waits for is not coming. A page at a path the marks
-    /// name (a captcha, a sign-in) is read at once. Gives up after [`LOAD`] and reads what is
-    /// there; the extractor then says what is missing.
+    /// loads but all its HTML is in. A loaded page whose text has not changed for 3 s is read
+    /// even when `load.ready` never matched (a redirect, an empty result): what it waits for is
+    /// not coming. A page that never leaves loading (a script that never loads holds its parser)
+    /// is read after 3 s of still text, or at [`LOAD`] if its text keeps changing; one whose HTML
+    /// is still arriving waits for the rest, up to [`LOAD`]. A page at a path the marks name (a
+    /// captcha, a sign-in) is read at once. Gives up after [`LOAD`] and reads what is there; the
+    /// extractor then says what is missing.
     async fn settle(&self, load: &Load) -> Result<()> {
         let ready = load.ready.as_ref().map_or("false".to_owned(), |s| {
             format!("!!document.querySelector({s:?})")
@@ -1217,7 +1219,8 @@ impl Tab {
         let at = crate::page::AT_PATH_JS;
         let probe = format!(
             "[document.readyState, document.body?.innerText.length ?? 0, {ready}, \
-             {at}({stops}, location.pathname), document.contentType]"
+             {at}({stops}, location.pathname), document.contentType, \
+             (performance.getEntriesByType('navigation')[0]?.responseEnd ?? 0) > 0]"
         );
         let enough = if load.ready.is_some() { 8 } else { 1 };
         let deadline = Instant::now() + LOAD;
@@ -1237,7 +1240,10 @@ impl Tab {
             if ready || v[3] == true || !html {
                 return Ok(());
             }
-            stable = if len.is_some() && len == last_len {
+            // Text stands still while the server holds the rest of the HTML back (a shell flushed
+            // before its results): it counts once all of it is in.
+            let arrived = v[0] != "loading" || v[5] == true;
+            stable = if arrived && len.is_some() && len == last_len {
                 stable + 1
             } else {
                 0
