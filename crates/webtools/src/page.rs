@@ -144,8 +144,23 @@ impl Refusal {
 }
 
 /// A URL without its query, which on a bot check carries tokens that mean nothing to an agent.
-fn short(url: &str) -> &str {
-    url.split_once('?').map_or(url, |(u, _)| u)
+/// The most of a URL's path a refusal quotes.
+const PATH_MAX: usize = 200;
+
+/// `url` without its query, its path cut to [`PATH_MAX`] characters: a page can make its path
+/// megabytes long with `pushState`. The origin stays whole, as a cut host could hide the real
+/// domain behind a look-alike start.
+fn short(url: &str) -> std::borrow::Cow<'_, str> {
+    let url = url.split_once('?').map_or(url, |(u, _)| u);
+    // Without `://` (`data:`, `about:`), all of it is path.
+    let origin = url.find("://").map_or(0, |i| {
+        url[i + 3..].find('/').map_or(url.len(), |j| i + 3 + j)
+    });
+    let (origin, path) = url.split_at(origin);
+    match path.char_indices().nth(PATH_MAX) {
+        Some((cut, _)) => format!("{origin}{}…", &path[..cut]).into(),
+        None => url.into(),
+    }
 }
 
 /// How pages that need the user look: hosts, paths, HTML and titles that mark a captcha, a
@@ -417,6 +432,33 @@ pub const AT_PATH_JS: &str = "((stops, path) => { \
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_quotes_a_long_path_cut_and_the_origin_whole() {
+        let host = format!("{}.example", "a".repeat(240));
+        let url = format!("https://{host}/{}?q=secret", "é".repeat(2_000_000));
+        let refusal = Refusal::Challenge {
+            site: "s".into(),
+            url,
+        };
+        let text = refusal.to_string();
+        assert!(text.contains(&format!("https://{host}/")), "{text:.400}");
+        assert!(
+            text.contains(&format!("{}…", "é".repeat(PATH_MAX - 1))),
+            "{text:.400}"
+        );
+        assert!(
+            text.chars().count() < 1000 && !text.contains("secret"),
+            "{text:.400}"
+        );
+        // A short URL comes back as it was, less its query.
+        assert_eq!(short("https://e.example/a/b?q=1"), "https://e.example/a/b");
+        assert_eq!(short("https://e.example"), "https://e.example");
+        assert_eq!(
+            short(&format!("data:{}", "x".repeat(500))).chars().count(),
+            PATH_MAX + 1
+        );
+    }
 
     #[test]
     fn allowed_paths_match_as_written() {
