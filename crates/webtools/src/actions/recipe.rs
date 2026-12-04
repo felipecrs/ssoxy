@@ -176,6 +176,9 @@ pub enum Field {
 pub struct Target {
     pub css: String,
     pub text: Option<String>,
+    /// Only inside the item's own row of the list page, for items that have no page of their
+    /// own (a coupon's card): see [`crate::actions::list::row`]. Steps only.
+    pub in_item: bool,
 }
 
 #[derive(Deserialize)]
@@ -186,14 +189,20 @@ enum TargetDef {
         css: String,
         #[serde(default)]
         text: Option<String>,
+        #[serde(default)]
+        in_item: bool,
     },
 }
 
 impl From<TargetDef> for Target {
     fn from(d: TargetDef) -> Target {
         match d {
-            TargetDef::Css(css) => Target { css, text: None },
-            TargetDef::Full { css, text } => Target { css, text },
+            TargetDef::Css(css) => Target {
+                css,
+                text: None,
+                in_item: false,
+            },
+            TargetDef::Full { css, text, in_item } => Target { css, text, in_item },
         }
     }
 }
@@ -346,6 +355,18 @@ impl Action {
             self.steps.iter().any(|s| matches!(s, Step::Expect(_))),
             "an action must say what success looks like (an `expect` step)"
         );
+        // A row is where an item shows on its list page: only steps, which run on one item, have
+        // one to look in.
+        for t in self.targets().into_iter().filter(|t| t.in_item) {
+            ensure!(
+                self.step_targets().any(|s| std::ptr::eq(s, t)),
+                "`in_item` is for steps' targets only"
+            );
+            ensure!(
+                matches!(self.list, Some(List::Page(_))),
+                "`in_item` needs a list read from a page, whose rows the items are"
+            );
+        }
         // Shown to the agent and the user when a step fails.
         for t in self.targets() {
             if let Some(text) = &t.text {
@@ -414,13 +435,18 @@ impl Action {
         if let Some(List::Page(p)) = &self.list {
             all.extend(p.states.values());
         }
-        all.extend(self.steps.iter().filter_map(|s| match s {
+        all.extend(self.step_targets());
+        all
+    }
+
+    /// The targets the steps look for.
+    fn step_targets(&self) -> impl Iterator<Item = &Target> {
+        self.steps.iter().filter_map(|s| match s {
             Step::Wait(t) | Step::Click(t) => Some(t),
             Step::StopIf(s) => Some(&s.target),
             Step::Expect(Expect::Shown(t) | Expect::Gone(t)) => Some(t),
             Step::Frame(_) | Step::Goto(_) | Step::Expect(Expect::Away) => None,
-        }));
-        all
+        })
     }
 
     /// Whether it ends by handing the user to another site (`expect: away`), where they carry on

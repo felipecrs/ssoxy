@@ -63,7 +63,12 @@ fn site(id: &str) -> Site {
 
 /// The GOG entry as its site file holds it, for tests that break it.
 fn gog_entry() -> serde_json::Value {
-    let text = BUILT_IN.iter().find(|(n, _)| *n == "gog").unwrap().1;
+    entry("gog")
+}
+
+/// A built-in site's entry as its site file holds it.
+fn entry(id: &str) -> serde_json::Value {
+    let text = BUILT_IN.iter().find(|(n, _)| *n == id).unwrap().1;
     let file: Option<serde_json::Value> =
         jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
     file.unwrap()["sites"][0].clone()
@@ -556,7 +561,15 @@ impl FakeTab {
         }
         let doc = dom_query::Document::from(page.html.as_str());
         let want = at.target.text.as_deref().map(str::to_lowercase);
-        let found: Vec<_> = doc
+        let mut root = doc.select("html");
+        if let Some((each, r)) = at.row {
+            let rows = doc.select(each);
+            if rows.length() != r.count {
+                bail!("the list's rows changed before the click");
+            }
+            root = dom_query::Selection::from(rows.nodes()[r.index]);
+        }
+        let found: Vec<_> = root
             .select(&at.target.css)
             .nodes()
             .iter()
@@ -1079,6 +1092,46 @@ fn recipes_cant_leave_their_origins_or_run_script() {
     let mut away_first = search.clone();
     away_first["actions"]["save_search"]["steps"][0] = serde_json::json!({ "expect": "away" });
     assert!(parse("shop", &away_first.to_string()).is_err());
+}
+
+/// `in_item` looks in the item's row of the list page: only a step has an item, and only a list
+/// read from a page has rows.
+#[test]
+fn in_item_is_for_steps_on_a_page_list() {
+    let base = gog_entry();
+    let at = "/actions/claim_free_games";
+    let mut step = base.clone();
+    step.pointer_mut(&format!("{at}/steps/3/click")).unwrap()["in_item"] = true.into();
+    assert!(parse("gog", &step.to_string()).is_ok());
+
+    let mut mark = base.clone();
+    *mark.pointer_mut(&format!("{at}/signed_out")).unwrap() =
+        serde_json::json!({ "css": ".menu-v3__user-header-title", "in_item": true });
+    let err = parse("gog", &mark.to_string()).err().unwrap();
+    assert!(
+        format!("{err:#}").contains("steps' targets only"),
+        "{err:#}"
+    );
+
+    let mut state = base.clone();
+    *state
+        .pointer_mut(&format!("{at}/list/page/states/done"))
+        .unwrap() =
+        serde_json::json!({ "css": "[selenium-id=giveawayHeaderSuccess]", "in_item": true });
+    assert!(parse("gog", &state.to_string()).is_err());
+
+    let mut no_list = step.clone();
+    no_list
+        .pointer_mut(at)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("list");
+    let err = parse("gog", &no_list.to_string()).err().unwrap();
+    assert!(
+        format!("{err:#}").contains("needs a list read from a page"),
+        "{err:#}"
+    );
 }
 
 #[tokio::test(start_paused = true)]

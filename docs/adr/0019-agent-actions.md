@@ -127,6 +127,16 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   exists for hand-offs like Méliuz's, where success is being sent to the store, and it must be
   the last step. The guards come before any `expect`: a page that needs the user never counts as
   done. Leaving the origins is the one guard `away` waits through.
+- **`in_item` scopes a step to the item's row.** Some items have no page of their own: a
+  coupon is a card on a page of cards, each with an "Aplicar" button alike. A step's target
+  with `"in_item": true` looks only inside the item's row of the list page: the first of the
+  list's `each` elements whose `id` field reads as the item's. Before a click, the run reads the
+  page and finds the row's place among the rows; the browser then finds the rows again in the
+  isolated world and clicks nothing when their number changed, so a card added or removed in
+  between can't shift the click to another card. An item no longer on the page fails with
+  nothing clicked. Only steps take `in_item`, and only with a list read from a page; ssoxy
+  refuses it on a mark, a state or a `needs_you`. Everything else about a click holds: one
+  element, found and hit-tested as it acts, with no typing.
 - **No script, no typing.** A recipe can run no JavaScript and type nothing. A recipe added from
   a URL can't read cookies or send them anywhere. ssoxy reads the page, and finds what it clicks, in an isolated world
   (`Page.createIsolatedWorld`): the page's DOM through ssoxy's own copy of the DOM functions, so
@@ -164,8 +174,9 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   own browser (Méliuz's file says `"browser": "user"`), and where ssoxy can't drive it the run
   is refused before the user is asked. A run hands off one item: the items after it don't run,
   since the next would take that tab away.
-- **Every click must match exactly one element.** A redesign shows up as "found
-  nothing" or `needs_you`, never as a click on the wrong thing.
+- **Every click must match exactly one element**, in the page or, with `in_item`, in the
+  item's row. A redesign shows up as "found nothing" or `needs_you`, never as a click on the
+  wrong thing.
 
 ### Guards that the recipe can't turn off
 

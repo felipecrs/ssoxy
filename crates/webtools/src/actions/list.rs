@@ -103,6 +103,35 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
     }
 }
 
+/// Where an item's own row is on its list page: the first of the list's `each` elements whose
+/// `id` field reads as the item's (rows with the same id show the same thing, as the list read
+/// them as one item), and how many rows there are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub index: usize,
+    pub count: usize,
+}
+
+/// The row of the item whose `id` field is `id` in `doc`, the page at `url`, and the row itself.
+pub fn row<'a>(
+    list: &PageList,
+    doc: &'a Document,
+    url: &Url,
+    id: &str,
+) -> Option<(Row, Selection<'a>)> {
+    let field = list.fields.get("id")?;
+    let rows = doc.select(&list.each);
+    let nodes = rows.nodes();
+    let index = nodes
+        .iter()
+        .position(|n| read(n, field, url).as_deref() == Some(id))?;
+    let row = Row {
+        index,
+        count: nodes.len(),
+    };
+    Some((row, Selection::from(nodes[index])))
+}
+
 /// Whether the page shows the user signed in, by the recipe's `signed_in` or `signed_out` mark.
 pub fn signed_in(action: &Action, doc: &Document) -> Option<bool> {
     let root = doc.select("html");
