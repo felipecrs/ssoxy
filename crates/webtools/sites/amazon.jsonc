@@ -1,0 +1,36 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  "challenges": { "captcha": { "html": ["/errors/validateCaptcha"] } },
+  "sites": [
+    {
+      "id": "amazon",
+      "name": "Amazon.com.br",
+      "kind": "shop",
+      // Count suffixes, as in "5K+ vendido(s)" or "5,9 mil".
+      "units": { "mil": 1000 },
+      "currency": "BRL",
+      "decimal": ",",
+      "url": "https://www.amazon.com.br/s?k={query}",
+      "wait": "[data-component-type=s-search-result]",
+      "items": "[data-component-type=s-search-result]",
+      "fields": {
+        "title": "h2",
+        // Sponsored cards link through a click tracker; the product page by its ASIN is the
+        // same page, without it.
+        "url": { "template": "https://www.amazon.com.br/dp/{@data-asin}" },
+        "price": ".a-price:not(.a-text-price) .a-offscreen",
+        // The struck-through list price; installments use `a-text-price` too, without a strike.
+        "original_price": ".a-price[data-a-strike=true] .a-offscreen",
+        "rating": ".a-icon-alt",
+        "reviews": { "select": "[aria-label]", "attr": "aria-label", "matches": "(?:classificações|ratings)$" },
+        "sold": { "select": "span", "leaves": true, "matches": "compras no mês|bought in past" },
+        // The delivery line, without the "arrives before Christmas" note after it.
+        "shipping": { "select": "[data-cy=delivery-recipe]", "words": true, "matches": "^(.+?)(?: Chega.*)?$" },
+        "sponsored": [
+          { "select": "h2", "attr": "aria-label", "matches": "^(?:Anúncio patrocinado|Sponsored)" },
+          { "select": "a[href*='/sspa/']", "attr": "href" }
+        ]
+      }
+    }
+  ]
+}

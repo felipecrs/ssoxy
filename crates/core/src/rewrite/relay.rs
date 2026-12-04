@@ -41,6 +41,9 @@ pub(crate) struct Relay {
     wrote: Arc<Notify>,
     #[cfg(unix)]
     job: Job,
+    /// Set up as [`relay`] ends, for [`Relay::started`].
+    #[cfg(unix)]
+    following: Option<Following>,
     /// Whether the command runs on a pseudo-terminal of its own.
     #[cfg(unix)]
     own: bool,
@@ -71,9 +74,8 @@ impl Relay {
     /// The command started, as `pid`.
     pub(crate) fn started(&mut self, pid: Option<u32>) {
         #[cfg(unix)]
-        if let Some(pid) = pid {
-            let job = std::mem::replace(&mut self.job, Job::Plain);
-            follow(pid as libc::pid_t, job, self.wrote.clone());
+        if let (Some(pid), Some(following)) = (pid, self.following.take()) {
+            follow(pid as libc::pid_t, following, self.wrote.clone());
         }
         #[cfg(windows)]
         let _ = pid;
@@ -138,6 +140,8 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
         wrote: Arc::new(Notify::new()),
         #[cfg(unix)]
         job: Job::Plain,
+        #[cfg(unix)]
+        following: None,
         #[cfg(unix)]
         own: false,
     };
@@ -205,6 +209,10 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
             }
             Err(e) => untouched("stdin", &e),
         }
+    }
+    #[cfg(unix)]
+    {
+        relay.following = listen(std::mem::replace(&mut relay.job, Job::Plain));
     }
     relay
 }
@@ -426,35 +434,83 @@ impl Out {
     }
 }
 
-/// On each change of the command's state: when it stopped, ssoxy stops too, once what it wrote
-/// has reached the terminal. ssoxy learns of it from SIGCHLD, and checks that the command itself
-/// stopped, not only ssoxy's job: a Ctrl-Z that the command catches and lets pass leaves both
-/// running.
+/// What ssoxy listens for to follow the command's job, set up before the spawn: a command can
+/// write, and the user type a key or resize the terminal, before ssoxy would get to it after.
 #[cfg(unix)]
-fn follow(pid: libc::pid_t, job: Job, wrote: Arc<Notify>) {
+struct Following {
+    job: Job,
+    child: tokio::signal::unix::Signal,
+    /// Held for its handler alone, which keeps SIGTSTP from stopping ssoxy at once.
+    _tstp: Option<tokio::signal::unix::Signal>,
+    winch: Option<tokio::signal::unix::Signal>,
+    cont: Option<tokio::signal::unix::Signal>,
+    /// The user's terminal is raw, for [`follow`] to pass on the keys.
+    raw: bool,
+}
+
+/// Starts listening for what [`follow`] acts on, and on the command's own terminal makes the
+/// user's raw: a key typed before the command is in front of its own waits there, where cooked,
+/// a Ctrl-C would reach ssoxy's job or no job at all.
+#[cfg(unix)]
+fn listen(job: Job) -> Option<Following> {
     use tokio::signal::unix::{SignalKind, signal};
     if matches!(job, Job::Plain) {
-        return;
+        return None;
     }
-    let Ok(mut child) = signal(SignalKind::child()) else {
-        return;
-    };
+    let child = signal(SignalKind::child()).ok()?;
     // A Ctrl-Z reaches ssoxy too when the command is in its job: ssoxy waits for the command to
     // stop instead of stopping at once.
     let tstp = match job {
         Job::Shared => signal(SignalKind::from_raw(libc::SIGTSTP)).ok(),
         _ => None,
     };
-    let (mut winch, mut cont) = match &job {
+    let (winch, cont, raw) = match &job {
         Job::Own(own) => {
-            if let Err(e) = own.start() {
-                crate::eprintln!("ssoxy: the command gets no keys: {e}");
-            }
+            let raw = own.start().inspect_err(no_keys).is_ok();
             let cont = signal(SignalKind::from_raw(libc::SIGCONT));
-            (signal(SignalKind::window_change()).ok(), cont.ok())
+            let winch = signal(SignalKind::window_change()).ok();
+            // The user may have resized the terminal since `pty::open` copied its size.
+            own.resize();
+            (winch, cont.ok(), raw)
         }
-        _ => (None, None),
+        _ => (None, None, false),
     };
+    Some(Following {
+        job,
+        child,
+        _tstp: tstp,
+        winch,
+        cont,
+        raw,
+    })
+}
+
+#[cfg(unix)]
+fn no_keys(e: &std::io::Error) {
+    crate::eprintln!("ssoxy: the command gets no keys: {e}");
+}
+
+/// On each change of the command's state: when it stopped, ssoxy stops too, once what it wrote
+/// has reached the terminal. ssoxy learns of it from SIGCHLD, and checks that the command itself
+/// stopped, not only ssoxy's job: a Ctrl-Z that the command catches and lets pass leaves both
+/// running.
+#[cfg(unix)]
+fn follow(pid: libc::pid_t, following: Following, wrote: Arc<Notify>) {
+    let Following {
+        job,
+        mut child,
+        _tstp: tstp,
+        mut winch,
+        mut cont,
+        raw,
+    } = following;
+    // The command is in front of its own terminal now: the keys typed so far reach it.
+    if raw
+        && let Job::Own(own) = &job
+        && let Err(e) = own.pass_keys()
+    {
+        no_keys(&e);
+    }
     tokio::spawn(async move {
         let _tstp = tstp;
         loop {
@@ -859,14 +915,19 @@ mod pty {
             Self { keys, size }
         }
 
-        /// Makes the user's terminal raw and passes on what is typed there. From the background,
-        /// after a `bg`, a read fails with EIO, SIGTTIN blocked, where it would stop ssoxy and the
-        /// command's output with it: the keys then wait until ssoxy is in front again.
+        /// Makes the user's terminal raw: what is typed there waits for [`Own::pass_keys`].
         pub(super) fn start(&self) -> std::io::Result<()> {
+            raw()
+        }
+
+        /// Passes on what is typed on the user's terminal, once the command is in front of its
+        /// own. From the background, after a `bg`, a read fails with EIO, SIGTTIN blocked, where
+        /// it would stop ssoxy and the command's output with it: the keys then wait until ssoxy
+        /// is in front again.
+        pub(super) fn pass_keys(&self) -> std::io::Result<()> {
             let mut typed = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
             let mut keys = self.keys.try_clone()?;
             let size = self.size.clone();
-            raw()?;
             std::thread::spawn(move || {
                 block(libc::SIGTTIN);
                 let mut buf = [0; 4096];

@@ -338,7 +338,7 @@ fn signal_ssoxy(signal: libc::c_int, command: &[&str]) -> (std::process::ExitSta
     let lines = lines_of(&mut ssoxy);
     wait_for(&lines, "SLEEPING", &mut ssoxy);
     unsafe { libc::kill(ssoxy.id() as i32, signal) };
-    exits_within_10s(&mut ssoxy, &format!("signal {signal}"))
+    exits_within_10s(&mut ssoxy, format!("signal {signal}"))
 }
 
 /// What ssoxy's piped stdout prints, line by line, read on a thread so that a test waits for a line
@@ -383,7 +383,10 @@ fn rest(lines: Receiver<String>) -> String {
 
 /// How ssoxy exited, and how long that took from now. Past 10 s, kills it and fails the test, so a
 /// ssoxy that `what` should have stopped does not hang the tests.
-fn exits_within_10s(ssoxy: &mut Child, what: &str) -> (std::process::ExitStatus, Duration) {
+fn exits_within_10s(
+    ssoxy: &mut Child,
+    what: impl std::fmt::Display,
+) -> (std::process::ExitStatus, Duration) {
     let since = Instant::now();
     loop {
         if let Some(status) = ssoxy.try_wait().unwrap() {
@@ -456,7 +459,7 @@ fn ctrl_c_in_a_terminal_that_ends_the_command_ends_ssoxy_too() {
     use std::io::Write;
     use std::os::unix::process::ExitStatusExt;
     let up = common::start();
-    let (mut ssoxy, mut terminal, _lines) = in_a_terminal(&up, ":");
+    let (mut ssoxy, mut terminal, _lines) = in_a_terminal(&up, DIES_OF_SIGINT);
     terminal.write_all(b"\x03").unwrap();
     let (status, _) = exits_within_10s(&mut ssoxy, "Ctrl-C");
     assert_eq!(status.signal(), Some(libc::SIGINT), "ssoxy {status}");
@@ -489,6 +492,19 @@ fn sigterm_after_ctrl_c_still_stops_the_command() {
         "the SIGTERM was not passed on: {rest:?}"
     );
 }
+
+/// Makes a `sh` that loops on short sleeps die of the first SIGINT it gets. macOS's `/bin/sh`,
+/// bash 3.2, takes a SIGINT that lands as `sleep` exits on its own for one the command handled,
+/// and goes on: a typed Ctrl-C was lost in about 1 in 10 loops on a pseudo-terminal, without ssoxy.
+#[cfg(unix)]
+const DIES_OF_SIGINT: &str = r#"trap 'trap - INT; kill -INT $$' INT"#;
+
+/// The shell for a command that a test stops while it loops. dash, Linux's `sh`, starts each
+/// command with vfork, and a stop that lands before the child's exec stops the child alone: dash
+/// waits for it where no stop reaches, so the job never stops. Under load, on a pseudo-terminal
+/// without ssoxy, a Ctrl-Z left dash running in 4 of 150 loops, and bash, which forks, in none.
+#[cfg(unix)]
+const STOPPABLE_SH: &str = "bash";
 
 /// ssoxy running a `sh` command that runs `traps`, prints SLEEPING and sleeps for 30 s, in a
 /// terminal of the test's own: ssoxy leads a new session with it as its controlling terminal, so
@@ -1304,6 +1320,11 @@ impl Terminal {
         self.shown.lock().unwrap().clone()
     }
 
+    /// `what`, and what the terminal showed by the time a test fails on it.
+    fn after<'a>(&'a self, what: &'a str) -> impl std::fmt::Display + 'a {
+        std::fmt::from_fn(move |f| write!(f, "{what}; the terminal showed {:?}", self.shown()))
+    }
+
     fn type_keys(&mut self, keys: &[u8]) {
         use std::io::Write;
         self.keys.write_all(keys).unwrap();
@@ -1409,8 +1430,10 @@ fn ctrl_z_fg_and_ctrl_c_on_a_terminal_of_its_own() {
     let up = common::start();
     let mut terminal = Terminal::new();
     let before = terminal.modes();
-    let command = r#"trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#;
-    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    let command = format!(
+        r#"{DIES_OF_SIGINT}; trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#
+    );
+    let ssoxy = shell_line(&run_command(&up, &[STOPPABLE_SH, "-c", &command]));
     // `fg` last: after a job dies of SIGINT, bash 5 stops the list and bash 3.2 goes on, each with
     // a status of its own, but neither ends well.
     let script = format!(
@@ -1424,7 +1447,7 @@ fn ctrl_z_fg_and_ctrl_c_on_a_terminal_of_its_own() {
     // Not the command line `fg` shows, which names it too.
     terminal.wait_for("CONTINUED\r\n", &mut shell);
     terminal.type_keys(b"\x03");
-    let (status, _) = exits_within_10s(&mut shell, "Ctrl-C");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("Ctrl-C"));
     assert!(!status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
@@ -1451,8 +1474,10 @@ fn bg_and_fg_on_a_terminal_of_its_own() {
     let up = common::start();
     let mut terminal = Terminal::new();
     let before = terminal.modes();
-    let command = r#"trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#;
-    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    let command = format!(
+        r#"{DIES_OF_SIGINT}; trap "echo CONTINUED" CONT; echo READY; while :; do sleep 0.1; done"#
+    );
+    let ssoxy = shell_line(&run_command(&up, &[STOPPABLE_SH, "-c", &command]));
     let script = format!(
         r#"{ssoxy}; echo "STOPPED $?"; bg; sleep 1; echo "STILL IN THE BACKGROUND"; sleep 1; fg"#
     );
@@ -1471,7 +1496,7 @@ fn bg_and_fg_on_a_terminal_of_its_own() {
     assert_eq!(terminal.modes(), before);
     wait_until_raw(&terminal, &mut shell);
     terminal.type_keys(b"\x03");
-    let (status, _) = exits_within_10s(&mut shell, "Ctrl-C");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("Ctrl-C"));
     assert!(!status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
@@ -1485,7 +1510,7 @@ fn kill_ends_a_stopped_job_on_a_terminal_of_its_own() {
     let mut terminal = Terminal::new();
     let before = terminal.modes();
     let command = r#"trap "echo TERMINATED; exit 3" TERM; echo READY; while :; do sleep 0.1; done"#;
-    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    let ssoxy = shell_line(&run_command(&up, &[STOPPABLE_SH, "-c", command]));
     // bash's `wait` skips a job it still takes for stopped: `kill -0` sees ssoxy go.
     let script = format!(
         r#"{ssoxy}; echo "STOPPED $?"; pid=$(jobs -p %1); kill %1; while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done; echo "ALL DONE""#
@@ -1501,7 +1526,7 @@ fn kill_ends_a_stopped_job_on_a_terminal_of_its_own() {
         terminated.is_some_and(|at| at < shown.find("ALL DONE").unwrap()),
         "{shown:?}"
     );
-    let (status, _) = exits_within_10s(&mut shell, "the script's end");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("the script's end"));
     assert!(status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
@@ -1527,8 +1552,10 @@ fn fg_after_a_stop_from_elsewhere_on_a_terminal_of_its_own() {
     let up = common::start();
     let mut terminal = Terminal::new();
     let before = terminal.modes();
-    let command = r#"echo "SSOXY $(ps -o ppid= -p $PPID) READY"; while :; do sleep 0.1; done"#;
-    let ssoxy = shell_line(&run_command(&up, &["sh", "-c", command]));
+    let command = format!(
+        r#"{DIES_OF_SIGINT}; echo "SSOXY $(ps -o ppid= -p $PPID) READY"; while :; do sleep 0.1; done"#
+    );
+    let ssoxy = shell_line(&run_command(&up, &[STOPPABLE_SH, "-c", &command]));
     let script = format!(r#"before=$(stty -g); {ssoxy}; echo "STOPPED $?"; stty "$before"; fg"#);
     let mut shell = job_control_shell(&terminal, &script);
     let pid = ssoxy_pid(&terminal, &mut shell);
@@ -1537,7 +1564,7 @@ fn fg_after_a_stop_from_elsewhere_on_a_terminal_of_its_own() {
     terminal.wait_for(&format!("STOPPED {}", 128 + libc::SIGSTOP), &mut shell);
     wait_until_raw(&terminal, &mut shell);
     terminal.type_keys(b"\x03");
-    let (status, _) = exits_within_10s(&mut shell, "Ctrl-C");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("Ctrl-C"));
     assert!(!status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
@@ -1561,7 +1588,7 @@ fn bg_after_a_stop_from_elsewhere_ssoxy_exits_with_the_command() {
     // SAFETY: a plain call with no pointers.
     unsafe { libc::kill(pid, libc::SIGSTOP) };
     terminal.wait_for("ALL DONE", &mut shell);
-    let (status, _) = exits_within_10s(&mut shell, "the script's end");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("the script's end"));
     assert!(status.success(), "{:?}", terminal.shown());
     assert_eq!(terminal.modes(), before);
 }
@@ -1615,7 +1642,7 @@ set +m; timeout 20 {under_timeout}; echo "UNDER TIMEOUT $?""#
     terminal.wait_for("UNDER WAY", &mut shell);
     assert_eq!(terminal.modes(), before, "{:?}", terminal.shown());
     terminal.wait_for("UNDER TIMEOUT 0", &mut shell);
-    let (status, _) = exits_within_10s(&mut shell, "the script's end");
+    let (status, _) = exits_within_10s(&mut shell, terminal.after("the script's end"));
     assert!(status.success(), "{:?}", terminal.shown());
     assert!(terminal.shown().contains("RAN\r\n"));
     assert_eq!(terminal.modes(), before);

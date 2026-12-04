@@ -1,0 +1,298 @@
+# Web tools for agents: ssoxy-webtools
+
+`ssoxy-webtools` gives an agent five tools that load pages in a real browser. It needs no API key
+and no sign-up. Why it works the way it does, with the measurements, is in
+[ADR 0017](adr/0017-web-tools.md).
+
+| Tool | What it does |
+|------|--------------|
+| `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
+| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org), with their total when there are more. |
+| `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. |
+| `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews. `detail: full` adds seller, units sold, shipping and installments. |
+| `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
+
+A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool keeps at most 100 results, products or offers from a page. `search` lists the first 10 results of the engine's results page that its `page` names, and `fetch` the first 10 products; each says how many the page had when it lists fewer. `search_site` lists 10 results or products per `page`, sliced from the site's results page that holds them, which it keeps for ten minutes so the next ten need no new load, and says where they stand (`Results 11–20 of 48`). A site without `paging`, or an OpenSearch template without `{startPage}`, has one results page: past it, the tools say there are no more results instead of showing it again.
+
+Every site it knows is a few lines of JSON, and you can add your own without writing code: see
+[Add a site](#add-a-site).
+
+## Set it up in an MCP host
+
+```json
+{
+  "mcpServers": {
+    "web": {
+      "command": "mise",
+      "args": ["x", "packslip:github.com/felipecrs/ssoxy/ssoxy-webtools", "--", "ssoxy-webtools", "mcp"]
+    }
+  }
+}
+```
+
+`mise x` installs ssoxy-webtools on first use and runs it. With nothing else set, it uses the
+`browser` in [ssoxy's config file](../README.md#configuration) when that is Chromium-based,
+else the first of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. Add
+`"--browser", "edge"` to pick one.
+
+## Which browser loads the pages
+
+There are two, and by default (`--devtools auto`) ssoxy picks one per site:
+
+- **ssoxy's own profile** of your browser, started without a window on the first request and
+  closed after five idle minutes. It is ssoxy-webtools' alone (`ssoxy/profiles/<browser>-webtools`
+  in your local app data folder), apart from the one `ssoxy-devtools` uses; with
+  `SSOXY_USER_DATA_DIR` set, both tools use the one folder it names. Nothing shows on screen. It
+  is an automated browser and ssoxy does not hide that, so some sites (Google, DuckDuckGo) answer
+  it with a captcha.
+- **Your running browser**, your everyday profile, in background tabs that close once read.
+  Sites work here as they do for you. Two ways in, tried in this order:
+  - the [ssoxy browser extension](../README.md), for the sites you allowed in it: nothing to click;
+  - DevTools: turn on remote debugging once at `chrome://inspect/#remote-debugging` (`edge://`,
+    `brave://`, ...); then your browser asks you to click Allow once each time the server starts.
+
+A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping) always loads in your
+browser. Any other site loads in ssoxy's profile first; if that one gets a captcha or a sign-in
+page, or fails, the same page loads in your browser, and ssoxy remembers it (in
+`webtools/browsers.json` under ssoxy's data folder) so the next request goes straight there. If
+such a site then fails in your browser or is turned away there, ssoxy's profile gets a try too.
+
+Only the sites in the catalog load with your session, in your browser or with your cookies copied
+into ssoxy's profile: each site's own host, or the hosts its `session` key lists, and on those
+only the paths its `session_paths` key lists when it has one (Google's, Bing's and Google
+Shopping's `/search`). Any other page loads in a private browser context with no cookies, like a
+private window, so a page an agent picks can't read what you see signed in. With
+`--devtools running`, and for a site marked `"browser": "user"`, that private context is in your
+browser when ssoxy reaches it over DevTools; otherwise it is in ssoxy's own, and the answer says
+so.
+
+`session_paths` hold per host, across every site file: on a host where any site lists them, only
+the union of the paths they list gets your session, and a site there without a list adds none. So a site
+of your own on Google's host, such as Maps at `https://www.google.com/maps/search/{query}`, loads
+without your session until its file says `"session_paths": ["/maps"]`.
+
+A site's own redirect links, such as Google's `/goto` results and Bing's `/ck/a`, could forward
+to any site, so they never load with your session: ssoxy goes straight to the target when the
+link carries it, and otherwise loads the link in a private context and lets the redirect follow
+there. Any other redirect or script navigation that leaves the site's hosts is stopped before
+the request goes out, and the target loads in a private context. The extension can't stop that
+in time: your browser follows a redirect before the extension sees it. It watches the tab from
+the moment it opens and closes it unread as soon as it leaves the site's hosts, but by then the
+target of a redirect the site's definition doesn't list got the page request with your cookies
+for it, and possibly the first requests of its page. ssoxy then loads the page in a private
+context.
+
+To let more hosts use your session, list them in ssoxy's config file:
+
+```jsonc
+{
+  "webtools": {
+    // Hosts besides the catalog's that may load with your session: exact or *.example.org,
+    // as a URL writes them, never a wildcard on a public suffix such as *.com.br.
+    "allow": ["intranet.example.org", "*.example.com"],
+    // The language ssoxy's own browser asks sites for. Default: the system's.
+    "lang": "pt-BR"
+  }
+}
+```
+
+`"*"` lets every host load with your session and turns the private context off: any page an
+agent opens could then read what you see signed in. An agent that hits a host outside the list
+is told to ask you; it can't change the list itself.
+
+When your browser isn't reachable, or you closed or denied its Allow dialog, ssoxy doesn't ask
+again for ten minutes: one dialog at a time, and every tool call waiting on it shares your answer.
+While it waits for you, a tool call tells an MCP host that asked for progress every ten seconds.
+The error says how to turn remote debugging on. Searches leave out the engines and stores that
+need your browser unless the agent names them, and list each one left out under `skipped` with
+the reason.
+
+When another ssoxy-webtools, or `ssoxy-webtools login`, already has ssoxy's profile open, ssoxy
+starts its browser on a temporary profile for this run, deletes it on exit, and
+says so once in a tool answer.
+
+`--devtools dedicated` uses only ssoxy's profile and `--devtools running` only your browser.
+
+### Signed-in sites
+
+Some sites show their content only to a signed-in visitor: Mercado Livre sends every browser
+without its session to a sign-in page. If your ssoxy config uses the `extension` method, ssoxy
+copies your cookies for that site from your browser into its own profile the first time it hits
+the wall, and tries again. Otherwise the page loads in your browser, as above. To sign ssoxy's
+profile in by hand instead:
+
+```sh
+ssoxy-webtools login https://www.mercadolivre.com.br
+```
+
+It opens ssoxy-webtools' own profile in a window. Sign in, then close the window.
+
+## When a site says no
+
+ssoxy never solves or works around a captcha, and never answers a sign-in or consent page for
+you. When a site shows one, or asks it to slow down, the tool's answer is an error (`isError`)
+that says which, and what to do: try another engine or store, wait a few minutes, or ask you to
+sign in. A product search reports each store's outcome on its own, so one store's refusal doesn't
+hide the others' products.
+
+When the page needs you (a captcha, a sign-in or a consent page), ssoxy also tells you once per
+site: a line on stderr and a desktop notification (`--notify never` turns those off).
+
+When that page showed in your own browser and your MCP host can ask you questions (form
+elicitation), the tool call waits for you, and tells the host every ten seconds that it is still
+waiting when the host asked for progress. In this order:
+
+1. ssoxy keeps the tab open and brings it to the front. Through the extension, a tab is kept
+   only when its page is at a captcha or sign-in path. It stays open while you go through pages
+   the extension can't see, such as another site's sign-in, and the extension closes it after six
+   minutes in any case.
+2. Your MCP host asks you to answer the page in that tab. Decline, and the tool call ends there.
+3. ssoxy checks the same tab every two seconds, without reloading it.
+4. Once the page is past the check, ssoxy reads it there, going back to the page it asked for if
+   your answer led elsewhere, and the tool answers as usual.
+
+All of it, the question included, takes at most five minutes.
+
+After five minutes the answer says the page wasn't answered and not to retry right away.
+Cancelling the tool call closes the tab. From the shell, or with a host that can't ask,
+`--show-challenges` does the same without the question. Otherwise nothing comes to the front and
+the tab closes.
+
+ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
+for one person's use. Respect each site's terms; this is not a crawler.
+
+## From the shell
+
+The same tools are commands, printing Markdown, or with `--json` the JSON the MCP tool returns:
+
+```sh
+ssoxy-webtools search "melhor air fryer 2026"
+ssoxy-webtools fetch https://en.wikipedia.org/wiki/Rust_(programming_language) --max-length 5000
+ssoxy-webtools site en.wikipedia.org "html to markdown"
+ssoxy-webtools shop "ssd nvme 1tb" --store amazon --store aliexpress --by-price
+ssoxy-webtools cashback "Magazine Luiza"
+```
+
+## Add a site
+
+Your sites go in the `sites` folder next to [ssoxy's config file](../README.md#configuration), one
+`.jsonc` file per site, read in file-name order. They use the format of the
+[built-in sites](../crates/webtools/sites/), which are the best examples. A definition with the
+`id` of a built-in one replaces it.
+
+To add a definition someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
+it, shows which hosts will load with your signed-in session, the marks it adds for
+[pages that need you](#pages-that-need-you) and what a built-in site it replaces had that it
+drops (its `session_paths` and `redirects`), and asks before saving it in the folder (`--yes`
+skips the question; without a terminal to ask in, it's required):
+
+```sh
+ssoxy-webtools add https://raw.githubusercontent.com/felipecrs/ssoxy/master/crates/webtools/sites/bing.jsonc
+```
+
+A site file looks like this:
+
+```jsonc
+{
+  "sites": [
+    {
+      "id": "kabum",
+      "name": "KaBuM!",
+      "kind": "shop",
+      "url": "https://www.kabum.com.br/busca/{query:slug}",
+      // Products the page describes with schema.org; fields default to the usual ones.
+      "items": { "schema": "Product" }
+    },
+    {
+      "id": "docsrs",
+      "name": "Docs.rs",
+      "kind": "site",
+      "url": "https://docs.rs/releases/search?query={query}",
+      "wait": ".recent-releases-container",
+      "items": "a.release",
+      "fields": {
+        "title": ".name",
+        "url": { "attr": "href" },
+        "snippet": ".description"
+      }
+    }
+  ]
+}
+```
+
+| Key | Meaning |
+|-----|---------|
+| `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name (each at most 64 characters; `add` shows both). |
+| `kind` | `search` (for `search`), `shop` (`search_products`), `cashback` or `site` (`search_site`). |
+| `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). |
+| `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). Without it, the site has one results page. |
+| `wait` | A CSS selector that matches once results are on the page. |
+| `scroll` | Screens to scroll first, for pages that load more as they scroll. |
+| `items` | Each result: a CSS selector, or `{ "schema": "Product" }` for schema.org items. |
+| `fields` | How to read each field of a result (below). |
+| `page` | Fields of the whole page, such as the store a cashback page is about. |
+| `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |
+| `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), written as a URL writes them: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. A port or another spelling (capitals) is refused with the right form; so is an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com.br`). Default: the `url`'s host. |
+| `session_paths` | The only paths on those hosts that load with your session (`["/search"]`): each starts with `/` and holds only URL path characters (ASCII letters, digits, `-._~!$&'()*+,;=:@/`, and `%` escapes for anything else), and slashes alone (`"/"`) are refused: leave the key out for every path. Matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
+| `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), written as `session_paths` are, matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
+| `currency`, `decimal` | For a `shop`: its prices' currency as an ISO 4217 code (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
+| `thousands` | For a `shop` whose prices group thousands with a space (`1 099,00 €`, no-break and narrow spaces too): `" "`. Without it, a space ends a number. |
+| `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
+| `default` | `false` to search it only when named. |
+
+The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
+come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`, `seller`,
+`rating`, `reviews`, `sold`, `shipping`, `installments` and `sponsored`; `cashback` reads
+`program` and `rate` per row and `store` from `page`.
+
+A `price` or `original_price` text may hold more than one amount: the first one wins, read next to
+its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). With a number
+on each side of the sign, the one in cents wins (`4,99 € 100 g` is 4,99). When the price is another,
+pick it with `matches`. A space ends a number unless the site sets `thousands`: then `1 099,00 €` is
+1.099,00, and so is a count right before a price (`Kit 2 199,00 €` reads 2.199,00).
+
+A field is a CSS selector under the result (`.` is the result itself), a path on JSON items
+(`offers.price`), an object with the keys below, or a list of these, where the first that finds a
+value wins.
+
+| Rule key | Meaning |
+|----------|---------|
+| `select` | CSS selector; every match is tried in order. |
+| `closest` | Move up to the nearest ancestor matching this first. |
+| `attr` | Read this attribute instead of the text. |
+| `matches` | A regular expression the value must match; its first group, if any, is the value. A site file holds at most 64, each with at most 4 groups and compiling to at most 256 KiB (a file of the largest takes about 25 MB); ASCII classes such as `(?-u:\w)` are far smaller than Unicode `\w`. |
+| `template` | Build the value: `{@attr}` an attribute, `{query}` the query, `{selector}` that element's text. |
+| `path` | A path into a JSON item. |
+| `words`, `leaves` | Join separate elements' text with spaces; only elements with no children. |
+| `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. For an encoded target, an object: `{ "param": "u", "decode": "base64", "skip": 2 }` drops two characters, then decodes base64url. |
+| `strip_query` | For URLs: drop the query, such as tracking parameters. |
+
+ssoxy checks the file when it starts: an unknown key, a bad selector (also inside a template's
+braces), a bad regular expression or an empty mark is an error that names the site.
+
+### Pages that need you
+
+How ssoxy tells a captcha, a sign-in or a consent page from results is data too:
+[challenges.jsonc](../crates/webtools/sites/challenges.jsonc) holds the marks every site shares,
+and a site's file can add its own next to its `sites`:
+
+```jsonc
+{
+  "sites": [ /* ... */ ],
+  "challenges": {
+    "captcha": { "paths": ["/sorry/"], "html": ["my-captcha-widget"] },
+    "signin": { "paths": ["account-verification"] }
+  }
+}
+```
+
+Each of `captcha`, `signin` and `consent` takes `hosts` (the host starts with one), `paths` (the
+path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the
+page's HTML contains one) and `titles` (its title, in lowercase, contains one). A captcha's
+`html` mark inside a form, or in the script or stylesheet that loads it, doesn't count on a page
+whose main or article content stands on its own, such as an article with a reCAPTCHA or
+Turnstile on its comment form. ssoxy checks that on the whole page, also while it waits for you
+to answer one.
+
+With no definition at all, `search_site` still works on any site that publishes an OpenSearch
+description (its home page links one), and `fetch` reads schema.org products from any page.

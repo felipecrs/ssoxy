@@ -44,7 +44,14 @@ pub const COUNTDOWN: Duration = Duration::from_secs(5);
 /// timeout on a D-Bus call, so a stuck notification daemon would otherwise hold the exit forever.
 pub const FLUSH: Duration = Duration::from_secs(5);
 
+#[cfg(not(test))]
 static ON: AtomicBool = AtomicBool::new(false);
+// Per thread in tests: the crate's other tests start runs, which turn notifications off for the
+// whole process, while the tests below check what a heads-up shows.
+#[cfg(test)]
+thread_local! {
+    static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 static WARNED: AtomicBool = AtomicBool::new(false);
 /// The threads showing notifications, so [`flush`] can wait for them before the process exits.
 static SENDING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
@@ -54,10 +61,18 @@ static HELD: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// Turn desktop notifications on or off for this process. Core's run entry points call it, and a
 /// method that can fail before reaching them calls it first, so that failure is shown too.
 pub fn init(mode: Notify) {
-    ON.store(
-        enabled(mode, std::env::var_os("CI").is_some()),
-        Ordering::Relaxed,
-    );
+    let on = enabled(mode, std::env::var_os("CI").is_some());
+    #[cfg(not(test))]
+    ON.store(on, Ordering::Relaxed);
+    #[cfg(test)]
+    ON.set(on);
+}
+
+fn on() -> bool {
+    #[cfg(not(test))]
+    return ON.load(Ordering::Relaxed);
+    #[cfg(test)]
+    return ON.get();
 }
 
 fn enabled(mode: Notify, ci: bool) -> bool {
@@ -139,7 +154,7 @@ fn flush_within(bound: Duration) {
 /// given, gets it once it is on the desktop, or `None` if it could not be shown; a notification it no
 /// longer waits for is taken down.
 fn send(status: &str, msg: &str, shown_to: Option<mpsc::SyncSender<Option<Shown>>>) -> bool {
-    if !ON.load(Ordering::Relaxed) {
+    if !on() {
         return false;
     }
     let title = format!("{} {status}", program());

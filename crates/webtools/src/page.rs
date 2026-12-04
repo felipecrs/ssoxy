@@ -1,0 +1,611 @@
+//! A page as the browser rendered it, and the ways a site turns an agent away.
+use url::Url;
+
+/// The letters of `main` or `article` text, forms left out, that make a page its own content.
+const ARTICLE: usize = 200;
+
+/// What a tab showed once the page had loaded.
+#[derive(Clone, Debug)]
+pub struct Page {
+    /// Where the browser ended up, after redirects and script navigations.
+    pub url: Url,
+    /// The main document's HTTP status, or 0 when the browser did not say.
+    pub status: u16,
+    pub title: String,
+    /// The document's MIME type, such as `text/html` or `application/pdf`.
+    pub content_type: String,
+    /// The DOM at the time of reading, scripts' changes included.
+    pub html: String,
+    /// The text of [`Load::linked`](crate::browser::Load)'s target, when the page fetched it.
+    pub linked: Option<String>,
+    /// The tab, left open in the user's browser because the page needs them: see
+    /// [`Browse::front`](crate::browser::Browse::front).
+    pub held: Option<u64>,
+    /// In a look ([`Peek::Check`](crate::browser::Peek::Check)): the document's ready state and
+    /// the length of its text, which change while a page fills in. Empty otherwise.
+    pub state: String,
+}
+
+impl Page {
+    /// A page from saved HTML, for tests and fixtures.
+    pub fn from_html(url: &str, html: impl Into<String>) -> Page {
+        Page {
+            url: Url::parse(url).expect("a valid fixture URL"),
+            status: 200,
+            title: String::new(),
+            content_type: "text/html".into(),
+            html: html.into(),
+            linked: None,
+            held: None,
+            state: String::new(),
+        }
+    }
+
+    pub fn host(&self) -> &str {
+        self.url.host_str().unwrap_or_default()
+    }
+}
+
+/// Why a site gave no answer. Each message says what the agent, or the user, can do about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// A captcha or bot check. ssoxy never solves or works around one.
+    Challenge { site: String, url: String },
+    /// A cookie-consent page stands in front of the content.
+    Consent { site: String, url: String },
+    /// HTTP 429, or the site's own "slow down" page.
+    RateLimited { site: String },
+    /// HTTP 401 or 403 with no content.
+    Denied { site: String, status: u16 },
+    /// The site has to be signed in to.
+    SignIn { site: String, url: String },
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Signing in or answering a consent page is the user's to do, in their own browser
+        // first: ssoxy uses it for sites that need it. `login` signs ssoxy's own profile in.
+        let sign_in = |site: &str| {
+            format!(
+                "ask the user to sign in to {site} in their own browser, or to run \
+                 `ssoxy-webtools login https://{site}` to sign in ssoxy's own profile"
+            )
+        };
+        match self {
+            Refusal::Challenge { site, url } => write!(
+                f,
+                "{site} showed a captcha or bot check ({}). ssoxy does not solve them or hide \
+                 that its browser is automated. Don't retry {site} for a few minutes: use \
+                 another engine or store.",
+                short(url)
+            ),
+            Refusal::Consent { site, url } => write!(
+                f,
+                "{site} asks for cookie consent first ({}), which ssoxy does not answer for the \
+                 user: ask them to answer it in their own browser, or to run `ssoxy-webtools \
+                 login https://{site}` to answer it in ssoxy's own profile.",
+                short(url)
+            ),
+            Refusal::RateLimited { site } => write!(
+                f,
+                "{site} asked ssoxy to slow down (rate limit). Wait a minute before the next \
+                 request to {site}, or use another source."
+            ),
+            Refusal::Denied { site, status } => write!(
+                f,
+                "{site} refused the request (HTTP {status}). The page may need a signed-in \
+                 session: {}.",
+                sign_in(site)
+            ),
+            Refusal::SignIn { site, url } => write!(
+                f,
+                "{site} sent the browser to a sign-in page ({}): {}.",
+                short(url),
+                sign_in(site)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+impl Refusal {
+    /// The site that refused, as messages name it.
+    pub fn site(&self) -> &str {
+        match self {
+            Refusal::Challenge { site, .. }
+            | Refusal::Consent { site, .. }
+            | Refusal::RateLimited { site }
+            | Refusal::Denied { site, .. }
+            | Refusal::SignIn { site, .. } => site,
+        }
+    }
+
+    /// What the site showed, for the user: "a captcha".
+    pub fn what(&self) -> &'static str {
+        match self {
+            Refusal::Challenge { .. } => "a captcha or bot check",
+            Refusal::Consent { .. } => "a cookie-consent page",
+            Refusal::SignIn { .. } => "a sign-in page",
+            Refusal::RateLimited { .. } => "a rate limit",
+            Refusal::Denied { .. } => "a refusal",
+        }
+    }
+
+    /// The page the user can answer themselves: a captcha, a sign-in or a consent page.
+    pub fn page(&self) -> Option<Url> {
+        match self {
+            Refusal::Challenge { url, .. }
+            | Refusal::Consent { url, .. }
+            | Refusal::SignIn { url, .. } => Url::parse(url).ok(),
+            Refusal::RateLimited { .. } | Refusal::Denied { .. } => None,
+        }
+    }
+}
+
+/// A URL without its query, which on a bot check carries tokens that mean nothing to an agent.
+/// The most of a URL's path a refusal quotes.
+const PATH_MAX: usize = 200;
+
+/// `url` as a refusal quotes it: its scheme, host and port, never a user name or password (a
+/// page can make those megabytes long), and its path cut to [`PATH_MAX`] characters (as can
+/// `pushState`), without the query. The host stays whole, as a cut one could hide the real
+/// domain behind a look-alike start.
+pub(crate) fn short(url: &str) -> String {
+    match Url::parse(url) {
+        Ok(u) if u.has_host() => {
+            let host = &u[url::Position::BeforeHost..url::Position::AfterPort];
+            format!("{}://{host}{}", u.scheme(), cut(u.path(), PATH_MAX))
+        }
+        // `data:`, `about:`, or not a URL: all of it is path.
+        _ => cut(url.split_once('?').map_or(url, |(u, _)| u), PATH_MAX),
+    }
+}
+
+/// `text` on one line, its runs of white space one space each, cut to `max` characters.
+pub(crate) fn line(text: &str, max: usize) -> String {
+    cut(&text.split_whitespace().collect::<Vec<_>>().join(" "), max)
+}
+
+/// The first `max` characters of `text`, and `…` when there were more.
+pub(crate) fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text.to_owned(),
+    }
+}
+
+/// `url` as an agent is shown where a page ended up: whole, query included, but never its user
+/// name or password, and cut to `max` characters after the host, as a page can make either
+/// megabytes long.
+pub(crate) fn address(url: &Url, max: usize) -> String {
+    match url.has_host() {
+        true => format!(
+            "{}://{}{}",
+            url.scheme(),
+            &url[url::Position::BeforeHost..url::Position::AfterPort],
+            cut(&url[url::Position::AfterPort..], max)
+        ),
+        false => cut(url.as_str(), max),
+    }
+}
+
+/// How pages that need the user look: hosts, paths, HTML and titles that mark a captcha, a
+/// sign-in or a consent page. Data, from the catalog's `challenges` (docs/webtools.md): a shared
+/// list in `challenges.jsonc`, and each site file's own.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Marks {
+    #[serde(default)]
+    pub captcha: Mark,
+    #[serde(default)]
+    pub signin: Mark,
+    #[serde(default)]
+    pub consent: Mark,
+}
+
+/// One kind of page, by any of: the start of its host, a piece of its path (lowercase), of its
+/// HTML, or of its title (lowercase).
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mark {
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub html: Vec<String>,
+    #[serde(default)]
+    pub titles: Vec<String>,
+}
+
+impl Mark {
+    fn host(&self, page: &Page) -> bool {
+        self.hosts
+            .iter()
+            .any(|h| page.host().starts_with(h.as_str()))
+    }
+
+    fn path(&self, path: &str) -> bool {
+        self.paths.iter().any(|p| at_path(p, path))
+    }
+
+    fn body(&self, page: &Page, title: &str) -> bool {
+        self.html.iter().any(|m| page.html.contains(m.as_str()))
+            || self.titles.iter().any(|t| title.contains(t.as_str()))
+    }
+
+    /// [`Mark::body`] for a captcha: an article whose only widget sits in a form (a comment or
+    /// contact form's reCAPTCHA or Turnstile) is the page asked for, not a check. The widget's
+    /// loader (a script, a stylesheet) doesn't count either: a check shows on the page.
+    fn captcha(&self, page: &Page, title: &str) -> bool {
+        if self.titles.iter().any(|t| title.contains(t.as_str())) {
+            return true;
+        }
+        if !self.html.iter().any(|m| page.html.contains(m.as_str())) {
+            return false;
+        }
+        let doc = dom_query::Document::from(page.html.as_str());
+        doc.select("form, script, link, style").remove();
+        // The outermost `main` or `article` only: nested ones are in its text already.
+        let letters: usize = (doc.select("main, article").nodes().iter())
+            .filter(|n| !n.ancestors_it(None).any(|a| a.is("main, article")))
+            .map(|n| n.text().split_whitespace().map(str::len).sum::<usize>())
+            .sum();
+        letters < ARTICLE || self.html.iter().any(|m| doc.html().contains(m.as_str()))
+    }
+
+    fn add(&mut self, other: Mark) {
+        for (mine, theirs) in [
+            (&mut self.hosts, other.hosts),
+            (&mut self.paths, other.paths),
+            (&mut self.html, other.html),
+            (&mut self.titles, other.titles),
+        ] {
+            for m in theirs {
+                if !mine.contains(&m) {
+                    mine.push(m);
+                }
+            }
+        }
+    }
+}
+
+impl Marks {
+    /// Adds another file's marks to these.
+    pub fn add(&mut self, other: Marks) {
+        self.captcha.add(other.captcha);
+        self.signin.add(other.signin);
+        self.consent.add(other.consent);
+    }
+
+    /// Each kind of page with its marks, one line each, for a person to read; empty kinds left
+    /// out.
+    pub fn summary(&self) -> Vec<String> {
+        let kinds = [
+            ("captcha", &self.captcha),
+            ("sign-in", &self.signin),
+            ("consent", &self.consent),
+        ];
+        kinds
+            .into_iter()
+            .filter_map(|(kind, m)| {
+                let parts: Vec<String> = [
+                    ("hosts", &m.hosts),
+                    ("paths", &m.paths),
+                    ("html", &m.html),
+                    ("titles", &m.titles),
+                ]
+                .into_iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(key, v)| format!("{key} {v:?}"))
+                .collect();
+                (!parts.is_empty()).then(|| format!("{kind}: {}", parts.join(", ")))
+            })
+            .collect()
+    }
+
+    /// An empty mark matches every page: refused.
+    pub fn check_marks(&self) -> anyhow::Result<()> {
+        for m in [&self.captcha, &self.signin, &self.consent] {
+            if [&m.hosts, &m.paths, &m.html, &m.titles]
+                .iter()
+                .any(|v| v.iter().any(|s| s.trim().is_empty()))
+            {
+                anyhow::bail!("`challenges` has an empty mark, which would match every page");
+            }
+        }
+        Ok(())
+    }
+
+    /// Every HTML marker, of captchas, sign-ins and consent pages alike.
+    pub fn html(&self) -> Vec<String> {
+        [&self.captcha.html, &self.signin.html, &self.consent.html]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// The paths that mark a page that will never show the content: no need to wait for it.
+    /// Matched as [`at_path`] does.
+    pub fn stops(&self) -> Vec<String> {
+        [&self.captcha.paths, &self.signin.paths]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// Whether a look at a tab ([`Peek::Check`](crate::browser::Peek): the HTML markers it
+    /// holds in place of its HTML) needs the user only because of a captcha's HTML marker. Only
+    /// the whole page tells a check from a comment form's widget.
+    pub fn by_captcha_html(&self, look: &Page) -> bool {
+        let bare = Page {
+            html: String::new(),
+            ..look.clone()
+        };
+        self.captcha
+            .html
+            .iter()
+            .any(|m| look.html.contains(m.as_str()))
+            && self.needs_user(look)
+            && !self.needs_user(&bare)
+    }
+
+    /// Whether `page` is one the user can answer in their browser: a captcha, a sign-in or a
+    /// consent page.
+    pub fn needs_user(&self, page: &Page) -> bool {
+        self.check(page, false)
+            .err()
+            .is_some_and(|e| e.page().is_some())
+    }
+
+    /// Turns a page that is not the content asked for into the [`Refusal`] that says so.
+    /// `has_content` tells a page that merely mentions a captcha (an article about them, a
+    /// search result) from one that is nothing else.
+    pub fn check(&self, page: &Page, has_content: bool) -> Result<(), Refusal> {
+        let site = page.host().trim_start_matches("www.").to_owned();
+        let url = page.url.to_string();
+        if self.consent.host(page) {
+            return Err(Refusal::Consent { site, url });
+        }
+        if self.signin.host(page) {
+            return Err(Refusal::SignIn { site, url });
+        }
+        if has_content {
+            return Ok(());
+        }
+        let path = page.url.path().to_ascii_lowercase();
+        let title = page.title.to_lowercase();
+        if self.signin.path(&path) || self.signin.body(page, &title) {
+            return Err(Refusal::SignIn { site, url });
+        }
+        if self.captcha.path(&path) {
+            return Err(Refusal::Challenge { site, url });
+        }
+        if page.status == 429 {
+            return Err(Refusal::RateLimited { site });
+        }
+        if self.captcha.captcha(page, &title) || self.captcha.host(page) {
+            return Err(Refusal::Challenge { site, url });
+        }
+        if self.consent.path(&path) || self.consent.body(page, &title) {
+            return Err(Refusal::Consent { site, url });
+        }
+        if matches!(page.status, 401 | 403) {
+            return Err(Refusal::Denied {
+                site,
+                status: page.status,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Whether `path` holds the segments of the mark `mark` in a row, case aside: `/sorry/` matches
+/// `/sorry/index`, `/login` matches `/en/login` but not `/docs/login-flow`.
+pub fn at_path(mark: &str, path: &str) -> bool {
+    let want: Vec<String> = segments(mark).collect();
+    let have: Vec<String> = segments(path).collect();
+    !want.is_empty() && have.windows(want.len()).any(|w| w == want)
+}
+
+/// Whether `path` starts with the segments of `allowed`, exactly as written: `/search` allows
+/// `/search` and `/search/x`, not `/amp/s/x/search`, `/Search` or `/%73earch`. An allowlist
+/// fails closed on any spelling it doesn't list.
+pub fn under_path(allowed: &str, path: &str) -> bool {
+    let want: Vec<&str> = allowed.split('/').filter(|s| !s.is_empty()).collect();
+    let mut have = path.split('/').filter(|s| !s.is_empty());
+    !want.is_empty() && want.iter().all(|w| have.next() == Some(*w))
+}
+
+/// `path` with its percent-encoded unreserved characters (letters, digits, `-._~`) decoded, as
+/// a server reads them: `/%67oto` is `/goto`. A denylist matches this.
+pub fn decode_unreserved(path: &str) -> String {
+    let b = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && let (Some(Some(h)), Some(Some(l))) =
+                (b.get(i + 1).map(|c| hex(*c)), b.get(i + 2).map(|c| hex(*c)))
+            && let c = (h * 16 + l) as u8 as char
+            && (c.is_ascii_alphanumeric() || "-._~".contains(c))
+        {
+            out.push(c);
+            i += 3;
+        } else {
+            out.push(path[i..].chars().next().unwrap_or_default());
+            i += path[i..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    out
+}
+
+fn segments(path: &str) -> impl Iterator<Item = String> + '_ {
+    path.split('/')
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+}
+
+/// [`at_path`] in JavaScript, for the probes that run in a page: `atPath(stops, path)`.
+pub const AT_PATH_JS: &str = "((stops, path) => { \
+    const segs = p => p.toLowerCase().split('/').filter(Boolean); const have = segs(path); \
+    return stops.some(m => { const want = segs(m); \
+    return want.length > 0 && have.some((_, i) => want.every((w, j) => have[i + j] === w)); }); })";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_quotes_a_long_path_cut_and_the_origin_whole() {
+        let host = format!("{}.example", "a".repeat(240));
+        let url = format!("https://{host}/{}?q=secret", "p".repeat(2_000_000));
+        let refusal = Refusal::Challenge {
+            site: "s".into(),
+            url,
+        };
+        let text = refusal.to_string();
+        assert!(text.contains(&format!("https://{host}/")), "{text:.400}");
+        assert!(
+            text.contains(&format!("{}…", "p".repeat(PATH_MAX - 1))),
+            "{text:.400}"
+        );
+        assert!(
+            text.chars().count() < 1000 && !text.contains("secret"),
+            "{text:.400}"
+        );
+        // A short URL comes back as it was, less its query.
+        assert_eq!(short("https://e.example/a/b?q=1"), "https://e.example/a/b");
+        assert_eq!(short("https://e.example:8443"), "https://e.example:8443/");
+        // A user name or password never, however long a page makes them.
+        let userinfo = format!(
+            "https://{}:secret@shop.example/sorry?x=1",
+            "u%2F".repeat(100_000)
+        );
+        assert_eq!(short(&userinfo), "https://shop.example/sorry");
+        assert_eq!(
+            short(&format!("data:{}", "x".repeat(500))).chars().count(),
+            PATH_MAX + 1
+        );
+    }
+
+    #[test]
+    fn allowed_paths_match_as_written() {
+        assert!(under_path("/search", "/search"));
+        assert!(under_path("/search", "/search/x"));
+        assert!(!under_path("/search", "/amp/s/www.example.com/search"));
+        assert!(!under_path("/search", "/%73earch"));
+        assert!(!under_path("/search", "/searching"));
+        assert!(!under_path("/", "/search"));
+        assert_eq!(decode_unreserved("/%67oto/%2F%C3%A9"), "/goto/%2F%C3%A9");
+        assert_eq!(decode_unreserved("/%7e%2"), "/~%2");
+    }
+
+    #[test]
+    fn path_marks_match_whole_segments() {
+        assert!(at_path("/sorry/", "/sorry/index"));
+        assert!(at_path("/login", "/en/LOGIN"));
+        assert!(at_path(
+            "/gz/account-verification",
+            "/gz/account-verification"
+        ));
+        assert!(!at_path("/login", "/docs/login-flow"));
+        assert!(!at_path(
+            "/gz/account-verification",
+            "/gz/other/account-verification"
+        ));
+        assert!(!at_path("/", "/anything"));
+    }
+
+    fn page(url: &str, html: &str) -> Page {
+        Page::from_html(url, html)
+    }
+
+    /// The built-in catalog's marks.
+    fn check(page: &Page, has_content: bool) -> Result<(), Refusal> {
+        crate::sites::Sites::built_in()
+            .unwrap()
+            .marks()
+            .check(page, has_content)
+    }
+
+    #[test]
+    fn tells_refusals_apart() {
+        let sorry = page("https://www.google.com/sorry/index?continue=x", "");
+        assert!(matches!(
+            check(&sorry, false),
+            Err(Refusal::Challenge { .. })
+        ));
+        let consent = page("https://consent.google.com/m?continue=x", "");
+        assert!(matches!(
+            check(&consent, false),
+            Err(Refusal::Consent { .. })
+        ));
+        let ml = page(
+            "https://www.mercadolivre.com.br/gz/account-verification?go=x",
+            "",
+        );
+        assert!(matches!(check(&ml, false), Err(Refusal::SignIn { .. })));
+        let cf = page("https://shop.test/", "<div class=\"cf-turnstile\"></div>");
+        let ddg = page(
+            "https://html.duckduckgo.com/html/?q=x",
+            "<form id=\"challenge-form\" action=\"//duckduckgo.com/anomaly.js?sv=html\">",
+        );
+        assert!(matches!(check(&ddg, false), Err(Refusal::Challenge { .. })));
+        assert!(matches!(check(&cf, false), Err(Refusal::Challenge { .. })));
+        let mut fastly = page("https://pypi.org/search/?q=x", "");
+        fastly.title = "Client Challenge".into();
+        assert!(matches!(
+            check(&fastly, false),
+            Err(Refusal::Challenge { .. })
+        ));
+        let mut limited = page("https://shop.test/", "");
+        limited.status = 429;
+        assert_eq!(
+            check(&limited, false),
+            Err(Refusal::RateLimited {
+                site: "shop.test".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_page_with_its_content_is_not_a_challenge() {
+        let article = page("https://blog.test/captchas", "<p>about g-recaptcha</p>");
+        assert_eq!(check(&article, true), Ok(()));
+        assert!(check(&article, false).is_err());
+        // A short article with a comment form's reCAPTCHA.
+        let text =
+            "A short post about baking bread at home, with flour, water, salt and time. ".repeat(4);
+        let html = format!(
+            "<main><article><h1>Bread</h1><p>{text}</p></article><form><div class=\"g-recaptcha\"></div></form></main>"
+        );
+        assert_eq!(
+            check(&page("https://blog.test/bread", &html), false),
+            Ok(())
+        );
+        // The same widget outside a form, or with no article around it, is a check.
+        let bare = format!("<main><p>{text}</p><div class=\"g-recaptcha\"></div></main>");
+        assert!(check(&page("https://blog.test/bread", &bare), false).is_err());
+        let form_only = "<main><form><div class=\"g-recaptcha\"></div></form></main>";
+        assert!(check(&page("https://blog.test/bread", form_only), false).is_err());
+        // Nested `main` and `article` count their text once: half the post is too short.
+        let half = text.split_inclusive(". ").take(2).collect::<String>();
+        let nested = format!(
+            "<main><article><p>{half}</p></article><form><div class=\"g-recaptcha\"></div></form></main>"
+        );
+        assert!(check(&page("https://blog.test/bread", &nested), false).is_err());
+        // A Turnstile comment form: its loader script in the head is no check either.
+        let turnstile = format!(
+            "<html><head><script src=\"https://challenges.cloudflare.com/turnstile/v0/api.js\"></script></head>             <body><article><p>{text}</p><form><div class=\"cf-turnstile\"></div></form></article></body></html>"
+        );
+        assert_eq!(
+            check(&page("https://blog.test/bread", &turnstile), false),
+            Ok(())
+        );
+    }
+}
