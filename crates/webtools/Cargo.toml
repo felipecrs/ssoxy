@@ -48,6 +48,8 @@ regex = "1.13.2"
 jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
 # Plan ids the user's confirmation is bound to.
 getrandom = "0.4.3"
+# The Public Suffix List, compiled in: `session` never names one (`*.com.br`).
+psl = "2.1.271"
 # Accents off for `{query:ascii-slug}`.
 unicode-normalization = "0.1.26"
 # A private folder for the fallback profile.

@@ -19,7 +19,7 @@ url = "2.5.9"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # A private, uniquely named throwaway profile for the policy check.
 tempfile = "3.27.0"
-# `mux`: the async client that carries many commands over one connection (ssoxy-web).
+# `mux`: the async client that carries many commands over one connection (ssoxy-webtools).
 tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros"], optional = true }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"], optional = true }

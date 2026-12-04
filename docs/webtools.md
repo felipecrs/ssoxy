@@ -39,7 +39,8 @@ else the first of Chrome, Edge, Brave, Chromium and Vivaldi that is installed. A
 There are two, and by default (`--devtools auto`) ssoxy picks one per site:
 
 - **ssoxy's own profile** of your browser, started without a window on the first request and
-  closed after five idle minutes. Nothing shows on screen. It is an automated browser and ssoxy
+  closed after five idle minutes. It is ssoxy-webtools' alone (`ssoxy/profiles/<browser>-webtools`
+  in your local app data folder), apart from the one `ssoxy-devtools` uses. Nothing shows on screen. It is an automated browser and ssoxy
   does not hide that, so some sites (Google, DuckDuckGo) answer it with a captcha.
 - **Your running browser**, your everyday profile, in background tabs that close once read.
   Sites work here as they do for you. Two ways in, tried in this order:
@@ -54,19 +55,24 @@ page, or fails, the same page loads in your browser, and ssoxy remembers it (in
 such a site then fails in your browser or is turned away there, ssoxy's profile gets a try too.
 
 Only the sites in the catalog load with your session, in your browser or with your cookies copied
-into ssoxy's profile: each site's own host, or the hosts its `session` key lists. Any other page
-loads in a private browser context with no cookies, like a private window, so a page an agent
-picks can't read what you see signed in. With `--devtools running` that private context is in
-your browser.
+into ssoxy's profile: each site's own host, or the hosts its `session` key lists, and on those
+only the paths its `session_paths` key lists when it has one (Google's, Bing's and Google
+Shopping's `/search`). Any other page loads in a private browser context with no cookies, like a
+private window, so a page an agent picks can't read what you see signed in. With
+`--devtools running`, and for a site marked `"browser": "user"`, that private context is in your
+browser when ssoxy reaches it over DevTools; otherwise it is in ssoxy's own, and the answer says
+so.
 
 A site's own redirect links, such as Google's `/goto` results and Bing's `/ck/a`, could forward
 to any site, so they never load with your session: ssoxy goes straight to the target when the
 link carries it, and otherwise loads the link in a private context and lets the redirect follow
 there. Any other redirect or script navigation that leaves the site's hosts is stopped before
 the request goes out, and the target loads in a private context. The extension can't stop that
-in time: your browser follows a redirect before the extension sees it, so the target of a
-server-side redirect the site's definition doesn't list gets one request with your cookies for
-it. ssoxy then closes that tab unread and loads the page in a private context.
+in time: your browser follows a redirect before the extension sees it. It watches the tab from
+the moment it opens and closes it unread as soon as it leaves the site's hosts, but by then the
+target of a redirect the site's definition doesn't list got the page request with your cookies
+for it, and possibly the first requests of its page. ssoxy then loads the page in a private
+context.
 
 To let more hosts use your session, list them in ssoxy's config file:
 
@@ -109,7 +115,7 @@ profile in by hand instead:
 ssoxy-webtools login https://www.mercadolivre.com.br
 ```
 
-It opens the profile in a window. Sign in, then close the window.
+It opens ssoxy-webtools' own profile in a window. Sign in, then close the window.
 
 ## When a site says no
 
@@ -123,10 +129,12 @@ When the page needs you (a captcha, a sign-in or a consent page), ssoxy also tel
 site: a line on stderr and a desktop notification (`--notify never` turns those off).
 
 When that page showed in your own browser and your MCP host can ask you questions (form
-elicitation), the tool call waits for you, in this order:
+elicitation), the tool call waits for you, and tells the host every ten seconds that it is still
+waiting when the host asked for progress. In this order:
 
 1. ssoxy keeps the tab open and brings it to the front. Through the extension, a tab is kept
-   only when its page is at a captcha or sign-in path, and the extension closes it after six
+   only when its page is at a captcha or sign-in path. It stays open while you go through pages
+   the extension can't see, such as another site's sign-in, and the extension closes it after six
    minutes in any case.
 2. Your MCP host asks you to answer the page in that tab. Decline, and the tool call ends there.
 3. ssoxy checks the same tab every two seconds, without reloading it.
@@ -206,9 +214,10 @@ Your sites go in the `sites` folder next to [ssoxy's config file](../README.md#c
 [built-in sites](../crates/webtools/sites/), which are the best examples. A definition with the
 `id` of a built-in one replaces it.
 
-To add a definition someone shared, give its path or https URL. ssoxy checks it, shows which
-hosts will load with your signed-in session and, for a file with actions, which hosts those
-actions act on, and asks before saving it in the folder (`--yes`
+To add a definition someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
+it, shows which hosts will load with your signed-in session, which hosts its actions act on
+when it has any, and the marks it adds for [pages that need you](#pages-that-need-you), and
+asks before saving it in the folder (`--yes`
 skips the question; without a terminal to ask in, it's required):
 
 ```sh
@@ -253,12 +262,13 @@ A site file looks like this:
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). |
 | `wait` | A CSS selector that matches once results are on the page. |
 | `scroll` | Screens to scroll first, for pages that load more as they scroll. |
-| `items` | Each result: a CSS selector, `{ "schema": "Product" }` for schema.org items, or `{ "state": "window.__NEXT_DATA__.props.items" }` for the page's own app state. |
+| `items` | Each result: a CSS selector, or `{ "schema": "Product" }` for schema.org items. |
 | `fields` | How to read each field of a result (below). |
 | `page` | Fields of the whole page, such as the store a cashback page is about. |
 | `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |
-| `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains). Default: the `url`'s host. |
-| `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), matched as whole segments. A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
+| `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), never a public suffix such as `*.com.br`. Default: the `url`'s host. |
+| `session_paths` | The only paths on those hosts that load with your session (`["/search"]`), matched from the start as whole segments, exactly as written. Any other path loads without it. Default: every path. |
+| `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
 | `currency`, `decimal` | For a `shop`: its prices' currency (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
 | `default` | `false` to search it only when named. |
@@ -286,8 +296,7 @@ value wins.
 | `strip_query` | For URLs: drop the query, such as tracking parameters. |
 
 ssoxy checks the file when it starts: an unknown key, a bad selector (also inside a template's
-braces), a bad regular expression or a state path that isn't a plain path is an error that names
-the site. A state path is only ever a path, never code run in the page.
+braces), a bad regular expression or an empty mark is an error that names the site.
 
 ### Pages that need you
 
@@ -306,8 +315,10 @@ and a site's file can add its own next to its `sites`:
 ```
 
 Each of `captcha`, `signin` and `consent` takes `hosts` (the host starts with one), `paths` (the
-path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the page's HTML contains one) and `titles` (its title, in lowercase,
-contains one).
+path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the
+page's HTML contains one) and `titles` (its title, in lowercase, contains one). A captcha's
+`html` mark inside a form doesn't count on a page whose main or article content stands on its
+own, such as an article with a reCAPTCHA on its comment form.
 
 With no definition at all, `search_site` still works on any site that publishes an OpenSearch
 description (its home page links one), and `fetch` reads schema.org products from any page.

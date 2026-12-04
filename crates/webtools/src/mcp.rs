@@ -6,9 +6,13 @@ use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::sites::Kind;
 use crate::tools::actions::Acting;
-use crate::tools::{ASK, Ask, Cashback, Fetched, Searched, Shopped, SiteSearched, Sort, Web};
+use crate::tools::{
+    ASK, Ask, Cashback, Fetched, PROGRESS, Progress, Searched, Shopped, SiteSearched, Sort, Web,
+};
 use rmcp::handler::server::wrapper::{Json, Parameters};
-use rmcp::model::{ElicitRequestParams, ElicitationAction, ElicitationSchema};
+use rmcp::model::{
+    ElicitRequestParams, ElicitationAction, ElicitationSchema, ProgressNotificationParam,
+};
 use rmcp::service::{ElicitationMode, RequestContext};
 use rmcp::{Peer, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
@@ -140,7 +144,8 @@ impl Ask for Host {
 }
 
 /// Runs `call` for the request `cx`: it may ask the user through the host when the host can
-/// (form elicitation), and it stops when the host cancels the request.
+/// (form elicitation), reports its waits when the host sent a progress token, and it stops when
+/// the host cancels the request.
 async fn run<T>(
     cx: RequestContext<RoleServer>,
     call: impl Future<Output = anyhow::Result<T>>,
@@ -150,6 +155,22 @@ async fn run<T>(
         tokio::select! {
             got = call => got,
             () = cancelled.cancelled() => Err(anyhow::anyhow!("cancelled")),
+        }
+    };
+    let progress = cx.meta.get_progress_token().map(|token| {
+        let peer = cx.peer.clone();
+        Arc::new(move |done: u64, total: u64, what: &str| {
+            let param = ProgressNotificationParam::new(token.clone(), done as f64)
+                .with_total(total as f64)
+                .with_message(what);
+            let peer = peer.clone();
+            tokio::spawn(async move { peer.notify_progress(param).await });
+        }) as Progress
+    });
+    let call = async {
+        match progress {
+            Some(p) => PROGRESS.scope(p, call).await,
+            None => call.await,
         }
     };
     let can_ask = cx

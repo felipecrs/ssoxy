@@ -7,6 +7,8 @@
       "id": "google",
       "name": "Google",
       "kind": "search",
+      // Only its results pages get the session: any other path could forward it elsewhere.
+      "session_paths": ["/search"],
       "url": "https://www.google.com/search?q={query}",
       "paging": { "param": "start" },
       "wait": "#rso h3, #botstuff",

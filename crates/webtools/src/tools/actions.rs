@@ -287,8 +287,8 @@ impl<B: Acts> Web<B> {
             matches!(halt, Some(Halt::Challenge | Halt::SignIn | Halt::Wall(_)))
         };
         // Looks at the tab as the action does, with the whole page, without reloading it.
-        let wait = async {
-            let deadline = self.ask_user(held, &what).await?;
+        let deadline = tokio::time::Instant::now() + super::ANSWER_WITHIN;
+        let watch = async {
             while tokio::time::Instant::now() + super::POLL < deadline {
                 tokio::time::sleep(super::POLL).await;
                 // A read that fails is a navigation in flight, as the user answers: look again.
@@ -300,6 +300,8 @@ impl<B: Acts> Web<B> {
             }
             Err(super::late())
         };
+        let waiting = format!("Waiting for the user: {what}");
+        let wait = self.wait_for_user(held, &what, &waiting, deadline, watch);
         let waited = tokio::select! {
             w = wait => w,
             () = stop.wait() => Err(Some("The run was cancelled.".into())),
@@ -936,6 +938,34 @@ pub(crate) mod tests {
             *w.browser.1.lock().unwrap(),
             ["www.gog.com", "store.epicgames.com"]
         );
+    }
+
+    #[tokio::test]
+    async fn session_paths_of_a_search_dont_reach_an_action() {
+        // The user's search on Méliuz's host gives the session only to its results pages.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("meliuz-search.jsonc"),
+            r#"{"sites": [{"id": "meliuz_search", "name": "Méliuz search", "kind": "site",
+                "url": "https://www.meliuz.com.br/busca?q={query}", "items": "a",
+                "session_paths": ["/busca"]}]}"#,
+        )
+        .unwrap();
+        let mut w = web("meliuz-magazine-luiza.html", Mode::Auto);
+        w.sites = Sites::load(dir.path()).unwrap();
+        // The action's list, on another path of that host, still loads with the session.
+        let got = w
+            .list_actions("meliuz", None, &store("cupom-magazine-luiza"))
+            .await
+            .unwrap();
+        assert_eq!(got.actions[0].items.as_ref().unwrap()[0].state, "open");
+        assert!(w.browser.1.lock().unwrap().is_empty());
+        // The same page through `fetch` does not.
+        let u = Url::parse("https://www.meliuz.com.br/desconto/cupom-magazine-luiza").unwrap();
+        let _ = w
+            .visit(&u, Load::default(), Backend::Auto, |_| ((), true))
+            .await;
+        assert_eq!(*w.browser.1.lock().unwrap(), ["www.meliuz.com.br"]);
     }
 
     #[tokio::test]

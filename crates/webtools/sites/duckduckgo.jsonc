@@ -6,6 +6,8 @@
       "id": "duckduckgo",
       "name": "DuckDuckGo",
       "kind": "search",
+      // Only its results pages get the session: any other path could forward it elsewhere.
+      "session_paths": ["/html"],
       // The HTML-only version: every result in the first page load.
       "url": "https://html.duckduckgo.com/html/?q={query}",
       "paging": { "param": "s" },
