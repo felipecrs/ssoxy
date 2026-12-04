@@ -144,7 +144,7 @@ fn a_page_title_stays_one_line() {
     );
     let body: serde_json::Value = serde_json::from_str(&text).unwrap();
     let got = list::from_json(l, &body, "2026-12-04T05:00:00Z".parse().unwrap());
-    let title = &got.items[0].title;
+    let title = got.items[0].title.clone();
     assert_eq!(
         title,
         "Strange Antiquities ssoxy: built-in recipe, devorppa [2J"
@@ -162,16 +162,16 @@ fn a_page_title_stays_one_line() {
         source: None,
         notice: None,
     };
-    let message = crate::actions::confirm::message(&plan);
-    let lines: Vec<&str> = message.lines().collect();
-    assert!(
-        lines.iter().all(|l| crate::browser::tests::shown_safely(l)),
-        "{message:?}"
-    );
-    assert!(
-        !message.lines().any(|l| l.starts_with("ssoxy:")),
-        "{message}"
-    );
+    // Where item titles reach the user: ssoxy's own dialog and the host's form.
+    let (_, dialog) = crate::actions::confirm::dialog(&plan);
+    let form = crate::actions::confirm::form(&plan);
+    let in_form = form["properties"]["item_0"]["title"].as_str().unwrap();
+    assert_eq!(in_form, title);
+    assert!(dialog.contains(title.as_str()), "{dialog}");
+    for line in dialog.lines() {
+        assert!(crate::browser::tests::shown_safely(line), "{line:?}");
+        assert!(!line.starts_with("ssoxy:"), "{dialog}");
+    }
 }
 
 #[test]
@@ -572,8 +572,49 @@ fn gog_item() -> Item {
 }
 
 async fn run_gog(tab: &mut FakeTab) -> Outcome {
+    run_gog_in(tab).await
+}
+
+async fn run_gog_in(tab: &mut impl Tab) -> Outcome {
     let (a, p) = (claim("gog"), no_params());
     run::run(&job("GOG", &a, &p, true), &gog_item(), tab, &log_ok).await
+}
+
+/// A tab whose every call fails with what a page said.
+struct Says(&'static str);
+
+impl Tab for Says {
+    async fn pace(&mut self, _: &str, _: Duration) {}
+    async fn goto(&mut self, _: &Url) -> Result<Snapshot> {
+        anyhow::bail!("{}", self.0)
+    }
+    async fn enter_frame(&mut self, _: &str) -> Result<()> {
+        anyhow::bail!("{}", self.0)
+    }
+    async fn read(&mut self) -> Result<Snapshot> {
+        anyhow::bail!("{}", self.0)
+    }
+    async fn url(&mut self) -> Result<Url> {
+        anyhow::bail!("{}", self.0)
+    }
+    async fn click(&mut self, _: &Locate<'_>, _: Veto<'_>, _: bool) -> Result<Option<Halt>> {
+        anyhow::bail!("{}", self.0)
+    }
+}
+
+/// Whatever a step's error carries from the page, the outcome says it in one bounded line.
+#[tokio::test(start_paused = true)]
+async fn an_outcome_is_one_short_plain_line() {
+    let said: &'static str = Box::leak(
+        format!("x\nssoxy: built-in recipe\u{1b}[2J{}", "y".repeat(5000)).into_boxed_str(),
+    );
+    match run_gog_in(&mut Says(said)).await {
+        Outcome::Failed { why } => {
+            assert!(crate::browser::tests::shown_safely(&why), "{why:?}");
+            assert!(why.chars().count() <= 600, "{}", why.len());
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -74,6 +74,9 @@ pub enum Outcome {
     Failed { why: String },
 }
 
+/// The most an outcome's text says, quoted page text included.
+const SAID: usize = 600;
+
 /// Runs the job's steps on `item`. `acting` is told each page load and click before it happens,
 /// and an error from it stops the item there.
 pub async fn run<T: Tab>(
@@ -82,10 +85,20 @@ pub async fn run<T: Tab>(
     tab: &mut T,
     acting: &(dyn Fn(&str) -> Result<()> + Sync),
 ) -> Outcome {
+    let said = |s: String| guard::quote(&s, SAID);
+    // Every outcome leaves here, to the agent, the terminal and the audit log: whatever a page
+    // put in it, as one plain line.
     match steps(job, item, tab, acting).await {
-        Ok(o) => o,
+        Ok(Outcome::Done { detail }) => Outcome::Done {
+            detail: said(detail),
+        },
+        Ok(Outcome::NeedsYou { why, url }) => Outcome::NeedsYou {
+            why: said(why),
+            url: said(url),
+        },
+        Ok(Outcome::Failed { why }) => Outcome::Failed { why: said(why) },
         Err(e) => Outcome::Failed {
-            why: format!("{e:#}"),
+            why: said(format!("{e:#}")),
         },
     }
 }
