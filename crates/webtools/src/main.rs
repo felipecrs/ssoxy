@@ -6,13 +6,14 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use rmcp::ServiceExt;
 use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind};
 use ssoxy_core::notify::Notify;
-use ssoxy_core::settings::{Config, Paths};
+use ssoxy_core::settings::{Config, Method, Paths};
 use ssoxy_webtools::browser::{Browser, Mode};
 use ssoxy_webtools::markdown::Extract;
 use ssoxy_webtools::mcp::Server;
 use ssoxy_webtools::memory::Memory;
 use ssoxy_webtools::sites::Sites;
 use ssoxy_webtools::tools::{Sort, Web};
+use std::sync::Arc;
 use url::Url;
 
 #[derive(Parser, Debug)]
@@ -219,13 +220,21 @@ async fn async_dispatch(command: Command) -> Result<u8> {
 fn web(b: &BrowserArgs) -> Result<Web<Browser>> {
     ssoxy_core::notify::init(b.notify);
     let paths = Paths::get()?;
-    Ok(Web::new(
+    let web = Web::new(
         Browser::new(pick(b.browser)?),
         b.devtools,
         // The user's own sites: `webtools.jsonc` next to ssoxy's config file.
         Sites::load(Some(&paths.config.with_file_name("webtools.jsonc")))?,
         Memory::load(paths.data.join("webtools").join("browsers.json")),
-    ))
+    );
+    // With the extension method, ssoxy's profile can take the user's session on a site that
+    // shows it a sign-in wall, without asking them anything. The other methods either ask (a
+    // DevTools approval) or read the browser's cookie store, which only `ssoxy-cookies` links.
+    let method = Config::load(&paths.config)?.method.map(|m| m.0);
+    Ok(match method {
+        Some(Method::Extension) => web.with_cookies(Arc::new(ssoxy_extension::ExtensionSource)),
+        _ => web,
+    })
 }
 
 fn print(out: &Out, value: &impl serde::Serialize, markdown: String) -> Result<u8> {

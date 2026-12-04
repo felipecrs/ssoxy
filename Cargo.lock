@@ -3522,6 +3522,7 @@ dependencies = [
  "ssoxy-cdp",
  "ssoxy-core",
  "ssoxy-devtools",
+ "ssoxy-extension",
  "tokio",
  "url",
 ]

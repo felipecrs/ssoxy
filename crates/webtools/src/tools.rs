@@ -9,6 +9,7 @@ use crate::sites::{self, Backend, Item, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use serde::Serialize;
+use ssoxy_core::cookie::CookieSource;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -39,6 +40,10 @@ pub struct Web<B> {
     sites: Sites,
     /// The sites that needed the user's browser.
     memory: Memory,
+    /// Where the user's own cookies come from, to sign ssoxy's profile in to a site.
+    cookies: Option<Arc<dyn CookieSource>>,
+    /// Sites whose cookies were copied this run.
+    seeded: Mutex<std::collections::HashSet<String>>,
     pages: Mutex<Pages>,
     /// Each site's search URL template, from its OpenSearch description, by host.
     searches: Mutex<HashMap<String, String>>,
@@ -145,10 +150,19 @@ impl<B: Browse> Web<B> {
             mode,
             sites,
             memory,
+            cookies: None,
+            seeded: Mutex::default(),
             pages: Mutex::default(),
             searches: Mutex::default(),
             http,
         }
+    }
+
+    /// Signs ssoxy's own profile in to a site that shows it a sign-in wall, with the user's
+    /// cookies from `source` (the extension method: their running browser, with no prompt).
+    pub fn with_cookies(mut self, source: Arc<dyn CookieSource>) -> Self {
+        self.cookies = Some(source);
+        self
     }
 
     /// Searches with `engine`, or with each default engine in turn until one answers.
@@ -229,7 +243,8 @@ impl<B: Browse> Web<B> {
     ) -> Result<(T, Page)> {
         let host = url.host_str().unwrap_or_default();
         let mut refused = None;
-        for via in self.plan(host, backend) {
+        let mut plan: std::collections::VecDeque<Via> = self.plan(host, backend).into();
+        while let Some(via) = plan.pop_front() {
             if via == Via::User
                 && let Some(why) = self.browser.unreachable()
             {
@@ -257,7 +272,15 @@ impl<B: Browse> Web<B> {
                     }
                     return Ok((got, page));
                 }
-                Err(e) if via == Via::Dedicated && switches(&e) => refused = Some(e),
+                Err(e) if via == Via::Dedicated && switches(&e) => {
+                    // A sign-in wall: once, the user's session from their own browser, then
+                    // ssoxy's profile again.
+                    let wall = matches!(e, Refusal::SignIn { .. } | Refusal::Denied { .. });
+                    if wall && self.seed(url).await {
+                        plan.push_front(Via::Dedicated);
+                    }
+                    refused = Some(e);
+                }
                 Err(e) => return Err(e.into()),
             }
         }
@@ -272,6 +295,22 @@ impl<B: Browse> Web<B> {
             ),
             _ => e.into(),
         })
+    }
+
+    /// Copies the user's cookies for `url` into ssoxy's profile, from their running browser
+    /// through the cookie method they set up, once per site and run. Whether it copied any.
+    async fn seed(&self, url: &Url) -> bool {
+        let Some(source) = self.cookies.clone() else {
+            return false;
+        };
+        if !lock(&self.seeded).insert(url.host_str().unwrap_or_default().to_owned()) {
+            return false;
+        }
+        let target = url.clone();
+        let Ok(Ok(found)) = tokio::task::spawn_blocking(move || source.load(&target)).await else {
+            return false;
+        };
+        !found.cookies.is_empty() && self.browser.seed(found.cookies).await.is_ok()
     }
 
     /// The browsers to try for `host`, in order.
@@ -755,6 +794,10 @@ mod tests {
         theirs: HashMap<&'static str, Page>,
         /// Why the user's browser cannot be reached; reachable when `None`.
         unreachable: Option<String>,
+        /// What ssoxy's profile shows once the user's cookies are in it.
+        seeded: HashMap<&'static str, Page>,
+        /// How many cookies were copied into ssoxy's profile.
+        cookies: Mutex<usize>,
         loads: Mutex<Vec<(String, Via)>>,
     }
 
@@ -762,9 +805,11 @@ mod tests {
         async fn open(&self, url: &Url, load: Load) -> Result<Page> {
             let host = url.host_str().unwrap_or_default();
             lock(&self.loads).push((host.to_owned(), load.via));
-            let theirs = (load.via == Via::User)
-                .then(|| self.theirs.get(host))
-                .flatten();
+            let theirs = match load.via {
+                Via::User => self.theirs.get(host),
+                Via::Dedicated if *lock(&self.cookies) > 0 => self.seeded.get(host),
+                Via::Dedicated => None,
+            };
             let mut page = theirs
                 .or(self.pages.get(host))
                 .cloned()
@@ -777,6 +822,32 @@ mod tests {
 
         fn unreachable(&self) -> Option<String> {
             self.unreachable.clone()
+        }
+
+        async fn seed(&self, cookies: Vec<ssoxy_core::cookie::Cookie>) -> Result<()> {
+            *lock(&self.cookies) += cookies.len();
+            Ok(())
+        }
+    }
+
+    /// The user's session, as the extension method would read it from their browser.
+    struct Session;
+
+    impl CookieSource for Session {
+        fn load(&self, target: &Url) -> Result<ssoxy_core::cookie::Found> {
+            Ok(ssoxy_core::cookie::Found {
+                profile: "Default".into(),
+                cookies: vec![ssoxy_core::cookie::Cookie {
+                    name: "ssid".into(),
+                    value: "not-a-real-session".into(),
+                    domain: format!(".{}", target.host_str().unwrap()),
+                    path: "/".into(),
+                    secure: true,
+                    http_only: true,
+                    expires: None,
+                    partition_key: None,
+                }],
+            })
         }
     }
 
@@ -901,6 +972,30 @@ mod tests {
         // Remembered: straight to the user's browser.
         w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
         assert_eq!(loads(&w)[2], (host, Via::User));
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_wall_takes_the_users_session_from_their_browser() {
+        let fake = Fake {
+            pages: [("lista.mercadolivre.com.br", signin())].into(),
+            seeded: [(
+                "lista.mercadolivre.com.br",
+                fixture("mercadolivre.html", "about:blank"),
+            )]
+            .into(),
+            unreachable: Some(OFF.into()),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake).with_cookies(Arc::new(Session));
+        let ml = ["mercadolivre".to_owned()];
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        assert_eq!(got.products.len(), 2);
+        assert_eq!(*lock(&w.browser.cookies), 1);
+        let host = "lista.mercadolivre.com.br".to_owned();
+        assert_eq!(
+            loads(&w),
+            [(host.clone(), Via::Dedicated), (host, Via::Dedicated)]
+        );
     }
 
     #[tokio::test]

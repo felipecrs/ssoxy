@@ -18,6 +18,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use ssoxy_cdp::{self as cdp, mux::Mux};
 use ssoxy_core::config::BrowserKind;
+use ssoxy_core::cookie::Cookie;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -83,6 +84,8 @@ pub trait Browse: Send + Sync {
     /// Why the user's browser cannot be reached, if it cannot: not running, or remote debugging
     /// off. Asks nothing of the user.
     fn unreachable(&self) -> Option<String>;
+    /// Adds `cookies`, the user's session on a site, to ssoxy's own profile.
+    fn seed(&self, cookies: Vec<Cookie>) -> impl Future<Output = Result<()>> + Send;
 }
 
 pub struct Browser {
@@ -214,6 +217,46 @@ impl Browse for Browser {
     fn unreachable(&self) -> Option<String> {
         cdp::endpoint(self.kind).err().map(|e| e.to_string())
     }
+
+    async fn seed(&self, cookies: Vec<Cookie>) -> Result<()> {
+        // Partitioned (CHIPS) cookies belong to another top-level site's embeds: left out.
+        let params: Vec<Value> = cookies
+            .iter()
+            .filter(|c| c.partition_key.is_none())
+            .map(cookie_param)
+            .collect();
+        let mux = self.mux(Via::Dedicated).await?;
+        mux.call(
+            "Storage.setCookies",
+            json!({ "cookies": params }),
+            None,
+            COMMAND,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+/// A cookie as CDP's `Network.CookieParam`: a domain cookie (`.example.com`) by its domain, a
+/// host-only one by a URL on its host, as a `domain` would widen it to the subdomains.
+fn cookie_param(c: &Cookie) -> Value {
+    let mut p = json!({
+        "name": c.name,
+        "value": c.value,
+        "path": c.path,
+        "secure": c.secure,
+        "httpOnly": c.http_only,
+    });
+    if c.domain.starts_with('.') {
+        p["domain"] = json!(c.domain);
+    } else {
+        let scheme = if c.secure { "https" } else { "http" };
+        p["url"] = json!(format!("{scheme}://{}{}", c.domain, c.path));
+    }
+    if let Some(e) = c.expires {
+        p["expires"] = json!(e);
+    }
+    p
 }
 
 /// Quits ssoxy's own profile once nothing has used it for [`IDLE`].

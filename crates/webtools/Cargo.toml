@@ -21,6 +21,8 @@ ssoxy-core = { path = "../core" }
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
 # The dedicated profile and its `login`, shared with `ssoxy-devtools --devtools dedicated`.
 ssoxy-devtools = { path = "../devtools" }
+# The user's cookies for a site, from their running browser, to sign the dedicated profile in.
+ssoxy-extension = { path = "../extension" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std"] }
