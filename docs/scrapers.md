@@ -80,8 +80,17 @@ with sync_playwright() as p:
 ssoxy-cookies run https://shop.example.org --browser brave --env 'PROXY={url}' --env 'TOKEN={token}' --env 'CA={ca}' -- mise x uv -- uv run --with playwright --with cryptography scrape.py
 ```
 
-On Linux, Chromium also trusts a CA added to the NSS database in `$HOME/.pki/nssdb` with
-`certutil`, and Google Chrome one named in its `CACertificates` policy.
+## Other ways to trust `{ca}`
+
+| Client | How |
+| --- | --- |
+| Chromium on Linux | add `{ca}` to the NSS database in `$HOME/.pki/nssdb` with `certutil` |
+| Google Chrome | name `{ca}` in its `CACertificates` policy |
+| Firefox | with the `system-cert-store` policy, append `{ca}` to `/etc/ssl/certs/ca-certificates.crt` |
+| Go, OpenSSL-based tools | `SSL_CERT_FILE={ca}`, which replaces the roots: other HTTPS hosts fail |
+
+The first three were tested in Apify's Linux images, in Docker. `SSL_CERT_FILE` was tested in
+[ADR 0016](adr/0016-show-the-sites-own-urls.md).
 
 ## Crawlee
 
@@ -142,8 +151,12 @@ ssoxy-cookies run https://shop.example.org --browser brave --env 'SSOXY_PROXY={p
 
 The items land in `storage/datasets/default/`. Tested with Cheerio Scraper from
 [apify/actor-scraper](https://github.com/apify/actor-scraper) after `pnpm install` and a build of
-`packages/scraper-tools`. A browser actor also needs the Chromium flag above, in its
-`launcherOptions` or launch arguments if its input has them.
+`packages/scraper-tools`. Web, Playwright, Puppeteer and Camoufox Scraper live in the same
+repository, and [RAG Web Browser](https://github.com/apify/actor-rag-web-browser) in its own; a
+browser actor also needs the Chromium flag above, or Firefox's store from the table above. Only
+Cheerio Scraper was run with `apify run`; Playwright Scraper and RAG Web Browser ran in Docker
+through an earlier prototype (ADR 0018). RAG Web Browser's search mode needs Apify Proxy's paid
+`GOOGLE_SERP` group, so only its URL mode works locally.
 
 Most of Apify's store hides its code, and its terms allow running those actors only on Apify: run
 them there, through [Apify's MCP server](https://github.com/apify/apify-mcp-server). They get no
