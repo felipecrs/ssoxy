@@ -1,0 +1,1824 @@
+//! Sites as data: where a query goes and how to read the answer, in JSONC, so anyone can add a
+//! site without writing Rust. A catalog of one file per site: the built-in ones
+//! (`crates/webtools/sites/`, compiled in), then the user's, in the `sites` folder next to ssoxy's
+//! config file, whose definitions add to them and replace a built-in one with the same `id`.
+//! docs/webtools.md documents the format.
+use crate::browser::{self, Load};
+use crate::dom;
+use crate::page::{Marks, Page};
+use crate::schema;
+use anyhow::{Context, Result, anyhow, bail};
+use dom_query::{Document, Matcher, NodeRef, Selection};
+use regex_automata::meta::{self, Regex};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use url::Url;
+
+/// The sites ssoxy-webtools ships with, by file name, in the order searches try them.
+pub const BUILT_IN: &[(&str, &str)] = &[
+    ("challenges", include_str!("../sites/challenges.jsonc")),
+    ("google", include_str!("../sites/google.jsonc")),
+    ("bing", include_str!("../sites/bing.jsonc")),
+    ("duckduckgo", include_str!("../sites/duckduckgo.jsonc")),
+    ("mercadolivre", include_str!("../sites/mercadolivre.jsonc")),
+    ("amazon", include_str!("../sites/amazon.jsonc")),
+    ("aliexpress", include_str!("../sites/aliexpress.jsonc")),
+    (
+        "google-shopping",
+        include_str!("../sites/google-shopping.jsonc"),
+    ),
+    ("comparemania", include_str!("../sites/comparemania.jsonc")),
+];
+
+/// The largest site file `add` takes: a definition is a few kilobytes.
+pub const MAX_FILE: usize = 256 * 1024;
+
+/// Which tool a site serves.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// A web search engine, for `search`.
+    Search,
+    /// A store, for `search_products`.
+    Shop,
+    /// A cashback comparison site, for `cashback`.
+    Cashback,
+    /// Any other site's own search, for `search_site`.
+    Site,
+}
+
+/// Which browser loads a site's pages (ADR 0017).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    /// ssoxy's own profile while the site answers it, else the user's browser.
+    #[default]
+    Auto,
+    /// Always ssoxy's own profile.
+    Dedicated,
+    /// Always the user's own browser: the site turns automated browsers away.
+    User,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Site {
+    /// What the tools' `engine`, `stores` and `site` arguments call it.
+    pub id: String,
+    /// The name people know it by.
+    pub name: String,
+    pub kind: Kind,
+    /// The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in
+    /// lowercase, joined by dashes; `{query:ascii-slug}` the same without accents.
+    pub url: String,
+    /// The query parameter that turns the page, for results past the first page.
+    #[serde(default)]
+    pub paging: Option<Paging>,
+    /// A CSS selector that matches once the results are in.
+    #[serde(default)]
+    pub wait: Option<String>,
+    /// Screens to scroll down before reading, for pages that load more as they scroll.
+    #[serde(default)]
+    pub scroll: u8,
+    /// Each result: a CSS selector, or `{"schema": "Product"}` for schema.org items.
+    pub items: Items,
+    /// How to read each field of a result. Fields left out take the kind's defaults for
+    /// schema.org items.
+    #[serde(default)]
+    pub fields: BTreeMap<String, Rules>,
+    /// Fields of the whole page, such as the store a cashback page is about.
+    #[serde(default)]
+    pub page: BTreeMap<String, Rules>,
+    #[serde(default)]
+    pub browser: Backend,
+    /// Searched when the agent names no site of this kind.
+    #[serde(default = "yes")]
+    pub default: bool,
+    /// The ISO code of the site's prices, such as `BRL`.
+    #[serde(default)]
+    pub currency: Option<String>,
+    /// The separator before the decimals in its prices, `,` or `.`.
+    #[serde(default)]
+    pub decimal: Option<char>,
+    /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
+    #[serde(default)]
+    pub units: BTreeMap<String, u64>,
+    /// The hosts that may load with the user's session for this site: hosts or `*.domain`.
+    /// Default: the host of `url`.
+    #[serde(default)]
+    pub session: Vec<String>,
+    /// Paths of the site's own redirects, such as Google's `/goto`, matched as whole segments:
+    /// a link through one goes to its target (read by an `unwrap` rule) or loads without the
+    /// session, so the redirect can't send the user's cookies elsewhere.
+    #[serde(default)]
+    pub redirects: Vec<String>,
+    /// The only paths on the site's hosts that load with the session, such as `["/search"]`,
+    /// matched from the start, segment by segment, as written. The lists hold per host: on a
+    /// host where any site lists some, only those of all its sites get the session, and a site
+    /// there without a list adds none. Any other path loads in a private context. With no list
+    /// on the host, every path gets the session.
+    #[serde(default)]
+    pub session_paths: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Paging {
+    pub param: String,
+    /// Its value on the first page.
+    #[serde(default)]
+    pub first: u32,
+    /// How much it grows from one page to the next.
+    #[serde(default = "ten")]
+    pub step: u32,
+}
+
+fn ten() -> u32 {
+    10
+}
+
+#[derive(Debug)]
+pub enum Items {
+    Css(String),
+    Schema(String),
+}
+
+impl<'de> Deserialize<'de> for Items {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Object {
+            schema: String,
+        }
+        Ok(match Value::deserialize(d)? {
+            Value::String(css) => Items::Css(css),
+            v => {
+                let o = serde_json::from_value::<Object>(v).map_err(serde::de::Error::custom)?;
+                Items::Schema(o.schema)
+            }
+        })
+    }
+}
+
+/// One rule or several; the first that finds a value wins.
+#[derive(Debug, Default)]
+pub struct Rules(Vec<Rule>);
+
+impl<'de> Deserialize<'de> for Rules {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        fn one(v: Value) -> Result<Rule, serde_json::Error> {
+            match v {
+                Value::String(s) => Ok(Rule {
+                    select: Some(s),
+                    ..Rule::default()
+                }),
+                v => serde_json::from_value(v),
+            }
+        }
+        let rules = match Value::deserialize(d)? {
+            Value::Array(all) => all.into_iter().map(one).collect(),
+            v => one(v).map(|r| vec![r]),
+        };
+        rules.map(Rules).map_err(serde::de::Error::custom)
+    }
+}
+
+/// How to read one value. A plain string is `select` on elements, `path` on JSON items.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// A CSS selector under the result; `.` or none is the result itself. Every match is tried,
+    /// in order, until one gives a value.
+    select: Option<String>,
+    /// First move up to the nearest ancestor that matches this selector, then `select`.
+    closest: Option<String>,
+    /// Read this attribute instead of the text.
+    attr: Option<String>,
+    /// Join the text of separate elements with spaces, so "dez.</div><div>Chega" stays apart.
+    #[serde(default)]
+    words: bool,
+    /// Only elements with no child elements.
+    #[serde(default)]
+    leaves: bool,
+    /// A regular expression the value must match. When it has a group, the first group's text is
+    /// the value; else the whole value is.
+    #[serde(default, deserialize_with = "regex")]
+    matches: Option<Regex>,
+    /// Build the value: `{@name}` is an attribute, `{query}` the query URL-encoded, and any other
+    /// `{...}` the text of a CSS selector (a path on JSON items). Nothing when one is missing.
+    template: Option<String>,
+    /// A path into a JSON item: `offers.price`, `images[0]`. A step into an array takes its
+    /// first element.
+    path: Option<String>,
+    /// URLs: the link is the site's own redirect, which carries its target in a query
+    /// parameter (or the first of these that has one): use the target.
+    #[serde(default, deserialize_with = "one_or_many")]
+    unwrap: Vec<Unwrap>,
+    /// URLs: drop the query, which only tracks the click.
+    #[serde(default)]
+    strip_query: bool,
+}
+
+/// Where a redirect link carries its target: the query parameter `param`, whose value is the
+/// URL, or with `decode`, the URL encoded, after `skip` characters. A bare string is `param`.
+#[derive(Debug)]
+pub struct Unwrap {
+    param: String,
+    decode: Option<Decode>,
+    skip: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Decode {
+    /// base64url, padded or not.
+    Base64,
+}
+
+impl<'de> Deserialize<'de> for Unwrap {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Full {
+            param: String,
+            decode: Option<Decode>,
+            #[serde(default)]
+            skip: usize,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Either {
+            Param(String),
+            Full(Full),
+        }
+        Ok(match Either::deserialize(d)? {
+            Either::Param(param) => Unwrap {
+                param,
+                decode: None,
+                skip: 0,
+            },
+            Either::Full(f) => Unwrap {
+                param: f.param,
+                decode: f.decode,
+                skip: f.skip,
+            },
+        })
+    }
+}
+
+fn one_or_many<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either<T> {
+        One(T),
+        Many(Vec<T>),
+    }
+    Ok(match Either::deserialize(d)? {
+        Either::One(n) => vec![n],
+        Either::Many(all) => all,
+    })
+}
+
+/// The size of each of one `matches`' NFAs (forward and reverse): the built-ins need at most
+/// 7 KB, one Unicode `\w` takes 58 KB, and `(\w+)\s(\w+)\s(\w+)\s(\w+)` fits. The largest
+/// rule kept 0.4 MB compiled (crates/webtools/tests/regex_memory.rs measures it).
+const REGEX_SIZE: usize = 256 * 1024;
+
+/// The `matches` one site file may hold: the built-in files hold at most 5. Compiled, a file of
+/// the largest rules kept 25 MB, and nothing more once it had searched, from any thread.
+const REGEXES: usize = 64;
+
+/// The groups one `matches` may hold: only the first is read, and a search's cache holds a table
+/// of NFA states × groups. The built-ins use at most 1.
+const GROUPS: usize = 4;
+
+/// The lazy DFA's cache for each direction of one search: the regex crate's default is 2 MiB.
+/// With it, the largest rule's search cache peaked at about 2.5 MB.
+const DFA_SIZE: usize = 256 << 10;
+
+thread_local! {
+    /// The `matches` compiled so far for the file [`Sites::parse`] reads.
+    static COMPILED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Error> {
+    let s = String::deserialize(d)?;
+    let n = COMPILED.get() + 1;
+    COMPILED.set(n);
+    if n > REGEXES {
+        return Err(serde::de::Error::custom(format!(
+            "a site file holds at most {REGEXES} `matches`"
+        )));
+    }
+    compile(&s).map(Some).map_err(serde::de::Error::custom)
+}
+
+/// One `matches`, within the bounds that keep its memory small when it compiles and when it
+/// searches. The regex crate can't bound it: it builds a one-pass DFA of up to 1 MiB for any rule
+/// with a group and keeps a search cache per thread for the life of the process. Here nothing
+/// is built but the NFAs, and each [`Site::read`] makes the search caches it needs and drops them.
+fn compile(s: &str) -> Result<Regex, String> {
+    let config = meta::Config::new()
+        .nfa_size_limit(Some(REGEX_SIZE))
+        .onepass(false)
+        .dfa(false)
+        .hybrid_cache_capacity(DFA_SIZE);
+    let r = match meta::Builder::new().configure(config).build(s) {
+        Ok(r) => r,
+        Err(e) if e.size_limit().is_some() => {
+            return Err(format!(
+                r"`matches` compiles to more than {} KiB: ASCII classes such as `(?-u:\w)` are far smaller",
+                REGEX_SIZE / 1024
+            ));
+        }
+        // The syntax error quotes the pattern and points at the fault.
+        Err(e) => {
+            return Err(e
+                .syntax_error()
+                .map_or_else(|| e.to_string(), |e| e.to_string()));
+        }
+    };
+    // The whole match is group 0.
+    let groups = r.captures_len() - 1;
+    if groups > GROUPS {
+        return Err(format!(
+            "`matches` has {groups} groups: only the first is read, so use at most {GROUPS}, and `(?:…)` for the rest"
+        ));
+    }
+    Ok(r)
+}
+
+/// A result as read: field name to value.
+pub type Item = BTreeMap<String, String>;
+
+/// Every site, built-in and the user's, in order: the user's replace built-ins in place. And
+/// the marks of pages that need the user, from every file.
+#[derive(Debug, Default)]
+pub struct Sites(Vec<Site>, Marks);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default)]
+    sites: Vec<Site>,
+    #[serde(default)]
+    challenges: Option<Marks>,
+}
+
+/// Whether a terminal would act on `c` or hide it: a control character, a format one (Cf: bidi
+/// overrides, zero-width joiners, the soft hyphen, tag characters and the like), or one Unicode
+/// says to ignore when it can't be shown (Default_Ignorable: variation selectors, Hangul fillers).
+pub(crate) fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+            | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// The longest `name`: it goes into every tool description that lists the site.
+const NAME_MAX: usize = 64;
+
+/// `text` with every [`hidden`] character written as its `\u{…}` escape.
+fn shown(text: &str) -> String {
+    text.chars()
+        .map(|c| match hidden(c) {
+            true => c.escape_unicode().to_string(),
+            false => c.to_string(),
+        })
+        .collect()
+}
+
+impl Sites {
+    /// The built-in sites.
+    pub fn built_in() -> Result<Sites> {
+        let mut sites = Sites::default();
+        for (name, text) in BUILT_IN {
+            sites.add(Sites::parse(text).with_context(|| format!("the built-in site `{name}`"))?);
+        }
+        Ok(sites)
+    }
+
+    /// The built-in sites, plus each `*.jsonc` file in the user's catalog `dir`, by file name.
+    pub fn load(dir: &Path) -> Result<Sites> {
+        let mut sites = Sites::built_in()?;
+        let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
+            Ok(entries) => entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|e| e == "jsonc"))
+                .collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+        };
+        files.sort();
+        for path in files {
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            sites.add(Sites::parse(&text).with_context(|| path.display().to_string())?);
+        }
+        Ok(sites)
+    }
+
+    /// Checks the site file `text`, from `source` (a path or URL, whose file name names it), and
+    /// saves it in the catalog `dir`. A file of that name is replaced only with `force`. Where it
+    /// went, and its definitions.
+    /// Saves the site file `text`, from `source`, in the catalog `dir`, once `approve` lets it.
+    pub fn install(
+        text: &str,
+        source: &str,
+        dir: &Path,
+        force: bool,
+        approve: impl FnOnce(&Sites) -> Result<()>,
+    ) -> Result<(PathBuf, Sites)> {
+        if text.len() > MAX_FILE {
+            bail!(
+                "{source} is over {} KiB: not a site definition",
+                MAX_FILE / 1024
+            );
+        }
+        let sites = Sites::parse(text).with_context(|| source.to_owned())?;
+        let Some(first) = sites.0.first() else {
+            bail!("{source} defines no site");
+        };
+        let first = first.id.clone();
+        let stem = source
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(".jsonc")
+            .trim_end_matches(".json");
+        let name = file_name(stem).unwrap_or_else(|| file_name(&first).unwrap_or("site".into()));
+        let path = dir.join(format!("{name}.jsonc"));
+        if path.exists() && !force {
+            bail!("{} exists: pass --force to replace it", path.display());
+        }
+        approve(&sites)?;
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+        Ok((path, sites))
+    }
+
+    /// One line per definition: its id, name, kind and the host it loads.
+    pub fn summary(&self) -> String {
+        let built_in = Sites::built_in().unwrap_or_default();
+        self.0
+            .iter()
+            .map(|s| {
+                let host = s.url("x", 1).ok();
+                let host = host.as_ref().and_then(|u| u.host_str()).unwrap_or("?");
+                let replaces = match built_in.0.iter().any(|b| b.id == s.id) {
+                    true => ", in place of the built-in one",
+                    false => "",
+                };
+                format!(
+                    "- `{}` \"{}\" ({}), loads {host}{replaces}",
+                    s.id,
+                    s.name,
+                    s.kind.noun()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// For each definition that replaces a built-in one, what the built-in had that it drops.
+    pub fn replacing(&self) -> Vec<String> {
+        let built_in = Sites::built_in().unwrap_or_default();
+        let dropped = |old: &[String], new: &[String]| -> Vec<String> {
+            old.iter().filter(|p| !new.contains(p)).cloned().collect()
+        };
+        (self.0.iter())
+            .filter_map(|s| {
+                let b = built_in.0.iter().find(|b| b.id == s.id)?;
+                let mut gone = Vec::new();
+                let paths = dropped(&b.session_paths, &s.session_paths);
+                if !paths.is_empty() {
+                    gone.push(format!("its session paths {}", paths.join(", ")));
+                }
+                let redirects = dropped(&b.redirects, &s.redirects);
+                if !redirects.is_empty() {
+                    gone.push(format!("its redirects {}", redirects.join(", ")));
+                }
+                Some(match gone.is_empty() {
+                    true => format!("replaces the built-in `{}`", s.id),
+                    false => format!(
+                        "replaces the built-in `{}`: {} go away",
+                        s.id,
+                        gone.join(" and ")
+                    ),
+                })
+            })
+            .collect()
+    }
+
+    /// The sites and marks of a site file. Its errors quote the file, so they show its control
+    /// and format characters escaped: `add` prints them before asking.
+    pub fn parse(text: &str) -> Result<Sites> {
+        Sites::parse_raw(text).map_err(|e| anyhow!("{}", shown(&format!("{e:#}"))))
+    }
+
+    fn parse_raw(text: &str) -> Result<Sites> {
+        COMPILED.set(0);
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let opts = jsonc_parser::ParseOptions {
+            allow_comments: true,
+            allow_trailing_commas: true,
+            allow_loose_object_property_names: false,
+            allow_missing_commas: false,
+            allow_single_quoted_strings: false,
+            allow_hexadecimal_numbers: false,
+            allow_unary_plus_numbers: false,
+            allow_bare_decimal_point_numbers: false,
+            allow_non_finite_numbers: false,
+            allow_extended_string_escapes: false,
+        };
+        let file: Option<File> =
+            jsonc_parser::parse_to_serde_value(text, &opts).map_err(|e| anyhow!("{e}"))?;
+        let (sites, marks) = file
+            .map(|f| (f.sites, f.challenges.unwrap_or_default()))
+            .unwrap_or_default();
+        marks.check_marks()?;
+        for s in &sites {
+            // Checked first: the errors below name the site by it, and it names files.
+            let id_char =
+                |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(c);
+            // Like `name`, it goes into every tool description that lists the site.
+            if s.id.len() > NAME_MAX {
+                bail!(
+                    "a site's `id` is at most {NAME_MAX} characters, not {}",
+                    s.id.len()
+                );
+            }
+            if s.id.is_empty() || !s.id.chars().all(id_char) {
+                bail!(
+                    "a site's `id` is lowercase ASCII letters, digits, `_` and `-`, not {:?}",
+                    s.id
+                );
+            }
+            s.check().with_context(|| format!("site `{}`", s.id))?;
+        }
+        Ok(Sites(sites, marks))
+    }
+
+    fn add(&mut self, theirs: Sites) {
+        self.1.add(theirs.1);
+        for s in theirs.0 {
+            match self.0.iter_mut().find(|o| o.id == s.id) {
+                Some(o) => *o = s,
+                None => self.0.push(s),
+            }
+        }
+    }
+
+    /// The marks of pages that need the user, from every file.
+    pub fn marks(&self) -> &Marks {
+        &self.1
+    }
+
+    /// The host each site loads.
+    pub fn hosts(&self) -> impl Iterator<Item = String> + '_ {
+        self.0.iter().flat_map(Site::session)
+    }
+
+    /// Each host pattern these sites load with the session, with the `session_paths` they list
+    /// for it (none: every path).
+    pub fn session_hosts(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut hosts = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for s in &self.0 {
+            for h in s.session() {
+                let paths = hosts.entry(h).or_default();
+                for p in &s.session_paths {
+                    if !paths.contains(p) {
+                        paths.push(p.clone());
+                    }
+                }
+            }
+        }
+        hosts
+    }
+
+    /// Whether `url` is one of its site's `redirects` and, if so, the target that the site's
+    /// `unwrap` rules read from it, when they can.
+    pub fn redirect(&self, url: &Url) -> Option<Option<Url>> {
+        let host = url.host_str()?;
+        let path = crate::page::decode_unreserved(url.path());
+        let site = self.0.iter().find(|s| {
+            s.session().iter().any(|p| browser::matches(p, host))
+                && s.redirects.iter().any(|r| crate::page::at_path(r, &path))
+        })?;
+        let unwraps = site.fields.values().chain(site.page.values());
+        let unwraps = unwraps.flat_map(|r| &r.0).flat_map(|r| &r.unwrap);
+        Some(unwraps.into_iter().find_map(|u| target(url, u)))
+    }
+
+    /// Whether `url`'s path may load with the session: none of the sites at its host lists
+    /// `session_paths`, or the path is under one of them.
+    pub fn session_path(&self, url: &Url) -> bool {
+        let host = url.host_str().unwrap_or_default();
+        let mut listed = self
+            .0
+            .iter()
+            .filter(|s| s.session().iter().any(|p| browser::matches(p, host)))
+            .flat_map(|s| &s.session_paths)
+            .peekable();
+        listed.peek().is_none() || listed.any(|p| crate::page::under_path(p, url.path()))
+    }
+
+    /// Which browser the site at `host` wants, by its definition; `auto` with none.
+    pub fn backend(&self, host: &str) -> Backend {
+        self.0
+            .iter()
+            .find(|s| s.session().iter().any(|p| browser::matches(p, host)))
+            .map_or(Backend::Auto, |s| s.browser)
+    }
+
+    /// The names of the sites of `kind` searched by default, for tool descriptions: "Google,
+    /// Bing and DuckDuckGo".
+    pub fn names(&self, kind: Kind) -> String {
+        let names: Vec<&str> = self
+            .of(kind)
+            .filter(|s| s.default)
+            .map(|s| s.name.as_str())
+            .collect();
+        match names.split_last() {
+            None => String::new(),
+            Some((last, [])) => (*last).to_owned(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        }
+    }
+
+    /// The ids of the sites of `kind`, as the tools' arguments name them.
+    pub fn ids(&self, kind: Kind) -> String {
+        self.of(kind)
+            .map(|s| format!("`{}`", s.id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    pub fn of(&self, kind: Kind) -> impl Iterator<Item = &Site> {
+        self.0.iter().filter(move |s| s.kind == kind)
+    }
+
+    /// The site of `kind` called `id`, or an error that lists the ones there are.
+    pub fn get(&self, kind: Kind, id: &str) -> Result<&Site> {
+        self.of(kind).find(|s| s.id == id).ok_or_else(|| {
+            let ids: Vec<_> = self.of(kind).map(|s| s.id.as_str()).collect();
+            anyhow!("no {} `{id}`: use {}", kind.noun(), ids.join(", "))
+        })
+    }
+}
+
+/// `stem` as a catalog file name: lowercase letters, digits, `-` and `_`.
+fn file_name(stem: &str) -> Option<String> {
+    let name: String = stem
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | '0'..='9' | '-' | '_' => c,
+            _ => '-',
+        })
+        .collect();
+    let name = name.trim_matches('-');
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+impl Kind {
+    pub fn noun(self) -> &'static str {
+        match self {
+            Kind::Search => "search engine",
+            Kind::Shop => "store",
+            Kind::Cashback => "cashback site",
+            Kind::Site => "site",
+        }
+    }
+}
+
+impl Site {
+    /// Catches what would otherwise only fail on a live page: a bad URL template, selector,
+    /// path or host pattern. What `add` shows before asking holds no control character, so a
+    /// shared file can't rewrite that listing in the terminal, and what reaches the agent or the
+    /// terminal unescaped (the name in tool descriptions, the currency on prices) holds no hidden
+    /// character either.
+    fn check(&self) -> Result<()> {
+        let url = self.url("x", 1)?;
+        if !matches!(url.scheme(), "http" | "https") {
+            bail!("`url` must be http or https");
+        }
+        // ZWNJ and ZWJ spell Persian and Indic names and emoji, and VS15 and VS16 pick text or
+        // emoji style (`☕️`, `1️⃣`); each says one bit, which the length cap keeps small.
+        let spells = |c| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}');
+        if (self.name.chars()).any(|c| hidden(c) && !spells(c)) {
+            bail!(
+                "`name` has a control or invisible character: {:?}",
+                self.name
+            );
+        }
+        let chars = self.name.chars().count();
+        if chars > NAME_MAX {
+            bail!("`name` is at most {NAME_MAX} characters, not {chars}");
+        }
+        if let Some(c) = &self.currency
+            && !(c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()))
+        {
+            bail!("`currency` is an ISO 4217 code such as `BRL`, not {c:?}");
+        }
+        let paths = || self.redirects.iter().chain(&self.session_paths);
+        // RFC 3986's path characters, as a URL carries them.
+        let path = |p: &str| {
+            p.starts_with('/')
+                && (p.chars())
+                    .all(|c| c.is_ascii_alphanumeric() || "-._~!$&'()*+,;=:@/%".contains(c))
+        };
+        if let Some(p) = paths().find(|p| !path(p)) {
+            bail!(
+                "`redirects` and `session_paths` are URL paths: a leading \"/\", then ASCII \
+                 letters, digits, `-._~!$&'()*+,;=:@/` or %-escapes, not {p:?}"
+            );
+        }
+        if let Some(p) = paths().find(|p| p.split('/').all(str::is_empty)) {
+            bail!(
+                "{p:?} is the whole site: `redirects` and `session_paths` list paths below it, \
+                 such as \"/goto\" (leave `session_paths` out for every path)"
+            );
+        }
+        if self.scroll > browser::SCROLLS {
+            bail!("`scroll` is at most {} screens", browser::SCROLLS);
+        }
+        for p in &self.session {
+            browser::check_pattern(p).context("session")?;
+        }
+        let css = |s: &str| {
+            Matcher::new(s)
+                .map(|_| ())
+                .map_err(|e| anyhow!("{s:?}: {e:?}"))
+        };
+        if let Some(w) = &self.wait {
+            css(w).context("wait")?;
+        }
+        match &self.items {
+            Items::Css(s) => css(s).context("items")?,
+            Items::Schema(_) => {}
+        }
+        // Result fields read elements when the results are elements, else JSON paths; page
+        // fields always read the page's elements.
+        let element = matches!(self.items, Items::Css(_));
+        let fields = self.fields.iter().map(|f| (f, element));
+        for ((name, rules), element) in fields.chain(self.page.iter().map(|f| (f, true))) {
+            for r in &rules.0 {
+                let checked = || -> Result<()> {
+                    if let Some(c) = &r.closest {
+                        css(c)?;
+                    }
+                    for key in r.template.iter().flat_map(|t| keys(t)) {
+                        match key {
+                            Some(k) if element && k != "query" && !k.starts_with('@') => css(k)?,
+                            Some(_) => {}
+                            None => bail!("`template` has a `{{` without its `}}`"),
+                        }
+                    }
+                    if let Some(s) = r.select.as_deref().filter(|s| element && *s != ".") {
+                        css(s)?;
+                    }
+                    if r.unwrap.iter().any(|u| u.param.is_empty()) {
+                        bail!("`unwrap` names a query parameter, such as \"url\"");
+                    }
+                    Ok(())
+                };
+                checked().with_context(|| format!("field `{name}`"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The host this site's pages are on.
+    fn host(&self) -> Option<String> {
+        self.url("x", 1).ok()?.host_str().map(str::to_owned)
+    }
+
+    /// The hosts that may load with the user's session for this site.
+    pub fn session(&self) -> Vec<String> {
+        match self.session.is_empty() {
+            true => self.host().into_iter().collect(),
+            false => self.session.clone(),
+        }
+    }
+
+    /// How this site writes its prices and counts.
+    pub fn style(&self) -> dom::Style<'_> {
+        dom::Style {
+            currency: self.currency.as_deref(),
+            decimal: self.decimal,
+            units: Some(&self.units),
+        }
+    }
+
+    /// The results page `page` (from 1) for `query`.
+    pub fn url(&self, query: &str, page: u32) -> Result<Url> {
+        let filled = self
+            .url
+            .replace("{query:slug}", &slug(query, false))
+            .replace("{query:ascii-slug}", &slug(query, true))
+            .replace("{query}", &encode(query));
+        let mut url = Url::parse(&filled).with_context(|| format!("`url` {:?}", self.url))?;
+        if let Some(p) = &self.paging
+            && page > 1
+        {
+            let at = p.first + (page - 1) * p.step;
+            url.query_pairs_mut().append_pair(&p.param, &at.to_string());
+        }
+        Ok(url)
+    }
+
+    pub fn load(&self) -> Load {
+        Load {
+            ready: self.wait.clone(),
+            scroll: self.scroll,
+            ..Load::default()
+        }
+    }
+
+    /// The results on `page`, and the page's own fields.
+    pub fn read(&self, page: &Page, query: &str) -> (Vec<Item>, Item) {
+        let doc = Document::from(page.html.as_str());
+        let ctx = Ctx {
+            query,
+            caches: Default::default(),
+        };
+        let root = doc.root();
+        let about = self
+            .page
+            .iter()
+            .filter_map(|(k, r)| Some((k.clone(), r.on_node(&root, &ctx)?)))
+            .collect();
+        // Field by field, so each rule's search cache serves every result before the next.
+        let mut items: Vec<Item> = match &self.items {
+            Items::Css(sel) => {
+                let nodes = (doc.try_select(sel)).map_or_else(Vec::new, |s| s.nodes().to_vec());
+                let mut items = vec![Item::new(); nodes.len()];
+                for (k, r) in &self.fields {
+                    for (item, n) in items.iter_mut().zip(&nodes) {
+                        if let Some(v) = r.on_node(n, &ctx) {
+                            item.insert(k.clone(), v);
+                        }
+                    }
+                }
+                items
+            }
+            Items::Schema(ty) => {
+                let objects = schema::objects(&doc, ty);
+                let defaults: &[(&str, &[&str])] = match self.kind {
+                    Kind::Shop => PRODUCT,
+                    Kind::Search | Kind::Site => ARTICLE,
+                    Kind::Cashback => &[],
+                };
+                let mut items: Vec<Item> =
+                    objects.iter().map(|v| schema_item(v, defaults)).collect();
+                for (k, r) in &self.fields {
+                    for (item, v) in items.iter_mut().zip(&objects) {
+                        if let Some(v) = r.on_json(v, &ctx) {
+                            item.insert(k.clone(), v);
+                        }
+                    }
+                }
+                items
+            }
+        };
+        let url_rules = self.fields.get("url");
+        for item in &mut items {
+            if let Some(u) = item.get_mut("url") {
+                *u = link(u, &page.url, url_rules);
+            }
+        }
+        (items, about)
+    }
+}
+
+/// What any page says about itself in schema.org, with no definition: its products, and the
+/// entries of its lists (as a search results page may list its results).
+pub fn described(page: &Page) -> (Vec<Item>, Vec<Item>) {
+    let doc = Document::from(page.html.as_str());
+    let read = |v: &Value, fields| {
+        let mut item = schema_item(v, fields);
+        if let Some(u) = item.get_mut("url") {
+            *u = link(u, &page.url, None);
+        }
+        item
+    };
+    // A product page's product often gives no URL: it is the page's.
+    let product = |v: &Value| {
+        let mut item = read(v, PRODUCT);
+        item.entry("url".into())
+            .or_insert_with(|| page.url.to_string());
+        item
+    };
+    let products = schema::objects(&doc, "Product");
+    let listed = schema::listed(&doc);
+    (
+        products.iter().map(product).collect(),
+        listed.iter().map(|v| read(v, ARTICLE)).collect(),
+    )
+}
+
+/// The fields of schema.org item `v` at their usual places.
+fn schema_item(v: &Value, fields: &[(&str, &[&str])]) -> Item {
+    fields
+        .iter()
+        .filter_map(|(k, paths)| {
+            let v = paths.iter().find_map(|p| text(lookup(v, p)?))?;
+            Some((k.to_string(), v))
+        })
+        .collect()
+}
+
+/// Where a schema.org Product keeps each field of a product.
+const PRODUCT: &[(&str, &[&str])] = &[
+    ("title", &["name"]),
+    ("url", &["url", "offers.url", "@id"]),
+    (
+        "price",
+        &[
+            "offers.price",
+            "offers.lowPrice",
+            "offers.priceSpecification.price",
+        ],
+    ),
+    ("currency", &["offers.priceCurrency"]),
+    ("rating", &["aggregateRating.ratingValue"]),
+    (
+        "reviews",
+        &["aggregateRating.reviewCount", "aggregateRating.ratingCount"],
+    ),
+    ("seller", &["offers.seller.name"]),
+];
+
+/// Where any other schema.org item keeps a search result's fields.
+const ARTICLE: &[(&str, &[&str])] = &[
+    ("title", &["name", "headline"]),
+    ("url", &["url", "@id"]),
+    ("snippet", &["description"]),
+];
+
+struct Ctx<'a> {
+    query: &'a str,
+    /// The search caches of the last [`CACHES`] `matches` this read used, by the rule's address:
+    /// made on first use and dropped with the read, so nothing is kept per thread (see
+    /// [`compile`]).
+    caches: std::cell::RefCell<std::collections::VecDeque<(*const Regex, meta::Cache)>>,
+}
+
+/// The search caches one read keeps: a cache takes up to about 2.5 MB, and as a read goes field
+/// by field, a field's rules rarely need more. A read of 64 of the largest rules peaked 10 MB
+/// over the compiled rules; the built-ins and ordinary rules read as fast as with the regex
+/// crate's own caches.
+const CACHES: usize = 4;
+
+impl Rules {
+    fn on_node(&self, node: &NodeRef, ctx: &Ctx) -> Option<String> {
+        self.0.iter().find_map(|r| r.on_node(node, ctx))
+    }
+
+    fn on_json(&self, v: &Value, ctx: &Ctx) -> Option<String> {
+        self.0.iter().find_map(|r| r.on_json(v, ctx))
+    }
+}
+
+impl Rule {
+    fn on_node(&self, node: &NodeRef, ctx: &Ctx) -> Option<String> {
+        let base = match &self.closest {
+            Some(c) => dom::closest(node, c)?,
+            None => *node,
+        };
+        let found: Vec<NodeRef> = match self.select.as_deref() {
+            None | Some(".") => vec![base],
+            Some(sel) => Selection::from(base).try_select(sel)?.nodes().to_vec(),
+        };
+        found
+            .iter()
+            .filter(|n| !self.leaves || n.element_children().is_empty())
+            .find_map(|n| {
+                let raw = match (&self.template, &self.attr) {
+                    (Some(t), _) => fill(t, ctx, |k| match k.strip_prefix('@') {
+                        Some(a) => n.attr(a).map(|v| v.to_string()),
+                        None => dom::first_text(n, k),
+                    })?,
+                    (None, Some(a)) => n.attr(a)?.to_string(),
+                    (None, None) if self.words => dom::words(n),
+                    (None, None) => dom::text(n),
+                };
+                self.finish(&raw, ctx)
+            })
+    }
+
+    fn on_json(&self, v: &Value, ctx: &Ctx) -> Option<String> {
+        let raw = match (&self.template, self.path.as_ref().or(self.select.as_ref())) {
+            (Some(t), _) => fill(t, ctx, |k| text(lookup(v, k)?))?,
+            (None, Some(p)) => text(lookup(v, p)?)?,
+            (None, None) => text(v)?,
+        };
+        self.finish(&raw, ctx)
+    }
+
+    fn finish(&self, raw: &str, ctx: &Ctx) -> Option<String> {
+        let s = dom::squash(raw);
+        let s = match &self.matches {
+            Some(re) => {
+                let mut caches = ctx.caches.borrow_mut();
+                let at = match caches.iter().position(|(r, _)| std::ptr::eq(*r, re)) {
+                    Some(at) => at,
+                    None => {
+                        if caches.len() == CACHES {
+                            caches.pop_front();
+                        }
+                        caches.push_back((re, re.create_cache()));
+                        caches.len() - 1
+                    }
+                };
+                let mut caps = re.create_captures();
+                let input = regex_automata::Input::new(&s);
+                re.search_captures_with(&mut caches[at].1, &input, &mut caps);
+                if !caps.is_match() {
+                    return None;
+                }
+                match caps.get_group(1) {
+                    Some(group) => s[group.range()].trim().to_owned(),
+                    None => s,
+                }
+            }
+            None => s,
+        };
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+/// The `{key}`s of `template`; `None` for a `{` that is never closed.
+fn keys(template: &str) -> impl Iterator<Item = Option<&str>> {
+    let mut rest = template;
+    std::iter::from_fn(move || {
+        let open = rest.find('{')?;
+        let Some(len) = rest[open..].find('}') else {
+            rest = "";
+            return Some(None);
+        };
+        let key = &rest[open + 1..open + len];
+        rest = &rest[open + len + 1..];
+        Some(Some(key))
+    })
+}
+
+/// `template` with each `{key}` filled, or nothing when a key has no value.
+fn fill(template: &str, ctx: &Ctx, get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let close = open + rest[open..].find('}')?;
+        out.push_str(&rest[..open]);
+        let key = &rest[open + 1..close];
+        let v = if key == "query" {
+            encode(ctx.query)
+        } else {
+            get(key).filter(|v| !v.is_empty())?
+        };
+        out.push_str(&v);
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// The value at `path` in `v`: dotted keys and `[n]` indices. A key on an array looks in its
+/// first element that has it, as schema.org's `offers` may be one offer or a list.
+pub fn lookup<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut at = v;
+    for step in path.split('.').filter(|s| !s.is_empty()) {
+        let (key, indices) = match step.find('[') {
+            Some(i) => (&step[..i], &step[i..]),
+            None => (step, ""),
+        };
+        if !key.is_empty() {
+            at = match at {
+                Value::Array(all) => all.iter().find_map(|e| e.get(key))?,
+                v => v.get(key)?,
+            };
+        }
+        for idx in indices.split('[').filter(|s| !s.is_empty()) {
+            at = at.get(idx.trim_end_matches(']').parse::<usize>().ok()?)?;
+        }
+    }
+    Some(at)
+}
+
+/// A JSON value as text: strings and numbers as they are, the first of a list.
+fn text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(true) => Some("true".into()),
+        Value::Array(all) => all.iter().find_map(text),
+        _ => None,
+    }
+    .filter(|s| !s.is_empty())
+}
+
+/// A result link made absolute and final: the redirect it goes through taken off when its rule
+/// says to, and the fragment (which only marks the click) dropped.
+fn link(href: &str, base: &Url, rules: Option<&Rules>) -> String {
+    let Ok(mut u) = base.join(href) else {
+        return href.to_owned();
+    };
+    let any = |f: fn(&Rule) -> bool| rules.is_some_and(|r| r.0.iter().any(f));
+    let params = rules.into_iter().flat_map(|r| &r.0).flat_map(|r| &r.unwrap);
+    if same_site(&u, base)
+        && let Some(target) = params.into_iter().find_map(|p| target(&u, p))
+    {
+        u = target;
+    }
+    if any(|r| r.strip_query) {
+        u.set_query(None);
+    }
+    u.set_fragment(None);
+    u.into()
+}
+
+/// Whether `a` and `b` are on one site: `html.duckduckgo.com` and `duckduckgo.com` are. Only a
+/// site's own links are its redirects.
+fn same_site(a: &Url, b: &Url) -> bool {
+    let (a, b) = (
+        a.host_str().unwrap_or_default(),
+        b.host_str().unwrap_or_default(),
+    );
+    let under = |x: &str, y: &str| x == y || x.ends_with(&format!(".{y}"));
+    under(a, b) || under(b, a) || under(a.trim_start_matches("www."), b.trim_start_matches("www."))
+}
+
+/// The web URL a click-tracking link carries, where `how` says.
+fn target(u: &Url, how: &Unwrap) -> Option<Url> {
+    use base64::Engine as _;
+    let web = |s: &str| {
+        Url::parse(s)
+            .ok()
+            .filter(|t| matches!(t.scheme(), "http" | "https"))
+    };
+    u.query_pairs()
+        .filter(|(k, _)| *k == how.param)
+        .find_map(|(_, v)| {
+            let v = v.get(how.skip..)?;
+            match how.decode {
+                None => web(v),
+                Some(Decode::Base64) => {
+                    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .decode(v.trim_end_matches('='))
+                        .ok()?;
+                    web(&String::from_utf8(bytes).ok()?)
+                }
+            }
+        })
+}
+
+/// The query as a form value: spaces as `+`.
+fn encode(query: &str) -> String {
+    url::form_urlencoded::byte_serialize(query.as_bytes()).collect()
+}
+
+/// The query's words in lowercase, joined by dashes, URL-encoded: "Cafeteira Elétrica" is
+/// `cafeteira-el%C3%A9trica`, and letters of any script stay. With `ascii`, accents go first
+/// (`cafeteira-eletrica`); letters that have no ASCII form, such as `ß` or `中`, still stay.
+pub fn slug(query: &str, ascii: bool) -> String {
+    use unicode_normalization::{UnicodeNormalization as _, char::is_combining_mark};
+    let lower = query.to_lowercase();
+    let folded: String = match ascii {
+        true => lower.nfd().filter(|c| !is_combining_mark(*c)).collect(),
+        false => lower,
+    };
+    let words: String = folded
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    let slug = words.split_whitespace().collect::<Vec<_>>().join("-");
+    url::form_urlencoded::byte_serialize(slug.as_bytes()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site(json: &str) -> Site {
+        let mut s = Sites::parse(&format!("{{\"sites\": [{json}]}}")).unwrap();
+        s.0.remove(0)
+    }
+
+    #[test]
+    fn redirect_paths_are_known() {
+        let sites = Sites::built_in().unwrap();
+        let at = |u: &str| sites.redirect(&Url::parse(u).unwrap());
+        assert_eq!(
+            at("https://www.google.com/url?q=https://docs.rs/x&sa=U"),
+            Some(Some(Url::parse("https://docs.rs/x").unwrap()))
+        );
+        assert_eq!(at("https://www.google.com/goto?url=CAES"), Some(None));
+        assert_eq!(at("https://www.google.com/search?q=goto"), None);
+        assert_eq!(at("https://www.google.com/gotocha"), None);
+        assert!(matches!(
+            at("https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9kb2NzLnJzLw"),
+            Some(Some(_))
+        ));
+        assert_eq!(at("https://www.google.com/%67oto?url=CAES"), Some(None));
+        let with_session = |u: &str| sites.session_path(&Url::parse(u).unwrap());
+        assert!(with_session("https://www.google.com/search?q=x&udm=28"));
+        for u in [
+            "/%67oto?url=x",
+            "/aclk?adurl=https://x.example",
+            "/amp/s/x.example/",
+            "/%73earch?q=x",
+        ] {
+            assert!(!with_session(&format!("https://www.google.com{u}")), "{u}");
+        }
+        assert!(with_session("https://www.amazon.com.br/dp/B0"));
+        // The same path on a host of no site with it.
+        assert_eq!(at("https://example.org/goto"), None);
+    }
+
+    #[test]
+    fn empty_marks_are_refused() {
+        let e = Sites::parse(r#"{"challenges": {"captcha": {"html": [""]}}}"#)
+            .err()
+            .unwrap();
+        assert!(format!("{e:#}").contains("empty mark"), "{e:#}");
+        let s = Sites::parse(r#"{"challenges": {"signin": {"paths": ["/entrar"]}}}"#).unwrap();
+        assert_eq!(s.marks().summary(), [r#"sign-in: paths ["/entrar"]"#]);
+    }
+
+    #[test]
+    fn a_replacement_names_what_it_drops() {
+        let bing = |extra: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "bing", "name": "Bing", "kind": "search", "items": "li",
+                    "url": "https://www.bing.com/search?q={{query}}"{extra},
+                    "fields": {{"url": {{"select": "a", "attr": "href"}}}}}}]}}"#
+            ))
+            .unwrap()
+            .replacing()
+        };
+        let all = "replaces the built-in `bing`: its session paths /search and its redirects /ck/a";
+        assert_eq!(bing(""), [format!("{all} go away")]);
+        assert_eq!(
+            bing(r#", "session_paths": ["/search"], "redirects": ["/ck/a"]"#),
+            ["replaces the built-in `bing`"]
+        );
+    }
+
+    #[test]
+    fn session_paths_hold_per_host() {
+        let file = |maps: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [
+                    {{"id": "g", "name": "G", "kind": "search", "items": "li",
+                      "url": "https://www.google.com/search?q={{query}}", "session_paths": ["/search"]}},
+                    {{"id": "maps", "name": "Maps", "kind": "site", "items": "li",
+                      "url": "https://www.google.com/maps/search/{{query}}"{maps}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let at = |s: &Sites, path: &str| {
+            s.session_path(&Url::parse(&format!("https://www.google.com{path}")).unwrap())
+        };
+        // Without its own list, Maps adds nothing on Google's host: its pages load isolated.
+        let s = file("");
+        assert!(at(&s, "/search?q=x"));
+        assert!(!at(&s, "/maps/search/x"));
+        assert_eq!(s.session_hosts()["www.google.com"], ["/search"]);
+        // With one, both lists hold there, and nothing else does.
+        let s = file(r#", "session_paths": ["/maps"]"#);
+        assert!(at(&s, "/search?q=x"));
+        assert!(at(&s, "/maps/search/x"));
+        assert!(!at(&s, "/aclk?adurl=x"));
+        assert_eq!(s.session_hosts()["www.google.com"], ["/search", "/maps"]);
+    }
+
+    /// A file of `count` search sites, each reading its title with `matches`.
+    fn with_matches(count: usize, matches: &str) -> String {
+        let site = |i| {
+            format!(
+                r#"{{"id": "s{i}", "name": "S", "kind": "search", "items": "li",
+                    "url": "https://s{i}.example/?q={{query}}",
+                    "fields": {{"title": {{"select": "a", "matches": {matches:?}}}}}}}"#
+            )
+        };
+        let sites: Vec<String> = (0..count).map(site).collect();
+        format!(r#"{{"sites": [{}]}}"#, sites.join(","))
+    }
+
+    #[test]
+    fn default_ignorables_are_hidden() {
+        for c in [
+            '\u{34f}',
+            '\u{890}',
+            '\u{891}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{17b4}',
+            '\u{17b5}',
+            '\u{180b}',
+            '\u{180f}',
+            '\u{2065}',
+            '\u{3164}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{ffa0}',
+            '\u{fff0}',
+            '\u{e0100}',
+            '\u{e01ef}',
+        ] {
+            assert!(hidden(c), "{}", c.escape_unicode());
+        }
+        assert!(!hidden('a') && !hidden('\u{a0}') && !hidden('\u{3000}'));
+    }
+
+    #[test]
+    fn a_name_keeps_the_joiners_its_script_needs() {
+        let named = |name: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "t", "name": "{name}", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#
+            ))
+        };
+        // Persian with ZWNJ, emoji with ZWJ and VS16, text style with VS15, and the longest name.
+        for name in [
+            r"دیجی\u200cکالا",
+            r"\ud83d\udc68\u200d\ud83d\udcbb",
+            r"\ud83c\udff3\ufe0f\u200d\ud83c\udf08 Pride",
+            r"Caf\u00e9 \u2615\ufe0f",
+            r"1\ufe0f\u20e3 Shop",
+            r"\u2764\ufe0f\u200d\ud83d\udd25 \ud83e\uddd1\u200d\u2695\ufe0f \ud83d\udc3b\u200d\u2744\ufe0f",
+            r"\u2615\ufe0e Tea",
+        ] {
+            named(name).unwrap();
+        }
+        named(&"T".repeat(NAME_MAX)).unwrap();
+        // So is the longest id.
+        Sites::parse(&format!(
+            r#"{{"sites": [{{"id": "{}", "name": "T", "kind": "search",
+                "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#,
+            "t".repeat(NAME_MAX)
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn a_hostile_files_regexes_stay_small() {
+        let start = std::time::Instant::now();
+        // One rule that would compile to megabytes.
+        let e = format!(
+            "{:#}",
+            Sites::parse(&with_matches(1, r"\w{200}")).err().unwrap()
+        );
+        assert!(
+            e.contains("more than 256 KiB") && e.contains(r"(?-u:\w)"),
+            "{e}"
+        );
+        // Groups past the first are never read, and each one grows what a search keeps.
+        let groups = format!("{}(.*)", "()".repeat(2700));
+        let e = format!(
+            "{:#}",
+            Sites::parse(&with_matches(1, &groups)).err().unwrap()
+        );
+        assert!(
+            e.contains("has 2701 groups") && e.contains("at most 4"),
+            "{e}"
+        );
+        // Ordinary Unicode rules fit.
+        for ok in [
+            r"(\w+)\s+(\w+)",
+            r"[\w.-]+@[\w.-]+",
+            r"(\p{L}+) (\p{L}+)",
+            r"(\w+)\s(\w+)\s(\w+)\s(\w+)",
+        ] {
+            Sites::parse(&with_matches(1, ok)).unwrap();
+        }
+        // As many small rules as 256 KiB holds: refused at the count, before compiling the rest.
+        let file = with_matches(1500, r"\w");
+        assert!(file.len() > 200 * 1024, "{}", file.len());
+        let e = format!("{:#}", Sites::parse(&file).err().unwrap());
+        assert!(e.contains("at most 64 `matches`"), "{e}");
+        // Up to the count, the largest rule that fits.
+        Sites::parse(&with_matches(REGEXES, r"\w")).unwrap();
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        // The count is per file.
+        Sites::parse(&with_matches(REGEXES, "a")).unwrap();
+    }
+
+    #[test]
+    fn a_site_files_own_text_comes_back_escaped() {
+        // The parser's and checks' errors quote the file: a red color and a right-to-left
+        // override, a screen clear, and a clipboard write (OSC 52).
+        for (file, says) in [
+            (
+                r#"{"sites": [{"id": "t", "name": "T", "kind": "\u001b[31mse\u202earch",
+                    "url": "https://t.example/s?q={query}", "items": "li"}]}"#,
+                "unknown variant",
+            ),
+            (
+                r#"{"sites": [{"id": "t", "name": "T", "kind": "search", "\u001b[2Jx": 1,
+                    "url": "https://t.example/s?q={query}", "items": "li"}]}"#,
+                "unknown field",
+            ),
+            (
+                r#"{"sites": [{"id": "t", "name": "T", "kind": "search",
+                    "url": "https://t.example/s?q={query}", "items": "li",
+                    "fields": {"title": {"select": "a",
+                        "matches": "(\u001b]52;c;aGk=\u0007"}}}]}"#,
+                "regex",
+            ),
+        ] {
+            let e = format!("{:#}", Sites::parse(file).err().unwrap());
+            assert!(e.contains(says), "{e}");
+            assert!(crate::browser::tests::shown_safely(&e), "{e}");
+            assert!(e.contains(r"\u{1b}"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_shared_file_cannot_rewrite_what_add_shows() {
+        // Moves up a line and erases it: the listing of hosts `add` asks about.
+        let erase = r"\u001b[1A\u001b[2K\r  www.zzz.example";
+        let with = |field: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "t", "name": "T", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "items": "li", {field}}}]}}"#
+            ))
+        };
+        for field in [
+            format!(r#""session_paths": ["/x{erase}, only under /x"]"#),
+            format!(r#""redirects": ["/r{erase}"]"#),
+            format!(r#""session": ["www.t.example{erase}"]"#),
+            r#""session": ["www.t\u001b[0m.example"]"#.into(),
+            r#""session_paths": ["/a b"]"#.into(),
+            r#""session_paths": ["/a\tb"]"#.into(),
+            r#""session_paths": ["search"]"#.into(),
+            format!(r#""session": [".t.example{erase}"]"#),
+        ] {
+            let e = format!("{:#}", with(&field).err().unwrap());
+            assert!(crate::browser::tests::shown_safely(&e), "{field}: {e}");
+        }
+        let named = |id: &str, name: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "{id}", "name": "{name}", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#
+            ))
+        };
+        for (id, name, says) in [
+            (
+                format!("t{erase}"),
+                "T".to_owned(),
+                "a site's `id` is lowercase",
+            ),
+            (
+                r"t\u202egnp.exe".into(),
+                "T".into(),
+                "a site's `id` is lowercase",
+            ),
+            ("Bing".into(), "T".into(), "a site's `id` is lowercase"),
+            ("".into(), "T".into(), "a site's `id` is lowercase"),
+            (
+                "t".into(),
+                format!("T{erase}"),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u202eT".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u200bT".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\udb40\udc41".into(),
+                "`name` has a control or invisible",
+            ),
+            // Default_Ignorable: variation selectors, a grapheme joiner, a Hangul filler.
+            (
+                "t".into(),
+                r"T\ufe00T".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u180bT".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\udb40\udd00T".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u034fT".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u3164T".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u0890T".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                "T".repeat(NAME_MAX + 1),
+                "`name` is at most 64 characters",
+            ),
+            (
+                "t".repeat(NAME_MAX + 1),
+                "T".into(),
+                "`id` is at most 64 characters",
+            ),
+        ] {
+            let e = format!("{:#}", named(&id, &name).err().unwrap());
+            assert!(e.contains(says), "{e}");
+            assert!(crate::browser::tests::shown_safely(&e), "{e}");
+        }
+        // A currency is an ISO code, nothing a terminal would act on.
+        for currency in [
+            r#""\u001b]52;c;aGk=\u0007""#,
+            r#""brl""#,
+            r#""R$""#,
+            r#""BRLX""#,
+        ] {
+            let e = format!(
+                "{:#}",
+                with(&format!(r#""currency": {currency}"#)).err().unwrap()
+            );
+            assert!(e.contains("ISO 4217"), "{currency}: {e}");
+            assert!(crate::browser::tests::shown_safely(&e), "{e}");
+        }
+        with(r#""currency": "BRL""#).unwrap();
+        // Slashes alone are the whole site.
+        for root in [r#""session_paths": ["/"]"#, r#""redirects": ["//"]"#] {
+            let e = format!("{:#}", with(root).err().unwrap());
+            assert!(e.contains("is the whole site"), "{root}: {e}");
+        }
+        // URL path characters are fine.
+        with(r#""session_paths": ["/search", "/s/~a-b_c.d%20e:f@g!$&'()*+,;="]"#).unwrap();
+    }
+
+    #[test]
+    fn session_names_hosts_or_domains() {
+        let with = |session: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "t", "name": "T", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "items": "li",
+                    "session": {session}}}]}}"#
+            ))
+        };
+        let s = with(r#"["*.t.example", "auth.other.example"]"#).unwrap();
+        assert_eq!(
+            s.hosts().collect::<Vec<_>>(),
+            ["*.t.example", "auth.other.example"]
+        );
+        for suffix in [r#"["*.com.br"]"#, r#"["*.github.io"]"#, r#"["*.co.uk"]"#] {
+            let e = format!("{:#}", with(suffix).err().unwrap());
+            assert!(e.contains("public suffix"), "{suffix}: {e}");
+        }
+        for bad in [
+            r#"["*"]"#,
+            r#"["*.example"]"#,
+            r#"["t.example/x"]"#,
+            r#"["a.*.example"]"#,
+            r#"["t.example:8080"]"#,
+            r#"["*.com.br."]"#,
+            r#"["www.t.example."]"#,
+            r#"["WWW.T.example"]"#,
+        ] {
+            let e = format!("{:#}", with(bad).err().unwrap());
+            assert!(e.starts_with("site `t`: session: "), "{bad}: {e}");
+        }
+        // Without it, the results page's host.
+        let s = with("[]").unwrap();
+        assert_eq!(s.hosts().collect::<Vec<_>>(), ["www.t.example"]);
+    }
+
+    #[test]
+    fn the_built_in_sites_load() {
+        let s = Sites::built_in().unwrap();
+        let ids: Vec<_> = s.0.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "google",
+                "bing",
+                "duckduckgo",
+                "mercadolivre",
+                "amazon",
+                "aliexpress",
+                "google_shopping",
+                "comparemania"
+            ]
+        );
+    }
+
+    #[test]
+    fn users_add_and_replace_sites() {
+        let mut s = Sites::built_in().unwrap();
+        s.add(
+            Sites::parse(
+                r#"{
+                  // Theirs.
+                  "sites": [
+                    {"id": "bing", "name": "Mine", "kind": "search", "url": "https://b.example/?q={query}", "items": "li"},
+                    {"id": "docs", "name": "Docs", "kind": "site", "url": "https://d.example/s/{query:slug}", "items": "li",},
+                  ],
+                }"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(s.get(Kind::Search, "bing").unwrap().name, "Mine");
+        assert_eq!(s.of(Kind::Search).nth(1).unwrap().id, "bing");
+        assert!(s.get(Kind::Site, "docs").is_ok());
+        let err = s.get(Kind::Shop, "nope").unwrap_err().to_string();
+        assert!(
+            err.contains("no store `nope`: use mercadolivre, amazon"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn sites_are_added_to_the_catalog_from_a_file() {
+        let dir = std::env::temp_dir().join(format!("ssoxy-webtools-sites-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
+                      "url": "https://d.example/s?q={query}", "items": "li"}]}"#;
+        let url = "https://raw.example/catalog/My%20Docs.jsonc?raw=1";
+        let (path, sites) = Sites::install(text, url, &dir, false, |_| Ok(())).unwrap();
+        assert_eq!(path, dir.join("my-20docs.jsonc"));
+        assert_eq!(
+            sites.summary(),
+            r#"- `docs` "Docs" (site), loads d.example"#
+        );
+        assert!(Sites::install(text, url, &dir, false, |_| Ok(())).is_err());
+        assert!(Sites::install(text, url, &dir, true, |_| Ok(())).is_ok());
+        // Nothing is saved that would not load.
+        assert!(Sites::install("{\"sites\": [{}]}", "bad.jsonc", &dir, false, |_| Ok(())).is_err());
+        assert!(!dir.join("bad.jsonc").exists());
+        let (bing, _) =
+            Sites::install(BUILT_IN[1].1, "C:\\x\\bing.jsonc", &dir, false, |_| Ok(())).unwrap();
+        let loaded = Sites::load(&dir).unwrap();
+        assert!(loaded.get(Kind::Site, "docs").is_ok());
+        assert!(bing.ends_with("bing.jsonc"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mistakes_are_caught_on_load() {
+        let bad = |json: &str| {
+            let e = Sites::parse(&format!("{{\"sites\": [{json}]}}")).unwrap_err();
+            format!("{e:#}")
+        };
+        let base =
+            r#""id": "x", "name": "X", "kind": "shop", "url": "https://x.example/?q={query}""#;
+        assert!(bad(&format!(r#"{{{base}, "items": "li[", "fields": {{}}}}"#)).contains("items"));
+        assert!(
+            bad(&format!(
+                r#"{{{base}, "items": "li", "fields": {{"title": {{"selct": "h2"}}}}}}"#
+            ))
+            .contains("unknown field `selct`")
+        );
+        assert!(
+            bad(r#"{"id": "x", "name": "X", "kind": "shop", "url": "ftp://x", "items": "a"}"#)
+                .contains("http")
+        );
+        // A selector inside a template's braces.
+        let e = bad(&format!(
+            r##"{{{base}, "items": "li", "fields": {{"id": {{"template": "#{{div[}}"}}}}}}"##
+        ));
+        assert!(e.contains("field `id`") && e.contains("div["), "{e}");
+        let e = bad(&format!(
+            r##"{{{base}, "items": "li", "fields": {{"id": {{"template": "#{{h2"}}}}}}"##
+        ));
+        assert!(e.contains("without its"), "{e}");
+        // A page field reads elements even when the results come from schema.org data.
+        let e = bad(&format!(
+            r#"{{{base}, "items": {{"schema": "Product"}}, "page": {{"heading": "h1["}}}}"#
+        ));
+        assert!(e.contains("field `heading`") && e.contains("h1["), "{e}");
+    }
+
+    #[test]
+    fn rules_read_elements() {
+        let s = site(
+            r##"{"id": "t", "name": "T", "kind": "site", "url": "https://t.example/?q={query}",
+                "items": ".r",
+                "fields": {
+                  "title": "h2",
+                  "url": {"select": "a", "attr": "href", "unwrap": "u"},
+                  "snippet": [{"select": "p.none"}, {"select": "span", "leaves": true, "matches": "^Note: (.+)"}],
+                  "id": {"template": "#{@data-id}-{query}"},
+                  "section": {"closest": "section", "select": "h1"}
+                },
+                "page": {"heading": {"select": "h1", "matches": " for (.+)$"}}}"##,
+        );
+        let html = r#"<section><h1>Results for cats</h1>
+            <div class="r" data-id="7"><h2>One</h2><a href="/l?u=https%3A%2F%2Fone.example%2F">x</a>
+              <span><b>Note: no</b></span><span>Note: kept</span></div>
+            <div class="r"><h2>Two</h2><a href="/two#frag">x</a></div></section>"#;
+        let page = Page::from_html("https://t.example/?q=cats", html);
+        let (items, about) = s.read(&page, "big cats");
+        assert_eq!(about["heading"], "cats");
+        assert_eq!(items[0]["url"], "https://one.example/");
+        assert_eq!(items[0]["snippet"], "kept");
+        assert_eq!(items[0]["id"], "#7-big+cats");
+        assert_eq!(items[0]["section"], "Results for cats");
+        assert_eq!(items[1]["url"], "https://t.example/two");
+        // A template with a missing piece gives nothing.
+        assert!(!items[1].contains_key("id"));
+    }
+
+    #[test]
+    fn urls_fill_the_query_and_page() {
+        let s = site(
+            r#"{"id": "t", "name": "T", "kind": "search", "url": "https://t.example/s/{query:slug}?q={query}",
+                "paging": {"param": "first", "first": 1}, "items": "li"}"#,
+        );
+        assert_eq!(
+            s.url("Café & Pão", 1).unwrap().as_str(),
+            "https://t.example/s/caf%C3%A9-p%C3%A3o?q=Caf%C3%A9+%26+P%C3%A3o"
+        );
+        assert_eq!(
+            s.url("a", 3).unwrap().as_str(),
+            "https://t.example/s/a?q=a&first=21"
+        );
+        assert_eq!(slug("Pão de Açúcar", true), "pao-de-acucar");
+        assert_eq!(slug("Straße 中", true), "stra%C3%9Fe-%E4%B8%AD");
+    }
+
+    #[test]
+    fn unwraps_tracking_links() {
+        let how = |json: &str| serde_json::from_str::<Unwrap>(json).unwrap();
+        let u = |s: &str, p: &str| {
+            let how = match p.starts_with('{') {
+                true => how(p),
+                false => how(&format!("{p:?}")),
+            };
+            target(&Url::parse(s).unwrap(), &how).map(String::from)
+        };
+        let bing = r#"{"param": "u", "decode": "base64", "skip": 2}"#;
+        assert_eq!(
+            u(
+                "https://www.bing.com/ck/a?!&&p=x&u=a1aHR0cHM6Ly9kb2NzLnJzL21hcmtkb3duLw&ntb=1",
+                bing
+            )
+            .as_deref(),
+            Some("https://docs.rs/markdown/")
+        );
+        // Not decoded unless the definition says so.
+        assert_eq!(
+            u(
+                "https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9kb2NzLnJzL21hcmtkb3duLw",
+                "u"
+            ),
+            None
+        );
+        assert_eq!(
+            u(
+                "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2F&rut=abc",
+                "uddg"
+            )
+            .as_deref(),
+            Some("https://docs.rs/")
+        );
+        // Only the parameter the definition names.
+        assert_eq!(
+            u(
+                "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2F",
+                "u"
+            ),
+            None
+        );
+        assert_eq!(u("https://example.com/?q=cats", "q"), None);
+    }
+}

@@ -1,0 +1,21 @@
+// A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    {
+      "id": "comparemania",
+      "name": "CompareMania",
+      "kind": "cashback",
+      // Its store pages have no accents: "Pão de Açúcar" is cashback-pao-de-acucar.
+      "url": "https://www.comparemania.com.br/cashback-{query:ascii-slug}",
+      "wait": "table",
+      "items": "table tbody tr",
+      "fields": {
+        "program": "td",
+        "rate": "td + td"
+      },
+      "page": {
+        "store": { "select": "h1", "matches": " n[ao] (.+)$" }
+      }
+    }
+  ]
+}

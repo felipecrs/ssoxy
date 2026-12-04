@@ -1,0 +1,307 @@
+//! A rendered page as Markdown: its main content when it reads like an article, else the whole
+//! page without navigation, scripts and forms.
+//!
+//! Readability-style extraction alone loses listings, profiles and search results (many short,
+//! link-heavy blocks), so its answer is kept only when the page reads like an article and the
+//! extract holds a fair share of the page's text: the "gated" method of
+//! <https://gist.github.com/sharmis-tp/d3eadf997be2d29f0d85f8f739c96109>, 86% content recall on
+//! its 15-page set against 73% for dom_smoothie alone.
+use dom_query::{Document, Selection};
+use url::Url;
+
+/// What [`convert`] keeps.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Extract {
+    /// The main content when the page reads like an article, else the whole page.
+    #[default]
+    Auto,
+    /// The whole page, without navigation, scripts and forms.
+    Page,
+}
+
+pub struct Doc {
+    pub title: String,
+    pub markdown: String,
+}
+
+/// Elements that never carry content for a reader, dropped before anything else. Hidden ones
+/// too: a stale-session banner or a closed menu, which the reader never sees.
+const NOISE: &str = "script, style, noscript, template, svg, canvas, iframe, link, meta, img, \
+                     picture, video, audio, source, object, embed, [hidden], \
+                     [style*='display:none'], [style*='display: none']";
+/// Page furniture, dropped from the whole-page fallback.
+const FURNITURE: &str = "nav, header, footer, aside, form, button, dialog, [role=navigation], \
+                         [role=banner], [role=contentinfo], [aria-hidden=true]";
+
+/// The extract must hold this much of the cleaned page's text, and at least [`MIN_ARTICLE`]
+/// characters, or the cleaned page is the answer.
+const SHARE: f64 = 0.25;
+const MIN_ARTICLE: usize = 500;
+
+pub fn convert(html: &str, url: &Url, extract: Extract) -> Doc {
+    let doc = Document::from(html);
+    // The document's own title comes first; SVG icons in the body carry `<title>`s of their own.
+    let title = doc.select("title").first().text().trim().to_owned();
+    doc.select(NOISE).remove();
+    absolutize(&doc, url);
+    flatten_links(&doc);
+    let article = (extract == Extract::Auto)
+        .then(|| article(&doc, url))
+        .flatten();
+    doc.select(FURNITURE).remove();
+    let page_html = doc.select("body").html().to_string();
+    let page_text_len = doc.select("body").text().trim().chars().count();
+    let html = match article {
+        Some((html, len)) if len >= MIN_ARTICLE && len as f64 >= SHARE * page_text_len as f64 => {
+            html
+        }
+        _ => page_html,
+    };
+    Doc {
+        title,
+        markdown: to_markdown(&html),
+    }
+}
+
+/// The readability extract's HTML and text length, when the page reads like an article.
+fn article(doc: &Document, url: &Url) -> Option<(String, usize)> {
+    let r = dom_smoothie::Readability::with_document(doc.clone(), Some(url.as_str()), None).ok()?;
+    if !r.is_probably_readable() {
+        return None;
+    }
+    let mut r = r;
+    let a = r.parse().ok()?;
+    Some((a.content.to_string(), a.text_content.trim().chars().count()))
+}
+
+/// Links in the Markdown must work out of context, so each `href` becomes absolute; links that
+/// only run script go, and so do links within the page (skip links, footnote marks), whose URL
+/// would cost more than their text.
+fn absolutize(doc: &Document, url: &Url) {
+    for a in doc.select("a[href]").nodes() {
+        let href = a.attr("href").unwrap_or_default();
+        if href.starts_with('#') {
+            a.remove_attr("href");
+            continue;
+        }
+        match url.join(&href) {
+            Ok(u) if matches!(u.scheme(), "http" | "https") => a.set_attr("href", u.as_str()),
+            _ => a.remove_attr("href"),
+        }
+    }
+}
+
+/// A link around blocks (a news card: kicker, headline, summary) becomes a link around its text:
+/// Markdown has no block links, and converters write the line breaks as `&#10;`.
+fn flatten_links(doc: &Document) {
+    for a in doc.select("a").nodes() {
+        if Selection::from(*a).select(BLOCKS).exists() {
+            a.set_text(crate::dom::words(a));
+        }
+    }
+}
+
+const BLOCKS: &str =
+    "div, p, ul, ol, li, h1, h2, h3, h4, h5, h6, section, article, figure, table, br";
+
+fn to_markdown(html: &str) -> String {
+    let md = htmd::HtmlToMarkdown::builder()
+        .scripting_enabled(true)
+        .build()
+        .convert(html)
+        .unwrap_or_default();
+    tidy(&plain_urls(&md))
+}
+
+/// Link URLs without htmd's backslash escapes (`\&`, `\(`): valid CommonMark, but an agent
+/// copies the URL as written. Parentheses become `%28` and `%29`, the same URL to a server.
+fn plain_urls(md: &str) -> String {
+    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        // A destination with at least one escape: escapes and plain characters up to a space or
+        // the closing parenthesis.
+        regex::Regex::new(r"\]\(((?:\\.|[^\s)\\])*\\.(?:\\.|[^\s)\\])*)").unwrap()
+    });
+    LINK.replace_all(md, |c: &regex::Captures| {
+        let url = c[1]
+            .replace("\\(", "%28")
+            .replace("\\)", "%29")
+            .replace('\\', "");
+        format!("]({url}")
+    })
+    .into_owned()
+}
+
+/// At most one blank line in a row, no trailing spaces, and table rows without the padding that
+/// lines up their columns: one wide cell would pad every row with hundreds of spaces.
+fn tidy(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut blank = 0;
+    for line in md.lines().map(str::trim_end) {
+        blank = if line.is_empty() { blank + 1 } else { 0 };
+        if blank >= 2 {
+            continue;
+        }
+        if line.starts_with('|') {
+            out.push_str(&table_row(line));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out.trim().to_owned()
+}
+
+/// `|  a   | --------- |` as `| a | --- |`.
+fn table_row(line: &str) -> String {
+    let cells: Vec<String> = line
+        .trim_matches('|')
+        .split('|')
+        .map(|c| {
+            let c = crate::dom::squash(c);
+            if !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':') {
+                let left = if c.starts_with(':') { ":" } else { "" };
+                let right = if c.ends_with(':') { ":" } else { "" };
+                format!("{left}---{right}")
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!("| {} |", cells.join(" | "))
+}
+
+/// The part of `text` from character `start`, at most `max` characters long, cut at a line end
+/// when one is near, and where the next part starts.
+pub fn window(text: &str, start: usize, max: usize) -> (&str, Option<usize>) {
+    let begin = byte_at(text, start);
+    let rest = &text[begin..];
+    let end = byte_at(rest, max);
+    if end == rest.len() {
+        return (rest, None);
+    }
+    // Back up to a line end in the last fifth, so a part rarely stops mid-sentence.
+    let cut = rest[..end]
+        .rfind('\n')
+        .filter(|&i| i > end - end / 5)
+        .map_or(end, |i| i + 1);
+    let part = &rest[..cut];
+    (part, Some(start + part.chars().count()))
+}
+
+fn byte_at(s: &str, chars: usize) -> usize {
+    s.char_indices().nth(chars).map_or(s.len(), |(i, _)| i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url() -> Url {
+        Url::parse("https://blog.test/posts/a").unwrap()
+    }
+
+    #[test]
+    fn keeps_an_article_and_drops_the_furniture() {
+        let para = "Rust is a language that empowers everyone to build reliable and efficient \
+                    software, with memory safety and no garbage collector. ";
+        let html = format!(
+            "<html><head><title>A post</title><script>var x=1</script></head><body>\
+             <nav><a href='/'>Home</a> <a href='/about'>About</a></nav>\
+             <article><h1>A post</h1><p>{}</p><p>{}</p><p>See <a href='../b'>the next post</a>.<a href='#fn1'>[1]</a></p></article>\
+             <svg><title>Facebook icon</title></svg><div hidden>Stale session</div>\
+             <p><a href='#top'>Back to top</a></p><footer>Copyright</footer></body></html>",
+            para.repeat(4),
+            para.repeat(4)
+        );
+        let doc = convert(&html, &url(), Extract::Auto);
+        assert_eq!(doc.title, "A post");
+        assert!(doc.markdown.contains("Rust is a language"));
+        assert!(
+            doc.markdown
+                .contains("[the next post](https://blog.test/b)")
+        );
+        assert!(!doc.markdown.contains("var x"));
+        assert!(!doc.markdown.contains("Copyright"));
+        assert!(!doc.markdown.contains("About"));
+        assert!(!doc.markdown.contains("Stale session"));
+        assert!(doc.markdown.contains(r"\[1\]"), "{}", doc.markdown);
+        assert!(!doc.markdown.contains("#fn1"), "{}", doc.markdown);
+    }
+
+    #[test]
+    fn a_listing_keeps_every_item() {
+        let items: String = (1..=30)
+            .map(|i| format!("<li><a href='/item/{i}'>Item {i}</a> R$ {i},90</li>"))
+            .collect();
+        let html = format!("<html><body><nav>Menu</nav><ul>{items}</ul></body></html>");
+        let doc = convert(&html, &url(), Extract::Auto);
+        for i in [1, 15, 30] {
+            assert!(
+                doc.markdown
+                    .contains(&format!("[Item {i}](https://blog.test/item/{i})")),
+                "{}",
+                doc.markdown
+            );
+        }
+        assert!(!doc.markdown.contains("Menu"));
+    }
+
+    #[test]
+    fn drops_script_links() {
+        let doc = convert(
+            "<body><a href='javascript:void(0)'>Click</a> text</body>",
+            &url(),
+            Extract::Page,
+        );
+        assert_eq!(doc.markdown, "Click text");
+    }
+
+    #[test]
+    fn link_urls_keep_their_query() {
+        let html = r#"<p>See <a href="/s?q=dom+query&amp;ref=x_y#top">the *search*</a> and
+            <a href="/wiki/Rust_(language)?a=1&amp;b=2" title="Rust">Rust</a>.</p>"#;
+        let md = convert(html, &url(), Extract::Page).markdown;
+        assert_eq!(
+            md,
+            "See [the \\*search\\*](https://blog.test/s?q=dom+query&ref=x_y#top) and \
+             [Rust](https://blog.test/wiki/Rust_%28language%29?a=1&b=2 \"Rust\")."
+        );
+    }
+
+    #[test]
+    fn a_link_around_blocks_is_one_line() {
+        let html = r#"<body><a href="/n/1"><div><ul><li>Kicker</li></ul><h2>Headline</h2>
+            <p>Summary</p></div></a><table><tr><th>Name</th><th>Value</th></tr>
+            <tr><td>Rust</td><td>a language with a very long description</td></tr></table></body>"#;
+        let md = convert(html, &url(), Extract::Page).markdown;
+        assert!(
+            md.starts_with("[Kicker Headline Summary](https://blog.test/n/1)"),
+            "{md}"
+        );
+        assert!(!md.contains("&#10;"), "{md}");
+        assert!(
+            md.contains("| Name | Value |\n| --- | --- |\n| Rust |"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn windows_cover_the_text_once() {
+        let text = "ab\ncd\néf\ngh\n".repeat(50);
+        let (mut start, mut joined) = (0, String::new());
+        loop {
+            let (part, next) = window(&text, start, 37);
+            assert!(part.chars().count() <= 37);
+            joined.push_str(part);
+            match next {
+                Some(n) => start = n,
+                None => break,
+            }
+        }
+        assert_eq!(joined, text);
+        assert_eq!(window(&text, 10_000, 5), ("", None));
+    }
+}

@@ -1,0 +1,58 @@
+[package]
+name = "ssoxy-webtools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ssoxy web tools for agents: web search, pages as Markdown, product and cashback search, all loaded by your own browser"
+categories = ["command-line-utilities", "web-programming"]
+keywords = ["mcp", "search", "scraping", "browser", "markdown"]
+
+[lib]
+name = "ssoxy_webtools"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ssoxy-webtools"
+path = "src/main.rs"
+
+[dependencies]
+ssoxy-core = { path = "../core" }
+ssoxy-cdp = { path = "../cdp", features = ["mux"] }
+# The dedicated profile and its `login`, shared with `ssoxy-devtools --devtools dedicated`.
+ssoxy-devtools = { path = "../devtools" }
+# The user's cookies for a site, from their running browser, to sign the dedicated profile in.
+ssoxy-extension = { path = "../extension" }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std"] }
+url = "2.5.9"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+futures-util = { version = "0.3.34", default-features = false }
+# The official MCP SDK: the stdio server, tool routing, and each tool's input and output schemas.
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "schemars", "transport-io", "elicitation"] }
+schemars = "1.2.3"
+# CSS selectors over the rendered page, for site definitions; dom_smoothie's own DOM.
+dom_query = "0.30.0"
+# Readability.js's main-content extraction, ported.
+dom_smoothie = "0.20.0"
+# HTML to Markdown, on Turndown's rules.
+htmd = "0.7.0"
+# Decodes click-tracking links that carry their target in base64url (Bing).
+base64 = "0.23.1"
+# Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns.
+jsonc-parser = { version = "0.34.0", features = ["serde"] }
+regex = "1.13.2"
+# `matches`, built with bounds the regex crate doesn't offer: the features regex itself uses.
+regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "perf", "unicode", "meta", "nfa-backtrack", "hybrid"] }
+# The Public Suffix List, compiled in: `session` never names one (`*.com.br`).
+psl = "2.1.271"
+# Accents off for `{query:ascii-slug}`.
+unicode-normalization = "0.1.26"
+# A private folder for the fallback profile.
+tempfile = "3.27.0"
+
+[dev-dependencies]
+# A paused clock, for the five-minute wait for the user.
+tokio = { version = "1.54.1", features = ["test-util"] }

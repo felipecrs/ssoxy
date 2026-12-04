@@ -1,0 +1,29 @@
+// The marks of pages that need the user, shared by every site: docs/webtools.md#add-a-site.
+// A site's own file adds the marks only that site uses.
+{
+  "challenges": {
+    // A captcha or bot check: reCAPTCHA, hCaptcha, Cloudflare, HUMAN (PerimeterX), DataDome,
+    // Fastly, Akamai and plain "robot check" pages.
+    "captcha": {
+      "paths": ["/captcha", "/challenge"],
+      "html": [
+        "g-recaptcha",
+        "h-captcha",
+        "cf-turnstile",
+        "challenges.cloudflare.com",
+        "cf-chl-",
+        "_px-captcha",
+        "captcha-delivery.com",
+        "id=\"challenge-form\""
+      ],
+      "titles": ["just a moment", "attention required", "access denied", "robot check", "client challenge"]
+    },
+    "signin": {
+      "hosts": ["accounts.", "login.", "signin."],
+      "paths": ["/login", "/signin"]
+    },
+    "consent": {
+      "hosts": ["consent."]
+    }
+  }
+}

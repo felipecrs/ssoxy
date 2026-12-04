@@ -41,6 +41,9 @@ pub(crate) struct Relay {
     wrote: Arc<Notify>,
     #[cfg(unix)]
     job: Job,
+    /// Set up as [`relay`] ends, for [`Relay::started`].
+    #[cfg(unix)]
+    following: Option<Following>,
     /// Whether the command runs on a pseudo-terminal of its own.
     #[cfg(unix)]
     own: bool,
@@ -71,9 +74,8 @@ impl Relay {
     /// The command started, as `pid`.
     pub(crate) fn started(&mut self, pid: Option<u32>) {
         #[cfg(unix)]
-        if let Some(pid) = pid {
-            let job = std::mem::replace(&mut self.job, Job::Plain);
-            follow(pid as libc::pid_t, job, self.wrote.clone());
+        if let (Some(pid), Some(following)) = (pid, self.following.take()) {
+            follow(pid as libc::pid_t, following, self.wrote.clone());
         }
         #[cfg(windows)]
         let _ = pid;
@@ -138,6 +140,8 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
         wrote: Arc::new(Notify::new()),
         #[cfg(unix)]
         job: Job::Plain,
+        #[cfg(unix)]
+        following: None,
         #[cfg(unix)]
         own: false,
     };
@@ -205,6 +209,10 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
             }
             Err(e) => untouched("stdin", &e),
         }
+    }
+    #[cfg(unix)]
+    {
+        relay.following = listen(std::mem::replace(&mut relay.job, Job::Plain));
     }
     relay
 }
@@ -426,26 +434,34 @@ impl Out {
     }
 }
 
-/// On each change of the command's state: when it stopped, ssoxy stops too, once what it wrote
-/// has reached the terminal. ssoxy learns of it from SIGCHLD, and checks that the command itself
-/// stopped, not only ssoxy's job: a Ctrl-Z that the command catches and lets pass leaves both
-/// running.
+/// What ssoxy listens for to follow the command's job, set up before the spawn: a command can
+/// write, and the user type a key or resize the terminal, before ssoxy would get to it after.
 #[cfg(unix)]
-fn follow(pid: libc::pid_t, job: Job, wrote: Arc<Notify>) {
+struct Following {
+    job: Job,
+    child: tokio::signal::unix::Signal,
+    /// Held for its handler alone, which keeps SIGTSTP from stopping ssoxy at once.
+    _tstp: Option<tokio::signal::unix::Signal>,
+    winch: Option<tokio::signal::unix::Signal>,
+    cont: Option<tokio::signal::unix::Signal>,
+}
+
+/// Starts listening for what [`follow`] acts on, and on the command's own terminal makes the
+/// user's raw and passes on the keys, which the pseudo-terminal keeps until the command reads them.
+#[cfg(unix)]
+fn listen(job: Job) -> Option<Following> {
     use tokio::signal::unix::{SignalKind, signal};
     if matches!(job, Job::Plain) {
-        return;
+        return None;
     }
-    let Ok(mut child) = signal(SignalKind::child()) else {
-        return;
-    };
+    let child = signal(SignalKind::child()).ok()?;
     // A Ctrl-Z reaches ssoxy too when the command is in its job: ssoxy waits for the command to
     // stop instead of stopping at once.
     let tstp = match job {
         Job::Shared => signal(SignalKind::from_raw(libc::SIGTSTP)).ok(),
         _ => None,
     };
-    let (mut winch, mut cont) = match &job {
+    let (winch, cont) = match &job {
         Job::Own(own) => {
             if let Err(e) = own.start() {
                 crate::eprintln!("ssoxy: the command gets no keys: {e}");
@@ -455,6 +471,28 @@ fn follow(pid: libc::pid_t, job: Job, wrote: Arc<Notify>) {
         }
         _ => (None, None),
     };
+    Some(Following {
+        job,
+        child,
+        _tstp: tstp,
+        winch,
+        cont,
+    })
+}
+
+/// On each change of the command's state: when it stopped, ssoxy stops too, once what it wrote
+/// has reached the terminal. ssoxy learns of it from SIGCHLD, and checks that the command itself
+/// stopped, not only ssoxy's job: a Ctrl-Z that the command catches and lets pass leaves both
+/// running.
+#[cfg(unix)]
+fn follow(pid: libc::pid_t, following: Following, wrote: Arc<Notify>) {
+    let Following {
+        job,
+        mut child,
+        _tstp: tstp,
+        mut winch,
+        mut cont,
+    } = following;
     tokio::spawn(async move {
         let _tstp = tstp;
         loop {
