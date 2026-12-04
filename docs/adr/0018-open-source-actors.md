@@ -94,14 +94,20 @@ proposed there separately.
    constraint limits the CA to that host and, by RFC 5280, its subdomains, or to the site's
    address. The requests inside go through the same handler as any other; a `CONNECT` to another
    host, and `http://` to any host but `ssoxy.invalid`, go through without the session. Inside a
-   tunnel a request keeps its own `Origin`, `Referer` and `Sec-Fetch-*`, and gets the session as a
-   `SameSite=Lax` cookie would: a command's and the site's own pages' requests do, another site's
-   page only for a top-level navigation, with no CSRF tokens added. `{ca}` names the
-   CA's certificate file, written only when a `run` asks for it and removed after. This is the
+   tunnel, Fetch Metadata decides: a command's and the site's own pages' requests get the session,
+   another site's page never does, not even by a link. A redirect reaches the client, and only one
+   to the login page's host counts as expiry; a request from another site never opens or notifies
+   anything. `{ca}` names the CA's certificate file, written for the user alone (0600 on Unix) only
+   when a `run` asks for it, and removed after. Chromium's SPKI flag trusts any chain that holds
+   that certificate, so it must stay private. This is the
    per-run CA that ADR 0016 set aside for later.
 2. ssoxy runs no actors. Six generic actors, which need a `pageFunction` per site and overlap
    ssoxy-webtools, don't justify a binary. [Scrapers](../scrapers.md) has recipes for Crawlee,
    Playwright, Scrapy, Python and Node scripts and open-source actors under `ssoxy-<method> run`.
+   A browser crawler takes ssoxy in Playwright's `launchOptions.proxy`, never in Crawlee's
+   `proxyConfiguration`, which proxy-chain serves again on a local port with no password. The
+   browser actors take it only that way, so they run in a container with its own network
+   namespace; Cheerio Scraper fetches with got-scraping and can run with `apify run`.
 
 ### Who trusts the CA, and how
 

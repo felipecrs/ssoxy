@@ -119,9 +119,10 @@ certificate from a CA it makes for the run, and sends each request on with your 
 The command has to trust that CA: `{ca}` becomes the path of its certificate, in an argument or an
 `--env` value, such as `NODE_EXTRA_CA_CERTS={ca}` for Node.js. ssoxy drops the CA's key once it
 has signed the site's certificate, and a name constraint limits the CA to the site's host and its
-subdomains. Requests through the tunnel keep their own `Origin`, `Referer` and `Sec-Fetch-*`, and
-another site's page gets the session only for a top-level navigation, as with a `SameSite=Lax`
-cookie: see [SECURITY.md](SECURITY.md#https-through-the-proxy). curl on Windows checks revocation, which a
+subdomains. Another site's page never gets the session through the tunnel, and a browser that
+uses `{proxy}` must leave `ssoxy.invalid` out of it: see
+[SECURITY.md](SECURITY.md#https-through-the-proxy) and the recipes in
+[docs/scrapers.md](docs/scrapers.md). curl on Windows checks revocation, which a
 CA made for the run can't answer, so it needs `--ssl-revoke-best-effort`; other builds ignore it:
 
 ```sh

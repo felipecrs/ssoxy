@@ -8,12 +8,16 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
   ssoxy untouched, with its real certificate, and so does `http://` to any host: with
   `https://shop.example.org` as the site, `https://cdn.example.org`,
   `https://lista.shop.example.org` and `http://shop.example.org` get no session.
-- In a browser, another site's page gets the session only by opening the site in a tab, as with a
-  `SameSite=Lax` cookie: its fetches, frames and forms go without it. See
+- In a browser, another site's page never gets the session: not its fetches, frames or forms, and
+  not a link that opens the site. Give the browser `bypass: "ssoxy.invalid"`, as the recipes do,
+  so no page can reach ssoxy's own `http://` name. See
   [SECURITY.md](../SECURITY.md#https-through-the-proxy).
+- ssoxy passes nothing on to a loopback or private address. Put an internal host the command needs
+  in `NO_PROXY`.
 - ssoxy drops the CA's key once it has signed the site's certificate. A name constraint limits the
-  CA to the site's host and its subdomains, so trusting `{ca}` leaves every other site's
-  certificate checked as usual.
+  CA to the site's host and its subdomains, so a client that trusts `{ca}` as a root still checks
+  every other site's certificate as usual. Chromium's SPKI flag, below, is looser: keep `{ca}` to
+  yourself.
 - Keep the token in `--env` values, as below. ssoxy refuses it in the command's arguments, which
   other users can read.
 - ssoxy adds no stealth and gets around no captchas: the site sees whatever the scraper's
@@ -61,9 +65,12 @@ ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={p
 ## Playwright and other Chromium scrapers
 
 Chromium trusts the CA on any OS when started with
-`--ignore-certificate-errors-spki-list=<the SHA-256 of the CA's public key, base64>`, which leaves
-every other certificate checked as usual. Give the browser ssoxy as its proxy with `{url}` and the
-token as the password:
+`--ignore-certificate-errors-spki-list=<the SHA-256 of the CA's public key, base64>`. The flag
+accepts any chain that holds the CA's certificate, for any host, so it is safe only while that
+certificate stays private: ssoxy writes `{ca}` for you alone (mode 0600 on Linux and macOS), and
+the recipe hands it to nothing else. Give the browser ssoxy as its proxy with `{url}`, the token as
+the password, and `ssoxy.invalid` in `bypass`, so that no page the browser opens can reach ssoxy's
+`http://` name:
 
 ```python
 # scrape.py: run with --env 'PROXY={url}' --env 'TOKEN={token}' --env 'CA={ca}'
@@ -76,7 +83,7 @@ key = x509.load_pem_x509_certificate(open(os.environ["CA"], "rb").read()).public
 spki = base64.b64encode(hashlib.sha256(key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).digest()).decode()
 with sync_playwright() as p:
     browser = p.chromium.launch(
-        proxy={"server": os.environ["PROXY"], "username": "ssoxy", "password": os.environ["TOKEN"]},
+        proxy={"server": os.environ["PROXY"], "username": "ssoxy", "password": os.environ["TOKEN"], "bypass": "ssoxy.invalid"},
         args=[f"--ignore-certificate-errors-spki-list={spki}"],
     )
     page = browser.new_page()
@@ -109,14 +116,17 @@ These three were tested in Apify's Linux images, in Docker.
 
 ## Crawlee
 
-Crawlee's browser crawlers take ssoxy in `proxyUrls` and Chromium the flag above. Its HTTP crawlers'
-default client, impit, takes no extra CA; `FetchHttpClient` uses Node's own `fetch`, proxy and CA:
+Give a browser crawler ssoxy in Playwright's own `launchOptions.proxy`, as above, never in
+`proxyConfiguration`: for a browser, Crawlee hands a proxy URL with a password to proxy-chain, which
+serves it again on a local port with no password, open to anything on the machine. Its HTTP
+crawlers' default client, impit, takes no extra CA; `FetchHttpClient` uses Node's own `fetch`, proxy
+and CA:
 
 ```js
-// crawl.mjs: run with --env 'SSOXY_PROXY={proxy}' --env 'SSOXY_CA={ca}'
+// crawl.mjs: run with --env 'SSOXY_URL={url}' --env 'SSOXY_TOKEN={token}' --env 'SSOXY_CA={ca}'
 //   --env 'HTTPS_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1
 //   --env 'NODE_EXTRA_CA_CERTS={ca}'
-import { CheerioCrawler, PlaywrightCrawler, ProxyConfiguration } from 'crawlee';
+import { CheerioCrawler, PlaywrightCrawler } from 'crawlee';
 import { FetchHttpClient } from '@crawlee/http-client';
 import { X509Certificate, createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -125,8 +135,10 @@ const key = new X509Certificate(readFileSync(process.env.SSOXY_CA)).publicKey;
 const spki = createHash('sha256').update(key.export({ type: 'spki', format: 'der' })).digest('base64');
 
 await new PlaywrightCrawler({
-    proxyConfiguration: new ProxyConfiguration({ proxyUrls: [process.env.SSOXY_PROXY] }),
-    launchContext: { launchOptions: { args: [`--ignore-certificate-errors-spki-list=${spki}`] } },
+    launchContext: { launchOptions: {
+        proxy: { server: process.env.SSOXY_URL, username: 'ssoxy', password: process.env.SSOXY_TOKEN, bypass: 'ssoxy.invalid' },
+        args: [`--ignore-certificate-errors-spki-list=${spki}`],
+    } },
     async requestHandler({ page, pushData }) { await pushData({ title: await page.title() }); },
 }).run(['https://shop.example.org/orders']);
 
@@ -136,7 +148,9 @@ await new CheerioCrawler({
 }).run(['https://shop.example.org/orders']);
 ```
 
-Tested with Crawlee 4.0.0 and Playwright's headless shell.
+Tested with Crawlee 4.0.0 and Playwright's headless shell. Crawlee 4 still starts a local
+proxy-chain server for each browser, with no password and no upstream; it never reaches ssoxy, so it
+carries no session.
 
 <!-- TODO: drop FetchHttpClient once https://github.com/apify/impit/issues/649 is fixed and released in Crawlee's impit -->
 
@@ -170,13 +184,16 @@ Linux and macOS (mode 0644), where it stays if the run is killed. The token is g
 run and only on `127.0.0.1`, but run the actor in a throwaway container or a working directory only
 you can read, and delete `storage/` after. Tested with Cheerio Scraper from
 [apify/actor-scraper](https://github.com/apify/actor-scraper) after `pnpm install` and a build of
-`packages/scraper-tools`. Web, Playwright, Puppeteer and Camoufox Scraper live in the same
-repository, and [RAG Web Browser](https://github.com/apify/actor-rag-web-browser) in its own; a
-browser actor also needs the Chromium flag above or, in a throwaway container, Firefox's store from
-the table above. Only
-Cheerio Scraper was run with `apify run`; Playwright Scraper and RAG Web Browser ran in Docker
-through an earlier prototype (ADR 0018). RAG Web Browser's search mode needs Apify Proxy's paid
-`GOOGLE_SERP` group, so only its URL mode works locally.
+`packages/scraper-tools`. It fetches with got-scraping, which talks to ssoxy itself.
+
+Run a browser actor only in a container with its own network namespace, never with
+`--network host` and never with `apify run` on your machine. Web, Playwright, Puppeteer and Camoufox
+Scraper (in the same repository) and [RAG Web Browser](https://github.com/apify/actor-rag-web-browser)
+take the proxy from their input's `proxyConfiguration`, which Crawlee serves again on a local port
+with no password, as above: inside the container, only the actor can reach it. They also need the
+Chromium flag above or, in that container, Firefox's store from the table above. Playwright
+Scraper and RAG Web Browser ran in Docker through an earlier prototype (ADR 0018). RAG Web Browser's
+search mode needs Apify Proxy's paid `GOOGLE_SERP` group, so only its URL mode works locally.
 
 Most of Apify's store hides its code, and its terms allow running those actors only on Apify: run
 them there, through [Apify's MCP server](https://github.com/apify/apify-mcp-server). They get no

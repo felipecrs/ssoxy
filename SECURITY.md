@@ -39,17 +39,23 @@ times out or you revoke it there (in Grafana, under Profile > Sessions). See
 A page you visit could send requests to the proxy port and ride your session (CSRF), or
 point its own domain at `127.0.0.1` (DNS rebinding).
 
-- Every request must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`, or, made to ssoxy
-  as the command's HTTP proxy, `ssoxy.invalid` on port 80. A request line with an absolute URL
-  wins over `Host`, as RFC 9112 says. A rebinding attack still sends the attacker's host name,
-  and nobody can point `ssoxy.invalid` anywhere, so ssoxy rejects it.
+- A request that gets your session must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`,
+  or, made to ssoxy as the command's HTTP proxy, `ssoxy.invalid` on port 80, or come through
+  the tunnel to the site. A request line with an absolute URL wins over `Host`, as RFC 9112 says.
+  A rebinding attack still sends the attacker's host name, and nobody can point `ssoxy.invalid`
+  anywhere, so ssoxy rejects it. A request to ssoxy as a proxy for another host needs the token
+  and never gets the session.
 - Outside the tunnel to the site (see [HTTPS through the proxy](#https-through-the-proxy)), ssoxy
   rejects any request that carries an `Origin` or `Sec-Fetch-Site` header. Browsers send these
   on cross-origin requests and on most same-origin ones, and the tools ssoxy runs do not. As the
-  command's HTTP proxy, it also rejects a `Referer` from another origin: a browser sends no
-  `Origin` on a `GET` without CORS, and no `Sec-Fetch-*` to `http://`. A page that sends no
-  `Referer` still gets through there, so a browser should reach the site at its own `https://`
-  URL, through the tunnel.
+  command's HTTP proxy, it also rejects a `Referer` from anywhere but `ssoxy.invalid` or the
+  site: a browser sends no `Origin` on a `GET` without CORS, and no `Sec-Fetch-*` to `http://`.
+- That leaves a page in a browser that uses `{proxy}` and sends no `Referer`: the browser answers
+  ssoxy's `407` with the token it holds, so the page's `http://ssoxy.invalid` request gets the
+  session. A browser that uses `{proxy}` must leave `ssoxy.invalid` out of its proxy (in
+  Playwright, `bypass: "ssoxy.invalid"`), so it can't resolve that name at all, and reach the site
+  at its own `https://` URL, through the tunnel. The recipes in [docs/scrapers.md](docs/scrapers.md)
+  do.
 
 ### Other users on the same machine
 
@@ -81,8 +87,10 @@ secret is valid only for that run and only on `127.0.0.1`, and it goes only to t
 As the command's proxy, ssoxy adds your session only for the site: at `http://ssoxy.invalid`,
 which stands for it, and over HTTPS at the site's own host and port. Any other `http://` host, the
 site's own `http://` URL, and a `CONNECT` to any other host go through without the session. All of
-them need the token, and ssoxy dials those hosts directly, ignoring any `HTTPS_PROXY` that ssoxy
-itself was started with. `.invalid` names don't resolve (RFC 6761), so a command that skips its proxy, because it ignores
+them need the token, and none goes to a host with a loopback, private or other special-use address,
+which a web page could reach through a name it rebinds: put an internal host the command needs in
+`NO_PROXY`. ssoxy sends that `http://` through the proxy it was started with, if any, and dials a
+`CONNECT` directly. `.invalid` names don't resolve (RFC 6761), so a command that skips its proxy, because it ignores
 the proxy variables or a `NO_PROXY` entry matches, fails at the DNS lookup and sends nothing. That
 holds while the resolver answers `.invalid` names with NXDOMAIN: a search domain with a wildcard
 record, or a resolver that rewrites NXDOMAIN answers, could give `ssoxy.invalid` an address. When
@@ -96,26 +104,35 @@ would otherwise get its requests, its own credentials included.
 For a site on `https://`, ssoxy makes a CA at start, signs one certificate for the site's host with
 it, and drops the CA's key, so nothing can sign with it again. The key never touches disk. A name
 constraint limits the CA to the site's host and, as RFC 5280 has it, that host's subdomains; for a
-site at an IP address, to that address. A client that trusts the CA still checks every other
-site's certificate as usual. `{ca}` writes the CA's certificate, which is public, to a temporary
-file that goes with the run, or stays behind if ssoxy is killed. Trust it per command
-(`--cacert`, `NODE_EXTRA_CA_CERTS`, Chromium's `--ignore-certificate-errors-spki-list`), never in a
-desktop browser's profile or the system's store.
+site at an IP address, to that address. A client that trusts the CA as a root, as curl, Node.js
+and Python do, still checks every other site's certificate as usual. Chromium's
+`--ignore-certificate-errors-spki-list` is looser: it takes any chain that holds the CA's
+certificate, for any host, with no signature check. So with that flag the certificate must stay
+private, or anyone who holds it and sits on the browser's path could stand in for any site. `{ca}`
+writes it to a temporary file only you can read (mode 0600 on Linux and macOS; Windows gives each
+user a temporary folder), which goes with the run, or stays behind if ssoxy is killed. Trust it per
+command (`--cacert`, `NODE_EXTRA_CA_CERTS`, the SPKI flag), never in a desktop browser's profile or
+the system's store.
 
-The tunnel is for browsers and scrapers, so its requests keep their `Origin`, `Referer` and
-`Sec-Fetch-*`, and ssoxy follows Fetch Metadata to decide what gets your session, as a
-`SameSite=Lax` cookie would:
+The tunnel is for browsers and scrapers. A browser's requests keep their `Origin`, `Referer` and
+`Sec-Fetch-*`; a command's get the site's `Origin` and `Referer`, as at `{url}`. ssoxy follows Fetch
+Metadata to decide what gets your session:
 
 | `Sec-Fetch-Site` | Your session |
 | --- | --- |
 | none (a command), `none`, `same-origin` | yes, with the site's CSRF tokens, as for any request through ssoxy |
 | `same-site` | for reads (`GET`, `HEAD`, `OPTIONS`) only |
-| `cross-site` | only for a top-level navigation (`GET` or `HEAD`, mode `navigate`, destination `document`), with no CSRF tokens added |
+| `cross-site` | never, not even a link to the site: ssoxy can't tell a `SameSite=Lax` cookie from a `Strict` one |
 
 Any other request goes to the site without the session and without tokens. A browser that sends
 `Origin` but no `Sec-Fetch-Site` gets the session only when `Origin` is the site's. A same-site
 write gets no session: with the browser method, a request with the session runs inside the site's
 own page, which the site takes for its own.
+
+In the tunnel, a redirect goes to the client, which follows it itself; only one to the login
+page's host (`--login-url`) counts as an expired session. A same-site request that finds the
+session expired gets ssoxy's `401` and nothing else: no login page, notice or dialog, so no page
+can make ssoxy open windows.
 
 ### Calls without the token
 

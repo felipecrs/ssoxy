@@ -534,7 +534,7 @@ pub(crate) const URL: &str = "{url}";
 /// The placeholder for ssoxy as the command's HTTP proxy, `http://ssoxy:<secret>@127.0.0.1:<port>`,
 /// in --env values only, since it holds the secret: for `HTTP_PROXY`, so a command that can't add a
 /// header sends the secret in `Proxy-Authorization` and keeps `Authorization` for its own.
-const PROXY: &str = "{proxy}";
+pub(crate) const PROXY: &str = "{proxy}";
 
 /// The placeholder for the path of a PEM file with the per-run CA that signs the site's certificate
 /// when the command reaches it over HTTPS through {proxy}, as in `NODE_EXTRA_CA_CERTS={ca}`.

@@ -208,18 +208,24 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
 }
 
 /// Where the site's URLs in what an MCP host sends go back to: the address the command was given,
-/// {url}'s or {proxy}'s site name. Nowhere with {ca}: the command then reaches the site at its own
-/// URL, through the tunnel.
+/// {url}'s or {proxy}'s site name. Nowhere when it has {ca} or {proxy} as its HTTPS proxy: it then
+/// reaches the site at its own URL, through the tunnel.
 fn back_to(args: &RunArgs, local: &str) -> Option<String> {
     let uses = |p| {
         let mut all = args.command.iter().chain(args.env.iter().map(|(_, v)| v));
         all.any(|s| s.contains(p))
     };
-    match (uses(crate::run::CA), uses(crate::run::URL)) {
-        (true, _) => None,
-        (false, true) => Some(local.to_owned()),
-        (false, false) => Some(FORWARD.to_owned()),
+    let https_proxy = args
+        .env
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("https_proxy") && v.contains(crate::run::PROXY));
+    if https_proxy || uses(crate::run::CA) {
+        return None;
     }
+    Some(match uses(crate::run::URL) {
+        true => local.to_owned(),
+        false => FORWARD.to_owned(),
+    })
 }
 
 fn untouched(stream: &str, e: &std::io::Error) {
@@ -1073,10 +1079,8 @@ mod tests {
         String::from_utf8(got).unwrap()
     }
 
-    /// The host's messages, a line each, the last one too, name the site's URLs back as the
-    /// address the command was given.
     #[test]
-    fn with_ca_the_site_s_urls_go_back_as_they_are() {
+    fn through_the_tunnel_the_site_s_urls_go_back_as_they_are() {
         use clap::Parser;
         #[derive(Parser)]
         struct Cli {
@@ -1096,12 +1100,16 @@ mod tests {
             back(&["--env", "HTTPS_PROXY={proxy}", "--env", "C={ca}", "--", "x"]),
             None
         );
+        // Scrapy needs no {ca}, and Windows' curl takes it only in its arguments.
+        assert_eq!(back(&["--env", "https_proxy={proxy}", "--", "x"]), None);
         assert_eq!(
             back(&["--env", "P={proxy}", "--", "x", "--ca", "{ca}"]),
             None
         );
     }
 
+    /// The host's messages, a line each, the last one too, name the site's URLs back as the
+    /// address the command was given.
     #[test]
     fn maps_back_what_an_mcp_host_sends() {
         let call = r#"{"jsonrpc":"2.0","id":1,"params":{"uri":"https://app.test/x"}}"#;

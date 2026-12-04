@@ -61,9 +61,9 @@ struct State<U> {
     local_url: String,
     secret: String,
     upstream: U,
-    /// The client for what goes without the session: with `--allow-anonymous`, a request without a
-    /// token; a request through the tunnel that another site sent ([`tunnel::signed_in`]); and
-    /// `http://` to any host but ssoxy's own names ([`pass_http`]).
+    /// The client for what goes to the site without the session: with `--allow-anonymous`, a request
+    /// without a token, and a request through the tunnel that another site sent
+    /// ([`tunnel::signed_in`]).
     direct: reqwest::Client,
     /// Single-flight gate for [`rotate`]: when the last rotation finished and whether it worked.
     rotation: tokio::sync::Mutex<Option<(Instant, bool)>>,
@@ -388,7 +388,16 @@ fn security_reject<U>(
         .or_else(|| req.headers().get(header::HOST)?.to_str().ok())
         .and_then(|authority| base_of(state, authority));
     let refuse = |status, code, msg: &str| Err(Box::new(answer(json, status, code, msg)));
+    let proxy_auth = req.headers().contains_key(header::PROXY_AUTHORIZATION);
+    let token_msg = "ssoxy: missing or wrong token: send the token ssoxy put in place of {token} \
+                     in Authorization or Proxy-Authorization, as `Bearer <token>`, `<scheme> \
+                     <token>` or the Basic auth password, or use {proxy} as the command's HTTP proxy";
     let Some(base) = base else {
+        // A request to a proxy names a URL, which a web page that rebinds a name can't: challenge a
+        // client that sends a proxy's password only once asked.
+        if req.uri().scheme().is_some() && !proxy_auth {
+            return Err(Box::new(challenge(json, token_msg)));
+        }
         // Names no site: a web page that rebinds a name to 127.0.0.1 can read this answer.
         let msg = format!(
             "ssoxy: bad Host header: ssoxy answers only at {}, and at http://{FORWARD_HOST} as \
@@ -406,15 +415,19 @@ fn security_reject<U>(
         );
     }
     // A browser sends no Origin on a GET it sends without CORS, nor Sec-Fetch-* to http://, so a
-    // page that a browser through {proxy} loads from elsewhere shows only in its Referer. A page
-    // with no Referer at all still passes: a browser should use the site's https:// URL.
+    // page that a browser through {proxy} loads from elsewhere shows only in its Referer: one from
+    // anywhere but ssoxy's name or the site. A page that sends none still passes, so a browser
+    // through {proxy} bypasses its proxy for ssoxy.invalid.
     let referer = req
         .headers()
         .get(header::REFERER)
-        .and_then(|v| v.to_str().ok());
+        .and_then(|v| v.to_str().ok())
+        .filter(|r| !r.trim().is_empty());
+    let from = referer.map(|r| Url::parse(r).ok().map(|u| origin_of(&u)));
     if base != state.local_url
-        && let Some(referer) = referer
-        && Url::parse(referer).ok().map(|u| origin_of(&u)).as_deref() != Some(base.as_str())
+        && let Some(from) = from
+        && from.as_deref() != Some(base.as_str())
+        && from.as_deref() != Some(state.target_origin.as_str())
     {
         return refuse(
             StatusCode::FORBIDDEN,
@@ -430,31 +443,16 @@ fn security_reject<U>(
     // The per-run secret the command got from {token} or {proxy}, on every other request, in any
     // field of either header: `Proxy-Authorization` leaves `Authorization` to the command's own
     // credentials.
-    let fields = |name| req.headers().get_all(name).into_iter();
-    if fields(header::AUTHORIZATION)
-        .chain(fields(header::PROXY_AUTHORIZATION))
-        .any(|v| token_ok(v.to_str().ok(), &state.secret))
+    let h = req.headers();
+    if carries(h, header::AUTHORIZATION, &state.secret)
+        || carries(h, header::PROXY_AUTHORIZATION, &state.secret)
     {
         return Ok((base, false));
     }
-    let msg = "ssoxy: missing or wrong token: send the token ssoxy put in place of {token} in \
-               Authorization or Proxy-Authorization, as `Bearer <token>`, `<scheme> <token>` or \
-               the Basic auth password, or use {proxy} as the command's HTTP proxy";
-    // Java's and .NET's HTTP clients send a proxy's password only once challenged.
-    if base != state.local_url && !req.headers().contains_key(header::PROXY_AUTHORIZATION) {
-        let mut resp = answer(
-            json,
-            StatusCode::PROXY_AUTHENTICATION_REQUIRED,
-            "bad_token",
-            msg,
-        );
-        resp.headers_mut().insert(
-            header::PROXY_AUTHENTICATE,
-            HeaderValue::from_static("Basic realm=\"ssoxy\""),
-        );
-        return Err(Box::new(resp));
+    if base != state.local_url && !proxy_auth {
+        return Err(Box::new(challenge(json, token_msg)));
     }
-    refuse(StatusCode::FORBIDDEN, "bad_token", msg)
+    refuse(StatusCode::FORBIDDEN, "bad_token", token_msg)
 }
 
 /// The URL the client addresses ssoxy by, from the request's `authority`: ssoxy's own
@@ -478,11 +476,52 @@ fn passes_by<U>(state: &State<U>, req: &Request<Incoming>) -> bool {
         && req.uri().authority().is_some_and(|a| {
             !a.host().eq_ignore_ascii_case(FORWARD_HOST) && base_of(state, a.as_str()).is_none()
         })
-        && req
-            .headers()
-            .get_all(header::PROXY_AUTHORIZATION)
-            .iter()
-            .any(|v| token_ok(v.to_str().ok(), &state.secret))
+        && carries(req.headers(), header::PROXY_AUTHORIZATION, &state.secret)
+}
+
+/// Whether a field `name` of `headers` holds the token, in any form [`token_ok`] takes.
+fn carries(headers: &HeaderMap, name: HeaderName, secret: &str) -> bool {
+    let mut fields = headers.get_all(name).into_iter();
+    fields.any(|v| token_ok(v.to_str().ok(), secret))
+}
+
+/// Drops every `Authorization` field that holds the secret: ssoxy's. What is left is the command's
+/// own credentials, sent beside the secret in `Proxy-Authorization`.
+fn drop_secret(h: &mut HeaderMap, secret: &str) {
+    let own: Vec<_> = h
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .filter(|v| !holds_secret(v, secret))
+        .cloned()
+        .collect();
+    h.remove(header::AUTHORIZATION);
+    for v in own {
+        h.append(header::AUTHORIZATION, v);
+    }
+}
+
+/// ssoxy's `407` with `msg`: Java's, .NET's and Chromium's HTTP clients, and curl's
+/// `--proxy-anyauth`, send a proxy's password only once challenged.
+fn challenge(json: Json, msg: &str) -> Response<RespBody> {
+    let status = StatusCode::PROXY_AUTHENTICATION_REQUIRED;
+    let mut resp = answer(json, status, "bad_token", msg);
+    let realm = HeaderValue::from_static("Basic realm=\"ssoxy\"");
+    resp.headers_mut().insert(header::PROXY_AUTHENTICATE, realm);
+    resp
+}
+
+/// The addresses ssoxy passes a request for `url` on to: `None` when any is local or private
+/// ([`crate::serve::public_addrs`]), which a web page could reach through a name it rebinds, and
+/// none at all when the name doesn't resolve.
+async fn passable(url: &Url) -> Option<Vec<SocketAddr>> {
+    #[cfg(test)]
+    if tests::LOOPBACK.get()
+        && let Some(url::Host::Ipv4(ip)) = url.host()
+        && ip.is_loopback()
+    {
+        return Some(vec![(ip, url.port_or_known_default()?).into()]);
+    }
+    crate::serve::public_addrs(url).await
 }
 
 /// Sends a request [`passes_by`] on as it came, without the session and without ssoxy's token, and
@@ -499,20 +538,32 @@ async fn pass_http<U>(state: &State<U>, req: Request<Incoming>, json: Json) -> R
     let mut headers = parts.headers;
     strip_hop_by_hop(&mut headers);
     headers.remove(header::HOST);
-    let own: Vec<_> = headers
-        .get_all(header::AUTHORIZATION)
-        .iter()
-        .filter(|v| !holds_secret(v, &state.secret))
-        .cloned()
-        .collect();
-    headers.remove(header::AUTHORIZATION);
-    for v in own {
-        headers.append(header::AUTHORIZATION, v);
+    drop_secret(&mut headers, &state.secret);
+    let failed = |status, code, why: &str| {
+        let msg = format!("ssoxy: could not pass on to {}: {why}", parts.uri);
+        answer(json, status, code, &msg)
+    };
+    let Ok(url) = Url::parse(&parts.uri.to_string()) else {
+        return failed(StatusCode::BAD_REQUEST, "bad_url", "not a URL");
+    };
+    let Some(addrs) = passable(&url).await else {
+        return failed(StatusCode::FORBIDDEN, "private_address", tunnel::PRIVATE);
+    };
+    // The name goes to the addresses just checked, so a rebinding can't send it elsewhere. Through
+    // ssoxy's own proxy, that proxy resolves it.
+    let mut client = http_client().redirect(reqwest::redirect::Policy::none());
+    if let Some(url::Host::Domain(name)) = url.host()
+        && !addrs.is_empty()
+    {
+        client = client.resolve_to_addrs(name, &addrs);
     }
+    let client = match client.build() {
+        Ok(c) => c,
+        Err(e) => return failed(StatusCode::BAD_GATEWAY, "upstream_failed", &e.to_string()),
+    };
     let method = parts.method.clone();
-    let sent = state
-        .direct
-        .request(parts.method, parts.uri.to_string())
+    let sent = client
+        .request(parts.method.clone(), url)
         .headers(headers)
         .body(body)
         .send()
@@ -604,6 +655,12 @@ async fn handle<U: Upstream>(
     // A request through a tunnel to the site carried the token in its CONNECT, and addresses the
     // site itself, so Location needs no rewriting.
     let tunneled = req.extensions().get::<tunnel::Tunneled>().is_some();
+    // A browser's request there, from a page that isn't the site's own, finds an expired session
+    // quietly: whatever page sent it, nothing opens, notifies or asks.
+    let quiet = tunneled && tunnel::from_elsewhere(&req);
+    // A browser's request there keeps its own Origin and Referer; a command's gets the site's, as
+    // at {url}.
+    let browser = tunneled && req.headers().contains_key("sec-fetch-site");
     // One that another site sent there goes without it.
     let (base, anonymous) = if tunneled {
         let signed_in = tunnel::signed_in(&req, &state.target_origin);
@@ -641,10 +698,11 @@ async fn handle<U: Upstream>(
         .headers
         .get(HOST_SIGNS_IN)
         .filter(|_| state.args.bridge);
-    let host_signs_in = state.serve || signs_in.is_some();
+    let host_signs_in = state.serve || signs_in.is_some() || quiet;
     // The bridge's own request: from the last read, where a read costs the user something.
-    let from_last_read = signs_in.is_some_and(|v| v == "watch")
-        && state.upstream.reread_after() > crate::cookie::REREAD_AFTER;
+    let from_last_read = quiet
+        || signs_in.is_some_and(|v| v == "watch")
+            && state.upstream.reread_after() > crate::cookie::REREAD_AFTER;
     let path_q = parts
         .uri
         .path_and_query()
@@ -679,7 +737,7 @@ async fn handle<U: Upstream>(
     let mut request = UpstreamRequest {
         method: method.clone(),
         path_and_query: path_q,
-        headers: build_upstream_headers(&state, &parts.headers, tunneled),
+        headers: build_upstream_headers(&state, &parts.headers, browser),
         body: collected,
     };
     // The command's own credentials go to the site: a 401 may be about them, not the session.
@@ -735,14 +793,27 @@ async fn handle<U: Upstream>(
         };
 
         let get = |name| resp.headers.get(name).and_then(|h| h.to_str().ok());
-        let verdict = detect::judge(&Observed {
+        let verdict = match detect::judge(&Observed {
             status: resp.status.as_u16(),
             location: get(header::LOCATION),
             content_type: get(header::CONTENT_TYPE),
             client_accepts_json: accept == Accept::Json,
             own_authorization,
             target: &state.target,
-        });
+        }) {
+            Verdict::Expired
+                if tunneled
+                    && resp.status.is_redirection()
+                    && !tunnel::to_login(
+                        get(header::LOCATION),
+                        &state.target,
+                        state.args.login_url.as_ref(),
+                    ) =>
+            {
+                Verdict::Fine
+            }
+            verdict => verdict,
+        };
         // A 403 answering a write may be the site's CSRF check: Jenkins refuses a missing crumb so
         // (with JSON when the client asks for JSON, as MCP clients do), and TeamCity a missing
         // X-TC-CSRF-Token. Get the token as the site's own pages do, and retry once with it unless
@@ -1096,9 +1167,9 @@ fn strip_hop_by_hop(h: &mut HeaderMap) {
 }
 
 /// Headers forwarded upstream: inbound minus hop-by-hop, Host, Cookie and ssoxy's token, plus
-/// Origin/Referer/XHR rewrites. A request through a tunnel keeps its own Origin, Referer and
-/// `Sec-Fetch-*`, which a browser there sets for the site as it would without ssoxy.
-fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap, tunneled: bool) -> HeaderMap {
+/// Origin/Referer/XHR rewrites. A browser's request through a tunnel keeps its own Origin, Referer
+/// and `Sec-Fetch-*`, which it sets for the site as it would without ssoxy.
+fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap, browser: bool) -> HeaderMap {
     let mut h = inbound.clone();
     strip_hop_by_hop(&mut h);
     for k in [header::HOST, header::COOKIE, header::CONTENT_LENGTH] {
@@ -1106,19 +1177,8 @@ fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap, tunneled: bo
     }
     // ssoxy's own, for the `mcp` bridge: never sent on to the site.
     h.remove(HOST_SIGNS_IN);
-    // An `Authorization` with the per-run secret is ssoxy's. One without it is the command's own
-    // credentials, sent beside the secret in `Proxy-Authorization` (dropped above, hop by hop).
-    let own: Vec<_> = h
-        .get_all(header::AUTHORIZATION)
-        .iter()
-        .filter(|v| !holds_secret(v, &state.secret))
-        .cloned()
-        .collect();
-    h.remove(header::AUTHORIZATION);
-    for v in own {
-        h.append(header::AUTHORIZATION, v);
-    }
-    if tunneled {
+    drop_secret(&mut h, &state.secret);
+    if browser {
         return h;
     }
     for k in [header::ORIGIN, header::REFERER] {
@@ -1206,6 +1266,12 @@ fn build_response<U>(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    thread_local! {
+        /// Lets {proxy} pass on to a loopback address, where a test's own servers are. Per thread:
+        /// a `#[tokio::test]` runs the proxy on its own.
+        pub(super) static LOOPBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 
     /// A site that answers every request with `status`, `headers` and `body` (cut short with an
     /// error when `broken`), except Jenkins' and TeamCity's token issuers with `issuers` when set
@@ -2284,12 +2350,10 @@ mod tests {
             .get("https://app.test/data?x=1")
             .header(header::ORIGIN, "https://app.test")
             .header("sec-fetch-site", "same-origin")
-            .header(header::COOKIE, "the=command's")
-            .send()
-            .await
-            .unwrap();
+            .header(header::COOKIE, "the=command's");
+        let resp = within(resp.send()).await.unwrap();
         assert_eq!(resp.status(), 200);
-        assert_eq!(resp.text().await.unwrap(), "hello");
+        assert_eq!(within(resp.text()).await.unwrap(), "hello");
         assert_eq!(seen.requests.lock().unwrap().as_slice(), ["GET /data?x=1"]);
         // The page's own headers go as sent, without the ones ssoxy adds for a command; the
         // command's cookies never do.
@@ -2335,6 +2399,7 @@ mod tests {
     #[tokio::test]
     async fn a_tunnel_elsewhere_passes_through_and_one_without_the_token_is_refused() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        LOOPBACK.set(true);
         let (proxy, _dir) = serve_at("https://app.test", Fake::new(200)).await;
         let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let authority = format!("127.0.0.1:{}", other.local_addr().unwrap().port());
@@ -2429,7 +2494,7 @@ mod tests {
                 Some("cross-site"),
                 "navigate",
                 "document",
-                true,
+                false,
             ),
             (
                 "POST",
@@ -2498,7 +2563,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_command_through_the_tunnel_gets_the_site_s_origin_as_at_url() {
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = tunneled(&proxy)
+            .post("https://app.test/data")
+            .header(header::REFERER, "https://elsewhere.test/")
+            .send();
+        assert_eq!(within(resp).await.unwrap().status(), 200);
+        let sent = seen.headers.lock().unwrap().clone();
+        assert_eq!(sent[header::ORIGIN], "https://app.test");
+        assert_eq!(sent[header::REFERER], "https://app.test/");
+        assert_eq!(sent["x-requested-with"], "XMLHttpRequest");
+    }
+
+    #[tokio::test]
+    async fn through_a_tunnel_a_redirect_reaches_the_client() {
+        let mut site = Fake::new(302);
+        site.headers = vec![("location", "https://www.app.test/next")];
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let client = http_client()
+            .redirect(reqwest::redirect::Policy::none())
+            .proxy(
+                reqwest::Proxy::https(format!("http://ssoxy:s3cret@127.0.0.1:{}", proxy.port))
+                    .unwrap(),
+            )
+            .add_root_certificate(
+                reqwest::Certificate::from_pem(proxy.ca_pem.as_deref().unwrap().as_bytes())
+                    .unwrap(),
+            )
+            .build()
+            .unwrap();
+        let resp = within(client.get("https://app.test/x").send())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 302);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            "https://www.app.test/next"
+        );
+        assert_eq!(seen.sent.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_passed_on_to_a_local_address() {
+        let (proxy, _dir) = serve_at("https://app.test", Fake::new(200)).await;
+        let (port, _) = elsewhere().await;
+        let resp = through(&proxy, "s3cret")
+            .get(format!("http://127.0.0.1:{port}/x"))
+            .send();
+        let resp = within(resp).await.unwrap();
+        assert_eq!(resp.status(), 403);
+        assert!(
+            within(resp.text())
+                .await
+                .unwrap()
+                .contains("private_address")
+        );
+        let (_, head) = connect(&proxy, &format!("127.0.0.1:{port}"), PROXY_AUTH).await;
+        assert!(
+            head.starts_with("HTTP/1.1 502") && head.contains("public address"),
+            "{head}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_proxy_client_that_waits_for_the_challenge_gets_it() {
+        let (proxy, _dir) = serve_at("https://app.test", Fake::new(200)).await;
+        let bare = http_client()
+            .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{}", proxy.port)).unwrap())
+            .build()
+            .unwrap();
+        for url in [
+            "http://other.test/x",
+            "http://app.test/x",
+            "http://ssoxy.invalid/x",
+        ] {
+            let resp = within(bare.get(url).send()).await.unwrap();
+            assert_eq!(resp.status(), 407, "{url}");
+            assert_eq!(
+                resp.headers()[header::PROXY_AUTHENTICATE],
+                "Basic realm=\"ssoxy\""
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn http_to_another_host_goes_through_without_the_session() {
+        LOOPBACK.set(true);
         let site = Fake::new(200);
         let seen = site.seen.clone();
         let (proxy, _dir) = serve_at("https://app.test", site).await;
@@ -2550,8 +2704,10 @@ mod tests {
                 .contains("browser_request")
         );
         assert_eq!(seen.sent.load(SeqCst), 0);
-        let resp = within(get("http://ssoxy.invalid/page")).await.unwrap();
-        assert_eq!(resp.status(), 200);
+        for referer in ["http://ssoxy.invalid/page", "https://app.test/", ""] {
+            let resp = within(get(referer)).await.unwrap();
+            assert_eq!(resp.status(), 200, "{referer:?}");
+        }
     }
 
     /// `{ca}`'s file holds the CA and goes with the run; a site on http:// has none.

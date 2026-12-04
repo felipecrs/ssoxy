@@ -6,11 +6,11 @@
 //! The CA's key is made at start and dropped once it has signed the site's certificate, so nothing
 //! can sign with it again; its certificate, `{ca}`, is public. A name constraint limits it to the
 //! site's host (and, as RFC 5280 has it, that host's subdomains).
-use super::{Json, State, answer, token_ok};
+use super::{Json, State, answer, carries, challenge};
 use crate::upstream::{RespBody, Upstream};
 use anyhow::{Context, Result};
 use hyper::{
-    Method, Request, Response, StatusCode, body::Incoming, header, http::uri::Authority,
+    Request, Response, StatusCode, body::Incoming, header, http::uri::Authority,
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -35,7 +35,14 @@ impl CaFile {
         };
         let path =
             std::env::temp_dir().join(format!("ssoxy-ca-{}.pem", crate::run::random_secret()));
-        std::fs::write(&path, pem).with_context(|| format!("writing {}", path.display()))?;
+        // Yours alone where the temp folder is shared: with Chromium's SPKI flag, whoever holds
+        // the certificate can stand in for any site (Windows gives each user a temp folder).
+        let mut file = std::fs::OpenOptions::new();
+        file.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+        std::io::Write::write_all(&mut file.open(&path)?, pem.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
         Ok(Self(path))
     }
 
@@ -178,30 +185,48 @@ fn certify(
     ))
 }
 
+/// What a request's browser says of where it comes from (Fetch Metadata), lowercased: `None` from
+/// a command, which sends no `Sec-Fetch-Site`.
+fn fetch_site(req: &Request<Incoming>) -> Option<String> {
+    let site = req.headers().get("sec-fetch-site")?.to_str().ok()?;
+    Some(site.to_ascii_lowercase())
+}
+
+/// Whether a browser sent `req` from a page that isn't the site's own: such a request may get the
+/// session ([`signed_in`]), but never opens, notifies or asks anything when it finds it expired.
+pub(super) fn from_elsewhere(req: &Request<Incoming>) -> bool {
+    fetch_site(req).is_some_and(|s| s != "none" && s != "same-origin")
+}
+
 /// Whether a request through the tunnel gets the session, from where its browser says it comes
-/// from (Fetch Metadata), as a `SameSite=Lax` cookie would: a command sends no `Sec-Fetch-Site`,
-/// and the site's own pages `same-origin`. A sibling subdomain may read; another site only opens a
-/// page in a tab. With the browser method the session's request runs in the site's own page, which
+/// from: a command's and the site's own pages' requests do, and a sibling subdomain's reads. Not
+/// another site's, not even a navigation: ssoxy can't tell a `SameSite=Lax` cookie from a
+/// `Strict` one. With the browser method the session's request runs in the site's own page, which
 /// the site takes for its own, so nothing else may write with it. A browser that sends `Origin`
 /// but no `Sec-Fetch-Site` is held to `Origin`.
 pub(super) fn signed_in(req: &Request<Incoming>, site_origin: &str) -> bool {
-    let get = |name| {
-        req.headers()
-            .get(name)
+    match fetch_site(req).as_deref() {
+        None => req
+            .headers()
+            .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok())
-            .map(str::to_ascii_lowercase)
-    };
-    match get("sec-fetch-site").as_deref() {
-        None => get(header::ORIGIN.as_str()).is_none_or(|o| o == site_origin),
+            .is_none_or(|o| o.eq_ignore_ascii_case(site_origin)),
         Some("none" | "same-origin") => true,
         Some("same-site") => req.method().is_safe(),
-        Some("cross-site") => {
-            matches!(*req.method(), Method::GET | Method::HEAD)
-                && get("sec-fetch-mode").as_deref() == Some("navigate")
-                && get("sec-fetch-dest").as_deref() == Some("document")
-        }
         Some(_) => false,
     }
+}
+
+/// Whether a redirect through the tunnel says the session is gone: the client follows the others
+/// itself, so only one to the login page's host does.
+pub(super) fn to_login(location: Option<&str>, target: &Url, login: Option<&Url>) -> bool {
+    let to = location.and_then(|l| target.join(l).ok());
+    let (Some(to), Some(login)) = (to, login) else {
+        return false;
+    };
+    to.host_str().is_some()
+        && to.host_str() == login.host_str()
+        && to.host_str() != target.host_str()
 }
 
 /// What a `CONNECT` gets.
@@ -220,23 +245,9 @@ pub(super) fn connect<U: Upstream>(
     json: Json,
     peer: std::net::SocketAddr,
 ) -> Connect {
-    let authorized = req
-        .headers()
-        .get_all(header::PROXY_AUTHORIZATION)
-        .iter()
-        .any(|v| token_ok(v.to_str().ok(), &state.secret));
-    if !authorized {
-        let mut resp = answer(
-            json,
-            StatusCode::PROXY_AUTHENTICATION_REQUIRED,
-            "bad_token",
-            "ssoxy: missing or wrong token: use {proxy} as the command's HTTPS proxy",
-        );
-        resp.headers_mut().insert(
-            header::PROXY_AUTHENTICATE,
-            header::HeaderValue::from_static("Basic realm=\"ssoxy\""),
-        );
-        return Connect::Answered(resp);
+    if !carries(req.headers(), header::PROXY_AUTHORIZATION, &state.secret) {
+        let msg = "ssoxy: missing or wrong token: use {proxy} as the command's HTTPS proxy";
+        return Connect::Answered(challenge(json, msg));
     }
     let Some(authority) = req.uri().authority().cloned() else {
         return Connect::Answered(answer(
@@ -262,11 +273,18 @@ pub(super) fn connect<U: Upstream>(
             let Ok(Ok(tls)) = tokio::time::timeout(WAIT, accept).await else {
                 return;
             };
+            // As TLS settled it, so nothing waits for the client's first bytes to tell.
+            let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
             let svc = service_fn(move |mut req: Request<Incoming>| {
                 req.extensions_mut().insert(Tunneled);
                 super::handle(state.clone(), req, peer)
             });
-            let mut conn = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+            let conn = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+            let mut conn = if h2 {
+                conn.http2_only()
+            } else {
+                conn.http1_only()
+            };
             conn.http1()
                 .timer(TokioTimer::new())
                 .header_read_timeout(WAIT);
@@ -295,18 +313,24 @@ pub(super) async fn pass(
     if authority.port_u16().is_none() {
         return failed("CONNECT names no port".into());
     }
+    // Never a local or private address, which a web page could reach through a name it rebinds.
+    let addrs = match Url::parse(&format!("https://{authority}")) {
+        Ok(url) => super::passable(&url).await,
+        Err(e) => return failed(e.to_string()),
+    };
+    let addrs = match addrs {
+        None => return failed(PRIVATE.into()),
+        Some(a) if a.is_empty() => return failed("its name doesn't resolve".into()),
+        Some(a) => a,
+    };
     // shortcut: connects straight to the host, past any proxy ssoxy's own requests use; go through
     // that proxy too if a company network needs it.
-    let mut there = match tokio::time::timeout(
-        WAIT,
-        tokio::net::TcpStream::connect(authority.as_str()),
-    )
-    .await
-    {
-        Ok(Ok(there)) => there,
-        Ok(Err(e)) => return failed(e.to_string()),
-        Err(_) => return failed(format!("no connection within {} s", WAIT.as_secs())),
-    };
+    let mut there =
+        match tokio::time::timeout(WAIT, tokio::net::TcpStream::connect(&addrs[..])).await {
+            Ok(Ok(there)) => there,
+            Ok(Err(e)) => return failed(e.to_string()),
+            Err(_) => return failed(format!("no connection within {} s", WAIT.as_secs())),
+        };
     tokio::spawn(async move {
         if let Ok(upgraded) = hyper::upgrade::on(req).await {
             let mut client = TokioIo::new(upgraded);
@@ -315,6 +339,10 @@ pub(super) async fn pass(
     });
     ok()
 }
+
+/// Why ssoxy passes nothing on to a host.
+pub(super) const PRIVATE: &str = "it has no public address: ssoxy passes nothing on to a local \
+                                  or private address, so put such a host in NO_PROXY";
 
 /// `200` with no body: the tunnel is open.
 fn ok() -> Response<RespBody> {
@@ -390,6 +418,19 @@ mod tests {
         assert!(trusted("https://[::1]", "::1"));
         assert!(!trusted("https://[::1]", "::2"));
         assert!(!trusted("https://[::1]", "app.test"));
+    }
+
+    #[test]
+    fn only_a_redirect_to_the_login_host_says_the_session_is_gone() {
+        let target = Url::parse("https://app.test/x").unwrap();
+        let login = Url::parse("https://sso.test/login").unwrap();
+        let to = |l, login| to_login(Some(l), &target, login);
+        assert!(to("https://sso.test/auth?next=x", Some(&login)));
+        assert!(to("//sso.test/auth", Some(&login)));
+        assert!(!to("https://www.app.test/", Some(&login)));
+        assert!(!to("https://click.track.test/?u=x", Some(&login)));
+        assert!(!to("/login", Some(&login)));
+        assert!(!to("https://sso.test/auth", None));
     }
 
     #[test]
