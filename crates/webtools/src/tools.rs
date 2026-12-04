@@ -224,7 +224,8 @@ pub struct SiteSearched {
     pub products: Vec<Product>,
     /// How many products the site lists, up to the end of the results page `url`.
     pub products_total: usize,
-    /// Whether the site may list more than these totals, on its next results page.
+    /// Whether the site may list more than these totals, on its next results page: it turns
+    /// pages, and this one listed some.
     pub more: bool,
     /// The results page as Markdown, when the site lists its results in no structured form.
     /// Up to 5,000 characters; `fetch` the `url` with `start_index` for the rest.
@@ -997,12 +998,15 @@ impl<B: Browse> Web<B> {
                 results_total: n * size + r.listed.1,
                 products: (r.products.0.iter().skip(skip).take(RESULTS).cloned()).collect(),
                 products_total: n * size + r.products.1,
-                more: url_of(n as u32 + 2)?.is_some() && r.listed.1.max(r.products.1) >= size,
-                content: (!structured).then(|| {
-                    markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
-                        .0
-                        .to_owned()
-                }),
+                // Until a page comes back empty: a later page may hold fewer than the first.
+                more: url_of(n as u32 + 2)?.is_some() && r.listed.1.max(r.products.1) > 0,
+                content: (!structured)
+                    .then(|| {
+                        markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
+                            .0
+                            .to_owned()
+                    })
+                    .filter(|c| !c.is_empty()),
                 notice: self.notice(),
             })
         })
@@ -1759,6 +1763,7 @@ pub(crate) mod tests {
     /// load. A page in the user's browser that needs them is held, as the real browser holds it.
     #[derive(Default)]
     pub(crate) struct Fake {
+        /// By host, or by whole URL where a host's pages differ.
         pages: HashMap<&'static str, Page>,
         /// What the user's browser shows, where it differs.
         theirs: HashMap<&'static str, Page>,
@@ -1804,6 +1809,7 @@ pub(crate) mod tests {
                 Via::Dedicated => None,
             };
             let mut page = theirs
+                .or(self.pages.get(url.as_str()))
                 .or(self.pages.get(host))
                 .cloned()
                 .with_context(|| format!("no page for {host}"))?;
@@ -2885,6 +2891,43 @@ pub(crate) mod tests {
         );
         // The first page, still cached, tells the size; only the second loads.
         assert_eq!(loads(&w).len(), 2);
+
+        // A shorter later page still says more may follow; an empty one ends the results.
+        let items = |n: usize| -> String {
+            (0..n)
+                .map(|i| format!(r#"<li><a href="/r{i}">R{i}</a></li>"#))
+                .collect()
+        };
+        let mut w = web(vec![
+            ("docs.test", Page::from_html("about:blank", items(48))),
+            (
+                "https://docs.test/search?q=r&p=2",
+                Page::from_html("about:blank", items(45)),
+            ),
+            (
+                "https://docs.test/search?q=r&p=3",
+                Page::from_html("about:blank", ""),
+            ),
+        ]);
+        let paged = docs.replace(
+            r#""kind": "site","#,
+            r#""kind": "site", "paging": {"param": "p", "first": 1, "step": 1},"#,
+        );
+        w.sites = Sites::parse(&paged).unwrap();
+        let got = w.search_site("docs", "r", 1).await.unwrap();
+        assert_eq!((got.results_total, got.more), (48, true));
+        let got = w.search_site("docs", "r", 10).await.unwrap();
+        assert_eq!((got.first, got.results.len(), got.more), (89, 5, true));
+        assert!(got.markdown().contains("Results 89–93 of 93 or more"));
+        let got = w.search_site("docs", "r", 11).await.unwrap();
+        assert!(!got.more && got.results.is_empty() && got.content.is_none());
+        assert!(got.markdown().starts_with("No more results from docs"));
+
+        // A site page with nothing on it says so.
+        let mut w = web(vec![("docs.test", Page::from_html("about:blank", ""))]);
+        w.sites = Sites::parse(docs).unwrap();
+        let got = w.search_site("docs", "r", 1).await.unwrap();
+        assert!(got.markdown().starts_with("No results from docs"));
     }
 
     #[tokio::test]
