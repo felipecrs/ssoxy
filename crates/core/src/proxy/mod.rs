@@ -37,6 +37,7 @@ use url::Url;
 
 mod csrf;
 mod tunnel;
+pub use tunnel::CaFile;
 
 /// Cap on a buffered request body; larger ones are rejected rather than held in memory.
 /// shortcut: 16 MiB request-body cap to keep retry-once simple; raise if a target needs big uploads.
@@ -80,6 +81,11 @@ pub struct Proxy {
 }
 
 impl Proxy {
+    /// The per-run CA in a file, for `{ca}`; an error for a site on plain HTTP.
+    pub fn ca_file(&self) -> Result<CaFile> {
+        CaFile::write(self.ca_pem.as_deref())
+    }
+
     /// Guides the user through signing in, as an expired session does: see [`guide`].
     pub fn sign_in(&self, fallback: String) -> bool {
         (self.sign_in)(fallback)
@@ -2188,6 +2194,18 @@ mod tests {
         let mut got = [0; 4];
         there.read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"ping");
+    }
+
+    /// `{ca}`'s file holds the CA and goes with the run; a site on http:// has none.
+    #[test]
+    fn the_ca_file_is_gone_with_the_run() {
+        let file = CaFile::write(Some("PEM")).unwrap();
+        let path = file.path().to_path_buf();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "PEM");
+        drop(file);
+        assert!(!path.exists());
+        let err = CaFile::write(None).err().unwrap().to_string();
+        assert!(err.contains("https://"), "{err}");
     }
 
     #[test]

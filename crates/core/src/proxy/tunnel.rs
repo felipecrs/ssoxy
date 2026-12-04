@@ -15,6 +15,34 @@ use std::sync::Arc;
 use tokio_rustls::{TlsAcceptor, rustls};
 use url::Url;
 
+/// The file `{ca}` names: the CA's certificate, removed when dropped.
+pub struct CaFile(std::path::PathBuf);
+
+impl CaFile {
+    /// Writes `pem`, the CA's certificate, which only a site on HTTPS has.
+    pub(super) fn write(pem: Option<&str>) -> Result<Self> {
+        let Some(pem) = pem else {
+            anyhow::bail!(
+                "{{ca}} is only for a site on https://: ssoxy has no certificate to sign for http://"
+            );
+        };
+        let path =
+            std::env::temp_dir().join(format!("ssoxy-ca-{}.pem", crate::run::random_secret()));
+        std::fs::write(&path, pem).with_context(|| format!("writing {}", path.display()))?;
+        Ok(Self(path))
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for CaFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Marks a request that came in through a tunnel to the site: its `CONNECT` carried the token.
 #[derive(Clone, Copy)]
 pub(super) struct Tunneled;

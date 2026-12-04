@@ -262,8 +262,13 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     // Listen before the child exists: a signal that lands right after the spawn would otherwise
     // kill ssoxy with its default action and leave the child running.
     let mut shutdown = Shutdown::listen()?;
-    let ca = CaFile::write(&args, proxy.ca_pem.as_deref())?;
-    let mut child = build_child(&args, &local_url, &secret, ca.as_ref())
+    let (own, _) = split_typed(&args);
+    let wants_ca = own
+        .iter()
+        .chain(args.env.iter().map(|(_, v)| v))
+        .any(|v| v.contains(CA));
+    let ca = wants_ca.then(|| proxy.ca_file()).transpose()?;
+    let mut child = build_child(&args, &local_url, &secret, ca.as_ref().map(|f| f.path()))
         .spawn()
         .map_err(|e| spawn_error(&args.command[0], e))?;
     #[cfg(windows)]
@@ -508,37 +513,6 @@ const PROXY: &str = "{proxy}";
 /// when the command reaches it over HTTPS through {proxy}, as in `NODE_EXTRA_CA_CERTS={ca}`.
 const CA: &str = "{ca}";
 
-/// The file `{ca}` names, removed when ssoxy is done with the command.
-struct CaFile(std::path::PathBuf);
-
-impl CaFile {
-    /// Writes the CA, when an argument or --env value has `{ca}`.
-    fn write(args: &RunArgs, pem: Option<&str>) -> Result<Option<Self>> {
-        let (own, _) = split_typed(args);
-        if !own
-            .iter()
-            .chain(args.env.iter().map(|(_, v)| v))
-            .any(|v| v.contains(CA))
-        {
-            return Ok(None);
-        }
-        let Some(pem) = pem else {
-            bail!(
-                "{{ca}} is only for a site on https://: ssoxy has no certificate to sign for http://"
-            );
-        };
-        let path = std::env::temp_dir().join(format!("ssoxy-ca-{}.pem", random_secret()));
-        std::fs::write(&path, pem).with_context(|| format!("writing {}", path.display()))?;
-        Ok(Some(Self(path)))
-    }
-}
-
-impl Drop for CaFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 /// The --seed-cookie test hook as a [`CookieSource`]: host-scope each `name=value` to the target.
 struct SeedSource(Vec<String>);
 
@@ -575,11 +549,11 @@ fn build_child(
     args: &RunArgs,
     local_url: &str,
     secret: &str,
-    ca: Option<&CaFile>,
+    ca: Option<&std::path::Path>,
 ) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(&args.command[0]);
     let (own, typed) = split_typed(args);
-    let ca = ca.map(|f| f.0.to_string_lossy()).unwrap_or_default();
+    let ca = ca.map(|p| p.to_string_lossy()).unwrap_or_default();
     for arg in own {
         cmd.arg(arg.replace(URL, local_url).replace(CA, &ca));
     }
@@ -784,7 +758,7 @@ pub(crate) fn random_secret() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CaFile, build_child, ensure_target_reachable, loopback_no_proxy, with_loopback};
+    use super::{build_child, ensure_target_reachable, loopback_no_proxy, with_loopback};
 
     /// `t <argv>` parsed as `run`'s arguments.
     fn run_args(argv: &[&str]) -> crate::config::RunArgs {
@@ -799,40 +773,22 @@ mod tests {
             .run
     }
 
-    /// `{ca}` names a file with the CA, in the arguments and --env values, gone with the run; a
-    /// site on http:// has none to give.
+    /// `{ca}` becomes the CA file's path, in the arguments and --env values.
     #[test]
-    fn the_ca_is_a_file_for_the_run() {
+    fn the_ca_placeholder_names_the_file() {
         let args = run_args(&[
             "https://app.test",
             "--env",
-            "NODE_EXTRA_CA_CERTS={ca}",
+            "C={ca}",
             "--",
             "x",
             "--cacert={ca}",
         ]);
-        let ca = CaFile::write(&args, Some("PEM")).unwrap().unwrap();
-        let path = ca.0.clone();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "PEM");
-        let cmd = build_child(&args, "http://127.0.0.1:1", "s", Some(&ca));
-        let file = path.to_string_lossy().into_owned();
-        let env = cmd
-            .as_std()
-            .get_envs()
-            .find(|(k, _)| *k == "NODE_EXTRA_CA_CERTS");
-        assert_eq!(env.and_then(|(_, v)| v).unwrap(), file.as_str());
+        let cmd = build_child(&args, "http://127.0.0.1:1", "s", Some("/t/ca.pem".as_ref()));
+        let env = cmd.as_std().get_envs().find(|(k, _)| *k == "C");
+        assert_eq!(env.and_then(|(_, v)| v).unwrap(), "/t/ca.pem");
         let arg: Vec<_> = cmd.as_std().get_args().collect();
-        assert_eq!(arg, [format!("--cacert={file}").as_str()]);
-        drop(ca);
-        assert!(!path.exists());
-
-        assert!(
-            CaFile::write(&run_args(&["https://app.test", "--", "x"]), Some("PEM"))
-                .unwrap()
-                .is_none()
-        );
-        let err = CaFile::write(&args, None).err().unwrap().to_string();
-        assert!(err.contains("https://"), "{err}");
+        assert_eq!(arg, ["--cacert=/t/ca.pem"]);
     }
 
     /// Replaces only the placeholders: the site's own URL is left alone, and the token goes into
