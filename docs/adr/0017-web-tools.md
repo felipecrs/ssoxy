@@ -310,7 +310,7 @@ The rest:
 - Bing answers the automated browser, but not always well: of seven live searches, one came back
   with results for only its first word and one empty.
 - The user's browser opens and closes background tabs in their window. Through the extension
-  they sit in a collapsed "ssoxy" tab group (`tabGroups` permission), and that takes nothing more
+  they sit in an "ssoxy" tab group (`tabGroups` permission), and that takes nothing more
   than allowing the site in it; through DevTools they click Allow once each
   time the MCP server starts.
 - Site layouts change. Definitions read stable hooks (`data-*` attributes, ARIA labels, the stable

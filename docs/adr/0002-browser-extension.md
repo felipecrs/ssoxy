@@ -26,7 +26,8 @@ Add an optional cookie source: a Manifest V3 extension (`extension/`) and a nati
 host that is ssoxy itself. It ships as its own binary, `ssoxy-extension` (ADR 0005), so the user
 picks it by installing it, and ssoxy never falls back from one source to another.
 
-- The extension asks for `cookies`, `nativeMessaging`, `activeTab` and `alarms`, and declares host
+- The extension asks for `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting` and
+  `tabGroups`, and declares host
   access to any site as optional. It reads cookies only for the sites the user allowed from
   its popup, and answers any other site with an error that says how to allow it.
 - Its service worker connects to the host `io.github.felipecrs.ssoxy` with

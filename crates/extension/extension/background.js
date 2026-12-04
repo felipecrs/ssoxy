@@ -6,8 +6,8 @@
 // looks at it again, and closes it, by `read.tab` and `read.op`; it closes by itself after
 // KEEP_MS. With `read.scope`, a tab is watched from its first navigation: the moment it is on a
 // host outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
-// a collapsed "ssoxy" tab group in their window, apart from the user's tabs and groups; a tab
-// kept for the user leaves the group, so it can be seen.
+// an "ssoxy" tab group in their window, apart from the user's tabs and groups; a tab kept for the
+// user leaves the group.
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
 
@@ -89,11 +89,33 @@ const LOAD_MS = 25000;
 const KEEP_MS = 6 * 60 * 1000;
 // The most screens a read scrolls.
 const SCROLLS = 10;
+// The longest a script in the page may take. One in a frozen tab never settles
+// (https://github.com/w3c/webextensions/issues/527): Energy Saver, or a group the user collapsed.
+const RUN_MS = 10000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const run = (tabId, func, args = []) =>
-  chrome.scripting
-    .executeScript({ target: { tabId }, func, args })
-    .then(([r]) => r?.result);
+function run(tabId, func, args = [], ms = RUN_MS) {
+  let timer;
+  const late = new Promise((_, no) => {
+    timer = setTimeout(() => no(new Error("the tab stopped answering (frozen?)")), ms);
+  });
+  const ran = chrome.scripting.executeScript({ target: { tabId }, func, args });
+  return Promise.race([ran, late])
+    .then(([r]) => r?.result)
+    .finally(() => clearTimeout(timer));
+}
+
+// Chrome refuses to edit tabs while the user drags one: try again for a few seconds, as the tabs
+// API docs do (https://developer.chrome.com/docs/extensions/reference/api/tabs#move-the-current-tab-to-the-first-position-when-clicked).
+async function edit(f) {
+  for (let i = 0; ; i++) {
+    try {
+      return await f();
+    } catch (e) {
+      if (i >= 20 || !String(e.message).includes("cannot be edited right now")) throw e;
+      await sleep(200);
+    }
+  }
+}
 
 // The tabs kept open for the user: each has an alarm, `keep:<tab id>`, that closes it after
 // KEEP_MS. Alarms outlive this service worker, so a restart neither forgets a tab nor leaves it
@@ -112,17 +134,21 @@ function letGo(id) {
 // theirs from then on.
 const GROUP = "ssoxy";
 let grouping = Promise.resolve();
-// Puts `tab` in its window's group, made collapsed when there is none. One tab at a time, so two
-// reads at once don't make two groups. Only the tab strip shows it: a tab that can't be grouped
-// is read all the same.
+// Puts `tab` in its window's group, made when there is none. One tab at a time, so two reads at
+// once don't make two groups. Not collapsed: Chrome freezes the tabs of a collapsed group, and a
+// frozen tab can't be read. Only the tab strip shows the group: a tab that can't be grouped is
+// read all the same.
 function group(tab) {
   grouping = grouping
     .then(async () => {
       const [g] = await chrome.tabGroups.query({ title: GROUP, windowId: tab.windowId });
-      if (g) return chrome.tabs.group({ groupId: g.id, tabIds: tab.id });
+      // Its last tab may have left it since: then it is gone, and a new one is made.
+      if (g && (await edit(() => chrome.tabs.group({ groupId: g.id, tabIds: tab.id })).catch(() => null))) {
+        return;
+      }
       const createProperties = { windowId: tab.windowId };
-      const id = await chrome.tabs.group({ tabIds: tab.id, createProperties });
-      await chrome.tabGroups.update(id, { title: GROUP, color: "grey", collapsed: true });
+      const id = await edit(() => chrome.tabs.group({ tabIds: tab.id, createProperties }));
+      await chrome.tabGroups.update(id, { title: GROUP, color: "grey" });
     })
     .catch(() => {});
   return grouping;
@@ -130,11 +156,19 @@ function group(tab) {
 
 // Closes tab `id`, out of its group first. Chrome saves every tab group: one whose last tab
 // closes stays in the user's saved groups, synced to their devices; one whose last tab leaves it
-// is deleted. Both calls go at once, so a tab leaving the scope closes without waiting; the
-// browser runs them in order.
+// is deleted.
 function closeTab(id) {
-  chrome.tabs.ungroup(id).catch(() => {});
-  chrome.tabs.remove(id).catch(() => {});
+  return edit(() => chrome.tabs.ungroup(id))
+    .catch(() => {})
+    .then(() => edit(() => chrome.tabs.remove(id)))
+    .catch(() => {});
+}
+
+// Closes the tabs of "ssoxy" groups the browser restored: reads cut short when it last closed.
+async function sweep() {
+  for (const g of await chrome.tabGroups.query({ title: GROUP })) {
+    for (const t of await chrome.tabs.query({ groupId: g.id })) closeTab(t.id);
+  }
 }
 
 // Watches tab `tabId` against `scope`: its first address outside the scope, or one this
@@ -176,7 +210,7 @@ async function readPage(url, read) {
     const page = await read_(tab.id, read, true, watch);
     if (read.keep && !page.escaped && atStop(read.stop ?? [], new URL(page.url).pathname)) {
       keepTab(tab.id);
-      await chrome.tabs.ungroup(tab.id).catch(() => {});
+      await edit(() => chrome.tabs.ungroup(tab.id)).catch(() => {});
       page.tab = tab.id;
       keep = true;
     }
@@ -292,7 +326,7 @@ async function settle(tabId, ready, stop, watch) {
     if (watch.escaped) return;
     let p;
     try {
-      p = await run(tabId, probe, [ready, stop]);
+      p = await run(tabId, probe, [ready, stop], Math.max(deadline - Date.now(), 1));
     } catch {
       continue; // a navigation in flight
     }
@@ -356,6 +390,7 @@ async function snapshot(linked) {
 
 // The listeners make the browser start this service worker when the profile opens.
 chrome.runtime.onStartup.addListener(connect);
+chrome.runtime.onStartup.addListener(sweep);
 chrome.runtime.onInstalled.addListener(connect);
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT) connect();
