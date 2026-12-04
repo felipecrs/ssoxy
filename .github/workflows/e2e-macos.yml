@@ -32,7 +32,7 @@ jobs:
         env:
           PROBE_VARIANT: ${{ matrix.variant }}
         run: |
-          set -m
+          set -m +e +o pipefail
           bin=$(cat bin.txt)
           t=$RUNNER_TEMP/ssoxy
           mkdir -p "$t"
@@ -45,10 +45,10 @@ jobs:
             local p=$!
             ( sleep 9; if kill -0 $p 2>/dev/null; then ps -axo pid,ppid,pgid,tpgid,stat,wchan,command | grep -E "bash -c|sleep 0.1|ssoxy-cookies|perl -e" | grep -v grep > "out/$i.ps"; fi ) &
             local w=$!
-            wait $p; local rc=$?
+            wait $p
             kill $w 2>/dev/null; wait $w 2>/dev/null
-            [ $rc = 0 ] && rm -f "out/$i.log" "out/$i.ps"
-            return $rc
+            if grep -q "test result: ok. 1 passed" "out/$i.log"; then rm -f "out/$i.log" "out/$i.ps"; return 0; fi
+            return 1
           }
           loop() { local f=0; for j in $(seq 100); do one "$1-$j" || f=$((f+1)); done; echo "loop $1: $f of 100 failed"; }
           (end=$((SECONDS+3000)); while [ $SECONDS -lt $end ]; do :; done) & busy=$!
@@ -56,4 +56,4 @@ jobs:
           wait $la $lb $lc $ld
           kill $busy
           ls out | head -50
-          for f in out/*.log; do [ -e "$f" ] || continue; echo "=== $f"; grep -E "panicked|did not exit|GOT-INT|shown|terminal showed" "$f" | cut -c1-1500; p=${f%.log}.ps; [ -e "$p" ] && { echo "--- ps"; cat "$p"; }; done
+          for f in out/*.log; do [ -e "$f" ] || continue; echo "=== $f"; grep -E "panicked|did not exit|GOT-INT|shown|terminal showed" "$f" | cut -c1-1500 || true; p=${f%.log}.ps; [ -e "$p" ] && { echo "--- ps"; cat "$p"; }; done
