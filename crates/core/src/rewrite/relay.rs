@@ -460,7 +460,10 @@ fn listen(job: Job) -> Option<Following> {
         Job::Own(own) => {
             let raw = own.start().inspect_err(no_keys).is_ok();
             let cont = signal(SignalKind::from_raw(libc::SIGCONT));
-            (signal(SignalKind::window_change()).ok(), cont.ok(), raw)
+            let winch = signal(SignalKind::window_change()).ok();
+            // The user may have resized the terminal since `pty::open` copied its size.
+            own.resize();
+            (winch, cont.ok(), raw)
         }
         _ => (None, None, false),
     };
