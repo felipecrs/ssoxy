@@ -854,6 +854,10 @@ so it works while the browser is open, including Chrome and Edge on Windows, who
    - Google Chrome on Linux adds extensions only from folders root owns, and a snap browser keeps
      its profile in `~/snap`, so for those `install` prints the extension's store page, where you
      click "Add to Chrome".
+   - Edge also runs the extension from the Chrome Web Store. If you added it from there,
+     `install` keeps that copy rather than add a second one from Edge Add-ons. Where your
+     organization allows only the Edge Add-ons copy, remove that one on `edge://extensions` and run
+     `install` again.
 
    A snap or Flatpak browser starts the host in its sandbox: `install` registers it for Chromium's
    Flatpak too, and Ubuntu's Chromium snap needs a few more steps, in

@@ -92,12 +92,16 @@ impl HostBrowser {
         format!(r"Software\{vendor}\Extensions\{id}")
     }
 
-    /// The entry files for `id`, in the browser's user data folder and its Flatpak's. Google Chrome
-    /// on Linux reads entries only from folders root owns ([`chrome_paths.cc`](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445)), so it
-    /// has none.
+    /// Whether the browser takes an entry from a user. Google Chrome on Linux reads them only from
+    /// folders root owns ([`chrome_paths.cc`](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445)).
+    pub(crate) fn takes_entries(self) -> bool {
+        !(cfg!(target_os = "linux") && self == Self::Chrome)
+    }
+
+    /// The entry files for `id`, in the browser's user data folder and its Flatpak's.
     #[cfg(unix)]
     fn entry_files(self, id: &str) -> Vec<PathBuf> {
-        if cfg!(target_os = "linux") && self == Self::Chrome {
+        if !self.takes_entries() {
             return Vec::new();
         }
         let dirs = ssoxy_core::browser::default_user_data_dir(self.kind()).into_iter();
