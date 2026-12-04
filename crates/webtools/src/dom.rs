@@ -161,8 +161,8 @@ fn cents(n: &str, how: Style) -> bool {
 /// sign skips the number after it when that is the next sign's (`29 € 4,99 € Versand`, and
 /// in a label that writes its signs after their numbers, `199 € 249,99 € 4,99 €`). With
 /// numbers on both sides, the one in cents wins when the other isn't: the one after (`Kit 2 €
-/// 9,99`), or the one before when the one after is a quantity, followed by a word (`4,99 € 100
-/// g`). Otherwise a label that writes its signs after their numbers (some sign has a number
+/// 9,99`), or the one before when the label goes on after the other, as after a quantity
+/// (`4,99 € 100 g`, `9,99 € 3-Pack`). Otherwise a label that writes its signs after their numbers (some sign has a number
 /// before it and none after) takes the one before (`2,49 € 1 kg = 4,98 €`). So the first
 /// amount wins: `R$ 199,90 R$ 149,90` reads 199,90, and a site's `matches` picks another. A product label such as
 /// `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price. Without a sign, the first
@@ -204,7 +204,8 @@ fn amount<'a>(s: &str, how: Style<'a>) -> Option<(usize, Option<&'a str>)> {
             let next = s.len() - s[to..].trim_start().len();
             !(signs.iter()).any(|&(j, e, _)| j == next && (suffix || after(e).is_none()))
         });
-        let quantity = |to: usize| s[to..].trim_start().starts_with(char::is_alphabetic);
+        // The label goes on after the number ending at `to`: `100 g`, `3-Pack`, `100+`.
+        let quantity = |to: usize| !s[to..].trim().is_empty();
         let start = match (before(i), after) {
             (Some(b), Some((at, _))) if in_cents(at) && !in_cents(b) => Some(at),
             (Some(b), Some((at, to))) if in_cents(b) && !in_cents(at) && quantity(to) => Some(b),
@@ -336,6 +337,13 @@ mod tests {
         ("ab 49 € 12,99 €/Monat", Some(49.0), Some(49.0)),
         ("4,75 R$ 305", Some(305.0), Some(305.0)),
         ("199 € 249,99 € 4,99 € Versand", Some(199.0), Some(199.0)),
+        ("49,90 € 100+ verkauft", Some(49.9), Some(49.9)),
+        ("24,99 € 1.000+ verkauft", Some(24.99), Some(24.99)),
+        ("9,99 € 3-Pack", Some(9.99), Some(9.99)),
+        ("29,99 € 4,5/5 Sterne", Some(29.99), Some(29.99)),
+        ("9,99 € 4,5 4,5 von 5 Sternen", Some(9.99), Some(9.99)),
+        // Limit: the label goes on after 305, as after a quantity.
+        ("4,75 R$ 305 à vista", Some(4.75), Some(4.75)),
         // A space joins thousands only where the site says so. Where it does, it also joins a
         // number before the price, as the shopper reading `2 199,00 €` there would (limit).
         ("R$ 49,90 100 vendidos", Some(49.9), Some(49.9)),
