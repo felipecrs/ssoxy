@@ -1479,7 +1479,7 @@ fn page_id(req: &Request<Incoming>) -> String {
 /// Whether ssoxy's own page sent `req`: its Origin is this endpoint's, never `null`. A browser
 /// that sends no Origin must say the request is same-origin in `Sec-Fetch-Site`, which a page
 /// can't set; other programs are this user's, as the owner check made sure.
-fn from_page(base: &str, req: &Request<Incoming>) -> bool {
+pub(crate) fn from_page(base: &str, req: &Request<Incoming>) -> bool {
     let h = req.headers();
     match h.get(header::ORIGIN) {
         Some(origin) => origin.as_bytes() == base.as_bytes(),

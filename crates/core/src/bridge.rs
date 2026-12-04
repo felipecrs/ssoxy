@@ -1572,8 +1572,13 @@ mod tests {
             let other = web.post(&button).header("origin", origin);
             assert_eq!(other.send().await.unwrap().status(), 404, "{origin}");
         }
+        let cross = web.post(&button).header("sec-fetch-site", "cross-site");
+        assert_eq!(cross.send().await.unwrap().status(), 404);
         let ours = web.post(&button).header("origin", &proxy);
         assert_eq!(ours.send().await.unwrap().status(), 204);
+        // A browser that sends no Origin on it still says where the post came from.
+        let same = web.post(&button).header("sec-fetch-site", "same-origin");
+        assert_eq!(same.send().await.unwrap().status(), 204);
 
         login.0.store(true, SeqCst);
         let done = next_where(&mut answers, |v| {

@@ -511,8 +511,8 @@ again. A `client_id` is at most 4096 bytes, and 64 sign-in pages at most are ope
 `mcp` serves the same sign-in page from its proxy, at `/.ssoxy/sign-in?id=<random>`, for hosts that
 open it through MCP's URL elicitation. The secret doesn't apply there, since the browser opens the
 page, so the page gets `serve`'s checks instead: `Host` must be the proxy's address, the id must
-match, only a program of the same user can connect, the button only takes the page's own `Origin`,
-and the session check refuses other sites' pages (`Sec-Fetch-Site`). The page tells nothing but
+match, only a program of the same user can connect, the button takes a post only as `serve`'s
+form does (the page's own `Origin`, or none and `Sec-Fetch-Site: same-origin`), and the session check refuses other sites' pages (`Sec-Fetch-Site`). The page tells nothing but
 whether ssoxy has the session, and has no form: the host gets nothing from it. The bridge passes on
 only a sign-in page on the proxy's own address, so a server's error can't send the host elsewhere.
 It marks a host that opens such pages with the header `ssoxy-sign-in`, which the proxy removes

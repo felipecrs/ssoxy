@@ -123,12 +123,7 @@ pub(super) async fn answer<U: Upstream>(
             Some(serve::json_reply(StatusCode::OK, reply))
         }
         // The button on the page, and nothing another site posts.
-        (&Method::POST, "/login")
-            if req
-                .headers()
-                .get(header::ORIGIN)
-                .is_some_and(|o| o.as_bytes() == state.local_url.as_bytes()) =>
-        {
+        (&Method::POST, "/login") if serve::from_page(&state.local_url, req) => {
             let (state, login) = (Arc::clone(state), login.clone());
             // Opening a browser can block (xdg-open waits on some desktops).
             tokio::task::spawn_blocking(move || state.upstream.open_login(&login));

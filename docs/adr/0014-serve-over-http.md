@@ -249,8 +249,8 @@ and the page is `serve`'s, served by the proxy:
 | 2026-07-28 | Anything else, or from a host without `elicitation.url` | `-32000`, with the page's address in the message. The spec allows `input_required` only on those three, and only for a client that declares the mode. |
 
 The page is at `<proxy>/.ssoxy/sign-in?id=<random>` and gets `serve`'s checks: only the user's own
-programs connect, `Host` must be the proxy's address, the id must match, its button only takes the
-page's own `Origin`, and its check refuses other sites' pages. It gives the method's steps and
+programs connect, `Host` must be the proxy's address, the id must match, its button takes a post
+only as `serve`'s form does, and its check refuses other sites' pages. It gives the method's steps and
 opens the login page in the method's browser, as `serve`'s does. Once the session is there it says
 to go back to the host. It has no Allow step, since the host gets nothing from the page.
 
