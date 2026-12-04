@@ -691,6 +691,30 @@ impl Tab for Says {
     }
 }
 
+/// An item that needs the user keeps its own `url` next to the page it stopped on: one key each.
+#[test]
+fn a_needs_you_keeps_the_items_url() {
+    let acted = crate::actions::Acted {
+        id: "a".into(),
+        title: "A".into(),
+        url: Some("https://shop.test/a".into()),
+        outcome: Outcome::NeedsYou {
+            why: "Sign in.".into(),
+            page: "https://shop.test/login".into(),
+        },
+        handed: false,
+    };
+    let json = serde_json::to_string(&acted).unwrap();
+    assert_eq!(json.matches("\"url\"").count(), 1, "{json}");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["url"], "https://shop.test/a");
+    assert_eq!(v["page"], "https://shop.test/login");
+    assert_eq!(
+        serde_json::from_value::<crate::actions::Acted>(v).unwrap(),
+        acted
+    );
+}
+
 /// Whatever a step's error carries from the page, the outcome says it in one bounded line.
 #[tokio::test(start_paused = true)]
 async fn an_outcome_is_one_short_plain_line() {
@@ -767,9 +791,9 @@ async fn gog_claims_with_one_click_when_signed_in() {
 async fn signed_out_hands_over_without_a_click() {
     let mut tab = FakeTab::new(&[(GOG_HOME, fixture("gog-home.html"))], |p| p.to_owned());
     match run_gog(&mut tab).await {
-        Outcome::NeedsYou { why, url } => {
+        Outcome::NeedsYou { why, page } => {
             assert!(why.contains("sign in"), "{why}");
-            assert_eq!(url, GOG_HOME);
+            assert_eq!(page, GOG_HOME);
         }
         other => panic!("{other:?}"),
     }

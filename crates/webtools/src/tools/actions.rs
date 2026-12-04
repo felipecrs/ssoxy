@@ -14,7 +14,7 @@ use crate::actions::{Acted, CancellationToken, Job};
 use crate::browser::{Gone, Load, Mode, Peek, Scope, Via};
 use crate::page::Page;
 use crate::sites::{Backend, Site};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -551,9 +551,20 @@ impl<B: Acts> Web<B> {
                     (got, found)
                 };
                 let own = Some(scope(action));
-                let (got, _) = self
-                    .visit_as(&url, load.clone(), backend, &read, own.clone())
-                    .await?;
+                // Only a page on the action's origins lists its items, as only one there is acted
+                // on: a redirect elsewhere (read without the session) lists nothing.
+                let on_origins = |(got, page): (Listed, Page)| {
+                    ensure!(
+                        action.allows(&page.url),
+                        "the list page moved to {}, off this action's sites, so nothing was listed",
+                        guard::short(&page.url)
+                    );
+                    Ok(got)
+                };
+                let got = on_origins(
+                    self.visit_as(&url, load.clone(), backend, &read, own.clone())
+                        .await?,
+                )?;
                 // Signed out in ssoxy's own profile: copy the origins' session from the user's
                 // browser, as a sign-in wall does for any page, and read once more.
                 if backend == Backend::Dedicated && got.signed_in == Some(false) {
@@ -562,7 +573,7 @@ impl<B: Acts> Web<B> {
                         seeded |= self.seed(o).await;
                     }
                     if seeded {
-                        return Ok(self.visit_as(&url, load, backend, &read, own).await?.0);
+                        return on_origins(self.visit_as(&url, load, backend, &read, own).await?);
                     }
                 }
                 Ok(got)
@@ -781,6 +792,82 @@ pub(crate) mod tests {
     }
     no_tabs!(Fake);
     no_tabs!(crate::tools::tests::Fake);
+    no_tabs!(Moves);
+
+    /// Every page it opens ends up at the URL it holds, as after a redirect.
+    pub(crate) struct Moves(&'static str);
+
+    impl Browse for Moves {
+        fn notice(&self) -> Option<String> {
+            None
+        }
+        async fn open(&self, _: &Url, _: Load) -> Result<Page> {
+            Ok(Page::from_html(
+                self.0,
+                "<li><a href='/g/1'>Game from elsewhere</a></li>",
+            ))
+        }
+        async fn unreachable(&self) -> Option<String> {
+            None
+        }
+        async fn seed(&self, _: &str, _: Vec<Cookie>) -> Result<()> {
+            Ok(())
+        }
+        async fn front(&self, _: u64) -> Result<()> {
+            Ok(())
+        }
+        async fn peek(&self, _: u64, _: Peek) -> Result<Page> {
+            bail!("no held tabs in tests")
+        }
+        fn release(&self, _: u64) {}
+    }
+
+    /// A list page that ends up off the action's origins lists nothing, so neither the agent
+    /// nor the user's confirmation sees another site's titles.
+    #[tokio::test]
+    async fn a_list_page_off_the_origins_lists_nothing() {
+        let sites = || {
+            Sites::parse(
+                r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"claim": {
+                "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+                "list": {"page": {"url": "https://shop.test/", "each": "li",
+                    "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"}}},
+                "steps": [{"goto": "https://shop.test/{id}"}, {"expect": {"shown": "p"}}]}}}]}"##,
+            )
+            .unwrap()
+        };
+        let none = BTreeMap::new();
+        let w = |to| {
+            Web::new(
+                Arc::new(Moves(to)),
+                Mode::Auto,
+                sites(),
+                Memory::default(),
+                &[],
+            )
+        };
+        let away = w("https://elsewhere.test/promo");
+        let got = away.list_actions("shop", None, &none).await.unwrap();
+        let a = &got.actions[0];
+        assert!(a.items.is_none(), "{:?}", a.items);
+        let error = a.error.as_deref().unwrap_or_default();
+        assert!(
+            error.contains("moved to https://elsewhere.test/promo"),
+            "{error}"
+        );
+        let e = away
+            .plan_action("shop", "claim", &none, &[])
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("off this action's sites"),
+            "{e:#}"
+        );
+        // On its own origin, the same page lists.
+        let home = w("https://shop.test/");
+        let got = home.list_actions("shop", None, &none).await.unwrap();
+        assert_eq!(got.actions[0].items.as_ref().map(Vec::len), Some(1));
+    }
 
     pub(crate) fn web(fixture: &str, mode: Mode) -> Web<Fake> {
         noting(fixture, mode, Default::default())
@@ -1440,7 +1527,7 @@ pub(crate) mod tests {
         };
         let (outcome, _) = save(b, shop(false)).await;
         match outcome {
-            Outcome::NeedsYou { why, url } => {
+            Outcome::NeedsYou { why, page } => {
                 assert!(
                     why.chars().count() <= crate::actions::run::SAID,
                     "{}",
@@ -1448,7 +1535,7 @@ pub(crate) mod tests {
                 );
                 assert!(why.contains(&moved), "{why}");
                 assert!(why.ends_with("did nothing more."), "{why}");
-                assert!(url.chars().count() <= 200, "{}", url.len());
+                assert!(page.chars().count() <= 200, "{}", page.len());
             }
             other => panic!("{other:?}"),
         }
@@ -1547,7 +1634,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         match &ran.results[0].outcome {
-            Outcome::NeedsYou { url, .. } => assert!(url.contains("accounts.test"), "{url}"),
+            Outcome::NeedsYou { page, .. } => assert!(page.contains("accounts.test"), "{page}"),
             other => panic!("{other:?}"),
         }
         assert_eq!(

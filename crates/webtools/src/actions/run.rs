@@ -68,8 +68,9 @@ pub trait Tab: Send {
 pub enum Outcome {
     /// It worked, or there was nothing to do.
     Done { detail: String },
-    /// The user has to do something on the page first: nothing more was clicked.
-    NeedsYou { why: String, url: String },
+    /// The user has to do something on the page first: nothing more was clicked. `page` is its
+    /// address, apart from the item's own `url`.
+    NeedsYou { why: String, page: String },
     /// The page didn't do what the recipe expects. Nothing more was clicked.
     Failed { why: String },
 }
@@ -92,9 +93,9 @@ pub async fn run<T: Tab>(
         Ok(Outcome::Done { detail }) => Outcome::Done {
             detail: said(detail),
         },
-        Ok(Outcome::NeedsYou { why, url }) => Outcome::NeedsYou {
+        Ok(Outcome::NeedsYou { why, page }) => Outcome::NeedsYou {
             why: said(why),
-            url: said(url),
+            page: said(page),
         },
         Ok(Outcome::Failed { why }) => Outcome::Failed { why: said(why) },
         Err(e) => Outcome::Failed {
@@ -130,7 +131,7 @@ async fn steps<T: Tab>(
             }
             _ => h.message(site, &page.url),
         },
-        url: guard::short(&page.url),
+        page: guard::short(&page.url),
     };
     let failed = |why: String| Ok(Outcome::Failed { why });
     // One pace for the whole site, shared with ssoxy's page loads there.
