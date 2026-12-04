@@ -105,9 +105,30 @@ pub fn message(plan: &Plan) -> String {
     m
 }
 
-/// The form: one checkbox per item, all ticked, so the user can leave some out. No links: the
-/// spec says a form SHOULD NOT hold URLs meant to be clicked.
-pub fn form(plan: &Plan) -> Value {
+/// The form, with every item ticked, so the user can leave some out. With `multi` (a host on MCP
+/// 2025-11-25 or later) and several items, one titled multi-select of them (SEP-1330); else one
+/// checkbox per item. No links: the spec says a form SHOULD NOT hold URLs meant to be clicked.
+pub fn form(plan: &Plan, multi: bool) -> Value {
+    if multi && plan.items.len() > 1 {
+        let options: Vec<Value> = (plan.items.iter().enumerate())
+            .map(|(n, item)| {
+                let title = match &item.until {
+                    Some(until) => format!("{} (until {until})", item.title),
+                    None => item.title.clone(),
+                };
+                json!({ "const": key(n), "title": title })
+            })
+            .collect();
+        let all: Vec<String> = (0..plan.items.len()).map(key).collect();
+        let pick = json!({
+            "type": "array",
+            "title": "Items",
+            "description": "Untick any you want left out.",
+            "items": { "anyOf": options },
+            "default": all,
+        });
+        return json!({ "type": "object", "properties": { ITEMS: pick } });
+    }
     let mut props = Map::new();
     for (n, item) in plan.items.iter().enumerate() {
         let mut p = json!({ "type": "boolean", "title": item.title, "default": true });
@@ -119,15 +140,26 @@ pub fn form(plan: &Plan) -> Value {
     json!({ "type": "object", "properties": props })
 }
 
-/// The items the user kept ticked in an accepted form. A missing box counts as unticked.
+/// The items the user kept ticked in an accepted form, of either kind. A missing box counts as
+/// unticked, and so does a missing list.
 pub fn chosen(plan: &Plan, content: &Value) -> Vec<Item> {
+    let picked: Vec<&str> = (content.get(ITEMS).and_then(Value::as_array).into_iter())
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     plan.items
         .iter()
         .enumerate()
-        .filter(|(n, _)| content.get(key(*n)).and_then(Value::as_bool) == Some(true))
+        .filter(|(n, _)| {
+            picked.contains(&key(*n).as_str())
+                || content.get(key(*n)).and_then(Value::as_bool) == Some(true)
+        })
         .map(|(_, i)| i.clone())
         .collect()
 }
+
+/// The multi-select's key in the form.
+const ITEMS: &str = "items";
 
 /// The native dialog's heading and text, for hosts that can't show a form: all the items or none.
 pub fn dialog(plan: &Plan) -> (String, String) {
@@ -191,7 +223,7 @@ mod tests {
     #[test]
     fn unticked_and_missing_boxes_leave_items_out() {
         let p = plan();
-        let f = form(&p);
+        let f = form(&p, false);
         assert_eq!(f["properties"]["item_1"]["title"], "Game B");
         assert_eq!(f["properties"]["item_0"]["default"], true);
         let kept = chosen(&p, &json!({ "item_0": false, "item_1": true }));
@@ -199,6 +231,39 @@ mod tests {
         assert_eq!(kept[0].title, "Game B");
         assert!(chosen(&p, &json!({})).is_empty());
         assert!(chosen(&p, &json!({ "item_0": "true" })).is_empty());
+    }
+
+    /// A 2025-11-25 host gets one multi-select, every item picked; the items left in the
+    /// answer run. An answer naming nothing the form offered runs nothing.
+    #[test]
+    fn a_multi_select_picks_the_items_that_stay() {
+        let mut p = plan();
+        p.items[1].until = Some("2026-12-10".into());
+        let f = form(&p, true);
+        let pick = &f["properties"]["items"];
+        assert_eq!(pick["type"], "array");
+        assert_eq!(pick["default"], json!(["item_0", "item_1"]));
+        assert_eq!(
+            pick["items"]["anyOf"],
+            json!([
+                { "const": "item_0", "title": "Game A" },
+                { "const": "item_1", "title": "Game B (until 2026-12-10)" },
+            ])
+        );
+        // rmcp reads it as a titled multi-select, so it goes out as one.
+        let schema: rmcp::model::ElicitationSchema = serde_json::from_value(f.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(schema).unwrap()["properties"],
+            f["properties"]
+        );
+        let kept = chosen(&p, &json!({ "items": ["item_1"] }));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].title, "Game B");
+        assert!(chosen(&p, &json!({ "items": [] })).is_empty());
+        assert!(chosen(&p, &json!({ "items": ["Game A", 0] })).is_empty());
+        // One item stays a checkbox.
+        p.items.truncate(1);
+        assert_eq!(form(&p, true)["properties"]["item_0"]["type"], "boolean");
     }
 
     #[test]

@@ -177,8 +177,15 @@ impl<B: Acts + 'static> Server<B> {
             .await
             .map_err(|e| format!("{e:#}"))?;
         let form = can_ask(ctx.client_capabilities().as_ref());
+        // Multi-select enums came with MCP 2025-11-25: an older host gets checkboxes.
+        let multi = ctx
+            .protocol_version()
+            .is_some_and(|v| v >= ProtocolVersion::V_2025_11_25);
         if form && stateless {
-            let request = json!({ "method": "elicitation/create", "params": form_params(&plan) });
+            let request = json!({
+                "method": "elicitation/create",
+                "params": form_params(&plan, multi),
+            });
             let request: InputRequest =
                 serde_json::from_value(request).map_err(|e| format!("{e:#}"))?;
             let id = self.acting.plans.add(plan);
@@ -187,7 +194,7 @@ impl<B: Acts + 'static> Server<B> {
         }
         if form {
             let params: ElicitRequestParams =
-                serde_json::from_value(form_params(&plan)).map_err(|e| format!("{e:#}"))?;
+                serde_json::from_value(form_params(&plan, multi)).map_err(|e| format!("{e:#}"))?;
             // A transport error or a timeout isn't a no: say what happened.
             let asked = ctx
                 .peer
@@ -275,11 +282,11 @@ fn can_ask(caps: Option<&ClientCapabilities>) -> bool {
         .is_some_and(|e| e.form.is_some() || e.url.is_none())
 }
 
-fn form_params(plan: &Plan) -> serde_json::Value {
+fn form_params(plan: &Plan, multi: bool) -> serde_json::Value {
     json!({
         "mode": "form",
         "message": confirm::message(plan),
-        "requestedSchema": confirm::form(plan),
+        "requestedSchema": confirm::form(plan, multi),
     })
 }
 
@@ -317,6 +324,10 @@ mod tests {
         answer: Option<bool>,
         /// The progress the host heard.
         heard: Arc<std::sync::Mutex<Vec<String>>>,
+        /// What the user leaves in a form they accept, in place of Méliuz's one box ticked.
+        content: Option<serde_json::Value>,
+        /// The forms the host was asked to show.
+        asked: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
     }
 
     impl Host {
@@ -351,17 +362,24 @@ mod tests {
             request: ElicitRequestParams,
             _: rmcp::service::RequestContext<RoleClient>,
         ) -> Result<ElicitResult, ErrorData> {
-            let ElicitRequestParams::FormElicitationParams { message, .. } = &request else {
+            let ElicitRequestParams::FormElicitationParams {
+                message,
+                requested_schema,
+                ..
+            } = &request
+            else {
                 panic!("a form, not {request:?}");
             };
+            let schema = serde_json::to_value(requested_schema).unwrap();
+            self.asked.lock().unwrap().push(schema);
             // The user sees the agent's value as it gave it.
             assert!(
-                message.contains(r#"store = "cupom-magazine-luiza""#),
+                self.content.is_some() || message.contains(r#"store = "cupom-magazine-luiza""#),
                 "{message}"
             );
+            let content = (self.content.clone()).unwrap_or_else(|| json!({ "item_0": true }));
             Ok(match self.answer == Some(true) {
-                true => ElicitResult::new(ElicitationAction::Accept)
-                    .with_content(json!({ "item_0": true })),
+                true => ElicitResult::new(ElicitationAction::Accept).with_content(content),
                 false => ElicitResult::new(ElicitationAction::Decline),
             })
         }
@@ -379,6 +397,8 @@ mod tests {
             version,
             answer,
             heard: Default::default(),
+            content: None,
+            asked: Default::default(),
         }
     }
 
@@ -502,6 +522,44 @@ mod tests {
         // No command for the agent to run in the user's place.
         assert!(!t.contains("ssoxy-webtools"), "{t}");
         assert!(log.is_empty());
+    }
+
+    /// A host on 2025-11-25 shows the open items as one multi-select, all picked, and the ones
+    /// the user leaves picked run. An older host gets a checkbox per item instead.
+    #[tokio::test]
+    async fn the_user_picks_items_in_one_multi_select() {
+        let html = "<li><a href='/g/1'>Game A</a></li><li><a href='/g/2'>Game B</a></li>                    <li><a href='/g/3'>Game C</a></li>";
+        let args = json!({ "site": "shop", "action": "claim" });
+        for (version, content, want) in [
+            (
+                ProtocolVersion::V_2025_11_25,
+                json!({ "items": ["item_0", "item_2"] }),
+                vec!["Game A", "Game C"],
+            ),
+            (
+                ProtocolVersion::V_2025_06_18,
+                json!({ "item_1": true }),
+                vec!["Game B"],
+            ),
+        ] {
+            let mut h = host(version.clone(), Some(true));
+            h.content = Some(content);
+            let asked = h.asked.clone();
+            let (got, _) = call_on(claims(html.into()), h, None, "run_action", args.clone()).await;
+            let schema = asked.lock().unwrap().remove(0);
+            match version == ProtocolVersion::V_2025_11_25 {
+                true => assert_eq!(
+                    schema["properties"]["items"]["default"],
+                    json!(["item_0", "item_1", "item_2"])
+                ),
+                false => assert_eq!(schema["properties"]["item_2"]["type"], "boolean"),
+            }
+            let ran = (got.structured_content.clone()).unwrap_or_else(|| panic!("{}", text(&got)));
+            let titles: Vec<&str> = (ran["results"].as_array().unwrap().iter())
+                .map(|r| r["title"].as_str().unwrap())
+                .collect();
+            assert_eq!(titles, want, "{version:?}");
+        }
     }
 
     /// Errors reach the agent cut to the net, on both tools: a list's error that repeats a

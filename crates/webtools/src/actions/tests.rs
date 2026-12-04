@@ -172,7 +172,7 @@ fn a_page_title_stays_one_line() {
     };
     // Where item titles reach the user: ssoxy's own dialog and the host's form.
     let (_, dialog) = crate::actions::confirm::dialog(&plan);
-    let form = crate::actions::confirm::form(&plan);
+    let form = crate::actions::confirm::form(&plan, true);
     let in_form = form["properties"]["item_0"]["title"].as_str().unwrap();
     assert_eq!(in_form, title);
     assert!(dialog.contains(title.as_str()), "{dialog}");
