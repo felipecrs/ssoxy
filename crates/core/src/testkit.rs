@@ -172,24 +172,30 @@ pub fn serve_sign_in_page(site: &str, state: &std::path::Path, redirect: &str) -
     format!("{base}/authorize?{query}")
 }
 
-/// A host's redirect on loopback: its URL, and the request line of the first request it gets.
+/// A host's redirect on loopback: its URL, and the request line of the first request it gets. A
+/// browser may open a connection it sends nothing on (a preconnect) and close it, so a connection
+/// counts only once a whole request line arrives on it.
 pub fn redirect_listener() -> (String, std::sync::mpsc::Receiver<String>) {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, Write};
     let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let redirect = format!("http://{}/callback", host.local_addr().unwrap());
     let (got, arrived) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let (mut conn, _) = host.accept().unwrap();
-        let mut buf = [0; 4096];
-        let n = conn.read(&mut buf).unwrap_or(0);
-        let _ = conn.write_all(
-            b"HTTP/1.1 200 OK
-content-length: 4
-
-done",
-        );
-        let head = String::from_utf8_lossy(&buf[..n]);
-        let _ = got.send(head.lines().next().unwrap_or("").to_owned());
+        for conn in host.incoming() {
+            let Ok(mut conn) = conn else { continue };
+            // A preconnect may also stay open, idle, while the request comes on another one.
+            let reader = conn.try_clone().unwrap();
+            let got = got.clone();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                if std::io::BufReader::new(reader).read_line(&mut line).is_ok()
+                    && line.ends_with('\n')
+                {
+                    let _ = conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\ndone");
+                    let _ = got.send(line.trim_end().to_owned());
+                }
+            });
+        }
     });
     (redirect, arrived)
 }
@@ -960,4 +966,27 @@ async fn mcp(
             reply(200, "application/json", e.to_string())
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::time::Duration;
+
+    #[test]
+    fn the_redirect_waits_past_connections_that_send_nothing() {
+        let (redirect, arrived) = super::redirect_listener();
+        let addr = redirect
+            .strip_prefix("http://")
+            .and_then(|r| r.strip_suffix("/callback"))
+            .unwrap();
+        // A preconnect closed unused, and one left open and idle.
+        drop(std::net::TcpStream::connect(addr).unwrap());
+        let _idle = std::net::TcpStream::connect(addr).unwrap();
+        let mut real = std::net::TcpStream::connect(addr).unwrap();
+        real.write_all(b"GET /callback?code=c HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let line = arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(line, "GET /callback?code=c HTTP/1.1");
+    }
 }
