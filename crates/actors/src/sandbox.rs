@@ -173,6 +173,8 @@ impl Sandbox {
             format!("APIFY_LOCAL_STORAGE_DIR={STORAGE}"),
             "APIFY_HEADLESS=1".into(),
             "CRAWLEE_HEADLESS=1".into(),
+            // Apify sets it; some actors look themselves up by it.
+            format!("ACTOR_FULL_NAME={}", actor.name),
         ];
         if self.session.is_some() {
             env.extend([
@@ -205,13 +207,15 @@ impl Sandbox {
             .status()?;
 
         let out = tempfile::tempdir()?;
-        let items = match docker_status(&[
+        // No dataset directory: the actor pushed nothing.
+        let items = if docker_ok(&[
             "cp",
             &format!("{}:{STORAGE}/datasets/default", actor_box.0),
             path(out.path())?,
         ]) {
-            Ok(()) => read_dataset(&out.path().join("default"))?,
-            Err(_) => vec![],
+            read_dataset(&out.path().join("default"))?
+        } else {
+            vec![]
         };
         if !status.success() && items.is_empty() {
             bail!(
