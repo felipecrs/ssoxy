@@ -853,10 +853,16 @@ impl<B: Browse> Web<B> {
         if ask.is_none() && !self.show_challenges {
             return Err(None);
         }
-        if let Err(err) = self.browser.front(tab).await {
-            return Err(Some(format!(
-                "ssoxy could not bring it to the front in the user's browser: {err:#}"
-            )));
+        match self.browser.front(tab).await {
+            Err(err) if err.is::<Gone>() => {
+                return Err(Some(format!("ssoxy lost the tab: {err:#}")));
+            }
+            Err(err) => {
+                return Err(Some(format!(
+                    "ssoxy could not bring it to the front in the user's browser: {err:#}"
+                )));
+            }
+            Ok(()) => {}
         }
         let text = format!(
             "{what} in a tab of your browser, which ssoxy brought to the front. Answer it \
@@ -1996,6 +2002,8 @@ pub(crate) mod tests {
         held: Mutex<HashMap<u64, (String, usize)>>,
         /// How many looks at a held tab fail first, as one does mid-navigation.
         peek_errors: Mutex<usize>,
+        /// The user closes each held tab before ssoxy brings it to the front.
+        closed: bool,
         next: AtomicU64,
         fronted: Mutex<Vec<u64>>,
         released: Mutex<Vec<u64>>,
@@ -2039,7 +2047,9 @@ pub(crate) mod tests {
                 && self.answers.contains_key(host)
             {
                 let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-                lock(&self.held).insert(id, (host.to_owned(), 0));
+                if !self.closed {
+                    lock(&self.held).insert(id, (host.to_owned(), 0));
+                }
                 page.held = Some(id);
             }
             Ok(page)
@@ -2055,6 +2065,7 @@ pub(crate) mod tests {
         }
 
         async fn front(&self, tab: u64) -> Result<()> {
+            lock(&self.held).get(&tab).ok_or(Gone)?;
             lock(&self.fronted).push(tab);
             Ok(())
         }
@@ -2559,6 +2570,21 @@ pub(crate) mod tests {
         assert!(ticks.iter().all(|(_, w)| w == what), "{ticks:?}");
         let at: Vec<u64> = ticks.iter().map(|(t, _)| t.as_secs()).collect();
         assert!(at.windows(2).all(|t| t[1] == t[0] + 10), "{at:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tab_closed_before_it_comes_to_the_front_is_lost() {
+        let fake = Fake {
+            closed: true,
+            ..captcha_then_results()
+        };
+        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let e = format!(
+            "{:#}",
+            w.search("x", Some("google"), 1).await.err().unwrap()
+        );
+        assert!(e.contains("ssoxy lost the tab: the tab is gone"), "{e}");
+        assert_eq!(*lock(&w.browser.released), [1]);
     }
 
     #[tokio::test(start_paused = true)]

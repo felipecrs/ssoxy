@@ -241,6 +241,7 @@ pub trait Browse: Send + Sync {
     /// belong to `host` are left out.
     fn seed(&self, host: &str, cookies: Vec<Cookie>) -> impl Future<Output = Result<()>> + Send;
     /// Brings the held tab `tab` to the front of the user's browser, for them to answer.
+    /// [`Gone`] when the tab is no longer there.
     fn front(&self, tab: u64) -> impl Future<Output = Result<()>> + Send;
     /// Looks at the held tab `tab` again, as [`Peek`] says, without reloading it. [`Gone`] when
     /// the tab is no longer there.
@@ -791,32 +792,27 @@ impl Browse for Browser {
     }
 
     async fn front(&self, id: u64) -> Result<()> {
-        match self.held(id)? {
+        let held = self.held(id).map_err(|_| Gone)?;
+        let got = match &held {
             Held::Cdp(tab) => tab.front().await,
-            Held::Extension { tab, url } => extension(&url, json!({ "tab": tab, "op": "front" }))
+            Held::Extension { tab, url } => extension(url, json!({ "tab": tab, "op": "front" }))
                 .await
                 .map(drop),
+        };
+        match got {
+            Err(e) => Err(gone_or(&held, e).await),
+            ok => ok,
         }
     }
 
     async fn peek(&self, id: u64, how: Peek) -> Result<Page> {
         let held = self.held(id).map_err(|_| Gone)?;
-        let got = match (held, how) {
-            (Held::Cdp(tab), how) => {
-                let got = match how {
-                    Peek::Check(marks) => tab.check(&marks).await,
-                    Peek::Read(url, load) => tab.revisit(&url, &load).await,
-                    Peek::Snapshot => tab.read(&blank(), &Load::default()).await,
-                };
-                // A closed tab's session answers like any failed call (-32001): ask the browser.
-                match got {
-                    Err(e) => Err(match tab.mux.is_closed() || !tab.exists().await {
-                        true => Gone.into(),
-                        false => e,
-                    }),
-                    page => page,
-                }
-            }
+        let got = match (&held, how) {
+            (Held::Cdp(tab), how) => match how {
+                Peek::Check(marks) => tab.check(&marks).await,
+                Peek::Read(url, load) => tab.revisit(&url, &load).await,
+                Peek::Snapshot => tab.read(&blank(), &Load::default()).await,
+            },
             (Held::Extension { tab, url }, how) => {
                 let mut args = match how {
                     Peek::Check(marks) => json!({ "op": "check", "marks": marks.html() }),
@@ -827,18 +823,18 @@ impl Browse for Browser {
                     Peek::Snapshot => json!({ "op": "read" }),
                 };
                 args["tab"] = json!(tab);
-                match extension(&url, args).await {
+                match extension(url, args).await {
                     Ok(v) if v["escaped"] == true => Err(anyhow!(
                         "the page went on to a host outside the user's session"
                     )),
-                    Ok(v) => Ok(page_from(&v, &url)),
-                    // The extension let the tab go: closed by the user, or a read that failed.
-                    Err(e) if format!("{e:#}").contains("does not keep that tab") => {
-                        Err(Gone.into())
-                    }
+                    Ok(v) => Ok(page_from(&v, url)),
                     Err(e) => Err(e),
                 }
             }
+        };
+        let got = match got {
+            Err(e) => Err(gone_or(&held, e).await),
+            page => page,
         };
         if got.as_ref().is_err_and(|e| e.is::<Gone>()) {
             self.release(id);
@@ -856,6 +852,20 @@ impl Browse for Browser {
 
     fn notice(&self) -> Option<String> {
         lock(&self.notice).take()
+    }
+}
+
+/// `e`, a call on `held` that failed, as [`Gone`] when the tab is no longer there.
+async fn gone_or(held: &Held, e: anyhow::Error) -> anyhow::Error {
+    let gone = match held {
+        // A closed tab's session answers like any failed call (-32001): ask the browser.
+        Held::Cdp(tab) => tab.mux.is_closed() || !tab.exists().await,
+        // The extension let the tab go: closed by the user, or a read that failed.
+        Held::Extension { .. } => format!("{e:#}").contains("does not keep that tab"),
+    };
+    match gone {
+        true => Gone.into(),
+        false => e,
     }
 }
 

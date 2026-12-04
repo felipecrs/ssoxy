@@ -293,10 +293,21 @@ pub(crate) fn path(target: &Url, dir: Option<&Path>, what: &str) -> Option<PathB
     Some(base.join(format!("{}.{what}", encode_origin(target))))
 }
 
-/// `dir` if given, else `<cache>/ssoxy`.
-fn cache_base(dir: Option<&Path>) -> Option<PathBuf> {
-    match dir {
-        Some(d) => Some(d.to_path_buf()),
+/// The test hook behind `--state-dir`: where ssoxy keeps its dedupe files and locks.
+pub const STATE_DIR_ENV: &str = "SSOXY_STATE_DIR";
+
+/// `dir` if given, else [`STATE_DIR_ENV`], else `<cache>/ssoxy`. In core's own tests a folder of the
+/// test run's instead of the user's.
+pub(crate) fn cache_base(dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(d) = dir {
+        return Some(d.to_path_buf());
+    }
+    if cfg!(test) {
+        let run = format!("ssoxy-tests-{}", std::process::id());
+        return Some(std::env::temp_dir().join(run));
+    }
+    match std::env::var_os(STATE_DIR_ENV).filter(|d| !d.is_empty()) {
+        Some(d) => Some(d.into()),
         None => Some(dirs::cache_dir()?.join("ssoxy")),
     }
 }
@@ -416,6 +427,12 @@ mod tests {
         let target = Url::parse("https://app.test/").unwrap();
         assert!(matches!(start(&target, Some(dir.path())), Start::Skip));
         assert_eq!(asked().len(), 1);
+    }
+
+    #[test]
+    fn a_test_that_names_no_folder_writes_none_of_the_user_s() {
+        let theirs = dirs::cache_dir().unwrap().join("ssoxy");
+        assert!(!cache_base(None).unwrap().starts_with(theirs));
     }
 
     #[test]
