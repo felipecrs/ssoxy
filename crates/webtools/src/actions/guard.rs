@@ -1,6 +1,7 @@
 //! The checks every action passes after each page load and before each click, whatever its
-//! recipe says. Each one hands the action to the user instead of going on: ssoxy never pays,
-//! solves a captcha or signs in for the user, and never types at all.
+//! recipe says. Each one hands the action to the user instead of going on: ssoxy never solves a
+//! captcha or signs in for the user, and never types at all. A built-in recipe never pays; for
+//! one the user added, the purchase check is a heuristic (see [`purchase`]).
 use crate::actions::list::squash;
 use crate::actions::recipe::{Action, Target};
 use crate::dom::{Style, money};
@@ -97,8 +98,8 @@ impl Halt {
                  in to {site} in your browser, then run the action again."
             ),
             Halt::Payment(seen) => format!(
-                "{site} shows {seen} at {at}. ssoxy never pays or enters payment details: \
-                 nothing was bought."
+                "{site} shows {seen} at {at}. ssoxy stopped there, before paying or entering \
+                 payment details."
             ),
             Halt::Offsite => format!(
                 "The page moved to {at}, which this action doesn't act on. Nothing more was \
@@ -157,8 +158,9 @@ const CARD_FIELDS: &str = "input[autocomplete^='cc-'], input[name*='cardnumber']
                            input[name*='cvv'], input[name*='cvc'], input[id*='cardnumber']";
 
 /// What a button that spends money, or will, says, as whole words in any case. A click on one
-/// halts, unless a built-in recipe's `zero` total reads zero. A heuristic backstop: the payment
-/// providers, card fields and totals above are the hard part. Add a language's words here.
+/// halts, unless a built-in recipe's `zero` total reads zero. A heuristic: no list holds every
+/// way a page can word a purchase, so a recipe the user added gets no promise from it. Add a
+/// language's words here.
 const PURCHASE_VERBS: &[&str] = &[
     "buy",
     "pay",
@@ -187,7 +189,47 @@ const PURCHASE_VERBS: &[&str] = &[
     "assinar",
     "assine",
     "renovar",
+    "confirm order",
+    "complete order",
+    "submit order",
+    "review order",
+    "proceed to payment",
+    "continue to payment",
+    "rent",
+    "donate",
+    "donation",
+    "upgrade",
+    "book",
+    "reserve",
+    "join",
+    "add funds",
+    "add money",
+    "top up",
+    "pix",
+    "pague",
+    "ir para o pagamento",
+    "seguir para o pagamento",
+    "alugar",
+    "aluguel",
+    "doar",
+    "doe",
+    "doação",
+    "contratar",
+    "contrate",
+    "reservar",
+    "adicionar saldo",
+    "adicionar crédito",
+    "recarregar",
+    "recarga",
 ];
+
+/// An amount with its currency, before or after it: `R$ 14,90`, `$4.99`, `9,99 €`, `10 BRL`.
+static PRICE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:R\$|US\s?\$|\$|€|£|¥|\b(?:BRL|USD|EUR|GBP)\b)\s*\d[\d.,]*|\d[\d.,]*\s*(?:€|\b(?:BRL|USD|EUR|GBP|reais)\b)",
+    )
+    .expect("price")
+});
 
 static PURCHASE: LazyLock<Regex> = LazyLock::new(|| {
     let words: Vec<String> = PURCHASE_VERBS
@@ -197,9 +239,13 @@ static PURCHASE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?i)\b(?:{})\b", words.join("|"))).expect("purchase verbs")
 });
 
-/// Whether a button reading `text` spends money.
+/// Whether a button reading `text` spends money: it says so in [`PURCHASE_VERBS`], or it shows
+/// an amount other than zero ("Rent HD R$ 14,90").
 pub fn purchase(text: &str) -> bool {
     PURCHASE.is_match(text)
+        || PRICE
+            .find_iter(text)
+            .any(|m| money(m.as_str(), Style::default()).is_some_and(|(v, _)| v > 0.0))
 }
 
 /// Whether `url` is a payment provider's.
@@ -287,22 +333,6 @@ fn what_it_shows(action: &Action, page: &Snapshot, doc: &Document) -> Option<Hal
         return Some(Halt::Payment(format!("a total of \"{text}\"")));
     }
     None
-}
-
-/// Whether the recipe's `zero` total shows on the page and reads zero everywhere it shows.
-pub fn zero_total(action: &Action, p: &Parsed) -> bool {
-    let Some(z) = &action.zero else {
-        return false;
-    };
-    let totals: Vec<String> = p
-        .all()
-        .flat_map(|(_, d)| {
-            hits(&d.select("html"), z)
-                .map(|n| squash(&n.text()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    !totals.is_empty() && totals.iter().all(|t| is_zero(t))
 }
 
 /// The elements under `root` that match the target.
@@ -407,6 +437,24 @@ mod tests {
             "Confirmar compra",
             "Assine já",
             "Renovar",
+            // From the r3 review's probes: none of these was caught before.
+            "Rent HD R$ 14,90",
+            "R$ 9,99",
+            "$4.99",
+            "9,99 €",
+            "Confirm order",
+            "Complete order",
+            "Submit order",
+            "Donate",
+            "Pague com Pix",
+            "Proceed to payment",
+            "Upgrade",
+            "Alugar",
+            "Contratar plano",
+            "Book now",
+            "Reservar",
+            "Join Prime",
+            "Add funds",
         ] {
             assert!(purchase(b), "{b}");
         }
@@ -417,6 +465,10 @@ mod tests {
             "PayPal",
             "Payment methods",
             "Ativar",
+            "Ativar até 10% de cashback",
+            "R$ 0,00",
+            "Get game",
+            "2 items",
         ] {
             assert!(!purchase(b), "{b}");
         }

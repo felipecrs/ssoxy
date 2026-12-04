@@ -19,10 +19,20 @@ const POLL: Duration = Duration::from_millis(500);
 pub struct Locate<'a> {
     pub target: &'a Target,
     pub origins: &'a [Url],
+    /// The recipe's `zero` total, read in the same evaluation that aims the click.
+    pub zero: Option<&'a Target>,
 }
 
-/// Says whether a button reading this text may be clicked: `Some` stops the click.
-pub type Veto<'a> = &'a (dyn Fn(&str) -> Option<Halt> + Sync);
+/// What a click would activate, read as it aims.
+pub struct Aimed {
+    /// The text of what the click activates.
+    pub text: String,
+    /// What each element [`Locate::zero`] matches in the same document says, at that moment.
+    pub totals: Vec<String>,
+}
+
+/// Says whether a click on what was aimed at may go ahead: `Some` stops it.
+pub type Veto<'a> = &'a (dyn Fn(&Aimed) -> Option<Halt> + Sync);
 
 /// A browser tab the steps drive: ssoxy-webtools' DevTools tab in use, a scripted fake in tests.
 /// It does only what a recipe may do: load a page, read the DOM, click an element.
@@ -173,30 +183,28 @@ async fn steps<T: Tab>(
                 // Pace first, so the page is read right before acting on it.
                 tab.pace(host, action.pace()).await;
                 let page = tab.read().await?;
-                let (halt, zero) = {
-                    let p = Parsed::new(&page);
-                    (guard::check_in(action, &p), guard::zero_total(action, &p))
-                };
-                if let Some(h) = halt {
+                if let Some(h) = guard::check(action, &page) {
                     return Ok(halted(h, &page));
                 }
                 let at = Locate {
                     target: t,
                     origins: &action.origins,
+                    zero: action.zero.as_ref(),
                 };
                 let built_in = job.built_in;
-                let veto = move |said: &str| {
-                    let text: String = said.chars().take(60).collect();
-                    match guard::purchase(said) {
-                        false => None,
-                        true if built_in && zero => None,
-                        true if built_in => Some(Halt::Payment(format!(
-                            "a \"{text}\" button and no total of zero"
-                        ))),
-                        true => Some(Halt::Payment(format!(
-                            "a \"{text}\" button, which an action you added never clicks"
-                        ))),
+                let veto = move |a: &Aimed| {
+                    if !guard::purchase(&a.text) {
+                        return None;
                     }
+                    let text: String = a.text.chars().take(60).collect();
+                    let zero = !a.totals.is_empty() && a.totals.iter().all(|t| guard::is_zero(t));
+                    Some(Halt::Payment(match built_in {
+                        true if zero => return None,
+                        true => format!("a \"{text}\" button and no total of zero"),
+                        false => {
+                            format!("a \"{text}\" button, which an action you added never clicks")
+                        }
+                    }))
                 };
                 let leaves = matches!(action.steps.get(n + 1), Some(Step::Expect(Expect::Away)));
                 acting(&format!("click {}", show(t)))?;
@@ -211,6 +219,16 @@ async fn steps<T: Tab>(
                     Expect::Away => Want::Away,
                 };
                 match until(action, tab, want).await? {
+                    // The hand-off: the user carries on in that tab, which ssoxy leaves open.
+                    Wait::Held if matches!(e, Expect::Away) => {
+                        let at = guard::short(&tab.url().await?);
+                        return Ok(Outcome::Done {
+                            detail: format!(
+                                "handed off: {at} is open in a tab of your browser; finish there, \
+                                 in that tab"
+                            ),
+                        });
+                    }
                     Wait::Held => {}
                     Wait::Halted(h, page) => return Ok(halted(h, &page)),
                     Wait::Timeout(page) => {

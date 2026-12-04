@@ -69,10 +69,11 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
 (`sites/meliuz.jsonc`):
 
 ```jsonc
+"browser": "user",
 "actions": {
   "activate_cashback": {
     "title": "Activate Méliuz cashback at a store",
-    "effect": "Méliuz notes that you go to the store through it, ... Nothing is bought.",
+    "effect": "Activates cashback and opens the store in a tab of your browser: finish your purchase in that tab. Nothing is bought.",
     "origins": ["https://www.meliuz.com.br"],
     "params": { "store": { "title": "The store's page on Méliuz ...", "max_length": 80 } },
     "signed_out": "#btn-header-login",
@@ -96,6 +97,9 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   another. In a URL a param is percent-encoded, so `../../conta` or `x?redirect=...` stays one
   path segment and can't reach another page or host. A value of `.` or `..` is refused, since a
   URL resolves those segments away; `%2e` stays a segment, as its `%` is encoded too.
+- **`title` and `effect`** are the recipe's words in the user's confirmation, so each must be one
+  plain line, with no control or Unicode format characters, of at most 120 and 300 characters;
+  a site's `name` gets the same check at 60. ssoxy refuses a file that breaks this.
 - **`list` is optional.** With one, the action runs on the items the list finds: a page (CSS
   fields) or a public JSON endpoint (JSON pointers, with `when` conditions such as "the price is
   0 and the end date is in the future"). Each item has an id, a title, a URL (left out when it is
@@ -119,8 +123,10 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   again as it acts, on the action's origins and with the recipe's text, scrolls it into view and
   sends `Input.dispatchMouseEvent` at its centre only when `elementFromPoint` there is the element
   or inside it. In a frame, the frame is scrolled into view first, then its place in the page is
-  measured and hit-tested too. Reads include what each open shadow root holds; a closed shadow
-  root can't be read, so the guards don't see inside one.
+  measured and hit-tested too. Reads include what each open shadow root holds, and a click
+  aims through open shadow roots: the hit test goes down through them, and the check of what
+  the click activates reads across them. A closed shadow root can't be read, so the guards
+  don't see inside one.
 - **Origins are pinned.** A page, frame or `goto` outside the recipe's `origins` stops the run,
   and a `goto` template can fill in a path but never a host. The run's tab carries the user's
   session only to the origins' hosts: a redirect or a click that would take its page elsewhere
@@ -131,11 +137,16 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
 - **What isn't stopped.** A page's own frames load where the page sends them; the guards read
   them with the page. A tab a click opens starts loading before ssoxy sees it, so that first
   load goes out with the user's cookies for its host as the browser holds them. The run then
-  moves to that tab, and a page there off the origins stops it before anything else is read or
-  clicked.
-- **One hand-off.** The click right before `expect: away` (Méliuz's "Ativar cashback") may take
-  the tab off the origins: ssoxy lifts the guard for that click alone. From then on the run
-  reads only the tab's address, never the store's page, and the item ends there.
+  moves to that tab and puts the same guard on it, so a page there can't take it anywhere else;
+  a first page off the origins stops the run before anything else is read or clicked.
+- **One hand-off, in the user's browser.** The click right before `expect: away` (Méliuz's
+  "Ativar cashback") may take the tab off the origins: ssoxy lifts the guard for that click
+  alone. From then on the run reads only the tab's address, never the store's page, and the item
+  ends there. The store's tab is the user's: ssoxy leaves it open, and the result says to finish
+  the purchase in that tab, where the cashback counts. So such an action runs only in the user's
+  own browser (Méliuz's file says `"browser": "user"`), and where ssoxy can't drive it the run
+  is refused before the user is asked. A run hands off one item: the items after it don't run,
+  since the next would take that tab away.
 - **Every click must match exactly one element.** A redesign shows up as "found
   nothing" or `needs_you`, never as a click on the wrong thing.
 
@@ -144,19 +155,24 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
 Before every click, and after every page load, the runner checks the page. It stops the run
 when it finds any of these, and the item comes back as `needs_you`:
 
-- **ssoxy never pays.** A page on a payment provider (Stripe, PayPal, Adyen, Braintree,
-  Checkout.com, Google Pay, Klarna, Affirm, Mercado Pago, PagSeguro, Pagar.me), or any iframe
-  from one; a card field (`autocomplete="cc-*"`, card number or CVV names); or a recipe's `zero`
-  total that reads anything but zero. A recipe the user added never clicks a button that reads
-  like a purchase: what the click activates (the button or link around the spot it hits, the
-  control a label is for) with its text, image alt text, `aria-label`, `aria-labelledby` and
-  labels. Only a built-in recipe may click one, and only while its `zero` total shows a price
-  of zero and nothing else ("Free", "R$ 0,00"; not "Total: R$ 0,00"). That is how Epic's "Place
-  Order" goes through at R$ 0,00 and at nothing else. The purchase words (buy, pay, place
-  order, order now, pre-order, subscribe, checkout, trial, renew, comprar, pagar, pedido,
-  assinar, renovar, and more) are a heuristic backstop, a list in the code that a page can
-  word around; the hard parts are the payment pages and fields above and the rule that only
-  ssoxy's own reviewed recipes may click such a button at all.
+- **Payments.** A page on a payment provider (Stripe, PayPal, Adyen, Braintree, Checkout.com,
+  Google Pay, Klarna, Affirm, Mercado Pago, PagSeguro, Pagar.me), or any iframe from one; a card
+  field (`autocomplete="cc-*"`, card number or CVV names); or a recipe's `zero` total that reads
+  anything but zero. Before each click ssoxy reads what the click activates (the button or link
+  around the spot it hits, the control a label is for, across open shadow roots) with its text,
+  image alt text, `aria-label`, `aria-labelledby` and labels, and refuses the click when that
+  reads like a purchase: it names one (buy, pay, place order, rent, donate, upgrade, book, join,
+  add funds, Pix, comprar, pagar, alugar, assinar, contratar, recarregar, and more) or shows an
+  amount other than zero ("Rent HD R$ 14,90"). Only a built-in recipe may click such a button,
+  and only while its `zero` total, read in the same evaluation that aims the click, shows zero
+  and nothing else ("Free", "R$ 0,00"; not "Total: R$ 0,00"). That is how Epic's "Place Order"
+  goes through at R$ 0,00 and at nothing else.
+
+  For a built-in recipe, reviewed with ssoxy's code, "never pays" is a guarantee. For a recipe
+  the user added it isn't: the purchase check is a word list and a price pattern that a page
+  can word around, so such a recipe can click any button on its hosts, including a one-click buy
+  with a saved card. `ssoxy-webtools add` and the confirmation of every run of such a recipe
+  say so.
 - a captcha or a challenge (hCaptcha, reCAPTCHA or Turnstile frames, Cloudflare's "Just a
   moment...", Google's `/sorry/`, Amazon's captcha form);
 - a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark;
@@ -196,6 +212,9 @@ Two MCP tools, with annotations from
   an account setting). Recipes are written so that a second run finds the work done and changes
   nothing, but ssoxy can't promise that for any recipe, so it doesn't claim `idempotentHint`.
 
+`list_actions`' description names the catalog's actions by id (`gog/claim_free_games`), never
+by a recipe's title: a host hands tool descriptions to the model as instructions.
+
 `run_action` never trusts the agent's view. It checks the params, reads the list again, keeps the
 ids still `open`, and turns them into a plan: the action, every param value as the agent gave it,
 the items, the effect and each site's notes. The plan is kept in the server's memory under a
@@ -203,11 +222,12 @@ random id. Then it asks the user:
 
 1. **Form elicitation**
    ([2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation))
-   when the host declares `elicitation.form`. The message says what will happen, quotes each
-   param as a JSON string (`store = "cupom-magazine-luiza"`), names the hosts the action acts
-   on and the browser it runs in, and, for an action that isn't built in, says it isn't and
-   names the file the user added it in. Item titles and notes come from the site, so their bidi
-   controls are dropped. The form has one checkbox per item, all ticked, so the user can untick
+   when the host declares `elicitation.form`. The message starts with ssoxy's own lines: the
+   hosts the action acts on, the browser it runs in, and whether it is built in. For one that
+   isn't, it names the file the user added it from and says that it can click any button on
+   those hosts, including ones that pay with a saved card. The recipe's title and effect follow,
+   then each param as a JSON string (`store = "cupom-magazine-luiza"`) and the site's notes.
+   Item titles and notes come from the site, so their bidi controls are dropped. The form has one checkbox per item, all ticked, so the user can untick
    some. It contains no links, per the spec's SHOULD NOT.
 2. **`input_required`** ([2026-07-28, multi round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr))
    on hosts that negotiated the 2026 protocol: the same form as an `inputRequest`, with
@@ -239,7 +259,10 @@ comes first, and nothing more is asked once they said yes.
 
 An action's origins get the user's session only inside the action: while it reads its list and
 while it runs. They are not the catalog's search hosts, so `fetch` loads a page there in a
-private browser context like any page outside the catalog.
+private browser context like any page outside the catalog. A list read doesn't ask the user: it
+loads the origins with their session and returns what the list picks from the page to the
+agent, and in ssoxy's own profile it copies the user's cookies for them first. `add` says so
+before the user adds a file.
 
 In ssoxy's own profile the user may not be signed in. When a list read shows the recipe's
 signed-out mark there, ssoxy copies the origins' cookies from the user's browser, as
@@ -265,7 +288,9 @@ Méliuz's hand-off to the store is followed.
   written, nothing is loaded or clicked. No cookies, and no keys or codes a site hands out:
   those go only to the user, in the result.
 - A run stops when the MCP client cancels the call: the item running ends where it is, is
-  logged as stopped and counts toward `per_day`, the rest don't run, and the tab closes.
+  logged as stopped and counts toward `per_day`, the rest don't run, and the tab closes. An
+  item that hadn't started isn't logged and doesn't count, and one that stopped for the user and
+  ran again after they answered counts once.
 
 ### What the agent reads
 
@@ -298,7 +323,10 @@ that change an account are where sites put captchas (Epic's checkout, free-games
 issues #183 and #2). A periodic check is `ssoxy-webtools actions check`, from the
 host's own scheduler (Claude Code's scheduled tasks) or the OS's (cron, Task Scheduler). It is
 read-only: it sends one desktop notification (ADR 0008) when an action has new `open` items, and
-the user then asks their agent, or runs `actions run`.
+the user then asks their agent, or runs `actions run`. Nobody watches it, so it reads in ssoxy's
+own profile only and never opens a DevTools connection to the user's browser, which would show
+the "Allow remote debugging?" dialog; with the extension method, the user's cookies are copied
+in at a sign-in wall as for any read.
 
 ## Consequences
 
@@ -321,10 +349,13 @@ the user then asks their agent, or runs `actions run`.
 - Méliuz's button may open the store in a new tab. The run follows a tab a click opens (a
   `Target.targetCreated` event with the page as its opener), once it has loaded a web page,
   tested in headless Chrome against local pages; if a site opened it some other way,
-  `expect: away` fails safe as "nothing changed". The tab closes once `away` holds: whether closing it then, rather
-  than later, loses the store's cashback cookie is untested.
+  `expect: away` fails safe as "nothing changed". The store's tab stays open for the user;
+  whether Méliuz credits a purchase made there is untested, as ssoxy never acts on a real
+  account.
 - A third party can add an action, but it can only do what the user confirms, on the origins it
-  names, with only values the user saw in its URLs, and never on a purchase button.
+  names, with only values the user saw in its URLs. Its clicks on buttons that read like a
+  purchase are refused, but that check is a heuristic: on its hosts it can click a purchase
+  button worded around it, and `add` and each confirmation say so.
 - Later: an agent could draft a recipe for a site that has none, from the page's structure, for
   the user to review and save. Not now: a reviewed built-in is the safe default, and drafting
   needs a review flow of its own.
@@ -338,8 +369,7 @@ the user then asks their agent, or runs `actions run`.
   secrets, and hides automation.
 - **Price or claim logic in ssoxy's code**: simpler for free games, but every new kind of action
   would need a code change. States and the `zero` total in the recipe cover both, and the rules
-  in code are generic: ssoxy never pays, and a purchase button needs a built-in recipe and a
-  total of zero.
+  in code are generic: a purchase button needs a built-in recipe and a total of zero.
 - **A `confirm: true` argument, or "the host already asked"**: hosts ask about a tool call, not
   about its effect, and a model can set any argument.
 - **Recipes as JavaScript, or Playwright scripts:** shorter for complex flows, but a recipe

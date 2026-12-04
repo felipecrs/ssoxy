@@ -58,16 +58,17 @@ pub struct RunActionArgs {
 
 /// `list_actions`' description, naming the actions of the catalog this run loaded.
 pub(super) fn describe(sites: &crate::sites::Sites) -> String {
-    let titles: Vec<&str> = sites
+    // Ids only: a title is the catalog's words, and a description is the agent's instructions.
+    let ids: Vec<String> = sites
         .with_actions()
-        .flat_map(|s| s.actions.values().map(|a| a.title.as_str()))
+        .flat_map(|s| s.actions.keys().map(move |a| format!("{}/{a}", s.id)))
         .collect();
     format!(
         "What an agent can do on a site for the user, each run confirmed by them: {}. Without \
          `site`: every action, with its params, and no page loaded. With `site`: what each \
          action could be done to now, each item with its id and state (`open` when it can be \
          run). Changes nothing.",
-        titles.join("; ")
+        ids.join(", ")
     )
 }
 
@@ -110,9 +111,9 @@ impl<B: Acts + 'static> Server<B> {
         description = "Do an action from `list_actions` in the user's browser, with their \
                        sign-ins. The user is asked first and sees every param as given; nothing \
                        runs unless they say yes, and they may leave items out. ssoxy stops and \
-                       hands the page to the user at any payment, captcha, sign-in, password or \
-                       code, and never pays; where the user can answer that page in their \
-                       browser, ssoxy may wait for them there. Returns each item's outcome: \
+                       hands the page to the user at a captcha, a sign-in or a payment it \
+                       recognizes; where the user can answer that page in their browser, ssoxy \
+                       may wait for them there. Returns each item's outcome: \
                        `done`, `needs_you` (with the page) or `failed`.",
         output_schema = rmcp::handler::server::tool::schema_for_output::<Ran>(),
         annotations(
@@ -164,15 +165,18 @@ impl<B: Acts + 'static> Server<B> {
         if form {
             let params: ElicitRequestParams =
                 serde_json::from_value(form_params(&plan)).map_err(|e| format!("{e:#}"))?;
+            // A transport error or a timeout isn't a no: say what happened.
             let asked = ctx
                 .peer
                 .create_elicitation_with_timeout(params, Some(ANSWER_WITHIN))
                 .await
-                .ok();
+                .map_err(|e| {
+                    format!("The user's answer never came back ({e}), so nothing was done.")
+                })?;
             let peer = Some(ctx.peer.clone());
             let stop = ctx.ct.clone();
             return self
-                .answered(plan, asked, host.as_deref(), peer, stop)
+                .answered(plan, Some(asked), host.as_deref(), peer, stop)
                 .await;
         }
         match ask_in_dialog(&plan).await {

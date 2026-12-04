@@ -592,7 +592,6 @@ impl Sites {
     }
 }
 
-/// `stem` as a catalog file name: lowercase letters, digits, `-` and `_`.
 /// Whether `name` is a safe id or file name: lowercase ASCII letters, digits, `-` and `_`.
 fn safe_name(name: &str) -> bool {
     !name.is_empty()
@@ -601,6 +600,7 @@ fn safe_name(name: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
 }
 
+/// `stem` as a catalog file name: lowercase letters, digits, `-` and `_`.
 fn file_name(stem: &str) -> Option<String> {
     let name: String = stem
         .to_ascii_lowercase()
@@ -633,6 +633,7 @@ impl Site {
         if !safe_name(&self.id) {
             bail!("`id` is lowercase letters, digits, `-` and `_`");
         }
+        crate::actions::recipe::line("`name`", &self.name, 60)?;
         for (name, a) in &self.actions {
             a.validate().with_context(|| format!("action `{name}`"))?;
         }

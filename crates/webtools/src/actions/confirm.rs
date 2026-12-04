@@ -63,9 +63,30 @@ impl Plans {
     }
 }
 
-/// The question, for the elicitation's `message` and the dialog's text.
+/// The question, for the elicitation's `message` and the dialog's text. ssoxy's own lines come
+/// first; what the catalog wrote follows.
 pub fn message(plan: &Plan) -> String {
-    let mut m = format!("{} ({})?\n\n{}", plan.title, plan.name, plan.effect);
+    let browser = match plan.user_browser {
+        true => "your browser",
+        false => "ssoxy's own browser profile",
+    };
+    let hosts = plan.hosts.join(", ");
+    let mut m = format!("ssoxy will do this in {browser}, only on {hosts}.");
+    match &plan.source {
+        None => m.push_str(
+            " It is built in to ssoxy. It stops and tells you if the site asks for a payment, a \
+             sign-in, a captcha or anything only you should answer.",
+        ),
+        Some(source) => m.push_str(&format!(
+            " This action isn't built in: you added it, from {source}. It can click any button \
+             on {hosts}, including ones that pay with a saved card. It stops and tells you at a \
+             sign-in, a captcha, or a payment it recognizes."
+        )),
+    }
+    m.push_str(&format!(
+        "\n\n{} ({})?\n\n{}",
+        plan.title, plan.name, plan.effect
+    ));
     if !plan.params.is_empty() {
         m.push_str("\n\nWith the values your agent gave:");
         // Quoted and escaped as JSON, so what the user reads is what is sent.
@@ -81,20 +102,6 @@ pub fn message(plan: &Plan) -> String {
     notes.dedup();
     for n in notes {
         m.push_str(&format!("\n\n{} says: \"{n}\"", plan.name));
-    }
-    let browser = match plan.user_browser {
-        true => "your browser",
-        false => "ssoxy's own browser profile",
-    };
-    m.push_str(&format!(
-        "\n\nssoxy will do this in {browser}, only on {}. It stops and tells you if the site \
-         asks for a payment, a sign-in, a captcha or anything only you should answer.",
-        plan.hosts.join(", ")
-    ));
-    if let Some(source) = &plan.source {
-        m.push_str(&format!(
-            "\n\nThis action is not built in to ssoxy: you added it, in {source}."
-        ));
     }
     m
 }
@@ -204,10 +211,19 @@ mod tests {
         assert!(m.contains("store = \"magazine-luiza\""));
         assert!(m.contains(r#"q = "say \"hi\"""#), "{m}");
         assert!(m.contains("in your browser, only on www.gog.com."), "{m}");
-        assert!(!m.contains("not built in"));
+        assert!(
+            m.starts_with("ssoxy will do this"),
+            "ssoxy's lines come first: {m}"
+        );
+        assert!(!m.contains("isn't built in"));
         assert!(!m.contains("https://"), "no links in a form's message");
         p.source = Some(r"C:\Users\me\sites\gog.jsonc".into());
-        assert!(message(&p).contains(r"you added it, in C:\Users\me\sites\gog.jsonc"));
+        let m = message(&p);
+        assert!(
+            m.contains(r"you added it, from C:\Users\me\sites\gog.jsonc"),
+            "{m}"
+        );
+        assert!(m.contains("can click any button on www.gog.com, including ones that pay"));
         let (heading, _) = dialog(&p);
         assert_eq!(heading, "Let your agent act on GOG?");
     }

@@ -189,13 +189,17 @@ reads the page again, and you confirm the run yourself, seeing every value the a
 
 The agent can't confirm for you through MCP. An agent that has a shell runs as you, though, and
 could run `ssoxy-webtools actions run` and answer its prompt: give such an agent only what you
-would do yourself. The confirmation names the sites the action acts on and the browser it runs
-in, and says so when the action isn't built in but added by you, with the file it is in.
+would do yourself. The confirmation starts with the sites the action acts on and the browser
+it runs in, and says so when the action isn't built in but added by you, with the file it came
+from.
 
-An action clicks and reads pages; it never types. ssoxy stops before paying, at a captcha, at
-a sign-in page and at a card field, and hands that page to you. An action you added never
-clicks a button that reads like a purchase ("Buy", "Place order", "Comprar"); a built-in one
-clicks it only on a page whose order total, as the recipe marks it, reads zero. When it's a
+An action clicks and reads pages; it never types. ssoxy stops at a payment page, a captcha, a
+sign-in page and a card field, and hands that page to you. It refuses a click on a button that
+reads like a purchase ("Buy", "Place order", "Rent HD R$ 14,90", "Pague com Pix"), unless the
+action is built in and its page's order total, as the recipe marks it, reads zero. A built-in
+action never pays. An action you added gets no such promise: the purchase check is a list of
+words and prices that a page can word around, so the action can click any button on its sites,
+including one that pays with a saved card. The confirmation of each run says so. When it's a
 captcha or a sign-in in your own browser, it waits for you there as for [a site that says
 no](#when-a-site-says-no), then carries on with the items you confirmed, if you left the tab
 on that site. Actions run in your own browser, where you are signed in, when ssoxy can drive it
@@ -204,7 +208,10 @@ that. In ssoxy's profile, a sign-in it meets tells you to run `ssoxy-webtools lo
 ssoxy connects to that browser before it asks you. Before each page load and click, and after
 each item, a line goes to `webtools/actions.jsonl` under ssoxy's data folder. Cancelling the
 tool call stops the run where it is and closes the tab; the stopped item counts toward the
-action's daily limit.
+action's daily limit, and the ones not started don't.
+
+Méliuz's action runs only in your own browser: it activates cashback and opens the store in a
+tab there, which ssoxy leaves open for you. Finish your purchase in that tab.
 
 From the shell, `run` asks you to type `yes`:
 
@@ -217,7 +224,8 @@ ssoxy-webtools actions run meliuz activate_cashback --param store=cupom-magazine
 
 `ssoxy-webtools actions check` reads every action that takes no params and sends a desktop
 notification when one has something new to do. It changes nothing. Run it from cron, Task
-Scheduler or your agent host's scheduled tasks.
+Scheduler or your agent host's scheduled tasks. It reads in ssoxy's own profile only, so it
+never shows your browser's "Allow remote debugging?" dialog while you're away.
 
 ## Add a site
 
@@ -229,7 +237,10 @@ Your sites go in the `sites` folder next to [ssoxy's config file](../README.md#c
 To add a definition someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
 it, shows which hosts will load with your signed-in session, which hosts its actions act on
 when it has any, and the marks it adds for [pages that need you](#pages-that-need-you), and
-asks before saving it in the folder (`--yes`
+asks before saving it in the folder. An action's list loads its sites with your session without
+asking you, and what the list picks from the page goes to your agent; in ssoxy's own profile,
+your cookies for those sites are copied there first. An action from such a file can click any
+button on its sites, including one that pays with a saved card (`--yes`
 skips the question; without a terminal to ask in, it's required):
 
 ```sh

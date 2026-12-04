@@ -138,7 +138,8 @@ enum ActionsCommand {
         out: Out,
     },
     /// Read every action that needs no params, and notify about what is new since the last check.
-    /// Changes nothing: run it from cron or Task Scheduler, then act with `actions run`.
+    /// Changes nothing: run it from cron or Task Scheduler, then act with `actions run`. It reads
+    /// in ssoxy's own browser profile only, so it never asks you to allow remote debugging.
     Check {
         #[command(flatten)]
         out: Out,
@@ -239,7 +240,22 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         },
         Command::Add { .. } | Command::Login { .. } => unreachable!("handled above"),
     };
-    let (web, browser) = web(args)?;
+    // Nobody watches a scheduled check, so it never connects to the user's browser over
+    // DevTools, which would ask them to click Allow: ssoxy's own profile only, with what the
+    // extension method copies into it.
+    let mode = match &command {
+        Command::Actions {
+            command: ActionsCommand::Check { .. },
+        } => match args.devtools {
+            Mode::Running => bail!(
+                "`actions check` runs unattended, so it can't use `--devtools running`, which \
+                 asks you to click Allow in your browser"
+            ),
+            _ => Mode::Dedicated,
+        },
+        _ => args.devtools,
+    };
+    let (web, browser) = web(args, mode)?;
     let done = run(command, web).await;
     // ssoxy's own browser quits and saves its profile, on success and on error alike.
     browser.shutdown().await;
@@ -546,7 +562,9 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
             .collect();
         eprintln!(
             "{source} loads these hosts with your signed-in session, in your browser or with \
-             cookies copied from it:\n  {}",
+             cookies copied from it. Its lists load them without asking you, and what a list \
+             picks from a page goes back to your agent. In ssoxy's own browser profile, your \
+             cookies for them are copied there first:\n  {}",
             hosts.join("\n  ")
         );
         let mut acts: Vec<String> = sites.action_hosts().collect();
@@ -555,7 +573,9 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
         if !acts.is_empty() {
             eprintln!(
                 "Its actions act for you on these hosts, with your session, each run once you \
-                 confirm it:\n  {}",
+                 confirm it. They aren't built in to ssoxy, so nobody reviewed them: an action \
+                 can click any button on these hosts, including ones that pay with a saved \
+                 card:\n  {}",
                 acts.join("\n  ")
             );
         }
@@ -586,7 +606,7 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
     Ok(0)
 }
 
-fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
+fn web(b: &BrowserArgs, mode: Mode) -> Result<(Web<Browser>, Arc<Browser>)> {
     ssoxy_core::notify::init(b.notify);
     ssoxy_core::ask::init(b.ask);
     let paths = Paths::get()?;
@@ -598,7 +618,7 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     let browser = Browser::new(pick(b.browser)?, settings.lang);
     let web = Web::new(
         browser.clone(),
-        b.devtools,
+        mode,
         Sites::load(&catalog(&paths))?,
         Memory::load(paths.data.join("webtools").join("browsers.json")),
         &settings.allow,

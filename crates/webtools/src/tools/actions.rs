@@ -197,6 +197,20 @@ impl<B: Acts> Web<B> {
             }
         };
         let via = self.ready_via(s).await?;
+        if a.hands_off() && via != Via::User {
+            bail!(
+                "{}'s `{action}` hands you on to another site to carry on there, in a tab of your \
+                 own browser, and ssoxy can't drive your browser now ({}). Nothing was done.",
+                s.name,
+                match self.mode {
+                    Mode::Dedicated => "ssoxy-webtools runs with `--devtools dedicated`".into(),
+                    _ => self
+                        .browser
+                        .no_devtools()
+                        .unwrap_or_else(|| "it didn't connect".into()),
+                }
+            );
+        }
         Ok(Plan {
             site: s.id.clone(),
             name: s.name.clone(),
@@ -263,13 +277,13 @@ impl<B: Acts> Web<B> {
         };
         let mut tab = self.browser.tab(via, scope(recipe)).await?;
         let log = &acting.log;
-        let mut results = crate::actions::act(&job, &plan.items, &mut tab, log, stop).await;
+        let mut results = crate::actions::act(&job, &plan.items, &mut tab, log, stop, false).await;
         let mut leave = false;
         if let Some(i) = results.iter().position(needs_you) {
             match self.wait_in_tab(&mut tab, s, recipe, stop).await {
                 Ok(held) => {
                     let again = &plan.items[i..];
-                    let rest = crate::actions::act(&job, again, &mut tab, log, stop).await;
+                    let rest = crate::actions::act(&job, again, &mut tab, log, stop, true).await;
                     results.splice(i.., rest);
                     self.browser.release(held);
                 }
@@ -286,9 +300,12 @@ impl<B: Acts> Web<B> {
                 }
             }
         }
+        // A hand-off leaves the user in the tab it took them to, to finish there.
+        let handed =
+            recipe.hands_off() && tab.url().await.is_ok_and(|u| !recipe.allows(&u)) && !leave;
         match leave {
             true => drop(tab),
-            false => self.browser.close_tab(tab).await,
+            false => self.browser.close_tab(tab, handed).await,
         }
         Ok(Ran {
             site: s.id.clone(),
@@ -318,7 +335,7 @@ impl<B: Acts> Web<B> {
             Some(Halt::Challenge) => format!("{name} shows a captcha or bot check"),
             Some(Halt::SignIn) => format!("{name} wants you to sign in"),
             Some(Halt::Wall(why)) => format!("{name} needs you: {why}"),
-            // Paying, a page off the action's origins, a secret field: never waited for.
+            // Paying or a page off the action's origins: never waited for.
             _ => return Err(Unanswered::untold()),
         };
         // No one to ask: the item stops, and the tab closes with the action.
@@ -351,6 +368,8 @@ impl<B: Acts> Web<B> {
                     // A navigation in flight, as the user answers: look again.
                     Err(_) => continue,
                     Ok(p) if self.marks.needs_user(&p) => continue,
+                    // Off the action's sites: never read there. The user has the tab.
+                    Ok(p) if !recipe.allows(&p.url) => return Ok(()),
                     Ok(_) => {}
                 }
                 if let Ok(p) = tab.read().await
@@ -372,15 +391,18 @@ impl<B: Acts> Web<B> {
             return Err(Unanswered { why, left: false });
         }
         // Go on only from where the action would: on its sites, with nothing in the way.
-        // Anywhere else, the tab is the user's, as they left it.
-        let now = tab.read().await;
-        let blocked = match &now {
-            Ok(p) if !recipe.allows(&p.url) => Some(format!(
+        // Anywhere else, the tab is the user's, as they left it, and isn't read.
+        let lost = |e: anyhow::Error| Some(format!("ssoxy lost the tab: {e:#}"));
+        let blocked = match tab.url().await {
+            Ok(u) if !recipe.allows(&u) => Some(format!(
                 "The tab moved to {}, so ssoxy left it to you and did nothing more.",
-                guard::short(&p.url)
+                guard::short(&u)
             )),
-            Ok(p) => guard::check(recipe, p).map(|h| h.message(name, &p.url)),
-            Err(e) => Some(format!("ssoxy lost the tab: {e:#}")),
+            Ok(_) => match tab.read().await {
+                Ok(p) => guard::check(recipe, &p).map(|h| h.message(name, &p.url)),
+                Err(e) => lost(e),
+            },
+            Err(e) => lost(e),
         };
         match blocked {
             None => Ok(held),
@@ -677,7 +699,7 @@ pub(crate) mod tests {
                 async fn tab(&self, _: Via, _: Scope) -> Result<NoTab> {
                     Ok(NoTab)
                 }
-                async fn close_tab(&self, _: NoTab) {}
+                async fn close_tab(&self, _: NoTab, _: bool) {}
                 async fn hold(&self, _: &NoTab) -> Option<u64> {
                     None
                 }
@@ -882,7 +904,7 @@ pub(crate) mod tests {
         async fn tab(&self, _: Via, _: Scope) -> Result<SignInTab> {
             Ok(SignInTab(self.signed_in.clone(), false, self.wanders))
         }
-        async fn close_tab(&self, _: SignInTab) {
+        async fn close_tab(&self, _: SignInTab, _: bool) {
             self.held.lock().unwrap().push("close".into());
         }
         async fn hold(&self, _: &SignInTab) -> Option<u64> {

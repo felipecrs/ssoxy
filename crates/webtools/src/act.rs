@@ -13,7 +13,7 @@
 //! on the action's origins: every click checks the origin first, and every read is checked by
 //! the guards, which hand a page elsewhere to the user.
 use crate::actions::guard::{self, Halt, Snapshot};
-use crate::actions::run::{Locate, Veto};
+use crate::actions::run::{Aimed, Locate, Veto};
 use crate::browser::{Browse, Browser, Escaped, Load, Scope, Tab, Via};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -38,8 +38,9 @@ pub trait Acts: Browse {
     /// Opens a tab in `via` for one action's steps, whose pages keep to `scope`'s hosts: a
     /// redirect or a click that would take the tab elsewhere is stopped before it goes out.
     fn tab(&self, via: Via, scope: Scope) -> impl Future<Output = Result<Self::Tab>> + Send;
-    /// Closes `tab` and every tab it followed.
-    fn close_tab(&self, tab: Self::Tab) -> impl Future<Output = ()> + Send;
+    /// Closes `tab` and every tab it followed; with `hand_over`, all but the page it shows,
+    /// which it leaves open for the user, unguarded: theirs now.
+    fn close_tab(&self, tab: Self::Tab, hand_over: bool) -> impl Future<Output = ()> + Send;
     /// Leaves the page `tab` shows open for the user, as a held tab for [`Browse::front`] and
     /// [`Browse::peek`], free to go anywhere the user takes it; `None` when it isn't in the
     /// user's browser.
@@ -62,15 +63,24 @@ impl Acts for Browser {
         CdpTab::open(mux, via, scope, self.paced.clone(), permit).await
     }
 
-    async fn close_tab(&self, tab: CdpTab) {
+    async fn close_tab(&self, tab: CdpTab, hand_over: bool) {
+        if hand_over {
+            tab.page.unguard().await;
+            tab.page.keep();
+        }
         for target in &tab.opened[1..] {
+            if hand_over && *target == tab.target {
+                continue;
+            }
             let params = json!({ "targetId": target });
             let _ = tab
                 .mux
                 .call("Target.closeTarget", params, None, COMMAND)
                 .await;
         }
-        tab.own.close().await;
+        if !(hand_over && tab.target == tab.own.target) {
+            tab.own.close().await;
+        }
     }
 
     async fn hold(&self, tab: &CdpTab) -> Option<u64> {
@@ -79,6 +89,7 @@ impl Acts for Browser {
         }
         // The user drives it now, wherever their answer takes them.
         tab.own.unguard().await;
+        tab.page.unguard().await;
         Some(self.hold_tab(tab.page()))
     }
 
@@ -184,13 +195,22 @@ impl CdpTab {
     }
 
     async fn read_top(&mut self) -> Result<Snapshot> {
-        snapshot(&self.on_top(READ, &Value::Null).await?)
+        let mut s = snapshot(&self.on_top(READ, &Value::Null).await?)?;
+        // The error page of a navigation the guard stopped: DevTools still lists the address
+        // it was stopped at, which is what the guards and the user need to see.
+        if s.url.scheme() == "chrome-error"
+            && let Ok(at) = crate::actions::run::Tab::url(self).await
+        {
+            s = Snapshot::new(at, "");
+        }
+        Ok(s)
     }
 
     /// Moves to the tab the last click opened, if it opened one, once it loads a web page: a store
     /// a cashback site sends the user to opens in a new tab. `created`: the browser's events since
-    /// right before the click.
-    async fn follow(&mut self, mut created: UnboundedReceiver<Value>) -> Result<()> {
+    /// right before the click. The tab is held to the action's hosts from then on, as the
+    /// action's own tab is, unless the click was the hand-off (`leaves`).
+    async fn follow(&mut self, mut created: UnboundedReceiver<Value>, leaves: bool) -> Result<()> {
         let mut new: Option<String> = None;
         let mut end = tokio::time::Instant::now() + NEW_TAB;
         while let Ok(Some(ev)) = tokio::time::timeout_at(end, created.recv()).await {
@@ -224,6 +244,9 @@ impl CdpTab {
             .unwrap_or_default()
             .to_owned();
         self.page = Tab::borrowed(self.mux.clone(), new.clone(), session.clone());
+        if !leaves {
+            self.page.guard(&self.scope).await?;
+        }
         self.top = Doc {
             session,
             frame: new.clone(),
@@ -301,10 +324,12 @@ fn args(at: &Locate<'_>) -> Value {
         .iter()
         .map(|o| o.origin().ascii_serialization())
         .collect();
+    let lower = |t: &Option<String>| t.as_ref().map(|t| t.to_lowercase());
     json!({
         "origins": origins,
         "css": at.target.css,
-        "text": at.target.text.as_ref().map(|t| t.to_lowercase()),
+        "text": lower(&at.target.text),
+        "zero": at.zero.map(|z| json!({ "css": z.css, "text": lower(&z.text) })),
     })
 }
 
@@ -372,7 +397,9 @@ macro_rules! find {
 
 /// Scrolls the element into view and gives its centre, when it is what a click there would hit,
 /// and the text of what the click activates: the button, link or label around the spot it hits
-/// (a label's control too), with image alt text, `aria-label`, `aria-labelledby` and labels.
+/// (a label's control too, and across shadow roots), with image alt text, `aria-label`,
+/// `aria-labelledby`, labels and what an open shadow root holds. With it, in the same
+/// evaluation, the text of each element `a.zero` matches.
 const AIM: &str = concat!(
     find!(),
     r#"
@@ -380,12 +407,21 @@ const AIM: &str = concat!(
         const r = e.getBoundingClientRect();
         if (r.width <= 0 || r.height <= 0) return {why: 'hidden'};
         const x = r.left + r.width / 2, y = r.top + r.height / 2;
-        const hit = document.elementFromPoint(x, y);
-        if (!hit || (hit !== e && !e.contains(hit))) return {why: 'covered', by: hit && name(hit)};
-        const act = hit.closest('button,a,[role=button],input,summary,label') ?? hit;
+        // The innermost element there, down through open shadow roots.
+        let hit = document.elementFromPoint(x, y);
+        while (hit?.shadowRoot) {
+            const inner = hit.shadowRoot.elementFromPoint(x, y);
+            if (!inner || inner === hit) break;
+            hit = inner;
+        }
+        const within = n => { for (let p = n; p; p = p.parentNode ?? p.host) if (p === e) return true; return false; };
+        if (!hit || !within(hit)) return {why: 'covered', by: hit && name(hit)};
+        const sel = 'button,a,[role=button],input,summary,label';
+        const up = n => { for (let p = n; p; p = p.getRootNode().host) { const c = p.closest(sel); if (c) return c; } return null; };
+        const act = up(hit) ?? hit;
         const ctl = act.tagName === 'LABEL' && act.control ? act.control : act;
         const words = n => [
-            n.textContent, n.value, n.getAttribute('alt'),
+            n.textContent, n.shadowRoot?.textContent, n.value, n.getAttribute('alt'),
             n.getAttribute('aria-label'), n.getAttribute('title'),
             ...[...n.querySelectorAll('img[alt]')].map(i => i.getAttribute('alt')),
             ...(n.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
@@ -393,7 +429,9 @@ const AIM: &str = concat!(
             ...[...(n.labels ?? [])].map(l => l.textContent),
         ];
         const said = [...new Set([ctl, act, hit, e])].flatMap(words);
-        return {x, y, text: squash(said.filter(s => typeof s === 'string').join(' '))};
+        const totals = !a.zero ? [] : [...document.querySelectorAll(a.zero.css)].map(z => squash(z.textContent))
+            .filter(t => a.zero.text === null || t.toLowerCase().includes(a.zero.text));
+        return {x, y, totals, text: squash(said.filter(s => typeof s === 'string').join(' '))};
     }"#
 );
 
@@ -553,7 +591,11 @@ impl crate::actions::run::Tab for CdpTab {
         if let Some(h) = refused(&v, at)? {
             return Ok(Some(h));
         }
-        if let Some(h) = veto(v["text"].as_str().unwrap_or_default()) {
+        let aimed = Aimed {
+            text: v["text"].as_str().unwrap_or_default().to_owned(),
+            totals: serde_json::from_value(v["totals"].clone()).unwrap_or_default(),
+        };
+        if let Some(h) = veto(&aimed) {
             return Ok(Some(h));
         }
         let (mut x, mut y) = (v["x"].clone(), v["y"].clone());
@@ -582,7 +624,7 @@ impl crate::actions::run::Tab for CdpTab {
             }
             page.call("Input.dispatchMouseEvent", e).await?;
         }
-        self.follow(created).await?;
+        self.follow(created, leaves).await?;
         Ok(None)
     }
 }
@@ -593,7 +635,11 @@ mod tests {
     use crate::actions::recipe::Target;
     use crate::actions::run::Tab as _;
     use ssoxy_core::config::BrowserKind;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Requests for `/secret` on either lab server: none may come from a tab held to the hosts.
+    static SECRET_HITS: AtomicUsize = AtomicUsize::new(0);
 
     /// Two lab origins on two sites, so a frame from the second runs in a process of its own.
     const MAIN: &str = "http://127.0.0.1:18851";
@@ -611,8 +657,9 @@ mod tests {
                 <button id="buy"><span id="in-buy">Buy</span></button>
                 <label id="lbl" for="place">Confirm</label> <button id="place">Place order</button>
                 <button id="icon"><img alt="Buy" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></button>
-                <div id="open-root"></div><div id="closed-root"></div>
+                <div id="open-root"></div><div id="closed-root"></div><div id="wc"></div>
                 <script>
+                    document.querySelector('#wc').attachShadow({{mode: 'open'}}).innerHTML = '<button>Buy ' + 'now</button>';
                     document.querySelector('#open-root').attachShadow({{mode: 'open'}}).innerHTML = '<p>in an ' + 'open root</p>';
                     document.querySelector('#closed-root').attachShadow({{mode: 'closed'}}).innerHTML = '<p>in a ' + 'closed root</p>';
                 </script>
@@ -640,6 +687,9 @@ mod tests {
                     let n = c.read(&mut buf).await.unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
                     let path = req.split(' ').nth(1).unwrap_or("/").to_owned();
+                    if path == "/secret" {
+                        SECRET_HITS.fetch_add(1, Ordering::SeqCst);
+                    }
                     let body = page(&path);
                     let head = match path.as_str() {
                         "/away" => format!(
@@ -659,7 +709,11 @@ mod tests {
     }
 
     fn locate<'a>(target: &'a Target, origins: &'a [Url]) -> Locate<'a> {
-        Locate { target, origins }
+        Locate {
+            target,
+            origins,
+            zero: None,
+        }
     }
 
     fn target(css: &str) -> Target {
@@ -712,12 +766,13 @@ mod tests {
         assert!(tab.read().await.unwrap().html.contains("Clicked"));
 
         // The veto sees the text of what the click activates: the button around a span, the
-        // button a label is for, an image's alt text.
-        let buy: Veto = &|t| guard::purchase(t).then(|| Halt::Payment(t.into()));
+        // button a label is for, an image's alt text, a button in an open shadow root.
+        let buy: Veto = &|a| guard::purchase(&a.text).then(|| Halt::Payment(a.text.clone()));
         for (css, says) in [
             ("#in-buy", "Buy"),
             ("#lbl", "Place order"),
             ("#icon", "Buy"),
+            ("#wc", "Buy now"),
         ] {
             let t = target(css);
             match tab.click(&locate(&t, &origins), buy, false).await {
@@ -741,10 +796,7 @@ mod tests {
 
         // Off the action's origins: no click.
         let elsewhere = [Url::parse("https://example.com/").unwrap()];
-        let away = Locate {
-            target: &b,
-            origins: &elsewhere,
-        };
+        let away = locate(&b, &elsewhere);
         let err = tab.click(&away, pass, false).await.unwrap_err().to_string();
         assert!(err.contains("off this action's sites"), "{err}");
 
@@ -788,20 +840,23 @@ mod tests {
         tab.goto(&home).await.unwrap();
         assert_eq!(tab.click(&at(&hand), pass, false).await.unwrap(), None);
         tokio::time::sleep(Duration::from_secs(1)).await;
-        // Stopped: an error page, which DevTools lists at the address it was stopped at.
+        // Stopped: an error page, read as the address it was stopped at, with nothing on it.
         let stayed = tab.read().await.unwrap();
-        assert_ne!(stayed.url.host_str(), Some("localhost"), "{}", stayed.url);
+        assert_eq!(stayed.url.as_str(), format!("{OTHER}/next"));
+        assert!(stayed.html.is_empty(), "{}", stayed.html);
         tab.goto(&home).await.unwrap();
         assert_eq!(tab.click(&at(&hand), pass, true).await.unwrap(), None);
-        let mut now = tab.url().await.unwrap();
+        // The hand-off: the other site's page really loads.
+        let mut now = tab.read().await.unwrap();
         for _ in 0..20 {
-            if now.host_str() == Some("localhost") {
+            if now.html.contains("Next") {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
-            now = tab.url().await.unwrap();
+            now = tab.read().await.unwrap();
         }
-        assert_eq!(now.as_str(), format!("{OTHER}/next"));
+        assert_eq!(now.url.as_str(), format!("{OTHER}/next"));
+        assert!(now.html.contains("Next"), "{}", now.html);
 
         // A link to a new tab: the tab follows it, once it has loaded a page.
         let t_open = target("#open");
@@ -810,6 +865,25 @@ mod tests {
         let now = tab.read().await.unwrap();
         assert_eq!(now.url.path(), "/next", "{}", now.url);
         assert_eq!(tab.opened.len(), 2);
+
+        // The tab it followed is held to the action's hosts too: a page there can't take it
+        // elsewhere. Once unguarded, as after a hand-off, it can.
+        let leave = format!("location.href = '{OTHER}/secret'");
+        tab.top_eval(&leave).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            SECRET_HITS.load(Ordering::SeqCst),
+            0,
+            "the followed tab left"
+        );
+        tab.page().unguard().await;
+        tab.top_eval(&leave).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            SECRET_HITS.load(Ordering::SeqCst),
+            1,
+            "the control request went out"
+        );
 
         for t in &tab.opened {
             let _ = mux

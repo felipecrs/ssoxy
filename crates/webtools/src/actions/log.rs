@@ -39,6 +39,10 @@ pub struct Entry {
     /// `done`, `needs_you` or `failed`; [`ACTING`] before a page load or click.
     pub outcome: String,
     pub detail: String,
+    /// The item ran once more, after the user answered the page that stopped it: it counted
+    /// toward the daily limit the first time only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
 }
 
 /// The outcome of a line written before a page load or click, saying which.
@@ -101,7 +105,7 @@ impl Log {
             .lines()
             .map_while(Result::ok)
             .filter(|l| match serde_json::from_str::<Entry>(l) {
-                Ok(e) => e.site == site && day(e.at) == day(now) && e.outcome != ACTING,
+                Ok(e) => e.site == site && day(e.at) == day(now) && e.outcome != ACTING && !e.again,
                 Err(_) => !l.trim().is_empty(),
             })
             .count()
@@ -130,6 +134,7 @@ mod tests {
             host: Some("claude-code".into()),
             outcome: "done".into(),
             detail: "done".into(),
+            again: false,
         }
     }
 

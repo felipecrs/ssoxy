@@ -66,6 +66,7 @@ pub async fn act<T: Tab>(
     tab: &mut T,
     log: &Log,
     stop: &CancellationToken,
+    again: bool,
 ) -> Vec<Acted> {
     let mut out = Vec::new();
     // One process at a time counts the day's items and acts: two can't both take the last one.
@@ -76,13 +77,19 @@ pub async fn act<T: Tab>(
         .map(|e| format!("not run: the audit log can't be locked ({e:#})"));
     let per_day = job.recipe.per_day();
     let mut left = log.left(job.site, Timestamp::now(), per_day);
-    for item in items {
+    for (n, item) in items.iter().enumerate() {
+        // `again`: the first item was counted when it stopped for the user.
+        let counted = again && n == 0;
         let outcome = match &halt {
             Some(why) => Outcome::Failed { why: why.clone() },
             None if !item.is_open() => Outcome::Failed {
                 why: format!("not run: it is `{}`, not `open`", item.state),
             },
-            None if left == 0 => Outcome::Failed {
+            // Not begun, so not logged, and it doesn't count.
+            None if stop.is_cancelled() => Outcome::Failed {
+                why: "not run: the run was cancelled".into(),
+            },
+            None if left == 0 && !counted => Outcome::Failed {
                 why: format!(
                     "this action runs on at most {per_day} items a day on {}; try again tomorrow",
                     job.name
@@ -97,8 +104,14 @@ pub async fn act<T: Tab>(
                     o = one(job, item, tab, log) => o,
                 };
                 // Every item begun is logged with how it ended, a cancelled one too: it counts.
-                left -= 1;
-                if let Err(e) = log.append(&entry(job, item, &o)) {
+                if !counted {
+                    left -= 1;
+                }
+                let line = Entry {
+                    again: counted,
+                    ..entry(job, item, &o)
+                };
+                if let Err(e) = log.append(&line) {
                     halt = Some(format!("not run: the audit log can't be written ({e:#})"));
                 }
                 if stop.is_cancelled() {
@@ -106,6 +119,14 @@ pub async fn act<T: Tab>(
                 }
                 if matches!(o, Outcome::NeedsYou { .. }) {
                     halt = Some("not run: an earlier item needs you first".into());
+                }
+                // The next item would take that tab away from the user.
+                if matches!(o, Outcome::Done { .. }) && job.recipe.hands_off() {
+                    halt = Some(
+                        "not run: the item before handed you a tab to finish in; run the action \
+                         again for this one"
+                            .into(),
+                    );
                 }
                 o
             }
@@ -147,6 +168,7 @@ fn acting(job: &Job<'_>, item: &Item, what: &str) -> Entry {
         host: job.host.map(str::to_owned),
         outcome: ACTING.into(),
         detail: what.to_owned(),
+        again: false,
     }
 }
 

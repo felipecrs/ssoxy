@@ -5,10 +5,12 @@
     {
       "id": "meliuz",
       "name": "Méliuz",
+      // Cashback counts only for a purchase in the tab Méliuz opened, in the user's own browser.
+      "browser": "user",
       "actions": {
         "activate_cashback": {
           "title": "Activate Méliuz cashback at a store",
-          "effect": "Méliuz notes that you go to the store through it, so your next purchase there can earn cashback, then sends you on to the store. Nothing is bought.",
+          "effect": "Activates cashback and opens the store in a tab of your browser: finish your purchase in that tab. Nothing is bought.",
           "origins": [
             "https://www.meliuz.com.br"
           ],

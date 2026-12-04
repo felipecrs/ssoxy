@@ -5,7 +5,7 @@ use crate::actions::guard::{self, Halt, Snapshot};
 use crate::actions::list::{self, Item, OPEN};
 use crate::actions::log::{Confirmed, Log};
 use crate::actions::recipe::{Action, List, fill_url};
-use crate::actions::run::{self, Locate, Outcome, Tab, Veto};
+use crate::actions::run::{self, Aimed, Locate, Outcome, Tab, Veto};
 use crate::actions::{CancellationToken, Job, act};
 use crate::sites::{BUILT_IN, Sites};
 use anyhow::{Context, Result, bail};
@@ -415,6 +415,24 @@ impl FakeTab {
         Snapshot::new(self.url.clone(), html.unwrap_or_default())
     }
 
+    /// What each element `at.zero` matches in the document read says, as the browser tab reads
+    /// it with the click's aim.
+    fn totals(&self, at: &Locate<'_>) -> Vec<String> {
+        let Some(z) = at.zero else { return vec![] };
+        let page = match &self.frame {
+            Some((u, h)) => Snapshot::new(u.clone(), h.clone()),
+            None => self.top(),
+        };
+        let doc = dom_query::Document::from(page.html.as_str());
+        let want = z.text.as_deref().map(str::to_lowercase);
+        doc.select(&z.css)
+            .nodes()
+            .iter()
+            .map(|n| list::squash(&n.text()))
+            .filter(|t| want.as_ref().is_none_or(|w| t.to_lowercase().contains(w)))
+            .collect()
+    }
+
     /// The text of the only element `at` locates in the document read, as the browser tab
     /// finds it. What a real click activates, and its text, the real-browser test covers.
     fn find(&self, at: &Locate<'_>) -> Result<String> {
@@ -475,7 +493,11 @@ impl Tab for FakeTab {
     }
     async fn click(&mut self, at: &Locate<'_>, veto: Veto<'_>, _: bool) -> Result<Option<Halt>> {
         let text = self.find(at)?;
-        if let Some(h) = veto(&text) {
+        let aimed = Aimed {
+            text,
+            totals: self.totals(at),
+        };
+        if let Some(h) = veto(&aimed) {
             return Ok(Some(h));
         }
         self.clicks.push(at.target.css.clone());
@@ -634,12 +656,12 @@ async fn meliuz_hands_off_to_the_store() {
     tab.redirect = Some("https://www.magazineluiza.com.br/?partner_id=meliuz");
     let p = params(&[("store", "cupom-magazine-luiza")]);
     let out = run::run(&job("Méliuz", &a, &p, true), &item, &mut tab, &log_ok).await;
-    assert_eq!(
-        out,
-        Outcome::Done {
-            detail: "done".into()
-        }
+    // The user finishes the purchase in the tab ssoxy leaves them, as Méliuz asks.
+    assert!(
+        matches!(&out, Outcome::Done { detail } if detail.contains("www.magazineluiza.com.br") && detail.contains("in that tab")),
+        "{out:?}"
     );
+    assert!(a.hands_off());
     assert_eq!(tab.clicks, [".hero-sec__redirect-btn button"]);
 
     // No cashback at the store: nothing is clicked.
@@ -707,6 +729,31 @@ async fn a_recipe_the_user_added_never_clicks_a_purchase_button() {
             "{out:?}"
         );
         assert!(tab.clicks.is_empty());
+    }
+
+    // A `zero` total that reads zero lets a built-in recipe click it; one the user added still
+    // never does, as its `zero` is the user's word, not a reviewed one.
+    let zeroed = SEARCH.replace(r#""origins""#, r#""zero": { "css": ".total" }, "origins""#);
+    let shop = parse("shop", &zeroed).unwrap();
+    let a = &shop.actions["save_search"];
+    let free =
+        r#"<html><body><p class=total>R$ 0,00</p><button>Save and buy</button></body></html>"#;
+    for (built_in, clicked) in [(false, false), (true, true)] {
+        let mut tab = FakeTab::new(&[(SEARCHES, free.into())], |p| {
+            p.replace("</body>", "<p class=saved>Search saved</p></body>")
+        });
+        let out = run::run(&job("Shop", a, &p, built_in), &item, &mut tab, &log_ok).await;
+        assert_eq!(
+            tab.clicks.len() == 1,
+            clicked,
+            "built in: {built_in}, {out:?}"
+        );
+        if !built_in {
+            assert!(
+                matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("never clicks")),
+                "{out:?}"
+            );
+        }
     }
 
     // The audit log can't be written: nothing is loaded or clicked.
@@ -808,7 +855,7 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
         login: None,
     };
     let never = CancellationToken::new();
-    let out = act(&job, &items, &mut tab, &log, &never).await;
+    let out = act(&job, &items, &mut tab, &log, &never, false).await;
     assert!(matches!(out[0].outcome, Outcome::NeedsYou { .. }));
     assert!(matches!(&out[1].outcome, Outcome::Failed { why } if why.contains("earlier item")));
     let logged = std::fs::read_to_string(log.path()).unwrap();
@@ -825,7 +872,7 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
     let mut tab = FakeTab::new(&[(GOG_HOME, gog_signed_in())], |p| {
         p.replace("Add to library", "In library")
     });
-    act(&job, &items[..1], &mut tab, &log, &never).await;
+    act(&job, &items[..1], &mut tab, &log, &never, false).await;
     let logged = std::fs::read_to_string(log.path()).unwrap();
     let outcomes: Vec<&str> = logged
         .lines()
@@ -875,7 +922,7 @@ async fn a_cancelled_run_stops_where_it_is() {
         tokio::time::sleep(Duration::from_secs(8)).await;
         cancel.cancel();
     });
-    let out = act(&job, &items, &mut tab, &log, &stop).await;
+    let out = act(&job, &items, &mut tab, &log, &stop, false).await;
     assert!(matches!(&out[0].outcome, Outcome::Failed { why } if why.contains("cancelled")));
     assert!(matches!(&out[1].outcome, Outcome::Failed { why } if why.starts_with("not run")));
     assert_eq!(

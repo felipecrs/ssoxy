@@ -249,6 +249,8 @@ pub enum Stop {
 impl Action {
     /// Checks what serde can't: origins, templates, params and limits.
     pub fn validate(&self) -> Result<()> {
+        line("`title`", &self.title, 120)?;
+        line("`effect`", &self.effect, 300)?;
         ensure!(
             !self.origins.is_empty(),
             "an action needs at least one origin"
@@ -367,6 +369,12 @@ impl Action {
         all
     }
 
+    /// Whether it ends by handing the user to another site (`expect: away`), where they carry on
+    /// in the tab it leaves them: in their own browser only.
+    pub fn hands_off(&self) -> bool {
+        matches!(self.steps.last(), Some(Step::Expect(Expect::Away)))
+    }
+
     /// Whether `url` is on one of the action's origins.
     pub fn allows(&self, url: &Url) -> bool {
         self.origins.iter().any(|o| o.origin() == url.origin())
@@ -449,6 +457,21 @@ pub fn fill(template: &str, fields: &BTreeMap<String, String>) -> String {
 /// separators: invisible, or shown other than they read.
 static INVISIBLE: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{Cf}\p{Zl}\p{Zp}]").expect("a valid regex"));
+
+/// Checks that `text`, which the user reads as the catalog wrote it, is one plain line of at most
+/// `max` characters: nothing that breaks the line, hides text or reorders it.
+pub fn line(what: &str, text: &str, max: usize) -> Result<()> {
+    ensure!(!text.trim().is_empty(), "{what} is empty");
+    ensure!(
+        !text.chars().any(char::is_control) && !INVISIBLE.is_match(text),
+        "{what} must be one line, with no control or invisible formatting characters"
+    );
+    ensure!(
+        text.chars().count() <= max,
+        "{what} may be at most {max} characters"
+    );
+    Ok(())
+}
 
 /// A path segment `.` or `..`, which a URL resolves away. Percent-encoding leaves dots as they
 /// are, and encodes the `%` of a `%2e`.
