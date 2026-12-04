@@ -7,7 +7,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | Tool | What it does |
 |------|--------------|
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
-| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org), with their total when there are more. When the page sends the browser to another host or path, as a removed listing sends it to the store's search, its `notice` says so. |
+| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
 | `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. |
 | `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews. `detail: full` adds seller, units sold, shipping and installments. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
@@ -137,9 +137,11 @@ that says which, and what to do: try another engine or store, wait a few minutes
 sign in. A page that found nothing is an error as well when it may not have finished loading:
 it shows none of what its site's `wait` selector names and nothing of its own (an empty `main`,
 a footer alone), or it lacks the data its site's `items` `script` reads. A page with text of its
-own and no results, such as "no results for …", is an empty result. A product search reports each store's outcome on its own, so one store's refusal doesn't
-hide the others' products. When no store gives any, the answer is still that list of stores, each
-with its error, flagged with `isError` (and the command exits 1).
+own and no results, such as "no results for …", is an empty result. A product search reports
+each store's outcome on its own, so one store's refusal doesn't hide the others' products, and an
+error several stores share is said in full once. When no store answers, not even with nothing
+found, the answer is still that list of stores, each with its error, flagged with `isError` (and
+the command exits 1).
 
 When the page needs you (a captcha, a sign-in or a consent page), ssoxy also tells you once per
 site: a line on stderr and a desktop notification (`--notify never` turns those off).
