@@ -20,17 +20,19 @@ jobs:
     # Not for release tags, which the tested job checks instead.
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     timeout-minutes: 30
+    # One target per OS. The other shipped targets (Linux and Windows ARM64, Intel macOS) only build
+    # (the build job): no workspace code depends on the architecture.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_WARNINGS: deny
-      # The mbx settings mr-boxington-action sets for its target cache, here so the Windows jobs,
-      # which skip the action, build the same way. mbx's defaults (the target under %LOCALAPPDATA%,
-      # native links cached) compile more and made that job's cold build slower.
+      # The mbx settings mr-boxington-action sets for its target cache, here so Windows, which skips
+      # the action, builds the same way: with the target in ./target, where rust-cache finds it.
+      # mbx's defaults (the target under %LOCALAPPDATA%, native links cached) also compiled more.
       MBX_TARGET_VIEWS: "0"
       MBX_SHARE_OUT_DIR: "0"
       MBX_CACHE_LINKS: "0"
@@ -47,25 +49,21 @@ jobs:
       # master 8. It also pushed Linux's out of the cache.
       - if: runner.os != 'Windows'
         uses: jdx/mr-boxington-action@v1
-      # Windows caches only the dependencies' build output and the registry, about 1 GB for x64 and
-      # 0.8 for ARM64, and builds the workspace crates every time. Saved by pushes to master only, as
-      # the action's README suggests (https://github.com/Swatinem/rust-cache#example-usage); a pull
+      # Windows caches only the dependencies' build output and the registry, about 1 GB, and builds
+      # the workspace crates every time. Saved by pushes to master only, as the action's README
+      # suggests (https://github.com/Swatinem/rust-cache#example-usage); a pull
       # request restores master's. After mise, since the key includes the installed rustc versions:
       # the runner image's own Rust counts too, so a new image misses once, until master saves again.
       - if: runner.os == 'Windows'
         uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      # Chrome is preinstalled on all four runners today; on macOS this keeps the job working if an
+      # Chrome is preinstalled on all three runners today; on macOS this keeps the job working if an
       # image drops it (brew leaves an installed Chrome as it is).
       - if: runner.os == 'macOS'
         run: brew install --cask google-chrome
-      # Windows ARM64 skips these: no workspace code depends on the architecture, so x64 Windows'
-      # clippy covers it, and an ARM64 compile error still fails that job's test build below.
-      - if: runner.os != 'Windows' || runner.arch != 'ARM64'
-        run: mise run fmt
-      - if: runner.os != 'Windows' || runner.arch != 'ARM64'
-        run: mise run lint
+      - run: mise run fmt
+      - run: mise run lint
       # A fresh runner's first Chrome start reads Chrome from a cold disk: 1 to 11.4 s to answer
       # DevTools on probed runners and over 30 s in a failed run, against under a second for every
       # start after it. Pay that once here, bounded and timed, so the browser tests never see it.
@@ -93,8 +91,7 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
           mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
-      # Firefox's test is built first, so the time limit below covers only the test: Windows ARM64
-      # runs no lint before it and compiles the workspace here.
+      # Firefox's test is built first, so the time limit below covers only the test.
       - run: mise exec -- cargo test --locked -p ssoxy-cookies --test firefox --no-run
       # Firefox's test on its own, with its output: how long Firefox takes to save each cookie where
       # ssoxy-cookies reads it while Firefox runs, and what it stores for a container tab and a
@@ -106,19 +103,11 @@ jobs:
       # disk (actions/runner-images#8755). There a new profile's first cookie read took up to 8.2 s
       # on probed runners, and over 60 s in the failed runs; in the job's temp directory, on the
       # workspace disk, it took 1.5 s at most. macOS reads TMPDIR, so this changes nothing there.
-      # On windows-11-arm the `outlives_the_job` tests are skipped: they start a browser through
-      # Explorer, and that image's session is still on Windows setup's "Choose privacy settings"
-      # screen, where Explorer accepts the ShellExecute and starts nothing.
-      # TODO: run them there once https://github.com/actions/runner-images/pull/15364 (for
-      # https://github.com/actions/runner-images/issues/14069) ships in the windows-11-arm image and
-      # Explorer's launch works there.
       - if: runner.os != 'Linux'
         env:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-        run: >-
-          mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
-          ${{ runner.os == 'Windows' && runner.arch == 'ARM64' && '--skip outlives_the_job' || '' }}
+        run: mise exec -- cargo test --locked -- --include-ignored --skip policy_disallowing --skip firefox_tab
       # The policy tests, one policy at a time, so the run above and each test see only their own.
       # Google Chrome reads machine policies at every start from this directory on Linux
       # (https://www.chromium.org/administrators/linux-quick-start/) and from managed preferences on
@@ -366,10 +355,10 @@ jobs:
       # keystrokes into a launched Chrome window, which the runner will not deliver even once the
       # window is foregrounded. It runs instead inside a real Windows VM, on an Ubuntu runner with
       # KVM (.github/workflows/e2e-windows-vm.yml) and locally with `mise run e2e`. See
-      # docs/e2e-tests.md. Only on x64: nothing in these crates differs on ARM64.
-      - if: runner.os == 'Windows' && runner.arch == 'X64'
+      # docs/e2e-tests.md.
+      - if: runner.os == 'Windows'
         run: mise exec -- cargo clippy --locked -p ssoxy-e2e -p xtask --all-targets
-      - if: runner.os == 'Windows' && runner.arch == 'X64'
+      - if: runner.os == 'Windows'
         run: mise exec -- cargo test --locked -p xtask
 
   # cargo-deny checks the dependency tree against deny.toml: vulnerabilities and yanked crates
@@ -431,12 +420,13 @@ jobs:
       macos: ${{ steps.paths.outputs.macos }}
       wayland: ${{ steps.paths.outputs.wayland }}
       sso: ${{ steps.paths.outputs.sso }}
+      build: ${{ steps.paths.outputs.build }}
     steps:
       - uses: actions/checkout@v7
         with:
           # A pull request's merge commit and its base, for the diff below.
           fetch-depth: 2
-      - name: Pick the suites the changed paths need
+      - name: Pick the jobs the changed paths need
         id: paths
         shell: bash
         env:
@@ -463,6 +453,8 @@ jobs:
           pick macos "^($core|crates/(ui|capture)/|e2e/|\.github/workflows/e2e-macos\.yml$)" <<< "$screen"
           pick wayland "^($core|crates/(ui|capture)/|e2e/|xtask/|\.github/workflows/e2e-wayland\.yml$)" <<< "$screen"
           pick sso '^(crates/(core|cookies)/|e2e/sso/|xtask/|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"
+          # Dependencies, build settings and this workflow, for the build job.
+          pick build '(^|/)(Cargo\.(toml|lock)|build\.rs)$|^(\.cargo/|mise\.toml$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yaml$)' <<< "$changed"
 
   e2e-windows-vm:
     needs: changes
@@ -490,7 +482,7 @@ jobs:
   # because a job it needs failed is caught by that job, which is here too. Release-only jobs are
   # left out.
   required-checks-passed:
-    needs: [ci, deny, extension, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso]
+    needs: [ci, deny, extension, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso, build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -505,8 +497,15 @@ jobs:
   # user's OS and architecture (packslip reads them from the target triple). Adding a method is one
   # entry in `METHODS` below and one in the packslip matrix; the target matrix and the release job
   # stay as they are.
+  #
+  # Also on pushes to master and on pull requests that change dependencies or build settings: the ci
+  # job tests one target per OS, so this is where a dependency that breaks another target's build
+  # (aws-lc-sys and clang on Windows ARM64, say) shows up before a tag.
   build:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: changes
+    if: >-
+      ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' || needs.changes.outputs.build == 'true') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -517,7 +516,8 @@ jobs:
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: macos-latest, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
-          # Built natively so `--version` runs below; ring's clang comes from the image's LLVM.
+          # Built natively so `--version` runs below. aws-lc-sys needs clang-cl for this target
+          # (https://aws.github.io/aws-lc-rs/requirements/windows.html), from the image's LLVM.
           - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     env:
