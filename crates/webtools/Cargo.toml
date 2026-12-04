@@ -21,6 +21,8 @@ ssoxy-core = { path = "../core" }
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
 # The dedicated profile and its `login`, shared with `ssoxy-devtools --devtools dedicated`.
 ssoxy-devtools = { path = "../devtools" }
+# The user's cookies for a site, from their running browser, to sign the dedicated profile in.
+ssoxy-extension = { path = "../extension" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std"] }
@@ -29,7 +31,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 futures-util = { version = "0.3.34", default-features = false }
 # The official MCP SDK: the stdio server, tool routing, and each tool's input and output schemas.
-rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "schemars", "transport-io", "elicitation"] }
 schemars = "1.2.3"
 # CSS selectors over the rendered page, for the per-site extractors; dom_smoothie's own DOM.
 dom_query = "0.30.0"
@@ -37,7 +39,10 @@ dom_query = "0.30.0"
 dom_smoothie = "0.20.0"
 # HTML to Markdown, on Turndown's rules.
 htmd = "0.7.0"
-# Decodes the target of Bing's click-tracking links.
+# Decodes click-tracking links that carry their target in base64url (Bing).
 base64 = "0.23.1"
 # Reads where Google's result links lead from their redirect, which needs no session.
 reqwest = { version = "0.13.5", default-features = false }
+# Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns.
+jsonc-parser = { version = "0.34.0", features = ["serde"] }
+regex = "1.13.2"

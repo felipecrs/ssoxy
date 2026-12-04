@@ -1,0 +1,391 @@
+//! What the tools return: the fields a site's rules read, typed for each kind of site.
+use crate::dom;
+use crate::sites::Item;
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+/// One search result.
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Hit {
+    pub title: String,
+    pub url: String,
+    /// The site's summary of the page, when it shows one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    /// Any other field the site's definition reads, such as a date or a price.
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    pub more: BTreeMap<String, String>,
+}
+
+/// One product as a store's results page shows it.
+#[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Product {
+    pub title: String,
+    /// The price now, in `currency`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price: Option<f64>,
+    /// ISO 4217 code, such as BRL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// The price before a discount, when the store shows one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_price: Option<f64>,
+    /// The store searched (`stores` argument id), such as `mercadolivre`.
+    pub store: String,
+    /// Who sells it, when the store names a seller or, for Google Shopping, the merchant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seller: Option<String>,
+    pub url: String,
+    /// Out of 5.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f32>,
+    /// How many ratings or reviews.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviews: Option<u64>,
+    /// Units sold, or bought recently, as the store counts them (a lower bound).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sold: Option<u64>,
+    /// Delivery cost or date, as the store words it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipping: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installments: Option<String>,
+    /// A paid placement.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sponsored: bool,
+}
+
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema, PartialEq)]
+pub struct Offer {
+    /// The rewards site or program, such as Méliuz or Livelo.
+    pub program: String,
+    /// `cashback` (money back) or `points` (points or miles per real spent).
+    pub kind: String,
+    /// What it pays, as the comparison site words it: "2% de Cashback", "0,50 pt(s)".
+    pub rate: String,
+    /// The percentage for cashback, or points per real, when the wording holds a number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+}
+
+/// Results with a title and a URL, each URL once.
+pub fn hits(items: Vec<Item>) -> Vec<Hit> {
+    let mut out: Vec<Hit> = Vec::new();
+    for mut i in items {
+        let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
+            continue;
+        };
+        if out.iter().any(|h| h.url == url) {
+            continue;
+        }
+        let snippet = i.remove("snippet");
+        out.push(Hit {
+            title,
+            url,
+            snippet,
+            more: i,
+        });
+    }
+    out
+}
+
+/// Products with a title and a URL, each URL once.
+pub fn products(items: Vec<Item>, store: &str) -> Vec<Product> {
+    let mut out: Vec<Product> = Vec::new();
+    for mut i in items {
+        let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
+            continue;
+        };
+        if out.iter().any(|p| p.url == url) {
+            continue;
+        }
+        let price = i.get("price").and_then(|t| dom::money(t));
+        out.push(Product {
+            title,
+            price: price.map(|p| p.0),
+            currency: i
+                .remove("currency")
+                .or_else(|| price.and_then(|p| p.1).map(str::to_owned)),
+            original_price: i
+                .get("original_price")
+                .and_then(|t| dom::money(t))
+                .map(|p| p.0),
+            store: store.to_owned(),
+            seller: i.remove("seller"),
+            url,
+            rating: i.get("rating").and_then(|t| dom::rating(t)),
+            reviews: i.get("reviews").and_then(|t| dom::count(t)),
+            sold: i.get("sold").and_then(|t| dom::count(t)),
+            shipping: i.remove("shipping"),
+            installments: i.remove("installments"),
+            sponsored: i.contains_key("sponsored"),
+        });
+    }
+    out
+}
+
+/// Offers with a program and a rate, best first within each kind. A rate in percent is
+/// cashback; any other, points or miles per real.
+pub fn offers(items: Vec<Item>) -> Vec<Offer> {
+    let mut out: Vec<Offer> = items
+        .into_iter()
+        .filter_map(|mut i| {
+            let (program, rate) = (i.remove("program")?, i.remove("rate")?);
+            Some(Offer {
+                kind: if rate.contains('%') {
+                    "cashback"
+                } else {
+                    "points"
+                }
+                .into(),
+                value: dom::number(&rate),
+                program,
+                rate,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.kind.cmp(&b.kind).then(
+            b.value
+                .unwrap_or_default()
+                .total_cmp(&a.value.unwrap_or_default()),
+        )
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    //! The built-in sites against pages saved from them (`tests/fixtures`).
+    use super::*;
+    use crate::page::Page;
+    use crate::sites::{BUILT_IN, Kind, Sites};
+
+    fn read(kind: Kind, id: &str, fixture: &str, url: &str, query: &str) -> (Vec<Item>, Item) {
+        let html = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/{fixture}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let sites = Sites::parse(BUILT_IN).unwrap();
+        sites
+            .get(kind, id)
+            .unwrap()
+            .read(&Page::from_html(url, html), query)
+    }
+
+    fn search(id: &str, fixture: &str, query: &str) -> Vec<Hit> {
+        let url = format!("https://www.{id}.com/search?q={query}");
+        hits(read(Kind::Search, id, fixture, &url, query).0)
+    }
+
+    fn shop(id: &str, fixture: &str, url: &str, query: &str) -> Vec<Product> {
+        products(read(Kind::Shop, id, fixture, url, query).0, id)
+    }
+
+    #[test]
+    fn google() {
+        let hits = search(
+            "google",
+            "google-search.html",
+            "rust html to markdown crate",
+        );
+        assert_eq!(hits.len(), 10, "{hits:#?}");
+        assert_eq!(hits[0].title, "h2m - crates.io: Rust Package Registry");
+        // Google's own redirect, which `resolves` follows over HTTP.
+        assert!(
+            hits[0].url.starts_with("https://www.google.com/goto?"),
+            "{}",
+            hits[0].url
+        );
+        let snippet = hits[0].snippet.as_deref().unwrap();
+        assert!(snippet.contains("HTML-to-Markdown converter"), "{snippet}");
+    }
+
+    #[test]
+    fn google_in_portuguese() {
+        let hits = search("google", "google-search-pt.html", "melhor air fryer 2026");
+        assert!(hits.len() >= 6, "{hits:#?}");
+        assert!(hits.iter().any(|h| h.title.contains("Air Fryer")));
+    }
+
+    #[test]
+    fn bing() {
+        let hits = search("bing", "bing.html", "rust html to markdown crate");
+        assert!(hits.len() >= 8, "{hits:#?}");
+        assert_eq!(hits[0].title, "markdown - Rust - Docs.rs");
+        assert!(
+            hits[0].url.starts_with("https://docs.rs/"),
+            "{}",
+            hits[0].url
+        );
+        assert!(hits[0].snippet.as_deref().unwrap().contains("to_html"));
+    }
+
+    #[test]
+    fn duckduckgo() {
+        let html = "https://html.duckduckgo.com/html/?q=rust+html+to+markdown+crate";
+        let (items, _) = read(Kind::Search, "duckduckgo", "duckduckgo.html", html, "x");
+        let hits = hits(items);
+        assert!(hits.len() >= 8, "{hits:#?}");
+        assert_eq!(hits[0].url, "https://docs.rs/markdown/latest/markdown/");
+        assert!(hits[0].snippet.is_some());
+    }
+
+    #[test]
+    fn mercadolivre() {
+        let got = shop(
+            "mercadolivre",
+            "mercadolivre.html",
+            "https://lista.mercadolivre.com.br/ssd-nvme-1tb",
+            "ssd nvme 1tb",
+        );
+        assert_eq!(got.len(), 2);
+        let p = &got[0];
+        assert_eq!(p.title, "SSD Kingston NV3 1TB M.2 NVMe");
+        assert_eq!(p.price, Some(419.9));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.original_price, Some(529.0));
+        assert_eq!(p.seller.as_deref(), Some("Kingston"));
+        assert_eq!(p.rating, Some(4.9));
+        assert_eq!(p.reviews, Some(12_345));
+        assert_eq!(p.shipping.as_deref(), Some("Frete grátis"));
+        assert_eq!(
+            p.url,
+            "https://www.mercadolivre.com.br/ssd-kingston-nv3-1tb-m2-nvme/p/MLB29000001"
+        );
+        assert!(!p.sponsored);
+        assert_eq!(got[1].price, Some(1249.0));
+        assert!(got[1].sponsored);
+    }
+
+    #[test]
+    fn mercadolivre_sign_in_wall_has_no_products() {
+        let url = "https://www.mercadolivre.com.br/gz/account-verification?go=x";
+        let got = shop("mercadolivre", "mercadolivre-signin.html", url, "x");
+        assert!(got.is_empty());
+    }
+
+    #[test]
+    fn amazon() {
+        let url = "https://www.amazon.com.br/s?k=ssd+nvme+1tb";
+        let got = shop("amazon", "amazon.html", url, "ssd nvme 1tb");
+        assert!(got.len() >= 10, "{got:#?}");
+        let p = &got[0];
+        assert!(p.title.starts_with("ADATA Legend 710"), "{}", p.title);
+        assert_eq!(p.url, "https://www.amazon.com.br/dp/B09YRY5MDC");
+        assert_eq!(p.price, Some(1347.5));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.rating, Some(4.7));
+        assert!(p.sponsored);
+        let shipping = p.shipping.as_deref().unwrap();
+        assert!(shipping.starts_with("Entrega GRÁTIS"), "{shipping}");
+        assert!(!shipping.contains("Chega"), "{shipping}");
+        let patriot = got
+            .iter()
+            .find(|p| p.title.contains("PATRIOT P300"))
+            .unwrap();
+        assert_eq!(patriot.reviews, Some(5_546));
+        assert_eq!(patriot.sold, Some(50));
+        assert!(got.iter().all(|p| p.price.is_none_or(|v| v > 1.0)));
+    }
+
+    #[test]
+    fn aliexpress() {
+        let url = "https://www.aliexpress.com/w/wholesale-ssd-nvme-1tb.html";
+        let got = shop("aliexpress", "aliexpress.html", url, "ssd nvme 1tb");
+        assert!(got.len() >= 12, "{got:#?}");
+        let p = &got[0];
+        assert!(p.title.starts_with("SSD CUSU M2 1TB"), "{}", p.title);
+        assert_eq!(
+            p.url,
+            "https://pt.aliexpress.com/item/1005008518479099.html"
+        );
+        assert_eq!(p.price, Some(200.8));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.sold, Some(40_000));
+        assert_eq!(p.rating, Some(4.8));
+        assert_eq!(p.shipping.as_deref(), Some("Frete grátis"));
+        let kingston = got
+            .iter()
+            .find(|p| p.title.contains("Kingston NV3"))
+            .unwrap();
+        assert_eq!(kingston.price, Some(1274.15));
+    }
+
+    #[test]
+    fn google_shopping() {
+        let url = "https://www.google.com/search?q=air+fryer+mondial&udm=28";
+        let got = shop(
+            "google_shopping",
+            "google-shopping.html",
+            url,
+            "air fryer mondial",
+        );
+        assert!(got.len() >= 10, "{got:#?}");
+        let p = &got[0];
+        assert_eq!(
+            p.title,
+            "Fritadeira Sem Óleo Air Fryer 5L Mondial AFN-50-BI"
+        );
+        assert_eq!(p.price, Some(273.6));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.seller.as_deref(), Some("Amazon.com.br - Seller"));
+        assert_eq!(p.rating, Some(4.8));
+        assert_eq!(p.reviews, Some(5_900));
+        assert_eq!(p.installments.as_deref(), Some("6 parcelas de R$ 48"));
+        assert!(
+            p.url.contains("catalogid:14926386233316141604"),
+            "{}",
+            p.url
+        );
+        assert!(got.iter().all(|p| p.price.is_some()), "{got:#?}");
+    }
+
+    #[test]
+    fn comparemania() {
+        let url = "https://www.comparemania.com.br/cashback-mercado-livre";
+        let (items, page) = read(
+            Kind::Cashback,
+            "comparemania",
+            "comparemania.html",
+            url,
+            "x",
+        );
+        assert_eq!(page["store"], "Mercado Livre");
+        let rows: Vec<_> = offers(items)
+            .into_iter()
+            .map(|o| (o.program, o.kind, o.rate, o.value))
+            .collect();
+        let row = |p: &str, k: &str, r: &str, v| (p.into(), k.into(), r.into(), Some(v));
+        assert_eq!(
+            rows,
+            [
+                row("Dotz", "cashback", "2% de Cashback", 2.0),
+                row("Cuponomia", "cashback", "1,5% de cashback", 1.5),
+                row("Livelo", "points", "0,50 pt(s)", 0.5),
+            ]
+        );
+    }
+
+    #[test]
+    fn schema_org_products_need_no_rules() {
+        let sites = Sites::parse(
+            r#"{"sites": [{"id": "s", "name": "S", "kind": "shop",
+                 "url": "https://s.example/?q={query}", "items": {"schema": "Product"}}]}"#,
+        )
+        .unwrap();
+        let html = r#"<script type="application/ld+json">{"@type": "Product", "name": "Kettle",
+            "url": "/p/kettle", "offers": {"@type": "Offer", "price": "99.90", "priceCurrency": "BRL"},
+            "aggregateRating": {"ratingValue": 4.5, "reviewCount": 120}}</script>"#;
+        let page = Page::from_html("https://s.example/?q=kettle", html);
+        let (items, _) = sites.get(Kind::Shop, "s").unwrap().read(&page, "kettle");
+        let p = &products(items, "s")[0];
+        assert_eq!(p.title, "Kettle");
+        assert_eq!(p.url, "https://s.example/p/kettle");
+        assert_eq!(p.price, Some(99.9));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.rating, Some(4.5));
+        assert_eq!(p.reviews, Some(120));
+    }
+}

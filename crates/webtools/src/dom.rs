@@ -30,16 +30,6 @@ pub fn first_text(node: &NodeRef, sel: &str) -> Option<String> {
     s.nodes().iter().map(text).find(|t| !t.is_empty())
 }
 
-/// The attribute `name` of the first element under `node` that matches `sel`.
-pub fn first_attr(node: &NodeRef, sel: &str, name: &str) -> Option<String> {
-    let s = Selection::from(*node).select(sel);
-    s.nodes()
-        .iter()
-        .find_map(|n| n.attr(name))
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-}
-
 /// The nearest ancestor of `node`, itself included, that matches `sel`.
 pub fn closest<'a>(node: &NodeRef<'a>, sel: &str) -> Option<NodeRef<'a>> {
     if node.is(sel) {
@@ -53,6 +43,9 @@ pub fn closest<'a>(node: &NodeRef<'a>, sel: &str) -> Option<NodeRef<'a>> {
 /// Returns the amount and its ISO currency code, when the text names one.
 pub fn money(s: &str) -> Option<(f64, Option<&'static str>)> {
     let s = squash(s);
+    if let Some(v) = spoken_reais(&s) {
+        return Some((v, Some("BRL")));
+    }
     let currency = if s.contains("R$") {
         Some("BRL")
     } else if s.contains('€') {
@@ -89,6 +82,17 @@ pub fn money(s: &str) -> Option<(f64, Option<&'static str>)> {
         plain
     };
     plain.parse().ok().map(|v| (v, currency))
+}
+
+/// An amount as a screen reader says it: "419 reais com 90 centavos", "Antes: 1.249 reais".
+fn spoken_reais(s: &str) -> Option<f64> {
+    let (before, after) = s.split_once(" reais")?;
+    let whole: f64 = before.rsplit(' ').next()?.replace('.', "").parse().ok()?;
+    let cents = after
+        .split_once(" centavo")
+        .and_then(|(c, _)| c.rsplit(' ').next()?.parse::<f64>().ok())
+        .unwrap_or_default();
+    Some(whole + cents / 100.0)
 }
 
 /// A count as stores write it: `40K+`, `5,9 mil`, `5.546`, `(1.2k)`, `+10mil vendidos`. The
@@ -152,6 +156,11 @@ mod tests {
         assert_eq!(money("$12.34"), Some((12.34, Some("USD"))));
         assert_eq!(money("€ 9,99"), Some((9.99, Some("EUR"))));
         assert_eq!(money("grátis"), None);
+        assert_eq!(
+            money("419 reais com 90 centavos"),
+            Some((419.9, Some("BRL")))
+        );
+        assert_eq!(money("Antes: 1.249 reais"), Some((1249.0, Some("BRL"))));
     }
 
     #[test]

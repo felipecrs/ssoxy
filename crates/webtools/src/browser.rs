@@ -1,21 +1,24 @@
 //! Loads pages in a real browser tab and reads back the DOM, over the DevTools protocol.
 //!
-//! Two ways to reach the browser, as `ssoxy-devtools` has (docs/adr/0003-devtools-cookie-sources.md):
+//! Two browsers can load a page, reached as `ssoxy-devtools` reaches them
+//! (docs/adr/0003-devtools-cookie-sources.md):
 //!
-//! - `dedicated` (the default): ssoxy's own profile of the browser, started without a window on
-//!   the first request and closed after a few idle minutes. Nothing shows on screen, and nobody
-//!   clicks anything. `ssoxy-webtools login <url>` opens it in a window to sign in to a site once. It
-//!   is an automated browser and says so (`navigator.webdriver`, "HeadlessChrome"): ssoxy does
-//!   not hide that, so sites that turn automated browsers away, Google among them, refuse it.
-//! - `running`: the user's running browser and everyday profile, through its "Allow remote
+//! - [`Via::Dedicated`]: ssoxy's own profile of the browser, started without a window on the
+//!   first request and closed after a few idle minutes. Nothing shows on screen, and nobody
+//!   clicks anything. `ssoxy-webtools login <url>` opens it in a window to sign in to a site once.
+//!   It is an automated browser and says so (`navigator.webdriver`): ssoxy does not hide that, so
+//!   sites that turn automated browsers away, Google among them, refuse it.
+//! - [`Via::User`]: the user's running browser and everyday profile, through its "Allow remote
 //!   debugging?" dialog, answered once per run. Pages open in background tabs there.
 //!
+//! [`Mode`] says which of them ssoxy-webtools may use; `tools` picks one per site.
 //! See docs/adr/0017-web-tools.md for why pages are rendered and not fetched.
 use crate::page::Page;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use ssoxy_cdp::{self as cdp, mux::Mux};
-use ssoxy_core::config::{BrowserKind, DevtoolsMode};
+use ssoxy_core::config::BrowserKind;
+use ssoxy_core::cookie::Cookie;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,25 +37,63 @@ const IDLE: Duration = Duration::from_secs(300);
 /// The least time between two page loads on one site: a person's pace, not a crawler's.
 const PACE: Duration = Duration::from_millis(1500);
 
-/// How to tell that a page has its content.
-#[derive(Clone, Copy, Debug, Default)]
+/// Which browsers ssoxy-webtools may load pages in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum Mode {
+    /// ssoxy's own profile, and the user's browser for sites that turn it away, when the user's
+    /// browser has remote debugging on.
+    #[default]
+    Auto,
+    /// Only ssoxy's own profile: nothing ever opens in the user's browser.
+    Dedicated,
+    /// Only the user's running browser.
+    Running,
+}
+
+/// The browser that loads one page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Via {
+    /// ssoxy's own profile, without a window.
+    #[default]
+    Dedicated,
+    /// The user's running browser, in a background tab.
+    User,
+}
+
+/// How to load a page and tell that it has its content.
+#[derive(Clone, Debug, Default)]
 pub struct Load {
+    pub via: Via,
     /// A CSS selector that matches once the content is in. Without one, the page is read once
     /// its text stops growing.
-    pub ready: Option<&'static str>,
+    pub ready: Option<String>,
     /// Scroll down this many screens before reading, for pages that load more as you scroll.
     pub scroll: u8,
+    /// A global's path, such as `window.__NEXT_DATA__.props`, to read as JSON: the page's own
+    /// app state. Checked by `sites` to be a path, never code.
+    pub state: Option<String>,
+    /// A CSS selector for a `<link>` or `<a>` whose target the page fetches, as its own scripts
+    /// would, for a file the browser would download rather than show (an OpenSearch description).
+    pub linked: Option<String>,
 }
 
 /// Something that loads pages. [`Browser`] in use; a fake in tests.
 pub trait Browse: Send + Sync {
     fn open(&self, url: &Url, load: Load) -> impl Future<Output = Result<Page>> + Send;
+    /// Why the user's browser cannot be reached, if it cannot: not running, or remote debugging
+    /// off. Asks nothing of the user.
+    fn unreachable(&self) -> Option<String>;
+    /// Adds `cookies`, the user's session on a site, to ssoxy's own profile.
+    fn seed(&self, cookies: Vec<Cookie>) -> impl Future<Output = Result<()>> + Send;
+    /// Opens `url` in a tab of the user's browser, in front, for them to answer, and leaves it.
+    fn show(&self, url: &Url) -> impl Future<Output = Result<()>> + Send;
 }
 
 pub struct Browser {
     kind: BrowserKind,
-    mode: DevtoolsMode,
-    mux: tokio::sync::Mutex<Option<Arc<Mux>>>,
+    dedicated: tokio::sync::Mutex<Option<Arc<Mux>>>,
+    user: tokio::sync::Mutex<Option<Arc<Mux>>>,
     tabs: Semaphore,
     /// When each site's last page load started.
     paced: Mutex<HashMap<String, Instant>>,
@@ -60,18 +101,16 @@ pub struct Browser {
 }
 
 impl Browser {
-    pub fn new(kind: BrowserKind, mode: DevtoolsMode) -> Arc<Browser> {
+    pub fn new(kind: BrowserKind) -> Arc<Browser> {
         let b = Arc::new(Browser {
             kind,
-            mode,
-            mux: Default::default(),
+            dedicated: Default::default(),
+            user: Default::default(),
             tabs: Semaphore::new(TABS),
             paced: Default::default(),
             last_use: Mutex::new(Instant::now()),
         });
-        if mode == DevtoolsMode::Dedicated {
-            tokio::spawn(close_when_idle(Arc::downgrade(&b)));
-        }
+        tokio::spawn(close_when_idle(Arc::downgrade(&b)));
         b
     }
 
@@ -79,24 +118,30 @@ impl Browser {
         self.kind
     }
 
-    /// The connection, made on first use and again after the browser went away.
-    async fn mux(&self) -> Result<Arc<Mux>> {
-        let mut mux = self.mux.lock().await;
+    /// The connection to `via`, made on first use and again after the browser went away. The
+    /// user's browser stays connected while ssoxy-webtools runs: each new connection would ask
+    /// them to click Allow again.
+    async fn mux(&self, via: Via) -> Result<Arc<Mux>> {
+        let slot = match via {
+            Via::Dedicated => &self.dedicated,
+            Via::User => &self.user,
+        };
+        let mut mux = slot.lock().await;
         if let Some(m) = mux.as_ref().filter(|m| !m.is_closed()) {
             return Ok(m.clone());
         }
-        let m = Arc::new(self.connect().await?);
+        let m = Arc::new(self.connect(via).await?);
         *mux = Some(m.clone());
         Ok(m)
     }
 
-    async fn connect(&self) -> Result<Mux> {
+    async fn connect(&self, via: Via) -> Result<Mux> {
         let kind = self.kind;
         tokio::task::spawn_blocking(move || cdp::check_policies(kind))
             .await
             .context("policy check panicked")??;
-        match self.mode {
-            DevtoolsMode::Running => {
+        match via {
+            Via::User => {
                 let (port, path) = cdp::endpoint(kind)?;
                 ssoxy_core::notify::tell(
                     "needs you to click Allow",
@@ -110,7 +155,7 @@ impl Browser {
                     .await
                     .map_err(|e| cdp::connect_error(kind, e))
             }
-            DevtoolsMode::Dedicated => {
+            Via::Dedicated => {
                 let dir = ssoxy_devtools::dedicated_dir(kind)?;
                 std::fs::create_dir_all(&dir)
                     .with_context(|| format!("creating {}", dir.display()))?;
@@ -150,8 +195,9 @@ impl Browser {
         tokio::time::sleep(wait).await;
     }
 
-    async fn close(&self) {
-        if let Some(m) = self.mux.lock().await.take() {
+    /// Quits ssoxy's own profile; the user's browser is theirs and stays as it is.
+    async fn close_dedicated(&self) {
+        if let Some(m) = self.dedicated.lock().await.take() {
             m.close().await;
         }
     }
@@ -162,23 +208,75 @@ impl Browse for Browser {
         self.pace(url.host_str().unwrap_or_default()).await;
         let _tab = self.tabs.acquire().await?;
         *lock(&self.last_use) = Instant::now();
-        let mux = self.mux().await?;
-        let tab = Tab::open(&mux, self.mode).await?;
+        let mux = self.mux(load.via).await?;
+        let tab = Tab::open(&mux, load.via).await?;
         let page = tab.load(url, load).await;
         tab.close().await;
         *lock(&self.last_use) = Instant::now();
         page
     }
+
+    fn unreachable(&self) -> Option<String> {
+        cdp::endpoint(self.kind).err().map(|e| e.to_string())
+    }
+
+    async fn seed(&self, cookies: Vec<Cookie>) -> Result<()> {
+        // Partitioned (CHIPS) cookies belong to another top-level site's embeds: left out.
+        let params: Vec<Value> = cookies
+            .iter()
+            .filter(|c| c.partition_key.is_none())
+            .map(cookie_param)
+            .collect();
+        let mux = self.mux(Via::Dedicated).await?;
+        mux.call(
+            "Storage.setCookies",
+            json!({ "cookies": params }),
+            None,
+            COMMAND,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn show(&self, url: &Url) -> Result<()> {
+        let mux = self.mux(Via::User).await?;
+        let params = json!({ "url": url.as_str(), "background": false });
+        mux.call("Target.createTarget", params, None, COMMAND)
+            .await?;
+        Ok(())
+    }
 }
 
-/// Quits a started browser once nothing has used it for [`IDLE`].
+/// A cookie as CDP's `Network.CookieParam`: a domain cookie (`.example.com`) by its domain, a
+/// host-only one by a URL on its host, as a `domain` would widen it to the subdomains.
+fn cookie_param(c: &Cookie) -> Value {
+    let mut p = json!({
+        "name": c.name,
+        "value": c.value,
+        "path": c.path,
+        "secure": c.secure,
+        "httpOnly": c.http_only,
+    });
+    if c.domain.starts_with('.') {
+        p["domain"] = json!(c.domain);
+    } else {
+        let scheme = if c.secure { "https" } else { "http" };
+        p["url"] = json!(format!("{scheme}://{}{}", c.domain, c.path));
+    }
+    if let Some(e) = c.expires {
+        p["expires"] = json!(e);
+    }
+    p
+}
+
+/// Quits ssoxy's own profile once nothing has used it for [`IDLE`].
 async fn close_when_idle(b: std::sync::Weak<Browser>) {
     loop {
         tokio::time::sleep(Duration::from_secs(30)).await;
         let Some(b) = b.upgrade() else { return };
         let idle = lock(&b.last_use).elapsed() > IDLE;
         if idle && b.tabs.available_permits() == TABS {
-            b.close().await;
+            b.close_dedicated().await;
         }
     }
 }
@@ -191,9 +289,9 @@ struct Tab<'a> {
 }
 
 impl<'a> Tab<'a> {
-    async fn open(mux: &'a Mux, mode: DevtoolsMode) -> Result<Tab<'a>> {
+    async fn open(mux: &'a Mux, via: Via) -> Result<Tab<'a>> {
         // In the user's browser, a background tab, so their window keeps its focus.
-        let params = json!({ "url": "about:blank", "background": mode == DevtoolsMode::Running });
+        let params = json!({ "url": "about:blank", "background": via == Via::User });
         let made = mux
             .call("Target.createTarget", params, None, COMMAND)
             .await?;
@@ -240,7 +338,7 @@ impl<'a> Tab<'a> {
         if let Some(err) = nav["errorText"].as_str().filter(|e| !e.is_empty()) {
             bail!("{url} did not load: {err}");
         }
-        self.settle(load).await?;
+        self.settle(&load).await?;
         for _ in 0..load.scroll {
             self.eval("window.scrollBy(0, innerHeight * 2)").await?;
             tokio::time::sleep(Duration::from_millis(600)).await;
@@ -252,7 +350,29 @@ impl<'a> Tab<'a> {
                   type: document.contentType})",
             )
             .await?;
+        let state = match &load.state {
+            Some(path) => {
+                let read = format!(
+                    "(() => {{ try {{ return {path} ?? null }} catch {{ return null }} }})()"
+                );
+                self.eval(&read).await?
+            }
+            None => Value::Null,
+        };
+        let linked = match &load.linked {
+            Some(sel) => {
+                let read = format!(
+                    "(async () => {{ try {{ const l = document.querySelector({sel:?}); \
+                     if (!l?.href) return null; const r = await fetch(l.href); \
+                     return r.ok ? await r.text() : null }} catch {{ return null }} }})()"
+                );
+                self.eval(&read).await?
+            }
+            None => Value::Null,
+        };
         Ok(Page {
+            state: (!state.is_null()).then_some(state),
+            linked: linked.as_str().map(str::to_owned),
             url: v["url"]
                 .as_str()
                 .and_then(|u| Url::parse(u).ok())
@@ -265,12 +385,12 @@ impl<'a> Tab<'a> {
     }
 
     /// Waits until the page has its content: `load.ready` matches, or, without one, the page's
-    /// text stops growing once it has loaded. A loaded page whose text has not changed for 3 s is
+    /// text stops growing once it has loaded, or for 3 s while it still loads. A loaded page whose text has not changed for 3 s is
     /// read even when `load.ready` never matched (a redirect, an empty result): what it waits for
     /// is not coming. Gives up after [`LOAD`] and reads what is there; the extractor then says
     /// what is missing.
-    async fn settle(&self, load: Load) -> Result<()> {
-        let ready = load.ready.map_or("false".to_owned(), |s| {
+    async fn settle(&self, load: &Load) -> Result<()> {
+        let ready = load.ready.as_ref().map_or("false".to_owned(), |s| {
             format!("!!document.querySelector({s:?})")
         });
         let probe = format!(
@@ -295,12 +415,15 @@ impl<'a> Tab<'a> {
             if v[2] == true || blocked || !html {
                 return Ok(());
             }
-            stable = if v[0] == "complete" && len.is_some() && len == last_len {
+            stable = if len.is_some() && len == last_len {
                 stable + 1
             } else {
                 0
             };
-            if stable >= enough {
+            // A page still loading a slow third-party script never reaches `complete`: its text
+            // standing still for 3 s is as good.
+            let needed = if v[0] == "complete" { enough } else { 8 };
+            if stable >= needed {
                 return Ok(());
             }
             last_len = len;

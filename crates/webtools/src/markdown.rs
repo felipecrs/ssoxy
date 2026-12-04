@@ -41,7 +41,8 @@ const MIN_ARTICLE: usize = 500;
 
 pub fn convert(html: &str, url: &Url, extract: Extract) -> Doc {
     let doc = Document::from(html);
-    let title = doc.select("title").text().trim().to_owned();
+    // The document's own title comes first; SVG icons in the body carry `<title>`s of their own.
+    let title = doc.select("title").first().text().trim().to_owned();
     doc.select(NOISE).remove();
     absolutize(&doc, url);
     flatten_links(&doc);
@@ -105,7 +106,25 @@ fn to_markdown(html: &str) -> String {
         .build()
         .convert(html)
         .unwrap_or_default();
-    tidy(&md)
+    tidy(&plain_urls(&md))
+}
+
+/// Link URLs without htmd's backslash escapes (`\&`, `\(`): valid CommonMark, but an agent
+/// copies the URL as written. Parentheses become `%28` and `%29`, the same URL to a server.
+fn plain_urls(md: &str) -> String {
+    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        // A destination with at least one escape: escapes and plain characters up to a space or
+        // the closing parenthesis.
+        regex::Regex::new(r"\]\(((?:\\.|[^\s)\\])*\\.(?:\\.|[^\s)\\])*)").unwrap()
+    });
+    LINK.replace_all(md, |c: &regex::Captures| {
+        let url = c[1]
+            .replace("\\(", "%28")
+            .replace("\\)", "%29")
+            .replace('\\', "");
+        format!("]({url}")
+    })
+    .into_owned()
 }
 
 /// At most one blank line in a row, no trailing spaces, and table rows without the padding that
@@ -185,7 +204,7 @@ mod tests {
             "<html><head><title>A post</title><script>var x=1</script></head><body>\
              <nav><a href='/'>Home</a> <a href='/about'>About</a></nav>\
              <article><h1>A post</h1><p>{}</p><p>{}</p><p>See <a href='../b'>the next post</a>.</p></article>\
-             <footer>Copyright</footer></body></html>",
+             <svg><title>Facebook icon</title></svg><footer>Copyright</footer></body></html>",
             para.repeat(4),
             para.repeat(4)
         );
@@ -227,6 +246,18 @@ mod tests {
             Extract::Page,
         );
         assert_eq!(doc.markdown, "Click text");
+    }
+
+    #[test]
+    fn link_urls_keep_their_query() {
+        let html = r#"<p>See <a href="/s?q=dom+query&amp;ref=x_y#top">the *search*</a> and
+            <a href="/wiki/Rust_(language)?a=1&amp;b=2" title="Rust">Rust</a>.</p>"#;
+        let md = convert(html, &url(), Extract::Page).markdown;
+        assert_eq!(
+            md,
+            "See [the \\*search\\*](https://blog.test/s?q=dom+query&ref=x_y#top) and \
+             [Rust](https://blog.test/wiki/Rust_%28language%29?a=1&b=2 \"Rust\")."
+        );
     }
 
     #[test]

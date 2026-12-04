@@ -2813,6 +2813,7 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
+ "url",
  "uuid",
 ]
 
@@ -3527,6 +3528,8 @@ dependencies = [
  "dom_smoothie",
  "futures-util",
  "htmd",
+ "jsonc-parser",
+ "regex",
  "reqwest",
  "rmcp",
  "schemars",
@@ -3535,6 +3538,7 @@ dependencies = [
  "ssoxy-cdp",
  "ssoxy-core",
  "ssoxy-devtools",
+ "ssoxy-extension",
  "tokio",
  "url",
 ]
