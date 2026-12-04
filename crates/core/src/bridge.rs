@@ -116,6 +116,7 @@ impl McpArgs {
             login_url: Some(self.login_url.unwrap_or(origin)),
             no_xhr_header: false,
             mcp: false,
+            no_rewrite: false,
             bridge: true,
             port: 0,
             notify: self.notify,

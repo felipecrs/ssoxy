@@ -69,7 +69,8 @@ hyper-util = { version = "0.1.21", features = ["client-proxy"] }
 
 # Passing a SIGTERM or SIGINT on to the child and telling a terminal's Ctrl-C (tcgetpgrp,
 # tcgetattr) from a `kill -INT` (src/run.rs); on Linux, ending the child and dialogs with ssoxy
-# (PR_SET_PDEATHSIG, src/run.rs and src/ask.rs).
+# (PR_SET_PDEATHSIG, src/run.rs and src/ask.rs); the pseudo-terminal for a command that prints to a
+# terminal, with its modes, size and Ctrl-Z kept in step with the real one (src/rewrite/relay.rs).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 

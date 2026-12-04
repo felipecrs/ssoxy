@@ -27,6 +27,8 @@ const LOOKAHEAD: usize = 4;
 /// stays as it is, token included.
 pub(crate) struct Rewrite {
     needles: Vec<Needle>,
+    /// The byte after `http` in each needle: `:`, `%`, or the `s` of `https`.
+    next: Vec<u8>,
 }
 
 struct Needle {
@@ -48,28 +50,44 @@ const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
 const PATH: &AsciiSet = &COMPONENT.remove(b'/');
 
 impl Rewrite {
-    /// `local` is ssoxy's `http://127.0.0.1:<port>`; `site` the target.
+    /// ssoxy's local origins, `local` ({url}'s `http://127.0.0.1:<port>`) and [`FORWARD`]
+    /// ({proxy}'s), to the site's.
     pub(crate) fn new(local: &str, site: &Url) -> Self {
-        let site = site.origin().ascii_serialization();
+        Self::between(&[local, FORWARD], &site.origin().ascii_serialization())
+    }
+
+    /// The site's origin back to `back`, the address the command was given, in what an MCP host
+    /// sends a stdio server (`run --mcp`): a resource the server listed, or a link it handed out
+    /// that comes back in a tool's arguments, then reaches the site through ssoxy. Called with the
+    /// site's URL, the server would skip ssoxy and send the site the token as its credentials.
+    pub(crate) fn back(site: &Url, back: &str) -> Self {
+        Self::between(&[&site.origin().ascii_serialization()], back)
+    }
+
+    fn between(origins: &[&str], to: &str) -> Self {
         let mut needles = Vec::new();
-        for (from, host) in [(local, false), (FORWARD, true)] {
+        for from in origins {
+            let host = !from
+                .rsplit_once(':')
+                .is_some_and(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()));
             let json = |s: &str| s.replace('/', "\\/");
-            let mut forms = vec![(from.to_owned(), site.clone()), (json(from), json(&site))];
+            let mut forms = vec![(from.to_string(), to.to_owned()), (json(from), json(to))];
             for set in [COMPONENT, PATH] {
                 let percent = |s: &str| utf8_percent_encode(s, set).to_string();
-                let (upper, upper_to) = (percent(from), percent(&site));
+                let (upper, upper_to) = (percent(from), percent(to));
                 // Hosts are lowercase already, so only the hex digits change case.
                 forms.push((upper.to_ascii_lowercase(), upper_to.to_ascii_lowercase()));
                 forms.push((upper, upper_to));
             }
             for (from, to) in forms {
-                if needles.iter().all(|n: &Needle| n.from != from.as_bytes()) {
-                    let (from, to) = (from.into_bytes(), to.into_bytes());
-                    needles.push(Needle { from, to, host });
-                }
+                let (from, to) = (from.into_bytes(), to.into_bytes());
+                needles.push(Needle { from, to, host });
             }
         }
-        Self { needles }
+        let mut next: Vec<u8> = needles.iter().map(|n| n.from[4]).collect();
+        next.sort_unstable();
+        next.dedup();
+        Self { needles, next }
     }
 
     /// Rewrites `data` into `out` and returns how much of it was read. Unless `end` says nothing
@@ -82,8 +100,8 @@ impl Rewrite {
         'scan: while let Some(i) = http.find(&data[at..]).map(|i| at + i) {
             let rest = &data[i..];
             at = i + 1;
-            // Every form starts with `http:` or `http%`, and most URLs in text with neither.
-            if !matches!(rest.get(4), None | Some(b':' | b'%')) {
+            // Most URLs in text go on from `http` other than every needle does.
+            if !rest.get(4).is_none_or(|b| self.next.contains(b)) {
                 continue;
             }
             for n in &self.needles {
@@ -120,47 +138,6 @@ impl Rewrite {
         out.extend_from_slice(&data[copied..]);
         data.len()
     }
-}
-
-/// The host's message for a stdio MCP server (`run --mcp`). A resource URI is the server's own
-/// name for something it listed, so one that went out as the site's ([`Rewrite`]) comes back
-/// to the server as the address it knows, `local`. Nothing else the host sends changes: a site
-/// URL in a tool's arguments may be data the tool stores, such as a link in a dashboard, where
-/// the local address would be wrong for everyone.
-pub(crate) fn to_server<'a>(line: &'a [u8], local: &str, site: &Url) -> Cow<'a, [u8]> {
-    const URI: [(&str, &str); 4] = [
-        ("resources/read", "/params/uri"),
-        ("resources/subscribe", "/params/uri"),
-        ("resources/unsubscribe", "/params/uri"),
-        ("completion/complete", "/params/ref/uri"),
-    ];
-    // Most messages are neither: skip parsing them.
-    if memchr::memmem::find(line, b"uri").is_none() {
-        return Cow::Borrowed(line);
-    }
-    let Ok(mut msg) = serde_json::from_slice::<serde_json::Value>(line) else {
-        return Cow::Borrowed(line);
-    };
-    let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
-    let Some((_, path)) = URI.iter().find(|(m, _)| *m == method) else {
-        return Cow::Borrowed(line);
-    };
-    let site = site.origin().ascii_serialization();
-    let Some(uri) = msg.pointer_mut(path) else {
-        return Cow::Borrowed(line);
-    };
-    let Some(rest) = uri.as_str().and_then(|u| u.strip_prefix(site.as_str())) else {
-        return Cow::Borrowed(line);
-    };
-    if !(rest.is_empty() || rest.starts_with(['/', '?', '#'])) {
-        return Cow::Borrowed(line);
-    }
-    *uri = format!("{local}{rest}").into();
-    let mut out = serde_json::to_vec(&msg).unwrap_or_else(|_| line.to_vec());
-    if line.ends_with(b"\n") {
-        out.push(b'\n');
-    }
-    Cow::Owned(out)
 }
 
 impl Needle {
@@ -252,7 +229,7 @@ mod tests {
     fn maps_every_local_form_to_the_site_s() {
         let r = rewrite("https://grafana.example.org/grafana/");
         // `feed` looks only at an `http` followed by one of these.
-        assert!(r.needles.iter().all(|n| matches!(n.from[4], b':' | b'%')));
+        assert_eq!(r.next, b"%:");
         let cases = [
             (
                 "Logged in to http://127.0.0.1:5555/grafana/d/abc?x=1",
@@ -423,30 +400,50 @@ mod tests {
     }
 
     #[test]
-    fn maps_resource_uris_back_and_nothing_else() {
-        let site = Url::parse("https://grafana.example.org").unwrap();
+    fn maps_the_site_back_in_what_the_host_sends() {
+        let back = Rewrite::back(
+            &Url::parse("https://grafana.example.org/g/").unwrap(),
+            LOCAL,
+        );
         let to_server = |line: &str| {
-            String::from_utf8(to_server(line.as_bytes(), LOCAL, &site).into_owned()).unwrap()
+            let mut out = Vec::new();
+            back.feed(line.as_bytes(), true, &mut out);
+            String::from_utf8(out).unwrap()
         };
-        let read = r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"https://grafana.example.org/d/abc"}}"#;
-        let back: serde_json::Value = serde_json::from_str(&to_server(read)).unwrap();
-        assert_eq!(back["params"]["uri"], "http://127.0.0.1:5555/d/abc");
-        assert_eq!(back["id"], 3);
-        let complete = r#"{"jsonrpc":"2.0","id":4,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"https://grafana.example.org"}}}"#;
-        let back: serde_json::Value = serde_json::from_str(&to_server(complete)).unwrap();
-        assert_eq!(back["params"]["ref"]["uri"], "http://127.0.0.1:5555");
-        let sub = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/subscribe\",\"params\":{\"uri\":\"https://grafana.example.org?x\"}}\n";
-        assert!(to_server(sub).ends_with("\"uri\":\"http://127.0.0.1:5555?x\"}}\n"));
+        for (sent, got) in [
+            // A link the server handed out, back in a tool's arguments.
+            (
+                r#"{"method":"tools/call","params":{"arguments":{"url":"https://grafana.example.org/g/d/abc"}}}"#,
+                r#"{"method":"tools/call","params":{"arguments":{"url":"http://127.0.0.1:5555/g/d/abc"}}}"#,
+            ),
+            (
+                r#"{"method":"resources/read","params":{"uri":"https:\/\/grafana.example.org?x"}}"#,
+                r#"{"method":"resources/read","params":{"uri":"http:\/\/127.0.0.1:5555?x"}}"#,
+            ),
+            (
+                "?next=https%3A%2F%2Fgrafana.example.org%2Fd and https://grafana.example.org\n",
+                "?next=http%3A%2F%2F127.0.0.1%3A5555%2Fd and http://127.0.0.1:5555\n",
+            ),
+        ] {
+            assert_eq!(to_server(sent), got);
+        }
         for same in [
-            // A tool's arguments may be data the server stores.
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"annotate","arguments":{"uri":"https://grafana.example.org/d/abc"}}}"#,
-            // Another site, or a host that only starts like the site's.
-            r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"https://other.example.org/d"}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"https://grafana.example.org.evil.test/d"}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"grafana://dash/abc"}}"#,
-            "not json, uri",
+            "https://other.example.org/d",
+            "https://grafana.example.org.evil.test/d",
+            "https://grafana.example.org:8443/d",
+            "http://grafana.example.org/d",
+            "grafana://dash/abc",
         ] {
             assert_eq!(to_server(same), same);
         }
+        // A site on a port of its own ends there.
+        let back = Rewrite::back(&Url::parse("http://jenkins.test:8080").unwrap(), FORWARD);
+        let mut out = Vec::new();
+        back.feed(
+            b"http://jenkins.test:8080/job/a http://jenkins.test:80801",
+            true,
+            &mut out,
+        );
+        assert_eq!(out, b"http://ssoxy.invalid/job/a http://jenkins.test:80801");
     }
 }

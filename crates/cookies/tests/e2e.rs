@@ -902,9 +902,10 @@ fn keeps_the_order_of_stdout_and_stderr_on_one_pipe() {
     assert_eq!(lines, want);
 }
 
-/// With `--mcp`, a resource URI the host got as the site's reaches the server as ssoxy's.
+/// With `--mcp`, a link the host got as the site's, passed back in a tool's arguments, reaches the
+/// server as ssoxy's: the server's call goes through ssoxy, not to the site with the token.
 #[test]
-fn mcp_gives_the_server_back_its_resource_uri() {
+fn mcp_gives_the_server_back_the_address_it_was_given() {
     use std::io::Write;
     let up = common::start();
     // The command prints the message it got without `http://`, so the way back leaves it alone.
@@ -922,24 +923,24 @@ fn mcp_gives_the_server_back_its_resource_uri() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let read = format!(
-        r#"{{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{{"uri":"{}/x"}}}}"#,
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"get","arguments":{{"url":"{}/x"}}}}}}"#,
         up.origin()
     );
     let mut stdin = ssoxy.stdin.take().unwrap();
-    writeln!(stdin, "{read}").unwrap();
+    writeln!(stdin, "{call}").unwrap();
     drop(stdin);
     let out = ssoxy.wait_with_output().unwrap();
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let got: serde_json::Value = serde_json::from_str(stdout(&out).trim())
         .unwrap_or_else(|e| panic!("{e}: {}", stdout(&out)));
-    let uri = got["params"]["uri"].as_str().unwrap();
+    let uri = got["params"]["arguments"]["url"].as_str().unwrap();
     let site = up.origin().replace("http://", "");
     assert!(
         uri.starts_with("127.0.0.1:") && uri.ends_with("/x"),
         "{uri}"
     );
-    assert_ne!(uri, format!("{site}/x"), "the server got the site's URI");
+    assert_ne!(uri, format!("{site}/x"), "the server got the site's URL");
 }
 
 /// Something the command leaves running with its output open, as a CLI that starts a browser
@@ -979,7 +980,7 @@ fn a_slow_reader_gets_all_the_command_printed() {
     let command = [
         me.to_str().unwrap(),
         "--exact",
-        "prints_a_megabyte",
+        "prints_a_lot",
         "--ignored",
         "--nocapture",
     ];
@@ -1000,18 +1001,156 @@ fn a_slow_reader_gets_all_the_command_printed() {
     );
 }
 
-/// The command `a_slow_reader_gets_all_the_command_printed` runs.
+/// All the command printed reaches a reader that reads slowly but steadily, as `| less` does,
+/// though that takes far longer than ssoxy goes on reading after the command exits.
 #[test]
-#[ignore = "runs as the command of a_slow_reader_gets_all_the_command_printed"]
-fn prints_a_megabyte() {
+fn a_steady_slow_reader_gets_all_the_command_printed() {
+    use std::io::Read;
+    let up = common::start();
+    let me = std::env::current_exe().unwrap();
+    let command = [
+        me.to_str().unwrap(),
+        "--exact",
+        "prints_a_lot",
+        "--ignored",
+        "--nocapture",
+    ];
+    // More than ssoxy holds, so much of it still waits in the command's pipe as it exits, and takes
+    // the reader longer than ssoxy goes on reading after that.
+    let bytes = 4 << 20;
+    let mut ssoxy = run_command(&up, &command)
+        .env("SSOXY_TEST_BYTES", bytes.to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdout = ssoxy.stdout.take().unwrap();
+    let (mut got, mut chunk) = (Vec::new(), vec![0; 64 * 1024]);
+    loop {
+        std::thread::sleep(Duration::from_millis(50));
+        match stdout.read(&mut chunk).unwrap() {
+            0 => break,
+            n => got.extend_from_slice(&chunk[..n]),
+        }
+    }
+    assert!(ssoxy.wait().unwrap().success());
+    let all = format!("{}END", "x".repeat(bytes));
+    assert!(
+        String::from_utf8_lossy(&got).contains(&all),
+        "got {} bytes",
+        got.len()
+    );
+}
+
+/// The command of the slow reader tests: `SSOXY_TEST_BYTES` of `x`, a million by default, then
+/// `END`, into a pipe as large as Linux allows.
+#[test]
+#[ignore = "runs as the command of the slow reader tests"]
+fn prints_a_lot() {
     use std::io::Write;
     // Set only under ssoxy.
     if std::env::var_os("SSOXY_PROBE_URL").is_none() {
         return;
     }
+    let bytes = std::env::var("SSOXY_TEST_BYTES").map_or(1_000_000, |n| n.parse().unwrap());
+    // The largest pipe a user may ask Linux for, so that more of it still waits there as it exits.
+    #[cfg(target_os = "linux")]
+    // SAFETY: a plain fcntl on stdout, a pipe from ssoxy.
+    unsafe {
+        libc::fcntl(1, libc::F_SETPIPE_SZ, 1 << 20)
+    };
     let mut out = std::io::stdout().lock();
-    out.write_all(&[b'x'; 1_000_000]).unwrap();
+    out.write_all(&vec![b'x'; bytes]).unwrap();
     out.write_all(b"END\n").unwrap();
+}
+
+/// Ctrl-Z stops ssoxy with the command, once what the command wrote as it stopped, a full-screen
+/// program putting the terminal back, has reached the terminal.
+#[cfg(unix)]
+#[test]
+fn ctrl_z_lets_the_command_put_the_terminal_back_first() {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    let up = common::start();
+    let (mut terminal, programs) = new_terminal();
+    let me = std::env::current_exe().unwrap();
+    let command = [
+        me.to_str().unwrap(),
+        "--exact",
+        "puts_the_terminal_back_and_stops",
+        "--ignored",
+        "--nocapture",
+    ];
+    let mut cmd = run_command(&up, &command);
+    // A job of its own, as a shell starts it, which the shell could continue.
+    cmd.stdout(programs).stderr(Stdio::null()).process_group(0);
+    let mut ssoxy = cmd.spawn().unwrap();
+    drop(cmd);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 4096];
+        while let Ok(n @ 1..) = terminal.read(&mut chunk) {
+            if tx.send(chunk[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut shown = String::new();
+    while !shown.contains("READY")
+        && let Ok(chunk) = rx.recv_timeout(Duration::from_secs(10))
+    {
+        shown.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    let job = ssoxy.id() as libc::pid_t;
+    // What the terminal sends its foreground job on Ctrl-Z.
+    // SAFETY: a plain call with no pointers.
+    unsafe { libc::kill(-job, libc::SIGTSTP) };
+    let since = Instant::now();
+    loop {
+        let mut status = 0;
+        // SAFETY: `status` is a valid int; WNOHANG returns at once.
+        let pid = unsafe { libc::waitpid(job, &mut status, libc::WUNTRACED | libc::WNOHANG) };
+        if pid == job && libc::WIFSTOPPED(status) {
+            break;
+        }
+        assert!(
+            since.elapsed() < Duration::from_secs(10),
+            "ssoxy did not stop"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(300)) {
+        shown.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    // SAFETY: a plain call with no pointers.
+    unsafe { libc::kill(-job, libc::SIGKILL) };
+    let _ = ssoxy.wait();
+    assert!(shown.contains("PUT BACK"), "{shown:?}");
+}
+
+/// The command of `ctrl_z_lets_the_command_put_the_terminal_back_first`: on Ctrl-Z, what a
+/// full-screen program does, it writes to the terminal and stops itself.
+#[cfg(unix)]
+#[test]
+#[ignore = "runs as the command of ctrl_z_lets_the_command_put_the_terminal_back_first"]
+fn puts_the_terminal_back_and_stops() {
+    extern "C" fn stop(_: libc::c_int) {
+        let back = b"PUT BACK\n";
+        // SAFETY: write and raise are async-signal-safe, and `back` is static.
+        unsafe {
+            libc::write(1, back.as_ptr().cast(), back.len());
+            libc::raise(libc::SIGSTOP);
+        }
+    }
+    // Set only under ssoxy.
+    if std::env::var_os("SSOXY_PROBE_URL").is_none() {
+        return;
+    }
+    let stop = stop as extern "C" fn(libc::c_int);
+    // SAFETY: the handler calls only async-signal-safe functions.
+    unsafe { libc::signal(libc::SIGTSTP, stop as libc::sighandler_t) };
+    println!("READY");
+    std::thread::sleep(Duration::from_secs(30));
 }
 
 /// A process the command left running that writes all the time doesn't keep ssoxy either, with a

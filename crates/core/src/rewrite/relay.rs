@@ -3,13 +3,13 @@
 //! pseudo-terminal, so the command still sees a terminal: colours, progress bars, its size, the
 //! modes a full-screen program sets. A Windows console stays the command's own: there a
 //! pseudo-console takes the keyboard's Ctrl-C from the shell, which ADR 0016 weighs. With `--mcp`,
-//! the host's messages reach the command through [`super::to_server`].
+//! the host's messages reach the command through [`Rewrite::back`].
 use super::{FORWARD, Rewrite, Stream};
 use crate::config::RunArgs;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -47,31 +47,27 @@ impl Relay {
 }
 
 /// How one of the command's output streams reaches ssoxy's.
-#[derive(Clone, Copy, PartialEq)]
 enum Way {
     Pipe,
+    /// A pseudo-terminal, for a stream that goes to the terminal ssoxy has at this fd.
     #[cfg(unix)]
-    Pty,
+    Pty(std::os::fd::RawFd),
 }
 
 impl Way {
     /// `None` leaves the stream the command's own: a Windows console.
-    fn of(terminal: bool) -> Option<Self> {
-        match terminal {
-            false => Some(Self::Pipe),
-            #[cfg(unix)]
-            true => Some(Self::Pty),
-            #[cfg(windows)]
-            true => None,
-        }
+    #[cfg(unix)]
+    fn of(stream: impl IsTerminal + std::os::fd::AsRawFd) -> Option<Self> {
+        Some(match stream.is_terminal() {
+            true => Self::Pty(stream.as_raw_fd()),
+            false => Self::Pipe,
+        })
     }
-}
 
-/// ssoxy's own stdout or stderr.
-#[derive(Clone, Copy)]
-enum Std {
-    Out,
-    Err,
+    #[cfg(windows)]
+    fn of(stream: impl IsTerminal) -> Option<Self> {
+        (!stream.is_terminal()).then_some(Self::Pipe)
+    }
 }
 
 /// The command's end of a stream, which a second stream may share.
@@ -88,6 +84,8 @@ struct Opened {
     from: Box<dyn Read + Send>,
     to: End,
     after: Option<Hook>,
+    /// Called before ssoxy stops with the command on a Ctrl-Z.
+    before_stop: Option<Hook>,
 }
 
 /// Sets up `cmd`'s stdio for the relay and starts it. Call before the spawn, and drop `cmd` right
@@ -100,39 +98,50 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
     };
     // The `mcp` bridge reaches the remote server with the site's own Host and Origin, so what it
     // answers names the site already.
-    if args.bridge {
+    if args.bridge || args.no_rewrite {
         return relay;
     }
     let rewrite = Arc::new(Rewrite::new(local, &args.target));
-    let out = Way::of(std::io::stdout().is_terminal());
-    let err = Way::of(std::io::stderr().is_terminal());
-    // `2>&1`: one pipe for both keeps their lines in the order the command wrote them.
-    let shared = out.is_some() && out == err && same_target();
+    let wrote = Arc::new(Notify::new());
+    let mut before_stop = Vec::new();
+    let out = Way::of(std::io::stdout());
+    let err = Way::of(std::io::stderr());
+    // `2>&1`: one pipe for both keeps their lines in the order the command wrote them. The same
+    // target is a terminal for both or for neither, so both take the same way.
+    let shared = out.is_some() && same_target();
     if let Some(way) = out {
-        match open(way, Std::Out) {
-            Ok(Opened { from, to, after }) => {
+        match open(way) {
+            Ok(opened) => {
                 if shared {
-                    match to.try_clone() {
+                    match opened.to.try_clone() {
                         Ok(again) => {
                             cmd.stderr(again);
                         }
                         Err(e) => untouched("stderr", &e),
                     }
                 }
-                cmd.stdout(to);
-                relay.copy(from, Out::new(std::io::stdout()), &rewrite, after);
+                cmd.stdout(opened.to);
+                before_stop.extend(opened.before_stop);
+                let to = Out::new(std::io::stdout(), &wrote);
+                relay.copy(opened.from, to, &rewrite, opened.after);
             }
             Err(e) => untouched("stdout", &e),
         }
     }
     if let Some(way) = err.filter(|_| !shared) {
-        match open(way, Std::Err) {
-            Ok(Opened { from, to, after }) => {
-                cmd.stderr(to);
-                relay.copy(from, Out::new(std::io::stderr()), &rewrite, after);
+        match open(way) {
+            Ok(opened) => {
+                cmd.stderr(opened.to);
+                before_stop.extend(opened.before_stop);
+                let to = Out::new(std::io::stderr(), &wrote);
+                relay.copy(opened.from, to, &rewrite, opened.after);
             }
             Err(e) => untouched("stderr", &e),
         }
+    }
+    #[cfg(unix)]
+    if !before_stop.is_empty() {
+        stop_with_the_command(before_stop, wrote);
     }
     if args.mcp {
         // Back to the address the command was given: {url}'s, or {proxy}'s site name.
@@ -144,8 +153,8 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
         match std::io::pipe() {
             Ok((from, to)) => {
                 cmd.stdin(from);
-                let site = args.target.clone();
-                std::thread::spawn(move || to_server(to, &back, &site));
+                let back = Rewrite::back(&args.target, &back);
+                std::thread::spawn(move || to_server(to, &back));
             }
             Err(e) => untouched("stdin", &e),
         }
@@ -157,7 +166,7 @@ fn untouched(stream: &str, e: &std::io::Error) {
     crate::eprintln!("ssoxy: the command's {stream} goes through unchanged: {e}");
 }
 
-fn open(way: Way, _std: Std) -> std::io::Result<Opened> {
+fn open(way: Way) -> std::io::Result<Opened> {
     match way {
         Way::Pipe => {
             let (from, to) = std::io::pipe()?;
@@ -168,25 +177,36 @@ fn open(way: Way, _std: Std) -> std::io::Result<Opened> {
                 #[cfg(windows)]
                 to,
                 after: None,
+                before_stop: None,
             })
         }
         #[cfg(unix)]
-        Way::Pty => {
-            let terminal = match _std {
-                Std::Out => libc::STDOUT_FILENO,
-                Std::Err => libc::STDERR_FILENO,
-            };
+        Way::Pty(terminal) => {
+            use std::sync::{Mutex, PoisonError};
             let pty::Pty {
                 master,
                 slave,
-                mut modes,
+                modes,
                 size,
             } = pty::open(terminal)?;
             size.follow();
+            let modes = Arc::new(Mutex::new(modes));
+            let again = modes.clone();
             Ok(Opened {
                 from: Box::new(master),
                 to: slave,
-                after: Some(Box::new(move || modes.follow())),
+                after: Some(Box::new(move || {
+                    modes
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .follow();
+                })),
+                before_stop: Some(Box::new(move || {
+                    again
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .follow();
+                })),
             })
         }
     }
@@ -264,13 +284,17 @@ async fn copy(
             biased;
             chunk = chunks.recv() => match chunk {
                 Some(chunk) => {
-                    if deadline.is_some() {
-                        backlog = backlog.saturating_sub(chunk.len());
-                    }
                     if let Some(after) = &mut after {
                         after();
                     }
-                    stream.push(&chunk, &mut out);
+                    // What the reader queued meanwhile goes out with it.
+                    let queued = std::iter::from_fn(|| chunks.try_recv().ok()).take(CHUNKS);
+                    for chunk in std::iter::once(chunk).chain(queued) {
+                        if deadline.is_some() {
+                            backlog = backlog.saturating_sub(chunk.len());
+                        }
+                        stream.push(&chunk, &mut out);
+                    }
                 }
                 None => break,
             },
@@ -285,7 +309,7 @@ async fn copy(
         let writing = Instant::now();
         // Whoever reads ssoxy's output stopped (`| head`). Dropping `chunks` closes the pipe, so the
         // command's next write fails as it would have without ssoxy.
-        if !to.write(&mut out).await {
+        if !to.send(&mut out).await {
             return;
         }
         if let Some(deadline) = &mut deadline
@@ -299,48 +323,105 @@ async fn copy(
         after();
     }
     stream.flush(&mut out);
-    to.write(&mut out).await;
+    if to.send(&mut out).await {
+        to.close().await;
+    }
 }
 
 /// ssoxy's stdout or stderr, written on a thread of its own. tokio writes there on its blocking
 /// pool, which the runtime waits for as ssoxy exits: a write stuck on a reader that stopped reading
 /// would keep ssoxy running after a stop signal.
-struct Out(mpsc::Sender<(Vec<u8>, oneshot::Sender<bool>)>);
+struct Out {
+    queue: mpsc::Sender<Vec<u8>>,
+    done: oneshot::Receiver<()>,
+}
 
 impl Out {
-    fn new(mut to: impl Write + Send + 'static) -> Self {
-        let (tx, mut rx) = mpsc::channel::<(Vec<u8>, oneshot::Sender<bool>)>(1);
+    /// `wrote` hears of every write.
+    fn new(mut to: impl Write + Send + 'static, wrote: &Arc<Notify>) -> Self {
+        // One write waits while another goes out: the copy goes on reading meanwhile.
+        let (queue, mut rx) = mpsc::channel::<Vec<u8>>(1);
+        let (finished, done) = oneshot::channel();
+        let wrote = wrote.clone();
         std::thread::spawn(move || {
-            while let Some((bytes, done)) = rx.blocking_recv() {
-                let _ = done.send(to.write_all(&bytes).and_then(|()| to.flush()).is_ok());
+            while let Some(bytes) = rx.blocking_recv() {
+                if to.write_all(&bytes).and_then(|()| to.flush()).is_err() {
+                    break;
+                }
+                wrote.notify_one();
             }
+            // Dropping `rx` fails the copy's next send.
+            drop(rx);
+            let _ = finished.send(());
         });
-        Self(tx)
+        Self { queue, done }
     }
 
-    /// Writes and flushes `out`, and says whether that worked.
-    async fn write(&self, out: &mut Vec<u8>) -> bool {
-        if out.is_empty() {
-            return true;
-        }
-        let (done, written) = oneshot::channel();
-        self.0.send((std::mem::take(out), done)).await.is_ok() && written.await.unwrap_or(false)
+    /// Queues `out` for writing, and says whether ssoxy's output still takes it. Waits while a
+    /// write is queued already.
+    async fn send(&self, out: &mut Vec<u8>) -> bool {
+        out.is_empty() || self.queue.send(std::mem::take(out)).await.is_ok()
+    }
+
+    /// Waits until all that was queued is written, or a write failed.
+    async fn close(self) {
+        drop(self.queue);
+        let _ = self.done.await;
     }
 }
 
-/// The host's messages to the command, a line each, through [`super::to_server`]. A thread of its
+/// Ctrl-Z stops the command's job, ssoxy with it. A full-screen program first puts the terminal
+/// back, through the pseudo-terminal: ssoxy copies that, and the modes it set, before it stops too.
+#[cfg(unix)]
+fn stop_with_the_command(mut before_stop: Vec<Hook>, wrote: Arc<Notify>) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let Ok(mut tstp) = signal(SignalKind::from_raw(libc::SIGTSTP)) else {
+        return;
+    };
+    tokio::spawn(async move {
+        while tstp.recv().await.is_some() {
+            // Until the output pauses, or for DRAIN at most when the command goes on writing.
+            let quiet =
+                async { while tokio::time::timeout(QUIET, wrote.notified()).await.is_ok() {} };
+            let _ = tokio::time::timeout(DRAIN, quiet).await;
+            for follow in &mut before_stop {
+                follow();
+            }
+            if resumable() {
+                // SAFETY: a plain call with no pointers. ssoxy carries on here once continued.
+                unsafe { libc::raise(libc::SIGSTOP) };
+            }
+        }
+    });
+}
+
+/// Whether a shell can continue ssoxy once stopped. The kernel ignores a terminal's stop for a
+/// process group that none could: one whose processes' parents are all in it, or in another
+/// session.
+#[cfg(unix)]
+fn resumable() -> bool {
+    // SAFETY: plain calls with no pointers.
+    unsafe {
+        let parent = libc::getppid();
+        libc::getpgid(parent) != libc::getpgrp() && libc::getsid(parent) == libc::getsid(0)
+    }
+}
+
+/// The host's messages to the command, a line each, through [`Rewrite::back`]. A thread of its
 /// own: tokio reads stdin on a thread it can't stop, which would keep ssoxy from exiting until the
 /// host writes again.
-fn to_server(mut to: std::io::PipeWriter, local: &str, site: &url::Url) {
+fn to_server(mut to: std::io::PipeWriter, back: &Rewrite) {
     let mut input = std::io::stdin().lock();
-    let mut line = Vec::new();
+    let (mut line, mut out) = (Vec::new(), Vec::new());
     loop {
         line.clear();
         match input.read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        if to.write_all(&super::to_server(&line, local, site)).is_err() {
+        out.clear();
+        back.feed(&line, true, &mut out);
+        if to.write_all(&out).is_err() {
             break;
         }
     }
@@ -375,11 +456,16 @@ fn same_target() -> bool {
 mod pty {
     //! A pseudo-terminal for an output stream that goes to ssoxy's terminal. Only the command's
     //! stdout and stderr are on it: its stdin, its controlling terminal and its process group stay
-    //! the real terminal's, so the keyboard, Ctrl-C and job control reach it as before. What the
-    //! command sets on the pseudo-terminal, ssoxy sets on the real one, as if the command had.
+    //! the real terminal's, so the keyboard and Ctrl-C reach it as before. What the command sets on
+    //! the pseudo-terminal, ssoxy sets on the real one, as if the command had.
+    //!
+    //! A shell with job control in the command takes the real terminal's foreground for its own
+    //! jobs, and with it the SIGWINCH ssoxy waits for: ssoxy then sets modes from the background,
+    //! and checks the size on a timer too.
     use std::fs::File;
     use std::io::Read;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::sync::{Mutex, PoisonError};
 
     fn check(ret: libc::c_int) -> std::io::Result<libc::c_int> {
         if ret < 0 {
@@ -414,14 +500,17 @@ mod pty {
         let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
         #[cfg(not(target_os = "linux"))]
         let flags = libc::O_RDWR | libc::O_NOCTTY;
+        // ptsname's buffer is the process's: one pseudo-terminal at a time.
+        static PTSNAME: Mutex<()> = Mutex::new(());
         // SAFETY: each fd is checked before it is used and owned right away; ptsname's buffer is
-        // read before anything else in ssoxy could call it again (nothing else does).
+        // read while the lock is held.
         let (master, slave) = unsafe {
             let master = OwnedFd::from_raw_fd(check(libc::posix_openpt(flags))?);
             let m = master.as_raw_fd();
             check(libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC))?;
             check(libc::grantpt(m))?;
             check(libc::unlockpt(m))?;
+            let _one = PTSNAME.lock().unwrap_or_else(PoisonError::into_inner);
             let name = libc::ptsname(m);
             if name.is_null() {
                 return Err(std::io::Error::last_os_error());
@@ -510,12 +599,26 @@ mod pty {
                         real.c_cc[i] = is;
                     }
                 }
-                // SAFETY: `real` is a termios that tcgetattr filled.
-                unsafe { libc::tcsetattr(self.terminal, libc::TCSANOW, &real) };
+                // From the background, where a shell with job control in the command puts ssoxy,
+                // setting them sends SIGTTOU, which stops ssoxy unless blocked.
+                // SAFETY: `real` is a termios that tcgetattr filled, and the signal sets are
+                // initialized by sigemptyset or filled by pthread_sigmask before they are read.
+                unsafe {
+                    let mut ttou = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+                    let mut was = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+                    libc::sigemptyset(ttou.as_mut_ptr());
+                    libc::sigaddset(ttou.as_mut_ptr(), libc::SIGTTOU);
+                    libc::pthread_sigmask(libc::SIG_BLOCK, ttou.as_ptr(), was.as_mut_ptr());
+                    libc::tcsetattr(self.terminal, libc::TCSANOW, &real);
+                    libc::pthread_sigmask(libc::SIG_SETMASK, was.as_ptr(), std::ptr::null_mut());
+                }
             }
             self.last = now;
         }
     }
+
+    /// How often ssoxy checks the real terminal's size between SIGWINCHs.
+    const POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
     /// Keeps a pseudo-terminal the size of ssoxy's terminal.
     pub(super) struct Size {
@@ -544,22 +647,43 @@ mod pty {
             unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &real) == 0 }
         }
 
-        /// Resize on every SIGWINCH from now on. The command gets the terminal's SIGWINCH as ssoxy
-        /// does, and may ask for the size before ssoxy has passed it on. No session has the
-        /// pseudo-terminal as its own, so the kernel sends no SIGWINCH for the new size: ssoxy sends
-        /// its process group, the command's job, another one. Its own copy then finds nothing
-        /// changed, and sends none.
+        /// Gives the pseudo-terminal the real one's size, and when that changed it, sends the
+        /// terminal's foreground job a SIGWINCH: no session has the pseudo-terminal as its own, so
+        /// the kernel sends none for it. That job, the command's or one of a shell in it, got the
+        /// terminal's own SIGWINCH and may have asked for the size before ssoxy passed it on.
+        fn update(&self) {
+            if !self.copy() {
+                return;
+            }
+            // SAFETY: plain calls with no pointers.
+            unsafe {
+                match libc::tcgetpgrp(self.terminal) {
+                    job if job > 0 => libc::killpg(job, libc::SIGWINCH),
+                    // ssoxy's own job, when the terminal isn't its controlling one.
+                    _ => libc::kill(0, libc::SIGWINCH),
+                };
+            }
+        }
+
+        /// Resize on every SIGWINCH from now on, and check every [`POLL`] for one ssoxy didn't get:
+        /// the kernel sends SIGWINCH only to the terminal's foreground job, which a shell in the
+        /// command may have taken. When ssoxy's job has the foreground, ssoxy gets the one it sends
+        /// too, and then finds nothing changed.
         pub(super) fn follow(self) {
             use tokio::signal::unix::{SignalKind, signal};
             let Ok(mut winch) = signal(SignalKind::window_change()) else {
                 return;
             };
+            let mut poll = tokio::time::interval(POLL);
+            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             tokio::spawn(async move {
-                while winch.recv().await.is_some() {
-                    if self.copy() {
-                        // SAFETY: a plain call with no pointers.
-                        unsafe { libc::kill(0, libc::SIGWINCH) };
+                loop {
+                    tokio::select! {
+                        Some(()) = winch.recv() => {}
+                        _ = poll.tick() => {}
+                        else => break,
                     }
+                    self.update();
                 }
             });
         }
