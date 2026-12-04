@@ -2262,7 +2262,10 @@ pub(crate) mod tests {
         assert_eq!(s.engine, "bing");
         assert!(s.results[0].url.starts_with("https://docs.rs/"));
         assert!(
-            s.skipped[0].starts_with("google: google.com showed a captcha or bot check (https://www.google.com/sorry/index)"),
+            s.skipped[0].starts_with(
+                "google: google.com showed a captcha or bot check \
+                 (https://www.google.com/sorry/index, by its path \"/sorry/\")"
+            ),
             "{:?}",
             s.skipped
         );
