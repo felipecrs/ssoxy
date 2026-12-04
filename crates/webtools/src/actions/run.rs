@@ -194,7 +194,19 @@ async fn steps<T: Tab>(
                     return failed(format!("the frame `{css}` is outside this action's sites"));
                 }
                 tab.enter_frame(css).await?;
-                let page = tab.read().await?;
+                // A frame shows its initial about:blank until its own page commits: Epic's
+                // checkout, entered as soon as its dialog shows, did (2026-12-04).
+                let end = Instant::now() + WAIT;
+                let page = loop {
+                    let page = tab.read().await?;
+                    if page.url.scheme() != "about" || Instant::now() >= end {
+                        break page;
+                    }
+                    tokio::time::sleep(POLL).await;
+                };
+                if page.url.scheme() == "about" {
+                    return failed(format!("the frame `{css}` never loaded its page"));
+                }
                 if let Some(h) = guard::check(action, &page) {
                     return Ok(halted(h, &page));
                 }

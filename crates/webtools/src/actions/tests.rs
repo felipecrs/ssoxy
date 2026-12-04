@@ -523,6 +523,10 @@ fn the_guards_read_the_saved_pages() {
         guard::check(&claim("luna"), &elsewhere),
         Some(Halt::Offsite)
     );
+    // A frame before its page commits, or one its page writes, takes the page's origin.
+    for local in ["about:blank", "about:srcdoc"] {
+        assert_eq!(guard::check(&claim("luna"), &snap(local, "")), None);
+    }
     let login = snap(
         "https://www.epicgames.com/id/login?redirect=x",
         "<html></html>",

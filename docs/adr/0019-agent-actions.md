@@ -119,7 +119,9 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   Whether an item counts is the recipe's call: ssoxy's code has no notion of a price, a claim or
   a library.
 - **`steps`** run once per item, with six kinds: `goto`, `wait`, `click`, `frame`
-  (act inside an iframe, such as Epic's checkout dialog),
+  (act inside an iframe, such as Epic's checkout dialog, once the frame's own page has
+  replaced its initial about:blank; about:blank and about:srcdoc take the origin of the page
+  that made them, so the guard never reads them as off the origins),
   `stop_if` (a known outcome, such as "already in your library") and `expect` (what success
   looks like, which every action must have). `expect` is `shown`, `gone`, or `away`: the tab
   rests on a web page off the action's origins (an http or https URL with a host, the same on
