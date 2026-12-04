@@ -119,7 +119,8 @@ pub struct Site {
     /// The file in the user's catalog it came from; none for a built-in site.
     #[serde(skip)]
     pub source: Option<PathBuf>,
-    /// ` ` when its prices group thousands with a space, such as `1 099,00 €`.
+    /// ` ` when its prices group thousands with a space, such as `1 099,00 €`; `'` when with an
+    /// apostrophe, such as `CHF 1'099.00`.
     #[serde(default)]
     pub thousands: Option<char>,
     /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
@@ -829,8 +830,11 @@ impl Site {
         if self.name.trim().is_empty() || self.name.contains(['\u{2028}', '\u{2029}']) {
             bail!("`name` must be one line of text: {:?}", self.name);
         }
-        if let Some(c) = self.thousands.filter(|&c| c != ' ') {
-            bail!("`thousands` is \" \" for prices such as `1 099,00 €`, not {c:?}");
+        if let Some(c) = self.thousands.filter(|&c| !matches!(c, ' ' | '\'')) {
+            bail!(
+                "`thousands` is \" \" for prices such as `1 099,00 €` or \"'\" for \
+                 `CHF 1'099.00`, not {c:?}"
+            );
         }
         let paths = || self.redirects.iter().chain(&self.session_paths);
         // RFC 3986's path characters, as a URL carries them.

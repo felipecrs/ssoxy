@@ -50,21 +50,26 @@ pub struct Style<'a> {
     /// exactly three digits groups thousands (`1.274`, `1,274`), and any other marks the decimals.
     pub decimal: Option<char>,
     /// ` ` when the site groups thousands with a space (`1 099,00 €`, a no-break or narrow space
-    /// too). Without it, a space ends a number: in `PS5 499,99 €` or `R$ 305 100 vendidos`, the
-    /// numbers around a price are not its thousands.
+    /// too), `'` with an apostrophe (`CHF 1'099.00`, a typographic `’` too). Without it, a space
+    /// ends a number: in `PS5 499,99 €` or `R$ 305 100 vendidos`, the numbers around a price are
+    /// not its thousands.
     pub thousands: Option<char>,
     /// Count suffixes and what they multiply by: with `{"mil": 1000}`, `5,9 mil` is 5,900.
     pub units: Option<&'a BTreeMap<String, u64>>,
 }
 
 /// An amount of money as a page shows it: `R$ 1.274,15`, `R$200,8`, `US $12.34`, `€ 9,99`,
-/// and on a site that groups thousands with a space, `1 099,00 €`. Returns the amount and its ISO currency code: the site's, else the one the sign
-/// of that amount names (`$` alone could be any dollar or peso, so it names none).
+/// and on a site that groups thousands with a space, `1 099,00 €`. Returns the amount and its
+/// ISO currency code: the site's, else the one the sign of that amount names (`$` alone could
+/// be any dollar or peso, so it names none).
 pub fn money(s: &str, how: Style) -> Option<(f64, Option<String>)> {
-    let s = squash(s);
+    let mut s = squash(s);
+    if how.thousands == Some('\'') {
+        s = s.replace('\u{2019}', "'");
+    }
     let (start, named) = amount(&s, how)?;
     let currency = how.currency.or(named).map(str::to_owned);
-    let num = s[start..start + number_len(&s[start..], how)].replace(' ', "");
+    let num = s[start..start + number_len(&s[start..], how)].replace([' ', '\''], "");
     let num = num.trim_end_matches(['.', ',']);
     let decimal = how.decimal.or_else(|| {
         let last = num.rfind(['.', ','])?;
@@ -103,11 +108,18 @@ fn group(s: &str) -> bool {
         && !b.get(3).is_some_and(u8::is_ascii_digit)
 }
 
+/// The site's thousands separator, as the byte it is after [`squash`] (` ` or `'`).
+fn thousands(how: Style) -> Option<u8> {
+    how.thousands
+        .filter(|c| matches!(c, ' ' | '\''))
+        .map(|c| c as u8)
+}
+
 /// How long the number at the start of `s` is: digits, `.` and `,`, and on a site that groups
-/// thousands with a space, a space between one to three digits and a [`group`] (`1 099,00`, after
-/// [`squash`] made a no-break space one) until a separator comes.
+/// thousands with a space or `'`, that separator between one to three digits and a [`group`]
+/// (`1 099,00`, after [`squash`] made a no-break space one) until a separator comes.
 fn number_len(s: &str, how: Style) -> usize {
-    let spaced = how.thousands == Some(' ');
+    let sep = thousands(how);
     let b = s.as_bytes();
     // Digits since the start or the last space, and whether a separator came.
     let (mut i, mut run, mut separated) = (0, 0, false);
@@ -115,7 +127,9 @@ fn number_len(s: &str, how: Style) -> usize {
         match b[i] {
             b'0'..=b'9' => run += 1,
             b'.' | b',' => separated = true,
-            b' ' if spaced && !separated && (1..=3).contains(&run) && group(&s[i + 1..]) => run = 0,
+            c if Some(c) == sep && !separated && (1..=3).contains(&run) && group(&s[i + 1..]) => {
+                run = 0
+            }
             _ => break,
         }
         i += 1;
@@ -131,7 +145,7 @@ fn number_start(s: &str, end: usize, how: Style) -> usize {
     while i > 0 && matches!(b[i - 1], b'0'..=b'9' | b'.' | b',') {
         i -= 1;
     }
-    while how.thousands == Some(' ') && i > 1 && b[i - 1] == b' ' && group(&s[i..]) {
+    while i > 1 && Some(b[i - 1]) == thousands(how) && group(&s[i..]) {
         let head = &s[..i - 1];
         let lead = head.len() - head.trim_end_matches(|c: char| c.is_ascii_digit()).len();
         if !(1..=3).contains(&lead) {
@@ -157,15 +171,20 @@ fn cents(n: &str, how: Style) -> bool {
 }
 
 /// Where the amount in `s` starts, and the currency its sign names. Each sign, first to last,
-/// takes the number right after it (`R$ 206,99`), else the one right before it (`9,99 €`). A
-/// sign skips the number after it when that is the next sign's (`29 € 4,99 € Versand`). With
-/// numbers on both sides, the one in cents wins when the other isn't: the one after (`Kit 2 €
-/// 9,99`), or the one before when the one after is a quantity, followed by a word (`4,99 € 100
-/// g`). Otherwise a label that writes its signs after their numbers (some sign has a number
-/// before it and none after) takes the one before (`2,49 € 1 kg = 4,98 €`). So the first
-/// amount wins: `R$ 199,90 R$ 149,90` reads 199,90, and a site's `matches` picks another. A product label such as
-/// `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price. Without a sign, the first
-/// number; with signs but no number at any (a label cut short), none.
+/// takes the number right after it (`R$ 206,99`), else the one right before it (`9,99 €`).
+///
+/// A label writes its signs after their numbers when some sign has a number before it and none
+/// after. A sign skips the number after it when that is the next sign's: the next sign has no
+/// number after it (`29 € 4,99 € Versand`), or the label writes its signs after their numbers
+/// (`199 € 249,99 € 4,99 € Versand`). With numbers on both sides, the one in cents wins when
+/// the other isn't: the one after (`Kit 2 € 9,99`), or the one before when the label goes on
+/// after the other, as after a quantity (`4,99 € 100 g`, `9,99 € 3-Pack`). Otherwise a label
+/// that writes its signs after their numbers takes the one before (`2,49 € 1 kg = 4,98 €`).
+///
+/// So the first amount wins: `R$ 199,90 R$ 149,90` reads 199,90, and a site's `matches` picks
+/// another. A product label such as `Air Fryer 3,6L. R$ 206,99` holds other numbers before the
+/// price. Without a sign, the first number; with signs but no number at any (a label cut
+/// short), none.
 fn amount<'a>(s: &str, how: Style<'a>) -> Option<(usize, Option<&'a str>)> {
     let mut found: Vec<(usize, usize, Option<&str>)> = (SIGNS.into_iter())
         .chain(how.currency.map(|c| (c, Some(c))))
@@ -197,13 +216,15 @@ fn amount<'a>(s: &str, how: Style<'a>) -> Option<(usize, Option<&'a str>)> {
     let in_cents = |at: usize| cents(&s[at..at + number_len(&s[at..], how)], how);
     let suffix = (signs.iter()).any(|&(i, end, _)| before(i).is_some() && after(end).is_none());
     signs.iter().find_map(|&(i, end, iso)| {
-        // The number after the sign, unless the next sign, with none after it, ends it.
-        let after = after(end).filter(|&(_, to)| {
+        // The number after the sign, unless the next sign ends it and has none after it, or
+        // the label writes its signs after their numbers.
+        let own = after(end).filter(|&(_, to)| {
             let next = s.len() - s[to..].trim_start().len();
-            !(signs.iter()).any(|&(j, e, _)| j == next && after(e).is_none())
+            !(signs.iter()).any(|&(j, e, _)| j == next && (suffix || after(e).is_none()))
         });
-        let quantity = |to: usize| s[to..].trim_start().starts_with(char::is_alphabetic);
-        let start = match (before(i), after) {
+        // The label goes on after the number ending at `to`: `100 g`, `3-Pack`, `100+`.
+        let quantity = |to: usize| !s[to..].trim().is_empty();
+        let start = match (before(i), own) {
             (Some(b), Some((at, _))) if in_cents(at) && !in_cents(b) => Some(at),
             (Some(b), Some((at, to))) if in_cents(b) && !in_cents(at) && quantity(to) => Some(b),
             (Some(b), Some(_)) if suffix => Some(b),
@@ -333,6 +354,21 @@ mod tests {
         ("199 € 4,50 € Versand", Some(199.0), Some(199.0)),
         ("ab 49 € 12,99 €/Monat", Some(49.0), Some(49.0)),
         ("4,75 R$ 305", Some(305.0), Some(305.0)),
+        ("199 € 249,99 € 4,99 € Versand", Some(199.0), Some(199.0)),
+        ("49,90 € 100+ verkauft", Some(49.9), Some(49.9)),
+        ("24,99 € 1.000+ verkauft", Some(24.99), Some(24.99)),
+        ("9,99 € 3-Pack", Some(9.99), Some(9.99)),
+        ("29,99 € 4,5/5 Sterne", Some(29.99), Some(29.99)),
+        ("9,99 € 4,5 4,5 von 5 Sternen", Some(9.99), Some(9.99)),
+        // Limit: the label goes on after 305, as after a quantity.
+        ("4,75 R$ 305 à vista", Some(4.75), Some(4.75)),
+        // Limit: cents on both sides, or on neither, leave the number after the sign.
+        ("7,99 € 0,75 l", Some(0.75), Some(0.75)),
+        ("1,49 € 0,33 l", Some(0.33), Some(0.33)),
+        ("199 € 4,5 von 5 Sternen", Some(4.5), Some(4.5)),
+        ("49 € 12 Monate", Some(12.0), Some(12.0)),
+        // Limit: a sign between euros and cents.
+        ("29€99", Some(99.0), Some(99.0)),
         // A space joins thousands only where the site says so. Where it does, it also joins a
         // number before the price, as the shopper reading `2 199,00 €` there would (limit).
         ("R$ 49,90 100 vendidos", Some(49.9), Some(49.9)),
@@ -357,13 +393,33 @@ mod tests {
         ("1\u{202f}099,00 €", Some(99.0), Some(1099.0)),
         ("€ 12 345 678,50", Some(12.0), Some(12_345_678.5)),
         ("€ 12\u{a0}345\u{a0}678,50", Some(12.0), Some(12_345_678.5)),
-        // No sign it knows: the first number.
+        // No sign it knows: the first number, so by default its first group (limit).
         ("1 099 EUR", Some(1.0), Some(1099.0)),
         ("ab 1 099 EUR", Some(1.0), Some(1099.0)),
         ("1 099 kr", Some(1.0), Some(1099.0)),
         ("12 990 Kč", Some(12.0), Some(12_990.0)),
         ("1 099 zł", Some(1.0), Some(1099.0)),
     ];
+
+    #[test]
+    fn reads_swiss_thousands_where_the_site_says_so() {
+        let chf = Style {
+            currency: Some("CHF"),
+            thousands: Some('\''),
+            ..Style::default()
+        };
+        let read = |s| money(s, chf).map(|(v, _)| v);
+        assert_eq!(read("CHF 1'099.00"), Some(1099.0));
+        assert_eq!(read("CHF 1\u{2019}099.–"), Some(1099.0));
+        assert_eq!(read("CHF 12'345'678.50"), Some(12_345_678.5));
+        assert_eq!(read("1'099.00 CHF"), Some(1099.0));
+        // A space still ends a number there.
+        assert_eq!(read("CHF 305 100 verkauft"), Some(305.0));
+        assert_eq!(
+            money("CHF 1'099.00", Style::default()).map(|(v, _)| v),
+            Some(1.0)
+        );
+    }
 
     #[test]
     fn labels_read_as_shoppers_would() {

@@ -93,6 +93,9 @@ const PRODUCTS: usize = 10;
 /// The most results or products `search` and `search_site` list per `page`: an engine's first
 /// on each of its pages, and a site's results ten at a time, turning its pages as they run out.
 const RESULTS: usize = 10;
+/// The most of a site's results pages `search_site` loads anew in one call, to reach a later
+/// `page`; the pages it read lately count none.
+const WALK: usize = 5;
 /// The most characters of a results page `search_site` returns when it lists no results.
 const SITE_CONTENT: usize = 5_000;
 
@@ -199,6 +202,10 @@ pub struct Searched {
     /// Engines left out or tried first that refused, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// ssoxy can't turn this engine's results pages (its definition has no `paging`), so a
+    /// `page` past the first lists nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_page: bool,
     /// Something to know about this run, said once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
@@ -235,21 +242,30 @@ pub struct SiteSearched {
     pub site: String,
     /// The site's results page these come from, which `fetch` reads in full.
     pub url: String,
-    /// The number of the first result or product listed, counting from 1 across the site's
-    /// results pages.
+    /// The number of the first result listed, counting from 1 across the site's results pages.
     pub first: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<Hit>,
     /// How many results the site lists, up to the end of the results page `url`.
     pub results_total: usize,
+    /// The number of the first product listed, as `first` is of the results.
+    pub products_first: usize,
     /// Products, when the site is a store that describes them in schema.org.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
     /// How many products the site lists, up to the end of the results page `url`.
     pub products_total: usize,
-    /// Whether the site may list more than these totals, on its next results page: it turns
-    /// pages, and this one listed some.
+    /// Whether the site may list more than these totals, on its next results page: ssoxy can
+    /// turn its pages, and this one listed some.
     pub more: bool,
+    /// ssoxy can't turn this site's results pages (its definition has no `paging`, its search
+    /// template no `{startPage}`): the totals are its first page's, not the site's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_page: bool,
+    /// Results and products the site's pages listed past the 100 of each page ssoxy keeps:
+    /// no `page` lists them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cut: usize,
     /// The results page as Markdown, when the site lists its results in no structured form.
     /// Up to 5,000 characters; `fetch` the `url` with `start_index` for the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -398,7 +414,18 @@ impl<B: Browse> Web<B> {
             let (engines, mut skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
             for e in engines {
                 if page > 1 && e.paging.is_none() {
-                    skipped.push(format!("{}: no more results, it lists one page", e.id));
+                    if engine.is_some() {
+                        return Ok(Searched {
+                            engine: e.id.clone(),
+                            url: e.url(query, 1)?.into(),
+                            results: Vec::new(),
+                            results_total: None,
+                            skipped,
+                            one_page: true,
+                            notice: self.notice(),
+                        });
+                    }
+                    skipped.push(format!("{}: ssoxy can't turn its results pages", e.id));
                     continue;
                 }
                 let url = e.url(query, page)?;
@@ -412,6 +439,7 @@ impl<B: Browse> Web<B> {
                             results,
                             results_total: total,
                             skipped,
+                            one_page: false,
                             notice: self.notice(),
                         });
                     }
@@ -992,7 +1020,7 @@ impl<B: Browse> Web<B> {
                     (home.host_str().unwrap_or_default().to_owned(), template)
                 }
             };
-            // The site's results page `n`, from 1, if it turns to it.
+            // The site's results page `n`, from 1, if ssoxy can turn to it.
             let url_of = |n: u32| match defined {
                 Some(s) if n > 1 && s.paging.is_none() => Ok(None),
                 Some(s) => s.url(query, n).map(Some),
@@ -1002,53 +1030,82 @@ impl<B: Browse> Web<B> {
                 Some(s) => self.listing(s, url, query).await,
                 None => self.rendered(url, Extract::Auto).await,
             };
-            let one = load(&url_of(1)?.context("a site's first results page")?).await?;
-            // How many results a page of the site holds, as its first one tells.
-            let size = one.listed.0.len().max(one.products.0.len());
-            let per = size.div_ceil(RESULTS).max(1);
-            let at = page.max(1) as usize - 1;
-            let (n, skip) = (at / per, at % per * RESULTS);
-            let r = match n {
-                0 => Some(one.clone()),
-                _ => match url_of(n as u32 + 1)? {
-                    Some(url) => Some(load(&url).await?),
-                    None => None,
-                },
-            };
-            let first = n * size + skip + 1;
-            let Some(r) = r else {
-                return Ok(SiteSearched {
-                    site: name,
-                    url: crate::page::address(&one.url, URL_MAX),
-                    first,
-                    results: Vec::new(),
-                    results_total: one.listed.1,
-                    products: Vec::new(),
-                    products_total: one.products.1,
-                    more: false,
-                    content: None,
-                    notice: self.notice(),
-                });
-            };
-            let part = |list: &[Hit]| list.iter().skip(skip).take(RESULTS).cloned().collect();
-            let structured = !(r.listed.0.is_empty() && r.products.0.is_empty());
-            Ok(SiteSearched {
-                site: name,
-                url: crate::page::address(&r.url, URL_MAX),
-                first,
-                results: part(&r.listed.0),
-                results_total: n * size + r.listed.1,
-                products: (r.products.0.iter().skip(skip).take(RESULTS).cloned()).collect(),
-                products_total: n * size + r.products.1,
-                // Until a page comes back empty: a later page may hold fewer than the first.
-                more: url_of(n as u32 + 2)?.is_some() && r.listed.1.max(r.products.1) > 0,
-                content: (!structured)
+            let key = |url: &Url| (url.to_string(), defined.is_none().then_some(Extract::Auto));
+            let one_page = url_of(2)?.is_none();
+            let want = page.max(1) as usize - 1;
+            // Tool pages, results and products on the site's pages before `n`, the results past
+            // the ones kept of each, and the pages loaded anew.
+            let (mut tool, mut results, mut products, mut cut, mut fresh) = (0, 0, 0, 0, 0);
+            let mut last = None;
+            for n in 1.. {
+                let Some(url) = url_of(n)? else { break };
+                if self.cached(&key(&url)).is_none() {
+                    fresh += 1;
+                    if fresh > WALK {
+                        bail!(
+                            "page {page} lies past the {} pages of {name}'s results ssoxy loads \
+                             in one call; ask for page {} first",
+                            WALK,
+                            tool + 1
+                        );
+                    }
+                }
+                let r = load(&url).await?;
+                let structured = !(r.listed.0.is_empty() && r.products.0.is_empty());
+                let content = (!structured)
                     .then(|| {
                         markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
                             .0
                             .to_owned()
                     })
-                    .filter(|c| !c.is_empty()),
+                    .filter(|c| !c.is_empty());
+                let size = r.listed.0.len().max(r.products.0.len());
+                if size == 0 && content.is_none() {
+                    last = Some(r);
+                    break;
+                }
+                cut += r.listed.1 - r.listed.0.len() + r.products.1 - r.products.0.len();
+                let per = size.div_ceil(RESULTS).max(1);
+                if want < tool + per {
+                    let skip = (want - tool) * RESULTS;
+                    return Ok(SiteSearched {
+                        site: name,
+                        url: crate::page::address(&r.url, URL_MAX),
+                        first: results + skip + 1,
+                        results: (r.listed.0.iter().skip(skip).take(RESULTS).cloned()).collect(),
+                        results_total: results + r.listed.0.len(),
+                        products_first: products + skip + 1,
+                        products: (r.products.0.iter().skip(skip).take(RESULTS).cloned()).collect(),
+                        products_total: products + r.products.0.len(),
+                        more: !one_page,
+                        one_page,
+                        cut,
+                        content,
+                        notice: self.notice(),
+                    });
+                }
+                (tool, results, products) = (
+                    tool + per,
+                    results + r.listed.0.len(),
+                    products + r.products.0.len(),
+                );
+                last = Some(r);
+            }
+            // Past the site's last page: none to turn to, or one with nothing on it.
+            let last = last.context("a site's first results page")?;
+            Ok(SiteSearched {
+                site: name,
+                url: crate::page::address(&last.url, URL_MAX),
+                first: results + 1,
+                results: Vec::new(),
+                results_total: results,
+                products_first: products + 1,
+                products: Vec::new(),
+                products_total: products,
+                more: false,
+                one_page,
+                cut,
+                content: None,
                 notice: self.notice(),
             })
         })
@@ -1188,6 +1245,13 @@ impl<B: Browse> Web<B> {
 /// The answers as Markdown, the text an agent reads; `structuredContent` carries the same as JSON.
 impl Searched {
     pub fn markdown(&self) -> String {
+        if self.one_page && self.results.is_empty() {
+            let (engine, url) = (net(&self.engine), net(&self.url));
+            let out = format!(
+                "No more results from {engine} ({url}): ssoxy can't turn its results pages."
+            );
+            return noted(out, &self.notice);
+        }
         let mut out = format!(
             "Results from {} ({}){}:\n",
             net(&self.engine),
@@ -1268,37 +1332,63 @@ impl SiteSearched {
         let (site, url) = (net(&self.site), net(&self.url));
         let more = if self.more { " or more" } else { "" };
         // "11–20 of 48": where these stand among the site's.
-        let of = |shown: usize, total: usize| {
-            let last = self.first + shown - 1;
-            format!("{}–{last} of {total}{more}", self.first)
+        let of = |first: usize, shown: usize, total: usize| {
+            let last = first + shown - 1;
+            match self.one_page {
+                true => format!("{first}–{last} of {total} on its first page"),
+                false => format!("{first}–{last} of {total}{more}"),
+            }
         };
-        if self.results.is_empty() && self.products.is_empty() && self.content.is_none() {
+        let mut out = if self.results.is_empty() && self.products.is_empty() {
             let total = self.results_total.max(self.products_total);
-            let out = match self.first {
-                1 => format!("No results from {site} ({url})."),
-                _ => format!("No more results from {site} ({url}): it lists {total}{more}."),
+            match (self.content.is_some(), total, self.one_page) {
+                (true, ..) => format!("Results from {site} ({url}):\n"),
+                (false, 0, _) => format!("No results from {site} ({url})."),
+                (false, _, false) => {
+                    format!("No more results from {site} ({url}): it lists {total}.")
+                }
+                (false, _, true) => format!(
+                    "No more results from {site} ({url}): its first page lists {total}, and \
+                     ssoxy can't turn its pages."
+                ),
+            }
+        } else {
+            let mut out = match self.results.len() {
+                0 => format!("Results from {site} ({url}):\n"),
+                n => format!(
+                    "Results {} from {site} ({url}):\n",
+                    of(self.first, n, self.results_total)
+                ),
             };
-            return noted(out, &self.notice);
-        }
-        let mut out = match self.results.len() {
-            0 => format!("Results from {site} ({url}):\n"),
-            n => format!(
-                "Results {} from {site} ({url}):\n",
-                of(n, self.results_total)
-            ),
+            out += &hits_markdown(&self.results, self.first);
+            if !self.products.is_empty() {
+                let (n, total) = (self.products.len(), self.products_total);
+                out += &format!("\nProducts {}:\n", of(self.products_first, n, total));
+                out += &products_markdown(&self.products, self.products_first);
+            }
+            if self.one_page {
+                out += "\nssoxy can't turn this site's results pages.";
+            }
+            out
         };
-        out += &hits_markdown(&self.results, self.first);
-        if !self.products.is_empty() {
-            let products = of(self.products.len(), self.products_total);
-            out += &format!("\nProducts {products}:\n");
-            out += &products_markdown(&self.products, self.first);
-        }
         // The page's text as it is: at most SITE_CONTENT characters.
         if let Some(c) = &self.content {
             out += &format!("\n{c}");
         }
+        if self.cut > 0 {
+            out += &format!(
+                "\n\nThe site's pages listed {} more, past the {} of each ssoxy keeps.",
+                self.cut,
+                items::ITEMS_MAX
+            );
+        }
         noted(out, &self.notice)
     }
+}
+
+/// Whether `n` is zero, for `skip_serializing_if`.
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl Shopped {
@@ -1594,26 +1684,32 @@ pub(crate) mod tests {
         let w = web(vec![("flood.test", flood)]);
         let searched = w.search_site("flood.test", "q", 1).await.unwrap();
         assert_eq!(searched.results.len(), RESULTS);
-        assert_eq!(searched.results_total, 5_000);
         assert_eq!(searched.products.len(), RESULTS);
-        assert_eq!(searched.products_total, 5_000);
+        // The totals count what a `page` can reach; the rest is said apart.
+        assert_eq!(
+            (searched.results_total, searched.products_total),
+            (100, 100)
+        );
+        assert_eq!(searched.cut, 9_800);
         for out in [netted(&searched).unwrap().to_string(), searched.markdown()] {
             assert!(out.len() < 10_000, "{} bytes", out.len());
         }
+        let md = searched.markdown();
         assert!(
-            searched
-                .markdown()
-                .contains("Results 1–10 of 5000 from flood.test")
+            md.contains("Results 1–10 of 100 on its first page from flood.test"),
+            "{md}"
         );
+        assert!(md.contains("listed 9800 more, past the 100 of each ssoxy keeps"));
+        assert!(md.contains("ssoxy can't turn this site's results pages."));
         // The 100 kept make ten pages; its template turns no pages, so none come after.
         let tenth = w.search_site("flood.test", "q", 10).await.unwrap();
         assert_eq!(tenth.results[0].title, "Result 90");
         let past = w.search_site("flood.test", "q", 11).await.unwrap();
         assert!(past.results.is_empty() && past.products.is_empty());
-        assert!(
-            past.markdown()
-                .starts_with("No more results from flood.test")
-        );
+        assert!(past.markdown().starts_with(
+            "No more results from flood.test (https://flood.test/): its first page lists \
+             100, and ssoxy can't turn its pages."
+        ));
     }
 
     #[test]
@@ -1630,6 +1726,7 @@ pub(crate) mod tests {
             }],
             first: 1,
             results_total: 1,
+            products_first: 1,
             products: vec![Product {
                 title: "T".into(),
                 seller: Some(long.clone()),
@@ -1639,6 +1736,8 @@ pub(crate) mod tests {
             }],
             products_total: 1,
             more: false,
+            one_page: false,
+            cut: 0,
             content: Some(long.clone()),
             notice: None,
         };
@@ -1681,6 +1780,7 @@ pub(crate) mod tests {
                 results: Vec::new(),
                 results_total: None,
                 skipped: Vec::new(),
+                one_page: false,
                 notice: None,
             },
             Fetched {
@@ -1711,9 +1811,12 @@ pub(crate) mod tests {
                 first: 1,
                 results: Vec::new(),
                 results_total: 0,
+                products_first: 1,
                 products: Vec::new(),
                 products_total: 0,
                 more: false,
+                one_page: false,
+                cut: 0,
                 content: None,
                 notice: None,
             },
@@ -1801,8 +1904,9 @@ pub(crate) mod tests {
     use crate::page::Page;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    /// Serves saved pages by host, from ssoxy's profile or the user's browser, and notes each
-    /// load. A page in the user's browser that needs them is held, as the real browser holds it.
+    /// Serves saved pages by whole URL, else by host, from ssoxy's profile or the user's browser,
+    /// and notes each load. A page in the user's browser that needs them is held, as the real
+    /// browser holds it.
     #[derive(Default)]
     pub(crate) struct Fake {
         /// By host, or by whole URL where a host's pages differ.
@@ -2892,84 +2996,190 @@ pub(crate) mod tests {
         assert_eq!(got.results[0].url, "https://docs.test/a");
         assert_eq!(got.results[0].snippet.as_deref(), Some("First"));
         assert_eq!((got.first, got.results_total, got.more), (1, 2, false));
-        assert!(got.markdown().contains("Results 1–2 of 2 from docs"));
+        assert!(got.one_page);
+        assert!(
+            got.markdown()
+                .contains("Results 1–2 of 2 on its first page from docs")
+        );
 
         // Ten per tool page, sliced from the site's page of 48, which loads once.
-        let page: String = (0..48)
-            .map(|i| format!(r#"<li><a href="/r{i}">R{i}</a></li>"#))
-            .collect();
-        let mut w = web(vec![("docs.test", Page::from_html("about:blank", page))]);
+        let items = |page: usize, n: usize| -> String {
+            (0..n)
+                .map(|i| format!(r#"<li><a href="/s{page}-{i}">S{page}-{i}</a></li>"#))
+                .collect()
+        };
+        let mut w = web(vec![(
+            "docs.test",
+            Page::from_html("about:blank", items(1, 48)),
+        )]);
         w.sites = Sites::parse(docs).unwrap();
         let got = w.search_site("docs", "r", 1).await.unwrap();
         assert_eq!((got.results.len(), got.results_total), (10, 48));
-        assert!(got.markdown().contains("Results 1–10 of 48 from docs"));
         let got = w.search_site("docs", "r", 2).await.unwrap();
-        assert_eq!((got.first, got.results[0].title.as_str()), (11, "R10"));
-        assert!(got.markdown().contains("Results 11–20 of 48 from docs"));
-        assert!(got.markdown().contains(
-            "
-11. [R10]"
-        ));
-        let got = w.search_site("docs", "r", 5).await.unwrap();
-        assert_eq!((got.first, got.results.len()), (41, 8));
-        // Without `paging` the site has one page: no more past it, not that page again.
-        let got = w.search_site("docs", "r", 6).await.unwrap();
-        assert!(got.results.is_empty());
-        assert!(got.markdown().starts_with("No more results from docs"));
-        assert!(got.markdown().contains("it lists 48."));
-        assert_eq!(loads(&w).len(), 1);
-
-        // With `paging`, tool page 6 is the first ten of the site's second page.
-        let paged = docs.replace(
-            r#""kind": "site","#,
-            r#""kind": "site", "paging": {"param": "p"},"#,
-        );
-        w.sites = Sites::parse(&paged).unwrap();
-        let got = w.search_site("docs", "r", 6).await.unwrap();
-        assert_eq!((got.first, got.results_total, got.more), (49, 96, true));
+        assert_eq!((got.first, got.results[0].title.as_str()), (11, "S1-10"));
         assert!(
             got.markdown()
-                .contains("Results 49–58 of 96 or more from docs")
+                .contains("Results 11–20 of 48 on its first page from docs")
         );
-        // The first page, still cached, tells the size; only the second loads.
-        assert_eq!(loads(&w).len(), 2);
+        assert!(got.markdown().contains("\n11. [S1-10]"));
+        let got = w.search_site("docs", "r", 5).await.unwrap();
+        assert_eq!((got.first, got.results.len()), (41, 8));
+        // Without `paging`, no more past its first page, not that page again.
+        let got = w.search_site("docs", "r", 6).await.unwrap();
+        assert!(got.results.is_empty());
+        assert!(got.markdown().contains(
+            "No more results from docs (https://docs.test/search?q=r): its first page lists 48, \
+             and ssoxy can't turn its pages."
+        ));
+        assert_eq!(loads(&w).len(), 1);
 
-        // A shorter later page still says more may follow; an empty one ends the results.
-        let items = |n: usize| -> String {
-            (0..n)
-                .map(|i| format!(r#"<li><a href="/r{i}">R{i}</a></li>"#))
-                .collect()
+        // With `paging`, the tool pages follow the site's pages as each turns out: 48, a larger
+        // 60, then 30 and 20, then none.
+        let page = |n: usize| -> &'static str {
+            Box::leak(format!("https://docs.test/search?q=r&p={n}").into_boxed_str())
         };
         let mut w = web(vec![
-            ("docs.test", Page::from_html("about:blank", items(48))),
-            (
-                "https://docs.test/search?q=r&p=2",
-                Page::from_html("about:blank", items(45)),
-            ),
-            (
-                "https://docs.test/search?q=r&p=3",
-                Page::from_html("about:blank", ""),
-            ),
+            ("docs.test", Page::from_html("about:blank", items(1, 48))),
+            (page(2), Page::from_html("about:blank", items(2, 60))),
+            (page(3), Page::from_html("about:blank", items(3, 30))),
+            (page(4), Page::from_html("about:blank", items(4, 20))),
+            (page(5), Page::from_html("about:blank", "")),
         ]);
         let paged = docs.replace(
             r#""kind": "site","#,
             r#""kind": "site", "paging": {"param": "p", "first": 1, "step": 1},"#,
         );
         w.sites = Sites::parse(&paged).unwrap();
-        let got = w.search_site("docs", "r", 1).await.unwrap();
-        assert_eq!((got.results_total, got.more), (48, true));
-        let got = w.search_site("docs", "r", 10).await.unwrap();
-        assert_eq!((got.first, got.results.len(), got.more), (89, 5, true));
-        assert!(got.markdown().contains("Results 89–93 of 93 or more"));
-        let got = w.search_site("docs", "r", 11).await.unwrap();
-        assert!(!got.more && got.results.is_empty() && got.content.is_none());
-        assert!(got.markdown().starts_with("No more results from docs"));
+        let read = async |n| {
+            let got = w.search_site("docs", "r", n).await.unwrap();
+            let titles: Vec<String> = got.results.iter().map(|h| h.title.clone()).collect();
+            (got, titles)
+        };
+        let (got, _) = read(1).await;
+        assert_eq!(
+            (got.results_total, got.more, got.one_page),
+            (48, true, false)
+        );
+        assert!(
+            got.markdown()
+                .contains("Results 1–10 of 48 or more from docs")
+        );
+        let (got, titles) = read(6).await;
+        assert_eq!((got.first, got.results_total), (49, 108));
+        assert_eq!(titles[0], "S2-0");
+        // The larger page's last ten, which page 1's size would have skipped.
+        let (got, titles) = read(11).await;
+        assert_eq!((got.first, titles.first().unwrap().as_str()), (99, "S2-50"));
+        assert_eq!(titles.last().unwrap(), "S2-59");
+        let (got, titles) = read(12).await;
+        assert_eq!(
+            (got.first, got.results_total, titles[0].as_str()),
+            (109, 138, "S3-0")
+        );
+        // Shorter pages leave no empty tool page between them.
+        let (got, titles) = read(16).await;
+        assert_eq!(
+            (got.first, got.results.len(), titles[0].as_str()),
+            (149, 10, "S4-10")
+        );
+        assert!(
+            got.markdown()
+                .contains("Results 149–158 of 158 or more from docs")
+        );
+        let (got, _) = read(17).await;
+        assert!(!got.more && got.results.is_empty());
+        assert!(got.markdown().contains(
+            "No more results from docs (https://docs.test/search?q=r&p=5): it lists 158."
+        ));
+        // Each site page loaded once, the empty one included.
+        assert_eq!(loads(&w).len(), 5);
+
+        // A later page needs the ones before it; a call loads at most WALK of them anew.
+        let mut w = web(vec![(
+            "docs.test",
+            Page::from_html("about:blank", items(1, 10)),
+        )]);
+        w.sites = Sites::parse(&paged).unwrap();
+        let e = format!("{:#}", w.search_site("docs", "r", 7).await.err().unwrap());
+        assert!(e.contains("ask for page 6 first"), "{e}");
+        assert_eq!(w.search_site("docs", "r", 6).await.unwrap().first, 51);
+        assert_eq!(w.search_site("docs", "r", 7).await.unwrap().first, 61);
 
         // A site page with nothing on it says so.
         let mut w = web(vec![("docs.test", Page::from_html("about:blank", ""))]);
         w.sites = Sites::parse(docs).unwrap();
         let got = w.search_site("docs", "r", 1).await.unwrap();
         assert!(got.markdown().starts_with("No results from docs"));
+    }
+
+    #[tokio::test]
+    async fn search_site_numbers_products_apart_from_results() {
+        let listed: Vec<String> = (0..30)
+            .map(|i| format!(r#"{{"name": "Entry {i}", "url": "https://mix.test/e{i}"}}"#))
+            .collect();
+        let products: String = (0..12)
+            .map(|i| {
+                format!(
+                    r#"<script type="application/ld+json">{{"@type": "Product", "name": "Product {i}",
+                      "url": "https://mix.test/p{i}", "offers": {{"price": "{i}"}}}}</script>"#
+                )
+            })
+            .collect();
+        let mix = Page {
+            linked: Some(
+                r#"<OpenSearchDescription><Url type="text/html"
+                   template="https://mix.test/s?q={searchTerms}"/></OpenSearchDescription>"#
+                    .into(),
+            ),
+            ..Page::from_html(
+                "https://mix.test/",
+                format!(
+                    r#"<link rel="search" type="application/opensearchdescription+xml" href="/os.xml">
+                    <script type="application/ld+json">{{"@type": "ItemList",
+                    "itemListElement": [{}]}}</script>{products}"#,
+                    listed.join(",")
+                ),
+            )
+        };
+        let w = web(vec![("mix.test", mix)]);
+        let got = w.search_site("mix.test", "q", 2).await.unwrap();
+        assert_eq!(
+            (got.first, got.products_first, got.products.len()),
+            (11, 11, 2)
+        );
+        assert!(
+            got.markdown()
+                .contains("Products 11–12 of 12 on its first page:")
+        );
+        let got = w.search_site("mix.test", "q", 3).await.unwrap();
+        assert_eq!((got.first, got.products.len()), (21, 0));
+        let got = w.search_site("mix.test", "q", 4).await.unwrap();
+        assert!(got.markdown().starts_with("No more results from mix.test"));
+    }
+
+    #[tokio::test]
+    async fn search_site_turns_the_pages_of_a_site_that_shows_only_text() {
+        let text = Page {
+            linked: Some(
+                r#"<OpenSearchDescription><Url type="text/html"
+                   template="https://text.test/s?q={searchTerms}&amp;p={startPage}"/>
+                   </OpenSearchDescription>"#
+                    .into(),
+            ),
+            ..Page::from_html(
+                "https://text.test/",
+                r#"<link rel="search" type="application/opensearchdescription+xml" href="/os.xml">
+                <main><p>Some found text.</p></main>"#,
+            )
+        };
+        let w = web(vec![("text.test", text)]);
+        let got = w.search_site("text.test", "q", 1).await.unwrap();
+        assert!(got.more && got.content.is_some());
+        let loaded = loads(&w).len();
+        let got = w.search_site("text.test", "q", 2).await.unwrap();
+        assert!(got.content.is_some());
+        // Its second page, not the first again from the cache.
+        assert_eq!(loads(&w).len(), loaded + 1);
     }
 
     #[tokio::test]
@@ -2986,8 +3196,13 @@ pub(crate) mod tests {
             w.search("a", Some("docs"), 1).await.unwrap().results.len(),
             1
         );
-        let e = format!("{:#}", w.search("a", Some("docs"), 2).await.err().unwrap());
-        assert!(e.contains("docs: no more results"), "{e}");
+        let got = w.search("a", Some("docs"), 2).await.unwrap();
+        assert!(got.one_page && got.results.is_empty());
+        assert_eq!(
+            got.markdown(),
+            "No more results from docs (https://docs.test/search?q=a): ssoxy can't turn its \
+             results pages."
+        );
     }
 
     #[test]
