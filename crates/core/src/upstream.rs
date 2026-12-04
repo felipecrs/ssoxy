@@ -130,8 +130,8 @@ pub struct CookieReplayUpstream {
     source: Arc<dyn CookieSource>,
     /// Single-flight gate for [`refresh`](Self::refresh): the time and outcome of the last one.
     last_refresh: Arc<tokio::sync::Mutex<Option<(Instant, Refresh)>>>,
-    /// The cookies the source gave last. A read after the user signed in must find others.
-    seen: Arc<Mutex<Vec<Cookie>>>,
+    /// What the source gave last.
+    seen: Arc<Mutex<Seen>>,
     /// Where the sign-in lock is: `--state-dir`, or the cache dir.
     state_dir: Option<PathBuf>,
     /// `--quiet`: a read that works prints nothing.
@@ -156,7 +156,10 @@ impl CookieReplayUpstream {
         Ok(Self {
             target,
             target_origin,
-            seen: Arc::new(Mutex::new(seed.clone())),
+            seen: Arc::new(Mutex::new(Seen {
+                cookies: seed.clone(),
+                failure: None,
+            })),
             jar: Arc::new(Mutex::new(Jar::new(seed))),
             client,
             source,
@@ -347,6 +350,15 @@ pub(crate) fn streamed(resp: reqwest::Response) -> UpstreamResponse {
     }
 }
 
+/// What a [`CookieSource`] gave last.
+struct Seen {
+    /// The cookies of the last read that worked. A read after the user signed in must find others.
+    cookies: Vec<Cookie>,
+    /// Why the reads since then failed, printed once: a client that retries, or `serve`'s sign-in
+    /// page, reads every few seconds.
+    failure: Option<String>,
+}
+
 /// Reads the session from `source` again and reseeds `jar` with it. `seen` holds what the source
 /// gave last; with `new_only`, getting the same again counts as logged out. `quiet` says nothing
 /// when it works.
@@ -354,7 +366,7 @@ async fn read_session(
     source: Arc<dyn CookieSource>,
     target: Url,
     jar: &Mutex<Jar>,
-    seen: &Mutex<Vec<Cookie>>,
+    seen: &Mutex<Seen>,
     new_only: bool,
     origin: &str,
     quiet: bool,
@@ -362,11 +374,12 @@ async fn read_session(
     match tokio::task::spawn_blocking(move || source.load(&target)).await {
         Ok(Ok(found)) => {
             let mut seen = seen.lock().unwrap();
-            if new_only && found.cookies == *seen {
+            seen.failure = None;
+            if new_only && found.cookies == seen.cookies {
                 eprintln!("ssoxy: the browser still holds the session for {origin} that expired");
                 return Refresh::LoggedOut;
             }
-            seen.clone_from(&found.cookies);
+            seen.cookies.clone_from(&found.cookies);
             drop(seen);
             let n = found.cookies.len();
             jar.lock().unwrap().reseed(found.cookies);
@@ -379,7 +392,13 @@ async fn read_session(
             Refresh::Renewed
         }
         Ok(Err(e)) => {
-            eprintln!("ssoxy: could not re-read the session for {origin}: {e:#}");
+            let why = format!("could not re-read the session for {origin}: {e:#}");
+            let mut seen = seen.lock().unwrap();
+            if seen.failure.as_ref() != Some(&why) {
+                eprintln!("ssoxy: {why}");
+                seen.failure = Some(why);
+            }
+            drop(seen);
             if e.is::<NoCookies>() {
                 Refresh::LoggedOut
             } else if e.is::<Declined>() {
@@ -417,6 +436,9 @@ mod tests {
         let logged_out = upstream(|| NoCookies("log in".into()).into()).unwrap();
         forget_startup(&logged_out).await;
         assert_eq!(logged_out.refresh(Instant::now()).await, Refresh::LoggedOut);
+        // Kept, so the same failure on the next read is not printed again.
+        let failure = logged_out.seen.lock().unwrap().failure.clone();
+        assert!(failure.is_some_and(|f| f.ends_with(": log in")));
     }
 
     #[tokio::test]

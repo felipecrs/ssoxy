@@ -261,6 +261,10 @@ pub(crate) fn open_default(url: &Url) -> std::io::Result<()> {
     open::that_detached(url.as_str())
 }
 
+/// Whether process `pid` runs as this process's user, in any session.
+#[cfg(windows)]
+pub(crate) use shell::same_user;
+
 /// Starting a program through Explorer.
 #[cfg(windows)]
 mod shell {
@@ -359,6 +363,18 @@ mod shell {
             };
             let process = Owned::new(process);
             identity(*process).is_some_and(|it| identity(GetCurrentProcess()) == Some(it))
+        }
+    }
+
+    pub(crate) fn same_user(pid: u32) -> bool {
+        // SAFETY: Owned closes the handle.
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let process = Owned::new(process);
+            let user = |p| identity(p).map(|(sid, _)| sid);
+            user(*process).is_some_and(|it| user(GetCurrentProcess()) == Some(it))
         }
     }
 

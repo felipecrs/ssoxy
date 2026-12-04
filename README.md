@@ -246,6 +246,31 @@ that asks the host something during a call (sampling, elicitation, its roots) ne
 there, so the call fails after the browser's 5 minute limit. See
 [ADR 0010](docs/adr/0010-remote-mcp-servers.md).
 
+### Remote MCP servers over HTTP
+
+`serve` hands a host the same remote server as a URL on `127.0.0.1`, so the host's own sign-in
+replaces ssoxy's dialogs and notifications:
+
+```sh
+ssoxy-cookies serve https://app.example.org/mcp --port 8931 --browser chrome
+```
+
+Add `http://127.0.0.1:8931/mcp` to the host as a Streamable HTTP server, for example with
+`claude mcp add --transport http app http://127.0.0.1:8931/mcp`. While you're signed out, the host
+shows the server as needing authentication. Its sign-in opens ssoxy's page, which opens the site's
+login in the browser ssoxy reads, waits until ssoxy finds your session, and asks you to let the host
+in. When the session ends at the site, the host asks you to sign in again. `serve` runs until you
+stop it, and only programs running as you can connect to it ([SECURITY.md](SECURITY.md#serve)),
+so run the host on the same side of WSL as `serve`: ssoxy refuses a connection from the other side.
+Hosts stay signed in when `serve` restarts. MCPProxy can connect to `serve`
+([docs/mcpproxy.md](docs/mcpproxy.md#a-remote-server-over-http)), and will start it too once
+[smart-mcp-proxy/mcpproxy-go#2136](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136) is
+released.
+<!-- TODO: say "MCPProxy can start `serve` for you" once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 is merged and released, and name that version. -->
+
+`ssoxy-cookies` and `ssoxy-devtools` have `serve`. See
+[ADR 0014](docs/adr/0014-serve-over-http.md).
+
 ### Dialogs
 
 ssoxy asks in a native dialog before it does something on your screen, and guides you when you must

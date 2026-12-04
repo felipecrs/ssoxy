@@ -55,6 +55,8 @@ serde_ignored = "0.1.14"
 schemars = { version = "1.2.3", optional = true }
 # Reads Grafana's gzipped 401, which says whether its session token wants rotating.
 flate2 = "1.1.11"
+# SHA-256 for PKCE's S256 in `serve` (src/serve.rs); already in every binary through rustls.
+ring = { version = "0.17.14", default-features = false }
 
 # Desktop notifications (src/notify.rs). WinRT toasts on Windows, with the app identity registered in
 # HKCU; org.freedesktop.Notifications over D-Bus on Linux and the BSDs, through zbus with its tokio
@@ -63,9 +65,10 @@ flate2 = "1.1.11"
 # Win32 features also give the child a kill-on-close job object (src/run.rs), find Program Files
 # and start the browser through Explorer (src/browser.rs), show the dialogs in src/ask.rs
 # through Common Controls 6's TaskDialogIndirect, loaded at run time, and tell a pipe on stdin
-# (src/rewrite/relay.rs).
+# (src/rewrite/relay.rs). `serve` finds the process behind a loopback connection in the TCP table
+# (src/serve/peer.rs).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.101.0", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101.0", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.101.0"
 
 # The macOS system proxy settings (src/sysproxy.rs), read as reqwest's `system-proxy` reads them.

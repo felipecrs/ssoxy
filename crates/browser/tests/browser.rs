@@ -409,3 +409,56 @@ fn policy_disallowing_remote_debugging_stops_the_backend() {
 fn policy_disallowing_devtools_stops_the_backend() {
     assert_policy_refuses("DeveloperToolsAvailability");
 }
+
+/// `serve`'s sign-in page in a real browser, signed in: Allow sends the host its code. The form's
+/// POST must carry the page's own Origin, which Chromium sends as `null` from a page with
+/// `Referrer-Policy: no-referrer`.
+#[test]
+#[ignore = "needs a real browser; set SSOXY_REQUIRE_BROWSER (CI runs it)"]
+fn serve_s_allow_button_sends_the_host_its_code() {
+    let Some(exe) = browser() else { return };
+    let up = common::start();
+    let (redirect, arrived) = common::redirect_listener();
+    let state = tempfile::tempdir().unwrap();
+    let sign_in = common::serve_sign_in_page(&up.origin(), state.path(), &redirect);
+    let base = sign_in.split("/authorize").next().unwrap().to_owned();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (_browser, mut session) = debuggable_browser(&exe, dir.path(), &sign_in);
+    let port: u16 = std::fs::read_to_string(dir.path().join("DevToolsActivePort"))
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let page = pages_on(&mut session, &base)
+        .pop()
+        .expect("the sign-in page");
+    let mut page =
+        cdp::Session::connect(port, &format!("/devtools/page/{page}"), cdp::ANSWER).unwrap();
+    let eval = |page: &mut cdp::Session, js: &str| {
+        let r = page.call("Runtime.evaluate", json!({ "expression": js }), cdp::ANSWER);
+        r.unwrap()["result"]["value"].clone()
+    };
+    // The page shows Allow once its check finds the session.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while eval(&mut page, r#"document.getElementById("in").hidden"#) != json!(false) {
+        assert!(Instant::now() < deadline, "the page never showed Allow");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    eval(
+        &mut page,
+        r#"document.querySelector("button[value=allow]").click()"#,
+    );
+    let line = arrived
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|_| {
+            let body = eval(&mut page, "document.body.innerText");
+            panic!("Allow never reached the host; the page says: {body}")
+        });
+    assert!(
+        line.starts_with("GET /callback?code=") && line.contains("state=st-1"),
+        "{line}"
+    );
+}

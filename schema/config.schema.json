@@ -5,7 +5,7 @@
   "definitions": {
     "Site": {
       "additionalProperties": false,
-      "description": "A site: what `run`, `mcp`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); a method binary uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike.",
+      "description": "A site: what `run`, `mcp`, `serve`, `cookies` and a shim need for it. Each key is the flag of the same name (`login-url` is `--login-url`); a method binary uses the keys it has flags for and ignores the rest, so one site serves `run` and `mcp` alike.",
       "properties": {
         "allow-anonymous": {
           "description": "Pass on requests that carry no `Authorization`, without your session.",
@@ -123,7 +123,7 @@
           ]
         },
         "port": {
-          "description": "The local port of the proxy `run` starts (default: a free one).",
+          "description": "The local port: of the proxy `run` starts (default: a free one), or of `serve`'s MCP endpoint.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,

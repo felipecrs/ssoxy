@@ -209,6 +209,54 @@ logged in.
 - When several ssoxy servers find the session missing at once, you get one login page and one
   notification.
 
+## A remote server over HTTP
+
+For a [remote MCP server](../README.md#remote-mcp-servers-over-http), you can also run ssoxy with
+`serve` and add it to mcpproxy as an HTTP server. mcpproxy then handles the sign-in itself: a
+signed-out start shows "Sign-in required" instead of failing and retrying.
+
+1. Add the server to `mcp_config.json` with both its `url` and the `command` that serves it, so
+   mcpproxy starts `serve`, waits for the port, connects, and stops `serve` with the server:
+
+   ```json
+   {
+     "mcpServers": [
+       {
+         "name": "app",
+         "protocol": "http",
+         "url": "http://127.0.0.1:8931/mcp",
+         "command": "ssoxy-cookies",
+         "args": ["serve", "https://app.example.org/mcp", "--port", "8931", "--browser", "chrome"],
+         "isolation": { "mode": "none" },
+         "enabled": true
+       }
+     ]
+   }
+   ```
+
+   The port in `url` and in `--port` must match. [Finding the command](#finding-the-command) and
+   [Environment](#environment) apply as for a stdio server, and `isolation` keeps `serve` out of
+   Docker, where it can't read your browser.
+
+   <!-- TODO: drop this note once https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136 is merged and released, and name that version. -->
+   No mcpproxy release starts a `command` for an HTTP `url` yet
+   ([smart-mcp-proxy/mcpproxy-go#2136](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2136)).
+   Until then, leave `command`, `args` and `isolation` out, and start `serve` yourself, in a
+   terminal or as a program that starts when you sign in:
+
+   ```sh
+   ssoxy-cookies serve https://app.example.org/mcp --port 8931 --browser chrome
+   ```
+
+2. While you're signed out, mcpproxy shows the server as "Sign-in required". Sign in from the tray,
+   the Web UI or `mcpproxy auth login --server=app`. The page that opens takes you through logging
+   in to the site and then asks you to let mcpproxy in.
+
+When the session ends at the site, the next call fails with an authentication error and the server
+shows "Sign-in required" again. `serve` keeps the tokens it gave mcpproxy, so restarting `serve` or
+mcpproxy, or editing the server's entry, doesn't sign you out. Tested with private mcpproxy builds of
+that pull request and of v0.74.0-dev against a test server, not a real site.
+
 ## Troubleshooting
 
 `mcpproxy upstream list` shows each server's state. `mcpproxy upstream logs grafana` shows the
@@ -226,6 +274,7 @@ that explains it, such as `command not found`, so read the log too.
 | `Failed to resolve secret reference` (in mcpproxy's own log, `main.log`) | A variable named in the server's `env` isn't set where mcpproxy runs. Remove it from `env`. |
 | `could not reach the ssoxy browser extension` | Start the browser that has the extension, then retry. |
 | `ssoxy: the session for … expired; log in at …` | Log in at that address in the browser ssoxy reads, then wait about 30 seconds with `ssoxy-cookies`. |
+| `ssoxy: port 8931 on 127.0.0.1 is in use` | Another program, maybe another `serve`, has that port. Stop it, or pick another port in both `url` and `--port`. |
 
 Restart a server from the tray or the Web UI, or with `mcpproxy upstream restart grafana`. mcpproxy
 gives a server 30 seconds to start, which `init_timeout` in the server's entry can raise, and a tool
