@@ -88,7 +88,8 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
             .map_or(OPEN, |(s, _)| s.as_str());
         if let Some(item) = item(fields, state)
             // The same thing shows in several rows of some pages (Luna's "top" and "all").
-            && !items.iter().any(|i| i.id == item.id)
+            // By the id the page gave, not the one shown: two cut alike are still two.
+            && !items.iter().any(|i| i.fields.get("id") == item.fields.get("id"))
         {
             items.push(item);
         }
@@ -153,12 +154,16 @@ pub fn from_json(list: &JsonList, body: &Value, now: Timestamp) -> Listed {
 /// The most items a list read returns. The built-in lists hold up to 11 (Luna's).
 pub const MAX_ITEMS: usize = 50;
 
+/// The most of an item's id or link the agent reads: real links run past 200 characters
+/// (Luna's reach 222), and the query can be what tells items apart.
+const LINK_SHOWN: usize = 500;
+
 fn item(fields: BTreeMap<String, String>, state: &str) -> Option<Item> {
     // One short line each: they reach the confirmation, the agent, the log and notifications.
     let shown = |k: &str, max| fields.get(k).map(|v| guard::quote(v, max));
-    let id = shown("id", 200)?;
+    let id = shown("id", LINK_SHOWN)?;
     // The id is often the url: saying it twice costs the agent tokens.
-    let url = shown("url", 200).filter(|u| *u != id);
+    let url = shown("url", LINK_SHOWN).filter(|u| *u != id);
     Some(Item {
         title: shown("title", 120)?,
         until: shown("until", 60),
@@ -283,9 +288,9 @@ mod tests {
             .collect();
         let i = item(fields, OPEN).unwrap();
         let caps = [
-            (i.id, 200),
+            (i.id, LINK_SHOWN),
             (i.title, 120),
-            (i.url.unwrap(), 200),
+            (i.url.unwrap(), LINK_SHOWN),
             (i.until.unwrap(), 60),
             (i.notes.unwrap(), 400),
         ];

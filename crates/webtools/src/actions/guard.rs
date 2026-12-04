@@ -132,13 +132,20 @@ pub fn quote(text: &str, max: usize) -> String {
 /// The most of a URL a message shows: a page can push a path up to Chrome's 2 MB limit.
 const URL_SHOWN: usize = 200;
 
-/// A URL without its query and fragment, which carry tokens that mean nothing to the user, and
-/// cut at [`URL_SHOWN`] characters, so ssoxy's own words around it still fit an outcome.
+/// A URL without its query and fragment, which carry tokens that mean nothing to the user. Its
+/// origin stays whole, as a cut there could hide the real domain (DNS keeps a host within 253
+/// characters); the path is cut so the whole fits [`URL_SHOWN`], or to "/…" after a long host.
 pub fn short(url: &Url) -> String {
-    let mut u = url.clone();
-    u.set_query(None);
-    u.set_fragment(None);
-    quote(u.as_str(), URL_SHOWN)
+    let origin = url.origin();
+    if !origin.is_tuple() {
+        let mut u = url.clone();
+        u.set_query(None);
+        u.set_fragment(None);
+        return quote(u.as_str(), URL_SHOWN);
+    }
+    let origin = origin.ascii_serialization();
+    let room = URL_SHOWN.saturating_sub(origin.len()).max(2);
+    format!("{origin}{}", quote(url.path(), room))
 }
 
 /// A captcha or bot check on the page: the challenge's frame or widget, not a script that a site
@@ -422,6 +429,50 @@ mod tests {
         let m = Halt::SignIn.message("Shop", &url);
         assert!(m.chars().count() < 600, "{}", m.len());
         assert!(m.ends_with("then run the action again."), "{m}");
+    }
+
+    /// A long host that starts like a store's: the cut falls in the path, never the host.
+    #[test]
+    fn a_long_host_shows_whole() {
+        let label = "a".repeat(60);
+        let host = format!("www.magazineluiza.com.br.{label}.{label}.{label}.evil.example");
+        let url = Url::parse(&format!("https://{host}/{}?t=1", "p".repeat(5000))).unwrap();
+        let at = short(&url);
+        assert!(at.starts_with(&format!("https://{host}/")), "{at}");
+        assert!(at.ends_with('…'), "{at}");
+        assert!(
+            Halt::Offsite
+                .message("Shop", &url)
+                .contains(".evil.example/")
+        );
+
+        // The longest host DNS allows, and the longest name and recipe words: every message
+        // keeps ssoxy's own words whole within an outcome's cap.
+        let host = format!(
+            "{}.{}.test",
+            "b".repeat(62),
+            vec!["b".repeat(61); 3].join(".")
+        );
+        assert_eq!(host.len(), 253);
+        let url = Url::parse(&format!("https://{host}/{}", "p".repeat(5000))).unwrap();
+        let site = "S".repeat(64);
+        let long = "W".repeat(300);
+        for halt in [
+            Halt::Challenge,
+            Halt::SignIn,
+            Halt::Payment(long.clone()),
+            Halt::Offsite,
+            Halt::Wall(long.clone()),
+            Halt::Covered(long.clone()),
+        ] {
+            let m = halt.message(&site, &url);
+            assert!(m.contains(&host), "{m}");
+            assert!(
+                m.chars().count() <= crate::actions::run::SAID,
+                "{} {m}",
+                m.len()
+            );
+        }
     }
 
     /// What a page puts in a stop's message: a purchase button's text, a `zero` total, the id

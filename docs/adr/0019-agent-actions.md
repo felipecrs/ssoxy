@@ -107,7 +107,10 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   ssoxy refuses a file that breaks this. Text read from a page (an item's id, title, URL, end
   date and notes) is made one line the same way before anyone sees it: line breaks, control
   characters and blank-drawing ones become spaces and the other hidden ones go, so a title
-  can't add a line that reads like ssoxy's own.
+  can't add a line that reads like ssoxy's own. Each field is cut with "…" (an id or a link at
+  500 characters, a title at 120) and a list keeps 50 items; picking by an id that two items
+  show alike runs nothing. A message names a page by its whole origin and a cut path, never
+  its query, so a long host can't push its real domain out of view.
 - **`list` is optional.** With one, the action runs on the items the list finds: a page (CSS
   fields) or a public JSON endpoint (JSON pointers, with `when` conditions such as "the price is
   0 and the end date is in the future"). Each item has an id, a title, a URL (left out when it is

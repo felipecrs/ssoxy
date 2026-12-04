@@ -297,12 +297,15 @@ impl<B: Acts> Web<B> {
                         results.get_mut(i).map(|r| &mut r.outcome)
                     {
                         match why {
-                            // The cap `run` keeps, on the two together.
+                            // The cap `run` keeps, on the two together. The latest word stays
+                            // whole, as it can name where the tab went; the first gives way.
                             Some(why) => {
-                                *said = guard::quote(
-                                    &format!("{said} {why}"),
-                                    crate::actions::run::SAID,
-                                );
+                                let why = guard::quote(&why, crate::actions::run::SAID);
+                                let room = crate::actions::run::SAID - why.chars().count();
+                                *said = match room {
+                                    0..=2 => why,
+                                    _ => format!("{} {why}", guard::quote(said, room - 1)),
+                                };
                             }
                             None => ssoxy_core::notify::tell("needs you", said),
                         }
@@ -646,10 +649,17 @@ fn pick(listed: Vec<Item>, ids: &[String]) -> Result<Vec<Item>> {
     }
     unique(ids)
         .iter()
-        .map(|id| match listed.iter().find(|i| &i.id == id) {
-            Some(i) if i.is_open() => Ok(i.clone()),
-            Some(i) => bail!("`{id}` ({}) is {}, not open", i.title, i.state),
-            None => bail!("`{id}` is not in the list now: call list_actions again"),
+        .map(|id| {
+            let mut named = listed.iter().filter(|i| &i.id == id);
+            match (named.next(), named.next()) {
+                // Two ids cut alike: running either could be the wrong one.
+                (Some(_), Some(_)) => {
+                    bail!("`{id}` names more than one item in the list, so nothing was run")
+                }
+                (Some(i), None) if i.is_open() => Ok(i.clone()),
+                (Some(i), None) => bail!("`{id}` ({}) is {}, not open", i.title, i.state),
+                (None, _) => bail!("`{id}` is not in the list now: call list_actions again"),
+            }
         })
         .collect()
 }
@@ -1375,12 +1385,16 @@ pub(crate) mod tests {
         assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
     }
 
-    /// The user signs in, then the page pushes a 100,000-character path off the origins: the
-    /// item's answer stays within an outcome's cap, with ssoxy's words in it whole.
+    /// The user signs in, then the page moves off the origins to a long host that starts like a
+    /// store's, with a 100,000-character path: the item's answer stays within an outcome's cap,
+    /// with ssoxy's words and the real domain in it whole.
     #[tokio::test(start_paused = true)]
     async fn a_long_address_after_a_wait_stays_short() {
+        let label = "a".repeat(60);
+        let host = format!("www.magazineluiza.com.br.{label}.{label}.{label}.evil.example");
         let far: &'static str =
-            Box::leak(format!("https://other.test/{}", "a".repeat(100_000)).into_boxed_str());
+            Box::leak(format!("https://{host}/{}", "a".repeat(100_000)).into_boxed_str());
+        let moved = format!("The tab moved to https://{host}/…, so ssoxy left it to you");
         let b = SignsIn {
             wanders: Some(far),
             ..SignsIn::default()
@@ -1393,14 +1407,15 @@ pub(crate) mod tests {
                     "{}",
                     why.len()
                 );
-                assert!(why.contains("left it to you and did nothing more"), "{why}");
+                assert!(why.contains(&moved), "{why}");
+                assert!(why.ends_with("did nothing more."), "{why}");
                 assert!(url.chars().count() <= 200, "{}", url.len());
             }
             other => panic!("{other:?}"),
         }
 
         // A recipe's `needs_you` at its longest, and the same wander: together they pass the
-        // cap, and are held to it.
+        // cap, and the first gives way, so where the tab went shows whole.
         let why = format!("{}.", "W".repeat(299));
         let sites = Sites::parse(&format!(
             r##"{{"sites": [{{"id": "shop", "name": "Shop", "actions": {{"save": {{
@@ -1417,12 +1432,32 @@ pub(crate) mod tests {
         };
         match save(b, sites).await.0 {
             Outcome::NeedsYou { why: said, .. } => {
-                assert!(said.starts_with(&why), "{said}");
+                assert!(said.starts_with(&why[..200]), "{said}");
+                assert!(said.contains(&moved), "{said}");
+                assert!(said.ends_with("did nothing more."), "{said}");
                 let n = said.chars().count();
                 assert!(n <= crate::actions::run::SAID, "{n}");
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Two items whose ids show alike: picking by that id runs neither.
+    #[test]
+    fn an_id_two_items_share_runs_nothing() {
+        let item = |n: &str| Item {
+            id: "https://shop.test/g…".into(),
+            title: n.into(),
+            url: None,
+            until: None,
+            notes: None,
+            state: crate::actions::list::OPEN.into(),
+            fields: BTreeMap::from([("id".into(), format!("https://shop.test/g{n}"))]),
+        };
+        let listed = vec![item("1"), item("2")];
+        let err = pick(listed.clone(), &["https://shop.test/g…".into()]).unwrap_err();
+        assert!(err.to_string().contains("more than one item"), "{err}");
+        assert_eq!(pick(listed, &[]).unwrap().len(), 2);
     }
 
     /// A look that only a captcha's script marks, off the action's origins: never read there.

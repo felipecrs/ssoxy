@@ -209,6 +209,26 @@ fn a_list_read_has_a_cap() {
         .collect();
     let got = listed(&shop.actions["claim"], "https://shop.test/", &html);
     assert_eq!(got.items.len(), list::MAX_ITEMS);
+
+    // Two links that differ only past the cut: both stay, though they show alike.
+    let long = "g".repeat(600);
+    let html = format!("<li><a href='/{long}1'>A</a></li><li><a href='/{long}2'>B</a></li>");
+    let got = listed(&shop.actions["claim"], "https://shop.test/", &html);
+    assert_eq!(got.items.len(), 2);
+    assert_eq!(got.items[0].id, got.items[1].id);
+}
+
+/// Luna's longest link, at 222 characters, reaches the agent whole.
+#[test]
+fn a_real_link_is_not_cut() {
+    let got = listed(
+        &claim("luna"),
+        "https://luna.amazon.com/claims/home",
+        &fixture("luna.html"),
+    );
+    let longest = got.items.iter().map(|i| i.id.chars().count()).max();
+    assert_eq!(longest, Some(222));
+    assert!(got.items.iter().all(|i| !i.id.ends_with('…')));
 }
 
 #[test]
