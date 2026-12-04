@@ -53,28 +53,14 @@ pub struct Style<'a> {
     pub units: Option<&'a BTreeMap<String, u64>>,
 }
 
-/// An amount of money as a page shows it: `R$ 1.274,15`, `R$200,8`, `US $12.34`, `€ 9,99`.
-/// Returns the amount and its ISO currency code: the site's, else the one the text names
-/// unambiguously (`$` alone could be any dollar or peso, so it names none).
+/// An amount of money as a page shows it: `R$ 1.274,15`, `R$200,8`, `US $12.34`, `€ 9,99`,
+/// `1 099,00 €`. Returns the amount and its ISO currency code: the site's, else the one the sign
+/// of that amount names (`$` alone could be any dollar or peso, so it names none).
 pub fn money(s: &str, how: Style) -> Option<(f64, Option<String>)> {
     let s = squash(s);
-    let named = if s.contains("R$") {
-        Some("BRL")
-    } else if s.contains("US$") || s.contains("US $") {
-        Some("USD")
-    } else if s.contains('€') {
-        Some("EUR")
-    } else if s.contains('£') {
-        Some("GBP")
-    } else {
-        None
-    };
+    let (start, named) = amount(&s, how.currency)?;
     let currency = how.currency.or(named).map(str::to_owned);
-    let start = amount(&s, how.currency)?;
-    let num: String = s[start..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
-        .collect();
+    let num = s[start..start + number_len(&s[start..])].replace(' ', "");
     let num = num.trim_end_matches(['.', ',']);
     let decimal = how.decimal.or_else(|| {
         let last = num.rfind(['.', ','])?;
@@ -94,36 +80,87 @@ pub fn money(s: &str, how: Style) -> Option<(f64, Option<String>)> {
     plain.parse().ok().map(|v| (v, currency))
 }
 
-/// Where the amount in `s` starts: at the number right after the first currency sign or `code`
-/// that has one (`R$ 206,99`), or right before it when the text writes the sign after its
-/// amounts (`9,99 € statt 12,99 €`), else at the first digit. A product label such as
-/// `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price.
-fn amount(s: &str, code: Option<&str>) -> Option<usize> {
-    let mut signs: Vec<(usize, usize)> = ["R$", "US$", "US $", "€", "£", "$"]
-        .into_iter()
-        .chain(code)
-        .flat_map(|m| s.match_indices(m).map(|(i, m)| (i, m.len())))
+/// Currency signs, longest first where one holds another, and the ISO code each names.
+const SIGNS: [(&str, Option<&str>); 6] = [
+    ("R$", Some("BRL")),
+    ("US$", Some("USD")),
+    ("US $", Some("USD")),
+    ("€", Some("EUR")),
+    ("£", Some("GBP")),
+    ("$", None),
+];
+
+/// Whether `s` starts with a group of three digits that ends there: `099` in `099,00`.
+fn group(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3
+        && b[..3].iter().all(u8::is_ascii_digit)
+        && !b.get(3).is_some_and(u8::is_ascii_digit)
+}
+
+/// How long the number at the start of `s` is: digits, `.` and `,`, and a space before a group
+/// of three digits (`1 099,00`, after [`squash`] made a no-break space one).
+fn number_len(s: &str) -> usize {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'0'..=b'9' | b'.' | b',' => i += 1,
+            b' ' if i > 0 && b[i - 1].is_ascii_digit() && group(&s[i + 1..]) => i += 1,
+            _ => break,
+        }
+    }
+    i
+}
+
+/// Where the number that ends at `end` of `s` starts.
+fn number_start(s: &str, end: usize) -> usize {
+    let b = s.as_bytes();
+    let mut i = end;
+    while i > 0 {
+        match b[i - 1] {
+            b'0'..=b'9' | b'.' | b',' => i -= 1,
+            b' ' if i > 1 && b[i - 2].is_ascii_digit() && group(&s[i..]) => i -= 1,
+            _ => break,
+        }
+    }
+    i + s[i..end].len() - s[i..end].trim_start_matches(['.', ',']).len()
+}
+
+/// Where the amount in `s` starts, and the currency its sign names. Each sign, first to last,
+/// takes the number right after it (`R$ 206,99`), unless that number is written before a sign
+/// of its own (`12,99 € 9,99 €`), and else the number right before it (`9,99 € statt`). A
+/// product label such as `Air Fryer 3,6L. R$ 206,99` holds other numbers before the price.
+/// Without a sign, the first number; with signs but no number at any (a label cut short), none.
+fn amount<'a>(s: &str, code: Option<&'a str>) -> Option<(usize, Option<&'a str>)> {
+    let mut found: Vec<(usize, usize, Option<&str>)> = (SIGNS.into_iter())
+        .chain(code.map(|c| (c, Some(c))))
+        .flat_map(|(m, iso)| s.match_indices(m).map(move |(i, _)| (i, i + m.len(), iso)))
         .collect();
-    signs.sort_unstable();
+    found.sort_by_key(|&(i, end, _)| (i, std::cmp::Reverse(end)));
+    // `$` inside `R$` is not a sign of its own.
+    let mut signs: Vec<(usize, usize, Option<&str>)> = Vec::new();
+    for f in found {
+        if signs.last().is_none_or(|l| f.0 >= l.1) {
+            signs.push(f);
+        }
+    }
     let digit = |c: char| c.is_ascii_digit();
-    let after = |(i, len): (usize, usize)| {
-        let after = s[i + len..].trim_start();
-        after.starts_with(digit).then(|| s.len() - after.len())
-    };
-    let before = |(i, _): (usize, usize)| {
+    if signs.is_empty() {
+        return Some((s.find(digit)?, None));
+    }
+    signs.iter().find_map(|&(i, end, iso)| {
+        let after = s[end..].trim_start();
+        let at = s.len() - after.len();
+        if after.starts_with(digit) {
+            let next = s.len() - after[number_len(after)..].trim_start().len();
+            if !signs.iter().any(|&(j, ..)| j == next) {
+                return Some((at, iso));
+            }
+        }
         let before = s[..i].trim_end();
-        let num = |c: char| digit(c) || c == '.' || c == ',';
-        before
-            .ends_with(digit)
-            .then(|| before.trim_end_matches(num).len())
-    };
-    // Suffix style: some sign follows a number and has none after it.
-    let suffix = signs
-        .iter()
-        .any(|&m| before(m).is_some() && after(m).is_none());
-    (signs.into_iter())
-        .find_map(|m| if suffix { before(m) } else { after(m) })
-        .or_else(|| s.find(digit))
+        (before.ends_with(digit)).then(|| (number_start(s, before.len()), iso))
+    })
 }
 
 /// A count as stores write it: `5.546`, `(123)`, and with the site's `units`, `40K+`, `5,9 mil`
@@ -202,6 +239,26 @@ mod tests {
         assert_eq!(m("9,99 € 12,99 €"), eur(9.99));
         assert_eq!(m("9,99 € statt 12,99 €"), eur(9.99));
         assert_eq!(m("Kit 2 R$ 9,99"), brl(9.99));
+        assert_eq!(m("€ 9,99 statt 12,99 €"), eur(9.99));
+        // The same shape as `9,99 € 12,99 €`: the first amount, as a site's `matches` may not want.
+        assert_eq!(m("UVP 12,99 € 9,99 €"), eur(12.99));
+        assert_eq!(m("$19.99 Save 5$"), Some((19.99, None)));
+        // A label cut just after its sign has no price, not the capacity in its name.
+        assert_eq!(m("Fritadeira Air Fryer Mondial 3,6L. R$"), None);
+        // Thousands grouped by a space, a no-break space or a narrow one.
+        for space in [" ", "\u{a0}", "\u{202f}"] {
+            assert_eq!(
+                money(&format!("1{space}099,00 €"), Style::default()),
+                eur(1099.0)
+            );
+            assert_eq!(
+                money(&format!("€ 12{space}345{space}678,50"), Style::default()),
+                eur(12_345_678.5)
+            );
+        }
+        assert_eq!(m("Kit 2 99,00 €"), eur(99.0));
+        // The currency is the sign of the amount read, not the first in the text.
+        assert_eq!(m("US$ 10 (R$ 50)"), Some((10.0, Some("USD".into()))));
         assert_eq!(m("1,274.50"), Some((1274.5, None)));
         // The site's own currency and separator.
         let ars = Style {
