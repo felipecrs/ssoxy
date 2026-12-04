@@ -7,8 +7,8 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | Tool | What it does |
 |------|--------------|
 | `search` | Google, Bing or DuckDuckGo results: title, URL, snippet. Without `engine`, the first engine that answers. |
-| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (10,000 by default; `start_index` reads on). Products described on the page (schema.org) come with it. |
-| `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. |
+| `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org), with their total when there are more. |
+| `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. |
 | `search_products` | Mercado Livre, Amazon Brazil, AliExpress and Google Shopping side by side, five per store: title, price, store, URL, rating, reviews. `detail: full` adds seller, units sold, shipping and installments. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 | `list_actions`, `run_action` | Act for you on a site, such as claiming a free game, once you confirm it: see [Act for the user](#act-for-the-user). |
@@ -49,10 +49,34 @@ There are two, and by default (`--devtools auto`) ssoxy picks one per site:
 
 A site marked `"browser": "user"` (Google, DuckDuckGo, Google Shopping) always loads in your
 browser. Any other site loads in ssoxy's profile first; if that one gets a captcha or a sign-in
-page, the same page loads in your browser, and ssoxy remembers it (in `webtools/browsers.json`
-under ssoxy's data folder) so the next request goes straight there. When your browser isn't
-reachable, the error says how to turn remote debugging on, and searches leave out the sites that
-need it unless the agent names them.
+page, or fails, the same page loads in your browser, and ssoxy remembers it (in
+`webtools/browsers.json` under ssoxy's data folder) so the next request goes straight there. If
+such a site then fails in your browser or is turned away there, ssoxy's profile gets a try too.
+
+Only the sites in the catalog load with your session, in your browser or with your cookies copied
+into ssoxy's profile. Any other page loads only in ssoxy's profile, so a page an agent picks can't
+read what you see signed in. To let more hosts use your session, list them in ssoxy's config file:
+
+```jsonc
+{
+  "webtools": {
+    // Hosts besides the catalog's that may load with your session: exact, *.example.org, or *.
+    "allow": ["intranet.example.org", "*.example.com"],
+    // The language ssoxy's own browser asks sites for. Default: the system's.
+    "lang": "pt-BR"
+  }
+}
+```
+
+When your browser isn't reachable, or you closed or denied its Allow dialog, ssoxy doesn't ask
+again for ten minutes: one dialog at a time, and every tool call waiting on it shares your answer.
+The error says how to turn remote debugging on. Searches leave out the engines and stores that
+need your browser unless the agent names them, and list each one left out under `skipped` with
+the reason.
+
+When another ssoxy-webtools, or `ssoxy-webtools login`, already has ssoxy's profile open, ssoxy
+starts its browser on a temporary profile for this run, deletes it on exit, and
+says so once in a tool answer.
 
 `--devtools dedicated` uses only ssoxy's profile and `--devtools running` only your browser.
 
@@ -79,10 +103,20 @@ sign in. A product search reports each store's outcome on its own, so one store'
 hide the others' products.
 
 When the page needs you (a captcha, a sign-in or a consent page), ssoxy also tells you once per
-site: a line on stderr and a desktop notification (`--notify never` turns those off). When the
-page showed in your own browser, and your MCP host can open links for you (URL elicitation), the
-host asks you to open it; answer it there and accept, and the tool tries again. Elsewhere,
-`--show-challenges` opens it in a tab of your browser instead. Nothing opens otherwise.
+site: a line on stderr and a desktop notification (`--notify never` turns those off).
+
+When that page showed in your own browser and your MCP host can ask you questions (form
+elicitation), the tool call waits for you, in this order:
+
+1. ssoxy keeps the tab open and brings it to the front.
+2. Your MCP host asks you to answer the page in that tab. Decline, and the tool call ends there.
+3. ssoxy checks the same tab every two seconds, without reloading it, for up to five minutes.
+4. Once the page is past the check, ssoxy reads it there and the tool answers as usual.
+
+After five minutes the answer says the page wasn't answered and not to retry right away.
+Cancelling the tool call closes the tab. From the shell, or with a host that can't ask,
+`--show-challenges` does the same without the question. Otherwise nothing comes to the front and
+the tab closes.
 
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.
@@ -115,8 +149,9 @@ reads the page again, and you confirm the run yourself, seeing every value the a
    `"client_features": ["elicitation"]`, or run the action from a terminal.
 
 The agent can't confirm for you. ssoxy stops before paying, at a captcha, at a sign-in page and
-at any password, code, PIN or card field, and hands that page to you as it does for
-[a site that says no](#when-a-site-says-no). Actions run in your own browser, where you are
+at any password, code, PIN or card field, and hands that page to you. When it's a captcha or
+a sign-in in your own browser, it waits for you there as for [a site that says
+no](#when-a-site-says-no), then carries on with the items you confirmed. Actions run in your own browser, where you are
 signed in, when it is reachable, else in ssoxy's profile; `--devtools` and the site's `browser`
 key override that. Each item ssoxy acts on goes to
 `webtools/actions.jsonl` under ssoxy's data folder.
@@ -190,6 +225,7 @@ A site file looks like this:
 | `fields` | How to read each field of a result (below). |
 | `page` | Fields of the whole page, such as the store a cashback page is about. |
 | `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |
+| `currency`, `decimal` | For a `shop`: its prices' currency (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
 | `default` | `false` to search it only when named. |
 | `actions` | What ssoxy can do for you on the site (above). A site can have only `actions`, without `kind`, `url` and `items`. The format is in [ADR 0019](adr/0019-agent-actions.md#recipes-are-data-in-the-site-catalog); the built-in ones are examples. |
 
@@ -211,11 +247,32 @@ value wins.
 | `template` | Build the value: `{@attr}` an attribute, `{query}` the query, `{selector}` that element's text. |
 | `path` | A path into a JSON item. |
 | `words`, `leaves` | Join separate elements' text with spaces; only elements with no children. |
-| `unwrap`, `resolve`, `strip_query` | For URLs: take a redirect's target from its query, ask the site where its redirect leads, drop a tracking query. |
+| `unwrap` | For URLs: the query parameter (or a list of them, tried in order) that holds a redirect's target, such as `"u"` in `/l?u=https%3A%2F%2F...`. |
+| `strip_query` | For URLs: drop the query, such as tracking parameters. |
 
-ssoxy checks the file when it starts: an unknown key, a bad selector, a bad regular expression or
-a state path that isn't a plain path is an error that names the site. A state path is only ever a
-path, never code run in the page.
+ssoxy checks the file when it starts: an unknown key, a bad selector (also inside a template's
+braces), a bad regular expression or a state path that isn't a plain path is an error that names
+the site. A state path is only ever a path, never code run in the page.
+
+### Pages that need you
+
+How ssoxy tells a captcha, a sign-in or a consent page from results is data too:
+[challenges.jsonc](../crates/webtools/sites/challenges.jsonc) holds the marks every site shares,
+and a site's file can add its own next to its `sites`:
+
+```jsonc
+{
+  "sites": [ /* ... */ ],
+  "challenges": {
+    "captcha": { "paths": ["/sorry/"], "html": ["my-captcha-widget"] },
+    "signin": { "paths": ["account-verification"] }
+  }
+}
+```
+
+Each of `captcha`, `signin` and `consent` takes `hosts` (the host starts with one), `paths` (the
+path contains one), `html` (the page's HTML contains one) and `titles` (its title, in lowercase,
+contains one).
 
 With no definition at all, `search_site` still works on any site that publishes an OpenSearch
 description (its home page links one), and `fetch` reads schema.org products from any page.

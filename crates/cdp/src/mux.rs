@@ -2,14 +2,14 @@
 //! its id, so concurrent callers (one per tab) share one connection. Over a running browser's
 //! WebSocket, where every connection costs the user an "Allow remote debugging?" click, or over
 //! the private pipe of a browser ssoxy starts. Events are dropped: callers poll the page instead.
-use crate::{ConnectError, Stop, UPDATER_OFF, pass_pipes};
+use crate::{ConnectError, Stop, start};
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -39,6 +39,8 @@ pub struct Mux {
     next_id: AtomicU64,
     /// Set once the connection ends, so later calls fail at once.
     closed: Arc<AtomicBool>,
+    /// Set when the browser said a policy disallows remote debugging.
+    blocked: Arc<AtomicBool>,
     /// The browser ssoxy started, killed on drop if [`Mux::close`] did not end it.
     child: Option<Mutex<Child>>,
 }
@@ -86,42 +88,33 @@ impl Mux {
     /// Starts `exe` on the profile `dir` with the DevTools pipe as its only debugging channel: no
     /// port, so no other local process can reach a browser that holds the user's sessions.
     pub fn launch(exe: &Path, dir: &Path, extra: &[&str]) -> Result<Mux> {
-        let (child_in, mut our_out) = std::io::pipe()?;
-        let (our_in, child_out) = std::io::pipe()?;
-        let mut cmd = Command::new(exe);
-        cmd.arg(format!("--user-data-dir={}", dir.display()))
-            .args([
-                "--remote-debugging-pipe",
-                "--no-first-run",
-                "--no-default-browser-check",
-                UPDATER_OFF,
-            ])
-            .args(extra)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        pass_pipes(&mut cmd, &child_in, &child_out)?;
-        let child = cmd
-            .spawn()
-            .with_context(|| format!("starting {}", exe.display()))?;
-        drop((child_in, child_out));
-
+        let blocked = Arc::new(AtomicBool::new(false));
+        let pending: Pending = Arc::default();
+        let closed: Arc<AtomicBool> = Arc::default();
+        let (p, c, b) = (pending.clone(), closed.clone(), blocked.clone());
+        let started = start(exe, dir, extra, move || {
+            b.store(true, Ordering::Relaxed);
+            end(&p, &c);
+        })?;
+        let mut to = started.to;
         let (out, mut queue) = mpsc::unbounded_channel::<String>();
         std::thread::spawn(move || {
             while let Some(m) = queue.blocking_recv() {
-                if our_out
+                if to
                     .write_all(m.as_bytes())
-                    .and_then(|_| our_out.write_all(b"\0"))
+                    .and_then(|_| to.write_all(b"\0"))
                     .is_err()
                 {
                     return;
                 }
             }
         });
-        let mux = Mux::new(out, Some(Mutex::new(child)));
+        let mut mux = Mux::new(out, Some(Mutex::new(started.child)));
+        (mux.pending, mux.closed, mux.blocked) = (pending, closed, blocked);
         let (pending, closed) = (mux.pending.clone(), mux.closed.clone());
+        let from = started.from;
         std::thread::spawn(move || {
-            let mut r = BufReader::new(our_in);
+            let mut r = BufReader::new(from);
             let mut msg = Vec::new();
             while r.read_until(0, &mut msg).is_ok_and(|n| n > 0) && msg.pop() == Some(0) {
                 dispatch(&pending, &String::from_utf8_lossy(&msg));
@@ -138,8 +131,22 @@ impl Mux {
             pending: Arc::default(),
             next_id: AtomicU64::new(0),
             closed: Arc::default(),
+            blocked: Arc::default(),
             child,
         }
+    }
+
+    /// Why calls fail once the connection ended.
+    fn stop(&self) -> Stop {
+        match self.blocked.load(Ordering::Relaxed) {
+            true => Stop::PolicyBlocked,
+            false => Stop::Closed,
+        }
+    }
+
+    /// The exit code of a browser ssoxy started, once it has exited.
+    pub fn exit_code(&self) -> Option<i32> {
+        lock(self.child.as_ref()?).try_wait().ok().flatten()?.code()
     }
 
     /// Whether the connection has ended: the browser quit or closed it.
@@ -162,7 +169,7 @@ impl Mux {
             // the clear and waits out its whole timeout.
             let mut pending = lock(&self.pending);
             if self.is_closed() {
-                return Err(Stop::Closed.into());
+                return Err(self.stop().into());
             }
             pending.insert(id, tx);
         }
@@ -172,11 +179,11 @@ impl Mux {
         }
         if self.out.send(msg.to_string()).is_err() {
             lock(&self.pending).remove(&id);
-            return Err(Stop::Closed.into());
+            return Err(self.stop().into());
         }
         let mut reply = match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(v)) => v,
-            Ok(Err(_)) => return Err(Stop::Closed.into()),
+            Ok(Err(_)) => return Err(self.stop().into()),
             Err(_) => {
                 lock(&self.pending).remove(&id);
                 return Err(Stop::TimedOut.into());
@@ -192,14 +199,13 @@ impl Mux {
         Ok(reply["result"].take())
     }
 
-    /// Asks a browser ssoxy started to quit, so it saves its profile, and waits for it; a browser
-    /// ssoxy only connected to stays open.
-    pub async fn close(&self) {
+    /// Asks a browser ssoxy started to quit, so it saves its profile (cookies included), and
+    /// waits up to `within` for it; a browser ssoxy only connected to stays open. Dropping the
+    /// `Mux` kills one still running.
+    pub async fn close(&self, within: Duration) {
         let Some(child) = &self.child else { return };
-        let _ = self
-            .call("Browser.close", json!({}), None, Duration::from_secs(5))
-            .await;
-        for _ in 0..150 {
+        let _ = self.call("Browser.close", json!({}), None, within).await;
+        for _ in 0..within.as_millis() / 100 {
             if !matches!(lock(child).try_wait(), Ok(None)) {
                 return;
             }

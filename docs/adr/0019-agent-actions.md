@@ -135,10 +135,14 @@ There is no page-wide "a password field means sign-in" check. Méliuz keeps a hi
 with a password field on every page, signed in or not, so that check would stop every run. The
 `fill` check covers what it was for: ssoxy never types into such a field.
 
-ssoxy never solves, fills or works around any of them. The user gets the page through a URL
-elicitation where the host supports one (MCP 2025-11-25), as #89 does for challenges. Otherwise
-the result says which page to open in their browser. Once the user has dealt with it, the agent
-runs the action again.
+ssoxy never solves, fills or works around any of them. When the run is in the user's own
+browser and the page is one they can answer there (a captcha, a sign-in, or a `needs_you` page
+the recipe names), ssoxy waits for them in that tab, as ssoxy-webtools does for any page that
+needs them: it brings the tab to the front, asks through the host's form (or opens it with
+`--show-challenges`), and looks at the tab until the guard no longer stops there. Then it runs
+that item and the ones after it once more; the user confirmed them already. A payment page, a
+secret field or a page off the action's origins is never waited for. Otherwise the result says
+which page to open, and the agent runs the action again once the user has dealt with it.
 
 ### Each action is confirmed by the user, not the agent
 

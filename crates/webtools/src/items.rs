@@ -110,8 +110,8 @@ pub fn hits(items: Vec<Item>) -> Vec<Hit> {
     out
 }
 
-/// Products with a title and a URL, each URL once.
-pub fn products(items: Vec<Item>, store: &str) -> Vec<Product> {
+/// Products with a title and a URL, each URL once, priced as `how` says the store writes money.
+pub fn products(items: Vec<Item>, store: &str, how: dom::Money) -> Vec<Product> {
     let mut out: Vec<Product> = Vec::new();
     for mut i in items {
         let (Some(title), Some(url)) = (i.remove("title"), i.remove("url")) else {
@@ -120,16 +120,16 @@ pub fn products(items: Vec<Item>, store: &str) -> Vec<Product> {
         if out.iter().any(|p| p.url == url) {
             continue;
         }
-        let price = i.get("price").and_then(|t| dom::money(t));
+        let price = i.get("price").and_then(|t| dom::money(t, how));
         out.push(Product {
             title,
-            price: price.map(|p| p.0),
+            price: price.as_ref().map(|p| p.0),
             currency: i
                 .remove("currency")
-                .or_else(|| price.and_then(|p| p.1).map(str::to_owned)),
+                .or_else(|| price.as_ref().and_then(|p| p.1.clone())),
             original_price: i
                 .get("original_price")
-                .and_then(|t| dom::money(t))
+                .and_then(|t| dom::money(t, how))
                 .map(|p| p.0),
             store: store.to_owned(),
             seller: i.remove("seller"),
@@ -201,7 +201,9 @@ mod tests {
     }
 
     fn shop(id: &str, fixture: &str, url: &str, query: &str) -> Vec<Product> {
-        products(read(Kind::Shop, id, fixture, url, query).0, id)
+        let sites = Sites::built_in().unwrap();
+        let how = sites.get(Kind::Shop, id).unwrap().money();
+        products(read(Kind::Shop, id, fixture, url, query).0, id, how)
     }
 
     #[test]
@@ -401,7 +403,7 @@ mod tests {
             "aggregateRating": {"ratingValue": 4.5, "reviewCount": 120}}</script>"#;
         let page = Page::from_html("https://s.example/?q=kettle", html);
         let (items, _) = sites.get(Kind::Shop, "s").unwrap().read(&page, "kettle");
-        let p = &products(items, "s")[0];
+        let p = &products(items, "s", Default::default())[0];
         assert_eq!(p.title, "Kettle");
         assert_eq!(p.url, "https://s.example/p/kettle");
         assert_eq!(p.price, Some(99.9));

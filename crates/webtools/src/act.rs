@@ -25,6 +25,9 @@ pub trait Acts: Browse {
     fn tab(&self, via: Via) -> impl Future<Output = Result<Self::Tab>> + Send;
     /// Closes `tab` and every tab it followed.
     fn close_tab(&self, tab: Self::Tab) -> impl Future<Output = ()> + Send;
+    /// Leaves the page `tab` shows open for the user, as a held tab for [`Browse::front`] and
+    /// [`Browse::peek`]; `None` when it isn't in the user's browser.
+    fn hold(&self, tab: &Self::Tab) -> Option<u64>;
 }
 
 impl Acts for Browser {
@@ -44,6 +47,10 @@ impl Acts for Browser {
                 .call("Target.closeTarget", params, None, COMMAND)
                 .await;
         }
+    }
+
+    fn hold(&self, tab: &CdpTab) -> Option<u64> {
+        (tab.via == Via::User).then(|| self.hold_tab(tab.page()))
     }
 }
 
@@ -76,10 +83,9 @@ enum FrameAt {
 
 impl CdpTab {
     async fn open(mux: Arc<Mux>, via: Via, permit: OwnedSemaphorePermit) -> Result<CdpTab> {
-        let (target, session) = {
-            let t = Tab::open(&mux, via).await?;
-            (t.target.clone(), t.session.clone())
-        };
+        let Tab {
+            target, session, ..
+        } = Tab::open(mux.clone(), via).await?;
         Ok(CdpTab {
             mux,
             via,
@@ -92,9 +98,9 @@ impl CdpTab {
     }
 
     /// The page's own tab, for [`Tab`]'s calls.
-    fn page(&self) -> Tab<'_> {
+    fn page(&self) -> Tab {
         Tab {
-            mux: &self.mux,
+            mux: self.mux.clone(),
             target: self.target.clone(),
             session: self.session.clone(),
         }
@@ -182,7 +188,7 @@ impl ssoxy_actions::run::Tab for CdpTab {
             via: self.via,
             ..Load::default()
         };
-        self.page().load(url, load).await.map(|_| ())
+        self.page().load(url, &load).await.map(|_| ())
     }
 
     async fn enter_frame(&mut self, css: &str) -> Result<()> {
@@ -428,6 +434,6 @@ mod tests {
                 )
                 .await;
         }
-        mux.close().await;
+        mux.close(Duration::from_secs(5)).await;
     }
 }

@@ -17,6 +17,9 @@ pub struct Page {
     pub state: Option<serde_json::Value>,
     /// The text of [`Load::linked`](crate::browser::Load)'s target, when the page fetched it.
     pub linked: Option<String>,
+    /// The tab, left open in the user's browser because the page needs them: see
+    /// [`Browse::front`](crate::browser::Browse::front).
+    pub held: Option<u64>,
 }
 
 impl Page {
@@ -30,6 +33,7 @@ impl Page {
             html: html.into(),
             state: None,
             linked: None,
+            held: None,
         }
     }
 
@@ -102,6 +106,28 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 impl Refusal {
+    /// The site that refused, as messages name it.
+    pub fn site(&self) -> &str {
+        match self {
+            Refusal::Challenge { site, .. }
+            | Refusal::Consent { site, .. }
+            | Refusal::RateLimited { site }
+            | Refusal::Denied { site, .. }
+            | Refusal::SignIn { site, .. } => site,
+        }
+    }
+
+    /// What the site showed, for the user: "a captcha".
+    pub fn what(&self) -> &'static str {
+        match self {
+            Refusal::Challenge { .. } => "a captcha or bot check",
+            Refusal::Consent { .. } => "a cookie-consent page",
+            Refusal::SignIn { .. } => "a sign-in page",
+            Refusal::RateLimited { .. } => "a rate limit",
+            Refusal::Denied { .. } => "a refusal",
+        }
+    }
+
     /// The page the user can answer themselves: a captcha, a sign-in or a consent page.
     pub fn page(&self) -> Option<Url> {
         match self {
@@ -118,79 +144,132 @@ fn short(url: &str) -> &str {
     url.split_once('?').map_or(url, |(u, _)| u)
 }
 
-/// Marks of a bot check in a page's HTML: Google, reCAPTCHA, hCaptcha, Cloudflare, Akamai,
-/// AliExpress (Alibaba's "baxia" slider), Amazon, Mercado Livre and DuckDuckGo.
-const CHALLENGE_HTML: &[&str] = &[
-    "g-recaptcha",
-    "h-captcha",
-    "cf-turnstile",
-    "challenges.cloudflare.com",
-    "cf-chl-",
-    "_px-captcha",
-    "baxia-dialog",
-    "x5secdata",
-    "nc_1_n1z",
-    "/errors/validateCaptcha",
-    "captcha-delivery.com",
-    "anomaly.js",
-    "id=\"challenge-form\"",
-];
+/// How pages that need the user look: hosts, paths, HTML and titles that mark a captcha, a
+/// sign-in or a consent page. Data, from the catalog's `challenges` (docs/webtools.md): a shared
+/// list in `challenges.jsonc`, and each site file's own.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Marks {
+    #[serde(default)]
+    pub captcha: Mark,
+    #[serde(default)]
+    pub signin: Mark,
+    #[serde(default)]
+    pub consent: Mark,
+}
 
-/// Paths sites send a suspected bot to.
-const CHALLENGE_PATH: &[&str] = &["/sorry/", "/captcha", "punish", "/challenge"];
+/// One kind of page, by any of: the start of its host, a piece of its path (lowercase), of its
+/// HTML, or of its title (lowercase).
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mark {
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub html: Vec<String>,
+    #[serde(default)]
+    pub titles: Vec<String>,
+}
 
-/// Paths of sign-in pages a site sends a visitor it does not know to. Mercado Livre sends every
-/// browser without its session cookie to `account-verification`.
-const SIGNIN_PATH: &[&str] = &["account-verification", "/login", "/signin"];
+impl Mark {
+    fn host(&self, page: &Page) -> bool {
+        self.hosts
+            .iter()
+            .any(|h| page.host().starts_with(h.as_str()))
+    }
 
-/// Turns a page that is not the content asked for into the [`Refusal`] that says so. `site` names
-/// the site in messages; `has_content` tells a page that merely mentions a captcha (an article
-/// about them, a search result) from one that is nothing else.
-pub fn check(page: &Page, has_content: bool) -> Result<(), Refusal> {
-    let site = page.host().trim_start_matches("www.").to_owned();
-    let url = page.url.to_string();
-    let host = page.host();
-    if host.starts_with("consent.") {
-        return Err(Refusal::Consent { site, url });
+    fn path(&self, path: &str) -> bool {
+        self.paths.iter().any(|p| path.contains(p.as_str()))
     }
-    if host.starts_with("accounts.") || host.starts_with("login.") || host.starts_with("signin.") {
-        return Err(Refusal::SignIn { site, url });
+
+    fn body(&self, page: &Page, title: &str) -> bool {
+        self.html.iter().any(|m| page.html.contains(m.as_str()))
+            || self.titles.iter().any(|t| title.contains(t.as_str()))
     }
-    if has_content {
-        return Ok(());
+
+    fn add(&mut self, other: Mark) {
+        for (mine, theirs) in [
+            (&mut self.hosts, other.hosts),
+            (&mut self.paths, other.paths),
+            (&mut self.html, other.html),
+            (&mut self.titles, other.titles),
+        ] {
+            for m in theirs {
+                if !mine.contains(&m) {
+                    mine.push(m);
+                }
+            }
+        }
     }
-    let path = page.url.path().to_ascii_lowercase();
-    if SIGNIN_PATH.iter().any(|p| path.contains(p)) {
-        return Err(Refusal::SignIn { site, url });
+}
+
+impl Marks {
+    /// Adds another file's marks to these.
+    pub fn add(&mut self, other: Marks) {
+        self.captcha.add(other.captcha);
+        self.signin.add(other.signin);
+        self.consent.add(other.consent);
     }
-    if CHALLENGE_PATH.iter().any(|p| path.contains(p)) {
-        return Err(Refusal::Challenge { site, url });
+
+    /// The paths that mark a page that will never show the content: no need to wait for it.
+    pub fn stops(&self) -> Vec<String> {
+        [&self.captcha.paths, &self.signin.paths]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
     }
-    if page.status == 429 {
-        return Err(Refusal::RateLimited { site });
+
+    /// Whether `page` is one the user can answer in their browser: a captcha, a sign-in or a
+    /// consent page.
+    pub fn needs_user(&self, page: &Page) -> bool {
+        self.check(page, false)
+            .err()
+            .is_some_and(|e| e.page().is_some())
     }
-    let title = page.title.to_ascii_lowercase();
-    if CHALLENGE_HTML.iter().any(|m| page.html.contains(m))
-        || [
-            "just a moment",
-            "attention required",
-            "access denied",
-            "robot check",
-            // Fastly's bot check, on PyPI among others.
-            "client challenge",
-        ]
-        .iter()
-        .any(|t| title.contains(t))
-    {
-        return Err(Refusal::Challenge { site, url });
+
+    /// Turns a page that is not the content asked for into the [`Refusal`] that says so.
+    /// `has_content` tells a page that merely mentions a captcha (an article about them, a
+    /// search result) from one that is nothing else.
+    pub fn check(&self, page: &Page, has_content: bool) -> Result<(), Refusal> {
+        let site = page.host().trim_start_matches("www.").to_owned();
+        let url = page.url.to_string();
+        if self.consent.host(page) {
+            return Err(Refusal::Consent { site, url });
+        }
+        if self.signin.host(page) {
+            return Err(Refusal::SignIn { site, url });
+        }
+        if has_content {
+            return Ok(());
+        }
+        let path = page.url.path().to_ascii_lowercase();
+        let title = page.title.to_lowercase();
+        if self.signin.path(&path) || self.signin.body(page, &title) {
+            return Err(Refusal::SignIn { site, url });
+        }
+        if self.captcha.path(&path) {
+            return Err(Refusal::Challenge { site, url });
+        }
+        if page.status == 429 {
+            return Err(Refusal::RateLimited { site });
+        }
+        if self.captcha.body(page, &title) || self.captcha.host(page) {
+            return Err(Refusal::Challenge { site, url });
+        }
+        if self.consent.path(&path) || self.consent.body(page, &title) {
+            return Err(Refusal::Consent { site, url });
+        }
+        if matches!(page.status, 401 | 403) {
+            return Err(Refusal::Denied {
+                site,
+                status: page.status,
+            });
+        }
+        Ok(())
     }
-    if matches!(page.status, 401 | 403) {
-        return Err(Refusal::Denied {
-            site,
-            status: page.status,
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -199,6 +278,14 @@ mod tests {
 
     fn page(url: &str, html: &str) -> Page {
         Page::from_html(url, html)
+    }
+
+    /// The built-in catalog's marks.
+    fn check(page: &Page, has_content: bool) -> Result<(), Refusal> {
+        crate::sites::Sites::built_in()
+            .unwrap()
+            .marks()
+            .check(page, has_content)
     }
 
     #[test]

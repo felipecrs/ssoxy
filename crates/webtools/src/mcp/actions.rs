@@ -1,9 +1,10 @@
 //! `list_actions` and `run_action` (ADR 0019). `run_action` never runs on the agent's word: the
 //! user confirms each run in a form from the host (elicitation, or `input_required` on MCP
 //! 2026-07-28), else in ssoxy's own dialog, else the tool refuses and says how to confirm.
-use super::{Server, answer, asking};
+use super::{Host, Server, run};
 use crate::act::Acts;
 use crate::tools::actions::{Actions, Ran, ask_in_dialog};
+use crate::tools::{ASK, Ask};
 use rmcp::handler::server::tool::{InputResponses, RequestState};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{
@@ -17,8 +18,8 @@ use serde::Deserialize;
 use serde_json::json;
 use ssoxy_actions::confirm::{self, Plan};
 use ssoxy_actions::log::Confirmed;
-use ssoxy_actions::run::Outcome;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long the user has to answer the confirmation, and the plan stays valid.
@@ -72,15 +73,20 @@ impl<B: Acts + 'static> Server<B> {
     )]
     async fn list_actions(
         &self,
-        peer: Peer<RoleServer>,
+        cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<ListActionsArgs>,
     ) -> Result<Json<Actions>, String> {
         let Some(site) = a.site.as_deref() else {
-            return answer(self.web.catalog(None));
+            return self
+                .web
+                .catalog(None)
+                .map(Json)
+                .map_err(|e| format!("{e:#}"));
         };
-        asking(&peer, || {
-            self.web.list_actions(site, a.action.as_deref(), &a.params)
-        })
+        run(
+            cx,
+            self.web.list_actions(site, a.action.as_deref(), &a.params),
+        )
         .await
     }
 
@@ -89,8 +95,9 @@ impl<B: Acts + 'static> Server<B> {
                        sign-ins. The user is asked first and sees every param as given; nothing \
                        runs unless they say yes, and they may leave items out. ssoxy stops and \
                        hands the page to the user at any payment, captcha, sign-in, password or \
-                       code, and never pays. Returns each item's outcome: `done`, `needs_you` \
-                       (with the page to open) or `failed`.",
+                       code, and never pays; where the user can answer that page in their \
+                       browser, ssoxy may wait for them there. Returns each item's outcome: \
+                       `done`, `needs_you` (with the page) or `failed`.",
         annotations(
             title = "Run an action",
             read_only_hint = false,
@@ -118,7 +125,7 @@ impl<B: Acts + 'static> Server<B> {
             let answered = responses
                 .and_then(|mut r| r.remove(CONFIRM))
                 .and_then(|v| serde_json::from_value::<ElicitResult>(v).ok());
-            return self.answered(plan, answered, host.as_deref()).await;
+            return self.answered(plan, answered, host.as_deref(), None).await;
         }
         let plan = self
             .web
@@ -142,11 +149,12 @@ impl<B: Acts + 'static> Server<B> {
                 .create_elicitation_with_timeout(params, Some(ANSWER_WITHIN))
                 .await
                 .ok();
-            return self.answered(plan, asked, host.as_deref()).await;
+            let peer = Some(ctx.peer.clone());
+            return self.answered(plan, asked, host.as_deref(), peer).await;
         }
         match ask_in_dialog(&plan).await {
             Some(true) => {
-                self.run(&ctx.peer, plan, Confirmed::Dialog, host.as_deref())
+                self.act(plan, Confirmed::Dialog, host.as_deref(), None)
                     .await
             }
             Some(false) => Err(declined()),
@@ -170,6 +178,7 @@ impl<B: Acts + 'static> Server<B> {
         plan: Plan,
         answer: Option<ElicitResult>,
         host: Option<&str>,
+        peer: Option<Peer<RoleServer>>,
     ) -> Result<CallToolResponse, String> {
         let Some(ElicitResult {
             action: ElicitationAction::Accept,
@@ -184,79 +193,26 @@ impl<B: Acts + 'static> Server<B> {
             return Err("The user left every item out: nothing was done.".into());
         }
         let plan = Plan { items, ..plan };
-        // A 2026-07-28 host can't be asked anything more within this call.
-        self.run_without_peer(plan, Confirmed::Form, host).await
+        self.act(plan, Confirmed::Form, host, peer).await
     }
 
-    async fn run_without_peer(
+    /// Runs `plan`. With `peer`, a host that takes form elicitation within this call, ssoxy can
+    /// ask the user there to answer a page that stopped an item (see
+    /// [`Web::wait_for_user`](crate::tools::Web::wait_for_user)). A 2026-07-28 host can't be
+    /// asked anything more within the call.
+    async fn act(
         &self,
         plan: Plan,
         confirmed: Confirmed,
         host: Option<&str>,
+        peer: Option<Peer<RoleServer>>,
     ) -> Result<CallToolResponse, String> {
-        let ran = self
-            .web
-            .act(&plan, &self.acting, confirmed, host)
-            .await
-            .map_err(|e| format!("{e:#}"))?;
-        done(&ran)
-    }
-
-    /// Runs `plan`. When an item needs the user and the host can open a page for them (URL
-    /// elicitation), asks it to, and once they say they dealt with it, runs the items left once
-    /// more: they confirmed those already.
-    async fn run(
-        &self,
-        peer: &Peer<RoleServer>,
-        plan: Plan,
-        confirmed: Confirmed,
-        host: Option<&str>,
-    ) -> Result<CallToolResponse, String> {
-        let first = self
-            .web
-            .act(&plan, &self.acting, confirmed, host)
-            .await
-            .map_err(|e| format!("{e:#}"))?;
-        let Some((why, url)) = first.needs_user() else {
-            return done(&first);
+        let call = self.web.act(&plan, &self.acting, confirmed, host);
+        let ran = match peer {
+            Some(peer) => ASK.scope(Arc::new(Host(peer)) as Arc<dyn Ask>, call).await,
+            None => call.await,
         };
-        let id = format!("ssoxy-action-{}", plan.site);
-        let message = format!("{why} Accept once you have, and ssoxy goes on with the rest.");
-        let asked = peer
-            .elicit_url_with_timeout(message, url, id, Some(ANSWER_WITHIN))
-            .await;
-        if !matches!(asked, Ok(ElicitationAction::Accept)) {
-            return done(&first);
-        }
-        let left: Vec<_> = plan
-            .items
-            .iter()
-            .filter(|i| {
-                !first
-                    .results
-                    .iter()
-                    .any(|r| r.id == i.id && matches!(r.outcome, Outcome::Done { .. }))
-            })
-            .cloned()
-            .collect();
-        let again = Plan {
-            items: left,
-            ..plan
-        };
-        let second = self
-            .web
-            .act(&again, &self.acting, confirmed, host)
-            .await
-            .map_err(|e| format!("{e:#}"))?;
-        // Each item's last outcome.
-        let mut results = first.results;
-        for r in second.results {
-            match results.iter_mut().find(|o| o.id == r.id) {
-                Some(o) => *o = r,
-                None => results.push(r),
-            }
-        }
-        done(&Ran { results, ..second })
+        done(&ran.map_err(|e| format!("{e:#}"))?)
     }
 }
 

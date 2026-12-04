@@ -1,10 +1,13 @@
 // A site definition for ssoxy-webtools: docs/webtools.md#add-a-site has the format.
 {
+  "challenges": { "captcha": { "html": ["/errors/validateCaptcha"] } },
   "sites": [
     {
       "id": "amazon",
       "name": "Amazon.com.br",
       "kind": "shop",
+      "currency": "BRL",
+      "decimal": ",",
       "url": "https://www.amazon.com.br/s?k={query}",
       "wait": "[data-component-type=s-search-result]",
       "items": "[data-component-type=s-search-result]",

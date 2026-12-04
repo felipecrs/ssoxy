@@ -10,15 +10,14 @@ use crate::sites::{Backend, Site};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use ssoxy_actions::confirm::{Plan, Plans};
-use ssoxy_actions::guard::Snapshot;
+use ssoxy_actions::guard::{self, Halt, Snapshot};
 use ssoxy_actions::list::{self, Item, Listed};
 use ssoxy_actions::log::{Confirmed, Log};
 use ssoxy_actions::recipe::{Action, List};
-use ssoxy_actions::run::{Outcome, Pace};
+use ssoxy_actions::run::{Outcome, Pace, Tab};
 use ssoxy_actions::{Acted, Job};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use url::Url;
 
 /// What one process keeps for actions: plans waiting for the user's answer, the click pace per
 /// site, and the audit log.
@@ -84,12 +83,9 @@ pub struct Ran {
 }
 
 impl Ran {
-    /// The first item that needs the user, and the page to open.
-    pub fn needs_user(&self) -> Option<(String, Url)> {
-        self.results.iter().find_map(|r| match &r.outcome {
-            Outcome::NeedsYou { why, url } => Some((why.clone(), Url::parse(url).ok()?)),
-            _ => None,
-        })
+    /// Whether an item needs the user.
+    pub fn needs_user(&self) -> bool {
+        self.results.iter().any(needs_you)
     }
 }
 
@@ -129,7 +125,6 @@ impl<B: Acts> Web<B> {
                             v.items = Some(got.items);
                             v.signed_in = got.signed_in;
                         }
-                        Err(e) if e.is::<super::NeedsUser>() => return Err(e),
                         Err(e) => v.error = Some(format!("{e:#}")),
                     },
                 }
@@ -176,8 +171,10 @@ impl<B: Acts> Web<B> {
         })
     }
 
-    /// Runs a plan the user confirmed, in a tab of the browser its site's actions run in. Tells
-    /// the user, as for a captcha, when an item needs them.
+    /// Runs a plan the user confirmed, in a tab of the browser its site's actions run in. When
+    /// an item stops at a page the user can answer in their own browser (a captcha, a sign-in,
+    /// a page the recipe hands to them), ssoxy waits there for them as for any page (see
+    /// [`Web::wait_for_user`]), then runs that item and the rest once more.
     pub async fn act(
         &self,
         plan: &Plan,
@@ -201,21 +198,75 @@ impl<B: Acts> Web<B> {
             host,
         };
         let mut tab = self.browser.tab(via).await?;
-        let results =
-            ssoxy_actions::act(&job, &plan.items, &mut tab, &acting.pace, &acting.log).await;
+        let pace = &acting.pace;
+        let mut results = ssoxy_actions::act(&job, &plan.items, &mut tab, pace, &acting.log).await;
+        if let Some(i) = results.iter().position(needs_you) {
+            match self.wait_in_tab(&mut tab, s, recipe).await {
+                Ok(held) => {
+                    let again = &plan.items[i..];
+                    let rest = ssoxy_actions::act(&job, again, &mut tab, pace, &acting.log).await;
+                    results.splice(i.., rest);
+                    self.browser.release(held);
+                }
+                Err(why) => {
+                    if let Some(Outcome::NeedsYou { why: said, .. }) =
+                        results.get_mut(i).map(|r| &mut r.outcome)
+                    {
+                        match why {
+                            Some(why) => *said = format!("{said} {why}"),
+                            None => ssoxy_core::notify::tell("needs you", said),
+                        }
+                    }
+                }
+            }
+        }
         self.browser.close_tab(tab).await;
-        let ran = Ran {
+        Ok(Ran {
             site: s.id.clone(),
             action: plan.action.clone(),
             results,
+        })
+    }
+
+    /// Waits in `tab` for the user to answer what stopped it, when it is theirs to answer there:
+    /// a captcha, a sign-in or a page the recipe hands to them, in their own browser. The tab's
+    /// hold, to release once the action is done with it. Why not, as [`Web::wait_for_user`]
+    /// says.
+    async fn wait_in_tab(
+        &self,
+        tab: &mut B::Tab,
+        site: &Site,
+        recipe: &Action,
+    ) -> Result<u64, Option<String>> {
+        let page = tab.read().await.map_err(|e| Some(format!("{e:#}")))?;
+        let name = &site.name;
+        let what = match guard::check(recipe, &page) {
+            Some(Halt::Challenge) => format!("{name} shows a captcha or bot check"),
+            Some(Halt::SignIn) => format!("{name} wants you to sign in"),
+            Some(Halt::Wall(why)) => format!("{name} needs you: {why}"),
+            // Paying, a page off the action's origins, a secret field: never waited for.
+            _ => return Err(None),
         };
-        if let Some((why, url)) = ran.needs_user() {
-            ssoxy_core::notify::tell("needs you", &why);
-            if self.show_challenges && via == Via::User {
-                let _ = self.browser.show(&url).await;
+        // No one to ask: the item stops, and the tab closes with the action.
+        if super::ASK.try_with(|_| ()).is_err() && !self.show_challenges {
+            return Err(None);
+        }
+        let held = self.browser.hold(tab).ok_or(None)?;
+        let still = |p: &Page| {
+            let page = Snapshot {
+                url: p.url.clone(),
+                html: p.html.clone(),
+            };
+            let halt = guard::check(recipe, &page);
+            matches!(halt, Some(Halt::Challenge | Halt::SignIn | Halt::Wall(_)))
+        };
+        match self.wait_for_user(held, &what, still).await {
+            Ok(()) => Ok(held),
+            Err(why) => {
+                self.browser.release(held);
+                Err(why)
             }
         }
-        Ok(ran)
     }
 
     fn action_site(&self, id: &str) -> Result<&Site> {
@@ -251,10 +302,10 @@ impl<B: Acts> Web<B> {
         let url = list::url(list, params)?;
         match list {
             List::Json(j) => {
-                let body = self
-                    .http
+                let body = ssoxy_core::upstream::http_client()
+                    .build()?
                     .get(url.clone())
-                    .header(reqwest::header::ACCEPT, "application/json")
+                    .header("accept", "application/json")
                     .send()
                     .await
                     .and_then(|r| r.error_for_status())
@@ -290,6 +341,10 @@ impl<B: Acts> Web<B> {
             }
         }
     }
+}
+
+fn needs_you(r: &Acted) -> bool {
+    matches!(r.outcome, Outcome::NeedsYou { .. })
 }
 
 fn view(site: &Site, id: &str, a: &Action) -> ActionView {
@@ -376,6 +431,7 @@ pub(crate) mod tests {
     use crate::sites::Sites;
     use ssoxy_core::cookie::Cookie;
     use std::sync::Arc;
+    use url::Url;
 
     /// Serves one saved page for every URL; the user's browser is reachable.
     pub(crate) struct Fake(String);
@@ -387,11 +443,18 @@ pub(crate) mod tests {
         fn unreachable(&self) -> Option<String> {
             None
         }
-        async fn seed(&self, _: Vec<Cookie>) -> Result<()> {
+        async fn seed(&self, _: &str, _: Vec<Cookie>) -> Result<()> {
             Ok(())
         }
-        async fn show(&self, _: &Url) -> Result<()> {
+        async fn front(&self, _: u64) -> Result<()> {
             Ok(())
+        }
+        async fn peek(&self, _: u64, _: Option<Load>) -> Result<Page> {
+            bail!("no held tabs in tests")
+        }
+        fn release(&self, _: u64) {}
+        fn notice(&self) -> Option<String> {
+            None
         }
     }
 
@@ -415,13 +478,23 @@ pub(crate) mod tests {
         }
     }
 
-    impl Acts for Fake {
-        type Tab = NoTab;
-        async fn tab(&self, _: Via) -> Result<NoTab> {
-            Ok(NoTab)
-        }
-        async fn close_tab(&self, _: NoTab) {}
+    /// Neither test browser can act.
+    macro_rules! no_tabs {
+        ($fake:ty) => {
+            impl Acts for $fake {
+                type Tab = NoTab;
+                async fn tab(&self, _: Via) -> Result<NoTab> {
+                    Ok(NoTab)
+                }
+                async fn close_tab(&self, _: NoTab) {}
+                fn hold(&self, _: &NoTab) -> Option<u64> {
+                    None
+                }
+            }
+        };
     }
+    no_tabs!(Fake);
+    no_tabs!(crate::tools::tests::Fake);
 
     pub(crate) fn web(fixture: &str, mode: Mode) -> Web<Fake> {
         let path = format!(
@@ -434,6 +507,7 @@ pub(crate) mod tests {
             mode,
             Sites::built_in().unwrap(),
             Memory::default(),
+            &[],
         )
     }
 
@@ -527,6 +601,137 @@ pub(crate) mod tests {
         assert_eq!(w.action_via(site("epic")), Via::User);
         let w = web("meliuz-amazon.html", Mode::Dedicated);
         assert_eq!(w.action_via(w.action_site("epic").unwrap()), Via::Dedicated);
+    }
+
+    /// The user's browser, where the user signs in once ssoxy asks; its tab's page shows a
+    /// button until clicked, then what the click did.
+    #[derive(Default)]
+    struct SignsIn {
+        signed_in: Arc<std::sync::atomic::AtomicBool>,
+        held: std::sync::Mutex<Vec<String>>,
+    }
+
+    struct SignInTab(Arc<std::sync::atomic::AtomicBool>, bool);
+
+    fn shop_page(signed_in: bool, clicked: bool) -> &'static str {
+        match (signed_in, clicked) {
+            (false, _) => "<a id=login>Sign in</a>",
+            (true, false) => "<button id=go>Go</button>",
+            (true, true) => "<p id=ok>Saved</p>",
+        }
+    }
+
+    impl ssoxy_actions::run::Tab for SignInTab {
+        async fn goto(&mut self, _: &Url) -> Result<()> {
+            Ok(())
+        }
+        async fn enter_frame(&mut self, _: &str) -> Result<()> {
+            bail!("no frames here")
+        }
+        async fn read(&mut self) -> Result<Snapshot> {
+            let html = shop_page(self.0.load(std::sync::atomic::Ordering::SeqCst), self.1);
+            Ok(Snapshot {
+                url: Url::parse("https://shop.test/").unwrap(),
+                html: html.into(),
+            })
+        }
+        async fn click(&mut self, _: &str, _: usize) -> Result<()> {
+            self.1 = true;
+            Ok(())
+        }
+        async fn fill(&mut self, _: &str, _: usize, _: &str) -> Result<()> {
+            bail!("nothing to fill")
+        }
+    }
+
+    impl Browse for SignsIn {
+        async fn open(&self, _: &Url, _: Load) -> Result<Page> {
+            bail!("not used")
+        }
+        fn unreachable(&self) -> Option<String> {
+            None
+        }
+        async fn seed(&self, _: &str, _: Vec<Cookie>) -> Result<()> {
+            Ok(())
+        }
+        async fn front(&self, id: u64) -> Result<()> {
+            self.held.lock().unwrap().push(format!("front {id}"));
+            Ok(())
+        }
+        async fn peek(&self, _: u64, _: Option<Load>) -> Result<Page> {
+            // The user signs in while ssoxy waits.
+            self.signed_in
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(Page::from_html(
+                "https://shop.test/",
+                shop_page(true, false),
+            ))
+        }
+        fn release(&self, id: u64) {
+            self.held.lock().unwrap().push(format!("release {id}"));
+        }
+        fn notice(&self) -> Option<String> {
+            None
+        }
+    }
+
+    impl Acts for SignsIn {
+        type Tab = SignInTab;
+        async fn tab(&self, _: Via) -> Result<SignInTab> {
+            Ok(SignInTab(self.signed_in.clone(), false))
+        }
+        async fn close_tab(&self, _: SignInTab) {}
+        fn hold(&self, _: &SignInTab) -> Option<u64> {
+            Some(7)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_page_waits_for_the_user_in_the_tab_then_the_item_runs() {
+        let sites = Sites::parse(
+            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"save": {
+            "title": "Save", "effect": "Saves.", "origins": ["https://shop.test"],
+            "signed_out": "#login",
+            "steps": [{"goto": "https://shop.test/"}, {"click": "#go"}, {"expect": {"shown": "#ok"}}]
+            }}}]}"##,
+        )
+        .unwrap();
+        let w = Web::new(
+            Arc::new(SignsIn::default()),
+            Mode::Running,
+            sites,
+            Memory::default(),
+            &[],
+        )
+        .showing_challenges(true);
+        let plan = w
+            .plan_action("shop", "save", &BTreeMap::new(), &[])
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let acting = Acting::new(dir.path().join("actions.jsonl"));
+        let ran = w.act(&plan, &acting, Confirmed::Form, None).await.unwrap();
+        assert!(
+            matches!(ran.results[0].outcome, Outcome::Done { .. }),
+            "{:?}",
+            ran.results
+        );
+        assert_eq!(*w.browser.held.lock().unwrap(), ["front 7", "release 7"]);
+        // The stop and the run after it are both in the log.
+        let log = std::fs::read_to_string(dir.path().join("actions.jsonl")).unwrap();
+        assert_eq!(log.lines().count(), 2, "{log}");
+
+        // Without a way to ask the user, it stops and says so, as before.
+        let w = Web::new(
+            Arc::new(SignsIn::default()),
+            Mode::Running,
+            w.sites,
+            Memory::default(),
+            &[],
+        );
+        let ran = w.act(&plan, &acting, Confirmed::Form, None).await.unwrap();
+        assert!(matches!(ran.results[0].outcome, Outcome::NeedsYou { .. }));
+        assert!(w.browser.held.lock().unwrap().is_empty());
     }
 
     #[test]

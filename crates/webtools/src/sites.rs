@@ -6,7 +6,7 @@
 //! search or alone.
 use crate::browser::Load;
 use crate::dom;
-use crate::page::Page;
+use crate::page::{Marks, Page};
 use crate::schema;
 use anyhow::{Context, Result, anyhow, bail};
 use dom_query::{Document, Matcher, NodeRef, Selection};
@@ -19,6 +19,7 @@ use url::Url;
 
 /// The sites ssoxy-webtools ships with, by file name, in the order searches try them.
 pub const BUILT_IN: &[(&str, &str)] = &[
+    ("challenges", include_str!("../sites/challenges.jsonc")),
     ("google", include_str!("../sites/google.jsonc")),
     ("bing", include_str!("../sites/bing.jsonc")),
     ("duckduckgo", include_str!("../sites/duckduckgo.jsonc")),
@@ -106,6 +107,12 @@ pub struct Site {
     /// Searched when the agent names no site of this kind.
     #[serde(default = "yes")]
     pub default: bool,
+    /// The ISO code of the site's prices, such as `BRL`.
+    #[serde(default)]
+    pub currency: Option<String>,
+    /// The separator before the decimals in its prices, `,` or `.`.
+    #[serde(default)]
+    pub decimal: Option<char>,
     /// What an agent can do on the site for the user, each confirmed by them (ADR 0019).
     #[serde(default)]
     pub actions: ssoxy_actions::recipe::Actions,
@@ -213,16 +220,26 @@ pub struct Rule {
     /// A path into a JSON item: `offers.price`, `images[0]`. A step into an array takes its
     /// first element.
     path: Option<String>,
-    /// URLs: the link goes through a redirect that carries its target in a query parameter
-    /// (plain or base64url): use the target.
-    #[serde(default)]
-    unwrap: bool,
-    /// URLs: the link is the site's own redirect: ask it where it leads, over plain HTTP.
-    #[serde(default)]
-    resolve: bool,
+    /// URLs: the link is the site's own redirect, which carries its target in this query
+    /// parameter (or the first of these that has one), plain or in base64url: use the target.
+    #[serde(default, deserialize_with = "one_or_many")]
+    unwrap: Vec<String>,
     /// URLs: drop the query, which only tracks the click.
     #[serde(default)]
     strip_query: bool,
+}
+
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Names {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Names::deserialize(d)? {
+        Names::One(n) => vec![n],
+        Names::Many(all) => all,
+    })
 }
 
 fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Error> {
@@ -233,15 +250,18 @@ fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Err
 /// A result as read: field name to value.
 pub type Item = BTreeMap<String, String>;
 
-/// Every site, built-in and the user's, in order: the user's replace built-ins in place.
+/// Every site, built-in and the user's, in order: the user's replace built-ins in place. And
+/// the marks of pages that need the user, from every file.
 #[derive(Debug, Default)]
-pub struct Sites(Vec<Site>);
+pub struct Sites(Vec<Site>, Marks);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     #[serde(default)]
     sites: Vec<Site>,
+    #[serde(default)]
+    challenges: Option<Marks>,
 }
 
 impl Sites {
@@ -288,6 +308,7 @@ impl Sites {
         let Some(first) = sites.0.first() else {
             bail!("{source} defines no site");
         };
+        let first = first.id.clone();
         let stem = source
             .rsplit(['/', '\\'])
             .next()
@@ -297,7 +318,7 @@ impl Sites {
             .unwrap_or_default()
             .trim_end_matches(".jsonc")
             .trim_end_matches(".json");
-        let name = file_name(stem).unwrap_or_else(|| file_name(&first.id).unwrap_or("site".into()));
+        let name = file_name(stem).unwrap_or_else(|| file_name(&first).unwrap_or("site".into()));
         let path = dir.join(format!("{name}.jsonc"));
         if path.exists() && !force {
             bail!("{} exists: pass --force to replace it", path.display());
@@ -349,20 +370,64 @@ impl Sites {
         };
         let file: Option<File> =
             jsonc_parser::parse_to_serde_value(text, &opts).map_err(|e| anyhow!("{e}"))?;
-        let sites = file.map(|f| f.sites).unwrap_or_default();
+        let (sites, marks) = file
+            .map(|f| (f.sites, f.challenges.unwrap_or_default()))
+            .unwrap_or_default();
         for s in &sites {
             s.check().with_context(|| format!("site `{}`", s.id))?;
         }
-        Ok(Sites(sites))
+        Ok(Sites(sites, marks))
     }
 
     fn add(&mut self, theirs: Sites) {
+        self.1.add(theirs.1);
         for s in theirs.0 {
             match self.0.iter_mut().find(|o| o.id == s.id) {
                 Some(o) => *o = s,
                 None => self.0.push(s),
             }
         }
+    }
+
+    /// The marks of pages that need the user, from every file.
+    pub fn marks(&self) -> &Marks {
+        &self.1
+    }
+
+    /// The hosts each site loads: its search's, and its actions' origins.
+    pub fn hosts(&self) -> impl Iterator<Item = String> + '_ {
+        self.0.iter().flat_map(Site::hosts)
+    }
+
+    /// Which browser the site at `host` wants, by its definition; `auto` with none.
+    pub fn backend(&self, host: &str) -> Backend {
+        self.0
+            .iter()
+            .find(|s| s.hosts().any(|h| h == host))
+            .map_or(Backend::Auto, |s| s.browser)
+    }
+
+    /// The names of the sites of `kind` searched by default, for tool descriptions: "Google,
+    /// Bing and DuckDuckGo".
+    pub fn names(&self, kind: Kind) -> String {
+        let names: Vec<&str> = self
+            .of(kind)
+            .filter(|s| s.default)
+            .map(|s| s.name.as_str())
+            .collect();
+        match names.split_last() {
+            None => String::new(),
+            Some((last, [])) => (*last).to_owned(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        }
+    }
+
+    /// The ids of the sites of `kind`, as the tools' arguments name them.
+    pub fn ids(&self, kind: Kind) -> String {
+        self.of(kind)
+            .map(|s| format!("`{}`", s.id))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     pub fn of(&self, kind: Kind) -> impl Iterator<Item = &Site> {
@@ -398,7 +463,7 @@ fn file_name(stem: &str) -> Option<String> {
 }
 
 impl Kind {
-    fn noun(self) -> &'static str {
+    pub fn noun(self) -> &'static str {
         match self {
             Kind::Search => "search engine",
             Kind::Shop => "store",
@@ -438,17 +503,55 @@ impl Site {
             Some(Items::State(p)) => check_state(p).context("items")?,
             _ => {}
         }
+        // Result fields read elements when the results are elements, else JSON paths; page
+        // fields always read the page's elements.
         let element = matches!(self.items, Some(Items::Css(_)));
-        for (name, rules) in self.fields.iter().chain(&self.page) {
+        let fields = self.fields.iter().map(|f| (f, element));
+        for ((name, rules), element) in fields.chain(self.page.iter().map(|f| (f, true))) {
             for r in &rules.0 {
-                for s in [&r.select, &r.closest].into_iter().flatten() {
-                    if element && s != "." {
-                        css(s).with_context(|| format!("field `{name}`"))?;
+                let checked = || -> Result<()> {
+                    if let Some(c) = &r.closest {
+                        css(c)?;
                     }
-                }
+                    for key in r.template.iter().flat_map(|t| keys(t)) {
+                        match key {
+                            Some(k) if element && k != "query" && !k.starts_with('@') => css(k)?,
+                            Some(_) => {}
+                            None => bail!("`template` has a `{{` without its `}}`"),
+                        }
+                    }
+                    if let Some(s) = r.select.as_deref().filter(|s| element && *s != ".") {
+                        css(s)?;
+                    }
+                    if r.unwrap.iter().any(|p| p.is_empty()) {
+                        bail!("`unwrap` names a query parameter, such as \"url\"");
+                    }
+                    Ok(())
+                };
+                checked().with_context(|| format!("field `{name}`"))?;
             }
         }
         Ok(())
+    }
+
+    /// The host this site's pages are on.
+    fn host(&self) -> Option<String> {
+        self.url("x", 1).ok()?.host_str().map(str::to_owned)
+    }
+
+    /// Its search's host and its actions' origins' hosts.
+    fn hosts(&self) -> impl Iterator<Item = String> + '_ {
+        let origins = self.actions.values().flat_map(|a| &a.origins);
+        let origins = origins.filter_map(|o| o.host_str().map(str::to_owned));
+        self.host().into_iter().chain(origins)
+    }
+
+    /// How this site writes its prices.
+    pub fn money(&self) -> dom::Money<'_> {
+        dom::Money {
+            currency: self.currency.as_deref(),
+            decimal: self.decimal,
+        }
     }
 
     /// The results page `page` (from 1) for `query`.
@@ -481,13 +584,6 @@ impl Site {
         }
     }
 
-    /// Whether this site's result links are its own redirects, to resolve over HTTP.
-    pub fn resolves(&self) -> bool {
-        self.fields
-            .get("url")
-            .is_some_and(|r| r.0.iter().any(|r| r.resolve))
-    }
-
     /// The results on `page`, and the page's own fields.
     pub fn read(&self, page: &Page, query: &str) -> (Vec<Item>, Item) {
         let doc = Document::from(page.html.as_str());
@@ -501,8 +597,9 @@ impl Site {
         let mut items: Vec<Item> = match &self.items {
             None => Vec::new(),
             Some(Items::Css(sel)) => doc
-                .select(sel)
-                .nodes()
+                .try_select(sel)
+                .map(|s| s.nodes().to_vec())
+                .unwrap_or_default()
                 .iter()
                 .map(|n| {
                     self.fields
@@ -632,7 +729,7 @@ impl Rule {
         };
         let found: Vec<NodeRef> = match self.select.as_deref() {
             None | Some(".") => vec![base],
-            Some(sel) => Selection::from(base).select(sel).nodes().to_vec(),
+            Some(sel) => Selection::from(base).try_select(sel)?.nodes().to_vec(),
         };
         found
             .iter()
@@ -671,6 +768,21 @@ impl Rule {
         };
         (!s.is_empty()).then_some(s)
     }
+}
+
+/// The `{key}`s of `template`; `None` for a `{` that is never closed.
+fn keys(template: &str) -> impl Iterator<Item = Option<&str>> {
+    let mut rest = template;
+    std::iter::from_fn(move || {
+        let open = rest.find('{')?;
+        let Some(len) = rest[open..].find('}') else {
+            rest = "";
+            return Some(None);
+        };
+        let key = &rest[open + 1..open + len];
+        rest = &rest[open + len + 1..];
+        Some(Some(key))
+    })
 }
 
 /// `template` with each `{key}` filled, or nothing when a key has no value.
@@ -736,8 +848,14 @@ fn state(page: &Page, doc: &Document, path: &str) -> Option<Value> {
     }
     let path = path.strip_prefix("window.").unwrap_or(path);
     let (id, rest) = path.split_once('.').unwrap_or((path, ""));
-    let script = doc.select(&format!("script#{id}[type='application/json']"));
-    let v: Value = serde_json::from_str(&script.text()).ok()?;
+    // By attribute, not as `#id`: a global's name such as `$data` is not a valid CSS id.
+    let script = doc
+        .select("script[type='application/json']")
+        .nodes()
+        .iter()
+        .find(|n| n.attr("id").as_deref() == Some(id))?
+        .text();
+    let v: Value = serde_json::from_str(&script).ok()?;
     lookup(&v, rest).cloned()
 }
 
@@ -759,9 +877,9 @@ fn link(href: &str, base: &Url, rules: Option<&Rules>) -> String {
         return href.to_owned();
     };
     let any = |f: fn(&Rule) -> bool| rules.is_some_and(|r| r.0.iter().any(f));
-    if any(|r| r.unwrap)
-        && same_site(&u, base)
-        && let Some(target) = target(&u)
+    let params = rules.into_iter().flat_map(|r| &r.0).flat_map(|r| &r.unwrap);
+    if same_site(&u, base)
+        && let Some(target) = params.into_iter().find_map(|p| target(&u, p))
     {
         u = target;
     }
@@ -783,9 +901,9 @@ fn same_site(a: &Url, b: &Url) -> bool {
     under(a, b) || under(b, a) || under(a.trim_start_matches("www."), b.trim_start_matches("www."))
 }
 
-/// The URL a click-tracking link carries in a query parameter, plain or in base64url (Bing
-/// writes it after a two-letter tag).
-fn target(u: &Url) -> Option<Url> {
+/// The URL a click-tracking link carries in its query parameter `param`, plain or in base64url
+/// (Bing writes it after a two-letter tag).
+fn target(u: &Url, param: &str) -> Option<Url> {
     use base64::Engine as _;
     let web = |s: &str| {
         Url::parse(s)
@@ -799,6 +917,7 @@ fn target(u: &Url) -> Option<Url> {
         web(&String::from_utf8(bytes).ok()?)
     };
     u.query_pairs()
+        .filter(|(k, _)| k == param)
         .find_map(|(_, v)| web(&v).or_else(|| b64(&v)).or_else(|| b64(v.get(2..)?)))
 }
 
@@ -807,25 +926,16 @@ fn encode(query: &str) -> String {
     url::form_urlencoded::byte_serialize(query.as_bytes()).collect()
 }
 
-/// The query's words in lowercase ASCII, joined by dashes: "Cafeteira Elétrica" is
-/// `cafeteira-eletrica`.
+/// The query's words in lowercase, joined by dashes, URL-encoded: "Cafeteira Elétrica" is
+/// `cafeteira-el%C3%A9trica`, and letters of any script stay.
 pub fn slug(query: &str) -> String {
-    let folded: String = query
+    let words: String = query
         .to_lowercase()
         .chars()
-        .map(|c| match c {
-            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' => 'i',
-            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
-            'ú' | 'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            'ñ' => 'n',
-            c if c.is_ascii_alphanumeric() => c,
-            _ => ' ',
-        })
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect();
-    folded.split_whitespace().collect::<Vec<_>>().join("-")
+    let slug = words.split_whitespace().collect::<Vec<_>>().join("-");
+    url::form_urlencoded::byte_serialize(slug.as_bytes()).collect()
 }
 
 #[cfg(test)]
@@ -918,6 +1028,17 @@ mod tests {
                 .with_actions()
                 .any(|s| s.id == "gog")
         );
+        // Its origins may load with the user's session, in the browser it asks for.
+        let all = Sites::built_in().unwrap();
+        let hosts: Vec<String> = all.hosts().collect();
+        for h in [
+            "www.gog.com",
+            "payment-website-pci.ol.epicgames.com",
+            "www.meliuz.com.br",
+        ] {
+            assert!(hosts.iter().any(|x| x == h), "{h}");
+        }
+        assert_eq!(all.backend("store.epicgames.com"), Backend::User);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -946,6 +1067,20 @@ mod tests {
             bad(r#"{"id": "x", "name": "X", "kind": "shop", "url": "ftp://x", "items": "a"}"#)
                 .contains("http")
         );
+        // A selector inside a template's braces.
+        let e = bad(&format!(
+            r##"{{{base}, "items": "li", "fields": {{"id": {{"template": "#{{div[}}"}}}}}}"##
+        ));
+        assert!(e.contains("field `id`") && e.contains("div["), "{e}");
+        let e = bad(&format!(
+            r##"{{{base}, "items": "li", "fields": {{"id": {{"template": "#{{h2"}}}}}}"##
+        ));
+        assert!(e.contains("without its"), "{e}");
+        // A page field reads elements even when the results come from schema.org data.
+        let e = bad(&format!(
+            r#"{{{base}, "items": {{"schema": "Product"}}, "page": {{"heading": "h1["}}}}"#
+        ));
+        assert!(e.contains("field `heading`") && e.contains("h1["), "{e}");
     }
 
     #[test]
@@ -955,7 +1090,7 @@ mod tests {
                 "items": ".r",
                 "fields": {
                   "title": "h2",
-                  "url": {"select": "a", "attr": "href", "unwrap": true},
+                  "url": {"select": "a", "attr": "href", "unwrap": "u"},
                   "snippet": [{"select": "p.none"}, {"select": "span", "leaves": true, "matches": "^Note: (.+)"}],
                   "id": {"template": "#{@data-id}-{query}"},
                   "section": {"closest": "section", "select": "h1"}
@@ -992,6 +1127,15 @@ mod tests {
         assert_eq!(items[0]["title"], "Kettle");
         assert_eq!(items[0]["url"], "https://t.example/p/k1");
         assert_eq!(items[0]["price"], "99.9");
+        // An id that isn't a valid CSS identifier still names its script.
+        let s = site(
+            r#"{"id": "t", "name": "T", "kind": "shop", "url": "https://t.example/?q={query}",
+                "items": {"state": "window.$data.items"}, "fields": {"title": "name"}}"#,
+        );
+        let html =
+            r#"<script id="$data" type="application/json">{"items": [{"name": "Pan"}]}</script>"#;
+        let (items, _) = s.read(&Page::from_html("https://t.example/?q=pan", html), "pan");
+        assert_eq!(items[0]["title"], "Pan");
     }
 
     #[test]
@@ -1002,7 +1146,7 @@ mod tests {
         );
         assert_eq!(
             s.url("Café & Pão", 1).unwrap().as_str(),
-            "https://t.example/s/cafe-pao?q=Caf%C3%A9+%26+P%C3%A3o"
+            "https://t.example/s/caf%C3%A9-p%C3%A3o?q=Caf%C3%A9+%26+P%C3%A3o"
         );
         assert_eq!(
             s.url("a", 3).unwrap().as_str(),
@@ -1012,16 +1156,31 @@ mod tests {
 
     #[test]
     fn unwraps_tracking_links() {
-        let u = |s: &str| target(&Url::parse(s).unwrap()).map(String::from);
+        let u = |s: &str, p| target(&Url::parse(s).unwrap(), p).map(String::from);
         assert_eq!(
-            u("https://www.bing.com/ck/a?!&&p=x&u=a1aHR0cHM6Ly9kb2NzLnJzL21hcmtkb3duLw&ntb=1")
-                .as_deref(),
+            u(
+                "https://www.bing.com/ck/a?!&&p=x&u=a1aHR0cHM6Ly9kb2NzLnJzL21hcmtkb3duLw&ntb=1",
+                "u"
+            )
+            .as_deref(),
             Some("https://docs.rs/markdown/")
         );
         assert_eq!(
-            u("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2F&rut=abc").as_deref(),
+            u(
+                "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2F&rut=abc",
+                "uddg"
+            )
+            .as_deref(),
             Some("https://docs.rs/")
         );
-        assert_eq!(u("https://example.com/?q=cats"), None);
+        // Only the parameter the definition names.
+        assert_eq!(
+            u(
+                "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2F",
+                "u"
+            ),
+            None
+        );
+        assert_eq!(u("https://example.com/?q=cats", "q"), None);
     }
 }
