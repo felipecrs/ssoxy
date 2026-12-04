@@ -8,6 +8,8 @@
 // host outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
 // an "ssoxy" tab group in their window, apart from the user's tabs and groups; a tab kept for the
 // user leaves the group.
+// The DevTools relay, which works only with the `debugger` permission (ssoxy actions).
+importScripts("relay.js");
 const HOST = "io.github.felipecrs.ssoxy";
 const RECONNECT = "reconnect";
 
@@ -26,6 +28,7 @@ function connect() {
       status = chrome.runtime.lastError?.message ?? "the ssoxy host exited";
     }
     port = null;
+    for (const c of [...conns.keys()]) end(c);
   });
 }
 
@@ -34,6 +37,8 @@ async function onMessage(msg) {
     status = "ready";
   } else if (msg.error) {
     status = msg.error;
+  } else if (msg.cdp != null) {
+    relay(msg, (m) => port?.postMessage(m));
   } else if (typeof msg.id === "number") {
     const reply = msg.read ? await readPage(msg.url, msg.read) : await answer(msg.url);
     port?.postMessage({ id: msg.id, ...reply });

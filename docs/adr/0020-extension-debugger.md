@@ -1,6 +1,6 @@
 # ADR 0020: Drive the user's browser through a companion extension's `chrome.debugger`
 
-Status: proposed (2026-12-04)
+Status: accepted (2026-12-04): option B, remote debugging kept as the fallback
 
 ## Context
 
@@ -112,7 +112,7 @@ argument, so the host can tell two extensions apart.
 | | What the user does once | Each run | Install warning | Store | Work |
 |---|---|---|---|---|---|
 | A. `debugger` in the ssoxy extension | Accepts the new warnings; store users after v0.9.0 re-enable the extension | Infobar on every tab | Adds "all your data on all websites" for everyone, cookie-only users too | Longer review for the one listing; the v0.9.0 listing's permission story changes | One extension, a relay in `background.js` |
-| B. A companion extension, "ssoxy actions" | Installs a second extension | Infobar on every tab | Only on the companion | A second listing in each store; the main one is untouched | The same relay, a second manifest from the same folder, a second host name and endpoint |
+| B. A companion extension, "ssoxy actions" | Installs it instead of ssoxy | Infobar on every tab | Only on the companion | A second listing in each store; the main one is untouched | The same files and host, a second manifest that adds `debugger` |
 | C. Remote debugging only (today) | Turns on remote debugging | Clicks Allow each time ssoxy-webtools starts | None | None | None |
 
 A and B both keep C as the fallback: when no extension offers the debugger, `Via::User` connects
@@ -131,23 +131,95 @@ B, with C kept as the fallback.
 - If the owner would rather keep one extension, A is fine before v0.9.0 is submitted, and costly
   after.
 
-## How it would work (B)
+## Design
 
-- **The extension enforces the bound, not ssoxy-webtools.** It attaches only to tabs it made for
-  ssoxy, only while their address is on a site the user allowed in the popup (the same
-  `permissions.contains` check reads use), and forwards only the methods actions use:
-  `Page.navigate`, `Page.createIsolatedWorld`, `Runtime.evaluate`, `DOM.describeNode`,
-  `Input.dispatchMouseEvent`, `Fetch.enable`, `Fetch.disable`, `Fetch.continueRequest`,
-  `Fetch.failRequest` and `Target.setAutoAttach`, and their events. It refuses everything else,
-  `Network.*` and `Storage.*` first, so the debugger reaches no cookie the user didn't allow.
-- **Tabs come from the tabs API.** `Target.createTarget` and the `attachToTarget` after it become
-  `tabs.create` plus `debugger.attach`, in the ssoxy tab group; `setDiscoverTargets` becomes
-  `tabs.onCreated` with `openerTabId`; `activateTarget` and `closeTarget` become `tabs.update`
-  and `tabs.remove`. A cross-site frame is reached through `setAutoAttach`'s child session.
-- **Isolated reads stay where they are.** `Target.createBrowserContext` is not allowed, so a read
-  that must not carry the user's session keeps using ssoxy's own profile.
-- **Hand-off.** At an action's `expect: away` hand-off (Méliuz to the store) the extension
-  detaches and lets the tab go, as `Tab::keep` does today.
+### One extension or the other
+
+"ssoxy actions" is the ssoxy extension plus `debugger` and `webNavigation`, with its own key and
+so its own ID (`ACTIONS_EXTENSION_ID`). It reads cookies and pages as ssoxy does, so a user
+installs it **instead of** ssoxy, not next to it: two extensions would each start a host, and the
+second finds the endpoint taken. Both IDs are in the host manifest's `allowed_origins`, and the
+host name stays the same. `ssoxy-extension install --actions` writes it to
+`%LOCALAPPDATA%\ssoxy\extension-actions` (and the like) with the patched manifest. Its install
+warnings, measured with `management.getPermissionWarningsByManifest`:
+
+| Manifest | Warnings |
+|---|---|
+| ssoxy | Communicate with cooperating native applications |
+| + `debugger` | Access the page debugger backend; Read and change all your data on all websites; Communicate with cooperating native applications |
+| + `debugger`, `webNavigation` | The same three: `webNavigation`'s "Read your browsing history" folds into "all your data" |
+
+### The relay
+
+ssoxy-webtools opens a connection to the host whose first frame is `{"cdp":"open"}`, and speaks
+the DevTools protocol over it, as it would over a WebSocket (`Mux::relay`). The host passes each
+frame to the extension as `{cdp, msg}` and each answer back. `extension/relay.js` answers with
+`chrome.debugger`, and holds the bound whatever the other end sends:
+
+- **Its own tabs.** `Target.createTarget` becomes `tabs.create` (or `windows.create` with
+  `newWindow`) and an attach; `attachToTarget` works only for those tabs, their cross-site frames
+  (child sessions from `Target.setAutoAttach`) and tabs they open.
+  `Target.setDiscoverTargets` and `targetCreated` come from
+  `webNavigation.onCreatedNavigationTarget`, whose `sourceTabId` is the tab the click ran in. The
+  tabs API's `openerTabId` names the active tab instead (measured, Chrome 158), so it can't tell.
+- **Allowed sites.** Every command first reads the page it runs in (`Page.getFrameTree` on its
+  session) and refuses one whose address the user didn't allow in the popup (`permissions.contains`,
+  as reads check). `Page.navigate` is checked against its target instead, so a tab on an error page
+  can go back. The extension holds its own `Fetch` guard on each tab's top-level requests. It sends
+  each one to ssoxy-webtools while that client guards the tab (`Fetch.enable`), and still fails a
+  request off the allowed sites that the client continues. `Fetch.disable` lets the tab go (an
+  action's hand-off, a tab held for the user). After that only its address can be read
+  (`Target.getTargetInfo`).
+- **The methods actions use.** `Page.navigate`, `Page.createIsolatedWorld`, `Runtime.evaluate`,
+  `DOM.describeNode`, `Input.dispatchMouseEvent` and `Fetch.*` in a tab. At browser level, the
+  `Target` methods above. Everything else is refused, `Network.*` and `Storage.*` among them.
+  `crates/extension/tests/relay.rs` checks it in Chrome: an `HttpOnly` cookie of a site the user
+  didn't allow stays out of reach by every cookie method, at browser level and in the tab, and
+  through that site's frame, its address and the user's own tab. Allowing `Network.getAllCookies`
+  in `relay.js` makes the test fail.
+- **Cancel** on the bar ends every connection with "the browser's "started debugging this browser"
+  bar was cancelled, so the ssoxy extension stopped driving the browser. Run it again to go on." The
+  Mux fails each waiting and later call with it (`Stop::Ended`).
+
+ssoxy-webtools tries the relay first for the user's browser and falls back to remote debugging
+when the host doesn't listen or the extension can't drive the browser (ssoxy, or an older version).
+`Target.createBrowserContext` is refused, so an isolated page loads in ssoxy's own profile while
+the relay drives the user's browser.
+
+### Measured
+
+WSL, Chrome for Testing 159.0.8154.6, a throwaway profile with the host registered only in its own
+`NativeMessagingHosts` folder, and a client on the host's socket. 100 runs each:
+
+| Path | Median | p90 |
+|---|---|---|
+| `Runtime.evaluate` through the relay (client, socket, host, native messaging, extension, `chrome.debugger`) | 2.6 ms | 2.9 ms |
+| The same in the extension, without native messaging (Windows, Chrome 158) | 0.8 ms | |
+| `chrome.debugger.sendCommand` alone | 0.3 ms | |
+
+A click is about eight commands, 30 ms through the relay, apart from what a hidden tab adds below.
+Opening a tab and attaching took 40 to 140 ms.
+
+Headed, on a private Xvfb display, the bar reads ""ssoxy actions" started debugging this browser"
+with a Cancel button. It shows on the user's active tab, not only on the driven one, and stacks
+behind other bars ("+1"). Clicking Cancel ended the client's connection with the message above.
+
+### Hidden tabs
+
+A background tab is hidden, and a browser with windows doesn't draw it. Headed Chrome 159 on Xvfb,
+plain DevTools, a page with a button:
+
+| Tab | `visibilityState` | Animation frames/s | `mouseMoved` | Click landed |
+|---|---|---|---|---|
+| Background tab (`createTarget {background}`) | hidden | 0 | 5003 ms | no |
+| The same with `Page.startScreencast` | hidden | 0 | 5003 ms | no |
+| A window of its own, unfocused (`newWindow`) | visible | 60 | 17 ms | yes |
+
+Headless Chrome lands the click in the background tab, after the same 5 s on `mouseMoved`. This is
+the same for remote debugging and the relay, so it is not the relay's to fix alone. The relay
+opens a window of its own when asked (`newWindow`). Whether actions should use one, or bring the
+tab forward when they click, is open: Windows hides a minimized or covered window too, which this
+lab could not show.
 
 ## What the guards keep and lose
 
@@ -160,6 +232,8 @@ B, with C kept as the fallback.
 | A tab a click opens | Its first load goes out before ssoxy attaches | Same |
 | What a DevTools client can reach | The whole browser: every tab, every cookie (`Storage.getCookies`) | Only ssoxy's tabs on sites the user allowed, and only the methods above |
 | Consent | "Allow remote debugging?" each time ssoxy-webtools connects | Once, at install; then the bar on every tab while ssoxy drives one, with Cancel as a kill switch |
+| Private contexts (isolated reads) | `Target.createBrowserContext` | Refused: isolated pages load in ssoxy's own profile |
+| A driven page opens another site (a click, `window.open`) | Reachable like any tab | The new tab loads with the user's cookies, as when the user clicks; the relay reads only its address. An action's hand-off to a store needs this |
 | Who can drive it | Any program the user runs, once they click Allow | Any program the user runs that reaches the host's pipe (owner-checked, ADR 0002), without a click |
 
 The last row is the real loss. Today a program running as the user gets the browser only if the
@@ -173,9 +247,11 @@ refuses the click, and the browser never enforced that.
 
 - Not in v0.9.0. The companion is a new listing, so it doesn't touch the main extension's
   review or its users.
-- `ssoxy-extension install` learns to register the companion's host and write its folder.
+- `ssoxy-extension install --actions` writes the companion's folder; every install allows both
+  IDs.
 - Actions through the companion show a browser bar on every tab while they run. ssoxy says so
   where it tells the user to install it.
 - Edge supports the API; Brave, and how the bar looks in each browser, are untested.
-- To measure while building: the native messaging round trip per command (a click is about ten
-  of them), and that Cancel on the bar ends a run cleanly.
+- Still to do: the companion's own store listings, the policy checks for its ID
+  (`ExtensionSettings`, allow and block lists name only ssoxy's), and its tabs in the ssoxy tab
+  group.
