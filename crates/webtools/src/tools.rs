@@ -26,6 +26,10 @@ pub(crate) fn late() -> Option<String> {
     ))
 }
 
+/// The most characters of a fetched page's URL after its host: a page can `pushState` megabytes.
+const URL_MAX: usize = 2_000;
+/// The most characters of a fetched page's title.
+const TITLE_MAX: usize = 300;
 /// How long a fetched page stays cached, so the next part of a long page needs no new load.
 const CACHE: Duration = Duration::from_secs(600);
 /// Pages kept in the cache at most.
@@ -785,7 +789,8 @@ impl<B: Browse> Web<B> {
         }
     }
 
-    /// The page at `url` as Markdown, `max_length` characters from `start_index`.
+    /// The page at `url` as Markdown, `max_length` characters from `start_index`. Its URL and
+    /// title come cut to [`URL_MAX`] and [`TITLE_MAX`] characters.
     pub async fn fetch(
         &self,
         url: &str,
@@ -802,9 +807,11 @@ impl<B: Browse> Web<B> {
                 0 => &r.products[..r.products.len().min(PRODUCTS)],
                 _ => &[],
             };
+            // A page sets both, as long as it likes.
+            let title = r.doc.title.split_whitespace().collect::<Vec<_>>().join(" ");
             Ok(Fetched {
-                url: r.url.to_string(),
-                title: r.doc.title.clone(),
+                url: crate::page::address(&r.url, URL_MAX),
+                title: crate::page::cut(&title, TITLE_MAX),
                 content: content.to_owned(),
                 start_index,
                 next_start_index: next,
@@ -1262,6 +1269,32 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_fetched_url_and_title_stay_short() {
+        // The page pushStates a huge URL with a user name, and sets a huge title on many lines.
+        let huge = format!(
+            "https://{}:pw@shop.example/{}?q=1",
+            "u".repeat(100_000),
+            "p".repeat(2_000_000)
+        );
+        let title = format!(
+            "A
+  title	{}",
+            "t".repeat(1_000_000)
+        );
+        let page = Page::from_html(&huge, format!("<title>{title}</title><p>Hi</p>"));
+        let w = web(vec![("shop.example", page)]);
+        let got = w
+            .fetch("https://shop.example/", Extract::Page, 0, 100)
+            .await
+            .unwrap();
+        assert_eq!(
+            got.url,
+            format!("https://shop.example/{}…", "p".repeat(URL_MAX - 1))
+        );
+        assert_eq!(got.title, format!("A title {}…", "t".repeat(TITLE_MAX - 8)));
+    }
 
     #[test]
     fn a_search_template_reaches_the_terminal_escaped() {
