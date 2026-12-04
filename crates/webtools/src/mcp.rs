@@ -3,12 +3,14 @@
 //! a site refused.
 use crate::browser::Browse;
 use crate::markdown::Extract;
-use crate::tools::{Cashback, Fetched, Searched, Shopped, SiteSearched, Sort, Web};
+use crate::tools::{Cashback, Fetched, NeedsUser, Searched, Shopped, SiteSearched, Sort, Web};
 use rmcp::handler::server::wrapper::{Json, Parameters};
-use rmcp::{ServerHandler, tool, tool_handler, tool_router};
+use rmcp::model::ElicitationAction;
+use rmcp::{Peer, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub struct Server<B: Browse + 'static> {
     web: Arc<Web<B>>,
@@ -101,6 +103,46 @@ fn answer<T>(got: anyhow::Result<T>) -> Result<Json<T>, String> {
     got.map(Json).map_err(|e| format!("{e:#}"))
 }
 
+/// How long the host's question about a page that needs the user stays open.
+const ANSWER_WITHIN: Duration = Duration::from_secs(300);
+
+/// Runs `call`. When a page in the user's own browser needs them (a captcha, a sign-in) and the
+/// host opens URLs for its user (URL elicitation, MCP 2025-11-25), asks the host to open it, so
+/// they answer it themselves, and once they say they have, runs `call` once more.
+async fn asking<T, F: Future<Output = anyhow::Result<T>>>(
+    peer: &Peer<RoleServer>,
+    call: impl Fn() -> F,
+) -> Result<Json<T>, String> {
+    let got = call().await;
+    let Some(needs) = got
+        .as_ref()
+        .err()
+        .and_then(|e| e.downcast_ref::<NeedsUser>())
+    else {
+        return answer(got);
+    };
+    let id = format!(
+        "ssoxy-webtools-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let message = format!(
+        "{} needs you to answer a page in your browser (a captcha, sign-in or consent page). \
+         ssoxy never answers one for you. Open it, answer it, then accept to try again.",
+        needs.site
+    );
+    let asked = peer
+        .elicit_url_with_timeout(message, needs.url.clone(), id, Some(ANSWER_WITHIN))
+        .await;
+    match asked {
+        Ok(ElicitationAction::Accept) => answer(call().await),
+        // Declined, or a host that cannot ask: the agent reads what happened.
+        _ => answer(got),
+    }
+}
+
 #[tool_router]
 impl<B: Browse + 'static> Server<B> {
     pub fn new(web: Web<B>) -> Self {
@@ -123,13 +165,14 @@ impl<B: Browse + 'static> Server<B> {
     )]
     async fn search(
         &self,
+        peer: Peer<RoleServer>,
         Parameters(a): Parameters<SearchArgs>,
     ) -> Result<Json<Searched>, String> {
-        let got = self
-            .web
-            .search(&a.query, a.engine.as_deref(), a.page.max(1))
-            .await;
-        answer(got)
+        asking(&peer, || {
+            self.web
+                .search(&a.query, a.engine.as_deref(), a.page.max(1))
+        })
+        .await
     }
 
     #[tool(
@@ -145,12 +188,16 @@ impl<B: Browse + 'static> Server<B> {
             open_world_hint = true
         )
     )]
-    async fn fetch(&self, Parameters(a): Parameters<FetchArgs>) -> Result<Json<Fetched>, String> {
-        let got = self
-            .web
-            .fetch(&a.url, a.extract, a.start_index, a.max_length)
-            .await;
-        answer(got)
+    async fn fetch(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<FetchArgs>,
+    ) -> Result<Json<Fetched>, String> {
+        asking(&peer, || {
+            self.web
+                .fetch(&a.url, a.extract, a.start_index, a.max_length)
+        })
+        .await
     }
 
     #[tool(
@@ -192,9 +239,13 @@ impl<B: Browse + 'static> Server<B> {
     )]
     async fn search_site(
         &self,
+        peer: Peer<RoleServer>,
         Parameters(a): Parameters<SiteArgs>,
     ) -> Result<Json<SiteSearched>, String> {
-        answer(self.web.search_site(&a.site, &a.query, a.page.max(1)).await)
+        asking(&peer, || {
+            self.web.search_site(&a.site, &a.query, a.page.max(1))
+        })
+        .await
     }
 
     #[tool(

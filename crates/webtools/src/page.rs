@@ -101,6 +101,18 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+impl Refusal {
+    /// The page the user can answer themselves: a captcha, a sign-in or a consent page.
+    pub fn page(&self) -> Option<Url> {
+        match self {
+            Refusal::Challenge { url, .. }
+            | Refusal::Consent { url, .. }
+            | Refusal::SignIn { url, .. } => Url::parse(url).ok(),
+            Refusal::RateLimited { .. } | Refusal::Denied { .. } => None,
+        }
+    }
+}
+
 /// A URL without its query, which on a bot check carries tokens that mean nothing to an agent.
 fn short(url: &str) -> &str {
     url.split_once('?').map_or(url, |(u, _)| u)

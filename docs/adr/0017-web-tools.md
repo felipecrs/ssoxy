@@ -120,9 +120,12 @@ GitHub).
 
 **The user is told when a page needs them.** A captcha, sign-in or consent page that ends a
 request is a tool error, and also a line on stderr and a desktop notification, once per site and
-run. With `--show-challenges`, a page that the user's own browser showed opens there in a
-foreground tab, for them to answer themselves; nothing opens otherwise, and never a page that
-answered.
+run. When such a page showed in the user's own browser, the MCP server asks its host to open
+it for them with a URL elicitation
+([MCP 2025-11-25, Elicitation](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation)),
+if the host declared that it can, and runs the tool once more when the user accepts. A host
+without it, and the shell, get `--show-challenges`, which opens the page in a foreground tab of the
+user's browser. Nothing opens otherwise, and never for a page that answered.
 
 The rest:
 
@@ -173,9 +176,6 @@ The rest:
 - **The extension as a backend.** The ssoxy extension could load a page in the user's browser
   without remote debugging or the Allow click. It needs a new message in the extension and its
   native host, which [#82](https://github.com/felipecrs/ssoxy/pull/82) is changing.
-- **Asking through the MCP host.** URL elicitation (`-32042`) would put a captcha's page in front
-  of the user where the agent runs. It waits on the bridge's sign-in work in
-  [#86](https://github.com/felipecrs/ssoxy/pull/86).
 
 ## Alternatives
 

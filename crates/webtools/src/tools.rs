@@ -296,9 +296,19 @@ impl<B: Browse> Web<B> {
                 }
                 Err(e) => {
                     let shown = self.tell_user(url, &e, via).await;
-                    return Err(match shown {
-                        Some(tab) => anyhow::anyhow!("{e:#} {tab}"),
-                        None => e.into(),
+                    let text = match shown {
+                        Some(tab) => format!("{e:#} {tab}"),
+                        None => format!("{e:#}"),
+                    };
+                    // The user can answer a page their own browser showed, and then it works.
+                    return Err(match (via, e.page()) {
+                        (Via::User, Some(page)) => NeedsUser {
+                            url: page,
+                            site: host.to_owned(),
+                            text,
+                        }
+                        .into(),
+                        _ => anyhow::Error::msg(text),
                     });
                 }
             }
@@ -321,8 +331,6 @@ impl<B: Browse> Web<B> {
     /// consent page that ssoxy never answers for them. A line on stderr and a desktop
     /// notification. With `--show-challenges`, a page their own browser showed opens there in a
     /// tab of its own for them to answer; the sentence that says so for the agent, if it did.
-    // TODO: ask through the MCP host with URL elicitation (-32042) once
-    // https://github.com/felipecrs/ssoxy/pull/86 is merged; it reaches the user where the agent runs.
     async fn tell_user(&self, url: &Url, e: &Refusal, via: Via) -> Option<String> {
         if !matches!(
             e,
@@ -725,6 +733,25 @@ impl Cashback {
     }
 }
 
+/// A captcha, sign-in or consent page in the user's own browser: they can answer it there, and
+/// then the page loads. The MCP server asks its host to open `url` for them.
+#[derive(Debug)]
+pub struct NeedsUser {
+    /// The page that needs them.
+    pub url: Url,
+    pub site: String,
+    /// What the agent reads.
+    pub text: String,
+}
+
+impl std::fmt::Display for NeedsUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for NeedsUser {}
+
 /// Whether `e` is a refusal that the user's own browser may not get: a captcha, a sign-in or
 /// consent page, a plain no. A rate limit is not: the user's browser would only add to it.
 fn switches(e: &Refusal) -> bool {
@@ -1068,6 +1095,8 @@ mod tests {
             };
             let w = web_with(Mode::Running, fake).showing_challenges(show);
             let e = w.search("x", Some("google"), 1).await.err().unwrap();
+            let needs = e.downcast_ref::<NeedsUser>().unwrap();
+            assert_eq!(needs.url.path(), "/sorry/index");
             let e = format!("{e:#}");
             assert!(e.contains("captcha"), "{e}");
             assert_eq!(e.contains("opened it in a tab"), show, "{e}");

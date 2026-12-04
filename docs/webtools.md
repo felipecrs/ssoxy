@@ -77,9 +77,10 @@ sign in. A product search reports each store's outcome on its own, so one store'
 hide the others' products.
 
 When the page needs you (a captcha, a sign-in or a consent page), ssoxy also tells you once per
-site: a line on stderr and a desktop notification (`--notify never` turns those off). With
-`--show-challenges`, a page that your own browser showed opens there in a tab, for you to answer
-yourself; nothing opens otherwise.
+site: a line on stderr and a desktop notification (`--notify never` turns those off). When the
+page showed in your own browser, and your MCP host can open links for you (URL elicitation), the
+host asks you to open it; answer it there and accept, and the tool tries again. Elsewhere,
+`--show-challenges` opens it in a tab of your browser instead. Nothing opens otherwise.
 
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.
