@@ -76,6 +76,9 @@ pub struct ParamView {
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Actions {
     pub actions: Vec<ActionView>,
+    /// Something the agent should hear once, such as a fallback profile in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// What a confirmed run did.
@@ -84,6 +87,9 @@ pub struct Ran {
     pub site: String,
     pub action: String,
     pub results: Vec<Acted>,
+    /// Something the agent should hear once, such as a fallback profile in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 impl Ran {
@@ -104,11 +110,23 @@ impl<B: Acts> Web<B> {
             .into_iter()
             .flat_map(|s| s.actions.iter().map(move |(id, a)| view(s, id, a)))
             .collect();
-        Ok(Actions { actions })
+        Ok(Actions {
+            actions,
+            notice: None,
+        })
     }
 
     /// Reads what `site`'s actions (or only `action`) could be done to now, with `params`.
     pub async fn list_actions(
+        &self,
+        site: &str,
+        action: Option<&str>,
+        params: &BTreeMap<String, String>,
+    ) -> Result<Actions> {
+        super::in_call(self.list_in_call(site, action, params)).await
+    }
+
+    async fn list_in_call(
         &self,
         site: &str,
         action: Option<&str>,
@@ -140,13 +158,26 @@ impl<B: Acts> Web<B> {
         {
             bail!("{} has no action `{want}`: use {}", s.name, action_ids(s));
         }
-        Ok(Actions { actions })
+        Ok(Actions {
+            actions,
+            notice: self.notice(),
+        })
     }
 
     /// What the user is asked to confirm: the action, the agent's values, the items in `ids`
     /// that are open now, read again (every open item when `ids` is empty), and the browser it
     /// will run in, connected now, so that nothing more is asked of the user after their yes.
     pub async fn plan_action(
+        &self,
+        site: &str,
+        action: &str,
+        params: &BTreeMap<String, String>,
+        ids: &[String],
+    ) -> Result<Plan> {
+        super::in_call(self.plan_in_call(site, action, params, ids)).await
+    }
+
+    async fn plan_in_call(
         &self,
         site: &str,
         action: &str,
@@ -181,6 +212,7 @@ impl<B: Acts> Web<B> {
                 .collect(),
             user_browser: via == Via::User,
             source: s.source.as_ref().map(|p| p.display().to_string()),
+            notice: self.notice(),
         })
     }
 
@@ -189,6 +221,17 @@ impl<B: Acts> Web<B> {
     /// sign-in, a page the recipe hands to them), ssoxy waits there for them as for any page
     /// (see [`Web::wait_for_user`]), then runs that item and the rest once more.
     pub async fn act(
+        &self,
+        plan: &Plan,
+        acting: &Acting,
+        confirmed: Confirmed,
+        host: Option<&str>,
+        stop: &CancellationToken,
+    ) -> Result<Ran> {
+        super::in_call(self.act_in_call(plan, acting, confirmed, host, stop)).await
+    }
+
+    async fn act_in_call(
         &self,
         plan: &Plan,
         acting: &Acting,
@@ -251,6 +294,10 @@ impl<B: Acts> Web<B> {
             site: s.id.clone(),
             action: plan.action.clone(),
             results,
+            notice: [plan.notice.clone(), self.notice()]
+                .into_iter()
+                .flatten()
+                .reduce(|a, b| format!("{a} {b}")),
         })
     }
 
@@ -599,9 +646,6 @@ pub(crate) mod tests {
             bail!("no held tabs in tests")
         }
         fn release(&self, _: u64) {}
-        fn notice(&self) -> Option<String> {
-            None
-        }
     }
 
     pub(crate) struct NoTab;
@@ -830,9 +874,6 @@ pub(crate) mod tests {
         }
         fn release(&self, id: u64) {
             self.held.lock().unwrap().push(format!("release {id}"));
-        }
-        fn notice(&self) -> Option<String> {
-            None
         }
     }
 

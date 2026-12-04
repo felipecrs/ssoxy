@@ -132,8 +132,10 @@ pub struct Site {
     #[serde(default)]
     pub redirects: Vec<String>,
     /// The only paths on the site's hosts that load with the session, such as `["/search"]`,
-    /// matched from the start, segment by segment, as written. Any other path there loads in a
-    /// private context. Without it, every path does.
+    /// matched from the start, segment by segment, as written. The lists hold per host: on a
+    /// host where any site lists some, only those of all its sites get the session, and a site
+    /// there without a list adds none. Any other path loads in a private context. With no list
+    /// on the host, every path gets the session.
     #[serde(default)]
     pub session_paths: Vec<String>,
 }
@@ -497,6 +499,23 @@ impl Sites {
         origins.filter_map(|o| o.host_str().map(str::to_owned))
     }
 
+    /// Each host pattern these sites load with the session, with the `session_paths` they list
+    /// for it (none: every path).
+    pub fn session_hosts(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut hosts = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for s in &self.0 {
+            for h in s.session() {
+                let paths = hosts.entry(h).or_default();
+                for p in &s.session_paths {
+                    if !paths.contains(p) {
+                        paths.push(p.clone());
+                    }
+                }
+            }
+        }
+        hosts
+    }
+
     /// Whether `url` is one of its site's `redirects` and, if so, the target that the site's
     /// `unwrap` rules read from it, when they can.
     pub fn redirect(&self, url: &Url) -> Option<Option<Url>> {
@@ -608,7 +627,7 @@ impl Kind {
 
 impl Site {
     /// Catches what would otherwise only fail on a live page: a bad URL template, selector,
-    /// or state path.
+    /// path or host pattern.
     fn check(&self) -> Result<()> {
         // It names an audit log's lock file, and a file in the user's catalog.
         if !safe_name(&self.id) {
@@ -639,17 +658,7 @@ impl Site {
             bail!("`scroll` is at most {} screens", browser::SCROLLS);
         }
         for p in &self.session {
-            let domain = p.strip_prefix("*.").unwrap_or(p);
-            if !domain.contains('.') || domain.contains(['*', '/', ':']) {
-                bail!(
-                    "`session` names hosts (`www.example.com`) or a domain and its subdomains \
-                     (`*.example.com`), not {p:?}"
-                );
-            }
-            // A public suffix (`com.br`, `github.io`) is everyone's sites, not one.
-            if psl::suffix_str(domain) == Some(domain) {
-                bail!("`session` names {p:?}, a public suffix: name the site's own domain");
-            }
+            browser::check_pattern(p).context("session")?;
         }
         let css = |s: &str| {
             Matcher::new(s)
@@ -1122,6 +1131,34 @@ mod tests {
     }
 
     #[test]
+    fn session_paths_hold_per_host() {
+        let file = |maps: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [
+                    {{"id": "g", "name": "G", "kind": "search", "items": "li",
+                      "url": "https://www.google.com/search?q={{query}}", "session_paths": ["/search"]}},
+                    {{"id": "maps", "name": "Maps", "kind": "site", "items": "li",
+                      "url": "https://www.google.com/maps/search/{{query}}"{maps}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let at = |s: &Sites, path: &str| {
+            s.session_path(&Url::parse(&format!("https://www.google.com{path}")).unwrap())
+        };
+        // Without its own list, Maps adds nothing on Google's host: its pages load isolated.
+        let s = file("");
+        assert!(at(&s, "/search?q=x"));
+        assert!(!at(&s, "/maps/search/x"));
+        assert_eq!(s.session_hosts()["www.google.com"], ["/search"]);
+        // With one, both lists hold there, and nothing else does.
+        let s = file(r#", "session_paths": ["/maps"]"#);
+        assert!(at(&s, "/search?q=x"));
+        assert!(at(&s, "/maps/search/x"));
+        assert!(!at(&s, "/aclk?adurl=x"));
+        assert_eq!(s.session_hosts()["www.google.com"], ["/search", "/maps"]);
+    }
+
+    #[test]
     fn session_names_hosts_or_domains() {
         let with = |session: &str| {
             Sites::parse(&format!(
@@ -1145,9 +1182,12 @@ mod tests {
             r#"["t.example/x"]"#,
             r#"["a.*.example"]"#,
             r#"["t.example:8080"]"#,
+            r#"["*.com.br."]"#,
+            r#"["www.t.example."]"#,
+            r#"["WWW.T.example"]"#,
         ] {
             let e = format!("{:#}", with(bad).err().unwrap());
-            assert!(e.contains("`session` names hosts"), "{bad}: {e}");
+            assert!(e.starts_with("site `t`: session: "), "{bad}: {e}");
         }
         // Without it, the results page's host.
         let s = with("[]").unwrap();
@@ -1266,7 +1306,7 @@ mod tests {
         // Every host in its `session` would get the user's session.
         let all = gog_with("\"id\": \"gog\", \"session\": [\"*\"]");
         let e = format!("{:#}", Sites::parse(&all).unwrap_err());
-        assert!(e.contains("`session` names hosts"), "{e}");
+        assert!(e.contains("is not a host"), "{e}");
         // Its id names files: a path in it is refused.
         for id in ["../../evil", "GOG", "a b", ""] {
             let bad = gog_with(&format!("\"id\": {id:?}"));

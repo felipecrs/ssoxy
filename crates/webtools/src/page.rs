@@ -190,7 +190,8 @@ impl Mark {
     }
 
     /// [`Mark::body`] for a captcha: an article whose only widget sits in a form (a comment or
-    /// contact form's reCAPTCHA) is the page asked for, not a check.
+    /// contact form's reCAPTCHA or Turnstile) is the page asked for, not a check. The widget's
+    /// loader (a script, a stylesheet) doesn't count either: a check shows on the page.
     fn captcha(&self, page: &Page, title: &str) -> bool {
         if self.titles.iter().any(|t| title.contains(t.as_str())) {
             return true;
@@ -199,10 +200,13 @@ impl Mark {
             return false;
         }
         let doc = dom_query::Document::from(page.html.as_str());
-        doc.select("form").remove();
-        let content = doc.select("main, article").text();
-        content.split_whitespace().map(str::len).sum::<usize>() < ARTICLE
-            || self.html.iter().any(|m| doc.html().contains(m.as_str()))
+        doc.select("form, script, link, style").remove();
+        // The outermost `main` or `article` only: nested ones are in its text already.
+        let letters: usize = (doc.select("main, article").nodes().iter())
+            .filter(|n| !n.ancestors_it(None).any(|a| a.is("main, article")))
+            .map(|n| n.text().split_whitespace().map(str::len).sum::<usize>())
+            .sum();
+        letters < ARTICLE || self.html.iter().any(|m| doc.html().contains(m.as_str()))
     }
 
     fn add(&mut self, other: Mark) {
@@ -285,6 +289,22 @@ impl Marks {
             .flatten()
             .cloned()
             .collect()
+    }
+
+    /// Whether a look at a tab ([`Peek::Check`](crate::browser::Peek): the HTML markers it
+    /// holds in place of its HTML) needs the user only because of a captcha's HTML marker. Only
+    /// the whole page tells a check from a comment form's widget.
+    pub fn by_captcha_html(&self, look: &Page) -> bool {
+        let bare = Page {
+            html: String::new(),
+            ..look.clone()
+        };
+        self.captcha
+            .html
+            .iter()
+            .any(|m| look.html.contains(m.as_str()))
+            && self.needs_user(look)
+            && !self.needs_user(&bare)
     }
 
     /// Whether `page` is one the user can answer in their browser: a captcha, a sign-in or a
@@ -494,5 +514,19 @@ mod tests {
         assert!(check(&page("https://blog.test/bread", &bare), false).is_err());
         let form_only = "<main><form><div class=\"g-recaptcha\"></div></form></main>";
         assert!(check(&page("https://blog.test/bread", form_only), false).is_err());
+        // Nested `main` and `article` count their text once: half the post is too short.
+        let half = text.split_inclusive(". ").take(2).collect::<String>();
+        let nested = format!(
+            "<main><article><p>{half}</p></article><form><div class=\"g-recaptcha\"></div></form></main>"
+        );
+        assert!(check(&page("https://blog.test/bread", &nested), false).is_err());
+        // A Turnstile comment form: its loader script in the head is no check either.
+        let turnstile = format!(
+            "<html><head><script src=\"https://challenges.cloudflare.com/turnstile/v0/api.js\"></script></head>             <body><article><p>{text}</p><form><div class=\"cf-turnstile\"></div></form></article></body></html>"
+        );
+        assert_eq!(
+            check(&page("https://blog.test/bread", &turnstile), false),
+            Ok(())
+        );
     }
 }

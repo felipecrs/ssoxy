@@ -336,17 +336,20 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
             print(&out, &got, listed(&got))
         }
         ActionsCommand::Check { out } => {
-            let mut all = Vec::new();
+            let (mut all, mut notes) = (Vec::new(), Vec::new());
             for a in web.catalog(None)?.actions {
                 if a.params.is_empty() {
-                    all.extend(
-                        web.list_actions(&a.site, Some(&a.action), &BTreeMap::new())
-                            .await?
-                            .actions,
-                    );
+                    let got = web
+                        .list_actions(&a.site, Some(&a.action), &BTreeMap::new())
+                        .await?;
+                    all.extend(got.actions);
+                    notes.extend(got.notice);
                 }
             }
-            let got = Actions { actions: all };
+            let got = Actions {
+                actions: all,
+                notice: (!notes.is_empty()).then(|| notes.join(" ")),
+            };
             tell_new(&got);
             print(&out, &got, listed(&got))
         }
@@ -455,12 +458,21 @@ fn listed(got: &Actions) -> String {
         }
         out.push('\n');
     }
+    noted(out, &got.notice)
+}
+
+/// `out`, then the run's notice, if any, as the other commands print it.
+fn noted(mut out: String, notice: &Option<String>) -> String {
+    if let Some(n) = notice {
+        out += &format!("\n\nNote: {n}");
+    }
     out
 }
 
 fn outcomes(ran: &Ran) -> String {
     use ssoxy_webtools::actions::run::Outcome;
-    ran.results
+    let out = ran
+        .results
         .iter()
         .map(|r| match &r.outcome {
             Outcome::Done { detail } => format!("- {}: done ({detail})", r.title),
@@ -468,7 +480,8 @@ fn outcomes(ran: &Ran) -> String {
             Outcome::Failed { why } => format!("- {}: failed: {why}", r.title),
         })
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    noted(out, &ran.notice)
 }
 
 /// The plans, pace and audit log of this process; the log is `actions.jsonl` in ssoxy's data
@@ -525,9 +538,12 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
     };
     let dir = catalog(&Paths::get()?);
     let (path, sites) = Sites::install(&text, source, &dir, force, |sites| {
-        let mut hosts: Vec<String> = sites.hosts().collect();
-        hosts.sort();
-        hosts.dedup();
+        let hosts: Vec<String> = (sites.session_hosts().into_iter())
+            .map(|(host, paths)| match paths.is_empty() {
+                true => host,
+                false => format!("{host}, only under {}", paths.join(", ")),
+            })
+            .collect();
         eprintln!(
             "{source} loads these hosts with your signed-in session, in your browser or with \
              cookies copied from it:\n  {}",
@@ -576,6 +592,9 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     let paths = Paths::get()?;
     let config = Config::load(&paths.config)?;
     let settings = config.webtools.clone().unwrap_or_default();
+    for p in settings.allow.iter().filter(|p| *p != "*") {
+        ssoxy_webtools::browser::check_pattern(p).context("webtools.allow")?;
+    }
     let browser = Browser::new(pick(b.browser)?, settings.lang);
     let web = Web::new(
         browser.clone(),

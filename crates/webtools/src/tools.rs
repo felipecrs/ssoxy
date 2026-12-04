@@ -62,14 +62,47 @@ pub trait Ask: Send + Sync {
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 }
 
-/// Tells the MCP host how long a wait has gone: seconds so far, of how many, and what for.
-pub type Progress = Arc<dyn Fn(u64, u64, &str) + Send + Sync>;
+/// Tells the MCP host that a wait goes on, and what for. The host's count goes up with each
+/// call, across every wait of the request.
+pub type Progress = Arc<dyn Fn(&str) + Send + Sync>;
 
 tokio::task_local! {
     /// How the running tool call asks the user, when its MCP host can.
     pub static ASK: Arc<dyn Ask>;
     /// How it reports a wait, when its MCP host sent a progress token.
     pub static PROGRESS: Progress;
+    /// What the running tool call's answer should tell the agent once: see [`note`].
+    static NOTICES: std::cell::RefCell<Vec<String>>;
+}
+
+/// Adds `text` to the running tool call's answer, as a note for the agent: a fallback it should
+/// know about. Outside a tool call, nowhere.
+pub(crate) fn note(text: String) {
+    let _ = NOTICES.try_with(|n| n.borrow_mut().push(text));
+}
+
+/// Runs `call` as a tool call of its own: the notes made while it runs go to its answer only.
+async fn in_call<T>(call: impl Future<Output = T>) -> T {
+    NOTICES.scope(Default::default(), call).await
+}
+
+/// Runs `wait`, telling the MCP host every [`TICK`] from `first` on, when it asked to hear,
+/// that the request still waits for `what`.
+pub(crate) async fn reporting<T>(what: &str, first: Duration, wait: impl Future<Output = T>) -> T {
+    let Ok(progress) = PROGRESS.try_with(Arc::clone) else {
+        return wait.await;
+    };
+    let ticks = async {
+        tokio::time::sleep(first).await;
+        loop {
+            progress(what);
+            tokio::time::sleep(TICK).await;
+        }
+    };
+    tokio::select! {
+        got = wait => got,
+        () = ticks => unreachable!(),
+    }
 }
 
 pub struct Web<B> {
@@ -95,8 +128,6 @@ pub struct Web<B> {
     pages: Mutex<Pages>,
     /// Each site's search URL template, from its OpenSearch description, by host.
     searches: Mutex<HashMap<String, String>>,
-    /// Something the agent should hear once, besides the browser's: taken by the next answer.
-    notice: Mutex<Option<String>>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -248,7 +279,6 @@ impl<B: Browse> Web<B> {
             told: Mutex::default(),
             pages: Mutex::default(),
             searches: Mutex::default(),
-            notice: Mutex::default(),
         }
     }
 
@@ -267,13 +297,10 @@ impl<B: Browse> Web<B> {
         self
     }
 
-    /// The run's notices for the next answer: the browser's, then this server's.
+    /// The notes made so far in this tool call, for its answer; taken.
     fn notice(&self) -> Option<String> {
-        let mine = lock(&self.notice).take();
-        match (self.browser.notice(), mine) {
-            (Some(a), Some(b)) => Some(format!("{a} {b}")),
-            (a, b) => a.or(b),
-        }
+        let notes = NOTICES.try_with(|n| std::mem::take(&mut *n.borrow_mut()));
+        notes.ok().filter(|n| !n.is_empty()).map(|n| n.join(" "))
     }
 
     /// The sites this server reads.
@@ -283,27 +310,30 @@ impl<B: Browse> Web<B> {
 
     /// Searches with `engine`, or with each default engine in turn until one answers.
     pub async fn search(&self, query: &str, engine: Option<&str>, page: u32) -> Result<Searched> {
-        let named = engine.map(|e| vec![e.to_owned()]);
-        let (engines, mut skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
-        for e in engines {
-            let url = e.url(query, page)?;
-            let found = self.read(e, &url, query).await;
-            match found {
-                Ok((items, ..)) if !items.is_empty() || engine.is_some() => {
-                    return Ok(Searched {
-                        engine: e.id.clone(),
-                        url: url.into(),
-                        results: items::hits(items),
-                        skipped,
-                        notice: self.notice(),
-                    });
+        in_call(async {
+            let named = engine.map(|e| vec![e.to_owned()]);
+            let (engines, mut skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
+            for e in engines {
+                let url = e.url(query, page)?;
+                let found = self.read(e, &url, query).await;
+                match found {
+                    Ok((items, ..)) if !items.is_empty() || engine.is_some() => {
+                        return Ok(Searched {
+                            engine: e.id.clone(),
+                            url: url.into(),
+                            results: items::hits(items),
+                            skipped,
+                            notice: self.notice(),
+                        });
+                    }
+                    Ok(_) => skipped.push(format!("{}: no results", e.id)),
+                    Err(err) if engine.is_none() => skipped.push(format!("{}: {err:#}", e.id)),
+                    Err(err) => return Err(err),
                 }
-                Ok(_) => skipped.push(format!("{}: no results", e.id)),
-                Err(err) if engine.is_none() => skipped.push(format!("{}: {err:#}", e.id)),
-                Err(err) => return Err(err),
             }
-        }
-        bail!("no engine answered:\n{}", skipped.join("\n"))
+            bail!("no engine answered:\n{}", skipped.join("\n"))
+        })
+        .await
     }
 
     /// The sites of `kind` called `named`, or, with none named, its default sites less those
@@ -358,19 +388,19 @@ impl<B: Browse> Web<B> {
     /// that needs them waits for them: see [`Web::answered`].
     async fn visit<T>(
         &self,
-        url: &Url,
+        given: &Url,
         load: Load,
         backend: Backend,
         read: impl Fn(&Page) -> (T, bool),
     ) -> Result<(T, Page)> {
-        self.visit_as(url, load, backend, read, None).await
+        self.visit_as(given, load, backend, read, None).await
     }
 
     /// [`Web::visit`], with the user's session on the hosts `own` allows, in place of the
     /// catalog's: an action reads its list on its own origins with it (ADR 0019).
     pub(crate) async fn visit_as<T>(
         &self,
-        url: &Url,
+        given: &Url,
         load: Load,
         backend: Backend,
         read: impl Fn(&Page) -> (T, bool),
@@ -378,12 +408,12 @@ impl<B: Browse> Web<B> {
     ) -> Result<(T, Page)> {
         // Every page any tool loads comes through here: a site definition's, a search
         // template's, a link an agent passes.
-        if !matches!(url.scheme(), "http" | "https") {
-            bail!("ssoxy-webtools loads only http and https pages, not {url}");
+        if !matches!(given.scheme(), "http" | "https") {
+            bail!("ssoxy-webtools loads only http and https pages, not {given}");
         }
         // A catalog site's own redirect (Google's `/goto`) could take the user's cookies to any
         // host: straight to its target when the site's rules read it, else without the session.
-        let mut url = url.clone();
+        let mut url = given.clone();
         for _ in 0..4 {
             match self.sites.redirect(&url) {
                 Some(Some(target)) => url = target,
@@ -392,8 +422,14 @@ impl<B: Browse> Web<B> {
         }
         // Still a redirect after that: never followed with the session.
         let redirect = self.sites.redirect(&url).is_some();
+        let unwrapped = url.host_str() != given.host_str();
         let url = &url;
         let host = url.host_str().unwrap_or_default();
+        // The target is its own site: it loads as a direct link to it would.
+        let backend = match unwrapped {
+            true => self.sites.backend(host),
+            false => backend,
+        };
         // A host outside the catalog and `webtools.allow` never sees the user's session: its
         // tab gets a browser context of its own, without the profile's cookies. Nor does a
         // catalog host's page outside its `session_paths`. An action's own origins (`own`) get
@@ -412,10 +448,12 @@ impl<B: Browse> Web<B> {
         // What went wrong in each browser tried, in order.
         let mut failed: Vec<(Via, String)> = Vec::new();
         let mut refused = None;
+        let mut unreachable = false;
         while let Some(via) = plan.pop_front() {
             if via == Via::User
                 && let Some(why) = self.browser.unreachable().await
             {
+                unreachable = true;
                 let first = match failed.is_empty() {
                     true => format!("{host} turns automated browsers away. "),
                     false => String::new(),
@@ -465,10 +503,21 @@ impl<B: Browse> Web<B> {
             match verdict {
                 Ok(()) => {
                     if isolated && catalog && backend == Backend::User && via == Via::Dedicated {
-                        *lock(&self.notice) = Some(format!(
+                        let why = match unreachable {
+                            true => {
+                                "couldn't be reached over DevTools for a private tab".to_owned()
+                            }
+                            false => {
+                                let theirs = failed.iter().find(|(v, _)| *v == Via::User);
+                                let why = theirs.map_or("", |(_, why)| why.as_str());
+                                format!(
+                                    "was reached, but the private tab there failed or was turned away: {why}"
+                                )
+                            }
+                        };
+                        note(format!(
                             "{host} loaded in ssoxy's own browser, without the user's session: \
-                             the user's browser, which {host} prefers, couldn't be reached over \
-                             DevTools for a private tab."
+                             the user's browser, which {host} prefers, {why}"
                         ));
                     }
                     // Only where ssoxy picks the browser, and only where it had a choice.
@@ -585,21 +634,24 @@ impl<B: Browse> Web<B> {
     ) -> Result<Page, Option<anyhow::Error>> {
         while tokio::time::Instant::now() + POLL < deadline {
             tokio::time::sleep(POLL).await;
-            match self
-                .browser
-                .peek(tab, Peek::Check(load.marks.clone()))
-                .await
-            {
-                Ok(page) if !load.marks.needs_user(&page) => {
-                    let page = self
-                        .browser
-                        .peek(tab, Peek::Read(url.clone(), load.clone()));
-                    return page.await.map_err(Some);
+            let marks = &load.marks;
+            let past = match self.browser.peek(tab, Peek::Check(marks.clone())).await {
+                Ok(look) if !marks.needs_user(&look) => true,
+                // Only a captcha's widget: the whole page tells, as `Marks::check` does.
+                Ok(look) if marks.by_captcha_html(&look) => {
+                    let now = self.browser.peek(tab, Peek::Snapshot).await;
+                    now.is_ok_and(|page| !marks.needs_user(&page))
                 }
-                Ok(_) => {}
+                Ok(_) => false,
                 Err(err) if err.is::<Gone>() => return Err(Some(err)),
                 // A navigation in flight, as the user answers: look again.
-                Err(_) => {}
+                Err(_) => false,
+            };
+            if past {
+                let page = self
+                    .browser
+                    .peek(tab, Peek::Read(url.clone(), load.clone()));
+                return page.await.map_err(Some);
             }
         }
         Err(None)
@@ -644,20 +696,7 @@ impl<B: Browse> Web<B> {
             }
             watch.await
         };
-        let Ok(progress) = PROGRESS.try_with(Arc::clone) else {
-            return answered.await;
-        };
-        let (start, total) = (tokio::time::Instant::now(), ANSWER_WITHIN.as_secs());
-        let ticks = async {
-            loop {
-                progress(start.elapsed().as_secs(), total, waiting);
-                tokio::time::sleep(TICK).await;
-            }
-        };
-        tokio::select! {
-            got = answered => got,
-            () = ticks => unreachable!(),
-        }
+        reporting(waiting, Duration::ZERO, answered).await
     }
 
     /// Tells the user, once per site and run, that `url` needs them: a captcha, a sign-in or a
@@ -714,26 +753,29 @@ impl<B: Browse> Web<B> {
         start_index: usize,
         max_length: usize,
     ) -> Result<Fetched> {
-        let url = Url::parse(url).with_context(|| format!("`{url}` is not a URL"))?;
-        let r = self.rendered(&url, extract).await?;
-        let total = r.doc.markdown.chars().count();
-        let (content, next) = markdown::window(&r.doc.markdown, start_index, max_length.max(1));
-        let products = match start_index {
-            0 => &r.products[..r.products.len().min(PRODUCTS)],
-            _ => &[],
-        };
-        Ok(Fetched {
-            url: r.url.to_string(),
-            title: r.doc.title.clone(),
-            content: content.to_owned(),
-            start_index,
-            next_start_index: next,
-            total_length: total,
-            products_total: (products.len() < r.products.len() && start_index == 0)
-                .then_some(r.products.len()),
-            products: products.to_vec(),
-            notice: self.notice(),
+        in_call(async {
+            let url = Url::parse(url).with_context(|| format!("`{url}` is not a URL"))?;
+            let r = self.rendered(&url, extract).await?;
+            let total = r.doc.markdown.chars().count();
+            let (content, next) = markdown::window(&r.doc.markdown, start_index, max_length.max(1));
+            let products = match start_index {
+                0 => &r.products[..r.products.len().min(PRODUCTS)],
+                _ => &[],
+            };
+            Ok(Fetched {
+                url: r.url.to_string(),
+                title: r.doc.title.clone(),
+                content: content.to_owned(),
+                start_index,
+                next_start_index: next,
+                total_length: total,
+                products_total: (products.len() < r.products.len() && start_index == 0)
+                    .then_some(r.products.len()),
+                products: products.to_vec(),
+                notice: self.notice(),
+            })
         })
+        .await
     }
 
     async fn rendered(&self, url: &Url, extract: Extract) -> Result<Arc<Rendered>> {
@@ -785,35 +827,38 @@ impl<B: Browse> Web<B> {
     /// Searches one site with its own search: a `site` definition called `site`, or else the
     /// site at that domain or URL through its OpenSearch description.
     pub async fn search_site(&self, site: &str, query: &str, page: u32) -> Result<SiteSearched> {
-        if let Some(s) = self.sites.of(Kind::Site).find(|s| s.id == site) {
-            let url = s.url(query, page)?;
-            let (items, ..) = self.read(s, &url, query).await?;
-            return Ok(SiteSearched {
-                site: s.id.clone(),
-                url: url.into(),
-                results: items::hits(items),
-                products: Vec::new(),
-                content: None,
+        in_call(async {
+            if let Some(s) = self.sites.of(Kind::Site).find(|s| s.id == site) {
+                let url = s.url(query, page)?;
+                let (items, ..) = self.read(s, &url, query).await?;
+                return Ok(SiteSearched {
+                    site: s.id.clone(),
+                    url: url.into(),
+                    results: items::hits(items),
+                    products: Vec::new(),
+                    content: None,
+                    notice: self.notice(),
+                });
+            }
+            let home = home(site)?;
+            let template = self.opensearch(&home).await?;
+            let url = opensearch_url(&template, query, page)?;
+            let r = self.rendered(&url, Extract::Auto).await?;
+            let structured = !(r.listed.is_empty() && r.products.is_empty());
+            Ok(SiteSearched {
+                site: home.host_str().unwrap_or_default().to_owned(),
+                url: r.url.to_string(),
+                results: r.listed.clone(),
+                products: r.products.clone(),
+                content: (!structured).then(|| {
+                    markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
+                        .0
+                        .to_owned()
+                }),
                 notice: self.notice(),
-            });
-        }
-        let home = home(site)?;
-        let template = self.opensearch(&home).await?;
-        let url = opensearch_url(&template, query, page)?;
-        let r = self.rendered(&url, Extract::Auto).await?;
-        let structured = !(r.listed.is_empty() && r.products.is_empty());
-        Ok(SiteSearched {
-            site: home.host_str().unwrap_or_default().to_owned(),
-            url: r.url.to_string(),
-            results: r.listed.clone(),
-            products: r.products.clone(),
-            content: (!structured).then(|| {
-                markdown::window(&r.doc.markdown, 0, SITE_CONTENT)
-                    .0
-                    .to_owned()
-            }),
-            notice: self.notice(),
+            })
         })
+        .await
     }
 
     /// The search URL template `home`'s site describes in its OpenSearch description, linked
@@ -854,59 +899,63 @@ impl<B: Browse> Web<B> {
         sort: Sort,
         per_store: usize,
     ) -> Result<Shopped> {
-        let (chosen, skipped) = self.chosen(Kind::Shop, Some(stores)).await?;
-        if chosen.is_empty() {
-            bail!("no store can be searched now:\n{}", skipped.join("\n"));
-        }
-        let answers = join_all(chosen.iter().map(|s| async move {
-            let url = s.url(query, 1)?;
-            let got = self.read(s, &url, query).await;
-            anyhow::Ok((
-                *s,
-                url,
-                got.map(|(items, ..)| items::products(items, &s.id, s.style())),
-            ))
-        }))
-        .await;
-        let mut lists = Vec::new();
-        let mut stores = Vec::new();
-        for answer in answers {
-            let (s, url, got) = answer?;
-            let (found, error) = match got {
-                Ok(mut found) => {
-                    found.truncate(per_store);
-                    let error = found
-                        .is_empty()
-                        .then(|| format!("{} found nothing for this query", s.name));
-                    (found, error)
-                }
-                Err(e) => (Vec::new(), Some(format!("{e:#}"))),
-            };
-            stores.push(StoreAnswer {
-                store: s.id.clone(),
-                url: url.into(),
-                found: found.len(),
-                error,
-            });
-            lists.push(found);
-        }
-        if let Some(one) = same(
-            stores
-                .iter()
-                .map(|s| s.error.as_deref().unwrap_or_default()),
-        ) {
-            bail!("{one}");
-        }
-        Ok(Shopped {
-            products: merge(lists, sort),
-            stores,
-            skipped,
-            notice: self.notice(),
+        in_call(async {
+            let (chosen, skipped) = self.chosen(Kind::Shop, Some(stores)).await?;
+            if chosen.is_empty() {
+                bail!("no store can be searched now:\n{}", skipped.join("\n"));
+            }
+            let answers = join_all(chosen.iter().map(|s| async move {
+                let url = s.url(query, 1)?;
+                let got = self.read(s, &url, query).await;
+                anyhow::Ok((
+                    *s,
+                    url,
+                    got.map(|(items, ..)| items::products(items, &s.id, s.style())),
+                ))
+            }))
+            .await;
+            let mut lists = Vec::new();
+            let mut stores = Vec::new();
+            for answer in answers {
+                let (s, url, got) = answer?;
+                let (found, error) = match got {
+                    Ok(mut found) => {
+                        found.truncate(per_store);
+                        let error = found
+                            .is_empty()
+                            .then(|| format!("{} found nothing for this query", s.name));
+                        (found, error)
+                    }
+                    Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+                };
+                stores.push(StoreAnswer {
+                    store: s.id.clone(),
+                    url: url.into(),
+                    found: found.len(),
+                    error,
+                });
+                lists.push(found);
+            }
+            if let Some(one) = same(
+                stores
+                    .iter()
+                    .map(|s| s.error.as_deref().unwrap_or_default()),
+            ) {
+                bail!("{one}");
+            }
+            Ok(Shopped {
+                products: merge(lists, sort),
+                stores,
+                skipped,
+                notice: self.notice(),
+            })
         })
+        .await
     }
 
     /// What each cashback site and points program pays at `store`.
     pub async fn cashback(&self, store: &str) -> Result<Cashback> {
+        in_call(async {
         let (sites, skipped) = self.chosen(Kind::Cashback, None).await?;
         let source = *sites.first().with_context(|| match skipped.first() {
             Some(why) => format!("no cashback site can be read now: {why}"),
@@ -929,6 +978,8 @@ impl<B: Browse> Web<B> {
             offers,
             notice: self.notice(),
         })
+        })
+        .await
     }
 }
 
@@ -1206,6 +1257,9 @@ pub(crate) mod tests {
     impl Browse for Fake {
         async fn open(&self, url: &Url, load: Load) -> Result<Page> {
             let host = url.host_str().unwrap_or_default();
+            if let Some(n) = lock(&self.notice).take() {
+                note(n);
+            }
             lock(&self.loads).push((host.to_owned(), load.via));
             if load.isolated {
                 lock(&self.isolated).push(host.to_owned());
@@ -1247,7 +1301,9 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        async fn peek(&self, tab: u64, _how: Peek) -> Result<Page> {
+        /// Each look ([`Peek::Check`]) shows the tab's next page, with only the markers it
+        /// holds in place of its HTML, as the browsers do; a read shows the page last looked at.
+        async fn peek(&self, tab: u64, how: Peek) -> Result<Page> {
             {
                 let mut errors = lock(&self.peek_errors);
                 if *errors > 0 {
@@ -1258,8 +1314,23 @@ pub(crate) mod tests {
             let mut held = lock(&self.held);
             let (host, seen) = held.get_mut(&tab).ok_or(Gone)?;
             let answers = &self.answers[host.as_str()];
-            let mut page = answers[(*seen).min(answers.len() - 1)].clone();
-            *seen += 1;
+            let at = match how {
+                Peek::Check(_) => {
+                    *seen += 1;
+                    *seen - 1
+                }
+                _ => seen.saturating_sub(1),
+            };
+            let mut page = answers[at.min(answers.len() - 1)].clone();
+            if let Peek::Check(marks) = how {
+                let held: Vec<String> = (marks.html().into_iter())
+                    .filter(|m| page.html.contains(m.as_str()))
+                    .collect();
+                page.html = held.join(
+                    "
+",
+                );
+            }
             page.held = Some(tab);
             Ok(page)
         }
@@ -1267,10 +1338,6 @@ pub(crate) mod tests {
         fn release(&self, tab: u64) {
             lock(&self.held).remove(&tab);
             lock(&self.released).push(tab);
-        }
-
-        fn notice(&self) -> Option<String> {
-            lock(&self.notice).take()
         }
     }
 
@@ -1552,6 +1619,36 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_comment_forms_captcha_is_not_waited_on() {
+        // Past the check, a short post whose comment form has a reCAPTCHA: its look still holds
+        // the widget's marker, and the whole page tells it is the post.
+        let text = "A short post about baking bread at home, with flour, water, salt and time. ";
+        let post = format!(
+            "<html><body><main><h1>Bread</h1><p>{}</p><form><div class=\"g-recaptcha\"></div>             </form></main></body></html>",
+            text.repeat(4)
+        );
+        let url = "https://blog.test/bread";
+        let fake = Fake {
+            pages: [(
+                "blog.test",
+                Page::from_html(url, "<div class=\"g-recaptcha\"></div>"),
+            )]
+            .into(),
+            answers: [("blog.test", vec![Page::from_html(url, post)])].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let start = tokio::time::Instant::now();
+        let got = w.fetch(url, Extract::Auto, 0, 5000).await.unwrap();
+        assert!(got.content.contains("baking bread"), "{}", got.content);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
     /// An MCP host whose user never answers the question.
     struct Away;
 
@@ -1566,10 +1663,10 @@ pub(crate) mod tests {
         let w = web_with(Mode::Running, captcha_then_results());
         let start = tokio::time::Instant::now();
         let ask: Arc<dyn Ask> = Arc::new(Away);
-        let ticks: Arc<Mutex<Vec<(u64, u64, String)>>> = Arc::default();
+        let ticks: Arc<Mutex<Vec<(Duration, String)>>> = Arc::default();
         let heard = ticks.clone();
-        let progress: Progress = Arc::new(move |done, total, what: &str| {
-            lock(&heard).push((done, total, what.to_owned()));
+        let progress: Progress = Arc::new(move |what: &str| {
+            lock(&heard).push((start.elapsed(), what.to_owned()));
         });
         let call = PROGRESS.scope(progress, w.search("x", Some("google"), 1));
         let e = ASK.scope(ask, call).await;
@@ -1577,18 +1674,13 @@ pub(crate) mod tests {
         assert!(e.contains("within 5 minutes"), "{e}");
         assert!(start.elapsed() <= ANSWER_WITHIN + Duration::from_secs(1));
         assert_eq!(*lock(&w.browser.released), [1]);
-        // The host heard every ten seconds, the question included, until the wait ended.
+        // The host heard from the question on, every ten seconds, until the wait ended.
         let ticks = lock(&ticks);
-        assert!(ticks.last().unwrap().0 >= 290, "{ticks:?}");
-        assert_eq!(
-            ticks[0],
-            (
-                0,
-                300,
-                "Waiting for the user to answer a captcha or bot check on google.com".into()
-            )
-        );
-        assert!(ticks.windows(2).all(|t| t[1].0 == t[0].0 + 10), "{ticks:?}");
+        assert!(ticks.len() >= 30, "{ticks:?}");
+        let what = "Waiting for the user to answer a captcha or bot check on google.com";
+        assert!(ticks.iter().all(|(_, w)| w == what), "{ticks:?}");
+        let at: Vec<u64> = ticks.iter().map(|(t, _)| t.as_secs()).collect();
+        assert!(at.windows(2).all(|t| t[1] == t[0] + 10), "{at:?}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1740,6 +1832,31 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn an_unwrapped_target_loads_as_a_direct_link_to_it_does() {
+        let page = |url: &str| Page::from_html(url, "<main><p>A page.</p></main>");
+        for (host, target) in [
+            ("evil.example", "https://evil.example/x"),
+            ("www.amazon.com.br", "https://www.amazon.com.br/dp/B0"),
+        ] {
+            let inner: String = url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
+            let wrapped = format!("https://www.google.com/url?q={inner}");
+            let mut seen = Vec::new();
+            for url in [target, wrapped.as_str()] {
+                let fake = Fake {
+                    pages: [(host, page(target))].into(),
+                    ..Fake::default()
+                };
+                let w = web_with(Mode::Auto, fake);
+                w.fetch(url, Extract::Auto, 0, 100).await.unwrap();
+                seen.push((loads(&w), lock(&w.browser.isolated).clone()));
+            }
+            assert_eq!(seen[0], seen[1], "{target}");
+            // Not Google's browser: ssoxy's own, with no Allow dialog in the user's.
+            assert_eq!(seen[1].0, [(host.to_owned(), Via::Dedicated)], "{target}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_catalog_sites_redirect_never_carries_the_session() {
         let page = |url: &str| Page::from_html(url, "<main><p>A page.</p></main>");
         let fake = Fake {
@@ -1826,20 +1943,66 @@ pub(crate) mod tests {
         }
         // Without the user's browser: ssoxy's, in a private context, and the answer says so.
         let fake = Fake {
-            pages: [("www.google.com", page("https://example.org/landing"))].into(),
+            pages: [
+                ("www.google.com", page("https://example.org/landing")),
+                ("docs.rs", page("https://docs.rs/")),
+            ]
+            .into(),
             broken: true,
             ..Fake::default()
         };
         let w = web_with(Mode::Auto, fake);
-        let got = w.fetch(goto, Extract::Auto, 0, 100).await.unwrap();
-        assert!(got.notice.unwrap().contains("without the user's session"));
+        // The note goes to this call's answer only, not to another call's at the same time.
+        let (got, other) = tokio::join!(
+            w.fetch(goto, Extract::Auto, 0, 100),
+            w.fetch("https://docs.rs/", Extract::Auto, 0, 100)
+        );
+        let notice = got.unwrap().notice.unwrap();
+        assert!(notice.contains("without the user's session"), "{notice}");
+        assert!(
+            notice.contains("was reached, but the private tab there failed"),
+            "{notice}"
+        );
+        assert_eq!(other.unwrap().notice, None);
         assert_eq!(
-            loads(&w),
+            loads(&w)
+                .into_iter()
+                .filter(|(h, _)| h == "www.google.com")
+                .collect::<Vec<_>>(),
             [
                 ("www.google.com".to_owned(), Via::User),
                 ("www.google.com".to_owned(), Via::Dedicated)
             ]
         );
+        // Unreachable, the note says that instead.
+        let fake = Fake {
+            pages: [("www.google.com", page("https://example.org/landing"))].into(),
+            unreachable: Some("remote debugging is off".into()),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        let got = w.fetch(goto, Extract::Auto, 0, 100).await.unwrap();
+        let notice = got.notice.unwrap();
+        assert!(
+            notice.contains("couldn't be reached over DevTools"),
+            "{notice}"
+        );
+        // Turned away in both, the hint says why it loads without the session, not to ask for
+        // `webtools.allow`.
+        let fake = Fake {
+            pages: [("www.google.com", sorry())].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        let e = format!(
+            "{:#}",
+            w.fetch(goto, Extract::Auto, 0, 100).await.err().unwrap()
+        );
+        assert!(
+            e.contains("loads without the user's session on purpose"),
+            "{e}"
+        );
+        assert!(!e.contains("Ask the user"), "{e}");
     }
 
     #[tokio::test]

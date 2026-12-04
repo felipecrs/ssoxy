@@ -212,7 +212,7 @@ async fn the_session_stays_on_its_hosts() {
     );
     a.unwrap();
     b.unwrap();
-    assert_eq!(browser.notice(), None);
+    assert!(!browser.on_temporary_profile());
 
     // The session's host gets its cookie.
     let page = browser

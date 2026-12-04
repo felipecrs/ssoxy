@@ -116,6 +116,27 @@ pub fn matches(pattern: &str, host: &str) -> bool {
             .is_some_and(|d| host == d || host.ends_with(&format!(".{d}")))
 }
 
+/// Refuses a host pattern that never matches or matches too much: anything but a host
+/// (`www.example.com`) or a domain and its subdomains (`*.example.com`) in lowercase, without a
+/// trailing dot, that is not a public suffix (`*.com.br`, `github.io`).
+pub fn check_pattern(p: &str) -> Result<()> {
+    let domain = p.strip_prefix("*.").unwrap_or(p);
+    if !domain.contains('.') || domain.contains(['*', '/', ':']) || domain.ends_with('.') {
+        bail!(
+            "{p:?} is not a host (`www.example.com`) or a domain and its subdomains \
+             (`*.example.com`)"
+        );
+    }
+    if domain != domain.to_ascii_lowercase() {
+        bail!("{p:?} has capitals: hosts are written in lowercase");
+    }
+    // A public suffix is everyone's sites, not one.
+    if psl::suffix_str(domain) == Some(domain) {
+        bail!("{p:?} is a public suffix: name the site's own domain");
+    }
+    Ok(())
+}
+
 /// How to load a page and tell that it has its content.
 #[derive(Clone, Debug, Default)]
 pub struct Load {
@@ -161,8 +182,6 @@ pub trait Browse: Send + Sync {
     fn peek(&self, tab: u64, how: Peek) -> impl Future<Output = Result<Page>> + Send;
     /// Closes the held tab `tab`, in the background.
     fn release(&self, tab: u64);
-    /// Something the agent should hear once, such as a fallback profile in use; taken.
-    fn notice(&self) -> Option<String>;
 }
 
 /// What to read of a held tab.
@@ -173,6 +192,8 @@ pub enum Peek {
     /// The page at the URL, once it has its content as the [`Load`] says. A tab that is
     /// elsewhere (a sign-in that ended on the home page) goes there first.
     Read(Url, Load),
+    /// The page as it is now, wherever it is: no waiting, scrolling or going back.
+    Snapshot,
 }
 
 /// The held tab is no longer there: the user closed it, or the browser went away.
@@ -251,7 +272,6 @@ pub struct Browser {
     denied: Mutex<Option<(Instant, String)>>,
     /// A throwaway profile, used while another process holds ssoxy's own; deleted on exit.
     temp: Mutex<Option<tempfile::TempDir>>,
-    notice: Mutex<Option<String>>,
     /// The last look at what can be reached, and when.
     reach: Mutex<Option<(Instant, Reach)>>,
 }
@@ -277,7 +297,6 @@ impl Browser {
             next_held: AtomicU64::new(0),
             denied: Default::default(),
             temp: Default::default(),
-            notice: Default::default(),
             reach: Default::default(),
         });
         tokio::spawn(close_when_idle(Arc::downgrade(&b)));
@@ -309,6 +328,11 @@ impl Browser {
         }
     }
 
+    /// Whether this run fell back to a temporary profile, because another process held ssoxy's.
+    pub fn on_temporary_profile(&self) -> bool {
+        lock(&self.temp).is_some()
+    }
+
     /// Whether the extension's host listens and DevTools answers, looked at off the async
     /// threads (both touch the file system or a socket) and kept for [`REACH_FOR`].
     async fn reach(&self) -> Reach {
@@ -336,6 +360,21 @@ impl Browser {
     /// them to click Allow again. One attempt at a time: callers wait for it and share its
     /// outcome, and a denial stands for [`DENIED_FOR`].
     pub(crate) async fn mux(&self, via: Via) -> Result<Arc<Mux>> {
+        match via {
+            // A wait past a second is the user's Allow dialog, here or in another call.
+            Via::User => {
+                let what = format!(
+                    "Waiting for the user to click Allow in {}'s remote debugging dialog",
+                    self.kind.name()
+                );
+                let connected = self.connected(via);
+                crate::tools::reporting(&what, Duration::from_secs(1), connected).await
+            }
+            Via::Dedicated => self.connected(via).await,
+        }
+    }
+
+    async fn connected(&self, via: Via) -> Result<Arc<Mux>> {
         let slot = match via {
             Via::Dedicated => &self.dedicated,
             Via::User => &self.user,
@@ -416,7 +455,7 @@ impl Browser {
                             .context("creating a temporary profile")?;
                         let mux = self.launch(temp.path()).await?;
                         *lock(&self.temp) = Some(temp);
-                        *lock(&self.notice) = Some(format!(
+                        crate::tools::note(format!(
                             "Another program holds ssoxy's own {} profile (another ssoxy-webtools, \
                              or a `ssoxy-webtools login` window), so this run uses a temporary \
                              profile, without that profile's sign-ins, deleted on exit.",
@@ -690,6 +729,7 @@ impl Browse for Browser {
                 let got = match how {
                     Peek::Check(marks) => tab.check(&marks).await,
                     Peek::Read(url, load) => tab.revisit(&url, &load).await,
+                    Peek::Snapshot => tab.read(&blank(), &Load::default()).await,
                 };
                 match got {
                     Err(_) if tab.mux.is_closed() => Err(Gone.into()),
@@ -703,6 +743,7 @@ impl Browse for Browser {
                         &load,
                         json!({ "op": "read", "settle": true, "goto": to.as_str() }),
                     ),
+                    Peek::Snapshot => json!({ "op": "read" }),
                 };
                 args["tab"] = json!(tab);
                 match extension(&url, args).await {
@@ -730,10 +771,6 @@ impl Browse for Browser {
         if let Some(held) = lock(&self.held).remove(&id) {
             drop_held(held);
         }
-    }
-
-    fn notice(&self) -> Option<String> {
-        lock(&self.notice).take()
     }
 }
 
@@ -1096,14 +1133,10 @@ impl Tab {
                  html: {html}.filter(m => h.includes(m)).join('\\n') }} }})()"
             ))
             .await?;
-        Ok(page_from(
-            &v,
-            &Url::parse("about:blank").expect("a valid URL"),
-        ))
+        Ok(page_from(&v, &blank()))
     }
 
-    /// The page as it is now, after scrolling as `load` says, with the state and linked file it
-    /// asks for.
+    /// The page as it is now, after scrolling as `load` says, with the linked file it asks for.
     async fn read(&self, url: &Url, load: &Load) -> Result<Page> {
         for _ in 0..load.scroll.min(SCROLLS) {
             self.eval("window.scrollBy(0, innerHeight * 2)").await?;
@@ -1200,6 +1233,10 @@ pub(crate) async fn pace(paced: &Mutex<HashMap<String, Instant>>, host: &str, ga
     tokio::time::sleep(wait).await;
 }
 
+fn blank() -> Url {
+    Url::parse("about:blank").expect("a valid URL")
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -1218,6 +1255,39 @@ mod tests {
             http_only: true,
             expires: None,
             partition_key: None,
+        }
+    }
+
+    #[test]
+    fn host_patterns_are_lowercase_hosts_or_domains() {
+        for ok in ["intranet.example.org", "*.example.com", "www.google.com"] {
+            check_pattern(ok).unwrap();
+        }
+        // `webtools.allow` and `session` alike: a trailing dot would let `evil.com.br.` in, and
+        // capitals never match.
+        for bad in [
+            "*.com.br.",
+            "www.t.example.",
+            "Intranet.example.org",
+            "*.com.br",
+            "co.uk",
+        ] {
+            assert!(check_pattern(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn webtools_has_a_profile_of_its_own() {
+        let kind = BrowserKind::Chrome;
+        let dir = profile_dir(kind).unwrap();
+        match std::env::var_os(cdp::USER_DATA_DIR_ENV) {
+            // Set, it is the one folder both tools use.
+            Some(set) => assert_eq!(dir, PathBuf::from(set)),
+            None => {
+                let devtools = ssoxy_devtools::dedicated_dir(kind).unwrap();
+                assert_eq!(dir, devtools.with_file_name("chrome-webtools"));
+                assert_ne!(dir, devtools);
+            }
         }
     }
 

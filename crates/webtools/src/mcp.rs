@@ -158,13 +158,20 @@ async fn run<T>(
         }
     };
     let progress = cx.meta.get_progress_token().map(|token| {
+        // One sender per request, in order, so the host's count only goes up, whatever waits.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let peer = cx.peer.clone();
-        Arc::new(move |done: u64, total: u64, what: &str| {
-            let param = ProgressNotificationParam::new(token.clone(), done as f64)
-                .with_total(total as f64)
-                .with_message(what);
-            let peer = peer.clone();
-            tokio::spawn(async move { peer.notify_progress(param).await });
+        tokio::spawn(async move {
+            let mut count = 0u32;
+            while let Some(what) = rx.recv().await {
+                count += 1;
+                let param = ProgressNotificationParam::new(token.clone(), f64::from(count))
+                    .with_message(what);
+                let _ = peer.notify_progress(param).await;
+            }
+        });
+        Arc::new(move |what: &str| {
+            let _ = tx.send(what.to_owned());
         }) as Progress
     });
     let call = async {

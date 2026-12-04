@@ -40,8 +40,10 @@ There are two, and by default (`--devtools auto`) ssoxy picks one per site:
 
 - **ssoxy's own profile** of your browser, started without a window on the first request and
   closed after five idle minutes. It is ssoxy-webtools' alone (`ssoxy/profiles/<browser>-webtools`
-  in your local app data folder), apart from the one `ssoxy-devtools` uses. Nothing shows on screen. It is an automated browser and ssoxy
-  does not hide that, so some sites (Google, DuckDuckGo) answer it with a captcha.
+  in your local app data folder), apart from the one `ssoxy-devtools` uses; with
+  `SSOXY_USER_DATA_DIR` set, both tools use the one folder it names. Nothing shows on screen. It
+  is an automated browser and ssoxy does not hide that, so some sites (Google, DuckDuckGo) answer
+  it with a captcha.
 - **Your running browser**, your everyday profile, in background tabs that close once read.
   Sites work here as they do for you. Two ways in, tried in this order:
   - the [ssoxy browser extension](../README.md), for the sites you allowed in it: nothing to click;
@@ -63,6 +65,11 @@ private window, so a page an agent picks can't read what you see signed in. With
 browser when ssoxy reaches it over DevTools; otherwise it is in ssoxy's own, and the answer says
 so.
 
+`session_paths` hold per host, across every site file: on a host where any site lists them, only
+the paths all of them list get your session, and a site there without a list adds none. So a site
+of your own on Google's host, such as Maps at `https://www.google.com/maps/search/{query}`, loads
+without your session until its file says `"session_paths": ["/maps"]`.
+
 A site's own redirect links, such as Google's `/goto` results and Bing's `/ck/a`, could forward
 to any site, so they never load with your session: ssoxy goes straight to the target when the
 link carries it, and otherwise loads the link in a private context and lets the redirect follow
@@ -79,7 +86,8 @@ To let more hosts use your session, list them in ssoxy's config file:
 ```jsonc
 {
   "webtools": {
-    // Hosts besides the catalog's that may load with your session: exact or *.example.org.
+    // Hosts besides the catalog's that may load with your session: exact or *.example.org,
+    // in lowercase, never a public suffix such as *.com.br.
     "allow": ["intranet.example.org", "*.example.com"],
     // The language ssoxy's own browser asks sites for. Default: the system's.
     "lang": "pt-BR"
@@ -93,6 +101,7 @@ is told to ask you; it can't change the list itself.
 
 When your browser isn't reachable, or you closed or denied its Allow dialog, ssoxy doesn't ask
 again for ten minutes: one dialog at a time, and every tool call waiting on it shares your answer.
+While it waits for you, a tool call tells an MCP host that asked for progress every ten seconds.
 The error says how to turn remote debugging on. Searches leave out the engines and stores that
 need your browser unless the agent names them, and list each one left out under `skipped` with
 the reason.
@@ -269,8 +278,8 @@ A site file looks like this:
 | `fields` | How to read each field of a result (below). |
 | `page` | Fields of the whole page, such as the store a cashback page is about. |
 | `browser` | `auto` (default), `dedicated`, or `user` for sites that turn automated browsers away. |
-| `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), never a public suffix such as `*.com.br`. Default: the `url`'s host. |
-| `session_paths` | The only paths on those hosts that load with your session (`["/search"]`), matched from the start as whole segments, exactly as written. Any other path loads without it. Default: every path. |
+| `session` | The hosts that load with your session for this site: `www.example.com` or `*.example.com` (the domain and its subdomains), in lowercase, without a trailing dot, never a public suffix such as `*.com.br`. Default: the `url`'s host. |
+| `session_paths` | The only paths on those hosts that load with your session (`["/search"]`), matched from the start as whole segments, exactly as written, and joined with the other sites' on the same host (above). Any other path loads without it. Default: every path, while no site on the host lists any. |
 | `redirects` | Paths of the site's own redirect links (`["/goto", "/url"]`), matched as whole segments after decoding escaped letters and digits (`/%67oto` is `/goto`). A URL on one goes to the target an `unwrap` rule reads from it, or else loads without your session. |
 | `currency`, `decimal` | For a `shop`: its prices' currency (`BRL`) and the separator before their decimals (`,`), where the price text alone doesn't tell. |
 | `units` | Count suffixes and what they multiply by, such as `{ "mil": 1000 }` for `5,9 mil vendidos`. |
@@ -320,8 +329,10 @@ and a site's file can add its own next to its `sites`:
 Each of `captcha`, `signin` and `consent` takes `hosts` (the host starts with one), `paths` (the
 path holds one as whole segments: `/login` matches `/en/login`, not `/login-help`), `html` (the
 page's HTML contains one) and `titles` (its title, in lowercase, contains one). A captcha's
-`html` mark inside a form doesn't count on a page whose main or article content stands on its
-own, such as an article with a reCAPTCHA on its comment form.
+`html` mark inside a form, or in the script or stylesheet that loads it, doesn't count on a page
+whose main or article content stands on its own, such as an article with a reCAPTCHA or
+Turnstile on its comment form. ssoxy checks that on the whole page, also while it waits for you
+to answer one.
 
 With no definition at all, `search_site` still works on any site that publishes an OpenSearch
 description (its home page links one), and `fetch` reads schema.org products from any page.
