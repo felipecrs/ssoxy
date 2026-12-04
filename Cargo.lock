@@ -3323,6 +3323,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssoxy-actions"
+version = "0.0.0-development"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "dom_query",
+ "getrandom 0.4.3",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "ssoxy-browser"
 version = "0.0.0-development"
 dependencies = [
@@ -4050,6 +4065,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]

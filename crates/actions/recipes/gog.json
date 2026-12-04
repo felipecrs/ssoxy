@@ -1,0 +1,71 @@
+{
+  "name": "GOG",
+  "actions": {
+    "claim_free_games": {
+      "title": "Claim the free game on GOG",
+      "effect": "Adds the game to your GOG library, for keeps.",
+      "origins": [
+        "https://www.gog.com"
+      ],
+      "signed_in": "#menuUsername",
+      "list": {
+        "page": {
+          "url": "https://www.gog.com/en/",
+          "ready": "[selenium-id=giveawaySection]",
+          "each": "[selenium-id=giveawaySection]",
+          "fields": {
+            "id": {
+              "css": "[selenium-id=giveawayOverlayLink]",
+              "attr": "href"
+            },
+            "url": {
+              "css": "[selenium-id=giveawayOverlayLink]",
+              "attr": "href"
+            },
+            "title": {
+              "css": "[selenium-id=giveawayImage] img",
+              "attr": "alt",
+              "strip": " giveaway"
+            },
+            "until": "[selenium-id=giveawayCountdown]",
+            "terms": "[selenium-id=giveawayDescription]"
+          },
+          "done": {
+            "css": "[selenium-id=giveawayButton]",
+            "text": "in library"
+          }
+        }
+      },
+      "steps": [
+        {
+          "goto": "https://www.gog.com/en/"
+        },
+        {
+          "wait": "[selenium-id=giveawayButton]"
+        },
+        {
+          "stop_if": {
+            "css": "[selenium-id=giveawayButton]",
+            "text": "in library",
+            "outcome": "done",
+            "why": "already in your GOG library"
+          }
+        },
+        {
+          "click": {
+            "css": "[selenium-id=giveawayButton]",
+            "text": "Add to library"
+          }
+        },
+        {
+          "expect": {
+            "gone": {
+              "css": "[selenium-id=giveawayButton]",
+              "text": "Add to library"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

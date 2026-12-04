@@ -1,0 +1,61 @@
+{
+  "name": "IndieGala",
+  "actions": {
+    "claim_free_games": {
+      "title": "Claim the free games on IndieGala",
+      "effect": "Adds each game to your IndieGala library, for keeps.",
+      "origins": [
+        "https://freebies.indiegala.com"
+      ],
+      "signed_out": ".header-top-notlogged",
+      "list": {
+        "page": {
+          "url": "https://freebies.indiegala.com/",
+          "ready": ".products-row",
+          "each": ".products-row .products-col",
+          "fields": {
+            "id": {
+              "css": "a.fit-click",
+              "attr": "href"
+            },
+            "url": {
+              "css": "a.fit-click",
+              "attr": "href"
+            },
+            "title": ".product-title"
+          }
+        }
+      },
+      "steps": [
+        {
+          "goto": "{url}"
+        },
+        {
+          "wait": "#download-section"
+        },
+        {
+          "stop_if": {
+            "css": ".developer-product-download",
+            "text": "in library",
+            "outcome": "done",
+            "why": "already in your IndieGala library"
+          }
+        },
+        {
+          "click": {
+            "css": ".developer-product-download-button-cont a, .developer-product-download-button-cont button",
+            "text": "add to library"
+          }
+        },
+        {
+          "expect": {
+            "gone": {
+              "css": ".developer-product-download-button-cont a, .developer-product-download-button-cont button",
+              "text": "add to library"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,144 @@
+//! The audit log: one JSON line per item an action ran on, whatever came of it, in
+//! `<local data dir>/ssoxy/actions.jsonl`. It holds no cookies and none of the keys or codes a
+//! store hands out: those go only to the user, in the result.
+use anyhow::{Context, Result};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+/// Items one site may be acted on per day (UTC), so a loop can't keep claiming or retrying.
+pub const PER_DAY: usize = 20;
+
+/// How the user said yes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Confirmed {
+    /// The MCP host's form (elicitation).
+    Form,
+    /// ssoxy's own dialog.
+    Dialog,
+    /// A prompt in the terminal that ran `ssoxy-webtools actions run`.
+    Terminal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Entry {
+    pub at: Timestamp,
+    /// The site's catalog id, such as `gog`.
+    pub site: String,
+    pub action: String,
+    pub item: String,
+    pub url: String,
+    pub confirmed: Confirmed,
+    /// The MCP host's name, when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// `done`, `needs_you` or `failed`.
+    pub outcome: String,
+    pub detail: String,
+}
+
+pub struct Log {
+    path: PathBuf,
+}
+
+impl Log {
+    pub fn new(path: impl Into<PathBuf>) -> Log {
+        Log { path: path.into() }
+    }
+
+    /// The log in ssoxy's local data folder.
+    pub fn default_path() -> Option<PathBuf> {
+        Some(dirs::data_local_dir()?.join("ssoxy").join("actions.jsonl"))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Appends one line. A line is written whole, before the next item runs.
+    pub fn append(&self, e: &Entry) -> Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let mut line = serde_json::to_string(e)?;
+        line.push('\n');
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .and_then(|mut f| f.write_all(line.as_bytes()))
+            .with_context(|| format!("writing {}", self.path.display()))
+    }
+
+    /// Items acted on for `site` on `now`'s day (UTC). Lines it can't read count too: better to
+    /// stop early than to let a damaged log lift the limit.
+    pub fn today(&self, site: &str, now: Timestamp) -> usize {
+        let Ok(f) = std::fs::File::open(&self.path) else {
+            return 0;
+        };
+        let day = |t: Timestamp| t.as_second().div_euclid(86_400);
+        std::io::BufReader::new(f)
+            .lines()
+            .map_while(Result::ok)
+            .filter(|l| match serde_json::from_str::<Entry>(l) {
+                Ok(e) => e.site == site && day(e.at) == day(now),
+                Err(_) => !l.trim().is_empty(),
+            })
+            .count()
+    }
+
+    /// How many more items `site` may be acted on today.
+    pub fn left(&self, site: &str, now: Timestamp) -> usize {
+        PER_DAY.saturating_sub(self.today(site, now))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(site: &str, at: &str) -> Entry {
+        Entry {
+            at: at.parse().unwrap(),
+            site: site.into(),
+            action: "claim_free_games".into(),
+            item: "Game".into(),
+            url: "https://www.gog.com/".into(),
+            confirmed: Confirmed::Form,
+            host: Some("claude-code".into()),
+            outcome: "done".into(),
+            detail: "done".into(),
+        }
+    }
+
+    #[test]
+    fn counts_a_sites_items_per_utc_day() {
+        let dir = std::env::temp_dir().join(format!("ssoxy-actions-log-{}", std::process::id()));
+        let log = Log::new(dir.join("actions.jsonl"));
+        let _ = std::fs::remove_file(log.path());
+        log.append(&entry("gog", "2026-12-04T01:00:00Z")).unwrap();
+        log.append(&entry("gog", "2026-12-04T23:59:00Z")).unwrap();
+        log.append(&entry("gog", "2026-12-03T23:59:00Z")).unwrap();
+        log.append(&entry("epic", "2026-12-04T12:00:00Z")).unwrap();
+        let now: Timestamp = "2026-12-04T12:00:00Z".parse().unwrap();
+        assert_eq!(log.today("gog", now), 2);
+        assert_eq!(log.left("gog", now), PER_DAY - 2);
+        let line = std::fs::read_to_string(log.path()).unwrap();
+        assert!(
+            line.lines()
+                .next()
+                .unwrap()
+                .contains("\"confirmed\":\"form\"")
+        );
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(log.path())
+            .unwrap()
+            .write_all(b"{broken\n")
+            .unwrap();
+        assert_eq!(log.today("gog", now), 3, "an unreadable line counts");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
