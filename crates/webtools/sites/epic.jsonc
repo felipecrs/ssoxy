@@ -17,6 +17,11 @@
           "signed_out": "egs-navigation[isloggedin=false]",
           "needs_you": [
             {
+              "css": "section[class*='_modalFullSc']",
+              "text": "due to your age",
+              "why": "Epic won't show this game to your account because of its age rating"
+            },
+            {
               "css": "[data-testid=AgeSelect]",
               "why": "Epic asks for your age: answer it in your browser"
             },
@@ -50,7 +55,7 @@
                 ]
               },
               "templates": {
-                "url": "https://store.epicgames.com/en-US/p/{slug}"
+                "url": "https://store.epicgames.com/p/{slug}?lang=en-US"
               },
               "when": [
                 {
@@ -72,12 +77,16 @@
             {
               "goto": "{url}"
             },
+            // The page's classes are hashed and carry no test id: the main button ("Get", "In
+            // Library", "Requires Base Game") is the buy button in the sidebar, whose other
+            // buttons (an icon-only "Add to Cart", Wishlist, Share, Report) don't read "get".
+            // The editions further down have buttons of their own, outside the sidebar.
             {
-              "wait": "button[data-testid=purchase-cta-button]"
+              "wait": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']"
             },
             {
               "stop_if": {
-                "css": "button[data-testid=purchase-cta-button]",
+                "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
                 "text": "in library",
                 "outcome": "done",
                 "why": "already in your Epic library"
@@ -85,7 +94,7 @@
             },
             {
               "stop_if": {
-                "css": "button[data-testid=purchase-cta-button]",
+                "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
                 "text": "requires base game",
                 "outcome": "needs_you",
                 "why": "This needs its base game first: get that in your browser"
@@ -93,7 +102,7 @@
             },
             {
               "click": {
-                "css": "button[data-testid=purchase-cta-button]",
+                "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
                 "text": "get"
               }
             },
@@ -134,7 +143,7 @@
             {
               "expect": {
                 "shown": {
-                  "css": "button[data-testid=purchase-cta-button]",
+                  "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
                   "text": "in library"
                 }
               }
