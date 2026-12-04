@@ -902,8 +902,8 @@ fn keeps_the_order_of_stdout_and_stderr_on_one_pipe() {
     assert_eq!(lines, want);
 }
 
-/// The URL in a tool call that `first` is followed by, as the command got it, `http://` left out.
-fn tool_call_url_after(up: &common::FakeUpstream, first: &str) -> String {
+/// The URL in a tool call, under ssoxy run with `flags`, as the command got it, `http://` left out.
+fn tool_call_url(up: &common::FakeUpstream, flags: &[&str]) -> String {
     use std::io::Write;
     let me = std::env::current_exe().unwrap();
     let command = [
@@ -913,7 +913,7 @@ fn tool_call_url_after(up: &common::FakeUpstream, first: &str) -> String {
         "--ignored",
         "--nocapture",
     ];
-    let mut ssoxy = run_command(up, &command)
+    let mut ssoxy = run_command_with(up, flags, &command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -924,7 +924,7 @@ fn tool_call_url_after(up: &common::FakeUpstream, first: &str) -> String {
         up.origin()
     );
     let mut stdin = ssoxy.stdin.take().unwrap();
-    writeln!(stdin, "{first}\n{call}").unwrap();
+    writeln!(stdin, "{call}").unwrap();
     drop(stdin);
     let out = ssoxy.wait_with_output().unwrap();
     assert!(out.status.success(), "stderr: {}", stderr(&out));
@@ -940,22 +940,43 @@ fn tool_call_url_after(up: &common::FakeUpstream, first: &str) -> String {
         .to_owned()
 }
 
-/// When what comes in on a pipe starts as an MCP host starts, a link the host got as the site's,
-/// passed back in a tool's arguments, reaches the server as ssoxy's: the server's call goes through
-/// ssoxy, not to the site with the token. Anything else passes as it is.
+/// With `--mcp`, a link the host got as the site's, passed back in a tool's arguments, reaches the
+/// server as ssoxy's: the server's call goes through ssoxy, not to the site with the token. Without
+/// it, the command reads ssoxy's stdin as it is.
 #[test]
 fn an_mcp_server_gets_back_the_address_it_was_given() {
     let up = common::start();
     let site = format!("{}/x", up.origin().replace("http://", ""));
-    let initialize = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#;
-    let mapped = tool_call_url_after(&up, initialize);
+    let mapped = tool_call_url(&up, &["--mcp"]);
     assert!(
         mapped.starts_with("127.0.0.1:") && mapped.ends_with("/x"),
         "{mapped}"
     );
     assert_ne!(mapped, site, "the server got the site's URL");
-    let ping = r#"{"jsonrpc":"2.0","id":0,"method":"ping"}"#;
-    assert_eq!(tool_call_url_after(&up, ping), site);
+    assert_eq!(tool_call_url(&up, &[]), site);
+}
+
+/// Without `--mcp`, what the command doesn't read of ssoxy's stdin stays there for what runs next,
+/// such as the next lines of a `while read` loop.
+#[test]
+fn leaves_stdin_to_the_command() {
+    use std::io::{Read, Write};
+    let up = common::start();
+    let (mut rest, mut lines) = std::io::pipe().unwrap();
+    lines.write_all(b"1\n2\n").unwrap();
+    drop(lines);
+    #[cfg(windows)]
+    let command = ["cmd", "/d", "/c", "exit 0"];
+    #[cfg(unix)]
+    let command = ["true"];
+    let out = run_command(&up, &command)
+        .stdin(rest.try_clone().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let mut left = String::new();
+    rest.read_to_string(&mut left).unwrap();
+    assert_eq!(left, "1\n2\n");
 }
 
 /// The command of `an_mcp_server_gets_back_the_address_it_was_given`: prints each line it reads,

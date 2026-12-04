@@ -151,6 +151,10 @@ pub struct Site {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_xhr_header: bool,
+    /// The command is a stdio MCP server: the site's URLs in what the host sends it go back to the
+    /// address ssoxy gave it. Without it, the command reads ssoxy's stdin itself.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mcp: bool,
     /// Give the command ssoxy's own stdin, stdout and stderr, and rewrite no URL either way: for
     /// messages that count their bytes, such as a language server's `Content-Length`.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -709,7 +713,7 @@ pub fn check_name(name: &str) -> Result<()> {
 const BY_SITE: [&str; 4] = ["run", "mcp", "serve", "cookies"];
 
 /// Flags that exclude each other: the one typed wins over the other in the file.
-const EITHER: [[&str; 2]; 1] = [["attach", "launch"]];
+const EITHER: [[&str; 2]; 2] = [["attach", "launch"], ["mcp", "no-rewrite"]];
 
 /// The arguments for the binary `own` to parse: the process's own, the `run` a shim stands for when
 /// started under a shim's name, and in either, a site's settings where a site's name stands in for

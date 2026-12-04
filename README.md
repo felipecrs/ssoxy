@@ -28,7 +28,7 @@ the command to ssoxy: `{url}` where it takes the site's URL, and `{token}` in th
 reads its API token from:
 
 ```sh
-ssoxy-cookies run https://app.example.org --browser chrome --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
+ssoxy-cookies run https://app.example.org --mcp --browser chrome --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
 ```
 
 When it starts, ssoxy:
@@ -48,11 +48,11 @@ What the command prints names the site, not the proxy: in its stdout and stderr,
 `http://127.0.0.1:<port>` and `http://ssoxy.invalid` into `https://app.example.org`, JSON-escaped
 and percent-encoded forms included, so a link that a CLI prints or an MCP server returns to an
 agent works outside the run. On Linux and macOS, a command you run from your terminal gets a
-terminal of its own, as under `ssh -t`. A Windows console gets the command's output as it is. When
-an MCP host runs the command as a stdio server, ssoxy also maps the site's URLs in what the host
-sends back to the address the server was given, so its calls still go through ssoxy.
-`--no-rewrite`, or a site's `"no-rewrite": true`, turns all this off, for messages that count
-their bytes, such as a language server's. See [ADR 0016](docs/adr/0016-show-the-sites-own-urls.md).
+terminal of its own, as under `ssh -t`. A Windows console gets the command's output as it is. With
+`--mcp`, for a stdio MCP server, ssoxy also maps the site's URLs in what the host sends back to the
+address the server was given, so its calls still go through ssoxy; without it, the command reads
+ssoxy's stdin itself. `--no-rewrite`, or a site's `"no-rewrite": true`, turns all this off, for
+messages that count their bytes, such as a language server's. See [ADR 0016](docs/adr/0016-show-the-sites-own-urls.md).
 
 The command has to send that token on every request, the way it would send an API token:
 as `Authorization: Bearer <token>`, as `Authorization: <scheme> <token>` with another
@@ -67,7 +67,7 @@ When a tool reads its URL, user name or token from environment variables, set th
 `--env`:
 
 ```sh
-ssoxy-cookies run https://app.example.org --browser chrome --env 'APP_TOKEN={token}' --env 'APP_URL={url}' -- some-mcp-server
+ssoxy-cookies run https://app.example.org --mcp --browser chrome --env 'APP_TOKEN={token}' --env 'APP_URL={url}' -- some-mcp-server
 ```
 
 `{token}` can also sit inside a longer value, such as a variable of extra headers. ssoxy
@@ -95,7 +95,7 @@ instead, in the same forms. ssoxy accepts it there, never sends it on, and passe
 `GRAFANA_SERVICE_ACCOUNT_TOKEN`:
 
 ```sh
-ssoxy-cookies run https://grafana.example.org --browser chrome --env 'GRAFANA_URL={url}' --env 'GRAFANA_EXTRA_HEADERS={"Proxy-Authorization":"Bearer {token}"}' -- mcp-grafana
+ssoxy-cookies run https://grafana.example.org --mcp --browser chrome --env 'GRAFANA_URL={url}' --env 'GRAFANA_EXTRA_HEADERS={"Proxy-Authorization":"Bearer {token}"}' -- mcp-grafana
 ```
 
 A command that can't add a header can use ssoxy as its HTTP proxy. In an `--env` value, `{proxy}`
@@ -109,7 +109,7 @@ can't tunnel `https://` URLs, since it couldn't add your cookies there. The Argo
 with its own token in `ARGOCD_API_TOKEN`:
 
 ```sh
-ssoxy-cookies run https://argocd.example.org --browser chrome --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
+ssoxy-cookies run https://argocd.example.org --mcp --browser chrome --env 'HTTP_PROXY={proxy}' --env NO_PROXY= --env no_proxy= --env NODE_USE_ENV_PROXY=1 --env ARGOCD_BASE_URL=http://ssoxy.invalid -- argocd-mcp stdio
 ```
 
 ssoxy sets `http_proxy` to the same value, or `HTTP_PROXY` for `http_proxy={proxy}`, unless
@@ -185,7 +185,7 @@ Put ssoxy in front of the server's command in the host's configuration:
     "app": {
       "command": "ssoxy-cookies",
       "args": [
-        "run", "https://app.example.org", "--browser", "chrome", "--env", "APP_TOKEN={token}", "--",
+        "run", "https://app.example.org", "--mcp", "--browser", "chrome", "--env", "APP_TOKEN={token}", "--",
         "mise", "x", "npm:some-mcp-server", "--",
         "some-mcp-server", "--url", "{url}"
       ]
@@ -795,7 +795,7 @@ per browser profile:
 5. Run your command as with any other method:
 
    ```sh
-   ssoxy-extension run https://app.example.org --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
+   ssoxy-extension run https://app.example.org --mcp --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
    ```
 
 The popup says whether ssoxy is connected. Only one browser profile can serve ssoxy at a time. When

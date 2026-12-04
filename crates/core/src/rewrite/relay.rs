@@ -3,9 +3,8 @@
 //! and stdout both on it, gets a pseudo-terminal of its own, as `ssh -t` and `script` give one:
 //! ssoxy passes the keys on and shows what it prints. A stream that goes to a terminal otherwise
 //! gets a pseudo-terminal for that output alone. A Windows console stays the command's own: there
-//! a pseudo-console takes the keyboard's Ctrl-C from the shell, which ADR 0016 weighs. When ssoxy's
-//! stdin is a pipe that an MCP host opens ([`opens_mcp`]), the host's messages reach the command
-//! through [`Rewrite::back`].
+//! a pseudo-console takes the keyboard's Ctrl-C from the shell, which ADR 0016 weighs. With `--mcp`,
+//! the host's messages reach the command through [`Rewrite::back`].
 use super::{FORWARD, Rewrite, Stream};
 use crate::config::RunArgs;
 use std::io::{BufRead, IsTerminal, Read, Write};
@@ -32,8 +31,6 @@ const CHUNKS: usize = 16;
 /// buffer, at most 1 MiB on Linux without root, the chunk the reader holds, and the waiting ones.
 /// What comes after that is from a process the command left running.
 const BACKLOG: usize = (1 << 20) + (CHUNKS + 1) * CHUNK;
-/// The most of the host's first line ssoxy reads to tell an MCP host's first request.
-const FIRST_LINE: u64 = 64 * 1024;
 
 /// The copies from the command's output to ssoxy's, until [`Relay::finish`].
 pub(crate) struct Relay {
@@ -149,8 +146,10 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
         return relay;
     }
     let rewrite = Arc::new(Rewrite::new(local, &args.target));
+    // With `--mcp`, stdin is the host's, read by `to_server`.
     #[cfg(unix)]
-    let own = std::io::stdin().is_terminal()
+    let own = !args.mcp
+        && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && relay
             .run_on_own_terminal(cmd, &rewrite)
@@ -192,7 +191,7 @@ pub(crate) fn relay(args: &RunArgs, local: &str, cmd: &mut tokio::process::Comma
             Err(e) => untouched("stderr", &e),
         }
     }
-    if !std::io::stdin().is_terminal() && piped() {
+    if args.mcp {
         // Back to the address the command was given: {url}'s, or {proxy}'s site name.
         let mut uses_url = args.command.iter().chain(args.env.iter().map(|(_, v)| v));
         let back = match uses_url.any(|s| s.contains(crate::run::URL)) {
@@ -479,78 +478,20 @@ fn stopped(pid: libc::pid_t) -> bool {
     }
 }
 
-/// Whether ssoxy's stdin is a pipe or a socket, as an MCP host gives its stdio server: one ssoxy
-/// can put its own pipe in place of without the command telling, unlike a file it may seek.
-#[cfg(unix)]
-fn piped() -> bool {
-    use std::os::fd::AsFd;
-    use std::os::unix::fs::FileTypeExt;
-    let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() else {
-        return false;
-    };
-    std::fs::File::from(fd).metadata().is_ok_and(|m| {
-        let kind = m.file_type();
-        kind.is_fifo() || kind.is_socket()
-    })
-}
-
-#[cfg(windows)]
-fn piped() -> bool {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
-    // SAFETY: the handle is this process's stdin, open for its lifetime.
-    unsafe { GetFileType(HANDLE(std::io::stdin().as_raw_handle())) == FILE_TYPE_PIPE }
-}
-
-/// What the host sends, to the command. An MCP host opens with a request on a line of JSON
-/// ([`opens_mcp`]): then every message, a line each, goes through [`Rewrite::back`]. Anything else
-/// passes as it comes, a language server's `Content-Length` framing too. A thread of its own: tokio
-/// reads stdin on a thread it can't stop, which would keep ssoxy from exiting until the host writes
-/// again.
+/// The host's messages to the command, a line each, through [`Rewrite::back`]. A thread of its
+/// own: tokio reads stdin on a thread it can't stop, which would keep ssoxy from exiting until the
+/// host writes again.
 fn to_server(mut input: impl BufRead, mut to: impl Write, back: &Rewrite) {
-    // A JSON-RPC message opens with `{`; anything else goes on at once.
-    let mut line = Vec::new();
-    let mcp = input.fill_buf().is_ok_and(|b| b.first() == Some(&b'{'))
-        && (&mut input)
-            .take(FIRST_LINE)
-            .read_until(b'\n', &mut line)
-            .is_ok()
-        && opens_mcp(&line);
-    if !mcp {
-        if to.write_all(&line).is_ok() {
-            let _ = std::io::copy(&mut input, &mut to);
-        }
-        return;
-    }
-    let mut out = Vec::new();
-    loop {
+    let (mut line, mut out) = (Vec::new(), Vec::new());
+    while matches!(input.read_until(b'\n', &mut line), Ok(1..)) {
         out.clear();
         back.feed(&line, true, &mut out);
         if to.write_all(&out).and_then(|()| to.flush()).is_err() {
             break;
         }
         line.clear();
-        match input.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
     }
     // Dropping `to` tells the command the host is done.
-}
-
-/// Whether `line` is a request an MCP host opens with: `initialize` up to protocol 2025-11-25, and
-/// from 2026-07-28 on `server/discover` or any request, each with its protocol version in `_meta`
-/// (<https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle>).
-fn opens_mcp(line: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(line).is_ok_and(|m| {
-        m["jsonrpc"] == "2.0"
-            && (matches!(m["method"].as_str(), Some("initialize" | "server/discover"))
-                || m["params"]["_meta"].as_object().is_some_and(|meta| {
-                    meta.keys()
-                        .any(|k| k.starts_with("io.modelcontextprotocol/"))
-                }))
-    })
 }
 
 /// Whether ssoxy's stdout and stderr are the same file, pipe or terminal.
@@ -1004,35 +945,14 @@ mod tests {
         String::from_utf8(got).unwrap()
     }
 
-    /// An MCP host's messages, from its first on, a line each, name the site's URLs back as the
-    /// address the command was given. Anything else passes as it came.
+    /// The host's messages, a line each, the last one too, name the site's URLs back as the
+    /// address the command was given.
     #[test]
-    fn maps_back_only_what_an_mcp_host_sends() {
-        let init = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#;
+    fn maps_back_what_an_mcp_host_sends() {
         let call = r#"{"jsonrpc":"2.0","id":1,"params":{"uri":"https://app.test/x"}}"#;
-        for first in [
-            init,
-            r#"{"jsonrpc":"2.0","id":0,"method":"server/discover"}"#,
-            r#"{"jsonrpc":"2.0","id":0,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
-        ] {
-            assert_eq!(
-                sent(&format!("{first}\n{call}\n")),
-                format!(
-                    "{first}\n{}\n",
-                    call.replace("https://app.test", "http://127.0.0.1:5555")
-                )
-            );
-        }
-        for as_is in [
-            // A language server's framing, which counts bytes.
-            format!("Content-Length: {}\r\n\r\n{init}", init.len()),
-            format!("{call}\n{init}\n"),
-            "https://app.test/x\n".to_owned(),
-            r#"{"jsonrpc":"2.0","method":"initialize""#.to_owned(),
-            String::new(),
-        ] {
-            assert_eq!(sent(&as_is), as_is);
-        }
+        let back = call.replace("https://app.test", "http://127.0.0.1:5555");
+        assert_eq!(sent(&format!("{call}\n{call}")), format!("{back}\n{back}"));
+        assert_eq!(sent(""), "");
     }
 
     #[cfg(unix)]

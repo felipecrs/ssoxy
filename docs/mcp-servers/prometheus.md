@@ -10,7 +10,7 @@
     "prometheus": {
       "command": "ssoxy-cookies",
       "args": [
-        "run", "https://prometheus.example.org", "--browser", "chrome", "--env", "PROMETHEUS_TOKEN={token}",
+        "run", "https://prometheus.example.org", "--mcp", "--browser", "chrome", "--env", "PROMETHEUS_TOKEN={token}",
         "--env", "PROMETHEUS_URL={url}", "--env", "PROMETHEUS_DISABLE_LINKS=true", "--",
         "mise", "x", "uv", "pypi:prometheus-mcp-server", "--", "prometheus-mcp-server"
       ]

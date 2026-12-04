@@ -211,22 +211,22 @@ is dead after the run. The tools measured take IDs, not URLs: none of mcp-jenkin
 URL parameter. The host, or the model behind it, may write the origin back in another case or with
 its default port (`HTTPS://App.Example.org:443`), so those match too.
 
-ssoxy maps back only for an MCP host, and finds one from its first message, when stdin is a pipe
-or a socket. The
+ssoxy maps back only with `--mcp`, or a site's `"mcp": true`. To map back, ssoxy reads stdin and
+gives the command a pipe of its own, and a reader can't stop at what the command would have read:
+it takes what is there. Lines meant for what runs after the command are then gone, such as the next
+lines of `while read -r h; do ssoxy run … -- cmd "$h"; done < hosts`, or what a shim reads after
+starting ssoxy. With the relay on, `printf '1\n2\n' | ssoxy run … -- true` left nothing for the
+next reader; with stdin left to the command, both lines. Without `--mcp`, the command reads ssoxy's
+own stdin, as it would without ssoxy.
+
+An earlier version turned the relay on by itself, from the host's first message when stdin was a
+pipe or a socket. The
 [stdio transport](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
-sends JSON-RPC messages one per line, and the first is a request that names MCP:
-
-- Up to protocol 2025-11-25, the client opens with
-  [`initialize`](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle).
-- From 2026-07-28 there is
-  [no handshake](https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle): a
-  client sends `server/discover` first, or any request, and every request carries its protocol
-  version in `_meta`, under a key that starts with `io.modelcontextprotocol/`.
-
-So every host is found, and nothing has to be set. Anything else passes as it was sent: a
-terminal, a file, a script's lines, a first line that isn't such a request or is longer than
-64 KiB, and a language server's `Content-Length` framing. An earlier version had a `--mcp` flag
-instead; a server run without it got the site's URLs back and called the site with the token.
+sends a JSON-RPC message per line, and the first names MCP: `initialize` up to protocol 2025-11-25,
+and from 2026-07-28 any request, which carries its protocol version in `_meta`. But to see that
+line, ssoxy read every piped stdin, MCP host or not, and took lines from scripts as above. A server
+run without `--mcp` gets the site's URLs back and may call the site with the token, which means
+nothing to the site (see below), so the recipes for MCP hosts set it.
 
 ssoxy doesn't track which URLs it rewrote, so every site URL goes back. A server that lists
 resources under the site's own URLs, taken from what the site answered, would get back local ones
