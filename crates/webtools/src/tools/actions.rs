@@ -4,18 +4,18 @@
 //! the site catalog and the browser.
 use super::Web;
 use crate::act::Acts;
+use crate::actions::confirm::{Plan, Plans};
+use crate::actions::guard::{self, Halt, Snapshot};
+use crate::actions::list::{self, Item, Listed};
+use crate::actions::log::{Confirmed, Log};
+use crate::actions::recipe::{Action, List};
+use crate::actions::run::{Outcome, Pace, Tab};
+use crate::actions::{Acted, Job};
 use crate::browser::{Load, Mode, Via};
 use crate::page::Page;
 use crate::sites::{Backend, Site};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
-use ssoxy_actions::confirm::{Plan, Plans};
-use ssoxy_actions::guard::{self, Halt, Snapshot};
-use ssoxy_actions::list::{self, Item, Listed};
-use ssoxy_actions::log::{Confirmed, Log};
-use ssoxy_actions::recipe::{Action, List};
-use ssoxy_actions::run::{Outcome, Pace, Tab};
-use ssoxy_actions::{Acted, Job};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -199,12 +199,12 @@ impl<B: Acts> Web<B> {
         };
         let mut tab = self.browser.tab(via).await?;
         let pace = &acting.pace;
-        let mut results = ssoxy_actions::act(&job, &plan.items, &mut tab, pace, &acting.log).await;
+        let mut results = crate::actions::act(&job, &plan.items, &mut tab, pace, &acting.log).await;
         if let Some(i) = results.iter().position(needs_you) {
             match self.wait_in_tab(&mut tab, s, recipe).await {
                 Ok(held) => {
                     let again = &plan.items[i..];
-                    let rest = ssoxy_actions::act(&job, again, &mut tab, pace, &acting.log).await;
+                    let rest = crate::actions::act(&job, again, &mut tab, pace, &acting.log).await;
                     results.splice(i.., rest);
                     self.browser.release(held);
                 }
@@ -314,7 +314,7 @@ impl<B: Acts> Web<B> {
                     .await?;
                 let body: serde_json::Value =
                     serde_json::from_str(&body).with_context(|| format!("{url} is not JSON"))?;
-                Ok(list::from_json(j, &body, ssoxy_actions::Timestamp::now()))
+                Ok(list::from_json(j, &body, crate::actions::Timestamp::now()))
             }
             List::Page(p) => {
                 let backend = match self.action_via(site) {
@@ -405,7 +405,7 @@ fn pick(listed: Vec<Item>, ids: &[String]) -> Result<Vec<Item>> {
 /// Asks in ssoxy's own dialog (ADR 0011), for hosts and terminals that can't ask: all the items
 /// or none, with "Not now" as the default. `None` when no dialog can show.
 pub async fn ask_in_dialog(plan: &Plan) -> Option<bool> {
-    let (heading, text) = ssoxy_actions::confirm::dialog(plan);
+    let (heading, text) = crate::actions::confirm::dialog(plan);
     let asked = tokio::task::spawn_blocking(move || {
         ssoxy_core::ask::question(&ssoxy_core::ask::Question {
             heading: &heading,
@@ -465,7 +465,7 @@ pub(crate) mod tests {
 
     pub(crate) struct NoTab;
 
-    impl ssoxy_actions::run::Tab for NoTab {
+    impl crate::actions::run::Tab for NoTab {
         async fn goto(&mut self, _: &Url) -> Result<()> {
             bail!("no browser in tests")
         }
@@ -503,7 +503,7 @@ pub(crate) mod tests {
 
     pub(crate) fn web(fixture: &str, mode: Mode) -> Web<Fake> {
         let path = format!(
-            "{}/../actions/tests/fixtures/{fixture}",
+            "{}/tests/fixtures/actions/{fixture}",
             env!("CARGO_MANIFEST_DIR")
         );
         let html = std::fs::read_to_string(path).unwrap();
@@ -626,7 +626,7 @@ pub(crate) mod tests {
         }
     }
 
-    impl ssoxy_actions::run::Tab for SignInTab {
+    impl crate::actions::run::Tab for SignInTab {
         async fn goto(&mut self, _: &Url) -> Result<()> {
             Ok(())
         }

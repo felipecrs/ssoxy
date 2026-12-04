@@ -1,8 +1,8 @@
 //! The checks every action passes after each page load and before each click or fill, whatever
 //! its recipe says. Each one hands the action to the user instead of going on: ssoxy never pays,
 //! solves a captcha, signs in, or types a password, code, PIN or card number for the user.
-use crate::list::squash;
-use crate::recipe::{Action, Target};
+use crate::actions::list::squash;
+use crate::actions::recipe::{Action, Target};
 use dom_query::{Document, Selection};
 use url::Url;
 
@@ -140,7 +140,7 @@ pub fn check(action: &Action, page: &Snapshot) -> Option<Halt> {
         return Some(Halt::Challenge);
     }
     if SIGNIN_PATH.iter().any(|p| path.contains(p))
-        || crate::list::signed_in(action, &doc) == Some(false)
+        || crate::actions::list::signed_in(action, &doc) == Some(false)
     {
         return Some(Halt::SignIn);
     }

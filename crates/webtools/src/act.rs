@@ -2,10 +2,10 @@
 //! browser its site runs in, and does only what a recipe may do. It loads pages and reads them as
 //! [`browser`](crate::browser) does, and clicks and types with DevTools input events, the way a
 //! person's mouse and keyboard would, at the element's centre.
+use crate::actions::guard::Snapshot;
 use crate::browser::{Browse, Browser, Load, Tab, Via};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use ssoxy_actions::guard::Snapshot;
 use ssoxy_cdp::mux::Mux;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -20,7 +20,7 @@ const NEW_TAB: Duration = Duration::from_millis(900);
 
 /// A browser that can run an action: [`Browser`] in use, a fake in tests.
 pub trait Acts: Browse {
-    type Tab: ssoxy_actions::run::Tab + 'static;
+    type Tab: crate::actions::run::Tab + 'static;
     /// Opens a tab in `via` for one action's steps.
     fn tab(&self, via: Via) -> impl Future<Output = Result<Self::Tab>> + Send;
     /// Closes `tab` and every tab it followed.
@@ -183,7 +183,7 @@ fn element(css: &str, index: usize) -> String {
     format!("document.querySelectorAll({css:?})[{index}]")
 }
 
-impl ssoxy_actions::run::Tab for CdpTab {
+impl crate::actions::run::Tab for CdpTab {
     async fn goto(&mut self, url: &Url) -> Result<()> {
         self.frame = None;
         let load = Load {
@@ -310,7 +310,7 @@ impl ssoxy_actions::run::Tab for CdpTab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ssoxy_actions::run::Tab as _;
+    use crate::actions::run::Tab as _;
     use ssoxy_core::config::BrowserKind;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

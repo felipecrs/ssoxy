@@ -19,8 +19,6 @@ path = "src/main.rs"
 [dependencies]
 ssoxy-core = { path = "../core" }
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
-# Actions (ADR 0019): recipes, their guards, the confirmation and the audit log.
-ssoxy-actions = { path = "../actions" }
 # The dedicated profile and its `login`, shared with `ssoxy-devtools --devtools dedicated`.
 ssoxy-devtools = { path = "../devtools" }
 # The user's cookies for a site, from their running browser, to sign the dedicated profile in.
@@ -28,7 +26,7 @@ ssoxy-extension = { path = "../extension" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std"] }
-url = "2.5.9"
+url = { version = "2.5.9", features = ["serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 futures-util = { version = "0.3.34", default-features = false }
@@ -46,6 +44,10 @@ base64 = "0.23.1"
 # Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns.
 jsonc-parser = { version = "0.34.0", features = ["serde"] }
 regex = "1.13.2"
+# Actions (ADR 0019): store dates (Epic's promotion ends) and the audit log's timestamps.
+jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
+# Plan ids the user's confirmation is bound to.
+getrandom = "0.4.3"
 
 [dev-dependencies]
 # Throwaway browser profiles for the real-browser test of actions' tab.

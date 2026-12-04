@@ -112,3 +112,6 @@ pub async fn act<T: Tab>(
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

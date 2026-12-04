@@ -1,71 +1,57 @@
 //! The built-in recipes, as ssoxy-webtools' site catalog holds them, against pages saved signed
 //! out on 2026-12-04 (headless Chrome, a throwaway profile), and their steps against a scripted
 //! tab. No test reaches a site.
-use anyhow::{Result, bail};
+use crate::actions::guard::{self, Halt, Snapshot};
+use crate::actions::list::{self, Item, OPEN};
+use crate::actions::log::{Confirmed, Log};
+use crate::actions::recipe::{Action, List, fill_url};
+use crate::actions::run::{self, Outcome, Pace, Tab};
+use crate::actions::{Job, act};
+use crate::sites::{BUILT_IN, Sites};
+use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
-use ssoxy_actions::guard::{self, Halt, Snapshot};
-use ssoxy_actions::list::{self, Item, OPEN};
-use ssoxy_actions::log::{Confirmed, Log};
-use ssoxy_actions::recipe::{Action, Actions, List, fill_url};
-use ssoxy_actions::run::{self, Outcome, Pace, Tab};
-use ssoxy_actions::{Job, act};
 use std::collections::{BTreeMap, HashMap};
 use url::Url;
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!(
-        "{}/tests/fixtures/{name}",
+        "{}/tests/fixtures/actions/{name}",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap()
 }
 
 /// A site's catalog entry, as far as actions go.
-#[derive(serde::Deserialize)]
 struct Site {
-    #[serde(default)]
     id: String,
     name: String,
-    #[serde(default)]
-    actions: Actions,
+    actions: crate::actions::recipe::Actions,
 }
 
-/// Reads a site entry and checks each action, as ssoxy-webtools does when it loads its catalog.
-fn parse(id: &str, json: &str) -> Result<Site> {
-    let mut s: Site = serde_json::from_str(json)?;
-    for a in s.actions.values() {
-        a.validate()?;
+impl From<&crate::sites::Site> for Site {
+    fn from(s: &crate::sites::Site) -> Site {
+        Site {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            actions: s.actions.clone(),
+        }
     }
-    s.id = id.to_owned();
-    Ok(s)
 }
 
-/// The site files of ssoxy-webtools' built-in catalog that have actions.
-const FILES: [&str; 5] = [
-    include_str!("../../webtools/sites/epic.jsonc"),
-    include_str!("../../webtools/sites/gog.jsonc"),
-    include_str!("../../webtools/sites/indiegala.jsonc"),
-    include_str!("../../webtools/sites/luna.jsonc"),
-    include_str!("../../webtools/sites/meliuz.jsonc"),
-];
-
-/// Their entries that have actions.
-fn catalog() -> Vec<serde_json::Value> {
-    FILES
-        .iter()
-        .flat_map(|text| {
-            let file: Option<serde_json::Value> =
-                jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
-            file.unwrap()["sites"].as_array().unwrap().clone()
-        })
-        .filter(|s| s.get("actions").is_some())
-        .collect()
+/// Reads a site entry and checks each action, as the catalog loader does.
+fn parse(id: &str, json: &str) -> Result<Site> {
+    let mut v: serde_json::Value = serde_json::from_str(json)?;
+    v["id"] = id.into();
+    let sites = Sites::parse(&serde_json::json!({ "sites": [v] }).to_string())?;
+    let site = sites.with_actions().next().context("no actions")?;
+    Ok(site.into())
 }
 
 fn builtin() -> Vec<Site> {
-    catalog()
-        .iter()
-        .map(|s| parse(s["id"].as_str().unwrap(), &s.to_string()).unwrap())
+    Sites::built_in()
+        .unwrap()
+        .with_actions()
+        .map(Site::from)
         .collect()
 }
 
@@ -73,9 +59,12 @@ fn site(id: &str) -> Site {
     builtin().into_iter().find(|s| s.id == id).unwrap()
 }
 
-/// The GOG entry as a site file would hold it, for tests that break it.
+/// The GOG entry as its site file holds it, for tests that break it.
 fn gog_entry() -> serde_json::Value {
-    catalog().into_iter().find(|s| s["id"] == "gog").unwrap()
+    let text = BUILT_IN.iter().find(|(n, _)| *n == "gog").unwrap().1;
+    let file: Option<serde_json::Value> =
+        jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
+    file.unwrap()["sites"][0].clone()
 }
 
 fn action(id: &str, name: &str) -> Action {

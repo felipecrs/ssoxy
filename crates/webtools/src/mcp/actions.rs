@@ -3,6 +3,8 @@
 //! 2026-07-28), else in ssoxy's own dialog, else the tool refuses and says how to confirm.
 use super::{Host, Server, run};
 use crate::act::Acts;
+use crate::actions::confirm::{self, Plan};
+use crate::actions::log::Confirmed;
 use crate::tools::actions::{Actions, Ran, ask_in_dialog};
 use crate::tools::{ASK, Ask};
 use rmcp::handler::server::tool::{InputResponses, RequestState};
@@ -16,8 +18,6 @@ use rmcp::{Peer, RoleServer, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
-use ssoxy_actions::confirm::{self, Plan};
-use ssoxy_actions::log::Confirmed;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;

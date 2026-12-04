@@ -115,7 +115,7 @@ pub struct Site {
     pub decimal: Option<char>,
     /// What an agent can do on the site for the user, each confirmed by them (ADR 0019).
     #[serde(default)]
-    pub actions: ssoxy_actions::recipe::Actions,
+    pub actions: crate::actions::recipe::Actions,
 }
 
 fn yes() -> bool {

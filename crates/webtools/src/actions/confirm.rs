@@ -3,7 +3,7 @@
 //! The plan lives in this process, under a random id; only the id travels through the host (as
 //! MCP 2026-07-28's `requestState`, which the client echoes back and ssoxy doesn't trust). An
 //! answer counts for the plan it was asked about, once, within [`TTL`].
-use crate::list::Item;
+use crate::actions::list::Item;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -125,7 +125,7 @@ fn key(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::list::OPEN;
+    use crate::actions::list::OPEN;
 
     fn plan() -> Plan {
         let item = |id: &str, title: &str| Item {

@@ -1,8 +1,8 @@
 //! Runs a confirmed action's steps on one item, in a browser tab, with the guards of
-//! [`crate::guard`] after every page load and before every click or fill.
-use crate::guard::{self, Halt, Snapshot, matches};
-use crate::list::Item;
-use crate::recipe::{Action, Expect, Step, Stop, Target, fill_url};
+//! [`crate::actions::guard`] after every page load and before every click or fill.
+use crate::actions::guard::{self, Halt, Snapshot, matches};
+use crate::actions::list::Item;
+use crate::actions::recipe::{Action, Expect, Step, Stop, Target, fill_url};
 use anyhow::Result;
 use dom_query::Document;
 use serde::Serialize;
@@ -157,7 +157,7 @@ async fn steps<T: Tab>(
                     });
                 }
             }
-            Step::Click(t) | Step::Fill(crate::recipe::Fill { target: t, .. }) => {
+            Step::Click(t) | Step::Fill(crate::actions::recipe::Fill { target: t, .. }) => {
                 let page = tab.read().await?;
                 if let Some(h) = guard::check(action, &page) {
                     return Ok(halted(h, &page));

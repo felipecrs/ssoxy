@@ -370,13 +370,13 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
 /// Asks in the terminal when there is one, else in ssoxy's dialog. `None` when the user said no;
 /// an error when nothing can ask.
 async fn confirm_here(
-    plan: &ssoxy_actions::confirm::Plan,
-) -> Result<Option<ssoxy_actions::log::Confirmed>> {
-    use ssoxy_actions::log::Confirmed;
+    plan: &ssoxy_webtools::actions::confirm::Plan,
+) -> Result<Option<ssoxy_webtools::actions::log::Confirmed>> {
+    use ssoxy_webtools::actions::log::Confirmed;
     use std::io::{BufRead, IsTerminal, Write};
     // Only a person at a terminal answers here: piped input could be an agent's.
     if std::io::stdin().is_terminal() {
-        let (heading, text) = ssoxy_actions::confirm::dialog(plan);
+        let (heading, text) = ssoxy_webtools::actions::confirm::dialog(plan);
         eprint!("{heading}\n\n{text}\n\nType yes to go ahead: ");
         std::io::stderr().flush()?;
         let mut line = String::new();
@@ -451,7 +451,7 @@ fn listed(got: &Actions) -> String {
 }
 
 fn outcomes(ran: &Ran) -> String {
-    use ssoxy_actions::run::Outcome;
+    use ssoxy_webtools::actions::run::Outcome;
     ran.results
         .iter()
         .map(|r| match &r.outcome {

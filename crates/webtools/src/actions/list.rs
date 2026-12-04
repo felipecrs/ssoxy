@@ -1,7 +1,7 @@
 //! The read-only half of an action: what it could be done to right now, from a rendered page or
 //! a public JSON endpoint, with each item's state as the recipe defines it.
-use crate::guard::{Snapshot, matches};
-use crate::recipe::{Action, Cond, Field, JsonList, List, PageList, fill, fill_url};
+use crate::actions::guard::{Snapshot, matches};
+use crate::actions::recipe::{Action, Cond, Field, JsonList, List, PageList, fill, fill_url};
 use anyhow::Result;
 use dom_query::{Document, NodeRef, Selection};
 use jiff::Timestamp;

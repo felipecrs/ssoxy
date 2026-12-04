@@ -3325,22 +3325,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ssoxy-actions"
-version = "0.0.0-development"
-dependencies = [
- "anyhow",
- "dom_query",
- "getrandom 0.4.3",
- "jiff",
- "jsonc-parser",
- "schemars",
- "serde",
- "serde_json",
- "tokio",
- "url",
-]
-
-[[package]]
 name = "ssoxy-browser"
 version = "0.0.0-development"
 dependencies = [
@@ -3529,14 +3513,15 @@ dependencies = [
  "dom_query",
  "dom_smoothie",
  "futures-util",
+ "getrandom 0.4.3",
  "htmd",
+ "jiff",
  "jsonc-parser",
  "regex",
  "rmcp",
  "schemars",
  "serde",
  "serde_json",
- "ssoxy-actions",
  "ssoxy-cdp",
  "ssoxy-core",
  "ssoxy-devtools",
