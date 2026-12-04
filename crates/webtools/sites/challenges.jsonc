@@ -5,7 +5,8 @@
     // A captcha or bot check: reCAPTCHA, hCaptcha, Cloudflare, HUMAN (PerimeterX), DataDome,
     // Fastly, Akamai and plain "robot check" pages.
     "captcha": {
-      "paths": ["/captcha", "/challenge"],
+      // Shopee sends a browser it blocks to `/verify/traffic/error`.
+      "paths": ["/captcha", "/challenge", "/verify/traffic"],
       // A widget's class, alone or first in a list: not the hidden `g-recaptcha-response`,
       // `h-captcha-response` or `cf-turnstile-response` field an invisible check leaves on
       // every page that uses it.

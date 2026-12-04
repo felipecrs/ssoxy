@@ -996,6 +996,16 @@ impl<B: Browse> Web<B> {
         self.in_call(async {
             let url = Url::parse(url).with_context(|| format!("`{url}` is not a URL"))?;
             let r = self.rendered(&url, extract).await?;
+            // A page that sent the browser elsewhere, as a removed listing sends it to the
+            // store's search: what follows is that other page. A catalog redirect's target is
+            // meant.
+            if self.sites.redirect(&url).is_none() && moved(&url, &r.url) {
+                note(format!(
+                    "{} sent the browser to {}: this is that page, not the one asked for.",
+                    crate::page::short(url.as_str()),
+                    crate::page::short(r.url.as_str())
+                ));
+            }
             let total = r.doc.markdown.chars().count();
             let (content, next) = markdown::window(&r.doc.markdown, start_index, max_length.max(1));
             let (products, products_total) = match start_index {
@@ -1405,6 +1415,18 @@ impl Searched {
 }
 
 /// `out`, then the run's notice, if any.
+/// Whether `got` is another page than `asked`: another host (`www.` aside) or path.
+fn moved(asked: &Url, got: &Url) -> bool {
+    let host = |u: &Url| {
+        u.host_str()
+            .unwrap_or_default()
+            .trim_start_matches("www.")
+            .to_owned()
+    };
+    let path = |u: &Url| u.path().trim_end_matches('/').to_owned();
+    host(asked) != host(got) || path(asked) != path(got)
+}
+
 fn noted(mut out: String, notice: &Option<String>) -> String {
     if let Some(n) = notice {
         out += &format!("\n\nNote: {}", net(n));
@@ -2501,6 +2523,53 @@ pub(crate) mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_that_sent_the_browser_elsewhere_says_so() {
+        // A removed listing sends the browser to the store's search, with only its footer.
+        let asked = "https://produto.mercadolivre.com.br/MLB-123-removido";
+        let landed = Page::from_html(
+            "https://lista.mercadolivre.com.br/removido",
+            "<footer><p>Trabalhe conosco</p></footer>",
+        );
+        let fake = Fake {
+            pages: [("produto.mercadolivre.com.br", landed)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Dedicated, fake);
+        let got = w.fetch(asked, Extract::Auto, 0, 100).await.unwrap();
+        let notice = got.notice.unwrap();
+        assert!(
+            notice.contains(
+                "https://produto.mercadolivre.com.br/MLB-123-removido sent the browser to \
+                 https://lista.mercadolivre.com.br/removido"
+            ),
+            "{notice}"
+        );
+        // The same page, or only `www.` and a trailing slash apart: nothing to say.
+        let same = Page::from_html("https://shop.test/p/", "<main><p>Kettle</p></main>");
+        let fake = Fake {
+            pages: [("www.shop.test", same)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Dedicated, fake);
+        let got = w.fetch("https://www.shop.test/p", Extract::Auto, 0, 100);
+        assert_eq!(got.await.unwrap().notice, None);
+        // Shopee's traffic block is a bot check, not a page.
+        let blocked = Page::from_html(
+            "https://shopee.com.br/verify/traffic/error?is_initial=true",
+            "",
+        );
+        let fake = Fake {
+            pages: [("shopee.com.br", blocked)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Dedicated, fake);
+        let e = w.fetch("https://shopee.com.br/x-i.1.2", Extract::Auto, 0, 100);
+        let e = format!("{:#}", e.await.err().unwrap());
+        assert!(e.contains("captcha or bot check"), "{e}");
+        assert!(e.contains("path \"/verify/traffic\""), "{e}");
     }
 
     #[tokio::test(start_paused = true)]
