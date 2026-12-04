@@ -716,9 +716,13 @@ impl Browse for Browser {
                     Peek::Read(url, load) => tab.revisit(&url, &load).await,
                     Peek::Snapshot => tab.read(&blank(), &Load::default()).await,
                 };
+                // A closed tab's session answers like any failed call (-32001): ask the browser.
                 match got {
-                    Err(_) if tab.mux.is_closed() => Err(Gone.into()),
-                    got => got,
+                    Err(e) => Err(match tab.mux.is_closed() || !tab.exists().await {
+                        true => Gone.into(),
+                        false => e,
+                    }),
+                    page => page,
                 }
             }
             (Held::Extension { tab, url }, how) => {
@@ -1156,6 +1160,13 @@ impl Tab {
             last_len = len;
         }
         Ok(())
+    }
+
+    /// Whether the browser still has the tab: the user may have closed it.
+    async fn exists(&self) -> bool {
+        let params = json!({ "targetId": self.target });
+        let info = self.mux.call("Target.getTargetInfo", params, None, COMMAND);
+        info.await.is_ok()
     }
 
     /// Brings the tab to the front of its window, and the window to the front.
