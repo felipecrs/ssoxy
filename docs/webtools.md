@@ -246,7 +246,8 @@ come along); `shop` reads `title`, `url`, `price`, `original_price`, `currency`,
 `program` and `rate` per row and `store` from `page`.
 
 A `price` or `original_price` text may hold more than one amount: the first one wins, read next to
-its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). When the price is another,
+its currency sign (`R$ 199,90 R$ 149,90` is 199,90; `2,49 € 1 kg = 4,98 €` is 2,49). With a number
+on each side of the sign, the one in cents wins (`4,99 € 100 g` is 4,99). When the price is another,
 pick it with `matches`. A space ends a number unless the site sets `thousands`: then `1 099,00 €` is
 1.099,00, and so is a count right before a price (`Kit 2 199,00 €` reads 2.199,00).
 

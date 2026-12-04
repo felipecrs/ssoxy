@@ -145,8 +145,21 @@ fn number_start(s: &str, end: usize, how: Style) -> usize {
     i + s[i..end].len() - s[i..end].trim_start_matches(['.', ',']).len()
 }
 
+/// Whether the number `n` ends in cents: its decimal separator (the site's, else the last `.` or
+/// `,`) and exactly two digits.
+fn cents(n: &str, how: Style) -> bool {
+    let n = n.trim_end_matches(['.', ',']);
+    let at = match how.decimal {
+        Some(d) => n.rfind(d),
+        None => n.rfind(['.', ',']),
+    };
+    at.is_some_and(|at| n.len() - at - 1 == 2)
+}
+
 /// Where the amount in `s` starts, and the currency its sign names. Each sign, first to last,
-/// takes the number right after it (`R$ 206,99`), else the one right before it (`9,99 €`). A
+/// takes the number right after it (`R$ 206,99`), else the one right before it (`9,99 €`). With
+/// numbers on both sides, the one in cents wins when the other isn't (`4,99 € 100 g`, `Kit 2 €
+/// 9,99`). Otherwise a
 /// label that writes its signs after their numbers (some sign has a number before it and none
 /// after) takes the one before (`2,49 € 1 kg = 4,98 €`), and a sign skips the number after it
 /// when that is the next sign's (`€ 12,99 € statt`). So the first amount wins: `R$ 199,90 R$
@@ -181,9 +194,13 @@ fn amount<'a>(s: &str, how: Style<'a>) -> Option<(usize, Option<&'a str>)> {
         let b = s[..i].trim_end();
         b.ends_with(digit).then(|| number_start(s, b.len(), how))
     };
+    let in_cents = |at: usize| cents(&s[at..at + number_len(&s[at..], how)], how);
     let suffix = (signs.iter()).any(|&(i, end, _)| before(i).is_some() && after(end).is_none());
     signs.iter().find_map(|&(i, end, iso)| {
         let start = match (before(i), after(end)) {
+            (Some(b), Some((at, _))) if in_cents(b) != in_cents(at) => {
+                Some(if in_cents(b) { b } else { at })
+            }
             (Some(b), Some(_)) if suffix => Some(b),
             (b, Some((at, to))) => {
                 let next = s.len() - s[to..].trim_start().len();
@@ -299,6 +316,13 @@ mod tests {
         ("UVP 12,99 € 9,99 €", Some(12.99), Some(12.99)),
         ("R$ 199,90 R$ 149,90", Some(199.9), Some(199.9)),
         ("De R$ 199,90 por R$ 149,90", Some(199.9), Some(199.9)),
+        // Numbers on both sides of a sign: the one in cents.
+        ("4,99 € 100 g", Some(4.99), Some(4.99)),
+        ("9,99 € 3 Stück", Some(9.99), Some(9.99)),
+        ("29,99 € 4,5 von 5 Sternen", Some(29.99), Some(29.99)),
+        ("49,90 € 100 verkauft", Some(49.9), Some(49.9)),
+        ("1,29 € 1 l", Some(1.29), Some(1.29)),
+        ("Kit 2 € 9,99 (4,99 €/Stück)", Some(9.99), Some(9.99)),
         // A space joins thousands only where the site says so. Where it does, it also joins a
         // number before the price, as the shopper reading `2 199,00 €` there would (limit).
         ("R$ 49,90 100 vendidos", Some(49.9), Some(49.9)),
