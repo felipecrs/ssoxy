@@ -343,7 +343,7 @@ Each starts from a logged-out Chromium on an ordinary profile with "Continue whe
 (Firefox's "Open previous windows and tabs"), logs in through Dex's login form, and waits for the
 session cookie to reach the browser's store on disk, which Chromium writes about 30 seconds after a
 change and Firefox, for a session-only cookie, within 15. Then it starts `mcp-grafana` through
-`ssoxy-cookies run`, over stdio, as an MCP host would.
+`ssoxy-cookies run --mcp`, over stdio, as an MCP host set up by the recipes would.
 
 - `iap` and `sso` list the tools and call the read ones on lab data (`search_dashboards`,
   `list_datasources`, `get_dashboard_summary`, `query_prometheus`), then a cheap write
