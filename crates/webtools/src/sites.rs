@@ -326,6 +326,29 @@ struct File {
     challenges: Option<Marks>,
 }
 
+/// Whether a terminal would act on `c` or hide it: a control character, or a format one (Cf:
+/// bidi overrides, zero-width joiners, the soft hyphen, tag characters and the like).
+pub(crate) fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}'
+            | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}')
+}
+
+/// `text` with every [`hidden`] character written as its `\u{…}` escape.
+fn shown(text: &str) -> String {
+    text.chars()
+        .map(|c| match hidden(c) {
+            true => c.escape_unicode().to_string(),
+            false => c.to_string(),
+        })
+        .collect()
+}
+
 impl Sites {
     /// The built-in sites.
     pub fn built_in() -> Result<Sites> {
@@ -482,7 +505,13 @@ impl Sites {
             .collect()
     }
 
+    /// The sites and marks of a site file. Its errors quote the file, so they show its control
+    /// and format characters escaped: `add` prints them before asking.
     pub fn parse(text: &str) -> Result<Sites> {
+        Sites::parse_raw(text).map_err(|e| anyhow!("{}", shown(&format!("{e:#}"))))
+    }
+
+    fn parse_raw(text: &str) -> Result<Sites> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let opts = jsonc_parser::ParseOptions {
             allow_comments: true,
@@ -1387,6 +1416,36 @@ mod tests {
         assert!(at(&s, "/maps/search/x"));
         assert!(!at(&s, "/aclk?adurl=x"));
         assert_eq!(s.session_hosts()["www.google.com"], ["/search", "/maps"]);
+    }
+
+    #[test]
+    fn a_site_files_own_text_comes_back_escaped() {
+        // The parser's and checks' errors quote the file: a red color and a right-to-left
+        // override, a screen clear, and a clipboard write (OSC 52).
+        for (file, says) in [
+            (
+                r#"{"sites": [{"id": "t", "name": "T", "kind": "\u001b[31mse\u202earch",
+                    "url": "https://t.example/s?q={query}", "items": "li"}]}"#,
+                "unknown variant",
+            ),
+            (
+                r#"{"sites": [{"id": "t", "name": "T", "kind": "search", "\u001b[2Jx": 1,
+                    "url": "https://t.example/s?q={query}", "items": "li"}]}"#,
+                "unknown field",
+            ),
+            (
+                r#"{"sites": [{"id": "t", "name": "T", "kind": "search",
+                    "url": "https://t.example/s?q={query}", "items": "li",
+                    "fields": {"title": {"select": "a",
+                        "matches": "(\u001b]52;c;aGk=\u0007"}}}]}"#,
+                "regex",
+            ),
+        ] {
+            let e = format!("{:#}", Sites::parse(file).err().unwrap());
+            assert!(e.contains(says), "{e}");
+            assert!(crate::browser::tests::shown_safely(&e), "{e}");
+            assert!(e.contains(r"\u{1b}"), "{e}");
+        }
     }
 
     #[test]
