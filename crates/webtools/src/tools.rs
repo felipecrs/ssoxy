@@ -10,12 +10,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures_util::future::join_all;
 use serde::Serialize;
 use ssoxy_core::cookie::CookieSource;
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::watch;
+use tokio::sync::OnceCell;
 use url::Url;
 
 /// The most characters of a page's URL after its host, as a result shows it: a page can
@@ -140,21 +139,9 @@ impl<T: Clone> Kept<T> {
 }
 
 /// What a page's load ended in, once it has: the error as text, the same for every call.
-type Sharing = watch::Receiver<Option<Result<Arc<Rendered>, String>>>;
-
-/// A page this call loads. Dropped, done or cancelled, the page is no longer loading, before
-/// the calls waiting on it hear the end.
-struct Loading<'a> {
-    loading: &'a Mutex<HashMap<PageKey, Sharing>>,
-    key: PageKey,
-    tx: watch::Sender<Option<Result<Arc<Rendered>, String>>>,
-}
-
-impl Drop for Loading<'_> {
-    fn drop(&mut self) {
-        lock(self.loading).remove(&self.key);
-    }
-}
+/// One load of a page, which every call that needs it meanwhile shares, its error too. When the
+/// call loading it is cancelled, one of those waiting loads it instead.
+type Sharing = Arc<OnceCell<Result<Arc<Rendered>, String>>>;
 
 /// A page read for `fetch` or `search_site`.
 struct Rendered {
@@ -232,13 +219,25 @@ pub(crate) fn note(text: String) {
 /// Runs `wait`, telling the MCP host every [`TICK`] from `first` on, when it asked to hear,
 /// that the request still waits for `what`.
 pub(crate) async fn reporting<T>(what: &str, first: Duration, wait: impl Future<Output = T>) -> T {
+    reporting_unless(what, first, || false, wait).await
+}
+
+/// [`reporting`], with no word while `quiet()` holds.
+async fn reporting_unless<T>(
+    what: &str,
+    first: Duration,
+    quiet: impl Fn() -> bool,
+    wait: impl Future<Output = T>,
+) -> T {
     let Ok(progress) = PROGRESS.try_with(Arc::clone) else {
         return wait.await;
     };
     let ticks = async {
         tokio::time::sleep(first).await;
         loop {
-            progress(what);
+            if !quiet() {
+                progress(what);
+            }
             tokio::time::sleep(TICK).await;
         }
     };
@@ -1032,48 +1031,40 @@ impl<B: Browse> Web<B> {
 
     /// The page at `key` from the cache, or else from `load`, kept for the next read unless
     /// it came back empty. A call that needs a page another is loading gets that load's
-    /// result, an error or an empty page too. `load` comes boxed: a page's load is several KB,
-    /// and held here by value it made `fetch`'s future 65 KB, past a debug test thread's stack.
+    /// result, an error or an empty page too, and tells the host it waits. `load` comes boxed:
+    /// a page's load is several KB, and held here by value it made `fetch`'s future 65 KB, past
+    /// a debug test thread's stack.
     async fn page(
         &self,
         key: PageKey,
         load: Pin<Box<impl Future<Output = Result<Rendered>>>>,
     ) -> Result<Arc<Rendered>> {
-        let tx = loop {
+        if let Some(r) = lock(&self.pages).get(&key) {
+            return Ok(r);
+        }
+        let sharing = Arc::clone(lock(&self.loading).entry(key.clone()).or_default());
+        let loads = std::sync::atomic::AtomicBool::new(false);
+        let got = sharing.get_or_init(|| async {
+            loads.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Loaded by a call that looked in the cache before this one did.
             if let Some(r) = lock(&self.pages).get(&key) {
                 return Ok(r);
             }
-            let mut other = match lock(&self.loading).entry(key.clone()) {
-                Entry::Occupied(e) => e.get().clone(),
-                Entry::Vacant(e) => {
-                    let (tx, rx) = watch::channel(None);
-                    e.insert(rx);
-                    break tx;
-                }
-            };
-            // Unless that call was cancelled: then this one loads it.
-            if let Ok(got) = other.wait_for(Option::is_some).await {
-                return match got.as_ref() {
-                    Some(Ok(r)) => Ok(r.clone()),
-                    Some(Err(e)) => Err(anyhow!("{e}")),
-                    None => unreachable!("waited for a result"),
-                };
+            let got = load.await.map(Arc::new).map_err(|e| format!("{e:#}"));
+            if let Ok(r) = &got
+                && !r.is_empty()
+            {
+                lock(&self.pages).put(key.clone(), r.clone());
             }
-        };
-        let loading = Loading {
-            loading: &self.loading,
-            key: key.clone(),
-            tx,
-        };
-        let got = load.await.map(Arc::new);
-        if let Ok(r) = &got
-            && !r.is_empty()
-        {
-            lock(&self.pages).put(key, r.clone());
-        }
-        let shared = got.as_ref().map(Arc::clone).map_err(|e| format!("{e:#}"));
-        loading.tx.send_replace(Some(shared));
-        got
+            // From here, a call reads the cache, or loads anew what failed or came back empty.
+            lock(&self.loading).remove(&key);
+            got
+        });
+        // Its own load reports its own waits.
+        let what = format!("Waiting for another call to load {}", key.0);
+        let loader = || loads.load(std::sync::atomic::Ordering::Relaxed);
+        let got = reporting_unless(&what, TICK, loader, got).await;
+        got.clone().map_err(|e| anyhow!("{e}"))
     }
 
     async fn rendered(&self, url: &Url, extract: Extract) -> Result<Arc<Rendered>> {
@@ -2535,6 +2526,52 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_waiting_on_anothers_load_tells_the_host() {
+        // The first call waits about 20 seconds for the user to pass a captcha; the second
+        // needs the same page meanwhile.
+        let url = "https://www.amazon.com.br/bread";
+        let host = "www.amazon.com.br";
+        let check = || Page::from_html(url, "<div class=\"g-recaptcha\"></div>");
+        let post = Page::from_html(
+            url,
+            format!("<main><p>{}</p></main>", "Bread. ".repeat(300)),
+        );
+        let mut answers = vec![check(); 10];
+        answers.push(post);
+        let fake = Fake {
+            pages: [(host, check())].into(),
+            answers: [(host, answers)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = heard.clone();
+        let progress: Progress = Arc::new(move |what: &str| lock(&into).push(what.to_owned()));
+        let own: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = own.clone();
+        let loading: Progress = Arc::new(move |what: &str| lock(&into).push(what.to_owned()));
+        let first = PROGRESS.scope(loading, w.fetch(url, Extract::Auto, 0, 100));
+        let second = PROGRESS.scope(progress, async {
+            tokio::task::yield_now().await;
+            w.fetch(url, Extract::Auto, 0, 100).await
+        });
+        let (a, b) = tokio::join!(first, second);
+        assert_eq!(a.unwrap().content, b.unwrap().content);
+        assert_eq!(loads(&w).len(), 1);
+        let heard = lock(&heard);
+        assert!(!heard.is_empty());
+        let what = format!("Waiting for another call to load {url}");
+        assert!(heard.iter().all(|h| *h == what), "{heard:?}");
+        // The call loading it reports only its own wait.
+        let own = lock(&own);
+        assert!(!own.is_empty());
+        assert!(
+            own.iter().all(|h| h.starts_with("Waiting for the user")),
+            "{own:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
