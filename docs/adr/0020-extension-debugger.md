@@ -4,7 +4,7 @@ Status: accepted (2026-12-04): option B, remote debugging kept as the fallback
 
 ## Context
 
-Actions (ADR 0019) and the reads that need the user's own browser drive it over the DevTools
+Actions (#91, ADR 0019 there) and the reads that need the user's own browser drive it over the DevTools
 protocol (`Via::User` in `crates/webtools/src/browser.rs`). To get there the user turns on
 remote debugging at `chrome://inspect/#remote-debugging`, and the browser asks "Allow remote
 debugging?" each time ssoxy-webtools connects. Claude in Chrome needs neither: its extension
@@ -15,7 +15,7 @@ so the same channel could carry DevTools commands.
 
 ### What ssoxy-webtools sends today
 
-Every DevTools method in `crates/webtools/src/` on `development/more-actions`:
+Every DevTools method in `crates/webtools/src/` with #91's actions:
 
 | Where | Methods |
 |---|---|
