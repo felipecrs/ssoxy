@@ -1025,6 +1025,25 @@ async fn epic_waits_for_the_checkout_frame_to_load() {
     assert_eq!(tab.blank_reads, 0);
 }
 
+/// A checkout with Epic's payment frame in it asks to pay, whatever its button says: the user's
+/// call, with only "Get" clicked.
+#[tokio::test(start_paused = true)]
+async fn epic_hands_over_a_checkout_that_asks_for_payment() {
+    let mut tab = epic_tab();
+    let paid = fixture("epic-checkout.html").replace("R$0.00", "R$46.99").replace(
+        "</body>",
+        "<iframe src=\"https://payment-website-pci.ol.epicgames.com/purchase?x=1\"></iframe></body>",
+    );
+    tab.frames
+        .insert(EPIC_FRAME.into(), (EPIC_CHECKOUT.into(), paid));
+    let out = run_epic(&mut tab).await;
+    assert!(
+        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("payment")),
+        "{out:?}"
+    );
+    assert_eq!(tab.clicks.len(), 1, "only Get was clicked");
+}
+
 /// Talon's security check, shown: the user's to answer, nothing clicked.
 #[tokio::test(start_paused = true)]
 async fn epic_hands_over_a_shown_security_check() {

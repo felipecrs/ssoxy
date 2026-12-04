@@ -367,8 +367,9 @@ in at a sign-in wall as for any read.
   - **Epic**: the list comes from its public JSON. Its pages turn away the dedicated browser
     (measured above), so its entry says `"browser": "user"`. For a free game its checkout, a
     frame of the store's own in a dialog, says "This is free" and offers "Add to library", which
-    reads as no purchase; a checkout that asks to pay has no such button, so the run stops there
-    with nothing clicked. It then checks the library.
+    reads as no purchase; a checkout that asks to pay has no such button, so the run stops there,
+    with only "Get" clicked, and one that holds Epic's payment frame is the user's to check. It
+    then checks the library.
   - **Méliuz**: activate cashback at a store, an action that isn't a claim and takes a param.
     It shows that the language covers more than free games: a param, a state the recipe names
     and a hand-off to another site. Tests use saved pages only: ssoxy's tests never activate
