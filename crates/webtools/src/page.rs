@@ -55,19 +55,28 @@ pub enum Refusal {
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Signing in or answering a consent page is the user's to do, in their own browser
+        // first: ssoxy uses it for sites that need it. `login` signs ssoxy's own profile in.
+        let sign_in = |site: &str| {
+            format!(
+                "ask the user to sign in to {site} in their own browser, or to run \
+                 `ssoxy-webtools login https://{site}` to sign in ssoxy's own profile"
+            )
+        };
         match self {
             Refusal::Challenge { site, url } => write!(
                 f,
                 "{site} showed a captcha or bot check ({}). ssoxy does not solve them or hide \
                  that its browser is automated. Don't retry {site} for a few minutes: use \
-                 another engine or store. If {site} matters, the user can run ssoxy-webtools with \
-                 `--devtools running`, which loads pages in their own browser.",
+                 another engine or store.",
                 short(url)
             ),
             Refusal::Consent { site, url } => write!(
                 f,
-                "{site} asks for cookie consent first ({url}). Ask the user to run `ssoxy-webtools \
-                 login https://{site}` and answer it once; ssoxy does not answer it for them."
+                "{site} asks for cookie consent first ({}), which ssoxy does not answer for the \
+                 user: ask them to answer it in their own browser, or to run `ssoxy-webtools \
+                 login https://{site}` to answer it in ssoxy's own profile.",
+                short(url)
             ),
             Refusal::RateLimited { site } => write!(
                 f,
@@ -77,12 +86,14 @@ impl std::fmt::Display for Refusal {
             Refusal::Denied { site, status } => write!(
                 f,
                 "{site} refused the request (HTTP {status}). The page may need a signed-in \
-                 session: ask the user to run `ssoxy-webtools login https://{site}`."
+                 session: {}.",
+                sign_in(site)
             ),
             Refusal::SignIn { site, url } => write!(
                 f,
-                "{site} sent the browser to a sign-in page ({url}). Ask the user to run \
-                 `ssoxy-webtools login https://{site}` and sign in once."
+                "{site} sent the browser to a sign-in page ({}): {}.",
+                short(url),
+                sign_in(site)
             ),
         }
     }

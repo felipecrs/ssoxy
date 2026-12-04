@@ -4,12 +4,13 @@
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rmcp::ServiceExt;
-use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind, DevtoolsMode};
+use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind};
 use ssoxy_core::notify::Notify;
 use ssoxy_core::settings::{Config, Paths};
-use ssoxy_webtools::browser::Browser;
+use ssoxy_webtools::browser::{Browser, Mode};
 use ssoxy_webtools::markdown::Extract;
 use ssoxy_webtools::mcp::Server;
+use ssoxy_webtools::memory::Memory;
 use ssoxy_webtools::sites::Sites;
 use ssoxy_webtools::tools::{Sort, Web};
 use url::Url;
@@ -102,11 +103,12 @@ struct BrowserArgs {
     /// Chromium-based, else the first of these that is installed.
     #[arg(long, value_enum)]
     browser: Option<BrowserKind>,
-    /// `dedicated`: ssoxy's own profile, started without a window (sign in with `ssoxy-webtools
-    /// login`). `running`: your running browser and profile, after you click Allow in its
-    /// "Allow remote debugging?" dialog.
-    #[arg(long, value_enum, default_value = "dedicated")]
-    devtools: DevtoolsMode,
+    /// Which browsers load pages. `auto`: ssoxy's own profile, started without a window (sign in
+    /// with `ssoxy-webtools login`), and your running browser for sites that turn it away, once
+    /// you turn on remote debugging in it. `dedicated`: only ssoxy's profile. `running`: only
+    /// your browser. Your browser asks you to click Allow once per run.
+    #[arg(long, value_enum, default_value = "auto")]
+    devtools: Mode,
     /// Desktop notifications, such as the one asking to click Allow for `--devtools running`.
     /// `auto` turns them off when `CI` is set.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
@@ -216,18 +218,14 @@ async fn async_dispatch(command: Command) -> Result<u8> {
 
 fn web(b: &BrowserArgs) -> Result<Web<Browser>> {
     ssoxy_core::notify::init(b.notify);
-    let automated = b.devtools == DevtoolsMode::Dedicated;
+    let paths = Paths::get()?;
     Ok(Web::new(
-        Browser::new(pick(b.browser)?, b.devtools),
-        automated,
-        Sites::load(Some(&sites_file()?))?,
+        Browser::new(pick(b.browser)?),
+        b.devtools,
+        // The user's own sites: `webtools.jsonc` next to ssoxy's config file.
+        Sites::load(Some(&paths.config.with_file_name("webtools.jsonc")))?,
+        Memory::load(paths.data.join("webtools").join("browsers.json")),
     ))
-}
-
-/// The user's site definitions: `webtools.jsonc` next to ssoxy's config file.
-fn sites_file() -> Result<std::path::PathBuf> {
-    let config = Paths::get()?.config;
-    Ok(config.with_file_name("webtools.jsonc"))
 }
 
 fn print(out: &Out, value: &impl serde::Serialize, markdown: String) -> Result<u8> {

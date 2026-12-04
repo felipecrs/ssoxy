@@ -5,6 +5,7 @@ mod dom;
 pub mod items;
 pub mod markdown;
 pub mod mcp;
+pub mod memory;
 pub mod page;
 mod schema;
 pub mod sites;
