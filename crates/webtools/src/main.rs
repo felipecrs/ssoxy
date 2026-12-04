@@ -13,6 +13,7 @@ use ssoxy_webtools::items::Detail;
 use ssoxy_webtools::markdown::Extract;
 use ssoxy_webtools::mcp::{self, Server};
 use ssoxy_webtools::memory::Memory;
+use ssoxy_webtools::printable;
 use ssoxy_webtools::sites::{MAX_FILE, Sites};
 use ssoxy_webtools::tools::actions::{Acting, Actions, Ran, ask_in_dialog};
 use ssoxy_webtools::tools::{Sort, Web};
@@ -209,7 +210,10 @@ enum ExtractArg {
 }
 
 fn main() -> std::process::ExitCode {
-    ssoxy_core::run::exit(dispatch(Cli::parse()))
+    // Errors quote pages and site files: escaped once here, before they reach the terminal.
+    let done =
+        dispatch(Cli::parse()).map_err(|e| anyhow::anyhow!("{}", printable(&format!("{e:#}"))));
+    ssoxy_core::run::exit(done)
 }
 
 fn dispatch(cli: Cli) -> Result<u8> {
@@ -555,6 +559,7 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
     };
     let dir = catalog(&Paths::get()?);
     let (path, sites) = Sites::install(&text, source, &dir, force, |sites| {
+        eprintln!("{source} defines these sites:\n{}", sites.summary());
         let hosts: Vec<String> = (sites.session_hosts().into_iter())
             .map(|(host, paths)| match paths.is_empty() {
                 true => host,
@@ -645,19 +650,19 @@ fn web(b: &BrowserArgs, mode: Mode) -> Result<(Web<Browser>, Arc<Browser>)> {
 
 fn print(out: &Out, value: &impl serde::Serialize, markdown: String) -> Result<u8> {
     if out.json {
-        println!("{}", serde_json::to_string_pretty(value)?);
+        println!("{}", json_printable(&serde_json::to_string_pretty(value)?));
     } else {
         println!("{}", printable(&markdown));
     }
     Ok(0)
 }
 
-/// `text` with its control characters but line breaks and tabs escaped: page text must not drive
-/// the terminal. Format characters stay, as emoji and Persian or Indic text need ZWJ and ZWNJ.
-fn printable(text: &str) -> String {
-    text.chars()
-        .map(|c| match c.is_control() && c != '\n' && c != '\t' {
-            true => c.escape_unicode().to_string(),
+/// JSON with the control characters serde_json leaves raw (DEL and C1) escaped as `\u00XX`. Pretty
+/// JSON holds raw controls only inside strings, besides its line breaks, so it stays valid.
+fn json_printable(json: &str) -> String {
+    json.chars()
+        .map(|c| match c.is_control() && c != '\n' {
+            true => format!("\\u{:04x}", c as u32),
             false => c.to_string(),
         })
         .collect()
@@ -696,11 +701,14 @@ mod tests {
     }
 
     #[test]
-    fn page_text_cannot_drive_the_terminal() {
-        let page = "a \u{1b}]52;c;aGk=\u{7} b\u{9b}2J\n\tc\u{200d}d";
+    fn json_cannot_drive_the_terminal() {
+        let value = serde_json::json!({"title": "a\u{1b}]52;c;aGk=\u{7} \u{7f}b\u{9b}2J\nc"});
+        let json = json_printable(&serde_json::to_string_pretty(&value).unwrap());
+        assert!(!json.chars().any(|c| c.is_control() && c != '\n'), "{json}");
+        assert!(json.contains(r"\u007fb\u009b2J"), "{json}");
         assert_eq!(
-            printable(page),
-            r"a \u{1b}]52;c;aGk=\u{7} b\u{9b}2J".to_owned() + "\n\tc\u{200d}d"
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            value
         );
     }
 }

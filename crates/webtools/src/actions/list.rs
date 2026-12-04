@@ -179,7 +179,7 @@ pub fn one_line(s: &str) -> String {
     static FORMAT: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\p{Cf}").expect("a valid regex"));
     let spaced: String = (FORMAT.replace_all(s, "").chars())
-        .map(|c| {
+        .filter_map(|c| {
             match c.is_control()
                 || matches!(
                     c,
@@ -191,8 +191,9 @@ pub fn one_line(s: &str) -> String {
                         | '\u{1160}'
                         | '\u{ffa0}'
                 ) {
-                true => ' ',
-                false => c,
+                true => Some(' '),
+                // What a site's `name` may not hold either: variation selectors and the like.
+                false => (!crate::sites::hidden(c)).then_some(c),
             }
         })
         .collect();
@@ -274,6 +275,7 @@ mod tests {
     fn what_a_page_says_is_short_and_has_no_blanks() {
         let pad = "\u{2800}\u{3164}\u{115f}\u{1160}\u{ffa0}".repeat(40);
         assert_eq!(one_line(&format!("a{pad}b")), "a b");
+        assert_eq!(one_line("a\u{34f}\u{fe0f}\u{e0100}\u{fff0}b"), "ab");
         let long = "x".repeat(5000);
         let fields: BTreeMap<String, String> = ["id", "title", "url", "until", "notes"]
             .into_iter()

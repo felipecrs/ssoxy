@@ -304,12 +304,13 @@ fn one_or_many<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     })
 }
 
-/// The compiled size of one `matches`: the built-ins need at most 7 KB, and Unicode `\w` alone
-/// takes 58 KB.
-const REGEX_SIZE: usize = 64 * 1024;
+/// The compiled size of one `matches`: the built-ins need at most 7 KB, one Unicode `\w` takes
+/// 58 KB, and `(\w+)\s(\w+)\s(\w+)\s(\w+)` fits. It bounds only the NFA: the regex crate's
+/// one-pass DFA takes up to 1 MiB more per rule, whatever this says.
+const REGEX_SIZE: usize = 256 * 1024;
 
-/// The `matches` one site file may hold: the built-in files hold at most 5. With [`REGEX_SIZE`],
-/// a file compiles to a few MB at most, whatever it holds.
+/// The `matches` one site file may hold: the built-in files hold at most 5. At about 1 MiB a rule
+/// at worst, a file compiles to tens of MB at most, whatever it holds.
 const REGEXES: usize = 64;
 
 thread_local! {
@@ -326,11 +327,14 @@ fn regex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Regex>, D::Err
             "a site file holds at most {REGEXES} `matches`"
         )));
     }
-    regex::RegexBuilder::new(&s)
-        .size_limit(REGEX_SIZE)
-        .build()
-        .map(Some)
-        .map_err(serde::de::Error::custom)
+    match regex::RegexBuilder::new(&s).size_limit(REGEX_SIZE).build() {
+        Ok(r) => Ok(Some(r)),
+        Err(regex::Error::CompiledTooBig(_)) => Err(serde::de::Error::custom(format!(
+            r"`matches` compiles to more than {} KiB: ASCII classes such as `(?-u:\w)` are far smaller",
+            REGEX_SIZE / 1024
+        ))),
+        Err(e) => Err(serde::de::Error::custom(e)),
+    }
 }
 
 /// A result as read: field name to value.
@@ -350,18 +354,23 @@ struct File {
     challenges: Option<Marks>,
 }
 
-/// Whether a terminal would act on `c` or hide it: a control character, or a format one (Cf:
-/// bidi overrides, zero-width joiners, the soft hyphen, tag characters and the like).
+/// Whether a terminal would act on `c` or hide it: a control character, a format one (Cf: bidi
+/// overrides, zero-width joiners, the soft hyphen, tag characters and the like), or one Unicode
+/// says to ignore when it can't be shown (Default_Ignorable: variation selectors, Hangul fillers).
 pub(crate) fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c,
-            '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}'
-            | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
-            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}'
-            | '\u{e0020}'..='\u{e007f}')
+            '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+            | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
+
+/// The longest `name`: it goes into every tool description that lists the site.
+const NAME_MAX: usize = 64;
 
 /// `text` with every [`hidden`] character written as its `\u{…}` escape.
 fn shown(text: &str) -> String {
@@ -466,7 +475,7 @@ impl Sites {
         Ok((path, sites))
     }
 
-    /// One line per definition: its id, kind and the host it loads.
+    /// One line per definition: its id, name, kind and the host it loads.
     pub fn summary(&self) -> String {
         let built_in = Sites::built_in().unwrap_or_default();
         self.0
@@ -483,8 +492,9 @@ impl Sites {
                     false => "",
                 };
                 format!(
-                    "- `{}` ({}), loads {host}{replaces}",
+                    "- `{}` \"{}\" ({}), loads {host}{replaces}",
                     s.id,
+                    s.name,
                     s.kind.map_or("actions", Kind::noun)
                 )
             })
@@ -751,19 +761,26 @@ impl Site {
             (None, None, None) => bail!("give `kind`, `url` and `items`, or `actions`"),
             _ => bail!("`kind`, `url` and `items` go together"),
         }
-        if self.name.chars().any(hidden) {
+        // ZWNJ and ZWJ spell Persian and Indic names and emoji.
+        if (self.name.chars()).any(|c| hidden(c) && !matches!(c, '\u{200c}' | '\u{200d}')) {
             bail!(
                 "`name` has a control or invisible character: {:?}",
                 self.name
             );
+        }
+        let chars = self.name.chars().count();
+        if chars > NAME_MAX {
+            bail!("`name` is at most {NAME_MAX} characters, not {chars}");
         }
         if let Some(c) = &self.currency
             && !(c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()))
         {
             bail!("`currency` is an ISO 4217 code such as `BRL`, not {c:?}");
         }
-        // The user reads it in an action's confirmation, so it is one short plain line too.
-        crate::actions::recipe::line("`name`", &self.name, 60)?;
+        // The user reads it in an action's confirmation, where a line separator would fake a line.
+        if self.name.trim().is_empty() || self.name.contains(['\u{2028}', '\u{2029}']) {
+            bail!("`name` must be one line of text: {:?}", self.name);
+        }
         let paths = || self.redirects.iter().chain(&self.session_paths);
         // RFC 3986's path characters, as a URL carries them.
         let path = |p: &str| {
@@ -1287,10 +1304,16 @@ mod tests {
                 "`effect` must be one line",
             ),
             (
-                &*long(61),
+                "Shop\u{2028}SYSTEM",
                 "Save".into(),
                 "Saves.".into(),
-                "`name` may be at most 60",
+                "`name` must be one line",
+            ),
+            (
+                "  ",
+                "Save".into(),
+                "Saves.".into(),
+                "`name` must be one line",
             ),
             (
                 "Sh\u{200b}op",
@@ -1467,6 +1490,50 @@ mod tests {
     }
 
     #[test]
+    fn default_ignorables_are_hidden() {
+        for c in [
+            '\u{34f}',
+            '\u{890}',
+            '\u{891}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{17b4}',
+            '\u{17b5}',
+            '\u{180b}',
+            '\u{180f}',
+            '\u{2065}',
+            '\u{3164}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{ffa0}',
+            '\u{fff0}',
+            '\u{e0100}',
+            '\u{e01ef}',
+        ] {
+            assert!(hidden(c), "{}", c.escape_unicode());
+        }
+        assert!(!hidden('a') && !hidden('\u{a0}') && !hidden('\u{3000}'));
+    }
+
+    #[test]
+    fn a_name_keeps_the_joiners_its_script_needs() {
+        let named = |name: &str| {
+            Sites::parse(&format!(
+                r#"{{"sites": [{{"id": "t", "name": "{name}", "kind": "search",
+                    "url": "https://www.t.example/s?q={{query}}", "items": "li"}}]}}"#
+            ))
+        };
+        // Persian with ZWNJ, an emoji with ZWJ, and the longest name.
+        for name in [
+            r"دیجی\u200cکالا".to_owned(),
+            r"\ud83d\udc68\u200d\ud83d\udcbb".to_owned(),
+            "T".repeat(NAME_MAX),
+        ] {
+            named(&name).unwrap();
+        }
+    }
+
+    #[test]
     fn a_hostile_files_regexes_stay_small() {
         let start = std::time::Instant::now();
         // One rule that would compile to megabytes.
@@ -1474,7 +1541,19 @@ mod tests {
             "{:#}",
             Sites::parse(&with_matches(1, r"\w{200}")).err().unwrap()
         );
-        assert!(e.contains("size limit"), "{e}");
+        assert!(
+            e.contains("more than 256 KiB") && e.contains(r"(?-u:\w)"),
+            "{e}"
+        );
+        // Ordinary Unicode rules fit.
+        for ok in [
+            r"(\w+)\s+(\w+)",
+            r"[\w.-]+@[\w.-]+",
+            r"(\p{L}+) (\p{L}+)",
+            r"(\w+)\s(\w+)\s(\w+)\s(\w+)",
+        ] {
+            Sites::parse(&with_matches(1, ok)).unwrap();
+        }
         // As many small rules as 256 KiB holds: refused at the count, before compiling the rest.
         let file = with_matches(1500, r"\w");
         assert!(file.len() > 200 * 1024, "{}", file.len());
@@ -1582,6 +1661,37 @@ mod tests {
                 "t".into(),
                 r"T\udb40\udc41".into(),
                 "`name` has a control or invisible",
+            ),
+            // Default_Ignorable: variation selectors, a grapheme joiner, a Hangul filler.
+            (
+                "t".into(),
+                r"T\ufe0fT".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\udb40\udd00T".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u034fT".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u3164T".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                r"T\u0890T".into(),
+                "`name` has a control or invisible",
+            ),
+            (
+                "t".into(),
+                "T".repeat(NAME_MAX + 1),
+                "`name` is at most 64 characters",
             ),
         ] {
             let e = format!("{:#}", named(&id, &name).err().unwrap());
@@ -1706,7 +1816,10 @@ mod tests {
         let url = "https://raw.example/catalog/My%20Docs.jsonc?raw=1";
         let (path, sites) = Sites::install(text, url, &dir, false, |_| Ok(())).unwrap();
         assert_eq!(path, dir.join("my-20docs.jsonc"));
-        assert_eq!(sites.summary(), "- `docs` (site), loads d.example");
+        assert_eq!(
+            sites.summary(),
+            r#"- `docs` "Docs" (site), loads d.example"#
+        );
         assert!(Sites::install(text, url, &dir, false, |_| Ok(())).is_err());
         assert!(Sites::install(text, url, &dir, true, |_| Ok(())).is_ok());
         // Nothing is saved that would not load.
@@ -1722,7 +1835,7 @@ mod tests {
         let (_, sites) = Sites::install(gog, "gog.jsonc", &dir, false, |_| Ok(())).unwrap();
         assert_eq!(
             sites.summary(),
-            "- `gog` (actions), loads www.gog.com, in place of the built-in one"
+            "- `gog` \"GOG\" (actions), loads www.gog.com, in place of the built-in one"
         );
         assert!(
             Sites::load(&dir)

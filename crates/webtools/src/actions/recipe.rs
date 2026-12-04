@@ -348,7 +348,7 @@ impl Action {
         }
         for (what, css) in self.selectors() {
             ensure!(
-                !css.chars().any(char::is_control) && !INVISIBLE.is_match(css),
+                !invisible(css),
                 "{what}: a selector can't hold control or invisible formatting characters"
             );
             dom_query::Matcher::new(css)
@@ -470,7 +470,7 @@ impl Action {
             );
             // Bidi overrides and zero-width characters show the user one value and send another.
             ensure!(
-                !INVISIBLE.is_match(v),
+                !invisible(v),
                 "param `{name}` holds an invisible formatting character"
             );
             ensure!(!dot_segment(v), "param `{name}` can't be `.` or `..`");
@@ -506,12 +506,18 @@ pub fn fill(template: &str, fields: &BTreeMap<String, String>) -> String {
 static INVISIBLE: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{Cf}\p{Zl}\p{Zp}]").expect("a valid regex"));
 
+/// Whether `text` holds a character that breaks the line, hides text or reorders it: those above,
+/// plus what a site's `name` may not hold either (controls, Hangul fillers, variation selectors).
+fn invisible(text: &str) -> bool {
+    text.chars().any(crate::sites::hidden) || INVISIBLE.is_match(text)
+}
+
 /// Checks that `text`, which the user reads as the catalog wrote it, is one plain line of at most
 /// `max` characters: nothing that breaks the line, hides text or reorders it.
 pub fn line(what: &str, text: &str, max: usize) -> Result<()> {
     ensure!(!text.trim().is_empty(), "{what} is empty");
     ensure!(
-        !text.chars().any(char::is_control) && !INVISIBLE.is_match(text),
+        !invisible(text),
         "{what} must be one line, with no control characters or invisible formatting ones"
     );
     ensure!(

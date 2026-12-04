@@ -1262,6 +1262,17 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_template_reaches_the_terminal_escaped() {
+        // The page's OpenSearch template names a placeholder that writes the clipboard.
+        let template = "https://e.example/?q={searchTerms}&x={\u{1b}]52;c;aGk=\u{7}\u{9b}2J}";
+        let e = format!("{:#}", opensearch_url(template, "q", 1).unwrap_err());
+        assert!(e.contains('\u{1b}'), "{e}");
+        let shown = crate::printable(&format!("ssoxy: {e}"));
+        assert!(!shown.chars().any(char::is_control), "{shown}");
+        assert!(shown.contains(r"\u{1b}]52;c;aGk=\u{7}\u{9b}2J"), "{shown}");
+    }
     use crate::page::Page;
     use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -375,6 +375,8 @@ fn params_are_checked_before_anything_runs() {
         "a\u{200b}b",
         "a\u{2028}b",
         "a\u{2029}b",
+        "a\u{3164}b",
+        "a\u{fe0f}b",
     ] {
         assert!(
             a.check_params(&params(&[("store", invisible)])).is_err(),
