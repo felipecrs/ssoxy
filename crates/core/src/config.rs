@@ -117,8 +117,12 @@ pub struct RunArgs {
     /// with the secret as its password, for a command that sends its own `Authorization`: set
     /// `HTTP_PROXY={proxy}` (ssoxy sets `http_proxy` too), clear `NO_PROXY` and `no_proxy`, and
     /// give the command `http://ssoxy.invalid` as the site's URL, a name that doesn't resolve, so a
-    /// command that skips its proxy fails instead of reaching the site. Quote VALUE in PowerShell
-    /// and fish, which expand `{...}`.
+    /// command that skips its proxy fails instead of reaching the site. For a site on https://,
+    /// `HTTPS_PROXY={proxy}` lets the command use the site's own URL: ssoxy answers its `CONNECT` to
+    /// the site's host with a certificate from a CA made for the run, and passes other hosts
+    /// through without the session. `{ca}` becomes the path of that CA's certificate, for the
+    /// command to trust, such as `NODE_EXTRA_CA_CERTS={ca}`. Quote VALUE in PowerShell and fish,
+    /// which expand `{...}`.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
     /// The removed `--token-env VAR`, kept to say what replaced it. Hidden.
@@ -138,6 +142,18 @@ pub struct RunArgs {
     /// Do not add `X-Requested-With: XMLHttpRequest` to upstream requests.
     #[arg(long)]
     pub no_xhr_header: bool,
+    /// The command is a stdio MCP server: ssoxy reads what the host sends it, a message per line,
+    /// and maps the site's URLs in it back to the address ssoxy gave the command, so a resource the
+    /// server listed, or a link it handed out, reaches the site through ssoxy again. Without it, the
+    /// command reads ssoxy's stdin itself: reading ahead, ssoxy would take what comes after, such as
+    /// the next lines of a `while read` loop.
+    #[arg(long)]
+    pub mcp: bool,
+    /// Give the command ssoxy's own stdin, stdout and stderr, and rewrite no URL either way: for
+    /// messages that count their bytes, such as a language server's `Content-Length`, which a
+    /// rewritten URL would break.
+    #[arg(long, conflicts_with = "mcp")]
+    pub no_rewrite: bool,
     /// Set by `mcp`, not a flag: the command is its bridge to a remote MCP server.
     #[arg(skip)]
     pub bridge: bool,
@@ -187,7 +203,8 @@ pub struct RunArgs {
     pub state_dir: Option<std::path::PathBuf>,
     /// The command to run, after `--`. ssoxy replaces `{url}` in its arguments with the local
     /// proxy's URL, `http://127.0.0.1:<port>`: put it where the command takes the site's URL, such
-    /// as `--url '{url}/api'`. ssoxy changes nothing else.
+    /// as `--url '{url}/api'`. ssoxy changes nothing else. In what the command prints, ssoxy's
+    /// local URLs show as the site's, except where it prints to a Windows console.
     #[arg(last = true, required = true, num_args = 1..)]
     pub command: Vec<String>,
 }

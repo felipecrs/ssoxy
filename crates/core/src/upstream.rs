@@ -99,6 +99,31 @@ pub trait Upstream: Send + Sync + 'static {
     fn reread(&self) -> impl Future<Output = Refresh> + Send {
         async { Refresh::Renewed }
     }
+
+    /// The least time between two reads of the session ([`CookieSource::reread_after`]): more than
+    /// [`REREAD_AFTER`] where a read costs the user something.
+    fn reread_after(&self) -> Duration {
+        REREAD_AFTER
+    }
+
+    /// Whether a read of the session shows and starts nothing ([`CookieSource::reads_silently`]).
+    fn reads_silently(&self) -> bool {
+        false
+    }
+
+    /// Whether [`send`](Self::send) opens no window or dialog and needs no screen. An HTTP request
+    /// is such; so is a live browser's `fetch`, though it may open a background tab on the site in
+    /// that browser and, once a run, notify that the browser needs a restart. Only such an
+    /// upstream gets a request a page sent with the session.
+    fn sends_silently(&self) -> bool {
+        true
+    }
+
+    /// How many times [`refresh`](Self::refresh) and [`reread`](Self::reread) have read the
+    /// session, to tell a read from an outcome they reused.
+    fn reads(&self) -> u64 {
+        0
+    }
 }
 
 /// What [`Upstream::refresh`] found, which decides what the proxy does about an expired session.
@@ -112,7 +137,8 @@ pub enum Refresh {
     /// next one in `.0`: a login since then shows only from that read on.
     Stale(Duration),
     /// Reading it failed for another reason (a locked keychain, a dialog to allow, a browser to
-    /// quit), which the login page would not fix. Holds the error's first line, which names the fix.
+    /// quit), which the login page would not fix. Holds the error's first line, which names the
+    /// fix.
     Failed(String),
     /// The read needed the screen and the user said no ([`Declined`]); holds why.
     Declined(String),
@@ -136,6 +162,8 @@ pub struct CookieReplayUpstream {
     state_dir: Option<PathBuf>,
     /// `--quiet`: a read that works prints nothing.
     quiet: bool,
+    /// How many reads [`Self::read`] has started.
+    reads: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl CookieReplayUpstream {
@@ -166,6 +194,7 @@ impl CookieReplayUpstream {
             last_refresh: Arc::new(tokio::sync::Mutex::new(Some((Instant::now(), startup)))),
             state_dir: None,
             quiet: false,
+            reads: Default::default(),
         })
     }
 
@@ -307,6 +336,18 @@ impl Upstream for CookieReplayUpstream {
         let last = Arc::clone(&self.last_refresh).lock_owned().await;
         self.read(last, true).await
     }
+
+    fn reread_after(&self) -> Duration {
+        self.source.reread_after()
+    }
+
+    fn reads_silently(&self) -> bool {
+        self.source.reads_silently()
+    }
+
+    fn reads(&self) -> u64 {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl CookieReplayUpstream {
@@ -322,6 +363,7 @@ impl CookieReplayUpstream {
         // has. If the request that triggered it is cancelled mid-read (hyper drops the handler
         // once the client hangs up), the read still finishes, and the next caller waits for it and
         // reuses its real outcome instead of starting a second browser read and Allow dialog.
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (source, target) = (self.source.clone(), self.target.clone());
         let (jar, origin) = (self.jar.clone(), self.target_origin.clone());
         let (seen, quiet) = (self.seen.clone(), self.quiet);

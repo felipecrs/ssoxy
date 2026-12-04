@@ -36,10 +36,34 @@ use tokio::net::TcpListener;
 use url::Url;
 
 mod csrf;
+mod tunnel;
+pub use tunnel::CaFile;
+mod page;
+
+/// On a request of the `mcp` bridge whose refusal the host shows as a URL elicitation of ssoxy's
+/// sign-in page, on every check for the session, and on the `DELETE` that ends its session at
+/// exit: an expired session opens nothing, shows no dialog and notifies nothing, as for `serve`.
+/// `watch` marks the bridge's own requests (its checks while it waits, that `DELETE`), which read
+/// the session only where a read costs the user nothing ([`Upstream::reread_after`]); `host` may
+/// read. Never sent on to the site.
+pub(crate) const HOST_SIGNS_IN: &str = "ssoxy-sign-in";
 
 /// Cap on a buffered request body; larger ones are rejected rather than held in memory.
 /// shortcut: 16 MiB request-body cap to keep retry-once simple; raise if a target needs big uploads.
 const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
+
+/// The least time between two reads of the session for quiet requests ([`tunnel::quiet`]), which a
+/// page can send in a loop.
+const QUIET_REREAD_AFTER: Duration = Duration::from_secs(10);
+
+/// The reads quiet requests made ([`quiet_refresh`]).
+#[derive(Default)]
+struct QuietReads {
+    /// When the next may start.
+    next: Option<Instant>,
+    /// When the last finished, and what it found.
+    last: Option<(Instant, Refresh)>,
+}
 
 /// Shared state cloned into every request handler.
 struct State<U> {
@@ -50,30 +74,43 @@ struct State<U> {
     local_url: String,
     secret: String,
     upstream: U,
-    /// With `--allow-anonymous`, the client for requests without a token, which carries no session.
-    direct: Option<reqwest::Client>,
+    /// The client for what goes to the site without the session: with `--allow-anonymous`, a request
+    /// without a token, and a request through the tunnel that another site sent
+    /// ([`tunnel::signed_in`]).
+    direct: reqwest::Client,
     /// Single-flight gate for [`rotate`]: when the last rotation finished and whether it worked.
     rotation: tokio::sync::Mutex<Option<(Instant, bool)>>,
     /// What the proxy knows of the site's session-bound CSRF token.
     csrf: std::sync::Mutex<csrf::Known>,
-    /// Whether a request has gone through. Until one has, an MCP host that fails the bridge's
-    /// `initialize` stops ssoxy, and a dialog with it.
-    served: std::sync::atomic::AtomicBool,
+    /// The reads quiet requests made ([`quiet_refresh`]); held during one, so others wait for it.
+    quiet_reads: tokio::sync::Mutex<QuietReads>,
     /// Whether this process's sign-in dialog is open, from the moment it is claimed: requests
     /// that wait for it ([`hold`]) watch it close.
     signing: tokio::sync::watch::Sender<bool>,
     /// Whether `serve` fronts the proxy ([`start_for_serve`]).
     serve: bool,
+    /// What answers a `CONNECT` to the site's host, for a site on HTTPS ([`tunnel`]).
+    mitm: Option<tunnel::Mitm>,
+    /// The `mcp` bridge's sign-in page ([`page`]); `serve` has its own.
+    page: Option<page::Page>,
 }
 
 pub struct Proxy {
     pub port: u16,
     pub secret: String,
+    /// The per-run CA that signs the site's certificate in a tunnel through `{proxy}`, PEM: `{ca}`.
+    /// `None` for a site on plain HTTP.
+    pub ca_pem: Option<String>,
     _task: tokio::task::JoinHandle<()>,
     sign_in: Box<dyn Fn(String) -> bool + Send + Sync>,
 }
 
 impl Proxy {
+    /// The per-run CA in a file, for `{ca}`; an error for a site on plain HTTP.
+    pub fn ca_file(&self) -> Result<CaFile> {
+        CaFile::write(self.ca_pem.as_deref())
+    }
+
     /// Guides the user through signing in, as an expired session does: see [`guide`].
     pub fn sign_in(&self, fallback: String) -> bool {
         (self.sign_in)(fallback)
@@ -110,16 +147,13 @@ async fn start_as<U: Upstream>(
         .with_context(|| format!("binding 127.0.0.1:{}", args.port))?;
     let port = listener.local_addr()?.port();
     let local_url = format!("http://127.0.0.1:{port}");
-    let direct = args
-        .allow_anonymous
-        .then(|| {
-            http_client()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .context("building the HTTP client for requests without the token")
-        })
-        .transpose()?;
+    let direct = http_client()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("building the HTTP client for requests without the session")?;
 
+    let mitm = tunnel::Mitm::new(&target)?;
+    let ca_pem = mitm.as_ref().map(|m| m.ca_pem.clone());
     let state = Arc::new(State {
         args: args.clone(),
         target,
@@ -130,15 +164,20 @@ async fn start_as<U: Upstream>(
         direct,
         rotation: Default::default(),
         csrf: Default::default(),
-        served: Default::default(),
+        quiet_reads: Default::default(),
         signing: tokio::sync::watch::Sender::new(false),
         serve,
+        mitm,
+        page: (args.bridge && !serve)
+            .then(page::Page::new)
+            .transpose()
+            .context("building the HTTP client for the sign-in page")?,
     });
 
     let guided = Arc::clone(&state);
     let task = tokio::spawn(async move {
         loop {
-            let (stream, _peer) = match listener.accept().await {
+            let (stream, peer) = match listener.accept().await {
                 Ok(v) => v,
                 Err(e) => {
                     if let Some(pause) = accept_backoff(&e) {
@@ -150,10 +189,10 @@ async fn start_as<U: Upstream>(
             };
             let state = state.clone();
             tokio::spawn(async move {
-                let svc = service_fn(move |req| handle(state.clone(), req));
+                let svc = service_fn(move |req| handle(state.clone(), req, peer));
                 // An error here is the client hanging up mid-request, which needs no report.
                 let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
-                    .serve_connection(TokioIo::new(stream), svc)
+                    .serve_connection_with_upgrades(TokioIo::new(stream), svc)
                     .await;
             });
         }
@@ -162,6 +201,7 @@ async fn start_as<U: Upstream>(
     Ok(Proxy {
         port,
         secret,
+        ca_pem,
         _task: task,
         sign_in: Box::new(move |fallback| guide(&guided, fallback)),
     })
@@ -169,13 +209,10 @@ async fn start_as<U: Upstream>(
 
 /// When dialogs are on, opens the login page and guides the user through signing in, on a thread
 /// of its own ([`login::guide`]), and returns true, as it does while another wrapper's dialog is
-/// open. When they are off, for an `mcp` bridge no request has gone through yet, or when a dialog
-/// closed within the cooldown, it returns false, and the caller tells the user as before.
-/// `fallback` is that notice, for a dialog that could not show.
+/// open. When they are off, or when a dialog closed within the cooldown, it returns false, and the
+/// caller tells the user as before. `fallback` is that notice, for a dialog that could not show.
 fn guide<U: Upstream>(state: &Arc<State<U>>, fallback: String) -> bool {
-    let unserved_bridge =
-        state.args.bridge && !state.served.load(std::sync::atomic::Ordering::Relaxed);
-    if !ask::available() || unserved_bridge {
+    if !ask::available() {
         return false;
     }
     // Taking the site's lock and marking this process's dialog open are one step, so a request
@@ -277,6 +314,27 @@ fn answer(json: Json, status: StatusCode, code: &str, msg: &str) -> Response<Res
         .unwrap()
 }
 
+/// [`answer`] for one that asks for a sign-in. To the `mcp` bridge it also names the sign-in page
+/// ([`page`]) and what a host says with it, for a host that signs in through a URL.
+fn sign_in_answer<U>(
+    state: &State<U>,
+    json: Json,
+    status: StatusCode,
+    code: &str,
+    msg: &str,
+) -> Response<RespBody> {
+    let Some(page) = state.page.as_ref().filter(|_| json == Json::Yes) else {
+        return answer(json, status, code, msg);
+    };
+    let message = format!(
+        "Sign in to {} so that ssoxy can use your browser session there",
+        state.target_origin
+    );
+    let page = serde_json::json!({ "url": page.url(&state.local_url), "message": message });
+    let body = serde_json::json!({ "error": code, "message": msg, "sign_in": page });
+    crate::serve::json_reply(status, body)
+}
+
 /// The form of ssoxy's own answer to a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Json {
@@ -346,7 +404,16 @@ fn security_reject<U>(
         .or_else(|| req.headers().get(header::HOST)?.to_str().ok())
         .and_then(|authority| base_of(state, authority));
     let refuse = |status, code, msg: &str| Err(Box::new(answer(json, status, code, msg)));
+    let proxy_auth = req.headers().contains_key(header::PROXY_AUTHORIZATION);
+    let token_msg = "ssoxy: missing or wrong token: send the token ssoxy put in place of {token} \
+                     in Authorization or Proxy-Authorization, as `Bearer <token>`, `<scheme> \
+                     <token>` or the Basic auth password, or use {proxy} as the command's HTTP proxy";
     let Some(base) = base else {
+        // A request to a proxy names a URL, which a web page that rebinds a name can't: challenge a
+        // client that sends a proxy's password only once asked.
+        if req.uri().scheme().is_some() && !proxy_auth {
+            return Err(Box::new(challenge(json, token_msg)));
+        }
         // Names no site: a web page that rebinds a name to 127.0.0.1 can read this answer.
         let msg = format!(
             "ssoxy: bad Host header: ssoxy answers only at {}, and at http://{FORWARD_HOST} as \
@@ -363,6 +430,27 @@ fn security_reject<U>(
             "ssoxy: browser-originated requests are not allowed",
         );
     }
+    // A browser sends no Origin on a GET it sends without CORS, nor Sec-Fetch-* to http://, so a
+    // page that a browser through {proxy} loads from elsewhere shows only in its Referer: one from
+    // anywhere but ssoxy's name or the site. A page that sends none still passes, so a browser
+    // through {proxy} bypasses its proxy for ssoxy.invalid.
+    let referer = req
+        .headers()
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .filter(|r| !r.trim().is_empty());
+    let from = referer.map(|r| Url::parse(r).ok().map(|u| origin_of(&u)));
+    if base != state.local_url
+        && let Some(from) = from
+        && from.as_deref() != Some(base.as_str())
+        && from.as_deref() != Some(state.target_origin.as_str())
+    {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "browser_request",
+            "ssoxy: browser-originated requests are not allowed",
+        );
+    }
     // {proxy} always carries the token, so a request to ssoxy as a proxy is never anonymous: a
     // client that sends the token only when challenged (.NET) gets the 407 below.
     if may_be_anonymous && base == state.local_url {
@@ -371,31 +459,50 @@ fn security_reject<U>(
     // The per-run secret the command got from {token} or {proxy}, on every other request, in any
     // field of either header: `Proxy-Authorization` leaves `Authorization` to the command's own
     // credentials.
-    let fields = |name| req.headers().get_all(name).into_iter();
-    if fields(header::AUTHORIZATION)
-        .chain(fields(header::PROXY_AUTHORIZATION))
-        .any(|v| token_ok(v.to_str().ok(), &state.secret))
+    let h = req.headers();
+    if carries(h, header::AUTHORIZATION, &state.secret)
+        || carries(h, header::PROXY_AUTHORIZATION, &state.secret)
     {
         return Ok((base, false));
     }
-    let msg = "ssoxy: missing or wrong token: send the token ssoxy put in place of {token} in \
-               Authorization or Proxy-Authorization, as `Bearer <token>`, `<scheme> <token>` or \
-               the Basic auth password, or use {proxy} as the command's HTTP proxy";
-    // Java's and .NET's HTTP clients send a proxy's password only once challenged.
-    if base != state.local_url && !req.headers().contains_key(header::PROXY_AUTHORIZATION) {
-        let mut resp = answer(
-            json,
-            StatusCode::PROXY_AUTHENTICATION_REQUIRED,
-            "bad_token",
-            msg,
-        );
-        resp.headers_mut().insert(
-            header::PROXY_AUTHENTICATE,
-            HeaderValue::from_static("Basic realm=\"ssoxy\""),
-        );
-        return Err(Box::new(resp));
+    if base != state.local_url && !proxy_auth {
+        return Err(Box::new(challenge(json, token_msg)));
     }
-    refuse(StatusCode::FORBIDDEN, "bad_token", msg)
+    refuse(StatusCode::FORBIDDEN, "bad_token", token_msg)
+}
+
+/// What a browser's `User-Agent` names: its engine or itself. A command that names one too gets
+/// the quiet rules at `http://ssoxy.invalid` (no login page, no read of Chromium's cookies after
+/// expiry, and no session from `ssoxy-ui`), the safe side to err on, so the list leans wide.
+/// PowerShell's `Mozilla/`, curl's and a bot's in the classic `Mozilla/5.0 (compatible; …)` form
+/// name none; a crawler's that copies a browser's, as Googlebot's current one does, names one.
+const BROWSER_TOKENS: [&[u8]; 10] = [
+    b"AppleWebKit/",
+    b"Gecko",
+    b"Firefox/",
+    b"Chrome/",
+    b"Safari/",
+    b"Trident/",
+    b"Servo/",
+    b"Ladybird/",
+    b"NetSurf/",
+    b"Lightpanda/",
+];
+
+/// Whether `req` carries a browser's `User-Agent`, one that names a browser or its engine
+/// ([`BROWSER_TOKENS`]). A request with `Sec-Fetch-Site` never gets here: security_reject refuses
+/// it first. A tool that imitates a browser may or may not name one, by the fingerprint it picks.
+fn browser_agent(req: &Request<Incoming>) -> bool {
+    req.headers()
+        .get(header::USER_AGENT)
+        .is_some_and(|ua| names_a_browser(ua.as_bytes()))
+}
+
+/// Bytes, not text: a `User-Agent` that isn't ASCII still counts by what it names.
+fn names_a_browser(ua: &[u8]) -> bool {
+    BROWSER_TOKENS
+        .iter()
+        .any(|t| ua.windows(t.len()).any(|w| w == *t))
 }
 
 /// The URL the client addresses ssoxy by, from the request's `authority`: ssoxy's own
@@ -409,6 +516,142 @@ fn base_of<U>(state: &State<U>, authority: &str) -> Option<String> {
     let a: hyper::http::uri::Authority = authority.parse().ok()?;
     (a.host().eq_ignore_ascii_case(FORWARD_HOST) && a.port_u16().unwrap_or(80) == 80)
         .then(|| format!("http://{FORWARD_HOST}"))
+}
+
+/// Whether `req` is an `http://` request through {proxy} to any host but ssoxy's own names (on any
+/// port): the site's own `http://` URL, or another host. It carries the token, so no web page sent
+/// it.
+fn passes_by<U>(state: &State<U>, req: &Request<Incoming>) -> bool {
+    req.uri().scheme() == Some(&hyper::http::uri::Scheme::HTTP)
+        && req.uri().authority().is_some_and(|a| {
+            !a.host().eq_ignore_ascii_case(FORWARD_HOST) && base_of(state, a.as_str()).is_none()
+        })
+        && carries(req.headers(), header::PROXY_AUTHORIZATION, &state.secret)
+}
+
+/// Whether a field `name` of `headers` holds the token, in any form [`token_ok`] takes.
+fn carries(headers: &HeaderMap, name: HeaderName, secret: &str) -> bool {
+    let mut fields = headers.get_all(name).into_iter();
+    fields.any(|v| token_ok(v.to_str().ok(), secret))
+}
+
+/// Drops every `Authorization` field that holds the secret: ssoxy's. What is left is the command's
+/// own credentials, sent beside the secret in `Proxy-Authorization`.
+fn drop_secret(h: &mut HeaderMap, secret: &str) {
+    let own: Vec<_> = h
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .filter(|v| !holds_secret(v, secret))
+        .cloned()
+        .collect();
+    h.remove(header::AUTHORIZATION);
+    for v in own {
+        h.append(header::AUTHORIZATION, v);
+    }
+}
+
+/// ssoxy's `407` with `msg`: Java's, .NET's and Chromium's HTTP clients, and curl's
+/// `--proxy-anyauth`, send a proxy's password only once challenged.
+fn challenge(json: Json, msg: &str) -> Response<RespBody> {
+    let status = StatusCode::PROXY_AUTHENTICATION_REQUIRED;
+    let mut resp = answer(json, status, "bad_token", msg);
+    let realm = HeaderValue::from_static("Basic realm=\"ssoxy\"");
+    resp.headers_mut().insert(header::PROXY_AUTHENTICATE, realm);
+    resp
+}
+
+/// The addresses ssoxy passes a request for `url` on to: `None` when any is local or private
+/// ([`crate::serve::public_addrs`]), which a web page could reach through a name it rebinds, and
+/// none at all when the name doesn't resolve.
+async fn passable(url: &Url) -> Option<Vec<SocketAddr>> {
+    #[cfg(test)]
+    if tests::UNRESOLVED.get() && url.host_str() == Some("localhost") {
+        return Some(vec![]);
+    }
+    #[cfg(test)]
+    if tests::LOOPBACK.get()
+        && let Some(url::Host::Ipv4(ip)) = url.host()
+        && ip.is_loopback()
+    {
+        return Some(vec![(ip, url.port_or_known_default()?).into()]);
+    }
+    crate::serve::public_addrs(url).await
+}
+
+/// Sends a request [`passes_by`] on as it came, without the session and without ssoxy's token, and
+/// its answer back as it came.
+async fn pass_http<U>(state: &State<U>, req: Request<Incoming>, json: Json) -> Response<RespBody> {
+    let (parts, body) = req.into_parts();
+    let mut headers = parts.headers;
+    strip_hop_by_hop(&mut headers);
+    headers.remove(header::HOST);
+    drop_secret(&mut headers, &state.secret);
+    let failed = |status, code, why: &str| {
+        let msg = format!("ssoxy: could not pass on to {}: {why}", parts.uri);
+        answer(json, status, code, &msg)
+    };
+    let Ok(url) = Url::parse(&parts.uri.to_string()) else {
+        return failed(StatusCode::BAD_REQUEST, "bad_url", "not a URL");
+    };
+    let Some(addrs) = passable(&url).await else {
+        return failed(StatusCode::FORBIDDEN, "private_address", tunnel::PRIVATE);
+    };
+    // The name goes to the addresses just checked, so a rebinding can't send it elsewhere, and one
+    // that didn't resolve goes nowhere rather than to a second, unchecked lookup. Through ssoxy's
+    // own proxy, that proxy resolves it.
+    let mut client = http_client().redirect(reqwest::redirect::Policy::none());
+    if let Some(url::Host::Domain(name)) = url.host() {
+        client = client.resolve_to_addrs(name, &addrs);
+    }
+    let client = match client.build() {
+        Ok(c) => c,
+        Err(e) => return failed(StatusCode::BAD_GATEWAY, "upstream_failed", &e.to_string()),
+    };
+    let method = parts.method.clone();
+    let sent = client
+        .request(parts.method.clone(), url)
+        .headers(headers)
+        .body(reqwest::Body::wrap(body))
+        .send()
+        .await;
+    match sent {
+        Ok(resp) => {
+            let mut resp = crate::upstream::streamed(resp);
+            strip_hop_by_hop(&mut resp.headers);
+            // As in build_response: the body's framing sets the length.
+            if method != Method::HEAD && resp.status != StatusCode::NOT_MODIFIED {
+                resp.headers.remove(header::CONTENT_LENGTH);
+            }
+            let mut out = Response::new(resp.body);
+            *out.status_mut() = resp.status;
+            *out.headers_mut() = resp.headers;
+            out
+        }
+        // With no address, a direct connection fails at once (hyper-util's `NotConnected`); any
+        // other failure is the proxy's that ssoxy's own requests go through.
+        Err(e) if e.is_connect() && addrs.is_empty() => {
+            failed(StatusCode::BAD_GATEWAY, "connect_failed", &unresolved(e))
+        }
+        Err(e) => {
+            let msg = format!("ssoxy: request failed: {:#}", anyhow::Error::from(e));
+            answer(json, StatusCode::BAD_GATEWAY, "upstream_failed", &msg)
+        }
+    }
+}
+
+/// Why a request to a name with no address failed to connect. Sent directly, it fails at once
+/// (hyper-util's `NotConnected`); any other failure is the proxy's that ssoxy's own requests use.
+fn unresolved(e: reqwest::Error) -> String {
+    let direct = std::iter::successors(Some(&e as &dyn std::error::Error), |e| e.source())
+        .filter_map(|e| e.downcast_ref::<std::io::Error>())
+        .any(|e| e.kind() == std::io::ErrorKind::NotConnected);
+    if direct {
+        return "its name doesn't resolve".to_owned();
+    }
+    format!(
+        "its name doesn't resolve here, and the proxy ssoxy goes through failed: {:#}",
+        anyhow::Error::from(e)
+    )
 }
 
 /// The secret as `Bearer <secret>`, any other `<scheme> <secret>` (such as `Token`), or the
@@ -440,10 +683,17 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
+/// One request, from `peer`.
 async fn handle<U: Upstream>(
     state: Arc<State<U>>,
     req: Request<Incoming>,
+    peer: std::net::SocketAddr,
 ) -> Result<Response<RespBody>, BoxErr> {
+    if let Some(page) = &state.page
+        && let Some(resp) = page::answer(&state, page, &req, peer).await
+    {
+        return Ok(resp);
+    }
     let accept = Accept::of(req.headers().get(header::ACCEPT));
     let vault = req
         .headers()
@@ -457,33 +707,61 @@ async fn handle<U: Upstream>(
         _ if vault => Json::WithErrors,
         _ => Json::Yes,
     };
-    // ssoxy can't read a tunnel without breaking its TLS. Go and Python print only the reason
-    // phrase of a refused CONNECT, so it says the fix too.
     if req.method() == Method::CONNECT {
-        let mut resp = answer(
-            json,
-            StatusCode::NOT_IMPLEMENTED,
-            "connect_unsupported",
-            "ssoxy: can't tunnel HTTPS (CONNECT): give the command http://ssoxy.invalid as the \
-             site's URL, and ssoxy sends it on over HTTPS with your session",
-        );
-        resp.extensions_mut()
-            .insert(hyper::ext::ReasonPhrase::from_static(
-                b"ssoxy can't tunnel HTTPS: use http://ssoxy.invalid as the site's URL",
-            ));
-        return Ok(resp);
+        return Ok(match tunnel::connect(state, req, json, peer) {
+            tunnel::Connect::Answered(resp) => resp,
+            tunnel::Connect::Elsewhere(req, authority) => tunnel::pass(req, authority, json).await,
+        });
     }
     // With --allow-anonymous, a request at {url} with neither Authorization nor
     // Proxy-Authorization goes to the site without the session, through this client. Decided once,
     // in security_reject, so the token check and the session agree.
     let has = |name| req.headers().contains_key(name);
     let bare = !has(header::AUTHORIZATION) && !has(header::PROXY_AUTHORIZATION);
-    let (base, anonymous) =
-        match security_reject(&state, &req, json, state.direct.is_some() && bare) {
+    // A request through a tunnel to the site carried the token in its CONNECT, and addresses the
+    // site itself, so Location needs no rewriting.
+    let tunneled = req.extensions().get::<tunnel::Tunneled>().is_some();
+    if tunneled && tunnel::framed_elsewhere(&req) {
+        return Ok(answer(
+            json,
+            StatusCode::FORBIDDEN,
+            "framed",
+            "ssoxy: the site doesn't load in another site's frame through ssoxy",
+        ));
+    }
+    // A browser's request there keeps its own Origin and Referer; a command's gets the site's, as
+    // at {url}.
+    let browser = tunneled && req.headers().contains_key("sec-fetch-site");
+    // One that another site sent there goes without it.
+    let (base, anonymous) = if tunneled {
+        let signed_in = tunnel::signed_in(&req, &state.target_origin);
+        (state.target_origin.clone(), !signed_in)
+    } else {
+        if passes_by(&state, &req) {
+            return Ok(pass_http(&state, req, json).await);
+        }
+        match security_reject(&state, &req, json, state.args.allow_anonymous && bare) {
             Ok(ok) => ok,
             Err(rej) => return Ok(*rej),
-        };
-    let anonymous = state.direct.as_ref().filter(|_| anonymous);
+        }
+    };
+    // A request a page may have sent finds an expired session quietly: nothing opens, notifies or
+    // asks. In the tunnel, any browser request but one the user made by opening the site; at
+    // http://ssoxy.invalid, one with a browser's User-Agent (one that names a browser or engine),
+    // which another site's page can't change there: Chromium ignores a page's, and Firefox sends
+    // it only after a preflight with Origin, which security_reject refuses. The site's own pages,
+    // as ssoxy serves them there to a Firefox-based browser that doesn't bypass ssoxy.invalid, can,
+    // with a same-origin fetch, and their Referer is their own: such a request counts as a
+    // command's. At {url}, a command's request, whatever its User-Agent.
+    let quiet = if tunneled {
+        tunnel::quiet(&req)
+    } else {
+        base != state.local_url && browser_agent(&req)
+    };
+    // An upstream that shows something to send (the screen) gets only the command's requests and
+    // the pages the user opened; a page's goes without the session, as another site's does.
+    let anonymous =
+        (anonymous || quiet && !state.upstream.sends_silently()).then_some(&state.direct);
     // A WebSocket needs a tunnel through both hops, which ssoxy does not build. Say so, instead of
     // passing on the site's `101 Switching Protocols` to a client that then waits forever. Other
     // upgrades (such as curl's `h2c`) are dropped with the hop-by-hop headers, as a server may.
@@ -503,6 +781,15 @@ async fn handle<U: Upstream>(
     }
 
     let (parts, body) = req.into_parts();
+    let signs_in = parts
+        .headers
+        .get(HOST_SIGNS_IN)
+        .filter(|_| state.args.bridge);
+    let host_signs_in = state.serve || signs_in.is_some() || quiet;
+    // The bridge's own request: from the last read, where a read costs the user something. A quiet
+    // one reads only through quiet_refresh.
+    let from_last_read = signs_in.is_some_and(|v| v == "watch")
+        && state.upstream.reread_after() > crate::cookie::REREAD_AFTER;
     let path_q = parts
         .uri
         .path_and_query()
@@ -537,7 +824,7 @@ async fn handle<U: Upstream>(
     let mut request = UpstreamRequest {
         method: method.clone(),
         path_and_query: path_q,
-        headers: build_upstream_headers(&state, &parts.headers),
+        headers: build_upstream_headers(&state, &parts.headers, browser),
         body: collected,
     };
     // The command's own credentials go to the site: a 401 may be about them, not the session.
@@ -593,14 +880,27 @@ async fn handle<U: Upstream>(
         };
 
         let get = |name| resp.headers.get(name).and_then(|h| h.to_str().ok());
-        let verdict = detect::judge(&Observed {
+        let verdict = match detect::judge(&Observed {
             status: resp.status.as_u16(),
             location: get(header::LOCATION),
             content_type: get(header::CONTENT_TYPE),
             client_accepts_json: accept == Accept::Json,
             own_authorization,
             target: &state.target,
-        });
+        }) {
+            Verdict::Expired
+                if tunneled
+                    && resp.status.is_redirection()
+                    && !tunnel::to_login(
+                        get(header::LOCATION),
+                        &state.target,
+                        state.args.login_url.as_ref(),
+                    ) =>
+            {
+                Verdict::Fine
+            }
+            verdict => verdict,
+        };
         // A 403 answering a write may be the site's CSRF check: Jenkins refuses a missing crumb so
         // (with JSON when the client asks for JSON, as MCP clients do), and TeamCity a missing
         // X-TC-CSRF-Token. Get the token as the site's own pages do, and retry once with it unless
@@ -618,9 +918,6 @@ async fn handle<U: Upstream>(
             }
         }
         if verdict == Verdict::Fine {
-            state
-                .served
-                .store(true, std::sync::atomic::Ordering::Relaxed);
             if retried {
                 // The session read again works: whoever was signing in is done, Continue or not.
                 login::renewed();
@@ -653,11 +950,19 @@ async fn handle<U: Upstream>(
             }
         }
 
-        // The upstream backend re-reads its session once before we give up. The response waits,
-        // unread, and streams through if it is passed on after all.
-        let (failed, next_read) = match retried {
-            true => (None, None),
-            false => match state.upstream.refresh(sent).await {
+        // The upstream backend re-reads its session once before we give up, but not for the
+        // bridge's watch where a read costs the user something. The response waits, unread, and
+        // streams through if it is passed on after all.
+        let read = if retried || from_last_read {
+            None
+        } else if quiet {
+            quiet_refresh(&state, sent).await
+        } else {
+            Some(state.upstream.refresh(sent).await)
+        };
+        let (failed, next_read) = match read {
+            None => (None, None),
+            Some(read) => match read {
                 Refresh::Renewed => {
                     // The session read again may hand out a token, and may have outdated the one
                     // a write carries: ask again.
@@ -672,7 +977,8 @@ async fn handle<U: Upstream>(
                 // No `Retry-After`: the fix (a browser to start, a keychain to unlock) is the
                 // user's, and a retry within seconds would only fail the same way.
                 Refresh::Failed(why) => (Some(why), None),
-                // The user said no to the screen just now: nothing to notify or open.
+                // The user said no to the screen just now: nothing to notify or open, and no
+                // sign-in to ask for, which would ask again.
                 Refresh::Declined(why) => {
                     return Ok(answer(
                         json,
@@ -696,7 +1002,7 @@ async fn handle<U: Upstream>(
                 "could not re-read the session for {}: {why}",
                 state.target_origin
             );
-            if login::claim(&state.target, dir, "failed") {
+            if !host_signs_in && login::claim(&state.target, dir, "failed") {
                 notify::desktop("failed", &msg);
             }
             msg
@@ -715,7 +1021,7 @@ async fn handle<U: Upstream>(
                      {login_url}, then retry",
                     state.target_origin
                 );
-                if login::claim(&state.target, dir, "forbidden") {
+                if !host_signs_in && login::claim(&state.target, dir, "forbidden") {
                     notify::tell(&format!("got a {status}"), &msg);
                 } else {
                     eprintln!("ssoxy: {msg}");
@@ -724,7 +1030,8 @@ async fn handle<U: Upstream>(
             return Ok(build_response(&state, &base, &method, resp));
         }
         if let Some(msg) = failed {
-            return Ok(answer(
+            return Ok(sign_in_answer(
+                &state,
                 json,
                 StatusCode::UNAUTHORIZED,
                 "session_unreadable",
@@ -744,7 +1051,7 @@ async fn handle<U: Upstream>(
                 }
             )
         };
-        if guide(&state, notice(!state.args.no_open)) {
+        if !host_signs_in && guide(&state, notice(!state.args.no_open)) {
             // Once, so a dialog closed without a session ends in the 401 below.
             if !held && hold(&state) {
                 held = true;
@@ -763,7 +1070,8 @@ async fn handle<U: Upstream>(
                 "ssoxy: session for {} expired: sign in as ssoxy's dialog asks, then retry",
                 state.target_origin
             );
-            return Ok(answer(
+            return Ok(sign_in_answer(
+                &state,
                 json,
                 StatusCode::UNAUTHORIZED,
                 "session_expired",
@@ -785,12 +1093,43 @@ async fn handle<U: Upstream>(
             }
             resp
         };
-        if state.serve {
-            let msg = format!(
-                "ssoxy: the session for {} expired; sign in again from your MCP host",
-                state.target_origin
+        if host_signs_in {
+            let msg = match &state.page {
+                Some(page) => format!(
+                    "ssoxy: the session for {} expired; sign in at {}",
+                    state.target_origin,
+                    page.url(&state.local_url)
+                ),
+                // An MCP host signs in through serve's or the bridge's own sign-in; a browser
+                // request in the tunnel is a scraper's, whose user signs in to the site.
+                None if state.serve || signs_in.is_some() => format!(
+                    "ssoxy: the session for {} expired; sign in again from your MCP host",
+                    state.target_origin
+                ),
+                // A quiet request reads the session again only where a read shows nothing.
+                None if state.upstream.reads_silently() => format!(
+                    "ssoxy: the session for {0} expired; sign in to {0} again, then retry",
+                    state.target_origin
+                ),
+                // Running the command again reads the session where the method reads at start
+                // (ssoxy-cookies); where only a request with the user in it reads (capture's
+                // dialog, --read-on-request), a method that reads silently is the way.
+                None => format!(
+                    "ssoxy: the session for {} expired, and a request that a page may have sent \
+                     (with Sec-Fetch-Site, or a browser's User-Agent) doesn't make ssoxy read \
+                     your browser with this method: sign in and run the command again, or use a \
+                     method that reads silently (ssoxy-cookies with Firefox, ssoxy-extension or \
+                     ssoxy-browser)",
+                    state.target_origin
+                ),
+            };
+            let resp = sign_in_answer(
+                &state,
+                json,
+                StatusCode::UNAUTHORIZED,
+                "session_expired",
+                &msg,
             );
-            let resp = answer(json, StatusCode::UNAUTHORIZED, "session_expired", &msg);
             return Ok(retry_after(resp));
         }
         let expired = format!(
@@ -812,9 +1151,53 @@ async fn handle<U: Upstream>(
         } else {
             eprintln!("ssoxy: {msg}");
         }
-        let resp = answer(json, StatusCode::UNAUTHORIZED, "session_expired", &expired);
+        let resp = sign_in_answer(
+            &state,
+            json,
+            StatusCode::UNAUTHORIZED,
+            "session_expired",
+            &expired,
+        );
         return Ok(retry_after(resp));
     }
+}
+
+/// Reads the session for a quiet request, which a page may send in a loop: only where a read shows
+/// nothing ([`Upstream::reads_silently`]), else `None`, and at most once every
+/// [`QUIET_REREAD_AFTER`]. Concurrent ones wait for one read and share what it found. Within the
+/// wait, the answer is the last read's failure, or `Stale` with the time left, for `Retry-After`.
+async fn quiet_refresh<U: Upstream>(state: &State<U>, sent: Instant) -> Option<Refresh> {
+    if !state.upstream.reads_silently() {
+        return None;
+    }
+    let mut quiet = state.quiet_reads.lock().await;
+    // A read that finished after this request went out answers it too.
+    if let Some((at, found)) = &quiet.last
+        && *at > sent
+    {
+        return Some(found.clone());
+    }
+    let now = Instant::now();
+    if let Some(left) = quiet.next.and_then(|n| n.checked_duration_since(now))
+        && !left.is_zero()
+    {
+        return Some(match &quiet.last {
+            Some((_, failed @ Refresh::Failed(_))) => failed.clone(),
+            _ => Refresh::Stale(left),
+        });
+    }
+    // Before the read: one whose request is cancelled (hyper drops the handler when the client
+    // hangs up) still counts.
+    let (reads, next) = (state.upstream.reads(), quiet.next);
+    quiet.next = Some(now + QUIET_REREAD_AFTER);
+    let found = state.upstream.refresh(sent).await;
+    // An outcome the upstream reused from its own last read spends nothing here.
+    if state.upstream.reads() == reads {
+        quiet.next = next;
+        return Some(found);
+    }
+    quiet.last = Some((Instant::now(), found.clone()));
+    Some(found)
 }
 
 /// Keeps the CSRF token a refused write fetched, and returns it when the write should be retried
@@ -933,36 +1316,28 @@ fn strip_hop_by_hop(h: &mut HeaderMap) {
     h.remove("proxy-connection");
 }
 
-/// Headers forwarded upstream: inbound minus hop-by-hop, Host and ssoxy's token, plus
-/// Origin/Referer/XHR rewrites.
-fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap) -> HeaderMap {
+/// Headers forwarded upstream: inbound minus hop-by-hop, Host, Cookie and ssoxy's token, plus
+/// Origin/Referer/XHR rewrites. A browser's request through a tunnel keeps its own Origin, Referer
+/// and `Sec-Fetch-*`, which it sets for the site as it would without ssoxy.
+fn build_upstream_headers<U>(state: &State<U>, inbound: &HeaderMap, browser: bool) -> HeaderMap {
     let mut h = inbound.clone();
     strip_hop_by_hop(&mut h);
-    for k in [
-        header::HOST,
-        header::ORIGIN,
-        header::REFERER,
-        header::COOKIE,
-        header::CONTENT_LENGTH,
-    ] {
+    for k in [header::HOST, header::COOKIE, header::CONTENT_LENGTH] {
+        h.remove(k);
+    }
+    // ssoxy's own, for the `mcp` bridge: never sent on to the site.
+    h.remove(HOST_SIGNS_IN);
+    drop_secret(&mut h, &state.secret);
+    if browser {
+        return h;
+    }
+    for k in [header::ORIGIN, header::REFERER] {
         h.remove(k);
     }
     h.remove("sec-fetch-site");
     h.remove("sec-fetch-mode");
     h.remove("sec-fetch-dest");
     h.remove("sec-fetch-user");
-    // An `Authorization` with the per-run secret is ssoxy's. One without it is the command's own
-    // credentials, sent beside the secret in `Proxy-Authorization` (dropped above, hop by hop).
-    let own: Vec<_> = h
-        .get_all(header::AUTHORIZATION)
-        .iter()
-        .filter(|v| !holds_secret(v, &state.secret))
-        .cloned()
-        .collect();
-    h.remove(header::AUTHORIZATION);
-    for v in own {
-        h.append(header::AUTHORIZATION, v);
-    }
     // The site's own pages send its origin. The `mcp` bridge is no page, and MCP servers must
     // refuse an Origin they do not expect, against DNS rebinding: mcp-grafana's default is none.
     if !state.args.bridge
@@ -1042,6 +1417,14 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
+    thread_local! {
+        /// Lets {proxy} pass on to a loopback address, where a test's own servers are. Per thread:
+        /// a `#[tokio::test]` runs the proxy on its own.
+        pub(super) static LOOPBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Has `localhost` resolve to nothing, so a test sees whether the proxy looks it up again.
+        pub(super) static UNRESOLVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     /// A site that answers every request with `status`, `headers` and `body` (cut short with an
     /// error when `broken`), except Jenkins' and TeamCity's token issuers with `issuers` when set
     /// (cut short when `issuers_cut`), whose refresh returns `refresh`, and whose login page takes
@@ -1055,6 +1438,10 @@ mod tests {
         issuers_cut: bool,
         refresh: Refresh,
         login_takes: Duration,
+        /// Whether reading the session shows nothing ([`Upstream::reads_silently`]).
+        silent: bool,
+        /// Whether sending shows something ([`Upstream::sends_silently`]), as the screen's does.
+        loud: bool,
         seen: Arc<Seen>,
     }
 
@@ -1080,6 +1467,8 @@ mod tests {
                 issuers_cut: false,
                 refresh: Refresh::LoggedOut,
                 login_takes: Duration::ZERO,
+                silent: false,
+                loud: false,
                 seen: Arc::default(),
             }
         }
@@ -1123,6 +1512,18 @@ mod tests {
         fn open_login(&self, _: &Url) {
             std::thread::sleep(self.login_takes);
             self.seen.logins.fetch_add(1, SeqCst);
+        }
+
+        fn reads_silently(&self) -> bool {
+            self.silent
+        }
+
+        fn sends_silently(&self) -> bool {
+            !self.loud
+        }
+
+        fn reads(&self) -> u64 {
+            self.seen.refreshes.load(SeqCst) as u64
         }
     }
 
@@ -1266,12 +1667,12 @@ mod tests {
         assert!(!failed, "no failure notice over the dialog");
     }
 
+    /// The `mcp` bridge answers a signed-out `initialize` itself, so its first request shows the
+    /// dialog as for `run`: the host doesn't stop ssoxy, and the dialog with it.
     #[tokio::test]
-    async fn an_mcp_bridge_is_guided_only_once_a_request_went_through() {
+    async fn an_mcp_bridge_is_guided_from_its_first_request() {
         crate::ask::tests::answering(&[]);
-        let mut site = Fake::new(401);
-        // Jenkins' token issuer answers 200: a request that goes through.
-        site.issuers = Some((200, "{}"));
+        let site = Fake::new(401);
         let mut args = {
             use clap::Parser;
             #[derive(Parser)]
@@ -1293,12 +1694,6 @@ mod tests {
                 .header(header::ACCEPT, "application/json")
                 .send()
         };
-        let body = get("/data").await.unwrap().text().await.unwrap();
-        assert!(body.contains("in your browser"), "{body}");
-        assert_eq!(get("/crumbIssuer/api/json").await.unwrap().status(), 200);
-        // Past the cooldown the first answer's login page started.
-        std::fs::remove_dir_all(dir.path()).unwrap();
-        std::fs::create_dir(dir.path()).unwrap();
         let body = get("/data").await.unwrap().text().await.unwrap();
         assert!(body.contains("as ssoxy's dialog asks"), "{body}");
     }
@@ -2073,11 +2468,10 @@ mod tests {
         let sent = seen.headers.lock().unwrap().clone();
         assert_eq!(sent[header::AUTHORIZATION], "Bearer own");
         assert!(!sent.contains_key(header::PROXY_AUTHORIZATION));
-        // The site's own name, another host or port, or a wrong token, is refused before the
-        // site sees it, and the refusal doesn't name the site.
+        // Another port of ssoxy's name, or a wrong token, is refused before the site sees it, and
+        // the refusal doesn't name the site.
         for (url, secret, error) in [
-            ("http://app.test/data", "s3cret", "bad_host"),
-            ("http://other.test/data", "s3cret", "bad_host"),
+            ("http://app.test/data", "nope", "bad_host"),
             ("http://ssoxy.invalid:8080/data", "s3cret", "bad_host"),
             ("http://ssoxy.invalid/data", "nope", "bad_token"),
         ] {
@@ -2108,26 +2502,953 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tunnel_is_refused_with_the_fix_in_its_reason() {
+    async fn through_a_tunnel_the_site_gets_the_session_as_its_own_pages_ask() {
+        let mut site = Fake::new(200);
+        site.body = "hello";
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let ca = proxy.ca_pem.as_deref().expect("a CA for an https site");
+        let client = http_client()
+            .proxy(
+                reqwest::Proxy::https(format!("http://ssoxy:s3cret@127.0.0.1:{}", proxy.port))
+                    .unwrap(),
+            )
+            .add_root_certificate(reqwest::Certificate::from_pem(ca.as_bytes()).unwrap())
+            .build()
+            .unwrap();
+        let resp = client
+            .get("https://app.test/data?x=1")
+            .header(header::ORIGIN, "https://app.test")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, "the=command's");
+        let resp = within(resp.send()).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(within(resp.text()).await.unwrap(), "hello");
+        assert_eq!(seen.requests.lock().unwrap().as_slice(), ["GET /data?x=1"]);
+        // The page's own headers go as sent, without the ones ssoxy adds for a command; the
+        // command's cookies never do.
+        let sent = seen.headers.lock().unwrap().clone();
+        assert_eq!(sent[header::ORIGIN], "https://app.test");
+        assert_eq!(sent["sec-fetch-site"], "same-origin");
+        assert!(!sent.contains_key("x-requested-with"));
+        assert!(!sent.contains_key(header::COOKIE));
+        assert!(!sent.contains_key(header::PROXY_AUTHORIZATION));
+    }
+
+    /// Sends `CONNECT authority` with `auth` on a new connection to `proxy`, and returns the
+    /// connection and the answer's head.
+    async fn connect(
+        proxy: &Proxy,
+        authority: &str,
+        auth: &str,
+    ) -> (tokio::net::TcpStream, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let (proxy, _dir) = serve(Fake::new(200)).await;
         let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port))
             .await
             .unwrap();
-        let connect = "CONNECT app.test:443 HTTP/1.1\r\nHost: app.test:443\r\n\
-                       Proxy-Authorization: Bearer s3cret\r\n\r\n";
-        conn.write_all(connect.as_bytes()).await.unwrap();
+        let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n{auth}\r\n");
+        conn.write_all(req.as_bytes()).await.unwrap();
         let mut head = vec![0; 1024];
         let read = conn.read(&mut head);
         let n = tokio::time::timeout(Duration::from_secs(10), read)
             .await
             .expect("no answer")
             .unwrap();
-        let head = String::from_utf8_lossy(&head[..n]);
-        // Go and Python show only this line.
-        let status =
-            "HTTP/1.1 501 ssoxy can't tunnel HTTPS: use http://ssoxy.invalid as the site's URL\r\n";
-        assert!(head.starts_with(status), "{head}");
+        (conn, String::from_utf8_lossy(&head[..n]).into_owned())
+    }
+
+    /// `f`, or a failed test after 10 s instead of a hang.
+    async fn within<T>(f: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), f)
+            .await
+            .expect("timed out")
+    }
+
+    const PROXY_AUTH: &str = "Proxy-Authorization: Basic c3NveHk6czNjcmV0\r\n"; // ssoxy:s3cret
+
+    #[tokio::test]
+    async fn a_tunnel_elsewhere_passes_through_and_one_without_the_token_is_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        LOOPBACK.set(true);
+        let (proxy, _dir) = serve_at("https://app.test", Fake::new(200)).await;
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority = format!("127.0.0.1:{}", other.local_addr().unwrap().port());
+
+        let (_, head) = connect(&proxy, &authority, "").await;
+        assert!(head.starts_with("HTTP/1.1 407"), "{head}");
+        assert!(head.contains("Basic realm=\"ssoxy\""), "{head}");
+
+        let (mut conn, head) = connect(&proxy, &authority, PROXY_AUTH).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let (mut there, _) = within(other.accept()).await.unwrap();
+        within(conn.write_all(b"ping")).await.unwrap();
+        let mut got = [0; 4];
+        within(there.read_exact(&mut got)).await.unwrap();
+        assert_eq!(&got, b"ping");
+    }
+
+    #[tokio::test]
+    async fn only_the_site_s_host_and_port_are_answered_by_ssoxy() {
+        let (proxy, _dir) = serve_at("https://app.test", Fake::new(200)).await;
+        // The site's host in any case is ssoxy's to answer, at once.
+        let (_, head) = connect(&proxy, "APP.TEST:443", PROXY_AUTH).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        // Another port is another server: ssoxy connects first, and says why it can't.
+        for (authority, why) in [("app.test:8443", "app.test:8443"), ("127.0.0.1", "no port")] {
+            let (_, head) = connect(&proxy, authority, PROXY_AUTH).await;
+            assert!(head.starts_with("HTTP/1.1 502"), "{authority}: {head}");
+            assert!(
+                head.contains("connect_failed") && head.contains(why),
+                "{head}"
+            );
+        }
+        // Nothing listens there: refused before the 200.
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authority = closed.local_addr().unwrap().to_string();
+        drop(closed);
+        let (_, head) = connect(&proxy, &authority, PROXY_AUTH).await;
+        assert!(head.starts_with("HTTP/1.1 502"), "{head}");
+    }
+
+    /// A client for https:// through `proxy`'s tunnel, trusting its CA, that follows no redirect.
+    fn tunneled(proxy: &Proxy) -> reqwest::Client {
+        let ca = proxy.ca_pem.as_deref().expect("a CA for an https site");
+        http_client()
+            .redirect(reqwest::redirect::Policy::none())
+            .proxy(
+                reqwest::Proxy::https(format!("http://ssoxy:s3cret@127.0.0.1:{}", proxy.port))
+                    .unwrap(),
+            )
+            .add_root_certificate(reqwest::Certificate::from_pem(ca.as_bytes()).unwrap())
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn through_a_tunnel_another_site_s_page_gets_no_session() {
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let client = tunneled(&proxy);
+        let evil = "https://evil.example";
+        // (method, Origin, Sec-Fetch-Site, -Mode, -Dest, whether the session goes)
+        let cases = [
+            (
+                "POST",
+                Some(evil),
+                Some("cross-site"),
+                "cors",
+                "empty",
+                false,
+            ),
+            (
+                "GET",
+                Some(evil),
+                Some("cross-site"),
+                "cors",
+                "empty",
+                false,
+            ),
+            ("GET", None, Some("cross-site"), "no-cors", "image", false),
+            ("GET", None, Some("cross-site"), "no-cors", "script", false),
+            (
+                "POST",
+                Some(evil),
+                Some("cross-site"),
+                "navigate",
+                "document",
+                false,
+            ),
+            (
+                "GET",
+                None,
+                Some("cross-site"),
+                "navigate",
+                "document",
+                false,
+            ),
+            (
+                "POST",
+                Some("https://www.app.test"),
+                Some("same-site"),
+                "cors",
+                "empty",
+                false,
+            ),
+            (
+                "GET",
+                Some("https://www.app.test"),
+                Some("same-site"),
+                "cors",
+                "empty",
+                true,
+            ),
+            (
+                "POST",
+                Some("https://app.test"),
+                Some("same-origin"),
+                "cors",
+                "empty",
+                true,
+            ),
+            ("GET", None, Some("none"), "navigate", "document", true),
+            ("POST", Some(evil), None, "", "", false),
+            ("POST", Some("https://app.test"), None, "", "", true),
+            ("POST", None, None, "", "", true),
+        ];
+        for (method, origin, site, mode, dest, session) in cases {
+            let before = seen.sent.load(SeqCst);
+            let mut req = client.request(method.parse().unwrap(), "https://app.test/data");
+            if let Some(origin) = origin {
+                req = req.header(header::ORIGIN, origin);
+            }
+            if let Some(site) = site {
+                req = req
+                    .header("sec-fetch-site", site)
+                    .header("sec-fetch-mode", mode)
+                    .header("sec-fetch-dest", dest);
+            }
+            let resp = within(req.send()).await.unwrap();
+            let case = format!("{method} {origin:?} {site:?} {mode} {dest}");
+            assert_eq!(seen.sent.load(SeqCst) - before, session as usize, "{case}");
+            // The one without the session went to app.test itself, which doesn't resolve.
+            let status = if session { 200 } else { 502 };
+            assert_eq!(resp.status(), status, "{case}");
+        }
+    }
+
+    /// A server that answers one request with `there`, and hands back what it got.
+    async fn elsewhere() -> (u16, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let got = tokio::spawn(async move {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let mut head = vec![0; 4096];
+            let n = conn.read(&mut head).await.unwrap();
+            let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nthere";
+            conn.write_all(answer).await.unwrap();
+            String::from_utf8_lossy(&head[..n]).to_ascii_lowercase()
+        });
+        (port, got)
+    }
+
+    #[tokio::test]
+    async fn a_command_through_the_tunnel_gets_the_site_s_origin_as_at_url() {
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = tunneled(&proxy)
+            .post("https://app.test/data")
+            .header(header::REFERER, "https://elsewhere.test/")
+            .send();
+        assert_eq!(within(resp).await.unwrap().status(), 200);
+        let sent = seen.headers.lock().unwrap().clone();
+        assert_eq!(sent[header::ORIGIN], "https://app.test");
+        assert_eq!(sent[header::REFERER], "https://app.test/");
+        assert_eq!(sent["x-requested-with"], "XMLHttpRequest");
+    }
+
+    #[tokio::test]
+    async fn through_a_tunnel_a_redirect_reaches_the_client() {
+        let mut site = Fake::new(302);
+        site.headers = vec![("location", "https://www.app.test/next")];
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = within(tunneled(&proxy).get("https://app.test/x").send())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 302);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            "https://www.app.test/next"
+        );
+        assert_eq!(seen.sent.load(SeqCst), 1);
+        assert_eq!(seen.logins.load(SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn through_a_tunnel_a_redirect_to_the_login_host_is_an_expired_session() {
+        let mut site = Fake::new(302);
+        site.headers = vec![("location", "https://login.test/signin?back=app")];
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_with(
+            "https://app.test",
+            site,
+            &["--login-url", "https://login.test/signin"],
+        )
+        .await;
+        let resp = within(tunneled(&proxy).get("https://app.test/x").send())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 401);
+        logins_reach(&seen, 1).await;
+    }
+
+    #[tokio::test]
+    async fn through_a_tunnel_only_the_user_opening_the_site_opens_the_login_page() {
+        let site = Fake::new(401);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let client = tunneled(&proxy);
+        let get = |fetch_site: &'static str| {
+            client
+                .get("https://app.test/data")
+                .header("sec-fetch-site", fetch_site)
+                .header("sec-fetch-mode", "cors")
+                .header("sec-fetch-dest", "empty")
+                .send()
+        };
+        // The site's own page may sit in another site's frame: quiet, as a sibling's is.
+        for fetch_site in ["same-origin", "same-site"] {
+            let resp = within(get(fetch_site)).await.unwrap();
+            assert_eq!(resp.status(), 401, "{fetch_site}");
+            let body = within(resp.text()).await.unwrap();
+            assert!(body.contains("use a method that reads silently"), "{body}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(seen.logins.load(SeqCst), 0);
+        // A read of this source may show something, so a page's request never starts one.
+        assert_eq!(seen.refreshes.load(SeqCst), 0);
+        let resp = within(get("none")).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        logins_reach(&seen, 1).await;
+    }
+
+    /// A site that refuses the session until the source has a fresh one, which its first read
+    /// finds: the user signed in again.
+    #[derive(Clone, Default)]
+    struct SignedInAgain {
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl Upstream for SignedInAgain {
+        async fn send(&self, _: UpstreamRequest) -> Result<UpstreamResponse> {
+            let status = if self.reads.load(SeqCst) > 0 {
+                200
+            } else {
+                401
+            };
+            Ok(UpstreamResponse {
+                status: StatusCode::from_u16(status).unwrap(),
+                headers: HeaderMap::new(),
+                body: BodyExt::boxed(Full::new(Bytes::new()).map_err(|e| -> BoxErr { match e {} })),
+            })
+        }
+
+        async fn refresh(&self, _: Instant) -> Refresh {
+            // Long enough for the requests sent with this one to find it under way.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            self.reads.fetch_add(1, SeqCst);
+            Refresh::Renewed
+        }
+
+        fn open_login(&self, _: &Url) {
+            panic!("a quiet request opened the login page");
+        }
+
+        fn reads_silently(&self) -> bool {
+            true
+        }
+
+        fn reads(&self) -> u64 {
+            self.reads.load(SeqCst) as u64
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quiet_request_gets_the_session_the_user_signed_in_to_again() {
+        let site = SignedInAgain::default();
+        let (proxy, _dir) = serve_at("https://app.test", site.clone()).await;
+        let resp = within(
+            tunneled(&proxy)
+                .get("https://app.test/data")
+                .header("sec-fetch-site", "same-site")
+                .send(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(site.reads.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_page_s_request_never_reaches_an_upstream_that_shows_itself() {
+        let mut site = Fake::new(200);
+        site.loud = true;
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let client = tunneled(&proxy);
+        for fetch_site in ["same-origin", "same-site"] {
+            let resp = within(
+                client
+                    .get("https://app.test/data")
+                    .header("sec-fetch-site", fetch_site)
+                    .send(),
+            )
+            .await
+            .unwrap();
+            // Without the session, to app.test itself, which doesn't resolve.
+            assert_eq!(resp.status(), 502, "{fetch_site}");
+        }
+        assert_eq!(seen.sent.load(SeqCst), 0);
+        // The command's own request, and a page the user opened, do use it.
+        for fetch_site in [None, Some("none")] {
+            let mut req = client.get("https://app.test/data");
+            if let Some(site) = fetch_site {
+                req = req.header("sec-fetch-site", site);
+            }
+            assert_eq!(within(req.send()).await.unwrap().status(), 200);
+        }
+        assert_eq!(seen.sent.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_browser_s_request_at_ssoxy_invalid_finds_an_expired_session_quietly() {
+        const FIREFOX: &str =
+            "Mozilla/5.0 (X11; Linux x86_64; rv:152.0) Gecko/20100101 Firefox/152.0";
+        // Not ASCII, which `HeaderValue::from_str` refuses and a browser may still send.
+        const FIREFOX_LOCALIZED: &[u8] =
+            "Mozilla/5.0 (X11; Linux x86_64; rv:152.0; ü) Gecko/20100101 Firefox/152.0".as_bytes();
+        let get = |proxy: &Proxy, agent: &'static [u8]| {
+            let req = through(proxy, "s3cret")
+                .get("http://ssoxy.invalid/data")
+                .header(header::USER_AGENT, HeaderValue::from_bytes(agent).unwrap())
+                .send();
+            async move { within(req).await.unwrap() }
+        };
+        const FIREFOX_BYTES: &[u8] = FIREFOX.as_bytes();
+        // An upstream that shows itself never gets it: it goes to the site without the session.
+        let mut loud = Fake::new(401);
+        loud.loud = true;
+        let seen = loud.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", loud).await;
+        for agent in [FIREFOX_BYTES, FIREFOX_LOCALIZED] {
+            assert_eq!(get(&proxy, agent).await.status(), 502);
+        }
+        assert_eq!(seen.sent.load(SeqCst), 0);
+        // One that doesn't gets it, and the expired session opens and reads nothing.
+        let site = Fake::new(401);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = get(&proxy, FIREFOX_BYTES).await;
+        assert_eq!(resp.status(), 401);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("use a method that reads silently"), "{body}");
+        assert!(body.contains("run the command again"), "{body}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(seen.logins.load(SeqCst), 0);
+        assert_eq!(seen.refreshes.load(SeqCst), 0);
+        // A command's request, with its own User-Agent, opens the login page as before.
+        let resp = get(&proxy, b"curl/8.5.0").await;
+        assert_eq!(resp.status(), 401);
+        logins_reach(&seen, 1).await;
+        // At {url}, a browser's User-Agent changes nothing.
+        let site = Fake::new(401);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve(site).await;
+        let req = client()
+            .get(format!("http://127.0.0.1:{}/data", proxy.port))
+            .bearer_auth("s3cret")
+            .header(header::USER_AGENT, FIREFOX)
+            .send();
+        assert_eq!(within(req).await.unwrap().status(), 401);
+        logins_reach(&seen, 1).await;
+    }
+
+    #[test]
+    fn a_user_agent_is_a_browser_s_when_it_names_a_browser_or_its_engine() {
+        let browsers = [
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.8154.6 Safari/537.36",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            "Mozilla/5.0 (Windows NT 10.0; WOW64; Trident/7.0; rv:11.0) like Gecko",
+            "Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Servo/0.0.1 Firefox/153.0",
+            "Mozilla/5.0 (X11; Linux x86_64) Ladybird/1.0 Chrome/140.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (X11; Linux) KHTML/4.14.38 (like Gecko) Konqueror/4.14",
+            "NetSurf/3.11 (Linux)",
+            "Lightpanda/1.0",
+        ];
+        // Each token alone, so a list that drops one fails here.
+        let alone = [
+            "x AppleWebKit/1",
+            "x like Gecko",
+            "x Firefox/1",
+            "x Chrome/1",
+            "x Safari/1",
+            "x Trident/1",
+            "x Servo/1",
+            "x Ladybird/1",
+            "x NetSurf/1",
+            "x Lightpanda/1",
+        ];
+        for ua in browsers.into_iter().chain(alone) {
+            assert!(names_a_browser(ua.as_bytes()), "{ua}");
+        }
+        let commands = [
+            "Mozilla/5.0 (Windows NT 10.0; Microsoft Windows 10.0.26300; pt-BR) PowerShell/7.7.0",
+            "Mozilla/5.0 (Windows NT; Windows NT 10.0; pt-BR) WindowsPowerShell/5.1.26100.10068",
+            "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+            "curl/8.5.0",
+        ];
+        for ua in commands {
+            assert!(!names_a_browser(ua.as_bytes()), "{ua}");
+        }
+    }
+
+    /// A silent source whose read takes a while and finds no session.
+    #[derive(Clone, Default)]
+    struct SlowRead {
+        started: Arc<AtomicUsize>,
+    }
+
+    impl Upstream for SlowRead {
+        async fn send(&self, _: UpstreamRequest) -> Result<UpstreamResponse> {
+            Ok(UpstreamResponse {
+                status: StatusCode::UNAUTHORIZED,
+                headers: HeaderMap::new(),
+                body: BodyExt::boxed(Full::new(Bytes::new()).map_err(|e| -> BoxErr { match e {} })),
+            })
+        }
+
+        async fn refresh(&self, _: Instant) -> Refresh {
+            self.started.fetch_add(1, SeqCst);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Refresh::LoggedOut
+        }
+
+        fn reads_silently(&self) -> bool {
+            true
+        }
+
+        fn reads(&self) -> u64 {
+            self.started.load(SeqCst) as u64
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quiet_read_whose_request_hung_up_still_counts() {
+        let site = SlowRead::default();
+        let (proxy, _dir) = serve_at("https://app.test", site.clone()).await;
+        let get = |client: reqwest::Client| async move {
+            client
+                .get("https://app.test/data")
+                .header("sec-fetch-site", "same-origin")
+                .send()
+                .await
+        };
+        // Hangs up while the read runs.
+        let hung_up = tokio::time::timeout(Duration::from_millis(300), get(tunneled(&proxy))).await;
+        assert!(hung_up.is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(site.started.load(SeqCst), 1);
+        let resp = within(get(tunneled(&proxy))).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        assert!(resp.headers().contains_key(header::RETRY_AFTER));
+        assert_eq!(site.started.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_quiet_request_in_the_wait_gets_the_last_read_s_failure() {
+        let mut site = Fake::new(401);
+        site.silent = true;
+        site.refresh = Refresh::Failed("the profile is locked".into());
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        for _ in 0..2 {
+            let resp = within(
+                tunneled(&proxy)
+                    .get("https://app.test/data")
+                    .header("sec-fetch-site", "same-origin")
+                    .send(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.status(), 401);
+            let body = within(resp.text()).await.unwrap();
+            assert!(body.contains("the profile is locked"), "{body}");
+        }
+        assert_eq!(seen.refreshes.load(SeqCst), 1);
+    }
+
+    /// A silent cookie source that counts its reads.
+    struct CountedLoads(Arc<AtomicUsize>);
+
+    impl crate::cookie::CookieSource for CountedLoads {
+        fn load(&self, target: &Url) -> Result<crate::cookie::Found> {
+            self.0.fetch_add(1, SeqCst);
+            Ok(crate::cookie::Found {
+                profile: "test".into(),
+                cookies: vec![crate::cookie::Cookie {
+                    name: "sid".into(),
+                    value: "s1".into(),
+                    domain: target.host_str().unwrap().into(),
+                    path: "/".into(),
+                    secure: true,
+                    http_only: true,
+                    expires: None,
+                    partition_key: None,
+                }],
+            })
+        }
+
+        fn reads_silently(&self) -> bool {
+            true
+        }
+    }
+
+    /// The site refuses every session; reading it goes through the real cookie-replay upstream.
+    struct Refusing(crate::upstream::CookieReplayUpstream);
+
+    impl Upstream for Refusing {
+        async fn send(&self, _: UpstreamRequest) -> Result<UpstreamResponse> {
+            Ok(UpstreamResponse {
+                status: StatusCode::UNAUTHORIZED,
+                headers: HeaderMap::new(),
+                body: BodyExt::boxed(Full::new(Bytes::new()).map_err(|e| -> BoxErr { match e {} })),
+            })
+        }
+
+        async fn refresh(&self, sent: Instant) -> Refresh {
+            self.0.refresh(sent).await
+        }
+
+        fn reads_silently(&self) -> bool {
+            self.0.reads_silently()
+        }
+
+        fn reads(&self) -> u64 {
+            self.0.reads()
+        }
+    }
+
+    #[tokio::test]
+    async fn quiet_requests_read_the_cookie_source_once_in_ten_seconds() {
+        let loads = Arc::new(AtomicUsize::new(0));
+        let target = Url::parse("https://app.test").unwrap();
+        let upstream = crate::upstream::CookieReplayUpstream::new(
+            target,
+            vec![],
+            Arc::new(CountedLoads(loads.clone())),
+        )
+        .unwrap();
+        let (proxy, _dir) = serve_at("https://app.test", Refusing(upstream)).await;
+        let get = || {
+            tunneled(&proxy)
+                .get("https://app.test/data")
+                .header("sec-fetch-site", "same-site")
+                .send()
+        };
+        // Right after the start, the upstream reuses its startup read: nothing is spent here.
+        let resp = within(get()).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        assert_eq!(loads.load(SeqCst), 0);
+        tokio::time::sleep(crate::cookie::REREAD_AFTER).await;
+        let resp = within(get()).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        assert_eq!(loads.load(SeqCst), 1);
+        let resp = within(get()).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        let after: u64 = resp.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=10).contains(&after), "{after}");
+        assert_eq!(loads.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn quiet_requests_at_once_share_one_read() {
+        let site = SignedInAgain::default();
+        let (proxy, _dir) = serve_at("https://app.test", site.clone()).await;
+        let client = tunneled(&proxy);
+        let get = || {
+            client
+                .get("https://app.test/data")
+                .header("sec-fetch-site", "same-origin")
+                .send()
+        };
+        let (a, b, c) = within(async { tokio::join!(get(), get(), get()) }).await;
+        let got = [a, b, c].map(|r| r.unwrap().status().as_u16());
+        assert_eq!(got, [200; 3]);
+        assert_eq!(site.reads.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn quiet_requests_read_a_silent_source_and_then_wait() {
+        let mut site = Fake::new(401);
+        site.silent = true;
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let get = || {
+            tunneled(&proxy)
+                .get("https://app.test/data")
+                .header("sec-fetch-site", "same-site")
+                .send()
+        };
+        let resp = within(get()).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        let body = within(resp.text()).await.unwrap();
+        assert!(body.contains("then retry"), "{body}");
+        assert_eq!(seen.refreshes.load(SeqCst), 1);
+        // The next one within the wait reads nothing, and says when to come back.
+        let resp = within(get()).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        let after: u64 = resp.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=10).contains(&after), "{after}");
+        assert_eq!(seen.refreshes.load(SeqCst), 1);
+        assert_eq!(seen.logins.load(SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_name_without_address_names_the_failure_it_met() {
+        let url = "http://nothing.invalid/x";
+        let pinned = || http_client().resolve_to_addrs("nothing.invalid", &[]);
+        let direct = pinned().no_proxy().build().unwrap();
+        let e = within(direct.get(url).send()).await.unwrap_err();
+        assert_eq!(unresolved(e), "its name doesn't resolve");
+        // Through a proxy that isn't there: the proxy's failure, not the name's.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let via = pinned()
+            .no_proxy()
+            .proxy(reqwest::Proxy::http(proxy).unwrap())
+            .build()
+            .unwrap();
+        let e = within(via.get(url).send()).await.unwrap_err();
+        let why = unresolved(e);
+        assert!(why.contains("the proxy ssoxy goes through failed"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn the_site_never_loads_in_another_site_s_frame() {
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let client = tunneled(&proxy);
+        let load = |fetch_site: &'static str, dest: &'static str| {
+            client
+                .get("https://app.test/page")
+                .header("sec-fetch-site", fetch_site)
+                .header("sec-fetch-mode", "navigate")
+                .header("sec-fetch-dest", dest)
+                .send()
+        };
+        for dest in ["iframe", "frame", "embed", "object"] {
+            let resp = within(load("cross-site", dest)).await.unwrap();
+            assert_eq!(resp.status(), 403, "{dest}");
+            assert!(within(resp.text()).await.unwrap().contains("frame"));
+        }
+        assert_eq!(seen.sent.load(SeqCst), 0);
+        // A sibling subdomain's frame is held to the same-site rule: a read gets the session.
+        let resp = within(load("same-site", "iframe")).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(seen.sent.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_request_for_storage_access_counts_as_cross_site() {
+        let site = Fake::new(401);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = within(
+            tunneled(&proxy)
+                .get("https://app.test/data")
+                .header("sec-fetch-site", "same-origin")
+                .header("sec-fetch-storage-access", "active")
+                .send(),
+        )
+        .await
+        .unwrap();
+        // Without the session, to app.test, which doesn't resolve.
+        assert_eq!(resp.status(), 502);
+        assert_eq!(seen.sent.load(SeqCst), 0);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(seen.logins.load(SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_passed_on_to_a_local_address() {
+        let (proxy, _dir) = serve_at("https://app.test", Fake::new(200)).await;
+        let (port, _) = elsewhere().await;
+        let resp = through(&proxy, "s3cret")
+            .get(format!("http://127.0.0.1:{port}/x"))
+            .send();
+        let resp = within(resp).await.unwrap();
+        assert_eq!(resp.status(), 403);
+        assert!(
+            within(resp.text())
+                .await
+                .unwrap()
+                .contains("private_address")
+        );
+        let (_, head) = connect(&proxy, &format!("127.0.0.1:{port}"), PROXY_AUTH).await;
+        assert!(
+            head.starts_with("HTTP/1.1 502") && head.contains("public address"),
+            "{head}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_proxy_client_that_waits_for_the_challenge_gets_it() {
+        let (proxy, _dir) = serve_at("https://app.test", Fake::new(200)).await;
+        let bare = http_client()
+            .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{}", proxy.port)).unwrap())
+            .build()
+            .unwrap();
+        for url in [
+            "http://other.test/x",
+            "http://app.test/x",
+            "http://ssoxy.invalid/x",
+        ] {
+            let resp = within(bare.get(url).send()).await.unwrap();
+            assert_eq!(resp.status(), 407, "{url}");
+            assert_eq!(
+                resp.headers()[header::PROXY_AUTHENTICATE],
+                "Basic realm=\"ssoxy\""
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn http_to_another_host_goes_through_without_the_session() {
+        LOOPBACK.set(true);
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let (port, got) = elsewhere().await;
+        let resp = within(
+            through(&proxy, "s3cret")
+                .get(format!("http://127.0.0.1:{port}/x"))
+                .bearer_auth("own")
+                .send(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(within(resp.text()).await.unwrap(), "there");
+        let head = within(got).await.unwrap();
+        assert!(head.starts_with("get /x http/1.1"), "{head}");
+        assert!(head.contains("authorization: bearer own"), "{head}");
+        assert!(
+            !head.contains("s3cret") && !head.contains("proxy-authorization"),
+            "{head}"
+        );
+        assert!(!head.contains("cookie"), "{head}");
+        // The site's own http:// URL goes there too, without the session: app.test doesn't
+        // resolve.
+        let resp = within(through(&proxy, "s3cret").get("http://app.test/x").send())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 502);
+        assert_eq!(seen.sent.load(SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_page_elsewhere_can_t_use_ssoxy_s_http_name() {
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let get = |referer: &'static str| {
+            through(&proxy, "s3cret")
+                .get("http://ssoxy.invalid/data")
+                .header(header::REFERER, referer)
+                .send()
+        };
+        let resp = within(get("http://evil.example/page")).await.unwrap();
+        assert_eq!(resp.status(), 403);
+        assert!(
+            within(resp.text())
+                .await
+                .unwrap()
+                .contains("browser_request")
+        );
+        assert_eq!(seen.sent.load(SeqCst), 0);
+        for referer in ["http://ssoxy.invalid/page", "https://app.test/", ""] {
+            let resp = within(get(referer)).await.unwrap();
+            assert_eq!(resp.status(), 200, "{referer:?}");
+        }
+    }
+
+    /// `{ca}`'s file holds the CA and goes with the run; a site on http:// has none.
+    #[test]
+    fn the_ca_file_is_gone_with_the_run() {
+        let file = CaFile::write(Some("PEM")).unwrap();
+        let path = file.path().to_path_buf();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "PEM");
+        drop(file);
+        assert!(!path.exists());
+        let err = CaFile::write(None).err().unwrap().to_string();
+        assert!(err.contains("https://"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_ca_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = CaFile::write(Some("PEM")).unwrap();
+        let mode = std::fs::metadata(file.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[tokio::test]
+    async fn http_to_a_name_that_doesn_t_resolve_goes_nowhere() {
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = within(
+            through(&proxy, "s3cret")
+                .get("http://nothing.invalid/x")
+                .send(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 502);
+        let body = within(resp.text()).await.unwrap();
+        assert!(body.contains("doesn't resolve"), "{body}");
+        assert_eq!(seen.sent.load(SeqCst), 0);
+        // A name whose check found no address, though a second lookup would: localhost, here.
+        UNRESOLVED.set(true);
+        let (port, got) = elsewhere().await;
+        let resp = within(
+            through(&proxy, "s3cret")
+                .get(format!("http://localhost:{port}/x"))
+                .send(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 502);
+        let body = within(resp.text()).await.unwrap();
+        assert!(body.contains("doesn't resolve"), "{body}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!got.is_finished(), "the request reached localhost");
+        got.abort();
+    }
+
+    #[test]
+    fn the_ca_vouches_only_for_the_site() {
+        let mitm = tunnel::Mitm::new(&Url::parse("https://App.Test:8443/x").unwrap())
+            .unwrap()
+            .unwrap();
+        // Name constraints (OID 2.5.29.30) bind the CA to the site's host, lowercased.
+        let der = rustls::pki_types::pem::PemObject::from_pem_slice(mitm.ca_pem.as_bytes())
+            .map(|c: rustls::pki_types::CertificateDer| c.to_vec())
+            .unwrap();
+        let has = |needle: &[u8]| der.windows(needle.len()).any(|w| w == needle);
+        assert!(has(&[0x06, 0x03, 0x55, 0x1d, 0x1e]));
+        assert!(has(b"app.test"));
+        assert!(
+            tunnel::Mitm::new(&Url::parse("http://app.test").unwrap())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

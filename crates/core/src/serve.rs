@@ -8,7 +8,7 @@
 //! session expires, the host gets a 401 again and a refresh is refused, so it signs in again.
 //! Tokens outlast a restart, so a host that starts `serve` again stays signed in. Connections from
 //! other users' programs are refused (`peer`).
-mod peer;
+pub(crate) mod peer;
 
 use crate::{
     ask::{self, Ask},
@@ -944,37 +944,15 @@ impl Front {
         *was = out;
     }
 
-    /// Reads the session through the proxy: `None` when it works, else the code and message of the
-    /// proxy's answer. The request is a `ping` without a session, which a server answers at once,
-    /// but only once it has checked the sign-in, as it must for every request; a GET could be
-    /// refused with a 405 before that.
+    /// Reads the session through the proxy ([`probe`]), and logs a sign-out.
     async fn probe(&self) -> Option<(String, String)> {
-        let sent = self
-            .client
-            .post(&self.proxy)
-            .bearer_auth(&self.secret)
-            // As a host sends it, so a server takes it as MCP, and the proxy answers JSON.
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(r#"{"jsonrpc":"2.0","id":"ssoxy-probe","method":"ping"}"#)
-            .timeout(Duration::from_secs(60))
-            .send()
-            .await;
-        let out = match sent {
-            Err(e) => Some((
-                "unchecked".to_owned(),
-                format!("ssoxy could not check the session: {e}"),
-            )),
-            Ok(r) if !matches!(r.status().as_u16(), 401 | 503) => None,
-            Ok(r) => sign_in_message(&r.bytes().await.unwrap_or_default()),
-        };
+        let out = probe(&self.client, &self.proxy, &self.secret, false).await;
         self.note(out.clone().map(|(_, why)| why));
         out
     }
 
     /// The sign-in page.
     fn page(&self, id: &str, page: &Page) -> Response<RespBody> {
-        let nonce = random_secret();
         // Where Allow sends the user, as the scheme and host, such as cursor://anysphere.cursor-mcp.
         let to = Url::parse(&page.redirect_uri)
             .map(|u| match (u.host_str(), u.port()) {
@@ -983,7 +961,83 @@ impl Front {
                 (None, _) => format!("{}:", u.scheme()),
             })
             .unwrap_or_default();
-        let sign_in = self.source.sign_in();
+        let client = esc(&page.client.name);
+        let form = FORM
+            .replace("{site}", &esc(&self.site))
+            .replace("{id}", &esc(id))
+            .replace("{to}", &esc(&to))
+            .replace("{client}", &client);
+        SignInPage {
+            site: &self.site,
+            login: &self.login_url,
+            who: &format!("<b>{client}</b> ({})", esc(&named_by(&page.client))),
+            route: "/authorize",
+            id,
+            done: &form,
+        }
+        .render(self.source.sign_in())
+    }
+}
+
+/// Whether ssoxy's proxy at `url` (the remote endpoint, with the proxy's `secret`) has a working
+/// session: `None` when it does, else the code and message of the proxy's answer. A sign-in page's
+/// check, and the `mcp` bridge's, so it never makes the proxy guide a sign-in itself. The request
+/// is a `ping` without a session, which a server answers at once, but only once it has checked the
+/// sign-in, as it must for every request; a GET could be refused with a 405 before that. With
+/// `watch`, the proxy reads the session only where a read costs the user nothing
+/// ([`proxy::HOST_SIGNS_IN`]).
+pub(crate) async fn probe(
+    client: &reqwest::Client,
+    url: &str,
+    secret: &str,
+    watch: bool,
+) -> Option<(String, String)> {
+    let sent = client
+        .post(url)
+        .bearer_auth(secret)
+        // As a host sends it, so a server takes it as MCP, and the proxy answers JSON.
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(proxy::HOST_SIGNS_IN, if watch { "watch" } else { "host" })
+        .body(r#"{"jsonrpc":"2.0","id":"ssoxy-probe","method":"ping"}"#)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await;
+    match sent {
+        Err(e) => Some((
+            "unchecked".to_owned(),
+            format!("ssoxy could not check the session: {e}"),
+        )),
+        Ok(r) if !matches!(r.status().as_u16(), 401 | 503) => None,
+        Ok(r) => sign_in_message(&r.bytes().await.unwrap_or_default()),
+    }
+}
+
+/// Allow and Deny on `serve`'s page, once the session is there. `{…}` are filled in, escaped.
+const FORM: &str = r#"<form method="post" action="/authorize">
+<p>You are signed in to {site}.</p>
+<input type="hidden" name="id" value="{id}">
+<button class="primary" name="action" value="allow">Allow</button><button name="action" value="deny">Deny</button>
+<p class="small">Allow lets {client} use your session for {site} until you sign out there, and takes you back to {to}.</p></form>"#;
+
+/// ssoxy's sign-in page: `serve`'s authorization page, and the page the `mcp` bridge sends a host
+/// that signs in through a URL (ADR 0014). It opens the login page in the method's browser, gives
+/// its steps, and checks for the session every 2 seconds.
+pub(crate) struct SignInPage<'a> {
+    pub site: &'a str,
+    pub login: &'a Url,
+    /// Who asks, as HTML.
+    pub who: &'a str,
+    /// Where the page's checks go (`{route}/session`) and its button (`{route}/login`), with `id`.
+    pub route: &'a str,
+    pub id: &'a str,
+    /// What the page shows once the session is there, as HTML.
+    pub done: &'a str,
+}
+
+impl SignInPage<'_> {
+    pub(crate) fn render(&self, sign_in: crate::expiry::login::SignIn) -> Response<RespBody> {
+        let nonce = random_secret();
         let browser = &sign_in.browser;
         // The method reads the session only with the browser closed, which closes this page too
         // if that browser shows it.
@@ -998,16 +1052,17 @@ impl Front {
             then.unwrap_or_default(),
             sign_in.after.as_deref().unwrap_or_default()
         );
+        // The HTML parts go in last, so nothing in them is taken for a placeholder.
         let html = PAGE
-            .replace("{client}", &esc(&page.client.name))
-            .replace("{named_by}", &esc(&named_by(&page.client)))
             .replace("{browser}", &esc(browser))
             .replace("{guide}", &esc(guide.trim_end()))
-            .replace("{site}", &esc(&self.site))
-            .replace("{login}", &esc(self.login_url.as_str()))
-            .replace("{to}", &esc(&to))
-            .replace("{id}", &esc(id))
-            .replace("{script_nonce}", &nonce);
+            .replace("{site}", &esc(self.site))
+            .replace("{login}", &esc(self.login.as_str()))
+            .replace("{route}", &esc(self.route))
+            .replace("{id}", &esc(self.id))
+            .replace("{script_nonce}", &nonce)
+            .replace("{who}", self.who)
+            .replace("{done}", self.done);
         let csp = format!(
             "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; \
              connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
@@ -1033,21 +1088,17 @@ const PAGE: &str = r#"<!doctype html>
 button{font:inherit;padding:.5em 1.2em;margin-right:.5em;border-radius:6px;border:1px solid #888;background:#fff;color:#222;cursor:pointer}
 button.primary{background:#1a5fb4;border-color:#1a5fb4;color:#fff}.small{color:#555;font-size:.9em}</style></head>
 <body><h1>Sign in to {site}</h1>
-<p><b>{client}</b> ({named_by}) wants to use the MCP server at {site} through ssoxy, with the session your browser has there.</p>
+<p>{who} wants to use the MCP server at {site} through ssoxy, with the session your browser has there.</p>
 <div id="checking"><p>Checking your session…</p></div>
 <div id="out" hidden><p>You are not signed in to {site} where ssoxy reads your session.</p>
 <p class="small" id="why"></p>
 <p><button id="open" type="button">Open the sign-in page in {browser}</button></p>
 <p class="small">Or open <code>{login}</code> in {browser} yourself. {guide} This page goes on by itself once ssoxy finds your session.</p></div>
-<form id="in" hidden method="post" action="/authorize">
-<p>You are signed in to {site}.</p>
-<input type="hidden" name="id" value="{id}">
-<button class="primary" name="action" value="allow">Allow</button><button name="action" value="deny">Deny</button>
-<p class="small">Allow lets {client} use your session for {site} until you sign out there, and takes you back to {to}.</p></form>
+<div id="in" hidden>{done}</div>
 <script nonce="{script_nonce}">
 async function check() {
   try {
-    const r = await fetch("/authorize/session?id={id}", {cache: "no-store"});
+    const r = await fetch("{route}/session?id={id}", {cache: "no-store"});
     if (r.status === 404) { document.getElementById("checking").textContent = "This sign-in page has expired. Sign in from your MCP host again."; return; }
     const s = await r.json();
     document.getElementById("checking").hidden = true;
@@ -1058,13 +1109,13 @@ async function check() {
   } catch (e) {}
   setTimeout(check, 2000);
 }
-document.getElementById("open").onclick = () => fetch("/authorize/login?id={id}", {method: "POST"});
+document.getElementById("open").onclick = () => fetch("{route}/login?id={id}", {method: "POST"});
 check();
 </script></body></html>
 "#;
 
 /// The code and message of ssoxy's own answer that asks for a sign-in, as the proxy sends it.
-fn sign_in_message(body: &[u8]) -> Option<(String, String)> {
+pub(crate) fn sign_in_message(body: &[u8]) -> Option<(String, String)> {
     let v: Value = serde_json::from_slice(body).ok()?;
     let ours = ["session_expired", "session_unreadable", "screen_declined"];
     let code = v["error"].as_str().filter(|c| ours.contains(c))?;
@@ -1074,7 +1125,7 @@ fn sign_in_message(body: &[u8]) -> Option<(String, String)> {
 
 /// What the sign-in page shows of a probe's answer. The page says itself that the user is signed
 /// out, and the proxy's text for that is for the host: only why the session could not be read.
-fn on_page(out: Option<&(String, String)>) -> &str {
+pub(crate) fn on_page(out: Option<&(String, String)>) -> &str {
     match out {
         Some((code, why)) if code != "session_expired" => why,
         _ => "",
@@ -1232,7 +1283,9 @@ async fn fetch_client(id: &str) -> Result<(Client, Duration), String> {
             && u.password().is_none()
     });
     let url = url.ok_or("the client_id must be an https URL with a path")?;
-    let addrs = public_addrs(&url).await?;
+    let private = "the client's metadata document is on a local or private address, which ssoxy \
+                   does not fetch from";
+    let addrs = public_addrs(&url).await.ok_or(private)?;
     let mut client = http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10));
@@ -1257,10 +1310,11 @@ async fn fetch_client(id: &str) -> Result<(Client, Duration), String> {
     Ok((described(id, &doc)?, keep))
 }
 
-/// The addresses `url`'s host has here, refused if any is not public: a metadata document is never
-/// fetched from loopback, a private network or another special-use address (CIMD §10.7). None is
-/// fine: only a proxy can reach such a host then, and it resolves the name itself.
-async fn public_addrs(url: &Url) -> Result<Vec<SocketAddr>, String> {
+/// The addresses `url`'s host has here, `None` if any is not public: a metadata document is never
+/// fetched from loopback, a private network or another special-use address (CIMD §10.7), and
+/// {proxy} passes nothing on to one. None at all is fine: only a proxy can reach such a host then,
+/// and it resolves the name itself.
+pub(crate) async fn public_addrs(url: &Url) -> Option<Vec<SocketAddr>> {
     let port = url.port_or_known_default().unwrap_or(443);
     let addrs: Vec<SocketAddr> = match url.host() {
         Some(Host::Domain(name)) => tokio::net::lookup_host((name, port))
@@ -1271,12 +1325,7 @@ async fn public_addrs(url: &Url) -> Result<Vec<SocketAddr>, String> {
         Some(Host::Ipv6(ip)) => vec![(ip, port).into()],
         None => Vec::new(),
     };
-    if addrs.iter().any(|a| !public(a.ip())) {
-        let why = "the client's metadata document is on a local or private address, which ssoxy \
-                   does not fetch from";
-        return Err(why.into());
-    }
-    Ok(addrs)
+    addrs.iter().all(|a| public(a.ip())).then_some(addrs)
 }
 
 /// Whether `ip` is a public unicast address: none of RFC 6890's special-use ranges, nor one that
@@ -1431,7 +1480,7 @@ fn page_id(req: &Request<Incoming>) -> String {
 /// Whether ssoxy's own page sent `req`: its Origin is this endpoint's, never `null`. A browser
 /// that sends no Origin must say the request is same-origin in `Sec-Fetch-Site`, which a page
 /// can't set; other programs are this user's, as the owner check made sure.
-fn from_page(base: &str, req: &Request<Incoming>) -> bool {
+pub(crate) fn from_page(base: &str, req: &Request<Incoming>) -> bool {
     let h = req.headers();
     match h.get(header::ORIGIN) {
         Some(origin) => origin.as_bytes() == base.as_bytes(),
@@ -1445,7 +1494,7 @@ fn s256(verifier: &str) -> String {
     B64.encode(digest)
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -1467,11 +1516,11 @@ fn full(body: impl Into<Bytes>) -> RespBody {
     Full::new(body.into()).map_err(|e| match e {}).boxed()
 }
 
-fn empty() -> RespBody {
+pub(crate) fn empty() -> RespBody {
     full(Bytes::new())
 }
 
-fn text(status: StatusCode, msg: &str) -> Response<RespBody> {
+pub(crate) fn text(status: StatusCode, msg: &str) -> Response<RespBody> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
@@ -1479,7 +1528,7 @@ fn text(status: StatusCode, msg: &str) -> Response<RespBody> {
         .unwrap()
 }
 
-fn json_reply(status: StatusCode, v: Value) -> Response<RespBody> {
+pub(crate) fn json_reply(status: StatusCode, v: Value) -> Response<RespBody> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")

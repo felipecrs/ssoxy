@@ -35,6 +35,9 @@ dirs = "7.0.0"
 cookie_store = "0.22.1"
 # Decodes a double-submit CSRF cookie as a page's script would; already in the tree via url.
 percent-encoding = "2.3.2"
+# Finds ssoxy's local URLs in what the command prints (src/rewrite.rs); already in the tree via
+# serde_json.
+memchr = "2.8.3"
 # The `mcp` bridge reads JSON-RPC messages (src/bridge.rs); the proxy answers API clients in JSON,
 # and the `testkit` fake upstream uses it too. Both are already in every binary's tree, through
 # cookie_store.
@@ -54,6 +57,12 @@ schemars = { version = "1.2.3", optional = true }
 flate2 = "1.1.11"
 # SHA-256 for PKCE's S256 in `serve` (src/serve.rs); already in every binary through rustls.
 ring = { version = "0.17.14", default-features = false }
+# HTTPS through {proxy} (src/proxy/tunnel.rs): a per-run CA, limited to the site's host, signs the
+# site's certificate, and tokio-rustls serves it with ring, the provider above. tokio-rustls and
+# time are already in the tree, through reqwest and rcgen.
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "crypto", "pem"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
+time = { version = "0.3.55", default-features = false, features = ["std"] }
 
 # Desktop notifications (src/notify.rs). WinRT toasts on Windows, with the app identity registered in
 # HKCU; org.freedesktop.Notifications over D-Bus on Linux and the BSDs, through zbus with its tokio
@@ -79,7 +88,9 @@ hyper-util = { version = "0.1.21", features = ["client-proxy"] }
 
 # Passing a SIGTERM or SIGINT on to the child and telling a terminal's Ctrl-C (tcgetpgrp,
 # tcgetattr) from a `kill -INT` (src/run.rs); on Linux, ending the child and dialogs with ssoxy
-# (PR_SET_PDEATHSIG, src/run.rs and src/ask.rs).
+# (PR_SET_PDEATHSIG, src/run.rs and src/ask.rs); the pseudo-terminals for a command run from a
+# terminal or printing to one, with the raw mode, size, job control and session leader that takes
+# (src/rewrite/relay.rs).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 

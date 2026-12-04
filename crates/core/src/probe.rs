@@ -1,7 +1,7 @@
 //! Hidden diagnostic client used by the end-to-end tests (and handy manual debugging).
 //! Makes one request through the proxy and prints what it saw, in a line-oriented format the
-//! tests parse: `STATUS <code>`, optional `LOCATION <value>` / `SETCOOKIE <value>`, a blank line,
-//! then the body.
+//! tests parse: `STATUS <code>`, optional `LOCATION <value>` with `LOCATION_ON_PROXY <bool>` /
+//! `SETCOOKIE <value>`, a blank line, then the body.
 use crate::config::ProbeArgs;
 use anyhow::{Context, Result};
 
@@ -83,7 +83,12 @@ pub async fn run(args: ProbeArgs) -> Result<u8> {
     let resp = rb.send().await.context("probe request failed")?;
     println!("STATUS {}", resp.status().as_u16());
     if let Some(loc) = resp.headers().get(reqwest::header::LOCATION) {
-        println!("LOCATION {}", loc.to_str().unwrap_or(""));
+        let loc = loc.to_str().unwrap_or("");
+        println!("LOCATION {loc}");
+        // `run` shows the site's URL in place of ssoxy's in what the probe prints, so the probe
+        // says here whether the redirect it got stays on the proxy.
+        let here = url::Url::parse(loc).is_ok_and(|l| l.origin() == args.url.origin());
+        println!("LOCATION_ON_PROXY {here}");
     }
     if let Some(sc) = resp.headers().get(reqwest::header::SET_COOKIE) {
         println!("SETCOOKIE {}", sc.to_str().unwrap_or(""));

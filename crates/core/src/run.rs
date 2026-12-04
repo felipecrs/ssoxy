@@ -6,7 +6,7 @@ use crate::{
     config::RunArgs,
     cookie::{Cookie, CookieSource, Found, NoCookies, NotReady},
     expiry::login,
-    notify, proxy,
+    notify, proxy, rewrite,
     upstream::{CookieReplayUpstream, Refresh, Upstream},
 };
 use anyhow::{Context, Result, bail};
@@ -27,16 +27,20 @@ const STOP_GRACE: Duration = Duration::from_millis(900);
 static WIDE_CODE: OnceLock<i32> = OnceLock::new();
 
 /// Set when the command died of a Ctrl-C in ssoxy's terminal; one that caught it and exited keeps
-/// its code. Unix only: on Windows every process on the console gets the Ctrl-C, the shell too, so
-/// no shell reads it from an exit status.
+/// its code. True when the Ctrl-C reached the command alone, on a terminal of its own, and still
+/// has to reach the rest of ssoxy's job, such as a script that runs ssoxy. Unix only: on Windows
+/// every process on the console gets the Ctrl-C, the shell too, so no shell reads it from an exit
+/// status.
+/// shortcut: a `kill -INT` sent to the command itself, not to ssoxy, counts as a typed Ctrl-C; tell
+/// them apart by the keys ssoxy passed on if a script ever does that.
 #[cfg(unix)]
-static INTERRUPTED: OnceLock<()> = OnceLock::new();
+static INTERRUPTED: OnceLock<bool> = OnceLock::new();
 
 /// A method binary's exit: the command's own code, or for an error the message on stderr and 70. The
 /// error's first line also goes to the desktop when notifications are on, since an MCP host hides
 /// stderr and the user would otherwise not learn why their server stopped. Either way it first lets
 /// the notifications still pending reach the desktop (see [`notify::flush`]). When the command died
-/// of a terminal's Ctrl-C ([`INTERRUPTED`]), ssoxy then dies of SIGINT itself.
+/// of a terminal's Ctrl-C ([`INTERRUPTED`]), ssoxy then dies of SIGINT itself, with its job.
 pub fn exit(result: Result<u8>) -> ExitCode {
     let code = match result {
         Ok(code) => code,
@@ -50,11 +54,14 @@ pub fn exit(result: Result<u8>) -> ExitCode {
     // A shell running ssoxy stops its script only if ssoxy dies of the SIGINT too; an exit status
     // tells it the command handled the Ctrl-C (bash's "wait and cooperative exit").
     #[cfg(unix)]
-    if INTERRUPTED.get().is_some() {
+    if let Some(&job) = INTERRUPTED.get() {
         // SAFETY: plain calls with no pointers. raise(3) delivers the signal to this thread before
         // it returns, and its default action ends the process.
         unsafe {
             libc::signal(libc::SIGINT, libc::SIG_DFL);
+            if job {
+                libc::kill(0, libc::SIGINT);
+            }
             libc::raise(libc::SIGINT);
         }
     }
@@ -96,17 +103,6 @@ pub async fn run_signed_out<U: Upstream>(
     ensure_target_reachable(&args)?;
     eprintln!("ssoxy: {why:#}. {MEANWHILE}");
     let notice = signed_out_notice(&why, &args);
-    // Not for `mcp`, as in run_with_cookie_source: open the login page and notify instead.
-    if args.bridge {
-        let login_url = args.login_url.as_ref().unwrap_or(&args.target);
-        let dir = args.state_dir.as_deref();
-        if login::open_once(&args.target, dir, args.no_open, || {
-            upstream.open_login(login_url)
-        }) {
-            notify::desktop("needs you to log in", &notice);
-        }
-        return serve(args, upstream, None).await;
-    }
     serve(args, upstream, Some(notice)).await
 }
 
@@ -186,14 +182,9 @@ pub async fn run_with_cookie_source(args: RunArgs, source: Arc<dyn CookieSource>
                 }
                 found.cookies
             }
-            // Not for `mcp`: a host fails the bridge's `initialize` at once and stops ssoxy, so
-            // the dialog would close as it opens.
-            Err(e)
-                if e.is::<NoCookies>()
-                    && source.start_logged_out()
-                    && ask::available()
-                    && !args.bridge =>
-            {
+            // For `mcp` too: its bridge answers the host's `initialize` itself while signed out
+            // (ADR 0014), so the host doesn't stop ssoxy, and the dialog with it.
+            Err(e) if e.is::<NoCookies>() && source.start_logged_out() && ask::available() => {
                 eprintln!("ssoxy: {e:#}. {MEANWHILE}");
                 sign_in = Some(signed_out_notice(&e, &args));
                 Vec::new()
@@ -262,26 +253,60 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
     // Listen before the child exists: a signal that lands right after the spawn would otherwise
     // kill ssoxy with its default action and leave the child running.
     let mut shutdown = Shutdown::listen()?;
-    let mut child = build_child(&args, &local_url, &secret)
-        .spawn()
-        .map_err(|e| spawn_error(&args.command[0], e))?;
+    let (own, _) = split_typed(&args);
+    let wants_ca = own
+        .iter()
+        .chain(args.env.iter().map(|(_, v)| v))
+        .any(|v| v.contains(CA));
+    let ca = wants_ca.then(|| proxy.ca_file()).transpose()?;
+    let mut cmd = build_child(&args, &local_url, &secret, ca.as_ref().map(|f| f.path()));
+    // What the command prints, logs or answers names the site, not ssoxy's local address.
+    let mut relay = rewrite::relay(&args, &local_url, &mut cmd);
+    #[cfg(unix)]
+    let own_terminal = relay.own_terminal();
+    #[cfg(windows)]
+    let own_terminal = false;
+    let spawned = cmd.spawn();
+    // The command holds its ends of the relay's pipes now: without ssoxy's copies, the relay sees
+    // them close when it exits.
+    drop(cmd);
+    let mut child = spawned.map_err(|e| spawn_error(&args.command[0], e))?;
+    relay.started(child.id());
     #[cfg(windows)]
     let job = kill_on_exit(&child);
 
     // Wait for the child to exit, or for Ctrl-C/SIGTERM to stop it.
-    let status = tokio::select! {
-        status = child.wait() => status.context("waiting on child")?,
-        signal = shutdown.recv() => stop(&mut child, signal, &mut shutdown).await?,
+    let (status, stopped) = tokio::select! {
+        status = child.wait() => (status.context("waiting on child")?, false),
+        signal = shutdown.recv() => {
+            (stop(&mut child, signal, &mut shutdown, own_terminal).await?, true)
+        }
     };
+    // Whoever reads ssoxy's output may stop reading it and keep it open, as an MCP host that stops
+    // its server can. A stop signal, before the command exited or after, leaves what the command
+    // last wrote STOP_GRACE to go out. Either way the user's terminal is as it was after this.
+    {
+        let mut finish = std::pin::pin!(relay.finish());
+        let signalled = stopped
+            || tokio::select! {
+                () = &mut finish => false,
+                _ = shutdown.recv() => true,
+            };
+        if signalled {
+            let _ = tokio::time::timeout(STOP_GRACE, finish).await;
+        }
+    }
     // The child exited on its own: on Windows ssoxy only ever waits for it (see `stop`).
     #[cfg(windows)]
     job.release();
-    // Checked here, not in `stop`: the command can die of the Ctrl-C before ssoxy takes it.
+    // Checked here, not in `stop`: the command can die of the Ctrl-C before ssoxy takes it. On a
+    // terminal of its own, a SIGINT that ssoxy got came from elsewhere, and reached the command
+    // alone.
     #[cfg(unix)]
     if std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGINT)
         && from_terminal(libc::SIGINT)
     {
-        let _ = INTERRUPTED.set(());
+        let _ = INTERRUPTED.set(own_terminal && !stopped);
     }
     Ok(exit_code(status))
 }
@@ -290,13 +315,15 @@ async fn serve<U: Upstream>(mut args: RunArgs, upstream: U, sign_in: Option<Stri
 /// ([`from_terminal`]), so ssoxy waits for it, however long its cleanup takes, as the terminal
 /// would without ssoxy, through more Ctrl-Cs. Any other signal, then or now, such as the SIGTERM
 /// MCP hosts stop a stdio server with, ssoxy passes on, gives the child [`STOP_GRACE`] to exit,
-/// then kills it.
+/// then kills it. On its `own_terminal`, the command gets the terminal's Ctrl-C there, and not
+/// through ssoxy.
 async fn stop(
     child: &mut tokio::process::Child,
     mut signal: Signal,
     shutdown: &mut Shutdown,
+    own_terminal: bool,
 ) -> Result<ExitStatus> {
-    while from_terminal(signal) {
+    while !own_terminal && from_terminal(signal) {
         tokio::select! {
             status = child.wait() => return status.context("waiting on child after Ctrl-C"),
             next = shutdown.recv() => signal = next,
@@ -307,6 +334,12 @@ async fn stop(
         // SAFETY: kill(2) takes no pointers. The pid is our own child, not reaped yet (id() is
         // Some until wait() reaps it), so it cannot name another process.
         unsafe { libc::kill(pid as libc::pid_t, signal) };
+        // The session's leader stops with the command, as on a Ctrl-Z, and passes the signal on
+        // only once continued: a `kill %1` continues ssoxy's job, not the command's.
+        if own_terminal {
+            // SAFETY: as above.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) };
+        }
     }
     if let Ok(status) = tokio::time::timeout(STOP_GRACE, child.wait()).await {
         return status.context("waiting on child after signal");
@@ -496,12 +529,16 @@ const TOKEN: &str = "{token}";
 
 /// The placeholder for the proxy's URL, `http://127.0.0.1:<port>` with no trailing slash, in the
 /// command's arguments and --env values.
-const URL: &str = "{url}";
+pub(crate) const URL: &str = "{url}";
 
 /// The placeholder for ssoxy as the command's HTTP proxy, `http://ssoxy:<secret>@127.0.0.1:<port>`,
 /// in --env values only, since it holds the secret: for `HTTP_PROXY`, so a command that can't add a
 /// header sends the secret in `Proxy-Authorization` and keeps `Authorization` for its own.
-const PROXY: &str = "{proxy}";
+pub(crate) const PROXY: &str = "{proxy}";
+
+/// The placeholder for the path of a PEM file with the per-run CA that signs the site's certificate
+/// when the command reaches it over HTTPS through {proxy}, as in `NODE_EXTRA_CA_CERTS={ca}`.
+pub(crate) const CA: &str = "{ca}";
 
 /// The --seed-cookie test hook as a [`CookieSource`]: host-scope each `name=value` to the target.
 struct SeedSource(Vec<String>);
@@ -512,6 +549,10 @@ impl CookieSource for SeedSource {
             profile: "seed cookies".to_string(),
             cookies: parse_seed_cookies(&self.0, target),
         })
+    }
+
+    fn reads_silently(&self) -> bool {
+        true
     }
 }
 
@@ -535,11 +576,17 @@ fn parse_seed_cookies(specs: &[String], target: &Url) -> Vec<Cookie> {
         .collect()
 }
 
-fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process::Command {
+fn build_child(
+    args: &RunArgs,
+    local_url: &str,
+    secret: &str,
+    ca: Option<&std::path::Path>,
+) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(&args.command[0]);
     let (own, typed) = split_typed(args);
+    let ca = ca.map(|p| p.to_string_lossy()).unwrap_or_default();
     for arg in own {
-        cmd.arg(arg.replace(URL, local_url));
+        cmd.arg(arg.replace(URL, local_url).replace(CA, &ca));
     }
     cmd.args(typed);
     let proxy = local_url.replacen("://", &format!("://ssoxy:{secret}@"), 1);
@@ -547,11 +594,12 @@ fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process:
         v.replace(PROXY, &proxy)
             .replace(URL, local_url)
             .replace(TOKEN, secret)
+            .replace(CA, &ca)
     };
     for (k, v) in &args.env {
         cmd.env(k, fill(v));
     }
-    for (k, v) in mirrored_http_proxy(&args.env) {
+    for (k, v) in mirrored_proxies(&args.env) {
         cmd.env(k, fill(v));
     }
     for (k, v) in loopback_no_proxy(|name| child_var(args, name)) {
@@ -582,23 +630,24 @@ fn build_child(args: &RunArgs, local_url: &str, secret: &str) -> tokio::process:
 }
 
 /// `HTTP_PROXY` and `http_proxy`, for each spelling no --env sets, when an --env `http_proxy` in
-/// any case has {proxy}. curl, Python and Node.js prefer the lowercase name and Go the uppercase
-/// one, so a {proxy} in one spelling would hand the command's requests, its own credentials
-/// included, to a proxy it inherits in the other. Nothing on Windows, which has one variable
-/// whatever the case.
-fn mirrored_http_proxy(env: &[(String, String)]) -> Vec<(&'static str, &str)> {
+/// any case has {proxy}, and the same for `https_proxy`. curl, Python and Node.js prefer the
+/// lowercase name and Go the uppercase one, so a {proxy} in one spelling would hand the command's
+/// requests, its own credentials included, to a proxy it inherits in the other. Nothing on
+/// Windows, which has one variable whatever the case.
+fn mirrored_proxies(env: &[(String, String)]) -> Vec<(&'static str, &str)> {
     let same = |k: &str, name: &str| k == name || (cfg!(windows) && k.eq_ignore_ascii_case(name));
-    let Some((_, value)) = env
-        .iter()
-        .rev()
-        .find(|(k, v)| k.eq_ignore_ascii_case("http_proxy") && v.contains(PROXY))
-    else {
-        return Vec::new();
-    };
-    ["HTTP_PROXY", "http_proxy"]
+    [["HTTP_PROXY", "http_proxy"], ["HTTPS_PROXY", "https_proxy"]]
         .into_iter()
-        .filter(|&name| !env.iter().any(|(k, _)| same(k, name)))
-        .map(|name| (name, value.as_str()))
+        .flat_map(|names| {
+            let value = env
+                .iter()
+                .rev()
+                .find(|(k, v)| k.eq_ignore_ascii_case(names[1]) && v.contains(PROXY));
+            names
+                .into_iter()
+                .filter(|&name| !env.iter().any(|(k, _)| same(k, name)))
+                .filter_map(move |name| Some((name, value?.1.as_str())))
+        })
         .collect()
 }
 
@@ -756,6 +805,24 @@ mod tests {
             .run
     }
 
+    /// `{ca}` becomes the CA file's path, in the arguments and --env values.
+    #[test]
+    fn the_ca_placeholder_names_the_file() {
+        let args = run_args(&[
+            "https://app.test",
+            "--env",
+            "C={ca}",
+            "--",
+            "x",
+            "--cacert={ca}",
+        ]);
+        let cmd = build_child(&args, "http://127.0.0.1:1", "s", Some("/t/ca.pem".as_ref()));
+        let env = cmd.as_std().get_envs().find(|(k, _)| *k == "C");
+        assert_eq!(env.and_then(|(_, v)| v).unwrap(), "/t/ca.pem");
+        let arg: Vec<_> = cmd.as_std().get_args().collect();
+        assert_eq!(arg, ["--cacert=/t/ca.pem"]);
+    }
+
     /// Replaces only the placeholders: the site's own URL is left alone, and the token goes into
     /// --env values only, since the command's arguments are visible to every user.
     #[test]
@@ -777,7 +844,7 @@ mod tests {
             "{token}",
             "{proxy}",
         ]);
-        let cmd = build_child(&args, "http://127.0.0.1:1", "s3cret");
+        let cmd = build_child(&args, "http://127.0.0.1:1", "s3cret", None);
         let env = |name: &str| {
             let v = cmd.as_std().get_envs().find(|(k, _)| *k == name);
             v.and_then(|(_, v)| Some(v?.to_str()?.to_owned()))
@@ -854,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn a_proxy_in_one_http_proxy_spelling_goes_in_both() {
+    fn a_proxy_in_one_spelling_goes_in_both() {
         use clap::Parser;
         #[derive(Parser)]
         struct Cli {
@@ -868,7 +935,7 @@ mod tests {
                 .chain(flags)
                 .chain(["--", "x"]);
             let cli = Cli::try_parse_from(argv).unwrap();
-            let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s");
+            let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s", None);
             let envs = cmd.as_std().get_envs();
             envs.filter_map(|(k, v)| Some((k.to_str()?.into(), v?.to_str()?.into())))
                 .collect()
@@ -882,12 +949,17 @@ mod tests {
                 .map(|(_, v)| v.clone())
         };
         let proxy = "http://ssoxy:s@127.0.0.1:1";
-        for given in ["HTTP_PROXY", "http_proxy"] {
-            let envs = child(&[&format!("{given}={{proxy}}")]);
-            for name in ["HTTP_PROXY", "http_proxy"] {
-                assert_eq!(get(&envs, name).as_deref(), Some(proxy), "{given}: {name}");
+        for names in [["HTTP_PROXY", "http_proxy"], ["HTTPS_PROXY", "https_proxy"]] {
+            for given in names {
+                let envs = child(&[&format!("{given}={{proxy}}")]);
+                for name in names {
+                    assert_eq!(get(&envs, name).as_deref(), Some(proxy), "{given}: {name}");
+                }
             }
         }
+        // One scheme's proxy is not the other's.
+        let envs = child(&["https_proxy={proxy}"]);
+        assert_eq!(get(&envs, "http_proxy"), None);
         if cfg!(not(windows)) {
             // The other spelling set by --env too stays as given.
             let envs = child(&["HTTP_PROXY={proxy}", "http_proxy=http://corp:3128"]);
@@ -925,7 +997,7 @@ mod tests {
             "x",
         ])
         .unwrap();
-        let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s");
+        let cmd = build_child(&cli.run, "http://127.0.0.1:1", "s", None);
         // Windows keeps one variable whatever the case, so look it up the way it does.
         let no_proxy = cmd
             .as_std()
