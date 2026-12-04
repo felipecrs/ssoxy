@@ -394,7 +394,7 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
             let stop = &ssoxy_webtools::actions::CancellationToken::new();
             let ran = web.act(&plan, &acting()?, confirmed, None, stop).await?;
             print(&out, &ran, outcomes(&ran))?;
-            Ok(u8::from(ran.needs_user()))
+            Ok(u8::from(ran.needs_user() || ran.failed()))
         }
     }
 }

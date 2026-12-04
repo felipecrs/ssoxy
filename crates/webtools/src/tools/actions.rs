@@ -97,6 +97,14 @@ impl Ran {
     pub fn needs_user(&self) -> bool {
         self.results.iter().any(needs_you)
     }
+
+    /// Whether no item it ran on was done: each failed or needs the user. The CLI then exits
+    /// nonzero and `run_action` flags its answer as an error, as `search_products` does when
+    /// every store failed.
+    pub fn failed(&self) -> bool {
+        !self.results.is_empty()
+            && !(self.results.iter()).any(|r| matches!(r.outcome, Outcome::Done { .. }))
+    }
 }
 
 impl<B: Acts> Web<B> {

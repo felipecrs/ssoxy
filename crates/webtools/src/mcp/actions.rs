@@ -289,7 +289,10 @@ fn declined() -> String {
 
 fn done(ran: &Ran) -> Result<CallToolResponse, String> {
     let v = crate::tools::netted(ran).map_err(|e| crate::tools::netted_error(&e))?;
-    Ok(CallToolResult::structured(v).into())
+    let mut got = CallToolResult::structured(v);
+    // No item done: still the run's answer, flagged as an error the agent can act on.
+    got.is_error = Some(ran.failed());
+    Ok(got.into())
 }
 
 #[cfg(test)]
@@ -439,6 +442,7 @@ mod tests {
                 .clone()
                 .unwrap_or_else(|| panic!("{}", text(&got)));
             assert_eq!(v["results"][0]["outcome"], "failed", "{v}");
+            assert_eq!(got.is_error, Some(true), "no item was done");
             // The page load it tried, then the outcome.
             assert_eq!(log.lines().count(), 2, "{version:?}");
             assert!(log.contains(r#""confirmed":"form""#) && log.contains("test-host"));
