@@ -774,9 +774,10 @@ With Cargo, from source, name the method's crate:
 cargo install --locked --git https://github.com/felipecrs/ssoxy ssoxy-cookies
 ```
 
-On Windows ARM64 the `aws-lc-sys` crate also needs clang on `PATH`
-([aws-lc-rs's Windows requirements](https://aws.github.io/aws-lc-rs/requirements/windows.html)). The LLVM installer
-puts it in `C:\Program Files\LLVM\bin`, which is where CI's ARM64 builds find it.
+On Windows ARM64 the `aws-lc-sys` crate also needs `clang-cl`
+([aws-lc-rs's Windows requirements](https://aws.github.io/aws-lc-rs/requirements/windows.html)): the "C++ Clang
+Compiler for Windows" component of Visual Studio Build Tools, or LLVM's installer with `C:\Program Files\LLVM\bin`
+on `PATH`, which is where CI's ARM64 builds find it.
 
 On a company machine (no administrator rights, managed browsers, security software, a proxy), see
 [Company machines](docs/company-machines.md).

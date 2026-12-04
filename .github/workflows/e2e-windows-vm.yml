@@ -7,25 +7,17 @@ name: e2e-windows-vm
 # TODO: this relies on GitHub's hosted Linux runners exposing /dev/kvm, which is undocumented and
 # "experimental, at your own risk", and x64-only (arm64 and macOS runners have no KVM). If GitHub
 # drops it, the `test -w /dev/kvm` gate below fails the job; move it to a self-hosted KVM runner then.
+#
+# ci.yaml calls this on the pull requests that change what it tests (see its changes job).
 on:
-  pull_request:
-    # Each run rebuilds the ~7 GB Windows image, so gate to the code the read exercises, not every push.
-    paths:
-      - crates/core/**
-      - crates/ui/**
-      - crates/capture/**
-      - e2e/**
-      - '!e2e/sso/**'
-      - Cargo.lock
-      - .cargo/config.toml
-      - xtask/**
-      - .github/workflows/e2e-windows-vm.yml
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
-# A new push to a pull request cancels its running run; each dispatch gets a group of its own.
+# A new push to a pull request cancels its running run; each dispatch gets a group of its own. Named
+# here, not with github.workflow: called from ci.yaml, that is "ci", and the group would be ci's own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: e2e-windows-vm-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   # Build the Windows binaries the VM runs. They are built here on a Windows runner with the real MSVC

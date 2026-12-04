@@ -5,21 +5,16 @@ name: e2e-sso
 # official Grafana MCP server runs through ssoxy-cookies built from this checkout. More jobs do the
 # same with Argo CD and Vault and their MCP servers, and with Firefox. See
 # docs/e2e-tests.md#the-sso-lab.
+# ci.yaml calls this on the pull requests that change what it tests (see its changes job).
 on:
-  pull_request:
-    paths:
-      - crates/core/**
-      - crates/cookies/**
-      - e2e/sso/**
-      - Cargo.lock
-      - xtask/**
-      - .github/workflows/e2e-sso.yml
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
-# A new push to a pull request cancels its running run; each dispatch gets a group of its own.
+# A new push to a pull request cancels its running run; each dispatch gets a group of its own. Named
+# here, not with github.workflow: called from ci.yaml, that is "ci", and the group would be ci's own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: e2e-sso-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   e2e:

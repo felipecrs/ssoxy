@@ -19,7 +19,7 @@ bytes = "1.12.2"
 # Upstream client: rustls with the OS certificate verifier (survives corporate TLS inspection),
 # HTTP/1+2, env proxy (HTTPS_PROXY/NO_PROXY; src/sysproxy.rs adds the Windows and macOS system proxy), and streaming bodies. `query` is for the probe client.
 # Redirects disabled so we can see 3xx. Build every client through `upstream::http_client`.
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "query", "stream", "http2"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "query", "stream", "http2"] }
 # rustls' crypto provider: aws-lc-rs, which rustls recommends since 0.23.48 deprecated ring (no
 # post-quantum key exchange; aws-lc-rs prefers X25519MLKEM768). It costs ~400 KB per binary and
 # ~30 s of C in a clean build; the glibc 2.28 builds need mise.toml's `build:linux` workaround.
