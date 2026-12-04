@@ -3512,6 +3512,8 @@ dependencies = [
  "dom_smoothie",
  "futures-util",
  "htmd",
+ "jsonc-parser",
+ "regex",
  "reqwest",
  "rmcp",
  "schemars",

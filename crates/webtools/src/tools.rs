@@ -1,11 +1,10 @@
-//! The four tools, shared by the MCP server and the command line: each loads pages through a
-//! [`Browse`], reads them with an extractor, and says why when a site refused.
+//! The tools, shared by the MCP server and the command line: each loads pages through a
+//! [`Browse`], reads them with a site's definition, and says why when a site refused.
 use crate::browser::{Browse, Load};
-use crate::cashback::{self, Offer};
+use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
-use crate::page;
-use crate::search::{self, Engine, Hit};
-use crate::shop::{self, Product, Store};
+use crate::page::{self, Page};
+use crate::sites::{Backend, Item, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use serde::Serialize;
@@ -19,11 +18,6 @@ const CACHE: Duration = Duration::from_secs(600);
 /// Pages kept in the cache at most.
 const CACHED: usize = 16;
 
-/// Engines and stores that answer an automated browser with a captcha every time (ADR 0017). A
-/// search or product search in such a browser leaves them out unless named, rather than asking
-/// only to be turned away.
-const SHUN_AUTOMATION: &[&str] = &["google", "google_shopping"];
-
 /// Pages read lately, by URL and extract mode: when, the Markdown, and where the page ended up.
 type Pages = HashMap<(String, Extract), (Instant, Arc<markdown::Doc>, Url)>;
 
@@ -31,6 +25,7 @@ pub struct Web<B> {
     browser: Arc<B>,
     /// The browser is one ssoxy started and drives, and says so.
     automated: bool,
+    sites: Sites,
     pages: Mutex<Pages>,
     http: reqwest::Client,
 }
@@ -103,7 +98,7 @@ pub enum Sort {
 }
 
 impl<B: Browse> Web<B> {
-    pub fn new(browser: Arc<B>, automated: bool) -> Self {
+    pub fn new(browser: Arc<B>, automated: bool, sites: Sites) -> Self {
         let http = ssoxy_core::upstream::http_client()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
@@ -112,59 +107,69 @@ impl<B: Browse> Web<B> {
         Web {
             browser,
             automated,
+            sites,
             pages: Mutex::default(),
             http,
         }
     }
 
-    /// Searches with `engine`, or with Google, then Bing, then DuckDuckGo until one answers.
+    /// Searches with `engine`, or with each default engine in turn until one answers.
     pub async fn search(&self, query: &str, engine: Option<&str>, page: u32) -> Result<Searched> {
-        let engines: Vec<&dyn Engine> = match engine {
-            Some(id) => vec![search::engine(id).with_context(|| {
-                format!("no search engine `{id}`: use google, bing or duckduckgo")
-            })?],
-            None => self.welcome(search::ENGINES, |e| e.id()),
-        };
+        let engines = self.chosen(Kind::Search, engine.map(|e| vec![e.to_owned()]).as_deref())?;
         let mut skipped = Vec::new();
         for e in engines {
-            let url = e.url(query, page);
-            let found = self.browser.open(&url, e.load()).await.and_then(|p| {
-                let hits = e.parse(&p);
-                page::check(&p, !hits.is_empty())?;
-                Ok(hits)
-            });
+            let url = e.url(query, page)?;
+            let found = self.read(e, &url, query).await;
             match found {
-                Ok(hits) if !hits.is_empty() || engine.is_some() => {
+                Ok((items, _)) if !items.is_empty() || engine.is_some() => {
+                    let hits = items::hits(items);
+                    let results = match e.resolves() {
+                        true => self.resolve(hits, &url).await,
+                        false => hits,
+                    };
                     return Ok(Searched {
-                        engine: e.id().into(),
+                        engine: e.id.clone(),
                         url: url.into(),
-                        results: self.resolve(hits).await,
+                        results,
                         skipped,
                     });
                 }
-                Ok(_) => skipped.push(format!("{}: no results", e.id())),
-                Err(err) if engine.is_none() => skipped.push(format!("{}: {err:#}", e.id())),
+                Ok(_) => skipped.push(format!("{}: no results", e.id)),
+                Err(err) if engine.is_none() => skipped.push(format!("{}: {err:#}", e.id)),
                 Err(err) => return Err(err),
             }
         }
         bail!("no engine answered:\n{}", skipped.join("\n"))
     }
 
-    /// `all`, without the ones that turn this browser away.
-    fn welcome<T: ?Sized>(
-        &self,
-        all: &[&'static T],
-        id: fn(&T) -> &'static str,
-    ) -> Vec<&'static T> {
-        let shunned = |t: &&T| self.automated && SHUN_AUTOMATION.contains(&id(t));
-        all.iter().copied().filter(|t| !shunned(t)).collect()
+    /// The sites of `kind` called `named`, or, with none named, its default sites less those
+    /// that turn this browser away.
+    fn chosen(&self, kind: Kind, named: Option<&[String]>) -> Result<Vec<&Site>> {
+        match named {
+            Some(ids) if !ids.is_empty() => ids.iter().map(|id| self.sites.get(kind, id)).collect(),
+            _ => Ok(self
+                .sites
+                .of(kind)
+                .filter(|s| s.default && !(self.automated && s.browser == Backend::User))
+                .collect()),
+        }
     }
 
-    /// Google's result links lead through its own redirect, whose `Location` is the result's URL.
-    /// It needs no session, so plain HTTP reads it, all at once.
-    async fn resolve(&self, hits: Vec<Hit>) -> Vec<Hit> {
+    /// Loads `url` for `site` and reads its results and page fields; a page that turned the
+    /// browser away is an error that says so.
+    async fn read(&self, site: &Site, url: &Url, query: &str) -> Result<(Vec<Item>, Item)> {
+        let page: Page = self.browser.open(url, site.load()).await?;
+        let (items, about) = site.read(&page, query);
+        page::check(&page, !items.is_empty())?;
+        Ok((items, about))
+    }
+
+    /// Result links that are the engine's own redirect (Google's `/url`), replaced by where the
+    /// redirect leads. Its `Location` needs no session, so plain HTTP reads it, all at once.
+    async fn resolve(&self, hits: Vec<Hit>, results: &Url) -> Vec<Hit> {
         join_all(hits.into_iter().map(|mut h| async move {
-            if search::is_google_redirect(&h.url)
+            let own = Url::parse(&h.url).is_ok_and(|u| u.host_str() == results.host_str());
+            if own
                 && let Ok(r) = self.http.get(&h.url).send().await
                 && let Some(to) = r.headers().get(reqwest::header::LOCATION)
                 && let Ok(to) = to.to_str()
@@ -243,44 +248,29 @@ impl<B: Browse> Web<B> {
         sort: Sort,
         per_store: usize,
     ) -> Result<Shopped> {
-        let chosen: Vec<&dyn Store> = if stores.is_empty() {
-            self.welcome(shop::STORES, |s| s.id())
-        } else {
-            stores
-                .iter()
-                .map(|id| {
-                    shop::store(id).with_context(|| {
-                        let ids: Vec<_> = shop::STORES.iter().map(|s| s.id()).collect();
-                        format!("no store `{id}`: use {}", ids.join(", "))
-                    })
-                })
-                .collect::<Result<_>>()?
-        };
+        let chosen = self.chosen(Kind::Shop, Some(stores))?;
         let answers = join_all(chosen.iter().map(|s| async move {
-            let url = s.search_url(query);
-            let got = self.browser.open(&url, s.load()).await.and_then(|p| {
-                let found = s.parse(&p);
-                page::check(&p, !found.is_empty())?;
-                Ok(found)
-            });
-            (*s, url, got)
+            let url = s.url(query, 1)?;
+            let got = self.read(s, &url, query).await;
+            anyhow::Ok((*s, url, got.map(|(items, _)| items::products(items, &s.id))))
         }))
         .await;
         let mut lists = Vec::new();
         let mut stores = Vec::new();
-        for (s, url, got) in answers {
+        for answer in answers {
+            let (s, url, got) = answer?;
             let (found, error) = match got {
                 Ok(mut found) => {
                     found.truncate(per_store);
                     let error = found
                         .is_empty()
-                        .then(|| format!("{} found nothing for this query", s.name()));
+                        .then(|| format!("{} found nothing for this query", s.name));
                     (found, error)
                 }
                 Err(e) => (Vec::new(), Some(format!("{e:#}"))),
             };
             stores.push(StoreAnswer {
-                store: s.id().into(),
+                store: s.id.clone(),
                 url: url.into(),
                 found: found.len(),
                 error,
@@ -302,22 +292,26 @@ impl<B: Browse> Web<B> {
 
     /// What each cashback site and points program pays at `store`.
     pub async fn cashback(&self, store: &str) -> Result<Cashback> {
-        let source = cashback::SOURCES[0];
-        let url = source.url(store);
+        let source = *self
+            .chosen(Kind::Cashback, None)?
+            .first()
+            .context("no cashback site is defined")?;
+        let url = source.url(store, 1)?;
         let page = self.browser.open(&url, source.load()).await?;
-        let (name, offers) = source.parse(&page);
-        page::check(&page, !offers.is_empty())?;
+        let (items, mut about) = source.read(&page, store);
+        page::check(&page, !items.is_empty())?;
+        let offers = items::offers(items);
         if offers.is_empty() {
             bail!(
                 "{} lists no cashback for `{store}` ({}). The store may have none, or another \
                  name there: write it as the site does, such as \"Mercado Livre\" or \"Magazine \
                  Luiza\".",
-                source.id(),
+                source.name,
                 page.url
             );
         }
         Ok(Cashback {
-            store: name.unwrap_or_else(|| store.to_owned()),
+            store: about.remove("store").unwrap_or_else(|| store.to_owned()),
             url: url.into(),
             offers,
         })
@@ -489,6 +483,7 @@ mod tests {
                 loads: Mutex::default(),
             }),
             false,
+            Sites::parse(crate::sites::BUILT_IN).unwrap(),
         )
     }
 

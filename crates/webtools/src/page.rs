@@ -13,6 +13,8 @@ pub struct Page {
     pub content_type: String,
     /// The DOM at the time of reading, scripts' changes included.
     pub html: String,
+    /// The app state [`Load::state`](crate::browser::Load) asked for, when the page had it.
+    pub state: Option<serde_json::Value>,
 }
 
 impl Page {
@@ -24,6 +26,7 @@ impl Page {
             title: String::new(),
             content_type: "text/html".into(),
             html: html.into(),
+            state: None,
         }
     }
 

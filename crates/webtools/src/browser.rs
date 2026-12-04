@@ -35,13 +35,16 @@ const IDLE: Duration = Duration::from_secs(300);
 const PACE: Duration = Duration::from_millis(1500);
 
 /// How to tell that a page has its content.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Load {
     /// A CSS selector that matches once the content is in. Without one, the page is read once
     /// its text stops growing.
-    pub ready: Option<&'static str>,
+    pub ready: Option<String>,
     /// Scroll down this many screens before reading, for pages that load more as you scroll.
     pub scroll: u8,
+    /// A global's path, such as `window.__NEXT_DATA__.props`, to read as JSON: the page's own
+    /// app state. Checked by `sites` to be a path, never code.
+    pub state: Option<String>,
 }
 
 /// Something that loads pages. [`Browser`] in use; a fake in tests.
@@ -240,7 +243,7 @@ impl<'a> Tab<'a> {
         if let Some(err) = nav["errorText"].as_str().filter(|e| !e.is_empty()) {
             bail!("{url} did not load: {err}");
         }
-        self.settle(load).await?;
+        self.settle(&load).await?;
         for _ in 0..load.scroll {
             self.eval("window.scrollBy(0, innerHeight * 2)").await?;
             tokio::time::sleep(Duration::from_millis(600)).await;
@@ -252,7 +255,17 @@ impl<'a> Tab<'a> {
                   type: document.contentType})",
             )
             .await?;
+        let state = match &load.state {
+            Some(path) => {
+                let read = format!(
+                    "(() => {{ try {{ return {path} ?? null }} catch {{ return null }} }})()"
+                );
+                self.eval(&read).await?
+            }
+            None => Value::Null,
+        };
         Ok(Page {
+            state: (!state.is_null()).then_some(state),
             url: v["url"]
                 .as_str()
                 .and_then(|u| Url::parse(u).ok())
@@ -269,8 +282,8 @@ impl<'a> Tab<'a> {
     /// read even when `load.ready` never matched (a redirect, an empty result): what it waits for
     /// is not coming. Gives up after [`LOAD`] and reads what is there; the extractor then says
     /// what is missing.
-    async fn settle(&self, load: Load) -> Result<()> {
-        let ready = load.ready.map_or("false".to_owned(), |s| {
+    async fn settle(&self, load: &Load) -> Result<()> {
+        let ready = load.ready.as_ref().map_or("false".to_owned(), |s| {
             format!("!!document.querySelector({s:?})")
         });
         let probe = format!(

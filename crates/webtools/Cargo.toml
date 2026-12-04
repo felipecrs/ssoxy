@@ -37,7 +37,10 @@ dom_query = "0.30.0"
 dom_smoothie = "0.20.0"
 # HTML to Markdown, on Turndown's rules.
 htmd = "0.7.0"
-# Decodes the target of Bing's click-tracking links.
+# Decodes click-tracking links that carry their target in base64url (Bing).
 base64 = "0.23.1"
 # Reads where Google's result links lead from their redirect, which needs no session.
 reqwest = { version = "0.13.5", default-features = false }
+# Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns.
+jsonc-parser = { version = "0.34.0", features = ["serde"] }
+regex = "1.13.2"

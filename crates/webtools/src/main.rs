@@ -10,6 +10,7 @@ use ssoxy_core::settings::{Config, Paths};
 use ssoxy_webtools::browser::Browser;
 use ssoxy_webtools::markdown::Extract;
 use ssoxy_webtools::mcp::Server;
+use ssoxy_webtools::sites::Sites;
 use ssoxy_webtools::tools::{Sort, Web};
 use url::Url;
 
@@ -196,7 +197,14 @@ fn web(b: &BrowserArgs) -> Result<Web<Browser>> {
     Ok(Web::new(
         Browser::new(pick(b.browser)?, b.devtools),
         automated,
+        Sites::load(Some(&sites_file()?))?,
     ))
+}
+
+/// The user's site definitions: `webtools.jsonc` next to ssoxy's config file.
+fn sites_file() -> Result<std::path::PathBuf> {
+    let config = Paths::get()?.config;
+    Ok(config.with_file_name("webtools.jsonc"))
 }
 
 fn print(out: &Out, value: &impl serde::Serialize, markdown: String) -> Result<u8> {
