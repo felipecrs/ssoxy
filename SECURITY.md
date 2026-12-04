@@ -124,15 +124,33 @@ Metadata to decide what gets your session:
 | `same-site` | for reads (`GET`, `HEAD`, `OPTIONS`) only |
 | `cross-site` | never, not even a link to the site: ssoxy can't tell a `SameSite=Lax` cookie from a `Strict` one |
 
-Any other request goes to the site without the session and without tokens. A browser that sends
+A request with `Sec-Fetch-Storage-Access` (Chromium's Storage Access API) counts as `cross-site`.
+ssoxy answers `403` to another site that loads the site in a frame (`Sec-Fetch-Dest` `iframe`,
+`frame`, `embed` or `object`): inside it, the site's own page would send `same-origin` requests
+with the session, driven by the page around it. A sibling subdomain's frame follows the
+`same-site` row. Any other request goes to the site without the session and without tokens. A browser that sends
 `Origin` but no `Sec-Fetch-Site` gets the session only when `Origin` is the site's. A same-site
 write gets no session: with the browser method, a request with the session runs inside the site's
 own page, which the site takes for its own.
 
 In the tunnel, a redirect goes to the client, which follows it itself; only one to the login
-page's host (`--login-url`) counts as an expired session. A same-site request that finds the
-session expired gets ssoxy's `401` and nothing else: no login page, notice or dialog, so no page
-can make ssoxy open windows.
+page's host (`--login-url`) counts as an expired session. Only a command's request, or a browser's
+with `Sec-Fetch-Site: none` (the user opened the site), may open the login page, notify or read the
+session again when it finds it expired. Any other browser request, the site's own pages' included,
+gets ssoxy's `401` and nothing else, so no page can make ssoxy open windows. A WebSocket inside the
+tunnel gets `501`, as at `{url}`.
+
+ssoxy dials a `CONNECT` to any other host directly, past the proxy that its own requests use
+([docs/company-machines.md](docs/company-machines.md#proxies-and-tls-inspection)). On a network
+that allows the internet only through that proxy, those hosts fail with `502`.
+
+A browser that can't take `bypass` stays open to one blind attack: a page it opens on any `http://`
+site can send a `GET` with no `Referer` to `http://ssoxy.invalid/<path>`, and the browser answers
+ssoxy's `407` with the token, so that `GET` reaches the site with your session. The page can't read
+the answer, but a `GET` that changes something on the site still runs. Apify's browser actors are
+such browsers: their input takes no Chromium arguments. ssoxy accepts that risk for them, and
+[docs/scrapers.md](docs/scrapers.md#an-open-source-apify-actor) says so next to their recipe.
+ssoxy can't tell them apart by their headers, which got-scraping and fingerprinting fake.
 
 ### Calls without the token
 

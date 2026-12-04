@@ -50,8 +50,8 @@ and percent-encoded forms included, so a link that a CLI prints or an MCP server
 agent works outside the run. On Linux and macOS, a command you run from your terminal gets a
 terminal of its own, as under `ssh -t`. A Windows console gets the command's output as it is. With
 `--mcp`, for a stdio MCP server, ssoxy also maps the site's URLs in what the host sends back to the
-address the server was given, so its calls still go through ssoxy, unless it was given `{ca}`: it
-then uses the site's own URLs through the tunnel (below). Without `--mcp`, the command reads
+address the server was given, so its calls still go through ssoxy, unless it was given `{ca}` or
+`HTTPS_PROXY={proxy}`: it then uses the site's own URLs through the tunnel (below). Without `--mcp`, the command reads
 ssoxy's stdin itself. `--no-rewrite`, or a site's `"no-rewrite": true`, turns all this off, for
 messages that count their bytes, such as a language server's. See [ADR 0016](docs/adr/0016-show-the-sites-own-urls.md).
 

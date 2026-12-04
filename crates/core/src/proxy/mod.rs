@@ -528,13 +528,6 @@ async fn passable(url: &Url) -> Option<Vec<SocketAddr>> {
 /// its answer back as it came.
 async fn pass_http<U>(state: &State<U>, req: Request<Incoming>, json: Json) -> Response<RespBody> {
     let (parts, body) = req.into_parts();
-    let body = match Limited::new(body, MAX_REQUEST_BODY).collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(e) => {
-            let msg = format!("ssoxy: could not read the request body: {e}");
-            return answer(json, StatusCode::BAD_REQUEST, "bad_body", &msg);
-        }
-    };
     let mut headers = parts.headers;
     strip_hop_by_hop(&mut headers);
     headers.remove(header::HOST);
@@ -549,12 +542,11 @@ async fn pass_http<U>(state: &State<U>, req: Request<Incoming>, json: Json) -> R
     let Some(addrs) = passable(&url).await else {
         return failed(StatusCode::FORBIDDEN, "private_address", tunnel::PRIVATE);
     };
-    // The name goes to the addresses just checked, so a rebinding can't send it elsewhere. Through
-    // ssoxy's own proxy, that proxy resolves it.
+    // The name goes to the addresses just checked, so a rebinding can't send it elsewhere, and one
+    // that didn't resolve goes nowhere rather than to a second, unchecked lookup. Through ssoxy's
+    // own proxy, that proxy resolves it.
     let mut client = http_client().redirect(reqwest::redirect::Policy::none());
-    if let Some(url::Host::Domain(name)) = url.host()
-        && !addrs.is_empty()
-    {
+    if let Some(url::Host::Domain(name)) = url.host() {
         client = client.resolve_to_addrs(name, &addrs);
     }
     let client = match client.build() {
@@ -565,7 +557,7 @@ async fn pass_http<U>(state: &State<U>, req: Request<Incoming>, json: Json) -> R
     let sent = client
         .request(parts.method.clone(), url)
         .headers(headers)
-        .body(body)
+        .body(reqwest::Body::wrap(body))
         .send()
         .await;
     match sent {
@@ -581,6 +573,11 @@ async fn pass_http<U>(state: &State<U>, req: Request<Incoming>, json: Json) -> R
             *out.headers_mut() = resp.headers;
             out
         }
+        Err(e) if e.is_connect() && addrs.is_empty() => failed(
+            StatusCode::BAD_GATEWAY,
+            "connect_failed",
+            "its name doesn't resolve",
+        ),
         Err(e) => {
             let msg = format!("ssoxy: request failed: {:#}", anyhow::Error::from(e));
             answer(json, StatusCode::BAD_GATEWAY, "upstream_failed", &msg)
@@ -655,9 +652,17 @@ async fn handle<U: Upstream>(
     // A request through a tunnel to the site carried the token in its CONNECT, and addresses the
     // site itself, so Location needs no rewriting.
     let tunneled = req.extensions().get::<tunnel::Tunneled>().is_some();
-    // A browser's request there, from a page that isn't the site's own, finds an expired session
-    // quietly: whatever page sent it, nothing opens, notifies or asks.
-    let quiet = tunneled && tunnel::from_elsewhere(&req);
+    // A browser's request there, unless the user opened the site themselves, finds an expired
+    // session quietly: whatever page sent it, nothing opens, notifies or asks.
+    let quiet = tunneled && tunnel::quiet(&req);
+    if tunneled && tunnel::framed_elsewhere(&req) {
+        return Ok(answer(
+            json,
+            StatusCode::FORBIDDEN,
+            "framed",
+            "ssoxy: the site doesn't load in another site's frame through ssoxy",
+        ));
+    }
     // A browser's request there keeps its own Origin and Referer; a command's gets the site's, as
     // at {url}.
     let browser = tunneled && req.headers().contains_key("sec-fetch-site");
@@ -1007,7 +1012,7 @@ async fn handle<U: Upstream>(
                     page.url(&state.local_url)
                 ),
                 None => format!(
-                    "ssoxy: the session for {} expired; sign in again from your MCP host",
+                    "ssoxy: the session for {0} expired; sign in to {0} again, then retry",
                     state.target_origin
                 ),
             };
@@ -2440,10 +2445,11 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 502"), "{head}");
     }
 
-    /// A client for https:// through `proxy`'s tunnel, trusting its CA.
+    /// A client for https:// through `proxy`'s tunnel, trusting its CA, that follows no redirect.
     fn tunneled(proxy: &Proxy) -> reqwest::Client {
         let ca = proxy.ca_pem.as_deref().expect("a CA for an https site");
         http_client()
+            .redirect(reqwest::redirect::Policy::none())
             .proxy(
                 reqwest::Proxy::https(format!("http://ssoxy:s3cret@127.0.0.1:{}", proxy.port))
                     .unwrap(),
@@ -2479,7 +2485,7 @@ mod tests {
                 false,
             ),
             ("GET", None, Some("cross-site"), "no-cors", "image", false),
-            ("GET", None, Some("cross-site"), "navigate", "iframe", false),
+            ("GET", None, Some("cross-site"), "no-cors", "script", false),
             (
                 "POST",
                 Some(evil),
@@ -2584,19 +2590,7 @@ mod tests {
         site.headers = vec![("location", "https://www.app.test/next")];
         let seen = site.seen.clone();
         let (proxy, _dir) = serve_at("https://app.test", site).await;
-        let client = http_client()
-            .redirect(reqwest::redirect::Policy::none())
-            .proxy(
-                reqwest::Proxy::https(format!("http://ssoxy:s3cret@127.0.0.1:{}", proxy.port))
-                    .unwrap(),
-            )
-            .add_root_certificate(
-                reqwest::Certificate::from_pem(proxy.ca_pem.as_deref().unwrap().as_bytes())
-                    .unwrap(),
-            )
-            .build()
-            .unwrap();
-        let resp = within(client.get("https://app.test/x").send())
+        let resp = within(tunneled(&proxy).get("https://app.test/x").send())
             .await
             .unwrap();
         assert_eq!(resp.status(), 302);
@@ -2605,6 +2599,99 @@ mod tests {
             "https://www.app.test/next"
         );
         assert_eq!(seen.sent.load(SeqCst), 1);
+        assert_eq!(seen.logins.load(SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn through_a_tunnel_a_redirect_to_the_login_host_is_an_expired_session() {
+        let mut site = Fake::new(302);
+        site.headers = vec![("location", "https://login.test/signin?back=app")];
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_with(
+            "https://app.test",
+            site,
+            &["--login-url", "https://login.test/signin"],
+        )
+        .await;
+        let resp = within(tunneled(&proxy).get("https://app.test/x").send())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 401);
+        logins_reach(&seen, 1).await;
+    }
+
+    #[tokio::test]
+    async fn through_a_tunnel_only_the_user_opening_the_site_opens_the_login_page() {
+        let site = Fake::new(401);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let client = tunneled(&proxy);
+        let get = |fetch_site: &'static str| {
+            client
+                .get("https://app.test/data")
+                .header("sec-fetch-site", fetch_site)
+                .header("sec-fetch-mode", "cors")
+                .header("sec-fetch-dest", "empty")
+                .send()
+        };
+        // The site's own page may sit in another site's frame: quiet, as a sibling's is.
+        for fetch_site in ["same-origin", "same-site"] {
+            let resp = within(get(fetch_site)).await.unwrap();
+            assert_eq!(resp.status(), 401, "{fetch_site}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(seen.logins.load(SeqCst), 0);
+        assert_eq!(seen.refreshes.load(SeqCst), 0);
+        let resp = within(get("none")).await.unwrap();
+        assert_eq!(resp.status(), 401);
+        logins_reach(&seen, 1).await;
+    }
+
+    #[tokio::test]
+    async fn the_site_never_loads_in_another_site_s_frame() {
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let client = tunneled(&proxy);
+        let load = |fetch_site: &'static str, dest: &'static str| {
+            client
+                .get("https://app.test/page")
+                .header("sec-fetch-site", fetch_site)
+                .header("sec-fetch-mode", "navigate")
+                .header("sec-fetch-dest", dest)
+                .send()
+        };
+        for dest in ["iframe", "frame", "embed", "object"] {
+            let resp = within(load("cross-site", dest)).await.unwrap();
+            assert_eq!(resp.status(), 403, "{dest}");
+            assert!(within(resp.text()).await.unwrap().contains("frame"));
+        }
+        assert_eq!(seen.sent.load(SeqCst), 0);
+        // A sibling subdomain's frame is held to the same-site rule: a read gets the session.
+        let resp = within(load("same-site", "iframe")).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(seen.sent.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_request_for_storage_access_counts_as_cross_site() {
+        let site = Fake::new(401);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = within(
+            tunneled(&proxy)
+                .get("https://app.test/data")
+                .header("sec-fetch-site", "same-origin")
+                .header("sec-fetch-storage-access", "active")
+                .send(),
+        )
+        .await
+        .unwrap();
+        // Without the session, to app.test, which doesn't resolve.
+        assert_eq!(resp.status(), 502);
+        assert_eq!(seen.sent.load(SeqCst), 0);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(seen.logins.load(SeqCst), 0);
     }
 
     #[tokio::test]
@@ -2720,6 +2807,33 @@ mod tests {
         assert!(!path.exists());
         let err = CaFile::write(None).err().unwrap().to_string();
         assert!(err.contains("https://"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_ca_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = CaFile::write(Some("PEM")).unwrap();
+        let mode = std::fs::metadata(file.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[tokio::test]
+    async fn http_to_a_name_that_doesn_t_resolve_goes_nowhere() {
+        let site = Fake::new(200);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = within(
+            through(&proxy, "s3cret")
+                .get("http://nothing.invalid/x")
+                .send(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 502);
+        let body = within(resp.text()).await.unwrap();
+        assert!(body.contains("doesn't resolve"), "{body}");
+        assert_eq!(seen.sent.load(SeqCst), 0);
     }
 
     #[test]

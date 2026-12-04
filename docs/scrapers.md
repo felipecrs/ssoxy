@@ -8,12 +8,16 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
   ssoxy untouched, with its real certificate, and so does `http://` to any host: with
   `https://shop.example.org` as the site, `https://cdn.example.org`,
   `https://lista.shop.example.org` and `http://shop.example.org` get no session.
-- In a browser, another site's page never gets the session: not its fetches, frames or forms, and
-  not a link that opens the site. Give the browser `bypass: "ssoxy.invalid"`, as the recipes do,
+- In a browser, another site's page never gets the session: not its fetches or forms, and not a
+  link that opens the site. A frame of the site inside another site gets `403`. Only a page you
+  open yourself, or a command, makes ssoxy open the login page when the session expires. Give the browser `bypass: "ssoxy.invalid"`, as the recipes do,
   so no page can reach ssoxy's own `http://` name. See
   [SECURITY.md](../SECURITY.md#https-through-the-proxy).
 - ssoxy passes nothing on to a loopback or private address. Put an internal host the command needs
-  in `NO_PROXY`.
+  in `NO_PROXY`. ssoxy dials other hosts' `CONNECT` directly, past a company proxy
+  ([company machines](company-machines.md#proxies-and-tls-inspection)): where only that proxy
+  reaches the internet, they fail with `502`.
+- WebSockets get `501`, through the tunnel as at `{url}`.
 - ssoxy drops the CA's key once it has signed the site's certificate. A name constraint limits the
   CA to the site's host and its subdomains, so a client that trusts `{ca}` as a root still checks
   every other site's certificate as usual. Chromium's SPKI flag, below, is looser: keep `{ca}` to
@@ -35,8 +39,8 @@ ssoxy-cookies run https://shop.example.org --browser brave --env 'HTTPS_PROXY={p
 ```
 
 `--ssl-revoke-best-effort` is for Windows' own curl, which checks revocation and can't for a CA made
-for the run. Other builds ignore it. On Windows, `--cacert` replaces the system's roots, so a curl
-that needs other HTTPS hosts too reaches them in a second run without it.
+for the run. Other builds ignore it. `--cacert` replaces curl's default roots in every build, so a
+curl that needs other HTTPS hosts too reaches them in a second run without it.
 
 ## Node.js
 
@@ -191,7 +195,13 @@ Run a browser actor only in a container with its own network namespace, never wi
 Scraper (in the same repository) and [RAG Web Browser](https://github.com/apify/actor-rag-web-browser)
 take the proxy from their input's `proxyConfiguration`, which Crawlee serves again on a local port
 with no password, as above: inside the container, only the actor can reach it. They also need the
-Chromium flag above or, in that container, Firefox's store from the table above. Playwright
+Chromium flag above or, in that container, Firefox's store from the table above.
+
+Their input takes no Chromium arguments, so they can't leave `ssoxy.invalid` out of the proxy. A
+page such an actor opens on any `http://` site can then send a blind `GET` to
+`http://ssoxy.invalid/<path>`, which reaches the site with your session: the page can't read the
+answer, but a `GET` that changes something still runs. Run them only on sites whose `GET`s change
+nothing, or accept that risk ([SECURITY.md](../SECURITY.md#https-through-the-proxy)). Playwright
 Scraper and RAG Web Browser ran in Docker through an earlier prototype (ADR 0018). RAG Web Browser's
 search mode needs Apify Proxy's paid `GOOGLE_SERP` group, so only its URL mode works locally.
 

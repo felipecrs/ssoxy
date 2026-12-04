@@ -4,13 +4,14 @@
 //! docs/adr/0018-open-source-actors.md.
 //!
 //! The CA's key is made at start and dropped once it has signed the site's certificate, so nothing
-//! can sign with it again; its certificate, `{ca}`, is public. A name constraint limits it to the
-//! site's host (and, as RFC 5280 has it, that host's subdomains).
+//! can sign with it again. Its certificate, `{ca}`, is not secret, but stays private: Chromium's
+//! SPKI flag trusts any chain that holds it. A name constraint limits the CA to the site's host
+//! (and, as RFC 5280 has it, that host's subdomains).
 use super::{Json, State, answer, carries, challenge};
 use crate::upstream::{RespBody, Upstream};
 use anyhow::{Context, Result};
 use hyper::{
-    Request, Response, StatusCode, body::Incoming, header, http::uri::Authority,
+    Method, Request, Response, StatusCode, body::Incoming, header, http::uri::Authority,
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -186,16 +187,38 @@ fn certify(
 }
 
 /// What a request's browser says of where it comes from (Fetch Metadata), lowercased: `None` from
-/// a command, which sends no `Sec-Fetch-Site`.
+/// a command, which sends no `Sec-Fetch-Site`. One that asks for the Storage Access API's
+/// cookies (`Sec-Fetch-Storage-Access`, Chromium) is a frame inside another site: cross-site.
 fn fetch_site(req: &Request<Incoming>) -> Option<String> {
+    if req.headers().contains_key("sec-fetch-storage-access") {
+        return Some("cross-site".into());
+    }
     let site = req.headers().get("sec-fetch-site")?.to_str().ok()?;
     Some(site.to_ascii_lowercase())
 }
 
-/// Whether a browser sent `req` from a page that isn't the site's own: such a request may get the
-/// session ([`signed_in`]), but never opens, notifies or asks anything when it finds it expired.
-pub(super) fn from_elsewhere(req: &Request<Incoming>) -> bool {
-    fetch_site(req).is_some_and(|s| s != "none" && s != "same-origin")
+/// Whether `req` finds an expired session quietly, never opening, notifying or re-reading
+/// anything: any browser request but one the user made by opening the site themselves
+/// (`Sec-Fetch-Site: none`). The site's own page may sit in another site's frame, where that site
+/// drives it.
+pub(super) fn quiet(req: &Request<Incoming>) -> bool {
+    fetch_site(req).is_some_and(|s| s != "none")
+}
+
+/// Whether `req` loads the site into another site's frame (`iframe`, `frame`, `embed` or
+/// `object`), which ssoxy refuses: the page's own requests there would be `same-origin`, and get
+/// the session.
+pub(super) fn framed_elsewhere(req: &Request<Incoming>) -> bool {
+    let dest = req
+        .headers()
+        .get("sec-fetch-dest")
+        .and_then(|v| v.to_str().ok());
+    fetch_site(req).as_deref() == Some("cross-site")
+        && dest.is_some_and(|d| {
+            ["iframe", "frame", "embed", "object"]
+                .iter()
+                .any(|f| d.eq_ignore_ascii_case(f))
+        })
 }
 
 /// Whether a request through the tunnel gets the session, from where its browser says it comes
@@ -212,7 +235,7 @@ pub(super) fn signed_in(req: &Request<Incoming>, site_origin: &str) -> bool {
             .and_then(|v| v.to_str().ok())
             .is_none_or(|o| o.eq_ignore_ascii_case(site_origin)),
         Some("none" | "same-origin") => true,
-        Some("same-site") => req.method().is_safe(),
+        Some("same-site") => matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS),
         Some(_) => false,
     }
 }
@@ -323,8 +346,8 @@ pub(super) async fn pass(
         Some(a) if a.is_empty() => return failed("its name doesn't resolve".into()),
         Some(a) => a,
     };
-    // shortcut: connects straight to the host, past any proxy ssoxy's own requests use; go through
-    // that proxy too if a company network needs it.
+    // shortcut: connects straight to the host, past any proxy ssoxy's own requests use (see
+    // docs/company-machines.md); go through that proxy too once a company network needs it.
     let mut there =
         match tokio::time::timeout(WAIT, tokio::net::TcpStream::connect(&addrs[..])).await {
             Ok(Ok(there)) => there,

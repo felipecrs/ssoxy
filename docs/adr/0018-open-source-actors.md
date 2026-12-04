@@ -8,7 +8,7 @@ Agents reach for Apify's store to search Mercado Livre, Google or AliExpress, wi
 [karamelo/mercadolivre-scraper-brasil-portugues](https://apify.com/karamelo/mercadolivre-scraper-brasil-portugues).
 Each run costs money and runs on Apify's machines without the user's session, and a site that wants
 a signed-in browser sends it to a sign-in page: Mercado Livre sends a browser without a session to
-`/gz/account-verification` (ADR 0017, and again below). The question: can ssoxy run those actors on
+`/gz/account-verification` ([#89](https://github.com/felipecrs/ssoxy/pull/89), and again below). The question: can ssoxy run those actors on
 the user's machine with the user's session, or give any scraper that session?
 
 ### Which store actors are open source
@@ -84,8 +84,8 @@ Fetched signed out with a browser's `User-Agent`:
 | Magalu, Casas Bahia | 403 |
 
 So generic extraction (embedded state, JSON-LD, the JSON the page's own scripts fetch) works once a
-real browser with the session has the page. That is ssoxy-webtools' ground (ADR 0017), and is
-proposed there separately.
+real browser with the session has the page. That is ssoxy-webtools' ground
+([#89](https://github.com/felipecrs/ssoxy/pull/89)), and is proposed there separately.
 
 ## Decision
 
