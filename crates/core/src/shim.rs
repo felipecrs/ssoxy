@@ -13,9 +13,9 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Set for the child of a shim's `run`, to its name. The shim started again under it runs the real
-/// program, since the run's environment is already in place.
-const GUARD: &str = "SSOXY_SHIM";
+/// Set for the child of a shim's `run`, to its name, and of a `run` of its site. The shim started
+/// again under it runs the real program, since the run's environment is already in place.
+pub(crate) const GUARD: &str = "SSOXY_SHIM";
 
 /// Set to anything but `0` to run the real program without ssoxy: for another server, your own
 /// token, or a command that must not see ssoxy's URL, such as `teamcity auth login`.
@@ -29,8 +29,8 @@ const HANDED: &str = "SSOXY_SHIM_NAME";
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
     /// Make NAME a shim: a command in the shim directory that runs the real NAME through ssoxy, for
-    /// the site NAME in the config file. Given a URL and `run`'s options after NAME, save them as
-    /// that site first. With `SSOXY_SHIM_BYPASS=1` the shim runs the real NAME alone.
+    /// the site NAME in the config file. Given a URL and `run`'s options after NAME, save the ones
+    /// typed as a new site NAME first. With `SSOXY_SHIM_BYPASS=1` the shim runs the real NAME alone.
     Add(AddArgs),
     /// List the shims the config file asks for, with what stops any of them from working.
     List,
@@ -119,7 +119,7 @@ pub(crate) fn same_name(a: &str, b: &str) -> bool {
 /// renamed to something that is no shim carries on as itself. A shim that runs another program
 /// instead (the real one when bypassed, or a newer ssoxy) exits with its code. Also the config file,
 /// when it was read here, so that it is read once.
-pub(crate) fn argv(own: &str, paths: &Paths) -> Result<(Vec<OsString>, Option<Config>)> {
+pub(crate) fn argv(own: &str) -> Result<(Vec<OsString>, Option<Config>)> {
     let args: Vec<OsString> = std::env::args_os().collect();
     let handed = std::env::var_os(HANDED);
     if handed.is_some() {
@@ -134,8 +134,22 @@ pub(crate) fn argv(own: &str, paths: &Paths) -> Result<(Vec<OsString>, Option<Co
     if same_name(&name, own) {
         return Ok((args, None));
     }
+    let paths = Paths::get()?;
+    // A hard link or copy that an upgrade left behind on Windows: the build it came from takes the
+    // call as typed, before this one reads a config file that build may read differently, and
+    // makes the run line, whose hidden options may have changed since.
+    let exe = std::env::current_exe().context("finding the ssoxy executable")?;
+    let binaries = load_binaries(&paths).unwrap_or_default();
+    if let Some(source) = binaries.get(own)
+        && shim_file(&paths, &name).symlink_metadata().is_ok()
+        && older(&exe, source)
+    {
+        let mut cmd = Command::new(source);
+        cmd.args(&args[1..]).env(HANDED, name);
+        match run_instead(cmd)? {}
+    }
     let config = Config::load(&paths.config)?;
-    let run = shim_argv(&name, own, &args, paths, &config)?;
+    let run = shim_argv(&name, own, &args, &paths, &config, &binaries)?;
     Ok((run.unwrap_or(args), Some(config)))
 }
 
@@ -145,6 +159,7 @@ fn shim_argv(
     args: &[OsString],
     paths: &Paths,
     config: &Config,
+    binaries: &Binaries,
 ) -> Result<Option<Vec<OsString>>> {
     let Some((key, site)) = config.site(name).filter(|(_, s)| s.shim) else {
         let shim = shim_file(paths, name);
@@ -158,19 +173,7 @@ fn shim_argv(
         }
         return Ok(None);
     };
-    // A hard link or copy that an upgrade left behind on Windows: the build it came from takes the
-    // call as typed and makes the run line, whose hidden options may have changed since.
-    let exe = std::env::current_exe().context("finding the ssoxy executable")?;
-    let source = config
-        .binary(site)
-        .and_then(|b| load_binaries(paths).ok()?.remove(&b));
-    if let Some(source) = &source
-        && older(&exe, source)
-    {
-        let mut cmd = Command::new(source);
-        cmd.args(&args[1..]).env(HANDED, name);
-        match run_instead(cmd)? {}
-    }
+    let source = config.binary(site).and_then(|b| binaries.get(&b));
     let guard = std::env::var_os(GUARD).unwrap_or_default();
     let guard = guard.to_string_lossy();
     // A program the shim ran directly carries `!<name>`: met again, it was another copy of the shim.
@@ -187,7 +190,7 @@ fn shim_argv(
     let command = site.command(key);
     let shim = shim_file(paths, key);
     // Not `exe`: a copy of the shim past the shim directory must be found, to be caught below.
-    let selves: Vec<&Path> = [Some(shim.as_path()), source.as_deref()]
+    let selves: Vec<&Path> = [Some(shim.as_path()), source.map(PathBuf::as_path)]
         .into_iter()
         .flatten()
         .collect();
@@ -438,11 +441,6 @@ fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> R
     let config = settings::update(
         &paths.config,
         |top| {
-            // A site that names no method gets this binary's, unless the file's default is it.
-            let default = top.get("method").and_then(|p| p.to_serde_value());
-            let method = method_of(own).filter(|m| {
-                default.as_ref() != Some(&serde_json::to_value(settings::Choice(*m)).unwrap())
-            });
             let sites = top.object_value_or_set("sites");
             let names = sites
                 .properties()
@@ -451,15 +449,22 @@ fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> R
             let mut names: Vec<String> = names.collect();
             match given {
                 Some(mut site) => {
-                    // One file on a filesystem that ignores case, such as Windows' and macOS's.
-                    if let Some(other) = names
-                        .iter()
-                        .find(|n| **n != name && n.eq_ignore_ascii_case(&name))
-                    {
-                        bail!("a site named {other} exists: use that name, or remove it first");
+                    // Any case: one shim file on a filesystem that ignores it, such as Windows'.
+                    if let Some(other) = names.iter().find(|n| n.eq_ignore_ascii_case(&name)) {
+                        bail!(
+                            "a site named {other} exists: `{own} shim add {other}` makes it a shim \
+                             as it is; to change it, edit it in {}",
+                            paths.config.display()
+                        );
                     }
                     site.shim = true;
-                    site.method = site.method.or(method.map(settings::Choice));
+                    // A site that names no method gets this binary's, unless the file's default
+                    // is it.
+                    let default = top.get("method").and_then(|p| p.to_serde_value());
+                    let method = method_of(own)
+                        .map(settings::Choice)
+                        .filter(|m| default.as_ref() != Some(&serde_json::to_value(m).unwrap()));
+                    site.method = site.method.or(method);
                     settings::set(&sites, &name, &serde_json::to_value(&site)?);
                 }
                 None => {
@@ -472,10 +477,6 @@ fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> R
                             paths.config.display()
                         );
                     };
-                    let unnamed = site.get("method").is_none();
-                    if let Some(m) = method.filter(|_| unnamed) {
-                        settings::set(&site, "method", &serde_json::to_value(settings::Choice(m))?);
-                    }
                     settings::set(&site, "shim", &Value::Bool(true));
                 }
             }
@@ -513,7 +514,16 @@ fn site_of(own: &str, name: &str, run: Vec<String>, cli: fn() -> clap::Command) 
     if !command {
         argv.extend(["--".into(), name.into()]);
     }
+    // Nothing is required here: the file's defaults may give it, and `check` reads the whole line.
+    let lax = |run: clap::Command| {
+        let groups: Vec<_> = run.get_groups().map(|g| g.get_id().clone()).collect();
+        let run = run.mut_args(|a| a.required(false));
+        groups
+            .iter()
+            .fold(run, |r, g| r.mut_group(g, |g| g.required(false)))
+    };
     let matches = cli()
+        .mut_subcommand("run", lax)
         .try_get_matches_from(&argv)
         .map_err(|e| match e.kind() {
             clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion => {
@@ -540,8 +550,12 @@ fn check(
     key: &str,
     site: &Site,
 ) -> Result<()> {
-    if let Some(binary) = config.binary(site).filter(|b| b != own) {
-        bail!("{key} is a site for {binary}: run `{binary} shim add {key}`");
+    match config.binary(site) {
+        Some(binary) if binary != own => {
+            bail!("{key} is a site for {binary}: run `{binary} shim add {key}`")
+        }
+        Some(_) => {}
+        None => bail!("{key}: {NO_METHOD}"),
     }
     let program = site.command(key).swap_remove(0);
     let line: Vec<OsString> = [own, "run", key, "--", &program].map(Into::into).into();
@@ -674,6 +688,7 @@ fn orphans(paths: &Paths, config: &Config) -> Vec<PathBuf> {
 
 fn list(paths: &Paths, own: &str) -> Result<u8> {
     let config = Config::load(&paths.config)?;
+    config.warn();
     let binaries = load_binaries(paths)?;
     let orphans = orphans(paths, &config);
     if shims(&config).next().is_none() && orphans.is_empty() {
@@ -703,11 +718,12 @@ fn list(paths: &Paths, own: &str) -> Result<u8> {
             println!("  ! {problem}");
         }
     }
+    let fix = match config.found {
+        true => format!("`{own} shim sync` removes it"),
+        false => format!("there is no {}", paths.config.display()),
+    };
     for orphan in &orphans {
-        println!(
-            "! {} is a shim no site asks for: `{own} shim sync` removes it",
-            orphan.display()
-        );
+        println!("! {} is a shim no site asks for: {fix}", orphan.display());
     }
     if !on_path(&shim_dir) {
         println!(
@@ -802,6 +818,7 @@ fn path_hint(dir: &Path) -> String {
 fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
     let _lock = paths.lock()?;
     let config = Config::load(&paths.config)?;
+    config.warn();
     let mut binaries = load_binaries(paths)?;
     let exe = stable_exe(&std::env::current_exe().context("finding the ssoxy executable")?);
     binaries.insert(own.to_owned(), exe);
@@ -825,7 +842,17 @@ fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
             failed = true;
         }
     }
-    for orphan in orphans(paths, &config) {
+    // No file, say a typo in SSOXY_CONFIG: it asks for nothing, but it doesn't take every shim away.
+    let orphans = orphans(paths, &config);
+    if !config.found && !orphans.is_empty() {
+        eprintln!(
+            "ssoxy: no {}, so the shims in {} stay: create it, or remove them by hand",
+            paths.config.display(),
+            shims_dir(paths).display()
+        );
+        return Ok(1);
+    }
+    for orphan in orphans {
         match std::fs::remove_file(&orphan) {
             Ok(()) => eprintln!(
                 "ssoxy: removed {}: no site in {} asks for it",
@@ -917,7 +944,13 @@ mod tests {
         fn cli() -> clap::Command {
             #[derive(clap::Parser)]
             enum Cli {
-                Run(crate::config::RunArgs),
+                Run {
+                    #[command(flatten)]
+                    run: crate::config::RunArgs,
+                    /// Required, as ssoxy-cookies' is.
+                    #[arg(long, value_enum)]
+                    browser: crate::config::Browser,
+                },
             }
             <Cli as clap::CommandFactory>::command()
         }
@@ -930,7 +963,9 @@ mod tests {
             "--",
             "teamcity",
         ]);
+        // No `--browser`: the file's may do. `check` reads the whole line.
         let site = site_of("ssoxy-cookies", "teamcity", run, cli).unwrap();
+        assert!(site.browser.is_none());
         assert_eq!(site.url, "https://tc.test");
         assert_eq!(site.env["T"], "{token}");
         assert_eq!(site.command, strings(&["mise", "x", "--", "teamcity"]));

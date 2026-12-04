@@ -148,7 +148,8 @@ before anything reaches the site.
   you typed them and often sits in a dotfiles repository, so keep secrets out of it: the command
   still reads its own from your environment or its config. ssoxy writes the file only when `shim
   add` or `shim remove` changes it, and writes through a link to the file it points to; on Linux
-  and macOS it refuses a link that another user owns. A site's `command` must name its program by
+  and macOS it follows only links that you or root own, at every step of the path, and doesn't
+  write a file another user owns, as under `sudo`. A site's `command` must name its program by
   a name on `PATH`, a full path or a path under `~/`: a relative path such as `bin/tool` is refused,
   since a shim called in a checkout would hand the token to that checkout's `bin/tool`. You put
   the shim directory ahead of the real program on `PATH`, and a shim left behind by an upgrade
@@ -418,7 +419,7 @@ packslip verify packslip.ssoxy-cookies.sigstore.json \
 Then check that its `ok:` line names `github.com/felipecrs/ssoxy/ssoxy-cookies` and the version you
 meant: one repository signs every method, so the signature alone does not tell them apart.
 
-Each archive on GitHub also carries a build-provenance attestation: a Sigstore keyless record,
+Each method's archive on GitHub also carries a build-provenance attestation: a Sigstore keyless record,
 signed through GitHub's OIDC identity with no private key to guard, that ties the exact archive to
 the workflow run and the commit that built it. Verify a download before you trust it:
 

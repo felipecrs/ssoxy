@@ -70,6 +70,10 @@ is the only value that holds a path, and usually it holds none.
 3. `$XDG_CONFIG_HOME/ssoxy/config.jsonc` when `XDG_CONFIG_HOME` is absolute;
 4. `~/.config/ssoxy/config.jsonc`, on Linux, macOS and Windows alike.
 
+`SSOXY_CONFIG` and `SSOXY_HOME` must be full paths: a relative one would name another file in each
+directory a shim runs from, so ssoxy refuses it. ssoxy looks for the file only when a command reads
+it, so `--help`, `--version` and a `run` with a URL work for a user with no home directory.
+
 A dotfiles repository links one file to one path on every machine, as with mise and starship. On
 Windows a symbolic link needs Developer Mode or an administrator. Even with Developer Mode on,
 Windows PowerShell 5.1's `New-Item -ItemType SymbolicLink` still fails with "Administrator privilege
@@ -136,7 +140,8 @@ a shim here, so a shim of `ssoxy-extension` that `ssoxy-cookies shim sync` makes
 - The top level holds only what makes sense for every site: `method`, `browser`, `ask`, `notify`,
   `quiet`.
 - `method` says which binary runs the site. Another binary refuses it, so `ssoxy-cookies run
-  atlassian` says to use `ssoxy-extension` instead of reading the wrong store.
+  atlassian` says to use `ssoxy-extension` instead of reading the wrong store, and `ssoxy-cookies
+  shim add atlassian` says to run `ssoxy-extension shim add atlassian`.
 - `env` values take `--env`'s placeholders, `{token}`, `{url}` and `{proxy}` (ADR 0013), and hold
   no secret. The command's own token stays where ADR 0013's recipes put it, in the tool's config or
   the MCP host's `env` block, which the command inherits through ssoxy; the file is meant for a
@@ -149,7 +154,11 @@ a shim here, so a shim of `ssoxy-extension` that `ssoxy-cookies shim sync` makes
   Another relative path, such as `bin/tool`, is refused: a shim runs in whatever directory the user
   is in, so it would start a different program in each, and a checkout's own `bin/tool` would get
   the token. `shim add` saves a program under the home directory as `~/...`.
-- `"shim": true` declares the shim, named after the site (below).
+- `"shim": true` declares the shim, named after the site (below). `run <site>` of such a site sets
+  `SSOXY_SHIM=<site>` for its command, as the shim's own run does, so a `command` that finds the
+  shim on `PATH` runs the real program instead of a second ssoxy.
+- The hidden test hooks `--seed-cookie` and `--no-open` are no keys: tests give them on the command
+  line, or for a shim's run as `SSOXY_SEED_COOKIE` and `SSOXY_NO_OPEN`.
 
 ### Shims are declared, and `shim sync` makes them
 
@@ -157,12 +166,19 @@ How a shim runs stays as ADR 0012 says. Where it is declared changes:
 
 - A shim is a site with `"shim": true`. The shim file's name is the site's name, and its `run` is
   the site.
-- `shim add <name>` sets `"shim": true` on an existing site. `shim add <name> <url> [run options]
-  [-- <command>...]` writes the site from `run`'s options, as before, and the method binary that ran
-  it as the site's `method`, unless the file's top-level `method` already names that binary.
+- `shim add <name>` sets `"shim": true` on an existing site and changes nothing else in it. It
+  refuses a site that another binary runs, by its own `method` or the file's, and says to run that
+  binary's `shim add`; it refuses a site with no `method` anywhere too.
+- `shim add <name> <url> [run options] [-- <command>...]` writes a new site from the options typed,
+  never a default: a `browser` at the top of the file stays there, and the binary's parser checks the
+  site's whole `run` line with the defaults in it. It writes the method binary that ran it as the
+  site's `method`, unless the file's top-level `method` already names that binary. It refuses a
+  site the file has already, in any letter case: `shim add <name>` makes that one a shim, and an
+  edit changes it.
 - `shim remove <name>` removes `"shim"` and the shim file; the site stays.
 - `shim sync` makes the shim of every site that asks for one, removes shim files that no site asks
-  for, and records this binary in `binaries.json`. On a new machine, after linking the dotfiles and
+  for, and records this binary in `binaries.json`. When it read no file, say because `SSOXY_CONFIG`
+  has a typo, it removes nothing. On a new machine, after linking the dotfiles and
   installing the binaries, `<binary> shim sync` once per method binary in use makes every shim.
 - `shim list` shows each declared shim and what stops it from working, including a missing shim
   file ("run `ssoxy-extension shim sync`") and a shim file no site asks for.
@@ -178,7 +194,10 @@ reads it, and:
   and newline (CRLF stays CRLF), a new site's keys go `url` first and the rest by name, and a
   removed member takes the comment lines directly above it, never a comment that ends the line
   before it, such as `"browser": "chrome" // work laptop` or `{ // note`. A UTF-8 byte order mark
-  stays, and an empty or comment-only file takes an edit like any other;
+  stays, and an empty or comment-only file takes an edit like any other. New members go in one
+  order in every binary, `url` first and then by name, whatever order serde_json keeps. One layout
+  change remains: `jsonc-parser` puts each member of an object written on one line, such as
+  `"env": {"A": "1"}`, on its own line when it adds a member to it;
 - writes nothing when the edit changes nothing;
 - never writes a default: a site holds only the keys `shim add` was given;
 - checks the result before writing it: the edited text must parse as a config, and the shim's
@@ -186,12 +205,18 @@ reads it, and:
 - writes a new temporary file next to the target (created only if no file of that name exists, so
   a file or link someone put there can't receive the text), with the target's permissions from the
   moment it is created, flushes it to disk and renames it into place, so a reader or a crash never
-  leaves half a file;
-- follows a symbolic link, through a chain of them, and writes the file it ends at, so the link into
-  the dotfiles repository stays a link. On Unix it follows only a link the user owns, as MCPProxy
-  does, since whoever owns the link chooses which file ssoxy writes; where MCPProxy replaces another
-  user's link with a regular file, ssoxy refuses and says so. Windows has no such check yet
-  (`shortcut:` in the code);
+  leaves half a file. A crash between the two leaves the temporary file, `.config.jsonc.<pid>.<n>.tmp`,
+  which a dotfiles repository then shows as untracked;
+- follows every symbolic link along the path, the directories' as well as the file's (dotfiles link
+  `~/.config/ssoxy` as often as the file), and writes the file the path ends at, so the link into
+  the dotfiles repository stays a link. On Unix it follows only links that the user or root owns,
+  as MCPProxy does for the file, since whoever owns a link chooses which file ssoxy writes; where
+  MCPProxy replaces another user's link with a regular file, ssoxy refuses and says so. It also
+  refuses to write a file another user owns, as under `sudo`, where the rename would hand the
+  user's file to root. Windows has no owner check yet (`shortcut:` in the code);
+- stops at a link to nothing, `<link> links to <target>, which doesn't exist`, when it reads the file
+  as well as when it writes it: a dotfiles checkout that isn't there yet is not an empty config, and
+  no directory is made through the link;
 - holds `config.lock`, in the machine's directory rather than beside a file that may be in a
   repository, while it changes the file or the shims.
 
@@ -201,8 +226,8 @@ A new file names the schema and holds only what the command wrote.
 
 The file is checked when a command reads it, once per call.
 
-A key ssoxy doesn't know is skipped, with a warning on stderr that names the file and where the key
-is: ``ssoxy: /home/me/.config/ssoxy/config.jsonc: unknown key `sites.a.browsr` on line 3 column 36,
+A key ssoxy doesn't know is skipped, with a warning on stderr, unless the run is quiet as shims are
+by default, that names the file and where the key is: ``ssoxy: /home/me/.config/ssoxy/config.jsonc: unknown key `sites.a.browsr` on line 3 column 36,
 skipped: a typo, or a key from a newer ssoxy``. Dotfiles share one file between machines that
 update ssoxy at different times, so a key that a newer version adds must not stop an older one.
 [starship](https://github.com/starship/starship/blob/master/src/config.rs) logs "Unknown key" and
@@ -213,18 +238,28 @@ The schema still has `additionalProperties: false`, so an editor marks the typo 
 [serde_ignored](https://docs.rs/serde_ignored) names the skipped keys, as it does for Cargo, and
 the position comes from the file's syntax tree.
 
-Anything else wrong stops the command with exit code 70, the file's path and the value's position:
+Anything else wrong stops the command with exit code 70 and the file's path, and these errors also
+give the line and column:
 
 - values: a browser, method, `ask`, `notify` or `devtools` value is the flag's own value, and a wrong
   one lists them (``unknown value `brve`, expected one of chrome, edge, brave, chromium, vivaldi,
   firefox on line 4 column 14``); `url` must be an `http` or `https` URL and `login-url` and
-  `capture-url` URLs; a `command`'s program follows the rules above; and a site's name must be a
-  command's name. These are checked while the parser reads the string, which is what gives them
-  their position;
+  `capture-url` URLs; a `command`'s program follows the rules above; and an `env` name must be one
+  `--env` can set, not empty and without `=` (jsonc-parser places that error at the `env` object,
+  not the name). These are checked while the parser reads the string,
+  which is what gives them their position. A value of the wrong type, such as a string for `port`,
+  gets serde's message at its position too;
+- a site's name must be a command's name, not starting with `.`, `-` or `ssoxy`; the error points
+  at the name;
 - a value the subcommand refuses: `"browser": "firefox"` at the top of the file suits
   `ssoxy-cookies`, but `ssoxy-devtools run <site>` stops and says the site gets it from the top of
-  the file and should have a `browser` of its own;
+  the file, where, and that the site should have a `browser` of its own;
 - syntax: JSONC as VS Code takes it, comments and trailing commas and nothing looser.
+
+Errors that come from the whole `run` line, not one value, name the file but no line: a site another
+binary runs, and `shim add`'s check of the line with its binary's parser, such as a missing
+`--browser`. `shim add` and `shim remove` read the file as it is before they change it, so an error
+or warning there names the file and its own lines, never the edit.
 
 Only `run`, `mcp` and `cookies`, the `shim` commands and the shims read the file, so a broken file
 leaves the top-level `--help`, `--version` and the extension's native host working, but not
@@ -290,7 +325,11 @@ $tmp = Join-Path $PSScriptRoot "measure-ab-$PID"
 $env:SSOXY_STATE_DIR = Join-Path $tmp 'state'
 New-Item -ItemType Directory -Force $env:SSOXY_STATE_DIR | Out-Null
 $site = 'https://ssoxy-measure.invalid'
-$opts = @($site, '--browser', 'brave', '--env', 'T={token}', '--seed-cookie', 'a=b', '--no-open', '--env', 'U={url}')
+$opts = @($site, '--browser', 'brave', '--env', 'T={token}', '--env', 'U={url}')
+# Test hooks: typed on a `run`; a site of the new build has no key for them, so its shim's run gets
+# them from the environment.
+$hooks = @('--seed-cookie', 'a=b', '--no-open')
+$env:SSOXY_SEED_COOKIE = 'a=b'; $env:SSOXY_NO_OPEN = '1'
 $cmd = (Get-Command cmd.exe).Source
 $builds = [ordered]@{ before = $Before; after = $After }
 $cases = [ordered]@{}
@@ -300,10 +339,11 @@ foreach ($b in $builds.Keys) {
   New-Item -ItemType Directory -Force $bin | Out-Null
   Copy-Item $builds[$b] (Join-Path $bin 'ssoxy-cookies.exe')
   $env:SSOXY_HOME = $home_
-  & (Join-Path $bin 'ssoxy-cookies.exe') shim add "my$b" @opts -- $cmd /d /c exit 0 2>&1 | Out-Null
+  $add = if ($b -eq 'before') { $opts + $hooks } else { $opts }
+  & (Join-Path $bin 'ssoxy-cookies.exe') shim add "my$b" @add -- $cmd /d /c exit 0 2>&1 | Out-Null
   $exe = Join-Path $bin 'ssoxy-cookies.exe'
   $shim = Join-Path $home_ "shims\my$b.exe"
-  $cases["$b run"] = @{ home = $home_; block = { param($e) & $e run @opts -- $cmd /d /c exit 0 2>$null }.GetNewClosure(); arg = $exe }
+  $cases["$b run"] = @{ home = $home_; block = { param($e) & $e run @opts @hooks -- $cmd /d /c exit 0 2>$null }.GetNewClosure(); arg = $exe }
   $cases["$b shim"] = @{ home = $home_; block = { param($e) & $e 2>$null }; arg = $shim }
 }
 $ms = @{}
@@ -344,17 +384,19 @@ unset SSOXY_CONFIG XDG_CONFIG_HOME
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 export SSOXY_STATE_DIR=$tmp/state
 site=https://ssoxy-measure.invalid
-opts=("$site" --browser chromium --env 'T={token}' --seed-cookie a=b --no-open --env 'U={url}')
-for b in before after; do
-  bin=$BEFORE; [ $b = after ] && bin=$AFTER
-  SSOXY_HOME=$tmp/$b "$bin" shim add "my$b" "${opts[@]}" -- true 2>/dev/null || { echo "shim add failed ($b)"; exit 1; }
-done
+opts=("$site" --browser chromium --env 'T={token}' --env 'U={url}')
+# Test hooks: typed on a `run`; a site of the new build has no key for them, so its shim's run gets
+# them from the environment.
+hooks=(--seed-cookie a=b --no-open)
+export SSOXY_SEED_COOKIE=a=b SSOXY_NO_OPEN=1
+SSOXY_HOME=$tmp/before "$BEFORE" shim add mybefore "${opts[@]}" "${hooks[@]}" -- true 2>/dev/null || { echo "shim add failed (before)"; exit 1; }
+SSOXY_HOME=$tmp/after "$AFTER" shim add myafter "${opts[@]}" -- true 2>/dev/null || { echo "shim add failed (after)"; exit 1; }
 declare -A ms
 run_case() { # name
   case $1 in
-    'before run') SSOXY_HOME=$tmp/before "$BEFORE" run "${opts[@]}" -- true ;;
+    'before run') SSOXY_HOME=$tmp/before "$BEFORE" run "${opts[@]}" "${hooks[@]}" -- true ;;
     'before shim') SSOXY_HOME=$tmp/before "$tmp/before/shims/mybefore" ;;
-    'after run') SSOXY_HOME=$tmp/after "$AFTER" run "${opts[@]}" -- true ;;
+    'after run') SSOXY_HOME=$tmp/after "$AFTER" run "${opts[@]}" "${hooks[@]}" -- true ;;
     'after shim') SSOXY_HOME=$tmp/after "$tmp/after/shims/myafter" ;;
   esac >/dev/null 2>&1
 }
@@ -394,4 +436,5 @@ uname -r; nproc; grep -m1 'model name' /proc/cpuinfo
 - The binaries grow by about 200 KB, and a call by up to 1.5 ms on Windows and 0.3 ms on Linux
   (see Cost).
 - Breaking: `shims.json` is no longer read, `shim add` writes the config file, and the shims'
-  files and `binaries.json` live in the data directory on every OS.
+  files and `binaries.json` live in the data directory on every OS. `shim add <name> <url>` no
+  longer replaces a site; edit the file instead.

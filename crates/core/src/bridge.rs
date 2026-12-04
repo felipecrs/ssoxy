@@ -84,11 +84,17 @@ pub struct McpArgs {
     /// no dialog can show; then ssoxy notifies instead.
     #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]
     pub ask: Ask,
-    /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable. Hidden.
-    #[arg(long = "seed-cookie", value_name = "NAME=VALUE", hide = true)]
+    /// Test hook: seed the jar with `name=value` directly instead of reading a browser. Repeatable.
+    /// The variable is as `run`'s. Hidden.
+    #[arg(
+        long = "seed-cookie",
+        value_name = "NAME=VALUE",
+        hide = true,
+        env = "SSOXY_SEED_COOKIE"
+    )]
     pub seed_cookie: Vec<String>,
     /// Test hook: never open a real browser on expiry. Hidden.
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, env = "SSOXY_NO_OPEN", value_parser = clap::builder::FalseyValueParser::new())]
     pub no_open: bool,
     /// Test hook: directory for the login dedupe file instead of the OS cache dir. Hidden.
     #[arg(long, hide = true, env = "SSOXY_STATE_DIR")]
