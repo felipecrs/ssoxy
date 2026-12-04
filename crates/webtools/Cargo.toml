@@ -44,7 +44,7 @@ htmd = "0.7.0"
 # Decodes click-tracking links that carry their target in base64url (Bing).
 base64 = "0.23.1"
 # Site definitions: the JSONC file format ssoxy's own config uses, and `matches` patterns.
-jsonc-parser = { version = "0.34.0", features = ["serde"] }
+jsonc-parser = { version = "0.34.2", features = ["serde"] }
 regex = "1.13.2"
 # Actions (ADR 0019): store dates (Epic's promotion ends) and the audit log's timestamps.
 jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }

@@ -9,22 +9,16 @@ name: e2e-macos
 # image grants Accessibility to the runner agent and /bin/bash in TCC
 # (actions/runner-images: images/macos/scripts/build/configure-tccdb-macos.sh), which is the grant
 # typing into Chrome and reading its window title and accessibility tree need.
+# ci.yaml calls this on the pull requests that change what it tests (see its changes job).
 on:
-  pull_request:
-    paths:
-      - crates/core/**
-      - crates/ui/**
-      - crates/capture/**
-      - e2e/**
-      - '!e2e/sso/**'
-      - Cargo.lock
-      - .github/workflows/e2e-macos.yml
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
-# A new push to a pull request cancels its running run; each dispatch gets a group of its own.
+# A new push to a pull request cancels its running run; each dispatch gets a group of its own. Named
+# here, not with github.workflow: called from ci.yaml, that is "ci", and the group would be ci's own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: e2e-macos-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   e2e:
