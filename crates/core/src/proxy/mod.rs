@@ -471,6 +471,14 @@ fn security_reject<U>(
     refuse(StatusCode::FORBIDDEN, "bad_token", token_msg)
 }
 
+/// Whether `req` says it comes from a browser: its `User-Agent` starts with `Mozilla/`, as every
+/// browser's does, and as got-scraping's, which fakes one.
+fn browser_agent(req: &Request<Incoming>) -> bool {
+    req.headers()
+        .get(header::USER_AGENT)
+        .is_some_and(|ua| ua.as_bytes().starts_with(b"Mozilla/"))
+}
+
 /// The URL the client addresses ssoxy by, from the request's `authority`: ssoxy's own
 /// `http://127.0.0.1:<port>`, or `http://ssoxy.invalid` ([`FORWARD_HOST`]) as the command's HTTP
 /// proxy through {proxy}. `None` for any other host, such as one a web page's DNS rebinding sends.
@@ -485,8 +493,7 @@ fn base_of<U>(state: &State<U>, authority: &str) -> Option<String> {
 }
 
 /// Whether `req` is an `http://` request through {proxy} to any host but ssoxy's own names (on any
-/// port): the
-/// site's own `http://` URL, or another host. It carries the token, so no web page sent it.
+/// port): the site's own `http://` URL, or another host. It carries the token, so no web page sent it.
 fn passes_by<U>(state: &State<U>, req: &Request<Incoming>) -> bool {
     req.uri().scheme() == Some(&hyper::http::uri::Scheme::HTTP)
         && req.uri().authority().is_some_and(|a| {
@@ -687,9 +694,6 @@ async fn handle<U: Upstream>(
     // A request through a tunnel to the site carried the token in its CONNECT, and addresses the
     // site itself, so Location needs no rewriting.
     let tunneled = req.extensions().get::<tunnel::Tunneled>().is_some();
-    // A browser's request there, unless the user opened the site themselves, finds an expired
-    // session quietly: whatever page sent it, nothing opens, notifies or asks.
-    let quiet = tunneled && tunnel::quiet(&req);
     if tunneled && tunnel::framed_elsewhere(&req) {
         return Ok(answer(
             json,
@@ -713,6 +717,16 @@ async fn handle<U: Upstream>(
             Ok(ok) => ok,
             Err(rej) => return Ok(*rej),
         }
+    };
+    // A request a page may have sent finds an expired session quietly: nothing opens, notifies or
+    // asks. In the tunnel, any browser request but one the user made by opening the site; at
+    // http://ssoxy.invalid, one with a browser's User-Agent, which a page can't change there
+    // (Chromium ignores it, and Firefox sends a page's only after a preflight with Origin, which
+    // security_reject refuses).
+    let quiet = if tunneled {
+        tunnel::quiet(&req)
+    } else {
+        base != state.local_url && browser_agent(&req)
     };
     // An upstream that shows something to send (the screen) gets only the command's requests and
     // the pages the user opened; a page's goes without the session, as another site's does.
@@ -1067,13 +1081,15 @@ async fn handle<U: Upstream>(
                     "ssoxy: the session for {0} expired; sign in to {0} again, then retry",
                     state.target_origin
                 ),
-                // Rerunning doesn't help where only a request with the user in it reads (capture's
-                // dialog, --read-on-request), and a client that fakes Sec-Fetch-Site never is one.
+                // Running the command again reads the session where the method reads at start
+                // (ssoxy-cookies); where only a request with the user in it reads (capture's
+                // dialog, --read-on-request), a method that reads silently is the way.
                 None => format!(
-                    "ssoxy: the session for {} expired, and a request that says a page sent it \
-                     (Sec-Fetch-Site) doesn't make ssoxy read your browser with this method: \
-                     sign in, then use a method that reads silently (ssoxy-cookies with \
-                     Firefox, or ssoxy-extension), or a client that sends no Sec-Fetch-Site",
+                    "ssoxy: the session for {} expired, and a request that a page may have sent \
+                     (with Sec-Fetch-Site, or a browser's User-Agent) doesn't make ssoxy read \
+                     your browser with this method: sign in and run the command again, or use a \
+                     method that reads silently (ssoxy-cookies with Firefox, ssoxy-extension or \
+                     ssoxy-browser)",
                     state.target_origin
                 ),
             };
@@ -2855,6 +2871,42 @@ mod tests {
             assert_eq!(within(req.send()).await.unwrap().status(), 200);
         }
         assert_eq!(seen.sent.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_browser_s_request_at_ssoxy_invalid_finds_an_expired_session_quietly() {
+        const FIREFOX: &str =
+            "Mozilla/5.0 (X11; Linux x86_64; rv:152.0) Gecko/20100101 Firefox/152.0";
+        let get = |proxy: &Proxy, agent: &'static str| {
+            let req = through(proxy, "s3cret")
+                .get("http://ssoxy.invalid/data")
+                .header(header::USER_AGENT, agent)
+                .send();
+            async move { within(req).await.unwrap() }
+        };
+        // An upstream that shows itself never gets it: it goes to the site without the session.
+        let mut loud = Fake::new(401);
+        loud.loud = true;
+        let seen = loud.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", loud).await;
+        assert_eq!(get(&proxy, FIREFOX).await.status(), 502);
+        assert_eq!(seen.sent.load(SeqCst), 0);
+        // One that doesn't gets it, and the expired session opens and reads nothing.
+        let site = Fake::new(401);
+        let seen = site.seen.clone();
+        let (proxy, _dir) = serve_at("https://app.test", site).await;
+        let resp = get(&proxy, FIREFOX).await;
+        assert_eq!(resp.status(), 401);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("use a method that reads silently"), "{body}");
+        assert!(body.contains("run the command again"), "{body}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(seen.logins.load(SeqCst), 0);
+        assert_eq!(seen.refreshes.load(SeqCst), 0);
+        // A command's request, with its own User-Agent, opens the login page as before.
+        let resp = get(&proxy, "curl/8.5.0").await;
+        assert_eq!(resp.status(), 401);
+        logins_reach(&seen, 1).await;
     }
 
     /// A silent source whose read takes a while and finds no session.

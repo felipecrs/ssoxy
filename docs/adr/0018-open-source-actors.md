@@ -91,16 +91,17 @@ real browser with the session has the page. That is ssoxy-webtools' ground
 
 1. `{proxy}` carries HTTPS. ssoxy answers a `CONNECT` to the site's own host and port with a
    certificate from a CA it makes at start, and drops the CA's key once it has signed it. A name
-   constraint limits the CA to that host and, by RFC 5280, its subdomains, or to the site's
-   address. The requests inside go through the same handler as any other; a `CONNECT` to another
-   host, and `http://` to any host but `ssoxy.invalid`, go through without the session. Inside a
-   tunnel, Fetch Metadata decides: a command's and the site's own pages' requests get the session,
-   another site's page never does, not even by a link. A redirect reaches the client, and only one
-   to the login page's host counts as expiry; a request from another site never opens or notifies
-   anything. `{ca}` names the CA's certificate file, written for the user alone (0600 on Unix) only
-   when a `run` asks for it, and removed after. Chromium's SPKI flag trusts any chain that holds
-   that certificate, so it must stay private. This is the
-   per-run CA that ADR 0016 set aside for later.
+   constraint limits the CA to that host and, by RFC 5280, its subdomains, or to the site's address.
+   The requests inside go through the same handler as any other; a `CONNECT` to another host, and
+   `http://` to any host but `ssoxy.invalid`, go through without the session. Inside a tunnel, Fetch
+   Metadata decides: a command's and the site's own pages' requests get the session, another site's
+   page never does, not even by a link. A redirect reaches the client, and only one to the login
+   page's host counts as expiry. Only a command's request, or a page the user opened, opens the
+   login page or notifies: a page's request never does, in the tunnel or at `http://ssoxy.invalid`,
+   where one with a browser's `User-Agent` counts as a page's. `{ca}` names the CA's certificate
+   file, written for the user alone (0600 on Unix) only when a `run` asks for it, and removed after.
+   Chromium's SPKI flag trusts any chain that holds that certificate, so it must stay private. This
+   is the per-run CA that ADR 0016 set aside for later.
 2. ssoxy runs no actors. Six generic actors, which need a `pageFunction` per site and overlap
    ssoxy-webtools, don't justify a binary. [Scrapers](../scrapers.md) has recipes for Crawlee,
    Playwright, Scrapy, Python and Node scripts and open-source actors under `ssoxy-<method> run`.

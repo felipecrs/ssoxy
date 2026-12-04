@@ -401,6 +401,8 @@ mod tests {
             user_data_dir: None,
         };
         let upstream = ScreenUpstream::new(&target, opts, Some(dir.path().to_owned()));
+        // Its every request drives the screen, so a page's requests never reach it.
+        assert!(!upstream.sends_silently());
         let req = UpstreamRequest {
             method: Method::GET,
             path_and_query: "/data".into(),

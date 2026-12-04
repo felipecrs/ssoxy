@@ -134,8 +134,8 @@ ssoxy-cookies run https://en.wikipedia.org --browser brave --env 'HTTPS_PROXY={p
 Crawlee and open-source Apify actors.
 
 ssoxy sets `http_proxy` to the same value, or `HTTP_PROXY` for `http_proxy={proxy}`, and the same
-for `HTTPS_PROXY`, unless `--env` sets it too: curl, Python and Node.js prefer the lowercase name and Go the uppercase one,
-so a proxy your shell sets in the other spelling would get the command's requests, its own token
+for `HTTPS_PROXY`, unless `--env` sets it too: curl, Python and Node.js prefer the lowercase name
+and Go the uppercase one, so a proxy your shell sets in the other spelling
 included, in plain text. Clear `NO_PROXY` and `no_proxy` so an inherited `*` doesn't send the
 command around ssoxy. Node.js's `fetch` needs `NODE_USE_ENV_PROXY=1`, from v22.21.0 and v24.0.0
 on; older versions ignore proxy variables, so their requests fail at the DNS lookup. .NET sends a
@@ -547,9 +547,11 @@ the proxy; see [Remote MCP servers](#remote-mcp-servers).
 
 ssoxy defends against callers that do not share your access:
 
-- Web pages open in your browser could try to reach the proxy (CSRF, DNS rebinding). ssoxy
-  accepts only a loopback `Host` and rejects any request that carries a browser `Origin` or
-  `Sec-Fetch-Site` header.
+- Web pages open in your browser could try to reach the proxy (CSRF, DNS rebinding). ssoxy accepts
+  only a loopback `Host`, or `ssoxy.invalid` as the command's proxy, and rejects any request that
+  carries a browser `Origin` or `Sec-Fetch-Site` header, except inside the HTTPS tunnel to the site,
+  where those headers decide whether a request gets your session. A request a page may have sent
+  never opens the login page or notifies ([SECURITY.md](SECURITY.md#https-through-the-proxy)).
 - Other programs and users on the same machine can reach `127.0.0.1` too, so every request
   must carry the random token ssoxy put in place of `{token}`. ssoxy removes it before
   forwarding. With `--allow-anonymous`, a request with no token at all goes to the site

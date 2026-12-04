@@ -111,9 +111,10 @@ pub trait Upstream: Send + Sync + 'static {
         false
     }
 
-    /// Whether [`send`](Self::send) shows and starts nothing, as an HTTP request or a live
-    /// browser's `fetch` doesn't. Only such an upstream gets a request a page sent with the
-    /// session.
+    /// Whether [`send`](Self::send) opens no window or dialog and needs no screen. An HTTP request
+    /// is such; so is a live browser's `fetch`, though it may open a background tab on the site in
+    /// that browser and, once a run, notify that the browser needs a restart. Only such an
+    /// upstream gets a request a page sent with the session.
     fn sends_silently(&self) -> bool {
         true
     }
