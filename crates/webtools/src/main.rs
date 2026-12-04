@@ -497,7 +497,9 @@ fn outcomes(ran: &Ran) -> String {
         .iter()
         .map(|r| match &r.outcome {
             Outcome::Done { detail } => format!("- {}: done ({detail})", r.title),
-            Outcome::NeedsYou { why, page } => format!("- {}: needs you: {why} ({page})", r.title),
+            Outcome::NeedsYou { why, page, .. } => {
+                format!("- {}: needs you: {why} ({page})", r.title)
+            }
             Outcome::Failed { why } => format!("- {}: failed: {why}", r.title),
         })
         .collect::<Vec<_>>()

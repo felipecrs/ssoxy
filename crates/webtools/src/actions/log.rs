@@ -39,6 +39,10 @@ pub struct Entry {
     /// `done`, `needs_you` or `failed`; [`ACTING`] before a page load or click.
     pub outcome: String,
     pub detail: String,
+    /// What a guard matched when it stopped the item for the user: an element (a captcha's
+    /// frame address), a path or a title, or the recipe's sign-in mark, and the page or frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
     /// The item ran once more, after the user answered the page that stopped it: it counted
     /// toward the daily limit the first time only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -134,6 +138,7 @@ mod tests {
             host: Some("claude-code".into()),
             outcome: "done".into(),
             detail: "done".into(),
+            cause: None,
             again: false,
         }
     }

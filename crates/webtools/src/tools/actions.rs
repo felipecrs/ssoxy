@@ -1623,7 +1623,7 @@ pub(crate) mod tests {
         };
         let (outcome, _) = save(b, shop(false)).await;
         match outcome {
-            Outcome::NeedsYou { why, page } => {
+            Outcome::NeedsYou { why, page, .. } => {
                 assert!(
                     why.chars().count() <= crate::actions::run::SAID,
                     "{}",

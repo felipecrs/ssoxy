@@ -755,6 +755,7 @@ fn a_needs_you_keeps_the_items_url() {
         outcome: Outcome::NeedsYou {
             why: "Sign in.".into(),
             page: "https://shop.test/login".into(),
+            cause: Some("no `signed_in` mark `#me` on https://shop.test/login".into()),
         },
         handed: false,
     };
@@ -763,6 +764,8 @@ fn a_needs_you_keeps_the_items_url() {
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["url"], "https://shop.test/a");
     assert_eq!(v["page"], "https://shop.test/login");
+    // What the guard matched goes to the audit log, not to the agent.
+    assert!(v.get("cause").is_none(), "{json}");
 }
 
 /// Whatever a step's error carries from the page, the outcome says it in one bounded line.
@@ -856,7 +859,7 @@ async fn a_claimed_gog_game_is_done() {
 async fn signed_out_hands_over_without_a_click() {
     let mut tab = FakeTab::new(&[(GOG_HOME, fixture("gog-home.html"))], |p| p.to_owned());
     match run_gog(&mut tab).await {
-        Outcome::NeedsYou { why, page } => {
+        Outcome::NeedsYou { why, page, .. } => {
             assert!(why.contains("sign in"), "{why}");
             assert_eq!(page, GOG_HOME);
         }
@@ -1226,6 +1229,14 @@ async fn act_logs_each_item_and_stops_at_the_first_that_needs_you() {
     );
     assert!(logged.contains("\"outcome\":\"needs_you\""));
     assert!(logged.contains("\"host\":\"test-host\""));
+    // What stopped it, in the log: GOG's own signed-out mark, on its page.
+    let ended = logged.lines().last().unwrap();
+    let cause: serde_json::Value = serde_json::from_str(ended).unwrap();
+    let cause = cause["cause"].as_str().unwrap_or_default();
+    assert!(
+        cause.contains("mark `") && cause.contains(GOG_HOME),
+        "{ended}"
+    );
 
     // Signed in, the click is logged before it happens, then what came of it.
     std::fs::remove_file(log.path()).unwrap();
