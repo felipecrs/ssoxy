@@ -91,16 +91,18 @@ const KEEP_MS = 6 * 60 * 1000;
 const SCROLLS = 10;
 // The longest a script in the page may take. One in a frozen tab never settles
 // (https://github.com/w3c/webextensions/issues/527): Energy Saver, or a group the user collapsed.
+// Scripts run at once, not when the page is idle, so a page still loading answers as it is, and
+// only a frozen or blocked tab runs out of time.
 const RUN_MS = 10000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function run(tabId, func, args = [], ms = RUN_MS) {
   let timer;
-  const late = new Promise((_, no) => {
-    const frozen = Object.assign(new Error("the tab stopped answering (frozen?)"), { frozen: true });
-    timer = setTimeout(() => no(frozen), ms);
+  const timeout = new Promise((_, no) => {
+    const late = Object.assign(new Error("the tab stopped answering (frozen?)"), { late: true });
+    timer = setTimeout(() => no(late), ms);
   });
-  const ran = chrome.scripting.executeScript({ target: { tabId }, func, args });
-  return Promise.race([ran, late])
+  const ran = chrome.scripting.executeScript({ target: { tabId }, func, args, injectImmediately: true });
+  return Promise.race([ran, timeout])
     .then(([r]) => r?.result)
     .finally(() => clearTimeout(timer));
 }
@@ -329,8 +331,9 @@ async function settle(tabId, ready, stop, watch) {
       // At least a second, so a live page near the deadline still answers.
       p = await run(tabId, probe, [ready, stop], Math.max(deadline - Date.now(), 1000));
     } catch (e) {
-      if (e.frozen) throw e; // the read fails at LOAD_MS, not after another RUN_MS
-      continue; // a navigation in flight
+      // A frozen tab fails the read at LOAD_MS; a busy one is read once it answers.
+      if (e.late && (await chrome.tabs.get(tabId)).frozen) throw e;
+      continue; // a navigation in flight, or a busy page
     }
     if (!p || p.ready || p.stopped || !p.html) return;
     stable = p.len > 0 && p.len === last ? stable + 1 : 0;
