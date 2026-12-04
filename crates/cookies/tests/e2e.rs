@@ -1315,13 +1315,7 @@ impl Terminal {
 
     /// `what`, and what the terminal showed by the time a test fails on it.
     fn after<'a>(&'a self, what: &'a str) -> impl std::fmt::Display + 'a {
-        struct After<'a>(&'a Terminal, &'a str);
-        impl std::fmt::Display for After<'_> {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                write!(f, "{}; the terminal showed {:?}", self.1, self.0.shown())
-            }
-        }
-        After(self, what)
+        std::fmt::from_fn(move |f| write!(f, "{what}; the terminal showed {:?}", self.shown()))
     }
 
     fn type_keys(&mut self, keys: &[u8]) {
