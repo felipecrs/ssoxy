@@ -8,7 +8,7 @@ use crate::page::{Marks, Page, Refusal};
 use crate::sites::{self, Backend, Item, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ssoxy_core::cookie::CookieSource;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
@@ -26,10 +26,47 @@ pub(crate) fn late() -> Option<String> {
     ))
 }
 
-/// The most characters of a fetched page's URL after its host: a page can `pushState` megabytes.
-const URL_MAX: usize = 2_000;
-/// The most characters of a fetched page's title.
-const TITLE_MAX: usize = 300;
+/// The most characters of a page's URL after its host, as a result shows it: a page can
+/// `pushState` megabytes.
+pub(crate) const URL_MAX: usize = 2_000;
+/// The most characters of a page's or a result's title.
+pub(crate) const TITLE_MAX: usize = 300;
+/// The most characters of any string in a tool's result but a page's `content`, which
+/// `max_length` bounds: the net under the caps each field gets where it is read.
+const NET: usize = 4_000;
+/// `result` with every string but a page's top-level `content` cut to [`NET`] characters: the
+/// net under the caps each field gets where it is read, so a page that reaches a result by a
+/// way those miss still can't send megabytes. A result with nothing to cut comes back as it was.
+pub fn netted<T: Serialize + serde::de::DeserializeOwned>(result: T) -> Result<T> {
+    fn net(v: &mut serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(s) if s.chars().nth(NET).is_some() => {
+                *s = crate::page::cut(s, NET);
+                true
+            }
+            serde_json::Value::Array(a) => a.iter_mut().fold(false, |cut, v| net(v) | cut),
+            serde_json::Value::Object(o) => o.values_mut().fold(false, |cut, v| net(v) | cut),
+            _ => false,
+        }
+    }
+    let mut v = serde_json::to_value(&result)?;
+    let cut = match &mut v {
+        serde_json::Value::Object(o) => (o.iter_mut())
+            .filter(|(k, _)| *k != "content")
+            .fold(false, |cut, (_, v)| net(v) | cut),
+        v => net(v),
+    };
+    match cut {
+        false => Ok(result),
+        true => Ok(serde_json::from_value(v)?),
+    }
+}
+
+/// `error` as a tool reports it, cut to [`NET`] characters like any result.
+pub fn netted_error(error: &anyhow::Error) -> String {
+    crate::page::cut(&format!("{error:#}"), NET)
+}
+
 /// How long a fetched page stays cached, so the next part of a long page needs no new load.
 const CACHE: Duration = Duration::from_secs(600);
 /// Pages kept in the cache at most.
@@ -135,7 +172,7 @@ pub struct Web<B> {
     searches: Mutex<HashMap<String, String>>,
 }
 
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Searched {
     /// The engine that answered.
     pub engine: String,
@@ -143,14 +180,14 @@ pub struct Searched {
     pub url: String,
     pub results: Vec<Hit>,
     /// Engines left out or tried first that refused, and why.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
     /// Something to know about this run, said once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
 }
 
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Fetched {
     /// Where the page ended up, after redirects.
     pub url: String,
@@ -166,7 +203,7 @@ pub struct Fetched {
     pub total_length: usize,
     /// The first products the page describes in schema.org (a store's product page), with
     /// price, rating and seller. In the first part only.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
     /// How many products the page describes, when there are more than `products` lists.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,16 +212,16 @@ pub struct Fetched {
     pub notice: Option<String>,
 }
 
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SiteSearched {
     /// The site searched.
     pub site: String,
     /// The results page, which `fetch` reads in full.
     pub url: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<Hit>,
     /// Products, when the site is a store that describes them in schema.org.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Product>,
     /// The results page as Markdown, when the site lists its results in no structured form.
     /// Up to 5,000 characters; `fetch` the `url` with `start_index` for the rest.
@@ -194,20 +231,20 @@ pub struct SiteSearched {
     pub notice: Option<String>,
 }
 
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Shopped {
     /// Every store's products, cheapest first when sorted by price.
     pub products: Vec<Product>,
     /// What each store answered.
     pub stores: Vec<StoreAnswer>,
     /// Default stores left out, and why.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
 }
 
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct StoreAnswer {
     pub store: String,
     /// The results page searched.
@@ -218,7 +255,7 @@ pub struct StoreAnswer {
     pub error: Option<String>,
 }
 
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Cashback {
     /// The store as the comparison site names it.
     pub store: String,
@@ -808,10 +845,9 @@ impl<B: Browse> Web<B> {
                 _ => &[],
             };
             // A page sets both, as long as it likes.
-            let title = r.doc.title.split_whitespace().collect::<Vec<_>>().join(" ");
             Ok(Fetched {
                 url: crate::page::address(&r.url, URL_MAX),
-                title: crate::page::cut(&title, TITLE_MAX),
+                title: crate::page::line(&r.doc.title, TITLE_MAX),
                 content: content.to_owned(),
                 start_index,
                 next_start_index: next,
@@ -894,7 +930,7 @@ impl<B: Browse> Web<B> {
             let structured = !(r.listed.is_empty() && r.products.is_empty());
             Ok(SiteSearched {
                 site: home.host_str().unwrap_or_default().to_owned(),
-                url: r.url.to_string(),
+                url: crate::page::address(&r.url, URL_MAX),
                 results: r.listed.clone(),
                 products: r.products.clone(),
                 content: (!structured).then(|| {
@@ -926,7 +962,7 @@ impl<B: Browse> Web<B> {
                 "{host} does not describe its search (no OpenSearch link on {}). Describe it \
                      as a `site` in ssoxy's sites folder (docs/webtools.md), or use `search` with \
                      `site:{host}` in the query.",
-                page.url
+                crate::page::short(page.url.as_str())
             )
         })?;
         // The page fetches it: a browser tab would download the file, and Wikipedia, for one,
@@ -1013,14 +1049,18 @@ impl<B: Browse> Web<B> {
             let offers = items::offers(items);
             if offers.is_empty() {
                 bail!(
-                    "{} lists no cashback for `{store}` ({at}). The store may have none, or \
+                    "{} lists no cashback for `{store}` ({}). The store may have none, or \
                      another name there: write it as {} writes it.",
                     source.name,
+                    crate::page::short(at.as_str()),
                     source.name,
                 );
             }
             Ok(Cashback {
-                store: about.remove("store").unwrap_or_else(|| store.to_owned()),
+                store: (about
+                    .remove("store")
+                    .map(|s| crate::page::line(&s, TITLE_MAX)))
+                .unwrap_or_else(|| store.to_owned()),
                 url: url.into(),
                 offers,
                 notice: self.notice(),
@@ -1269,6 +1309,102 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_hostile_page_cannot_flood_a_result() {
+        // A page that pushStates a megabyte URL with a user name and password, and describes a
+        // product with no URL and a half-megabyte name everywhere it can.
+        let url = format!("https://u:pw@evil.test/{}", "p".repeat(1_000_000));
+        let name = "n".repeat(500_000);
+        let html = format!(
+            r#"<link rel="search" type="application/opensearchdescription+xml" href="/os.xml">
+            <title>{name}</title><p>{name}</p>
+            <script type="application/ld+json">{{"@type": "Product", "name": "{name}",
+              "description": "{name}", "offers": {{"price": "1", "priceCurrency": "{name}",
+              "seller": {{"name": "{name}"}}}}}}</script>"#
+        );
+        let evil = Page {
+            linked: Some(
+                r#"<OpenSearchDescription><Url type="text/html"
+                   template="https://evil.test/s?q={searchTerms}"/></OpenSearchDescription>"#
+                    .into(),
+            ),
+            ..Page::from_html(&url, html)
+        };
+        let bare = Page::from_html(&url.replace("evil", "bare"), "<p>No search here.</p>");
+        let w = web(vec![("evil.test", evil), ("bare.test", bare)]);
+        let fetched = w
+            .fetch("https://evil.test/", Extract::Auto, 0, 100)
+            .await
+            .unwrap();
+        // Cut where they are read, before any net.
+        let product = &fetched.products[0];
+        assert!(product.title.chars().count() <= TITLE_MAX + 1);
+        assert!(product.url.starts_with("https://evil.test/p") && product.url.len() < 2_100);
+        let fetched = netted(fetched).unwrap();
+        let searched = netted(w.search_site("evil.test", "q", 1).await.unwrap()).unwrap();
+        let error = format!(
+            "{:#}",
+            w.search_site("bare.test", "q", 1).await.err().unwrap()
+        );
+        for out in [
+            serde_json::to_string(&fetched).unwrap(),
+            fetched.markdown(),
+            serde_json::to_string(&searched).unwrap(),
+            searched.markdown(),
+            error,
+        ] {
+            assert!(out.len() < 50_000, "{} bytes: {:.300}", out.len(), out);
+            assert!(!out.contains("pw@"), "{:.300}", out);
+        }
+    }
+
+    #[test]
+    fn the_net_cuts_any_long_string_but_the_content() {
+        let long = "x".repeat(10 * NET);
+        let product = Product {
+            title: "T".into(),
+            seller: Some(long.clone()),
+            url: "https://s.test/p".into(),
+            sponsored: true,
+            ..Product::default()
+        };
+        let hit = Hit {
+            title: "T".into(),
+            url: "https://s.test/h".into(),
+            snippet: None,
+            more: [("date".to_owned(), long.clone())].into(),
+        };
+        let got = netted(SiteSearched {
+            site: "s".into(),
+            url: "https://s.test/".into(),
+            results: vec![hit.clone()],
+            products: vec![product.clone()],
+            content: Some(long.clone()),
+            notice: None,
+        })
+        .unwrap();
+        let cut = crate::page::cut(&long, NET);
+        assert_eq!(got.content.as_deref(), Some(long.as_str()));
+        assert_eq!(got.results[0].more["date"], cut);
+        assert_eq!(got.products[0].seller.as_deref(), Some(cut.as_str()));
+        // Everything else reads back as it was.
+        assert_eq!(
+            got.results[0],
+            Hit {
+                more: [("date".to_owned(), cut.clone())].into(),
+                ..hit
+            }
+        );
+        assert_eq!(
+            got.products[0],
+            Product {
+                seller: Some(cut.clone()),
+                ..product
+            }
+        );
+        assert_eq!(got.site, "s");
+    }
 
     #[tokio::test]
     async fn a_fetched_url_and_title_stay_short() {

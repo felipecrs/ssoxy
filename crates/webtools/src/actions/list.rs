@@ -5,7 +5,7 @@ use crate::actions::recipe::{Action, Cond, Field, JsonList, List, PageList, fill
 use anyhow::Result;
 use dom_query::{Document, NodeRef, Selection};
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use url::Url;
@@ -14,7 +14,7 @@ use url::Url;
 pub const OPEN: &str = "open";
 
 /// One thing the action could be done to: a game to claim, a store's cashback.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Item {
     pub id: String,
     pub title: String,
@@ -53,7 +53,7 @@ impl Item {
 }
 
 /// What the list read, and whether the user is signed in, where the page tells.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Listed {
     pub items: Vec<Item>,
     #[serde(skip_serializing_if = "Option::is_none")]

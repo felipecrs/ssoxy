@@ -16,7 +16,7 @@ use ssoxy_webtools::memory::Memory;
 use ssoxy_webtools::printable;
 use ssoxy_webtools::sites::{MAX_FILE, Sites};
 use ssoxy_webtools::tools::actions::{Acting, Actions, Ran, ask_in_dialog};
-use ssoxy_webtools::tools::{Sort, Web};
+use ssoxy_webtools::tools::{Sort, Web, netted, netted_error};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use url::Url;
@@ -212,7 +212,7 @@ enum ExtractArg {
 fn main() -> std::process::ExitCode {
     // Errors quote pages and site files: escaped once here, before they reach the terminal.
     let done =
-        dispatch(Cli::parse()).map_err(|e| anyhow::anyhow!("{}", printable(&format!("{e:#}"))));
+        dispatch(Cli::parse()).map_err(|e| anyhow::anyhow!("{}", printable(&netted_error(&e))));
     ssoxy_core::run::exit(done)
 }
 
@@ -285,6 +285,7 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.search(&query, engine.as_deref(), page.max(1)).await?;
+            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Fetch {
@@ -299,6 +300,7 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
                 ExtractArg::Page => Extract::Page,
             };
             let got = web.fetch(&url, extract, start_index, max_length).await?;
+            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Shop {
@@ -318,6 +320,7 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
                 .shop(&query, &stores, sort, per_store.max(1))
                 .await?
                 .at(if full { Detail::Full } else { Detail::Brief });
+            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Site {
@@ -327,10 +330,12 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
             out,
         } => {
             let got = web.search_site(&site, &query, page.max(1)).await?;
+            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Cashback { store, out } => {
             let got = web.cashback(&store).await?;
+            let got = netted(got)?;
             print(&out, &got, got.markdown())
         }
         Command::Actions { command } => actions(command, web).await,
@@ -353,6 +358,7 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
                     web.list_actions(&site, action.as_deref(), &params).await?
                 }
             };
+            let got = netted(got)?;
             print(&out, &got, listed(&got))
         }
         ActionsCommand::Check { out } => {
@@ -371,6 +377,7 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
                 notice: (!notes.is_empty()).then(|| notes.join(" ")),
             };
             tell_new(&got);
+            let got = netted(got)?;
             print(&out, &got, listed(&got))
         }
         ActionsCommand::Run {
@@ -391,7 +398,7 @@ async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
             };
             // Nobody cancels it: Ctrl+C ends the process, and the log has each acting line.
             let stop = &ssoxy_webtools::actions::CancellationToken::new();
-            let ran = web.act(&plan, &acting()?, confirmed, None, stop).await?;
+            let ran = netted(web.act(&plan, &acting()?, confirmed, None, stop).await?)?;
             print(&out, &ran, outcomes(&ran))?;
             Ok(u8::from(ran.needs_user()))
         }

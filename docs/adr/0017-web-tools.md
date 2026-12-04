@@ -250,7 +250,11 @@ The rest:
   Markdown text in place of the JSON would have broken the spec's SHOULD for little: it measured
   8% shorter than compact JSON for a search (2,746 against 2,981 characters), and a page's
   Markdown escaped into a JSON string grows 1 to 4%. The commands print Markdown, for people. A
-  refusal is a tool result with `isError`, so the model reads it.
+  refusal is a tool result with `isError`, so the model reads it. A page writes most of a
+  result, so each field is cut where it is read (URLs without user name or password, at most
+  2,000 characters after the host; titles 300; summaries 1,000; other fields 300), and the same
+  net covers both outputs: any string but a page's `content`, which `max_length` bounds, is cut
+  to 4,000 characters, as is an error.
 - **fetch** pages through long pages by character, `start_index` and `max_length`, the shape of
   the reference [fetch server](https://github.com/modelcontextprotocol/servers/tree/main/src/fetch),
   and keeps a page for ten minutes so the next part needs no new load. `extract: auto` keeps the

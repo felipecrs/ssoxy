@@ -15,7 +15,7 @@ use crate::browser::{Gone, Load, Mode, Peek, Scope, Via};
 use crate::page::Page;
 use crate::sites::{Backend, Site};
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -45,7 +45,7 @@ impl Acting {
 }
 
 /// One action, and what it could be done to when its list was read.
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ActionView {
     /// The site's id, for `run_action`.
     pub site: String,
@@ -68,12 +68,12 @@ pub struct ActionView {
     pub error: Option<String>,
 }
 
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ParamView {
     pub title: String,
 }
 
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Actions {
     pub actions: Vec<ActionView>,
     /// Something the agent should hear once, such as a fallback profile in use.
@@ -82,7 +82,7 @@ pub struct Actions {
 }
 
 /// What a confirmed run did.
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Ran {
     pub site: String,
     pub action: String,
@@ -831,6 +831,43 @@ pub(crate) mod tests {
         let meliuz = got.actions.last().unwrap();
         assert!(meliuz.params.contains_key("store"));
         assert!(meliuz.items.is_none());
+    }
+
+    /// A hostile list page: 60 rows, each with a 10,000-character link, title and note padded
+    /// with blank-drawing characters. What `list_actions` and `run_action` answer stays small:
+    /// 50 items, each field cut where it is read, under the net every tool's answer goes through.
+    #[tokio::test]
+    async fn a_hostile_list_keeps_the_answers_small() {
+        let sites = Sites::parse(
+            r##"{"sites": [{"id": "shop", "name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+            "list": {"page": {"url": "https://shop.test/", "each": "li",
+                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a", "notes": "span"}}},
+            "steps": [{"goto": "https://shop.test/{id}"}, {"expect": {"shown": "p"}}]}}}]}"##,
+        )
+        .unwrap();
+        let long = "\u{2800}x".repeat(5_000);
+        let html: String = (0..60)
+            .map(|n| format!("<li><a href='/g/{n}{long}'>{n}{long}</a><span>{long}</span></li>"))
+            .collect();
+        let fake = Fake(html, Default::default(), Default::default());
+        let w = Web::new(Arc::new(fake), Mode::Auto, sites, Memory::default(), &[]);
+        let none = BTreeMap::new();
+        let listed = crate::tools::netted(w.list_actions("shop", None, &none).await.unwrap());
+        let listed = serde_json::to_string(&listed.unwrap()).unwrap();
+        let plan = w.plan_action("shop", "claim", &none, &[]).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let acting = Acting::new(dir.path().join("actions.jsonl"));
+        let stop = CancellationToken::new();
+        let ran = w.act(&plan, &acting, Confirmed::Form, None, &stop).await;
+        let ran = serde_json::to_string(&crate::tools::netted(ran.unwrap()).unwrap()).unwrap();
+        // 50 items of at most a 500-character id, a 120-character title and 400 of notes.
+        for answer in [listed, ran] {
+            let n = answer.chars().count();
+            eprintln!("{n} characters");
+            assert!(n < 60_000, "{n}: {:.300}", answer);
+            assert!(!answer.contains('\u{2800}'), "{:.300}", answer);
+        }
     }
 
     #[tokio::test]

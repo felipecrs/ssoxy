@@ -20,7 +20,7 @@ use list::Item;
 use log::{ACTING, Confirmed, Entry, Log};
 use recipe::Action;
 use run::{Outcome, Tab};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use tokio_util::sync::CancellationToken;
 
@@ -46,7 +46,7 @@ pub struct Job<'a> {
 }
 
 /// What came of one item.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Acted {
     pub id: String,
     pub title: String,
