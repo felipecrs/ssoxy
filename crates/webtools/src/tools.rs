@@ -2390,7 +2390,7 @@ pub(crate) mod tests {
         let w = web_with(Mode::Auto, fake);
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
-        assert_eq!(got.products.len(), 2);
+        assert_eq!(got.products.len(), 4);
         let host = "lista.mercadolivre.com.br".to_owned();
         assert_eq!(
             loads(&w),
@@ -2417,7 +2417,7 @@ pub(crate) mod tests {
             let w = web_with(Mode::Auto, fake);
             w.memory.note(host, Via::User);
             let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
-            assert_eq!(got.products.len(), 2);
+            assert_eq!(got.products.len(), 4);
             let h = host.to_owned();
             assert_eq!(loads(&w), [(h.clone(), Via::User), (h, Via::Dedicated)]);
             // ssoxy's profile answered, so it goes first again.
@@ -2453,7 +2453,7 @@ pub(crate) mod tests {
         let w = web_with(Mode::Auto, fake).with_cookies(Arc::new(Session));
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
-        assert_eq!(got.products.len(), 2);
+        assert_eq!(got.products.len(), 4);
         assert_eq!(*lock(&w.browser.cookies), 1);
         let host = "lista.mercadolivre.com.br".to_owned();
         assert_eq!(
@@ -2464,28 +2464,27 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_page_still_loading_is_not_an_empty_result() {
-        let host = "lista.mercadolivre.com.br";
+        let host = "www.amazon.com.br";
         let shown = |html: &str| Page::from_html("about:blank", html);
-        let ml = ["mercadolivre".to_owned()];
-        // Its loading screen, read before the results drew (a background tab stalls them).
-        let loading = "<main></main><div class=\"ui-search-loading-screen__spinner\"></div>";
+        let amazon = ["amazon".to_owned()];
+        // Read before its results drew (a background tab can stall them).
         let fake = Fake {
-            theirs: [(host, shown(loading))].into(),
+            theirs: [(host, shown("<main></main><div class=\"spinner\"></div>"))].into(),
             ..Fake::default()
         };
         let w = web_with(Mode::Running, fake);
-        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let got = w.shop("ssd", &amazon, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();
         assert!(e.contains("may not have finished loading"), "{e}");
         assert!(!e.contains("found nothing"), "{e}");
-        // Its page for no results is what it waits for too: that one found nothing.
-        let none = "<main><div class=\"ui-search-rescue\">Não há anúncios</div></main>";
+        // What it waits for showed, with nothing to read in it: that one found nothing.
+        let none = "<main><div data-component-type=\"s-search-result\"></div></main>";
         let fake = Fake {
             theirs: [(host, shown(none))].into(),
             ..Fake::default()
         };
         let w = web_with(Mode::Running, fake);
-        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let got = w.shop("ssd", &amazon, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();
         assert!(e.contains("found nothing"), "{e}");
     }

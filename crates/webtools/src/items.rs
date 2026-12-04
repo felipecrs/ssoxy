@@ -323,29 +323,40 @@ mod tests {
 
     #[test]
     fn mercadolivre() {
+        // Its loading screen, as a tab in the background shows it: no cards drawn, the results
+        // only in the data its scripts draw them from.
         let got = shop(
             "mercadolivre",
             "mercadolivre.html",
-            "https://lista.mercadolivre.com.br/ssd-nvme-1tb",
-            "ssd nvme 1tb",
+            "https://lista.mercadolivre.com.br/dps-175v-sinalizacao-remota",
+            "dps 175v sinalizacao remota",
         );
-        assert_eq!(got.len(), 2);
-        let p = &got[0];
-        assert_eq!(p.title, "SSD Kingston NV3 1TB M.2 NVMe");
-        assert_eq!(p.price, Some(419.9));
-        assert_eq!(p.currency.as_deref(), Some("BRL"));
-        assert_eq!(p.original_price, Some(529.0));
-        assert_eq!(p.seller.as_deref(), Some("Kingston"));
-        assert_eq!(p.rating, Some(4.9));
-        assert_eq!(p.reviews, Some(12_345));
-        assert_eq!(p.shipping.as_deref(), Some("Frete grátis"));
+        assert_eq!(got.len(), 4, "{got:#?}");
+        let ad = &got[0];
+        assert!(ad.sponsored);
+        assert_eq!(ad.seller.as_deref(), Some("CLAMPER"));
+        assert_eq!(ad.rating, Some(5.0));
+        assert_eq!(ad.sold, Some(500));
+        // Each ad through the click counter, told apart by its query.
+        assert!(ad.url.ends_with("/count?a=x1"), "{}", ad.url);
+        assert!(got[1].url.ends_with("/count?a=x2"), "{}", got[1].url);
+        let p = &got[2];
+        assert_eq!(p.title, "Kit 3 Dps Compact 175v 20ka 0,8kv Azul Embrastec");
         assert_eq!(
             p.url,
-            "https://www.mercadolivre.com.br/ssd-kingston-nv3-1tb-m2-nvme/p/MLB29000001"
+            "https://www.mercadolivre.com.br/kit-3-dps-compact-175v-20ka-08kv-azul-embrastec/up/MLBU5251944165"
         );
+        assert_eq!(p.price, Some(92.0));
+        assert_eq!(p.currency.as_deref(), Some("BRL"));
+        assert_eq!(p.seller.as_deref(), Some("EMBRASTEC"));
+        assert_eq!(p.shipping.as_deref(), Some("Grátis"));
         assert!(!p.sponsored);
-        assert_eq!(got[1].price, Some(1249.0));
-        assert!(got[1].sponsored);
+        let discounted = &got[3];
+        let (now, was) = (
+            discounted.price.unwrap(),
+            discounted.original_price.unwrap(),
+        );
+        assert!(now < was, "{now} {was}");
     }
 
     #[test]

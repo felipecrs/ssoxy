@@ -8,32 +8,36 @@
       "name": "Mercado Livre",
       "kind": "shop",
       "currency": "BRL",
-      "decimal": ",",
-      "units": { "mil": 1000, "mi": 1000000 },
+      // "Mais de 50mil produtos vendidos".
+      "units": { "mil": 1000 },
       "url": "https://lista.mercadolivre.com.br/{query:slug}",
       // Its listings and product pages are on other hosts of the domain.
       "session": ["*.mercadolivre.com.br"],
-      "wait": ".poly-card, .ui-search-result, .ui-search-rescue",
-      "scroll": 1,
-      "items": ".poly-card, .ui-search-result__wrapper",
+      // The results come as data in a script, which the page's own scripts then draw. A tab in
+      // the background may never draw them, so read the data: it is there once the page loads,
+      // with no wait for the cards.
+      "items": {
+        "script": "_n\\.ctx\\.s\\[\"nr\"\\]\\.q\\((\"(?:[^\"\\\\]|\\\\.)*\")\\)",
+        "path": "optimizedResponse.results"
+      },
       "fields": {
-        "title": ".poly-component__title, .ui-search-item__title",
-        "url": { "select": "a.poly-component__title, a.ui-search-link, h3 a", "attr": "href" },
-        // The amount from its whole and cents parts ("1.274" and "15"); whole reais have no cents.
-        "price": [
-          { "template": "{.poly-price__current .andes-money-amount__fraction},{.poly-price__current .andes-money-amount__cents}" },
-          ".poly-price__current .andes-money-amount__fraction"
+        "title": "polycard.components.title.text",
+        // The address comes without its scheme. An ad's is its click counter, whose query (which
+        // ad) comes apart from it.
+        "url": [
+          { "template": "https://{polycard.metadata.url}{polycard.metadata.url_params}" },
+          { "template": "https://{polycard.metadata.url}" }
         ],
-        "original_price": [
-          { "template": "{.andes-money-amount--previous .andes-money-amount__fraction},{.andes-money-amount--previous .andes-money-amount__cents}" },
-          ".andes-money-amount--previous .andes-money-amount__fraction"
-        ],
-        "seller": { "select": ".poly-component__seller", "matches": "^(?:Por )?(.+)$" },
-        "rating": ".poly-reviews__rating",
-        "reviews": ".poly-reviews__total",
-        "shipping": ".poly-component__shipping",
-        "installments": ".poly-price__installments",
-        "sponsored": { "select": ".poly-component__ads-promotions", "matches": "Patrocinado" }
+        "price": "polycard.components.price.current_price.value",
+        "currency": "polycard.components.price.current_price.currency",
+        "original_price": "polycard.components.price.price_labels.values.price.value",
+        "seller": "polycard.components.seller.values.label.text",
+        // "Classificação 4.8 de 5 estrelas. Mais de 500 produtos vendidos."
+        "rating": { "path": "polycard.components.review_compacted.alt_text", "matches": "Classificação ([\\d.]+)" },
+        "sold": { "path": "polycard.components.review_compacted.alt_text", "matches": "Mais de (\\S+) produtos? vendidos?" },
+        // "{shipping_truck_quiet_icon} Amanhã | Grátis {meli_plus_icon}": the words between icons.
+        "shipping": { "path": "polycard.components.shipping_v2.values.pill.text", "matches": "\\} ([^{}]+?)\\s*(?:\\{|$)" },
+        "sponsored": "polycard.metadata.signal.ads"
       }
     }
   ]
