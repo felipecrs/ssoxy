@@ -9,16 +9,20 @@
       "actions": {
         "claim_free_games": {
           "title": "Claim the free games on the Epic Games Store",
-          "effect": "Adds each game to your Epic Games library, for keeps, through Epic's checkout at a total of zero.",
+          "effect": "Adds each game to your Epic Games library, for keeps, with the \"Add to library\" button of Epic's checkout for a free game.",
           // The store refreshes the user's session through Epic's accounts host
           // (www.epicgames.com/id/api/...), which sends it back: the fence must let that hop
           // through. A page that stays at www.epicgames.com/id/login is still a sign-in.
           "origins": [
             "https://store.epicgames.com",
-            "https://www.epicgames.com",
-            "https://payment-website-pci.ol.epicgames.com"
+            "https://www.epicgames.com"
           ],
           "signed_out": "egs-navigation[isloggedin=false]",
+          // Talon, Epic's own security check, keeps its error box in the checkout, hidden, with
+          // "Please complete a security check to continue": shown, the user has to answer it.
+          "challenge": [
+            "[id^=talon_error_container]"
+          ],
           "needs_you": [
             {
               "css": "section[class*='_modalFullSc']",
@@ -104,40 +108,47 @@
                 "why": "This needs its base game first: get that in your browser"
               }
             },
+            // The button shows before its text: the owner's run clicked it while it was still empty.
+            {
+              "wait": {
+                "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
+                "text": "get"
+              }
+            },
             {
               "click": {
                 "css": "#main-focus section[class^='_sidebar_'] button[class*='_sidebarBuyButton_']",
                 "text": "get"
               }
             },
+            // The checkout opens in a dialog, as a frame of the store's own: for a free game it says
+            // "This is free" and its one button is "Add to library", which reads as no purchase.
+            // A checkout that asks to pay has no such button, so the run stops there, unclicked.
             {
-              "wait": "#webPurchaseContainer iframe"
+              "wait": "[role=dialog] iframe[src*='/checkout']"
             },
             {
-              "frame": "#webPurchaseContainer iframe"
+              "frame": "[role=dialog] iframe[src*='/checkout']"
             },
             {
               "wait": {
                 "css": "button",
-                "text": "place order"
+                "text": "add to library"
               }
-            },
-            {
-              "wait": "[class*=order-summary] [class*=total]"
             },
             {
               "click": {
                 "css": "button",
-                "text": "place order"
+                "text": "add to library"
               }
             },
-            // The order goes through before the page is left: the button goes, or the whole
-            // checkout frame closes.
+            // The game is added before the page is left: the button goes, or the whole checkout
+            // frame closes.
             {
               "expect": {
                 "gone": {
                   "css": "button",
-                  "text": "place order"
+                  "text": "add to library"
                 }
               }
             },
@@ -152,8 +163,7 @@
                 }
               }
             }
-          ],
-          "zero": "[class*=order-summary] [class*=total]"
+          ]
         }
       }
     }

@@ -119,7 +119,9 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   Whether an item counts is the recipe's call: ssoxy's code has no notion of a price, a claim or
   a library.
 - **`steps`** run once per item, with six kinds: `goto`, `wait`, `click`, `frame`
-  (act inside an iframe, such as Epic's checkout on `payment-website-pci.ol.epicgames.com`),
+  (act inside an iframe, such as Epic's checkout dialog, once the frame's own page has
+  replaced its initial about:blank; about:blank and about:srcdoc take the origin of the page
+  that made them, so the guard never reads them as off the origins),
   `stop_if` (a known outcome, such as "already in your library") and `expect` (what success
   looks like, which every action must have). `expect` is `shown`, `gone`, or `away`: the tab
   rests on a web page off the action's origins (an http or https URL with a host, the same on
@@ -193,8 +195,8 @@ when it finds any of these, and the item comes back as `needs_you`:
   add funds, Pix, comprar, pagar, alugar, assinar, contratar, recarregar, and more) or shows an
   amount other than zero ("Rent HD R$ 14,90"). Only a built-in recipe may click such a button,
   and only while its `zero` total, read in the same evaluation that aims the click, shows zero
-  and nothing else ("Free", "R$ 0,00"; not "Total: R$ 0,00"). That is how Epic's "Place Order"
-  goes through at R$ 0,00 and at nothing else.
+  and nothing else ("Free", "R$ 0,00"; not "Total: R$ 0,00"), so a "Place Order" goes through
+  at R$ 0,00 and at nothing else.
 
   For a built-in recipe, reviewed with ssoxy's code, "never pays" is a guarantee. For a recipe
   the user added it isn't: the purchase check is a word list and a price pattern that a page
@@ -208,7 +210,8 @@ when it finds any of these, and the item comes back as `needs_you`:
   moment...", Google's `/sorry/`, Amazon's captcha form), counted only while the browser renders
   it: sites keep a captcha's frames in the page, hidden, until they need one. An invisible
   reCAPTCHA (`size=invisible`, a `.g-recaptcha` submit button) or hCaptcha
-  (`checkbox-invisible` frames, an `.h-captcha` submit button) is no challenge;
+  (`checkbox-invisible` frames, an `.h-captcha` submit button) is no challenge. A recipe adds
+  the site's own check in `challenge`, judged the same way (Epic's Talon error box);
 - a sign-in wall: a sign-in path, or the recipe's `signed_in`/`signed_out` mark. A `signed_out`
   mark stops the run as soon as it shows. A missing `signed_in` mark counts only once the page
   has had its time (right before a click, when a wait runs out, while the user is asked), since
@@ -375,9 +378,10 @@ in at a sign-in wall as for any read.
     the user's, as Epic's does. Luna's games delivered on Epic need the user to link their
     accounts once, a step ssoxy only signals.
   - **Epic**: the list comes from its public JSON. Its pages turn away the dedicated browser
-    (measured above), so its entry says `"browser": "user"`. Its checkout's "Place Order" is a
-    purchase button, clicked only while the recipe's `zero` total reads zero; the run then waits
-    for the order to go through in the checkout frame before it checks the library.
+    (measured above), so its entry says `"browser": "user"`. For a free game its checkout, a
+    frame of the store's own in a dialog, says "This is free" and offers "Add to library", which
+    reads as no purchase; a checkout that asks to pay has no such button, so the run stops there
+    with nothing clicked. It then checks the library.
   - **Mercado Livre**: activate the coupons on its `/cupons` page, each in its own card
     (`in_item`). Only a card's "Aplicar cupom" button is clicked, never "Conferir" (an active
     coupon's products), "Inserir código" or a store's follow button, and a coupon counts as

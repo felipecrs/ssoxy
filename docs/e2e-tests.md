@@ -8,7 +8,12 @@ they check the DevTools capture: read the page's request in DevTools (copied as 
 macOS, from the Headers pane on Linux), take its `Cookie` header, and replay it. The other methods' browser
 end-to-end tests live with their crates and run in the normal suite; this harness is for the screen
 methods, which need a real desktop, and for [the SSO lab](#the-sso-lab), which runs real MCP servers
-through `ssoxy-cookies` against real apps behind single sign-on.
+through `ssoxy-cookies` against real apps behind single sign-on. One test with its crate stays out
+of the normal suite: `crates/extension/tests/store.rs` has Chrome, Edge, Brave and Chromium add a
+public extension from their stores, as `ssoxy-extension install` does, and remove it again. It
+changes what the user's own browsers add, so it runs only in CI, in the e2e-store workflow on
+Linux, macOS and Windows runners: weekly, and from ci.yaml for pull requests that change the store
+code.
 
 `e2e` and `xtask` are workspace members that are not default members, so a plain `cargo test` or
 `cargo build` never touches them and their dependencies stay out of every shipping binary. The screen

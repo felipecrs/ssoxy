@@ -28,8 +28,10 @@ administrator rights to run.
   cookies with App-Bound Encryption, which the release build can't read
   (see [App-Bound Encryption](#app-bound-encryption)), so use `ssoxy-extension` with them.
 - `ssoxy-extension install` registers its native messaging host for your user only (`HKCU` on
-  Windows, the browser's data folder in your home on macOS and Linux). Loading the extension
-  unpacked needs Developer mode, which policies can turn off (next section).
+  Windows, the browser's data folder in your home on macOS and Linux). Until the extension is
+  listed in the Chrome Web Store and Edge Add-ons, you load it unpacked, which needs Developer
+  mode; once it is listed, `install` has the browser add it from its store, for your user.
+  Policies can stop each of these (next section).
 - `ssoxy-browser` and `ssoxy-devtools --devtools running` use your browser's remote debugging,
   which you turn on yourself at `chrome://inspect/#remote-debugging` unless a policy forbids it.
   `--devtools dedicated` starts a browser profile of its own.
@@ -67,20 +69,38 @@ Policies the browser fetches from a cloud console never reach those places:
 
 ### The extension method
 
-Each row is a policy `ssoxy-extension install` checks, with the fix it prints. All of them are in
+The extension has a different ID in each place it comes from, and the policies below name it by
+that ID:
+
+| Where the extension comes from | ID |
+|---|---|
+| The Chrome Web Store, for Chrome, Brave and Chromium | `bmebbacmkblggiimciojidobpipgoedi` |
+| Edge Add-ons, for Edge | `jiblljakhldaophnamgbdkkalifdfgnj` |
+| Loaded unpacked (`install --unpacked`) | `mgdfnbnppokoknjioeopghebffgomfjk` |
+
+Each row is a policy `ssoxy-extension install` checks, with the fix it prints; it checks
+`BlockExternalExtensions` only once it adds the extension from its store. All of them are in
 Chrome's [policy list](https://chromeenterprise.google/policies/) and
 [Edge's](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies).
 
 | Policy | Effect | What IT changes |
 |---|---|---|
-| `ExtensionInstallBlocklist` contains `*`, `ExtensionSettings` blocks `*`, or `CloudExtensionRequestEnabled` is `true` | No unpacked extension loads, even one on the allowlist | See [When extensions are blocked by default](#when-extensions-are-blocked-by-default) |
-| `ExtensionInstallBlocklist` contains `mgdfnbnppokoknjioeopghebffgomfjk` | The extension can't load | Remove it |
+| `ExtensionInstallBlocklist` contains `*`, `ExtensionSettings` blocks `*`, or `CloudExtensionRequestEnabled` is `true` | Only allowed extensions install, and no unpacked one loads, even one on the allowlist | Put the store ID on `ExtensionInstallAllowlist`. See [When extensions are blocked by default](#when-extensions-are-blocked-by-default) |
+| `ExtensionInstallBlocklist` contains the extension's ID | The extension can't load | Remove it |
+| `BlockExternalExtensions` is `true` | Once the extension is listed, the browser ignores the entry `install` writes, so it doesn't add the extension | Add it from its store page, which `install` prints, or have IT force-install it |
 | `ExtensionAllowedTypes`, or `allowed_types` in the `*` entry of `ExtensionSettings`, which wins over it, leaves out `extension` | No extension loads | Add `extension` |
-| `blocked_permissions` in the `ExtensionSettings` entry for the extension, or for `*`, has `cookies`, `nativeMessaging`, `activeTab` or `alarms` | The extension can't load | Give the extension an entry of its own without them |
-| `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so no unpacked extension | `ExtensionDeveloperModeSettings` = `0` |
+| `blocked_permissions` in the `ExtensionSettings` entry for the extension or for its store's update URL, or else for `*`, has `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting` or `tabGroups` | The extension can't load | Give the extension an entry of its own without them, with `"installation_mode": "allowed"`, since it otherwise takes `*`'s. The update URL's entry adds to that one, so take them off there |
+| `ExtensionDeveloperModeSettings` is `1`, or `DeveloperToolsAvailability` is `2` while it's unset | No Developer mode, so `install --unpacked` doesn't work | `ExtensionDeveloperModeSettings` = `0` |
 | `NativeMessagingBlocklist` contains `*` or `io.github.felipecrs.ssoxy` | The extension can't reach ssoxy | Add `io.github.felipecrs.ssoxy` to `NativeMessagingAllowlist` |
 | `NativeMessagingUserLevelHosts` is `false` | Your own registration is ignored | Register the host machine-wide ([below](#a-machine-wide-native-messaging-host)) |
-| `ExtensionSettings` lists the site under `runtime_blocked_hosts` | The extension can't read that site's cookies | Add the site to `runtime_allowed_hosts` in an entry for the extension |
+| `ExtensionSettings` lists the site under `runtime_blocked_hosts` | The extension can't read that site's cookies | Add the site to `runtime_allowed_hosts` in the extension's entry. When the `*` entry blocks it, give the extension an entry of its own ([below](#a-site-under-runtime_blocked_hosts)) |
+
+A permission an entry also lists under `allowed_permissions` isn't blocked by that entry. When the
+extension's own entry blocks permissions or sites, change that entry and keep its installation mode,
+which may force-install the extension: `"allowed"` would end the force install.
+
+The examples below allow the unpacked extension. For the store's, use its ID instead and leave out
+`ExtensionDeveloperModeSettings`.
 
 Windows (Chrome; for Edge, use `Microsoft\Edge` instead of `Google\Chrome`). The numbered values are
 list positions, so IT adds them after the entries its lists already have:
@@ -123,13 +143,19 @@ Linux, merged into the JSON file IT already keeps in `/etc/opt/chrome/policies/m
 }
 ```
 
-A site under `runtime_blocked_hosts` needs an `ExtensionSettings` entry of the extension's own. It
-replaces what the `*` entry says about hosts:
+#### A site under `runtime_blocked_hosts`
+
+A site under the `*` entry's `runtime_blocked_hosts` needs an `ExtensionSettings` entry of the
+extension's own. It replaces what the `*` entry says about hosts, but takes the `*` entry's
+installation mode, and the browser reads that before an entry for the store's update URL
+([below](#when-extensions-are-blocked-by-default)). So where extensions are blocked by default, it
+needs `"installation_mode": "allowed"` too:
 
 ```json
 {
   "ExtensionSettings": {
     "mgdfnbnppokoknjioeopghebffgomfjk": {
+      "installation_mode": "allowed",
       "runtime_allowed_hosts": ["*://*.example.com"]
     }
   }
@@ -161,8 +187,9 @@ Install `ssoxy-extension` itself somewhere every user can read and no user can w
 names. `install --system` warns when someone other than an administrator could change that file: on
 macOS and Linux when root doesn't own it or a folder above it, or others can write to one, and on
 Windows when it is outside Program Files. The Windows folder doesn't count, because users can
-create files in some of its folders, such as `C:\Windows\Temp`. Each user still loads the
-extension and runs `ssoxy-extension install --browser chrome` for the extension's files.
+create files in some of its folders, such as `C:\Windows\Temp`. Each user still runs
+`ssoxy-extension install --browser chrome` for the extension itself, and loads it unpacked until it
+is listed in the stores.
 `ssoxy-extension uninstall --browser chrome --system` removes the registration.
 
 ### When extensions are blocked by default
@@ -173,24 +200,30 @@ With `*` on `ExtensionInstallBlocklist`, or `"installation_mode": "blocked"` for
 Chrome's `CloudExtensionRequestEnabled`, which has users request each extension from IT, blocks
 them the same way unless the `*` entry of `ExtensionSettings` allows them
 ([source](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/extension_management.cc)).
-Only a packed extension IT force-installs with `ExtensionInstallForcelist` gets in. Today that
-doesn't work for ssoxy:
+The extension from the store gets past the block once IT allows its store ID
+([above](#the-extension-method)), as the blocklist's description says
+([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallBlocklist)):
 
-- A packed copy keeps the ID `mgdfnbnppokoknjioeopghebffgomfjk`, which ssoxy's native messaging host
-  accepts, only when signed with the private key behind it. That key isn't in this repository.
-- Outside the Chrome Web Store, Chrome force-installs only on Windows machines joined to Active
-  Directory or Microsoft Entra ID or enrolled in Chrome Enterprise Core, and on Macs managed by MDM
-  ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallForcelist)). Edge's rule is
-  the same with the Edge Add-ons site
-  ([Edge](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/extensioninstallforcelist)).
+- On `ExtensionInstallAllowlist`, or with an `ExtensionSettings` entry of its own that allows it.
+  Once the extension is listed, `ssoxy-extension install` has the browser add it as usual.
+- With an `ExtensionSettings` entry that allows every extension from its store, by the store's
+  update URL: `update_url:https://clients2.google.com/service/update2/crx` for the Chrome Web Store
+  and `update_url:https://edge.microsoft.com/extensionwebstorebase/v1/crx` for Edge Add-ons.
+  Chromium checks it after the extension's own entry and before `*`
+  ([`GetConfiguredInstallationMode`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/chrome/browser/extensions/extension_management.cc#L224-L239)).
+  An entry of the extension's own, even one for `runtime_allowed_hosts` alone, takes the `*`
+  entry's installation mode and hides this one
+  ([`AccessById`](https://github.com/chromium/chromium/blob/e984fd0e35c150d73c1ae4a2752ca491cf44c00d/chrome/browser/extensions/extension_management.cc#L1104-L1112)),
+  so give such an entry `"installation_mode": "allowed"` too.
+- On `ExtensionInstallForcelist`, with the store's update URL, which installs it for every user
+  without `install`. For an extension from the store, this works on any managed machine
+  ([Chrome](https://chromeenterprise.google/policies/#ExtensionInstallForcelist),
+  [Edge](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/extensioninstallforcelist)).
 
-On such a machine, use `ssoxy-cookies` or `ssoxy-ui`, or ask IT to lift the default block.
-
-A listing in the Chrome Web Store and Edge Add-ons would change this. IT could allow or force-install
-the extension by its ID on any managed machine, users could install it without Developer mode, and
-it would update on its own. The extension is ready for both stores ([web-store.md](web-store.md))
-but not listed yet. Each store gives it an ID of its own, which the native messaging host has to
-accept as well.
+The unpacked extension stays out. A packed copy of it would need the private key behind its ID,
+which isn't in this repository, and outside the stores Chrome and Edge force-install only on Windows
+machines joined to Active Directory or Microsoft Entra ID or enrolled in Chrome Enterprise Core, and
+on Macs managed by MDM. Where IT allows neither, use `ssoxy-cookies` or `ssoxy-ui`.
 
 ### The DevTools and browser methods
 

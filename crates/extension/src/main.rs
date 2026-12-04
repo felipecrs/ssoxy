@@ -6,7 +6,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use ssoxy_core::bridge::McpArgs;
 use ssoxy_core::config::{ProbeArgs, RunArgs};
 use ssoxy_core::run::runtime;
-use ssoxy_extension::{ExtensionSource, HostArgs, install, uninstall};
+use ssoxy_extension::{ExtensionSource, HostArgs, InstallArgs, install, uninstall};
 use std::sync::Arc;
 use url::Url;
 
@@ -27,12 +27,13 @@ enum Command {
     Mcp(McpArgs),
     /// Print the names (never values) of the cookies the extension would send to TARGET.
     Cookies(CookiesCmd),
-    /// Write the ssoxy extension for a browser to load, and register the native messaging host that
-    /// browser starts. Run once per browser, and again after an upgrade to update the extension.
+    /// Register the native messaging host a browser starts, and add the ssoxy extension to that
+    /// browser: from its store once the extension is listed there, else written for you to load
+    /// unpacked. Run once per browser, and again after an upgrade.
     #[command(alias = "install-native-host")]
-    Install(HostArgs),
-    /// Remove a browser's native messaging host registration, and the extension's files once no
-    /// browser is registered.
+    Install(InstallArgs),
+    /// Remove a browser's native messaging host registration and the entry that adds the extension
+    /// from its store, and the extension's unpacked files once no browser is registered.
     #[command(alias = "uninstall-native-host")]
     Uninstall(HostArgs),
     /// Answer to another name, such as `teamcity`, and run that command through ssoxy when started

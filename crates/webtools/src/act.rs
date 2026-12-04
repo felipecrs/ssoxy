@@ -38,7 +38,13 @@ pub trait Acts: Browse {
     type Tab: crate::actions::run::Tab + 'static;
     /// Opens a tab in `via` for one action's steps, whose pages keep to `scope`'s hosts: a
     /// redirect or a click that would take the tab elsewhere is stopped before it goes out.
-    fn tab(&self, via: Via, scope: Scope) -> impl Future<Output = Result<Self::Tab>> + Send;
+    /// `challenge`: the site's own captcha selectors, a recipe's `challenge`.
+    fn tab(
+        &self,
+        via: Via,
+        scope: Scope,
+        challenge: Vec<String>,
+    ) -> impl Future<Output = Result<Self::Tab>> + Send;
     /// Closes `tab` and every tab it followed; with `hand_over`, all but the page it shows,
     /// which it leaves open for the user, unguarded: theirs now.
     fn close_tab(&self, tab: Self::Tab, hand_over: bool) -> impl Future<Output = ()> + Send;
@@ -60,11 +66,13 @@ pub trait Acts: Browse {
 impl Acts for Browser {
     type Tab = CdpTab;
 
-    async fn tab(&self, via: Via, scope: Scope) -> Result<CdpTab> {
+    async fn tab(&self, via: Via, scope: Scope, challenge: Vec<String>) -> Result<CdpTab> {
         // Held until the action ends, so the idle close leaves ssoxy's own profile running.
         let permit = self.tabs.clone().acquire_owned().await?;
         let mux = self.mux(via).await?;
-        CdpTab::open(mux, via, scope, self.paced.clone(), permit).await
+        let mut tab = CdpTab::open(mux, via, scope, self.paced.clone(), permit).await?;
+        tab.challenge.extend(challenge);
+        Ok(tab)
     }
 
     async fn close_tab(&self, tab: CdpTab, hand_over: bool) {
@@ -116,6 +124,8 @@ pub struct CdpTab {
     opened: Vec<String>,
     /// The iframe being read, after a `frame` step.
     frame: Option<Frame>,
+    /// What counts as a captcha while it shows: [`guard::CHALLENGE`] and the site's own.
+    challenge: Vec<String>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -162,6 +172,7 @@ impl CdpTab {
             own,
             paced,
             frame: None,
+            challenge: vec![guard::CHALLENGE.to_owned()],
             _permit: permit,
         })
     }
@@ -203,13 +214,19 @@ impl CdpTab {
         }
     }
 
+    /// [`READ`]'s argument.
+    fn read_args(&self) -> Value {
+        json!({ "challenge": self.challenge.join(", ") })
+    }
+
     /// Runs the function `js` with `args` in the top page.
     async fn on_top(&mut self, js: &str, args: &Value) -> Result<Value> {
         call(&self.mux, &mut self.top, js, args).await
     }
 
     async fn read_top(&mut self) -> Result<Snapshot> {
-        let mut s = snapshot(&self.on_top(READ, &read_args()).await?)?;
+        let args = self.read_args();
+        let mut s = snapshot(&self.on_top(READ, &args).await?)?;
         // An error page. Off the hosts, it is the guard's stop: DevTools still lists the address
         // it was stopped at, which is what the guards and the user need to see. On them, the
         // page failed to load, which no step may read as an empty page.
@@ -436,11 +453,6 @@ const READ: &str = r#"(a) => {
     };
 }"#;
 
-/// [`READ`]'s argument.
-fn read_args() -> Value {
-    json!({ "challenge": guard::CHALLENGE })
-}
-
 /// The start of every script that acts on an element `a` locates: on one of `a.origins`, the
 /// only element matching `a.css` whose text contains `a.text`, as `e`. With `a.row`, only inside
 /// the item's row, found by its place among `a.row.each`, while there are still as many rows.
@@ -625,11 +637,12 @@ impl crate::actions::run::Tab for CdpTab {
     }
 
     async fn read(&mut self) -> Result<Snapshot> {
+        let args = self.read_args();
         let Some(f) = &mut self.frame else {
             return self.read_top().await;
         };
         let css = f.css.clone();
-        let inside = call(&self.mux, &mut f.doc, READ, &read_args()).await;
+        let inside = call(&self.mux, &mut f.doc, READ, &args).await;
         let top = self.read_top().await?;
         match inside {
             Ok(v) => {
@@ -773,6 +786,13 @@ mod tests {
             "/raf" => r#"<button id="get" onclick="requestAnimationFrame(() =>
                 document.body.insertAdjacentHTML('beforeend', '<div id=checkout>Checkout</div>'))">Get</button>"#
                 .into(),
+            // A store whose "Get" opens its checkout in a dialog, as a frame of its own.
+            "/shop" => r#"<button id="get" onclick="document.body.insertAdjacentHTML('beforeend',
+                '<section role=dialog><iframe src=/checkout?offers=x></iframe></section>')">Get</button>"#
+                .into(),
+            "/checkout" => r#"<p>This is free.</p>
+                <button onclick="this.textContent='Added'">Add to library</button>"#
+                .into(),
             "/fake" => r#"<p>real</p><script>
                 Object.defineProperty(Element.prototype, 'outerHTML', {get() { return '<html>fake</html>' }});
                 document.querySelectorAll = () => [];</script>"#
@@ -794,6 +814,14 @@ mod tests {
                     let n = c.read(&mut buf).await.unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
                     let path = req.split(' ').nth(1).unwrap_or("/").to_owned();
+                    // The checkout's page takes a while: its frame shows about:blank till then.
+                    let path = match path.split_once('?') {
+                        Some(("/checkout", _)) => {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            "/checkout".to_owned()
+                        }
+                        _ => path,
+                    };
                     if path == "/secret" {
                         SECRET_HITS.fetch_add(1, Ordering::SeqCst);
                     }
@@ -1158,6 +1186,73 @@ mod tests {
         assert!(shown, "the click never mounted the checkout");
         assert_eq!(tab.top_eval("document.visibilityState").await, "visible");
         eprintln!("checkout shown {:?} after the click", started.elapsed());
+        tab.close(false).await;
+        mux.close(Duration::from_secs(5)).await;
+    }
+
+    /// A recipe that enters a checkout frame as soon as its dialog shows, while the frame still
+    /// shows its initial about:blank: the frame's page takes 2 s, as Epic's checkout did on the
+    /// owner's run. The step waits for that page, and the run adds the game, in a real headless
+    /// Chrome on a throwaway profile.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn enters_a_frame_before_its_page_loads() {
+        if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
+            eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
+            return;
+        }
+        serve(18854).await;
+        let profile = tempfile::tempdir().unwrap();
+        let exe = ssoxy_cdp::executable(BrowserKind::Chrome).unwrap();
+        let mux = Arc::new(Mux::launch(&exe, profile.path(), &["--headless"]).unwrap());
+        let permit = Arc::new(tokio::sync::Semaphore::new(1))
+            .acquire_owned()
+            .await
+            .unwrap();
+        let scope = Scope::new(["127.0.0.1".to_owned()]);
+        let mut tab = CdpTab::open(
+            mux.clone(),
+            Via::Dedicated,
+            scope,
+            Default::default(),
+            permit,
+        )
+        .await
+        .unwrap();
+        let frame = "[role=dialog] iframe[src*='/checkout']";
+        let add = json!({ "css": "button", "text": "add to library" });
+        let recipe: crate::actions::recipe::Action = serde_json::from_value(json!({
+            "title": "Claim",
+            "effect": "Adds the game",
+            "origins": ["http://127.0.0.1:18854"],
+            "steps": [
+                { "goto": "http://127.0.0.1:18854/shop" },
+                { "click": { "css": "#get" } },
+                { "wait": frame },
+                { "frame": frame },
+                { "wait": add },
+                { "click": add },
+                { "expect": { "shown": { "css": "button", "text": "added" } } },
+            ],
+        }))
+        .unwrap();
+        let params = Default::default();
+        let job = crate::actions::Job {
+            site: "lab",
+            name: "Lab",
+            action: "claim",
+            recipe: &recipe,
+            params: &params,
+            confirmed: crate::actions::log::Confirmed::Form,
+            host: None,
+            built_in: false,
+            login: None,
+        };
+        let item = crate::actions::list::Item::once(&recipe);
+        let done = crate::actions::run::run(&job, &item, &mut tab, &|_| Ok(())).await;
+        assert!(
+            matches!(done, crate::actions::run::Outcome::Done { .. }),
+            "{done:?}"
+        );
         tab.close(false).await;
         mux.close(Duration::from_secs(5)).await;
     }

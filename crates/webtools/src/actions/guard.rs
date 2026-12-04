@@ -358,7 +358,10 @@ fn where_it_is(action: &Action, page: &Snapshot, doc: &Document) -> Option<(Halt
         return Some((Halt::Payment(format!("a payment page ({host})")), at));
     }
     let signin = SIGNIN_PATH.iter().find(|p| path.contains(*p));
-    if !action.allows(&page.url) {
+    // about:blank and about:srcdoc take the origin of the page that made them: a frame before
+    // its page commits, or one its page writes. Neither leaves the origins.
+    let local = matches!(page.url.as_str(), "about:blank" | "about:srcdoc");
+    if !local && !action.allows(&page.url) {
         // A store's own sign-in, on its accounts domain, is still a sign-in.
         return Some(match signin {
             Some(p) => (Halt::SignIn, format!("sign-in path `{p}` at {at}")),

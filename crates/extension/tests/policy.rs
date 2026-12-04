@@ -43,7 +43,7 @@ fn text(b: &[u8]) -> String {
 
 /// `install` in `home`, which must succeed, and what it printed.
 fn install(home: &Path) -> String {
-    let out = ssoxy(home, &["install", "--browser", "chrome"]);
+    let out = ssoxy(home, &["install", "--browser", "chrome", "--unpacked"]);
     assert!(out.status.success(), "install: {}", text(&out.stderr));
     text(&out.stdout)
 }

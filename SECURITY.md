@@ -370,12 +370,21 @@ fallback, which impersonates SYSTEM. What Microsoft Defender did with both build
 ([ADR 0002](docs/adr/0002-browser-extension.md)). Its setup leaves more on the machine than the
 other methods:
 
-- `ssoxy-extension install` writes the extension's four files to `ssoxy/extension` in the local
-  data directory (`%LOCALAPPDATA%\ssoxy\extension`, `~/Library/Application Support/ssoxy/extension`
-  or `~/.local/share/ssoxy/extension`). It writes the native messaging host manifest to the
+- Once the extension is listed in the Chrome Web Store and Edge Add-ons,
+  `ssoxy-extension install` has the browser add it from its store with an external extension
+  entry that names the extension's ID and the store's update URL: on Windows an
+  `HKCU\Software\Google\Chrome\Extensions\<ID>` key, which Brave and Chromium read too
+  (`HKCU\Software\Microsoft\Edge\Extensions\<ID>` for Edge), and on macOS and Linux an `<ID>.json`
+  file in the `External Extensions` folder of the browser's user data folder
+  ([HKCU](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/browser/extensions/external_registry_loader_win.cc#L89-L95), [user data folder](https://github.com/chromium/chromium/blob/6dcee9f78a4a777d0e9db3db3a66fb9c3e20aa84/chrome/common/chrome_paths.cc#L437-L445)). The browser keeps the
+  extension in its profile. Until then, and with `--unpacked`, `install` writes the extension's
+  eight files to `ssoxy/extension` in the local data directory instead (`%LOCALAPPDATA%\ssoxy\extension`,
+  `~/Library/Application Support/ssoxy/extension` or `~/.local/share/ssoxy/extension`). It writes
+  the native messaging host manifest to the
   browser's `NativeMessagingHosts` directory on macOS and Linux, and on Windows to
   `%LOCALAPPDATA%\ssoxy\<browser>` with an `HKCU\Software\<vendor>\NativeMessagingHosts\io.github.felipecrs.ssoxy`
-  key that points to it. `ssoxy-extension uninstall` removes them, and the folders `install`
+  key that points to it. `ssoxy-extension uninstall` removes them, the entry too, so the browser
+  removes the extension the next time it starts, and the folders `install`
   made for them once they are empty. It leaves the empty `ssoxy` folder, and on macOS and Linux
   a browser vendor's folder such as `BraveSoftware` when `install` had to create it. On Linux, when
   a browser's Flathub Flatpak is installed, `install` also writes the manifest to its
@@ -416,7 +425,26 @@ other methods:
   across restarts. Chrome 137 removed `--load-extension` from branded builds because unwanted
   software commonly used it to load extensions
   ([announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY/m/S0ET5wPjCAAJ)).
-  A store listing would close this gap.
+  This applies to the extension loaded unpacked with `install --unpacked`. From the store, the
+  extension's files sit in the browser's profile, which the user can write to as well, but Google
+  Chrome checks a Chrome Web Store extension's files against hashes the store signed and turns
+  the extension off when they differ
+  ([source](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/extensions/chrome_content_verifier_delegate.cc)).
+  Builds without Google's branding, such as Brave and Chromium, leave that check off unless a
+  field trial turns it on, and Edge records its own store's extensions as not from the Chrome Web
+  Store, so the check doesn't cover them (Edge's own checks, if any, are untested). The host
+  accepts the unpacked ID in every case, so a same-user process that gets an unpacked copy loaded
+  still reaches it.
+- From the store, the extension updates itself: the browser installs each version the store
+  publishes, and asks the user only when one wants more permissions. So whoever controls the
+  Chrome Web Store or Edge Add-ons account, or the CI credentials that publish to them, can ship
+  code that reads the allowed sites' cookies to every user, without a new ssoxy release. Both
+  accounts should use 2-Step Verification, which the Chrome Web Store requires. The publish jobs
+  run only from release tags, which only the maintainer can push (each store's GitHub environment
+  admits only `v*.*.*` tags, and a ruleset guards the tags), and the Chrome Web Store job holds no
+  key: Google admits it through Workload Identity Federation only for this repository's release
+  tags. Edge Add-ons takes only an API key, kept in its environment
+  ([web-store.md](docs/web-store.md#publishing-from-ci)).
 
 ## Firefox
 

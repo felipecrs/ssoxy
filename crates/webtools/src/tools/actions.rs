@@ -97,6 +97,14 @@ impl Ran {
     pub fn needs_user(&self) -> bool {
         self.results.iter().any(needs_you)
     }
+
+    /// Whether no item it ran on was done: each failed or needs the user. The CLI then exits
+    /// nonzero and `run_action` flags its answer as an error, as `search_products` does when
+    /// every store failed.
+    pub fn failed(&self) -> bool {
+        !self.results.is_empty()
+            && !(self.results.iter()).any(|r| matches!(r.outcome, Outcome::Done { .. }))
+    }
 }
 
 impl<B: Acts> Web<B> {
@@ -278,7 +286,9 @@ impl<B: Acts> Web<B> {
             // ssoxy's own profile: the user signs in there with `login`, never in their browser.
             login: (via == Via::Dedicated).then(|| login(recipe)),
         };
-        let mut tab = self.browser.tab(via, scope(recipe)).await?;
+        let mut tab = (self.browser)
+            .tab(via, scope(recipe), recipe.challenge.clone())
+            .await?;
         let log = &acting.log;
         let mut results = crate::actions::act(&job, &plan.items, &mut tab, log, stop, false).await;
         let (mut leave, mut hold) = (false, None);
@@ -796,7 +806,7 @@ pub(crate) mod tests {
         ($fake:ty) => {
             impl Acts for $fake {
                 type Tab = NoTab;
-                async fn tab(&self, _: Via, _: Scope) -> Result<NoTab> {
+                async fn tab(&self, _: Via, _: Scope, _: Vec<String>) -> Result<NoTab> {
                     Ok(NoTab)
                 }
                 async fn close_tab(&self, _: NoTab, _: bool) {}
@@ -1257,7 +1267,7 @@ pub(crate) mod tests {
 
     impl Acts for SignsIn {
         type Tab = SignInTab;
-        async fn tab(&self, _: Via, _: Scope) -> Result<SignInTab> {
+        async fn tab(&self, _: Via, _: Scope, _: Vec<String>) -> Result<SignInTab> {
             Ok(SignInTab(
                 self.signed_in.clone(),
                 false,

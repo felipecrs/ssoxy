@@ -17,7 +17,7 @@
       // the background may never draw them, so read the data: it is there once the page loads,
       // with no wait for the cards.
       "items": {
-        "script": "_n\\.ctx\\.s\\[\"nr\"\\]\\.q\\((\"(?:[^\"\\\\]|\\\\.)*\")\\)",
+        "script": "_n\\.ctx\\.s\\[\"nr\"\\]\\.q\\(",
         "path": "optimizedResponse.results"
       },
       "fields": {

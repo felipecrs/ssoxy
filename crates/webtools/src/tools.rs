@@ -409,7 +409,8 @@ pub struct StoreAnswer {
     /// The results page searched.
     pub url: String,
     pub found: usize,
-    /// Why the store gave no products, and what to do about it.
+    /// Why the store gave no answer, and what to do about it; "the same as" another store when
+    /// that one's is the same. A store that found nothing has none: that is its answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -437,7 +438,8 @@ pub enum Sort {
 }
 
 impl Shopped {
-    /// Every store failed or found nothing: the answer is still each store's, as an error.
+    /// No store answered, not even with nothing found: the answer is still each store's, as an
+    /// error.
     pub fn failed(&self) -> bool {
         self.products.is_empty() && self.stores.iter().all(|s| s.error.is_some())
     }
@@ -1059,12 +1061,12 @@ impl<B: Browse> Web<B> {
         self.in_call(async {
             let url = Url::parse(url).with_context(|| format!("`{url}` is not a URL"))?;
             let r = self.rendered(&url, extract).await?;
-            // A page that sent the browser elsewhere, as a removed listing sends it to the
-            // store's search: what follows is that other page. A catalog redirect's target is
-            // meant.
+            // A page that led elsewhere: a canonical address, a product behind an ad's click
+            // counter, or a removed listing's store search. What follows is that other page. A
+            // catalog redirect's target is meant.
             if self.sites.redirect(&url).is_none() && moved(&url, &r.url) {
                 note(format!(
-                    "{} sent the browser to {}: this is that page, not the one asked for.",
+                    "{} led to {}: what follows is that page.",
                     crate::page::short(url.as_str()),
                     crate::page::short(r.url.as_str())
                 ));
@@ -1383,10 +1385,7 @@ impl<B: Browse> Web<B> {
                 let (found, error) = match got {
                     Ok(mut found) => {
                         found.truncate(per_store);
-                        let error = found
-                            .is_empty()
-                            .then(|| format!("{} found nothing for this query", s.name));
-                        (found, error)
+                        (found, None)
                     }
                     Err(e) => (Vec::new(), Some(format!("{e:#}"))),
                 };
@@ -1398,6 +1397,7 @@ impl<B: Browse> Web<B> {
                 });
                 lists.push(found);
             }
+            said_once(&mut stores);
             Ok(Shopped {
                 products: merge(lists, sort),
                 stores,
@@ -1469,12 +1469,11 @@ impl Searched {
     }
 }
 
-/// `out`, then the run's notice, if any.
 /// With `SSOXY_WEBTOOLS_DUMP` set to a folder: each page that ends refused or without what was
 /// asked for, as ssoxy judged it, for debugging (docs/webtools.md). `<time>-<n>-<host>.html` holds
-/// its HTML and `.json` the rest.
+/// its HTML and `.json` the rest. Set but empty is unset: not the working folder.
 fn dump(page: &Page, via: Via, found: bool, verdict: &Result<(), Refusal>) {
-    if let Some(dir) = std::env::var_os("SSOXY_WEBTOOLS_DUMP") {
+    if let Some(dir) = std::env::var_os("SSOXY_WEBTOOLS_DUMP").filter(|d| !d.is_empty()) {
         dump_to(std::path::Path::new(&dir), page, via, found, verdict);
     }
 }
@@ -1491,7 +1490,14 @@ fn dump_to(
         .unwrap_or_default()
         .as_millis();
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = format!("{time}-{n}-{}", page.host());
+    // A host as a file name: `[::1]` isn't one on Windows.
+    let host: String = (page.host().chars())
+        .map(|c| match c.is_ascii_alphanumeric() || ".-".contains(c) {
+            true => c,
+            false => '_',
+        })
+        .collect();
+    let name = format!("{time}-{n}-{host}");
     let about = serde_json::json!({
         "url": page.url.as_str(),
         "title": page.title,
@@ -1524,6 +1530,7 @@ fn moved(asked: &Url, got: &Url) -> bool {
     host(asked) != host(got) || path(asked) != path(got)
 }
 
+/// `out`, then the run's notice, if any.
 fn noted(mut out: String, notice: &Option<String>) -> String {
     if let Some(n) = notice {
         out += &format!("\n\nNote: {}", net(n));
@@ -1647,6 +1654,20 @@ impl SiteSearched {
     }
 }
 
+/// A failure the stores share, such as ssoxy's browser not starting, said in full once: each
+/// later store with the same error names the first.
+fn said_once(stores: &mut [StoreAnswer]) {
+    for i in 1..stores.len() {
+        let (before, rest) = stores.split_at_mut(i);
+        let same = before
+            .iter()
+            .find(|t| t.error.is_some() && t.error == rest[0].error);
+        if let Some(first) = same {
+            rest[0].error = Some(format!("the same as {}", first.store));
+        }
+    }
+}
+
 /// Whether `n` is zero, for `skip_serializing_if`.
 fn is_zero(n: &usize) -> bool {
     *n == 0
@@ -1661,7 +1682,10 @@ impl Shopped {
                 Some(e) => out += &format!("\n- {}: {}", net(&s.store), net(e)),
                 None => {
                     let (store, url) = (net(&s.store), net(&s.url));
-                    out += &format!("\n- {store}: {} products ({url})", s.found);
+                    match s.found {
+                        0 => out += &format!("\n- {store}: found nothing ({url})"),
+                        n => out += &format!("\n- {store}: {n} products ({url})"),
+                    }
                 }
             }
         }
@@ -1817,8 +1841,6 @@ fn merge(lists: Vec<Vec<Product>>, sort: Sort) -> Vec<Product> {
     out
 }
 
-/// The one error every engine or store gave, such as the browser being out of reach; `None`
-/// when they differ, when one succeeded (an empty reason), or when the reason is an empty result.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -2536,7 +2558,7 @@ pub(crate) mod tests {
             };
             let w = web_with(Mode::Running, fake);
             let got = w.shop("dps", ml, Sort::Relevance, 5).await.unwrap();
-            got.stores[0].error.clone().unwrap()
+            got.markdown()
         };
         let data = |json: &str| {
             let literal = serde_json::to_string(&format!("0:{json}")).unwrap();
@@ -2561,29 +2583,101 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_page_still_loading_is_not_an_empty_result() {
-        let host = "www.amazon.com.br";
-        let shown = |html: &str| Page::from_html("about:blank", html);
         let amazon = ["amazon".to_owned()];
-        // Read before its results drew (a background tab can stall them).
-        let fake = Fake {
-            theirs: [(host, shown("<main></main><div class=\"spinner\"></div>"))].into(),
-            ..Fake::default()
+        let amazon = &amazon;
+        let error = |html: &'static str| async move {
+            let fake = Fake {
+                theirs: [("www.amazon.com.br", Page::from_html("about:blank", html))].into(),
+                ..Fake::default()
+            };
+            let w = web_with(Mode::Running, fake);
+            let got = w.shop("ssd", amazon, Sort::Relevance, 5).await.unwrap();
+            got.markdown()
         };
-        let w = web_with(Mode::Running, fake);
-        let got = w.shop("ssd", &amazon, Sort::Relevance, 5).await.unwrap();
-        let e = got.stores[0].error.clone().unwrap();
-        assert!(e.contains("may not have finished loading"), "{e}");
-        assert!(!e.contains("found nothing"), "{e}");
-        // What it waits for showed, with nothing to read in it: that one found nothing.
-        let none = "<main><div data-component-type=\"s-search-result\"></div></main>";
-        let fake = Fake {
-            theirs: [(host, shown(none))].into(),
-            ..Fake::default()
+        // Read before its results drew (a background tab can stall them): an empty main part,
+        // or nothing but its footer.
+        for shell in [
+            "<main></main><div class=\"spinner\"></div>",
+            "<footer><a href=\"/ajuda\">Ajuda</a> Amazon.com.br</footer>",
+        ] {
+            let e = error(shell).await;
+            assert!(e.contains("may not have finished loading"), "{e}");
+            assert!(!e.contains("found nothing"), "{e}");
+        }
+        // Its own text without results, or what it waits for with nothing to read in it: an
+        // empty result.
+        for none in [
+            "<div><span>Nenhum resultado para ssd.</span></div><footer>Amazon.com.br</footer>",
+            "<main><div data-component-type=\"s-search-result\"></div></main>",
+            "<main><header><h1>0 resultados para ssd</h1></header><div id=grid></div></main>",
+            "<main></main><p>Nenhum resultado para ssd.</p>",
+            "<article></article><p>Mostrando 0 resultados</p>",
+            "<form><p>Nenhum resultado.</p><select><option>Ordenar</option></select></form>",
+        ] {
+            let e = error(none).await;
+            assert!(e.contains("found nothing"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_shared_failure_is_said_once_and_nothing_found_is_an_answer() {
+        let answer = |store: &str, error: Option<&str>| StoreAnswer {
+            store: store.into(),
+            url: format!("https://{store}.test/"),
+            found: 0,
+            error: error.map(Into::into),
         };
-        let w = web_with(Mode::Running, fake);
-        let got = w.shop("ssd", &amazon, Sort::Relevance, 5).await.unwrap();
-        let e = got.stores[0].error.clone().unwrap();
-        assert!(e.contains("found nothing"), "{e}");
+        let mut stores = vec![
+            answer("a", Some("browser down")),
+            answer("b", None),
+            answer("c", Some("browser down")),
+            answer("d", Some("other")),
+        ];
+        said_once(&mut stores);
+        let errors: Vec<_> = stores.iter().map(|s| s.error.as_deref()).collect();
+        assert_eq!(
+            errors,
+            [
+                Some("browser down"),
+                None,
+                Some("the same as a"),
+                Some("other")
+            ]
+        );
+        let shopped = |stores| Shopped {
+            products: Vec::new(),
+            stores,
+            skipped: Vec::new(),
+            notice: None,
+        };
+        // A store that found nothing answered: not a failure.
+        let got = shopped(stores);
+        assert!(!got.failed());
+        assert!(
+            got.markdown()
+                .contains("\n- b: found nothing (https://b.test/)")
+        );
+        assert!(shopped(vec![answer("a", Some("x"))]).failed());
+    }
+
+    #[tokio::test]
+    async fn search_site_past_the_end_of_a_site_that_waits_for_results() {
+        let mut w = web(vec![
+            ("https://docs.test/search?q=r", listing_of(1, 10)),
+            (
+                "https://docs.test/search?q=r&p=2",
+                Page::from_html("about:blank", "<p>No more results for r.</p>"),
+            ),
+        ]);
+        w.sites = Sites::parse(
+            r#"{"sites": [{"id": "docs", "name": "Docs", "kind": "site",
+            "url": "https://docs.test/search?q={query}", "wait": "li", "items": "li",
+            "paging": {"param": "p", "first": 1, "step": 1},
+            "fields": {"title": "a", "url": {"select": "a", "attr": "href"}}}]}"#,
+        )
+        .unwrap();
+        let got = w.search_site("docs", "r", 2).await.unwrap();
+        assert!(got.past_end, "{}", got.markdown());
     }
 
     #[tokio::test]
@@ -2756,6 +2850,19 @@ pub(crate) mod tests {
         assert_eq!(about["found"], false);
         assert_eq!(about["main_characters"], 6);
         assert!(about["refusal"].as_str().unwrap().contains("slow down"));
+        // An IPv6 host makes a file name Windows takes too.
+        let dir = tempfile::tempdir().unwrap();
+        dump_to(
+            dir.path(),
+            &Page::from_html("http://[::1]:8080/", ""),
+            Via::User,
+            false,
+            &refused,
+        );
+        let names: Vec<_> = (std::fs::read_dir(dir.path()).unwrap())
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(names.iter().all(|n| n.contains("-___1_.")), "{names:?}");
     }
 
     #[tokio::test]
@@ -2775,8 +2882,8 @@ pub(crate) mod tests {
         let notice = got.notice.unwrap();
         assert!(
             notice.contains(
-                "https://produto.mercadolivre.com.br/MLB-123-removido sent the browser to \
-                 https://lista.mercadolivre.com.br/removido"
+                "https://produto.mercadolivre.com.br/MLB-123-removido led to \
+                 https://lista.mercadolivre.com.br/removido: what follows is that page"
             ),
             "{notice}"
         );
