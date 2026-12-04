@@ -28,6 +28,7 @@ pub mod policy;
 pub mod probe;
 pub mod proxy;
 pub mod run;
+pub mod serve;
 pub mod settings;
 pub mod shim;
 mod sysproxy;

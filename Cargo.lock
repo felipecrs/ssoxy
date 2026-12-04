@@ -2959,6 +2959,7 @@ dependencies = [
  "open",
  "percent-encoding",
  "reqwest",
+ "ring",
  "rustls",
  "schemars",
  "serde",

@@ -447,6 +447,68 @@ and the packslips, attestations and checksums above already cover integrity.
   cookie-replay tool like this may be judged to be. A traditional OV or EV certificate otherwise,
   which now needs a hardware token or a cloud HSM.
 
+## `serve`
+
+`serve` gives a remote MCP server an address on loopback, `http://127.0.0.1:<port>/mcp`, for MCP
+hosts that connect to a URL instead of starting a command. ssoxy is that endpoint's OAuth
+authorization server: a host gets a token by sending the user through ssoxy's sign-in page, and
+only requests with a token go through to the site ([ADR 0014](docs/adr/0014-serve-over-http.md)).
+
+There is no per-run secret here: the host starts no command that ssoxy could hand one to. Every
+connection is checked instead, before ssoxy reads anything from it, and one that isn't from a
+program of the user who runs `serve` is closed:
+
+- Windows: the system's TCP table names the process at the other end, and its token's user SID
+  must be the user's. A process ssoxy cannot open counts as another user's.
+- Linux: `/proc/net/tcp` (or `tcp6`) gives the uid that owns the other end.
+- macOS: `lsof`, limited to the user's own processes, must list the other end.
+
+The other end is looked up by its whole address, and must be on `127.0.0.1`, where `serve` listens.
+Another user's socket on `127.0.0.2` can take the port of one of the user's own connections, and a
+lookup by port alone took it for the user's. A connection that crosses between WSL and Windows is
+refused too, since ssoxy can't tell which program is at the other end, and the log says so.
+
+A secret in the URL would not do: hosts put the URL in the `resource` of the authorization request,
+the browser is started with that request on its command line, and on Linux other users can read
+any process's command line.
+
+Against web pages, `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, as for the proxy, and
+`/mcp`, `/token` and `/register` refuse any request with an `Origin`. Unlike the proxy, they don't
+look at `Sec-Fetch-Site`: a page's request without `Origin` is a plain GET, which gets a 401 or a
+404 there. The sign-in page's form and its button that opens the login page only take a post with
+ssoxy's own `Origin`, never `null`, or, from a browser that sends no `Origin`, with
+`Sec-Fetch-Site: same-origin`, which no page can set. The page asks for its `Origin` with
+`Referrer-Policy: same-origin` (with `no-referrer`, Chromium sends `null`). The page has a content
+security policy with a nonce for its one script and cannot be framed.
+
+Any program of the same user can still get a token, consent included: the form's `Origin` check
+stops web pages, and a local program sets the header it likes. That gives it nothing it couldn't
+take from the browser's cookie store directly.
+
+The page names the client as the host of its metadata document describes it, or says that a
+registered client's name is the client's own word: anyone may register any name. Errors in an
+authorization request are shown on a page and never sent to the redirect URI, since anyone can make
+up a registered `client_id` with any redirect URI. Only Deny, the user's own click, sends the user
+back with an error.
+
+Codes are single-use, live 60 seconds and need PKCE with `S256`. Access tokens are 256 random bits
+and live an hour. Refresh tokens are used once and expire after 30 days unused. So that hosts stay
+signed in when `serve` restarts, it keeps the tokens' SHA-256 hashes, with when they expire and which
+client has them, in `<origin>.serve-<port>.json` in ssoxy's cache folder (`--state-dir` in tests).
+The file can't be used to connect, since a hash doesn't give back its token. On macOS and
+Linux it is readable only by the user; on Windows the cache folder already is. Deleting it signs
+every host out. Codes and sign-in pages are kept in memory only.
+Registering is open to any program that may connect, and the `client_id` it returns is the
+registration itself (the client's name and redirect URIs), so nothing is stored for it. While the
+session is out at the site, refresh tokens are refused, so the host sends the user to sign in again.
+For a host that names itself with a client metadata document, ssoxy fetches that `https` URL only
+from a public address. A name that resolves here to loopback, a private network or another
+special-use address is refused before any connection, and the fetch goes to the addresses checked;
+through a proxy, the proxy resolves the name. The fetch follows no redirects and stops after 10
+seconds or 5 KB. ssoxy keeps a document as long as its `max-age` says (at most a day, an hour
+without one), 64 documents at most, and refuses one it couldn't fetch for a minute before trying
+again. A `client_id` is at most 4096 bytes, and 64 sign-in pages at most are open at once.
+
 ## Reporting a vulnerability
 
 Open a private security advisory on the GitHub repository. There is no bug bounty.
