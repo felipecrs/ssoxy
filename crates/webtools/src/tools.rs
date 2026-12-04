@@ -50,11 +50,10 @@ pub fn netted<T: Serialize>(result: &T) -> Result<serde_json::Value> {
     Ok(v)
 }
 
-/// `text` with each line cut to [`NET`] characters: the same net for the Markdown the commands
-/// print.
-fn netted_lines(text: &str) -> String {
-    let lines: Vec<String> = text.split('\n').map(|l| crate::page::cut(l, NET)).collect();
-    lines.join("\n")
+/// `field` cut to [`NET`] characters: the net [`netted`] spreads over a result's JSON, for each
+/// field the Markdown the commands print shows.
+fn net(field: &str) -> String {
+    crate::page::cut(field, NET)
 }
 
 /// `error` as a tool reports it, cut to [`NET`] characters like any result.
@@ -1076,38 +1075,50 @@ impl Searched {
     pub fn markdown(&self) -> String {
         let mut out = format!(
             "Results from {} ({}){}:\n",
-            self.engine,
-            self.url,
+            net(&self.engine),
+            net(&self.url),
             first_of(self.results.len(), self.results_total)
         );
-        for (i, h) in self.results.iter().enumerate() {
-            out += &format!("\n{}. [{}]({})", i + 1, h.title, h.url);
-            if let Some(s) = &h.snippet {
-                out += &format!("\n   {s}");
-            }
-        }
+        out += &hits_markdown(&self.results);
         if self.results.is_empty() {
             out += "\nNo results.";
         }
         for s in &self.skipped {
-            out += &format!("\n\nSkipped {s}");
+            out += &format!("\n\nSkipped {}", net(s));
         }
-        netted_lines(&noted(out, &self.notice))
+        noted(out, &self.notice)
     }
 }
 
 /// `out`, then the run's notice, if any.
 fn noted(mut out: String, notice: &Option<String>) -> String {
     if let Some(n) = notice {
-        out += &format!("\n\nNote: {n}");
+        out += &format!("\n\nNote: {}", net(n));
+    }
+    out
+}
+
+/// Results as a numbered list, each with its summary.
+fn hits_markdown(hits: &[Hit]) -> String {
+    let mut out = String::new();
+    for (i, h) in hits.iter().enumerate() {
+        out += &format!("\n{}. [{}]({})", i + 1, net(&h.title), net(&h.url));
+        if let Some(s) = &h.snippet {
+            out += &format!("\n   {}", net(s));
+        }
     }
     out
 }
 
 impl Fetched {
     pub fn markdown(&self) -> String {
-        let head = format!("# {}\n<{}>\n\n", self.title, self.url);
-        let mut out = String::new();
+        // The page's text as it is: `max_length` bounds it.
+        let mut out = format!(
+            "# {}\n<{}>\n\n{}",
+            net(&self.title),
+            net(&self.url),
+            self.content
+        );
         let end = self.start_index + self.content.chars().count();
         if let Some(next) = self.next_start_index {
             out += &format!(
@@ -1122,8 +1133,7 @@ impl Fetched {
             out += ":\n\n";
             out += &products_markdown(&self.products);
         }
-        // The page's text as it is: `max_length` bounds it.
-        netted_lines(&head) + &self.content + &netted_lines(&noted(out, &self.notice))
+        noted(out, &self.notice)
     }
 }
 
@@ -1142,16 +1152,11 @@ impl SiteSearched {
     pub fn markdown(&self) -> String {
         let mut out = format!(
             "Results from {} ({}){}:\n",
-            self.site,
-            self.url,
+            net(&self.site),
+            net(&self.url),
             first_of(self.results.len(), self.results_total)
         );
-        for (i, h) in self.results.iter().enumerate() {
-            out += &format!("\n{}. [{}]({})", i + 1, h.title, h.url);
-            if let Some(s) = &h.snippet {
-                out += &format!("\n   {s}");
-            }
-        }
+        out += &hits_markdown(&self.results);
         if !self.products.is_empty() {
             out += &format!(
                 "\nProducts{}:\n",
@@ -1160,8 +1165,10 @@ impl SiteSearched {
             out += &products_markdown(&self.products);
         }
         // The page's text as it is: at most SITE_CONTENT characters.
-        let content = (self.content.as_ref()).map_or(String::new(), |c| format!("\n{c}"));
-        netted_lines(&out) + &content + &netted_lines(&noted(String::new(), &self.notice))
+        if let Some(c) = &self.content {
+            out += &format!("\n{c}");
+        }
+        noted(out, &self.notice)
     }
 }
 
@@ -1171,14 +1178,17 @@ impl Shopped {
         out += "\nStores:";
         for s in &self.stores {
             match &s.error {
-                Some(e) => out += &format!("\n- {}: {e}", s.store),
-                None => out += &format!("\n- {}: {} products ({})", s.store, s.found, s.url),
+                Some(e) => out += &format!("\n- {}: {}", net(&s.store), net(e)),
+                None => {
+                    let (store, url) = (net(&s.store), net(&s.url));
+                    out += &format!("\n- {store}: {} products ({url})", s.found);
+                }
             }
         }
         for s in &self.skipped {
-            out += &format!("\n- skipped {s}");
+            out += &format!("\n- skipped {}", net(s));
         }
-        netted_lines(&noted(out, &self.notice))
+        noted(out, &self.notice)
     }
 }
 
@@ -1186,10 +1196,10 @@ impl Shopped {
 fn products_markdown(products: &[Product]) -> String {
     let mut out = String::new();
     for (i, p) in products.iter().enumerate() {
-        out += &format!("{}. [{}]({})", i + 1, p.title, p.url);
-        let mut facts = vec![p.store.clone()];
+        out += &format!("{}. [{}]({})", i + 1, net(&p.title), net(&p.url));
+        let mut facts = vec![net(&p.store)];
         if let Some(price) = p.price {
-            let cur = p.currency.as_deref().unwrap_or("");
+            let cur = net(p.currency.as_deref().unwrap_or(""));
             let mut f = format!("{cur} {price:.2}");
             if let Some(was) = p.original_price {
                 f += &format!(" (was {was:.2})");
@@ -1197,7 +1207,7 @@ fn products_markdown(products: &[Product]) -> String {
             facts.insert(0, f.trim().to_owned());
         }
         if let Some(s) = &p.seller {
-            facts.push(format!("seller {s}"));
+            facts.push(format!("seller {}", net(s)));
         }
         if let Some(r) = p.rating {
             let n = p
@@ -1209,8 +1219,8 @@ fn products_markdown(products: &[Product]) -> String {
         if let Some(n) = p.sold {
             facts.push(format!("{n}+ sold"));
         }
-        facts.extend(p.shipping.clone());
-        facts.extend(p.installments.clone());
+        facts.extend(p.shipping.as_deref().map(net));
+        facts.extend(p.installments.as_deref().map(net));
         if p.sponsored {
             facts.push("sponsored".into());
         }
@@ -1221,11 +1231,13 @@ fn products_markdown(products: &[Product]) -> String {
 
 impl Cashback {
     pub fn markdown(&self) -> String {
-        let mut out = format!("Cashback and points at {} ({}):\n", self.store, self.url);
+        let (store, url) = (net(&self.store), net(&self.url));
+        let mut out = format!("Cashback and points at {store} ({url}):\n");
         for o in &self.offers {
-            out += &format!("\n- {}: {} ({})", o.program, o.rate, o.kind);
+            let (program, rate, kind) = (net(&o.program), net(&o.rate), net(&o.kind));
+            out += &format!("\n- {program}: {rate} ({kind})");
         }
-        netted_lines(&noted(out, &self.notice))
+        noted(out, &self.notice)
     }
 }
 
@@ -1561,7 +1573,7 @@ pub(crate) mod tests {
         )
     }
 
-    /// `got` as the commands print it: its JSON netted, and its Markdown netted line by line.
+    /// `got` as the commands print it: its JSON netted, and its Markdown field by field.
     fn netted_both<T: Serialize>(got: &T, markdown: String) {
         assert!(
             longest(&serde_json::to_value(got).unwrap()) > NET,
@@ -1569,7 +1581,7 @@ pub(crate) mod tests {
         );
         let json = netted(got).unwrap();
         assert_eq!(longest(&json), NET + 1);
-        assert!(markdown.lines().all(|l| l.chars().count() <= NET + 1));
+        assert!(!markdown.contains(&"q".repeat(NET + 1)), "{markdown:.200}");
         assert!(markdown.contains(&"q".repeat(NET / 2)), "{markdown:.200}");
     }
 
@@ -1581,6 +1593,20 @@ pub(crate) mod tests {
         netted_both(&shopped, shopped.markdown());
         netted_both(&site, site.markdown());
         netted_both(&cashback, cashback.markdown());
+
+        // A field of many short lines is cut as a whole, not line by line.
+        let lines = "e".repeat(10) + "\n";
+        let shopped = Shopped {
+            stores: vec![StoreAnswer {
+                store: "s".into(),
+                url: "https://s.test/".into(),
+                found: 0,
+                error: Some(lines.repeat(10 * NET)),
+            }],
+            ..long_results().2
+        };
+        let markdown = shopped.markdown();
+        assert!(markdown.chars().count() < NET + 100, "{}", markdown.len());
     }
 
     #[tokio::test]

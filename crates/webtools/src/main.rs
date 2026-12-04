@@ -373,8 +373,8 @@ fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     Ok((web, browser))
 }
 
-/// `got` as `--json` asks: its JSON as [`netted`] cuts it, else `markdown`, which nets its own
-/// lines.
+/// `got` as `--json` asks: its JSON as [`netted`] cuts it, else `markdown`, which cuts each of
+/// its fields the same way.
 fn print(out: &Out, got: &impl serde::Serialize, markdown: String) -> Result<u8> {
     if out.json {
         let json = serde_json::to_string_pretty(&netted(got)?)?;
