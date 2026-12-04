@@ -61,6 +61,9 @@ fn the_login_page_opens_in_the_named_browser() {
         );
         std::thread::sleep(Duration::from_millis(50));
     };
-    // The held page would have started its browser first.
-    assert!(got.starts_with("https://app.test/login"), "opened: {got:?}");
+    // The held page would have started its browser first. On Windows each URL comes quoted.
+    assert!(
+        got.contains("https://app.test/login") && !got.contains("/held"),
+        "opened: {got:?}"
+    );
 }
