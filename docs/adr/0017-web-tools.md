@@ -261,20 +261,19 @@ The rest:
   when it lists fewer. `search_site` lists 10 results per `page`, sliced from the site's results
   page that holds them, which it finds from what each site page before it held. Those counts
   are kept until ten minutes pass unused, for up to 500 pages, apart from the 16 whole pages the
-  page cache keeps the same way, which `fetch` and `search` share; an empty page is kept by
-  neither, and calls that need one page at once share its load. At most five unknown pages are
-  read per call. So pages of any size number exactly (`Results 11–20 of 48 or more`), and a
-  later page loads only itself.
+  page cache keeps for ten minutes after reading them, which `fetch` and `search` share. An
+  empty page is kept by neither, and calls that need one page at once share its load and its
+  result, even an error. At most five unknown pages are read per call. So pages of any size
+  number exactly (`Results 11–20 of 48 or more`), and a later page loads only itself.
   Listing a whole page, up to 50, made a realistic answer about 9k tokens and a hostile one
   168 KB, past the 25k-token limit Claude Code puts on an MCP result. A site that turns no
   pages says it has no more past its first.
 - **fetch** pages through long pages by character, `start_index` and `max_length`, the shape of
   the reference [fetch server](https://github.com/modelcontextprotocol/servers/tree/main/src/fetch),
-  and keeps a page until ten minutes pass unused, so the next part needs no new load.
-  `extract: auto` keeps the main content when [dom_smoothie](https://crates.io/crates/dom_smoothie)
-  (Readability.js, ported) finds an article holding at least a quarter of the page's text, else
-  the whole page without menus; [htmd](https://crates.io/crates/htmd) (Turndown's rules) writes
-  the Markdown.
+  and keeps a page for ten minutes so the next part needs no new load. `extract: auto` keeps the
+  main content when [dom_smoothie](https://crates.io/crates/dom_smoothie) (Readability.js, ported)
+  finds an article holding at least a quarter of the page's text, else the whole page without
+  menus; [htmd](https://crates.io/crates/htmd) (Turndown's rules) writes the Markdown.
 - **Small answers.** Agents pay for every token. Each tool returns the fewest characters that
   answer: rows of named fields rather than pages, no hidden elements, no URLs on links within the
   page, products `brief` (title, price, store, URL, rating, reviews) unless the agent asks for

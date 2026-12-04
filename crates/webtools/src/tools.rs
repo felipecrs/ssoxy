@@ -6,14 +6,16 @@ use crate::markdown::{self, Extract};
 use crate::memory::Memory;
 use crate::page::{Marks, Page, Refusal};
 use crate::sites::{self, Backend, Item, Kind, Site, Sites};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use futures_util::future::join_all;
 use serde::Serialize;
 use ssoxy_core::cookie::CookieSource;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 use url::Url;
 
 /// The most characters of a page's URL after its host, as a result shows it: a page can
@@ -61,8 +63,8 @@ pub fn netted_error(error: &anyhow::Error) -> String {
     crate::page::cut(&format!("{error:#}"), NET)
 }
 
-/// How long a fetched page stays cached after its last use, so the next part of a long page
-/// needs no new load.
+/// How long a fetched page stays cached, so the next part of a long page needs no new load; and
+/// how long `search_site` keeps a site page's counts after their last use.
 const CACHE: Duration = Duration::from_secs(600);
 /// Pages kept in the cache at most.
 const CACHED: usize = 16;
@@ -96,17 +98,19 @@ enum Reader {
 /// A page's URL and how it was read.
 type PageKey = (String, Reader);
 
-/// What tools learned of pages lately, each kept for [`CACHE`] after its last use: at most
-/// `cap`, the least recently used dropped first.
+/// What tools learned of pages lately, each kept for [`CACHE`] after it was stored, or with
+/// `slide`, after its last use: at most `cap`, the one stored or used longest ago dropped first.
 struct Kept<T> {
     cap: usize,
+    slide: bool,
     map: HashMap<PageKey, (Instant, T)>,
 }
 
 impl<T: Clone> Kept<T> {
-    fn new(cap: usize) -> Self {
+    fn new(cap: usize, slide: bool) -> Self {
         Kept {
             cap,
+            slide,
             map: HashMap::new(),
         }
     }
@@ -116,7 +120,9 @@ impl<T: Clone> Kept<T> {
         if at.elapsed() >= CACHE {
             return None;
         }
-        *at = Instant::now();
+        if self.slide {
+            *at = Instant::now();
+        }
         Some(v.clone())
     }
 
@@ -130,6 +136,23 @@ impl<T: Clone> Kept<T> {
             self.map.remove(&oldest);
         }
         self.map.insert(key, (Instant::now(), v));
+    }
+}
+
+/// What a page's load ended in, once it has: the error as text, the same for every call.
+type Sharing = watch::Receiver<Option<Result<Arc<Rendered>, String>>>;
+
+/// A page this call loads. Dropped, done or cancelled, the page is no longer loading, before
+/// the calls waiting on it hear the end.
+struct Loading<'a> {
+    loading: &'a Mutex<HashMap<PageKey, Sharing>>,
+    key: PageKey,
+    tx: watch::Sender<Option<Result<Arc<Rendered>, String>>>,
+}
+
+impl Drop for Loading<'_> {
+    fn drop(&mut self) {
+        lock(self.loading).remove(&self.key);
     }
 }
 
@@ -247,8 +270,8 @@ pub struct Web<B> {
     told: Mutex<HashSet<String>>,
     /// Pages read lately.
     pages: Mutex<Kept<Arc<Rendered>>>,
-    /// One lock per page being read, so tools reading it at once share one load.
-    loading: Mutex<HashMap<PageKey, Arc<tokio::sync::Mutex<()>>>>,
+    /// The pages being loaded, each with what its load will end in, for calls that need it too.
+    loading: Mutex<HashMap<PageKey, Sharing>>,
     /// What each site results page read lately held, keyed as `pages`, so `search_site` can number
     /// a later page's results without the pages before it.
     counted: Mutex<Kept<Counts>>,
@@ -433,9 +456,11 @@ impl<B: Browse> Web<B> {
             seeded: Mutex::default(),
             show_challenges: false,
             told: Mutex::default(),
-            pages: Mutex::new(Kept::new(CACHED)),
+            // A page past its ten minutes loads again, even one read a moment ago: it may
+            // have changed. Counts of the pages before the asked one keep its numbers steady.
+            pages: Mutex::new(Kept::new(CACHED, false)),
             loading: Mutex::default(),
-            counted: Mutex::new(Kept::new(COUNTED)),
+            counted: Mutex::new(Kept::new(COUNTED, true)),
             searches: Mutex::default(),
         }
     }
@@ -976,26 +1001,48 @@ impl<B: Browse> Web<B> {
     }
 
     /// The page at `key` from the cache, or else from `load`, kept for the next read unless
-    /// it came back empty. Reads of one page wait for each other and share its load.
+    /// it came back empty. A call that needs a page another is loading gets that load's
+    /// result, an error or an empty page too.
     async fn page(
         &self,
         key: PageKey,
         load: impl Future<Output = Result<Rendered>>,
     ) -> Result<Arc<Rendered>> {
-        let gate = {
-            let mut loading = lock(&self.loading);
-            loading.retain(|_, g| Arc::strong_count(g) > 1);
-            loading.entry(key.clone()).or_default().clone()
+        let tx = loop {
+            if let Some(r) = lock(&self.pages).get(&key) {
+                return Ok(r);
+            }
+            let mut other = match lock(&self.loading).entry(key.clone()) {
+                Entry::Occupied(e) => e.get().clone(),
+                Entry::Vacant(e) => {
+                    let (tx, rx) = watch::channel(None);
+                    e.insert(rx);
+                    break tx;
+                }
+            };
+            // Unless that call was cancelled: then this one loads it.
+            if let Ok(got) = other.wait_for(Option::is_some).await {
+                return match got.as_ref() {
+                    Some(Ok(r)) => Ok(r.clone()),
+                    Some(Err(e)) => Err(anyhow!("{e}")),
+                    None => unreachable!("waited for a result"),
+                };
+            }
         };
-        let _one = gate.lock().await;
-        if let Some(r) = lock(&self.pages).get(&key) {
-            return Ok(r);
-        }
-        let r = Arc::new(load.await?);
-        if !r.is_empty() {
+        let loading = Loading {
+            loading: &self.loading,
+            key: key.clone(),
+            tx,
+        };
+        let got = load.await.map(Arc::new);
+        if let Ok(r) = &got
+            && !r.is_empty()
+        {
             lock(&self.pages).put(key, r.clone());
         }
-        Ok(r)
+        let shared = got.as_ref().map(Arc::clone).map_err(|e| format!("{e:#}"));
+        loading.tx.send_replace(Some(shared));
+        got
     }
 
     async fn rendered(&self, url: &Url, extract: Extract) -> Result<Arc<Rendered>> {
@@ -1414,19 +1461,13 @@ impl SiteSearched {
         };
         let mut out = if self.results.is_empty() && self.products.is_empty() {
             let total = self.results_total.max(self.products_total);
-            let turn = match self.one_page {
-                true => ", and ssoxy can't turn its pages",
-                false => "",
-            };
-            let pages = match self.one_page {
-                true => "first page shows",
-                false => "pages show",
+            let (pages, turn) = if self.one_page {
+                ("first page shows", ", and ssoxy can't turn its pages")
+            } else {
+                ("pages show", "")
             };
             match (self.content.is_some(), total, self.one_page) {
-                (true, ..) => format!(
-                    "Results from {site} ({url}):
-"
-                ),
+                (true, ..) => format!("Results from {site} ({url}):\n"),
                 (false, 0, _) if !self.past_end => format!("No results from {site} ({url})."),
                 (false, 0, _) => {
                     format!("No more results from {site} ({url}): its {pages} only text{turn}.")
@@ -3459,6 +3500,20 @@ pub(crate) mod tests {
             .insert("https://docs.test/search?q=r&p=2", listing_of(2, 10));
         let got = w.search_site("docs", "r", 2).await.unwrap();
         assert_eq!((got.first, titles(&got)[0].as_str()), (11, "S2-0"));
+
+        // Nor does an empty page end the walk to a later one for long.
+        let mut w = two_pages(10, 0);
+        assert_eq!(
+            w.search_site("docs", "r", 3).await.unwrap().results_total,
+            10
+        );
+        let fake = Arc::get_mut(&mut w.browser).unwrap();
+        fake.pages
+            .insert("https://docs.test/search?q=r&p=2", listing_of(2, 10));
+        assert_eq!(
+            w.search_site("docs", "r", 3).await.unwrap().results_total,
+            20
+        );
     }
 
     #[tokio::test]
@@ -3474,6 +3529,23 @@ pub(crate) mod tests {
             (1, 11, 11)
         );
         assert_eq!(loads(&w).len(), 2);
+
+        // A load that fails too: each call gets its error, from one call's loads.
+        let broken = || {
+            let mut w = two_pages(10, 10);
+            Arc::get_mut(&mut w.browser).unwrap().pages.clear();
+            w
+        };
+        let one = broken();
+        assert!(one.search_site("docs", "r", 1).await.is_err());
+        let w = broken();
+        let (a, b) = tokio::join!(w.search_site("docs", "r", 1), w.search_site("docs", "r", 1));
+        let (a, b) = (
+            format!("{:#}", a.err().unwrap()),
+            format!("{:#}", b.err().unwrap()),
+        );
+        assert!(b.contains("no page for docs.test"), "{a}\n{b}");
+        assert_eq!(loads(&w).len(), loads(&one).len());
     }
 
     #[tokio::test]
@@ -3503,15 +3575,46 @@ pub(crate) mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_page_read_again_still_loads_anew_ten_minutes_after_its_load() {
+        let w = web(vec![(
+            "news.test",
+            Page::from_html("https://news.test/", "<p>x</p>"),
+        )]);
+        let read = || w.fetch("https://news.test/", Extract::Auto, 0, 10);
+        let back = |by: u64| {
+            for (at, _) in lock(&w.pages).map.values_mut() {
+                *at = at.checked_sub(Duration::from_secs(by * 60)).unwrap();
+            }
+        };
+        read().await.unwrap();
+        back(9);
+        read().await.unwrap();
+        assert_eq!(loads(&w).len(), 1);
+        back(1);
+        read().await.unwrap();
+        assert_eq!(loads(&w).len(), 2);
+    }
+
     #[test]
-    fn kept_things_last_ten_minutes_from_their_last_use() {
+    fn kept_things_last_ten_minutes() {
         let key = |s: &str| (s.to_owned(), Reader::Page(Extract::Auto));
         let ago = |m: u64| {
             Instant::now()
                 .checked_sub(Duration::from_secs(m * 60))
                 .unwrap()
         };
-        let mut kept = Kept::new(2);
+        // Pages: from when they were stored, however often read since, so a page changed
+        // meanwhile loads again.
+        let mut pages = Kept::new(2, false);
+        pages.put(key("a"), 1);
+        pages.map.get_mut(&key("a")).unwrap().0 = ago(9);
+        assert_eq!(pages.get(&key("a")), Some(1));
+        assert!(pages.map[&key("a")].0.elapsed() >= Duration::from_secs(9 * 60));
+        pages.map.get_mut(&key("a")).unwrap().0 = ago(10);
+        assert_eq!(pages.get(&key("a")), None);
+        // Counts: from their last use.
+        let mut kept = Kept::new(2, true);
         kept.put(key("a"), 1);
         kept.put(key("b"), 2);
         kept.map.get_mut(&key("a")).unwrap().0 = ago(9);
