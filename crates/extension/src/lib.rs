@@ -194,29 +194,43 @@ pub fn reachable() -> Result<()> {
 /// state, linked}`. Only for a site the user allowed in the extension. Blocking; call from
 /// `spawn_blocking`.
 pub fn read_page(target: &Url, read: &serde_json::Value) -> Result<serde_json::Value> {
-    let mut conn = connect().map_err(not_connected)?;
-    let request = serde_json::json!({ "url": target.as_str(), "read": read }).to_string();
-    conn.write_all(&encode(request.as_bytes()))
-        .context("sending the request to the ssoxy native host")?;
-    let mut reply: serde_json::Value = serde_json::from_slice(&read_answer(conn)?)
-        .context("the ssoxy native host sent a malformed answer")?;
-    if let Some(e) = reply.get("error").and_then(|e| e.as_str()) {
-        if e.starts_with(NOT_ALLOWED) {
-            return Err(NotAllowed(e.to_owned()).into());
-        }
-        bail!("the ssoxy browser extension could not read the page: {e}");
-    }
+    let request = serde_json::json!({ "url": target.as_str(), "read": read });
+    let mut reply = ask_extension(&request, "read the page")?;
     match reply.get_mut("page").map(serde_json::Value::take) {
         Some(page) if page.is_object() => Ok(page),
         _ => bail!("the ssoxy browser extension sent no page"),
     }
 }
 
+/// Runs one step of an action in the user's browser through the extension: `op` is
+/// `{op, run, tab, ...}` as docs/adr/0022-extension-actions.md describes, and the answer is the
+/// step's own (`{run, tab}`, `{page}`, ...). Blocking; call from `spawn_blocking`.
+pub fn act(op: &serde_json::Value) -> Result<serde_json::Value> {
+    ask_extension(&serde_json::json!({ "act": op }), "act")
+}
+
+/// Sends `request` to the host and gives the extension's answer, or its `error`: [`NotAllowed`]
+/// for a site the user hasn't allowed, else one that says it could not `what`.
+fn ask_extension(request: &serde_json::Value, what: &str) -> Result<serde_json::Value> {
+    let mut conn = connect().map_err(not_connected)?;
+    conn.write_all(&encode(request.to_string().as_bytes()))
+        .context("sending the request to the ssoxy native host")?;
+    let reply: serde_json::Value = serde_json::from_slice(&read_answer(conn)?)
+        .context("the ssoxy native host sent a malformed answer")?;
+    if let Some(e) = reply.get("error").and_then(|e| e.as_str()) {
+        if e.starts_with(NOT_ALLOWED) {
+            return Err(NotAllowed(e.to_owned()).into());
+        }
+        bail!("the ssoxy browser extension could not {what}: {e}");
+    }
+    Ok(reply)
+}
+
 /// How the extension's answer starts for a site the user hasn't allowed in it: `allowed()` in
 /// background.js.
 const NOT_ALLOWED: &str = "the ssoxy extension is not allowed to read ";
 
-/// [`read_page`]'s error for a site the user hasn't allowed in the extension: the extension's
+/// [`read_page`]'s and [`act`]'s error for a site the user hasn't allowed in the extension: the extension's
 /// own text, which names what to click (the site, or a parent domain).
 #[derive(Debug)]
 pub struct NotAllowed(pub String);
