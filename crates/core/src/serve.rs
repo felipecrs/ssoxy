@@ -169,6 +169,8 @@ pub async fn start(args: ServeArgs, source: Arc<dyn CookieSource>) -> Result<u16
         notify: Notify::Never,
         ask: Ask::Never,
         seed_cookie: Vec::new(),
+        // No open on expiry, as the page guides the host; not through run's init, whose hold would
+        // stop the page's own sign-in button too.
         no_open: true,
         state_dir: args.state_dir,
     }
