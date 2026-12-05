@@ -103,17 +103,34 @@ impl Failure {
     }
 }
 
-/// The message, what to do and what to ask, as one text: the command line's error.
+/// How `agent` points at `user` in the structured answer, which plain text says in place.
+const SEE_USER: &str = "Ask the user (see `user`)";
+
+/// The message, what to ask and what else to do, as sentences: the command line's error, and
+/// each engine's line in `search`'s.
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)?;
-        if let Some(a) = &self.agent {
-            write!(f, " {a}")?;
-        }
+        f.write_str(&stop(&self.message))?;
+        let agent = self.agent.as_deref();
+        let rest = match (&self.user, agent.and_then(|a| a.strip_prefix(SEE_USER))) {
+            (Some(_), Some(rest)) => rest.trim_start_matches([',', ';', ' ']),
+            _ => agent.unwrap_or_default(),
+        };
         if let Some(u) = &self.user {
-            write!(f, " Ask the user: {u}")?;
+            write!(f, " Ask the user: {}", stop(u))?;
+        }
+        if !rest.is_empty() {
+            write!(f, " {}", stop(&sentence(rest)))?;
         }
         Ok(())
+    }
+}
+
+/// `text` ending as a sentence does.
+fn stop(text: &str) -> String {
+    match text.trim_end().ends_with(['.', '?', '!']) {
+        true => text.trim_end().to_owned(),
+        false => format!("{}.", text.trim_end()),
     }
 }
 
@@ -140,7 +157,7 @@ impl From<&Refusal> for Failure {
         // Signing in or answering a consent page is the user's to do, in their own browser
         // first: ssoxy uses it for sites that need it. How to do it in ssoxy's own profile
         // depends on who runs ssoxy: `tools` says.
-        let ask = "Ask the user (see `user`), or use another source.";
+        let ask = format!("{SEE_USER}, or use another source.");
         let site = r.site();
         let mut f = match r {
             Refusal::Challenge { url, by, .. } => Failure {
@@ -166,7 +183,7 @@ impl From<&Refusal> for Failure {
                     short(url)
                 ),
             )
-            .agent(ask)
+            .agent(ask.clone())
             .user(format!(
                 "answer {site}'s cookie-consent page in your own browser."
             )),
@@ -245,6 +262,23 @@ impl From<&Refusal> for Failure {
 mod tests {
     use super::*;
     use anyhow::Context;
+
+    #[test]
+    fn plain_text_reads_as_sentences() {
+        let f = Failure::new(Code::InvalidInput, "`query` is empty").agent("Call again");
+        assert_eq!(f.to_string(), "`query` is empty. Call again.");
+        let f = Failure::from(&Refusal::SignIn {
+            site: "shop.test".into(),
+            url: "https://shop.test/login".into(),
+        });
+        let text = f.to_string();
+        assert!(!text.contains("`user`"), "{text}");
+        assert_eq!(text.matches("Ask the user").count(), 1, "{text}");
+        assert!(
+            text.ends_with("in your own browser. Or use another source."),
+            "{text}"
+        );
+    }
 
     #[test]
     fn a_refusal_keeps_its_code_and_site_under_context() {

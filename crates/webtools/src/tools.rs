@@ -879,12 +879,13 @@ impl<B: Browse> Web<B> {
         let mut refused = None;
         // A page in ssoxy's own profile that the user could answer in a window of it.
         let mut needs_user = None;
-        let mut unreachable = false;
+        // Why the user's browser was out of reach, when it was.
+        let mut unreachable = None;
         while let Some(via) = plan.pop_front() {
             if via == Via::User
                 && let Some(why) = self.browser.unreachable(isolated).await
             {
-                unreachable = true;
+                unreachable = Some(why.clone());
                 let first = match failed.is_empty() {
                     true => format!("{host} turns automated browsers away. "),
                     false => String::new(),
@@ -949,7 +950,7 @@ impl<B: Browse> Web<B> {
                 Ok(()) => {
                     if isolated && catalog && backend == Backend::User && via == Via::Dedicated {
                         let theirs = failed.iter().find(|(v, _)| *v == Via::User);
-                        let why = match (unreachable, theirs) {
+                        let why = match (unreachable.is_some(), theirs) {
                             (true, _) => {
                                 Some("couldn't be reached over DevTools for a private tab".into())
                             }
@@ -1026,13 +1027,26 @@ impl<B: Browse> Web<B> {
         // What to do about it, said once: the last refusal's.
         let mut f = match &refused {
             Some(e) => Failure::from(e),
-            None if unreachable && failed.iter().all(|(via, _)| *via == Via::User) => {
-                Failure::new(Code::BrowserUnreachable, "")
-                    .agent("Use another source; the message says what the user could change.")
+            // Only the user's browser could load it: what they can change is the answer.
+            None if let Some(why) = &unreachable
+                && failed.iter().all(|(via, _)| *via == Via::User) =>
+            {
+                Failure::new(
+                    Code::BrowserUnreachable,
+                    format!(
+                        "{host} turns automated browsers away. It needs the user's own browser,                          which ssoxy cannot reach."
+                    ),
+                )
+                .agent("Ask the user (see `user`), or use another source.")
+                .user(format!(
+                    "ssoxy needs your own browser for {host}, and can't reach it: {why}"
+                ))
             }
             None => Failure::new(Code::Other, ""),
         };
-        f.message = text;
+        if f.code != Code::BrowserUnreachable {
+            f.message = text;
+        }
         f.site = Some(host.to_owned());
         // Where else the page might load.
         let tried_user = failed.iter().any(|(via, _)| *via == Via::User);
@@ -1473,26 +1487,24 @@ impl<B: Browse> Web<B> {
             );
             return Err(f.site(host).into());
         };
-        let site_failed = |what: &str, agent: &str| Failure {
+        let gone = |what: String, agent: String, retry_after_s| Failure {
             status: Some(page.status),
-            ..Failure::new(
-                Code::HttpStatus,
-                format!("{short} {what} (HTTP {})", page.status),
-            )
-            .site(host.clone())
-            .agent(agent)
+            retry_after_s,
+            ..Failure::new(Code::HttpStatus, what)
+                .site(host.clone())
+                .agent(agent)
         };
         match page.status {
             404 | 410 => {
-                let f = site_failed("does not exist", "Check the URL, or `search` for the page.");
-                return Err(f.into());
+                let what = format!("{short} does not exist (HTTP {})", page.status);
+                let agent = "Check the URL, or `search` for the page.".into();
+                return Err(gone(what, agent, None).into());
             }
-            500.. => {
-                let f = site_failed(
-                    "failed on the site's side",
-                    "Try again later, or use another source.",
-                );
-                return Err(f.into());
+            500..=599 => {
+                let what = format!("{short} failed on the site's side (HTTP {})", page.status);
+                let wait = crate::failure::RATE_LIMIT_WAIT_S;
+                let agent = format!("Try again in {wait} seconds, or use another source.");
+                return Err(gone(what, agent, Some(wait)).into());
             }
             _ => {}
         }
@@ -1671,9 +1683,12 @@ impl<B: Browse> Web<B> {
     /// its definition: an engine or a store at `home`'s host, or at its `www.` host.
     fn searched_elsewhere(&self, home: &Url, query: &str) -> Option<Failure> {
         let host = home.host_str().unwrap_or_default();
-        let www = format!("www.{host}");
-        let at =
-            |s: &&Site| (s.session().iter()).any(|p| crate::browser::matches(p, host) || p == &www);
+        // Its results host, or that host's domain: not every host of the site, as its help
+        // pages' or developer docs' have searches of their own.
+        let at = |s: &&Site| {
+            s.host()
+                .is_some_and(|h| h == host || psl::domain_str(&h) == Some(host))
+        };
         let query = serde_json::to_string(query).unwrap_or_default();
         let (tool, arg) = match self.sites.of(Kind::Search).find(at) {
             Some(e) => ("search", format!("`engine: \"{}\"`", e.id)),
@@ -1759,7 +1774,7 @@ impl<B: Browse> Web<B> {
                 anyhow::Ok((
                     *s,
                     url,
-                    got.map(|(items, ..)| items::products(items, &s.id, s.style()).0),
+                    got.map(|(items, ..)| items::products(items, &s.id, s.style())),
                 ))
             }))
             .await;
@@ -1768,8 +1783,9 @@ impl<B: Browse> Web<B> {
             for answer in answers {
                 let (s, url, got) = answer?;
                 let (found, truncated, error) = match got {
-                    Ok(mut found) => {
-                        let truncated = found.len() > per_store;
+                    // `total` counts past the ITEMS_MAX kept, so a cap at it shows too.
+                    Ok((mut found, total)) => {
+                        let truncated = total > per_store;
                         found.truncate(per_store);
                         (found, truncated, None)
                     }
@@ -3700,8 +3716,15 @@ pub(crate) mod tests {
         let got = w
             .fetch("https://example.org/manual.pdf", Extract::Auto, 0, 100)
             .await;
-        let e = format!("{:#}", got.err().unwrap());
-        assert!(e.contains("failed on the site's side (HTTP 500)"), "{e}");
+        let f = Failure::of(&got.err().unwrap());
+        assert!(
+            f.message.contains("failed on the site's side (HTTP 500)"),
+            "{f}"
+        );
+        assert_eq!((f.code, f.status), (Code::HttpStatus, Some(500)));
+        assert_eq!(f.site.as_deref(), Some("example.org"));
+        assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
+        assert!(f.agent.unwrap().contains("another source"));
     }
 
     #[tokio::test]
@@ -3897,7 +3920,13 @@ pub(crate) mod tests {
         let e = got.stores[0].error.clone().unwrap();
         assert_eq!(e.code, Code::BrowserUnreachable);
         assert!(e.message.contains("turns automated browsers away"), "{e}");
-        assert!(e.message.ends_with(OFF), "{e}");
+        // What the user can change, said to them, once.
+        assert!(!e.message.contains(OFF), "{e}");
+        assert!(e.user.as_deref().is_some_and(|u| u.ends_with(OFF)), "{e}");
+        assert!(
+            e.agent.as_deref().is_some_and(|a| a.contains("`user`")),
+            "{e}"
+        );
         // A refusal in ssoxy's profile says how to use the user's browser instead.
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("x", &ml, Sort::Relevance, 5).await.unwrap();
@@ -4932,6 +4961,11 @@ pub(crate) mod tests {
             assert_eq!(f.agent.as_deref(), Some(call), "{site}");
         }
         assert!(loads(&w).is_empty());
+        // Another host of the same site searches what that host holds.
+        for site in ["ajuda.mercadolivre.com.br", "developers.google.com"] {
+            let e = w.search_site(site, "ssd", 1).await.err().unwrap();
+            assert_ne!(Failure::of(&e).code, Code::WrongTool, "{site}");
+        }
     }
 
     #[tokio::test]
@@ -5023,6 +5057,41 @@ pub(crate) mod tests {
         let got = w.shop("ssd", &ml, Sort::Relevance, 100).await.unwrap();
         let s = &got.stores[0];
         assert!(!s.truncated && s.pages_read == 1 && s.found < 100);
+        // More on the page than ssoxy keeps of it.
+        let sites = Sites::parse(
+            r#"{"sites": [{"id": "s", "name": "S", "kind": "shop",
+                 "url": "https://s.example/?q={query}", "items": {"schema": "Product"}}]}"#,
+        )
+        .unwrap();
+        let html: String = (0..=items::ITEMS_MAX)
+            .map(|n| {
+                format!(
+                    r#"<script type="application/ld+json">{{"@type": "Product",
+                        "name": "Kettle {n}", "url": "/p/{n}"}}</script>"#
+                )
+            })
+            .collect();
+        let fake = Fake {
+            pages: [(
+                "s.example",
+                Page::from_html("https://s.example/?q=k", &html),
+            )]
+            .into(),
+            ..Fake::default()
+        };
+        let w = Web::new(
+            Arc::new(fake),
+            Mode::Dedicated,
+            sites,
+            Memory::default(),
+            &[],
+        );
+        let got = w
+            .shop("k", &["s".to_owned()], Sort::Relevance, 100)
+            .await
+            .unwrap();
+        let s = &got.stores[0];
+        assert_eq!((s.found, s.truncated), (items::ITEMS_MAX, true));
     }
 
     #[test]
