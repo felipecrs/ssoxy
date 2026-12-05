@@ -3786,6 +3786,7 @@ dependencies = [
  "futures-util",
  "htmd",
  "html5ever",
+ "jiff",
  "jsonc-parser",
  "psl",
  "regex",

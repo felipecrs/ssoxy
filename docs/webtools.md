@@ -1,6 +1,6 @@
 # Web tools for agents: ssoxy-webtools
 
-`ssoxy-webtools` gives an agent five tools that load pages in a real browser. It needs no API key
+`ssoxy-webtools` gives an agent six tools that load pages in a real browser. It needs no API key
 and no sign-up. Why it works the way it does, with the measurements, is in
 [ADR 0017](adr/0017-web-tools.md).
 
@@ -10,6 +10,7 @@ and no sign-up. Why it works the way it does, with the measurements, is in
 | `fetch` | A page as Markdown, its main content when it has an article, in parts of `max_length` characters (5,000 by default; `start_index` reads on). The first part also lists up to ten products described on the page (schema.org, or a store's product page as its site definition reads it), with their total when there are more. When the page leads to another host or path (a canonical address, an ad's click counter, a removed listing's store search), its `notice` names the page that follows. |
 | `search_site` | One website's own search: a site you defined, or any domain that offers an OpenSearch description, such as Wikipedia or GitHub. Without a definition it returns the first 5,000 characters of the results page. On the results host of a `search_products` store or a `search` engine, or its domain (`mercadolivre.com.br`), the error names that tool's call instead; the site's other hosts, such as its help pages, are searched as any other site. |
 | `search_products` | Mercado Livre, Amazon Brazil, AliExpress, KaBuM!, Magazine Luiza, Casas Bahia and Google Shopping side by side, five per store (`per_store`, at least 1): title, price, store, URL, rating, reviews, availability. `price` is the lowest a buyer can pay, the PIX price where the store shows one, with the card price as `list_price`; `sort: price` sorts by it. `detail: full` adds seller, brand, units sold, shipping and installments, as each store's results show them: Mercado Livre gives brand, units sold, shipping, and the seller on an official store's listing; Amazon units sold and shipping; AliExpress units sold, shipping and installments; KaBuM! seller, brand, free shipping and installments; Magazine Luiza seller, brand and installments; Casas Bahia installments; Google Shopping seller and installments. It reads each store's first results page: each store's answer says so (`pages_read`), and `truncated` when that page listed more than `per_store`. |
+| `search_stays` | Hotels and other places to stay in a `place` from `checkin` to `checkout` (`yyyy-mm-dd`), from Google Hotels, ten per site (`per_site`, those with a price first): name, a night's `price`, the `total`, provider, stars, rating, reviews, and `sponsored` for ads. `sort: price` puts the cheapest night first. Google Hotels can't be told how many guests: it prices for 2 adults, and when the agent names `adults` the site's answer says so in its `caveats`, as it does when the site priced other nights than asked. An ad comes without a price, which on Google isn't for the dates asked, and links to Google's page of the hotel rather than the ad click; an ad for a place the results also list is that place. [ADR 0024](adr/0024-stays.md) has the measurements. |
 | `cashback` | What each cashback site and points program pays at a store in Brazil, from CompareMania. |
 
 A page writes most of what the tools return, so every value is kept short: URLs come without a user name or password and at most 2,000 characters after the host, titles on one line and at most 300 characters, summaries at most 1,000, other fields 300, and any other string 4,000. Only a page's `content` is longer, as long as `max_length` (or `search_site`'s 5,000) lets it be. Counts are capped too: a tool keeps at most 100 results, products or offers from a page. `search` lists the first 10 results of the engine's results page that its `page` names, and `fetch` the first 10 products; each says how many the page had when it lists fewer. `search_site` lists 10 results or products per `page`. It finds the site's results page that holds them by what each page before it held, which it remembers until ten minutes pass without a call using it (for up to 500 pages), and says where they stand (`Results 11–20 of 48 or more`). So a later `page` usually loads only its own site page, or none when it is among the 16 pages ssoxy keeps whole for ten minutes after reading them. A page that came back empty is read again next time. Calls that need the same page at once share one load and its result, even an error, and each waiting call tells the MCP host every ten seconds that it waits. One call reads at most five site pages it knows nothing of yet; past them it asks for the same `page` again, and the next call reads on. Results past the 100 it keeps of a site page aren't counted, and the answer says how many there were. When a site has no `paging`, or its OpenSearch template no `{startPage}`, ssoxy can't turn its pages: the tools say so, and say there are no more results past its first page instead of showing it again.
@@ -235,6 +236,7 @@ ssoxy-webtools search "melhor air fryer 2026"
 ssoxy-webtools fetch https://en.wikipedia.org/wiki/Rust_(programming_language) --max-length 5000
 ssoxy-webtools site en.wikipedia.org "html to markdown"
 ssoxy-webtools shop "ssd nvme 1tb" --store amazon --store aliexpress --by-price
+ssoxy-webtools stay "Belo Horizonte" --checkin 2026-12-30 --checkout 2027-01-02 --by-price
 ssoxy-webtools cashback "Magazine Luiza"
 ```
 
@@ -288,8 +290,8 @@ A site file looks like this:
 | Key | Meaning |
 |-----|---------|
 | `id`, `name` | What the tools' `engine`, `stores` and `site` arguments call it (lowercase ASCII letters, digits, `_` and `-`), and its usual name (each at most 64 characters; `add` shows both). |
-| `kind` | `search` (for `search`), `shop` (`search_products`), `cashback` or `site` (`search_site`). |
-| `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). |
+| `kind` | `search` (for `search`), `shop` (`search_products`), `stay` (`search_stays`), `cashback` or `site` (`search_site`). |
+| `url` | The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in lowercase joined by dashes, accents kept (`cafeteira-el%C3%A9trica`); `{query:ascii-slug}` the same without accents (`cafeteira-eletrica`). A `stay`'s also has the trip: `{checkin}` and `{checkout}`, which it needs, as `2026-12-30`, or in the format after a colon, where `yyyy`, `mm` and `dd` are the year, month and day (`{checkin:dd/mm/yyyy}` is `30%2F12%2F2026`); and `{adults}`. |
 | `paging` | `{ "param", "first", "step" }`: the query parameter for later pages, its first value (0) and how much it grows per page (10). Without it, the site has one results page. |
 | `wait` | A CSS selector that matches once results are on the page. |
 | `scroll` | Screens to scroll first, for pages that load more as they scroll. |
@@ -309,7 +311,10 @@ A site file looks like this:
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
 come along); `shop` reads `title`, `url`, `price`, `list_price`, `original_price`, `currency`,
 `availability`, `seller`, `brand`, `rating`, `reviews`, `sold`, `shipping`, `installments`,
-`sponsored` and `id`; `cashback` reads `program` and `rate` per row and `store` from `page`. A
+`sponsored` and `id`; `stay` reads `title`, `url`, `price` (a night), `total`, `nights` (the
+nights the site priced, checked against the trip's), `currency`, `provider`, `stars`, `rating`,
+`reviews`, `sponsored` and `id`; `cashback` reads `program` and `rate` per row and `store` from
+`page`. A
 price of 0 is no price: an unavailable listing shows that, so the product comes without one. `id`
 is the store's own id for a listing, which the results leave out: products with the same `id` (or
 else URL) are one, and an ad for a listing the results also show on their own becomes that

@@ -7,7 +7,8 @@ use crate::items::Detail;
 use crate::markdown::Extract;
 use crate::sites::Kind;
 use crate::tools::{
-    ASK, Ask, Cashback, Fetched, PROGRESS, Progress, Searched, Shopped, SiteSearched, Sort, Web,
+    ASK, Ask, Cashback, Fetched, PROGRESS, Progress, Searched, Shopped, SiteSearched, Sort, Stayed,
+    Web,
 };
 use rmcp::handler::server::tool::schema_for_output;
 use rmcp::handler::server::wrapper::Parameters;
@@ -93,6 +94,32 @@ pub struct ProductArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct StayArgs {
+    /// Where: a city, a neighborhood or a landmark, as you would name it to a travel site
+    /// ("Belo Horizonte", "Savassi, Belo Horizonte").
+    pub place: String,
+    /// The first night, as yyyy-mm-dd: today or later.
+    pub checkin: String,
+    /// The day you leave, as yyyy-mm-dd: after `checkin`.
+    pub checkout: String,
+    /// How many adults. Leave it out for each site's own default (Google Hotels: 2); a site
+    /// whose address can't say it prices for its default all the same, and says so.
+    #[schemars(range(min = 1, max = 20))]
+    pub adults: Option<u8>,
+    /// Lodging sites to search, by the ids in this tool's description. Leave it out to search
+    /// the default ones.
+    #[serde(default)]
+    pub sites: Vec<String>,
+    /// `relevance` (each site's order, taking turns) or `price` (cheapest night first).
+    #[serde(default)]
+    pub sort: Sort,
+    /// The most places from each site, of its first results page: those with a price first.
+    #[serde(default = "per_site")]
+    #[schemars(range(min = 1))]
+    pub per_site: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct SiteArgs {
     /// The site: its domain (`en.wikipedia.org`, `github.com`) or URL, or the id of a site the
     /// user defined.
@@ -122,6 +149,12 @@ pub const PER_STORE: usize = 5;
 fn per_store() -> usize {
     PER_STORE
 }
+pub const PER_SITE: usize = 10;
+fn per_site() -> usize {
+    PER_SITE
+}
+/// The adults a site prices for when the agent names none: the most common default.
+pub const ADULTS: u8 = 2;
 
 /// How long the host's question about a page that needs the user stays open.
 const ASK_WITHIN: Duration = Duration::from_secs(300);
@@ -263,6 +296,14 @@ impl<B: Browse + 'static> Server<B> {
                 ),
             ),
             (
+                "search_stays",
+                format!(
+                    "Search hotels and other places to stay for a trip's dates, with each                      night's price, the total, provider, stars and rating: {} by default.                      Lodging sites (`sites`): {}. Reads each site's first results page.",
+                    sites.names(Kind::Stay),
+                    sites.ids(Kind::Stay)
+                ),
+            ),
+            (
                 "search_site",
                 format!(
                     "Search one website with its own search box: any site that describes its \
@@ -389,6 +430,42 @@ impl<B: Browse + 'static> Server<B> {
     }
 
     #[tool(
+        description = "Search hotels and other places to stay for a trip's dates.",
+        annotations(
+            title = "Hotel search",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = schema_for_output::<Stayed>(),
+        // A bed.
+        icons = glyph(r#"<path d="M3 6v13M3 14h18v5M21 14v-2a3 3 0 0 0-3-3h-8v5"/><circle cx="6.5" cy="11" r="1.5"/>"#)
+    )]
+    async fn search_stays(
+        &self,
+        cx: RequestContext<RoleServer>,
+        Parameters(a): Parameters<StayArgs>,
+    ) -> CallToolResult {
+        let failed = AtomicBool::new(false);
+        let call = async {
+            let trip = crate::tools::trip(&a.checkin, &a.checkout, a.adults.unwrap_or(ADULTS))?;
+            let named = a.adults.is_some();
+            let stayed = (self.web)
+                .stays(&a.place, &trip, named, &a.sites, a.sort, a.per_site)
+                .await?;
+            failed.store(stayed.failed(), Ordering::Relaxed);
+            Ok(stayed)
+        };
+        let mut got = run(cx, call).await;
+        // Every site failed: still their answers, flagged as an error, as `search_products` does.
+        if failed.into_inner() {
+            got.is_error = Some(true);
+        }
+        got
+    }
+
+    #[tool(
         description = "Search one website with its own search box.",
         annotations(
             title = "Search a site",
@@ -438,8 +515,9 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: ssoxy's
     the user's browser, or the user's running browser. Pages load at a person's pace, a few \
     seconds each. Find pages with `search` and read one with `fetch`, which also gives a store \
     product page's `products`. Compare a product's prices across stores with `search_products`, \
-    not `search`. Search inside one website with `search_site`: the stores and engines of the \
-    other tools are searched there instead. Check what cashback sites pay at a store with \
+    not `search`, and hotels for a trip's dates with `search_stays`. Search inside one website \
+    with `search_site`: the stores and engines of the other tools are searched there instead. \
+    Check what cashback sites pay at a store with \
     `cashback`. When a site shows a captcha or a sign-in page in the user's browser, a tool may \
     ask the user to answer it there and wait for them; ssoxy never solves captchas. A failed call \
     answers `isError` with an `error` object: branch on its `code`, do what its `agent` says, \
@@ -640,7 +718,8 @@ mod tests {
                 "fetch",
                 "search",
                 "search_products",
-                "search_site"
+                "search_site",
+                "search_stays"
             ]
         );
         assert!(
@@ -655,10 +734,13 @@ mod tests {
         assert!(described("search").contains("use `search_products`"));
         assert!(described("search_site").contains("`mercadolivre`"));
         assert!(described("fetch").contains("`products` gives"));
+        assert!(described("search_stays").contains("`google_hotels`"));
         let fetch = tools.iter().find(|t| t.name == "fetch").unwrap();
         assert_eq!(fetch.input_schema["properties"]["max_length"]["minimum"], 1);
         let shop = tools.iter().find(|t| t.name == "search_products").unwrap();
         assert_eq!(shop.input_schema["properties"]["per_store"]["minimum"], 1);
+        let stays = tools.iter().find(|t| t.name == "search_stays").unwrap();
+        assert_eq!(stays.input_schema["properties"]["per_site"]["minimum"], 1);
         let info = server.get_info();
         assert!(info.server_info.icons.is_some());
         let said = info.instructions.unwrap();
