@@ -25,6 +25,8 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::mpsc::UnboundedReceiver;
 use url::Url;
 
+pub mod extension;
+
 /// How long a DevTools command may take.
 const COMMAND: Duration = Duration::from_secs(30);
 /// How long after a click a tab it opened may take to show up.
@@ -63,21 +65,49 @@ pub trait Acts: Browse {
     fn no_devtools(&self) -> Option<String>;
 }
 
-impl Acts for Browser {
-    type Tab = CdpTab;
+/// The tab of a [`Browser`]'s run: over DevTools, or through the extension when the config's
+/// method is the extension ([`Browser::act_through`]).
+pub enum ActTab {
+    Cdp(Box<CdpTab>),
+    Extension(extension::ExtTab),
+}
 
-    async fn tab(&self, via: Via, scope: Scope, challenge: Vec<String>) -> Result<CdpTab> {
+impl Browser {
+    /// Runs every action through the extension's act host from now on, never over DevTools.
+    pub fn act_through(&self, host: Arc<dyn extension::ActHost>) {
+        let _ = self.act_host.set(host);
+    }
+}
+
+impl Acts for Browser {
+    type Tab = ActTab;
+
+    async fn tab(&self, via: Via, scope: Scope, challenge: Vec<String>) -> Result<ActTab> {
+        if let Some(host) = self.act_host.get() {
+            let paced = self.paced.clone();
+            let tab = extension::ExtTab::open(host.clone(), &scope, challenge, paced).await?;
+            return Ok(ActTab::Extension(tab));
+        }
         // Held until the action ends, so the idle close leaves ssoxy's own profile running.
         let permit = self.tabs.clone().acquire_owned().await?;
         let mux = self.mux(via).await?;
-        CdpTab::open(mux, via, scope, self.paced.clone(), permit, challenge).await
+        let tab = CdpTab::open(mux, via, scope, self.paced.clone(), permit, challenge).await?;
+        Ok(ActTab::Cdp(Box::new(tab)))
     }
 
-    async fn close_tab(&self, tab: CdpTab, hand_over: bool) {
-        tab.close(hand_over).await;
+    async fn close_tab(&self, tab: ActTab, hand_over: bool) {
+        match tab {
+            ActTab::Cdp(tab) => tab.close(hand_over).await,
+            ActTab::Extension(tab) => tab.close(hand_over).await,
+        }
     }
 
-    async fn hold(&self, tab: &CdpTab) -> Option<u64> {
+    async fn hold(&self, tab: &ActTab) -> Option<u64> {
+        // TODO: wait for the user in an extension run's tab once the act protocol can bring it
+        // to the front and look at it (asked of #113): until then the item stops at `needs_you`.
+        let ActTab::Cdp(tab) = tab else {
+            return None;
+        };
         if tab.via != Via::User {
             return None;
         }
@@ -96,11 +126,67 @@ impl Acts for Browser {
     }
 
     async fn ready(&self, via: Via) -> Result<()> {
+        if self.act_host.get().is_some() {
+            return tokio::task::spawn_blocking(ssoxy_extension::reachable).await?;
+        }
         self.mux(via).await.map(drop)
     }
 
     fn no_devtools(&self) -> Option<String> {
-        Browser::no_devtools(self)
+        match self.act_host.get() {
+            // Actions don't use DevTools at all.
+            Some(_) => None,
+            None => Browser::no_devtools(self),
+        }
+    }
+}
+
+impl crate::actions::run::Tab for ActTab {
+    async fn pace(&mut self, host: &str, gap: Duration) {
+        match self {
+            ActTab::Cdp(t) => t.pace(host, gap).await,
+            ActTab::Extension(t) => t.pace(host, gap).await,
+        }
+    }
+
+    async fn goto(&mut self, url: &Url) -> Result<Snapshot> {
+        match self {
+            ActTab::Cdp(t) => t.goto(url).await,
+            ActTab::Extension(t) => t.goto(url).await,
+        }
+    }
+
+    async fn enter_frame(&mut self, css: &str) -> Result<()> {
+        match self {
+            ActTab::Cdp(t) => t.enter_frame(css).await,
+            ActTab::Extension(t) => t.enter_frame(css).await,
+        }
+    }
+
+    async fn read(&mut self) -> Result<Snapshot> {
+        match self {
+            ActTab::Cdp(t) => t.read().await,
+            ActTab::Extension(t) => t.read().await,
+        }
+    }
+
+    async fn url(&mut self) -> Result<Url> {
+        match self {
+            ActTab::Cdp(t) => t.url().await,
+            ActTab::Extension(t) => t.url().await,
+        }
+    }
+
+    async fn click(
+        &mut self,
+        at: &Locate<'_>,
+        veto: Veto<'_>,
+        leaves: bool,
+    ) -> Result<Option<Halt>> {
+        match self {
+            ActTab::Cdp(t) => t.click(at, veto, leaves).await,
+            ActTab::Extension(t) => t.click(at, veto, leaves).await,
+        }
     }
 }
 

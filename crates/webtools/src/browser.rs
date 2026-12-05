@@ -373,6 +373,9 @@ pub struct Browser {
     profile: tokio::sync::RwLock<()>,
     /// The last look at what can be reached, and when.
     reach: Mutex<Option<(Instant, Reach)>>,
+    /// The extension's act host, when actions run through the extension instead of DevTools:
+    /// the config picks one or the other, never both.
+    pub(crate) act_host: std::sync::OnceLock<Arc<dyn crate::act::extension::ActHost>>,
 }
 
 /// A tab ssoxy left open in the user's browser.
@@ -398,6 +401,7 @@ impl Browser {
             denied: Default::default(),
             temp: Default::default(),
             notice: Default::default(),
+            act_host: Default::default(),
             reach: Default::default(),
             profile: Default::default(),
         });

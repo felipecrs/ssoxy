@@ -331,6 +331,16 @@ A `frame` step attaches to the iframe's own target when it is cross-site and wor
 world of the frame when it isn't. A click that opens a tab moves the run to that tab, so
 Méliuz's hand-off to the store is followed.
 
+With the extension as the config's method, actions run through the extension instead, never over
+DevTools: its act protocol (ADR 0022) opens each run's tabs in ssoxy's tab group, guards them
+with `declarativeNetRequest` rules, and reads and aims with the same scripts in its isolated
+world. ssoxy still paces, judges every page with the guards above and vets what a click would
+activate, and the extension clicks only if that text still reads the same. Its clicks aren't
+trusted input, and an address the guard stopped on a host the user never allowed is hidden from
+it: the run says the page moved off the action's sites. A run there can't wait for the user
+yet, so a captcha or a sign-in stops the item. The config picks one backend; a run never falls
+back from one to the other.
+
 ### Pace, limits and log
 
 - A recipe sets `limits.pace_ms` (time between page loads and clicks on one site, 3 s by
