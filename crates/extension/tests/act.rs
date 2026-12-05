@@ -714,9 +714,12 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     }
   }
   // A hop to a subdomain of a scope host the scope doesn't list is blocked too.
+  // As large as the catalog's scope, with a host too long for a rule's expression.
+  const big = ["127.0.0.1", "b.test", `${"x".repeat(112)}.example`];
+  for (let i = 0; i < 12; i++) big.push(i % 2 ? `*.shop${i}.example.com.br` : `www.shop${i}.example.com.br`);
   out.sub = [];
   for (let i = 0; i < 10; i++) {
-    const r = await readPage(`BASE/rto?http://sub.b.test:${PORT}/secret?sub${i}`, { scope: ["127.0.0.1", "b.test"] });
+    const r = await readPage(`BASE/rto?http://sub.b.test:${PORT}/secret?sub${i}`, { scope: big });
     out.sub.push(r.page?.escaped ?? r);
   }
   // A hop to a host in the scope that the user didn't allow in the extension goes out (it is in
@@ -730,6 +733,7 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
   out.popupTabs = (await chrome.tabs.query({})).length - before;
   // A page in scope reads as before, and so does one without a scope.
   out.inScope = ok(await readPage("BASE/page", { scope: ["127.0.0.1"] }));
+  out.bigScope = ok(await readPage("BASE/page", { scope: big }));
   out.noScope = ok(await readPage("BASE/page", {}));
   // A tab kept for the user (at a stop path) has no rule: they answer wherever it takes them.
   const kept = await readPage("BASE/page", { scope: ["127.0.0.1"], keep: true, stop: ["/page"] });
@@ -775,6 +779,7 @@ async fn a_page_read_never_reaches_a_host_outside_its_scope() {
     assert_eq!(on("localhost /beacons"), 1, "{hits:?}");
     assert!(beacons <= 2, "the tab ran there: {beacons} beacons");
     assert_eq!(out["inScope"], json!([true, false]), "{out:#}");
+    assert_eq!(out["bigScope"], json!([true, false]), "{out:#}");
     assert_eq!(out["noScope"], json!([true, false]), "{out:#}");
     assert_eq!(
         out["kept"],

@@ -158,12 +158,15 @@ The same tab rule guards the extension's page reads (`read_page`, ssoxy-webtools
 backend). Before, the tab opened at the page's URL, and the extension only watched it: a
 redirect, a script navigation or a meta refresh to a host outside the read's scope had already
 sent the request with the user's cookies when the extension closed the tab. Now the tab opens
-blank and gets two rules for the read's scope (none when the scope is `*` or absent): one blocks
-every top-level load in the tab, and one at a higher priority allows the scope's exact hosts, by
+blank and gets rules for the read's scope (none when the scope is `*` or absent): one blocks
+every top-level load in the tab, and one per host at a higher priority allows that exact host, by
 a `regexFilter` on the URL's host (`*.example.com` takes its subdomains too). A domain condition
 such as `excludedRequestDomains`, which the action rules use, would also match the hosts'
-subdomains, so a hop to `sub.b.test` on a read scoped to `b.test` would go out. Then the page
-loads. From the moment it starts, the extension also watches the tab and closes it at the first
+subdomains, so a hop to `sub.b.test` on a read scoped to `b.test` would go out. One rule can't
+hold them all: Chrome caps a rule's expression at 2 KB of memory, and `isRegexSupported` answers
+`memoryLimitExceeded` from four hosts of about 25 characters on (five exact ones). A single host
+fits up to at least 60 characters but not 120; a host that doesn't fit is allowed by domain
+(`requestDomains`), its subdomains with it. Then the page loads. From the moment it starts, the extension also watches the tab and closes it at the first
 address outside the scope, or one it can't see. A page that left the scope reads as
 `{escaped: true}`, and webtools loads its target in a private context as before.
 

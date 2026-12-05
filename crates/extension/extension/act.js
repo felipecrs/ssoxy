@@ -17,8 +17,8 @@ const IDLE_MS = 6 * 60 * 1000;
 // empty: a hidden tab's timers run about once a second.
 const OPENS_MS = 1000;
 const ADDRESS_MS = 5000;
-// Rule ids: 1, the tab-less rule; 2 to 499, one per click under way, in turn; 500 to 999, one per
-// page read under way (background.js, `readRuleId`); a tab's own, past 1000.
+// Rule ids: 1, the tab-less rule; 2 to 499, one per click under way, in turn; 500 to 999, a page
+// read's allow rules, one per host (background.js, `readRuleId`); a tab's own, past 1000.
 const TABLESS_RULE = 1;
 const ruleOf = (tab) => tab + 1000;
 let clickRule = 1;

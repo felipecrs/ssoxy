@@ -299,34 +299,35 @@ async function readPage(url, read) {
 
 // A page read's rules on tab `tab`: block its top-level loads, but to the exact hosts of `scope`
 // (a host, or `*.domain` with its subdomains), redirect hops included. A rule's domain list would
-// also let every subdomain of a host through, so the hosts are a regular expression, in an allow
-// rule that outranks the block. Returns the allow rule's id, for `dropRead`.
+// also let every subdomain of a host through, so each host is a regular expression, in an allow
+// rule that outranks the block. One rule per host: Chrome caps a rule's expression at 2 KB of
+// memory, which three or four hosts fill. A host too long even alone (60 characters fit, 120
+// don't) is allowed by domain, subdomains and all. Returns the allow rules' ids, for `dropRead`.
 async function guardRead(tab, scope) {
   const esc = (h) => h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const hosts = scope.map((p) => (p.startsWith("*.") ? `([^/:?#@]+\\.)?${esc(p.slice(2))}` : esc(p)));
-  const id = readRuleId();
   const on = { tabIds: [tab], resourceTypes: ["main_frame"] };
-  const rules = [
-    { id: ruleOf(tab), priority: 1, action: { type: "block" }, condition: on },
-    {
-      id,
-      priority: 2,
-      action: { type: "allow" },
-      condition: { ...on, regexFilter: `^https?://(${hosts.join("|")})(:[0-9]+)?/` },
-    },
-  ];
+  const rules = [{ id: ruleOf(tab), priority: 1, action: { type: "block" }, condition: on }];
+  const ids = [];
   try {
+    for (const p of scope) {
+      const host = p.replace(/^\*\./, "");
+      const regex = `^https?://${p === host ? "" : "([a-z0-9_-]+\\.)*"}${esc(host)}(:[0-9]+)?/`;
+      const fits = (await dnr.isRegexSupported({ regex })).isSupported;
+      ids.push(readRuleId());
+      const match = fits ? { regexFilter: regex } : { requestDomains: [host] };
+      rules.push({ id: ids.at(-1), priority: 2, action: { type: "allow" }, condition: { ...on, ...match } });
+    }
     await dnr.updateSessionRules({ removeRuleIds: rules.map((r) => r.id), addRules: rules });
   } catch (e) {
-    readIds.delete(id);
+    for (const id of ids) readIds.delete(id);
     throw e;
   }
-  return id;
+  return ids;
 }
 
 function dropRead(tab, allow) {
-  if (allow != null) readIds.delete(allow);
-  return dnr.updateSessionRules({ removeRuleIds: [ruleOf(tab), ...(allow != null ? [allow] : [])] }).catch(() => {});
+  for (const id of allow ?? []) readIds.delete(id);
+  return dnr.updateSessionRules({ removeRuleIds: [ruleOf(tab), ...(allow ?? [])] }).catch(() => {});
 }
 
 // The ids of the page reads' allow rules under way (500 to 999, act.js).
