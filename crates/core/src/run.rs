@@ -788,7 +788,7 @@ impl Shutdown {
 }
 
 /// 256 random bits, in hex.
-pub(crate) fn random_secret() -> String {
+pub fn random_secret() -> String {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).expect("OS RNG");
     b.iter().map(|x| format!("{x:02x}")).collect()
