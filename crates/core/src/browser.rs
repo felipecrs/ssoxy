@@ -318,7 +318,7 @@ pub(crate) use shell::same_user;
 pub fn running_as_us(pid: u32) -> bool {
     #[cfg(windows)]
     {
-        same_user(pid)
+        shell::running_as_us(pid)
     }
     #[cfg(unix)]
     {
@@ -348,7 +348,8 @@ mod shell {
         CoUninitialize, IDispatch, IServiceProvider,
     };
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::System::Variant::{VARIANT, VT_BSTR, VariantClear};
     use windows::Win32::UI::Shell::{
@@ -429,6 +430,25 @@ mod shell {
             };
             let process = Owned::new(process);
             identity(*process).is_some_and(|it| identity(GetCurrentProcess()) == Some(it))
+        }
+    }
+
+    /// [`same_user`], for a process that hasn't exited: one that has can still be opened while
+    /// another handle to it stays open.
+    pub(super) fn running_as_us(pid: u32) -> bool {
+        // GetExitCodeProcess's code for a process that is still running.
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: Owned closes the handle, and GetExitCodeProcess only writes `code`.
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let process = Owned::new(process);
+            let mut code = 0;
+            let user = |p| identity(p).map(|(sid, _)| sid);
+            GetExitCodeProcess(*process, &mut code).is_ok()
+                && code == STILL_ACTIVE
+                && user(*process).is_some_and(|it| user(GetCurrentProcess()) == Some(it))
         }
     }
 
@@ -519,6 +539,24 @@ mod shell {
             line.push(quote);
         }
         line
+    }
+}
+
+#[cfg(test)]
+mod running_tests {
+    #[test]
+    fn a_process_that_exited_is_not_running() {
+        assert!(super::running_as_us(std::process::id()));
+        let mut gone = match cfg!(windows) {
+            true => std::process::Command::new("cmd")
+                .args(["/c", "exit"])
+                .spawn(),
+            false => std::process::Command::new("true").spawn(),
+        }
+        .unwrap();
+        gone.wait().unwrap();
+        // `gone` still holds its handle on Windows: the process can be opened, but it exited.
+        assert!(!super::running_as_us(gone.id()));
     }
 }
 

@@ -37,8 +37,11 @@ pub struct Desk<B: Browse + 'static> {
     page: tokio::sync::OnceCell<SocketAddr>,
     /// The elicitations the host may still open, by their page's secret.
     asked: Mutex<HashMap<String, Asked>>,
-    /// The sites with a window open or waiting to open, and the elicitations its end completes.
-    open: Mutex<HashMap<String, Vec<Done>>>,
+    /// The sites with a window open or waiting to open, in turn: the first one's is open. With
+    /// each, the elicitations its end completes.
+    open: Mutex<Vec<(String, Vec<Done>)>>,
+    /// Told when a window ends, so the next one takes its turn.
+    turns: tokio::sync::Notify,
     /// When the user last closed a window ssoxy opened unasked without getting through, by site.
     closed: Mutex<HashMap<String, Instant>>,
 }
@@ -51,7 +54,8 @@ struct Asked {
     id: String,
     needs: NeedsUser,
     peer: Peer<RoleServer>,
-    at: Instant,
+    /// When its page expires: with the window it would open.
+    until: Instant,
     /// Whether its page was opened: it opens one window, once.
     used: bool,
 }
@@ -60,9 +64,10 @@ struct Asked {
 enum Window {
     /// It opens now.
     Opened,
-    /// One for the site was open or waiting already: its end answers this request too.
+    /// The site's window is open already: its end answers this request too.
     Joined,
-    /// It opens once the window at this other site ends: ssoxy shows one at a time.
+    /// It opens, or the site's waiting one does, once the window open now, at this other site,
+    /// ends: ssoxy shows one at a time.
     After(String),
 }
 
@@ -73,6 +78,7 @@ impl<B: Browse + 'static> Desk<B> {
             page: Default::default(),
             asked: Default::default(),
             open: Default::default(),
+            turns: Default::default(),
             closed: Default::default(),
         })
     }
@@ -112,14 +118,14 @@ impl<B: Browse + 'static> Desk<B> {
             })),
         );
         let mut asked = lock(&self.asked);
-        asked.retain(|_, a| a.at.elapsed() < SIGN_IN_WITHIN);
+        asked.retain(|_, a| a.until > Instant::now());
         asked.insert(
             secret,
             Asked {
                 id,
                 needs,
                 peer,
-                at: Instant::now(),
+                until: Instant::now() + SIGN_IN_WITHIN,
                 used: false,
             },
         );
@@ -199,19 +205,37 @@ impl<B: Browse + 'static> Desk<B> {
         let asked = done.is_some();
         let first = {
             let mut open = lock(&self.open);
-            if let Some(waiting) = open.get_mut(&needs.site) {
+            let first = open.first().map(|(site, _)| site.clone());
+            if let Some((_, waiting)) = open.iter_mut().find(|(site, _)| *site == needs.site) {
                 waiting.extend(done);
-                return Window::Joined;
+                return match first {
+                    Some(first) if first != needs.site => Window::After(first),
+                    _ => Window::Joined,
+                };
             }
-            let first = open.keys().next().cloned();
-            open.insert(needs.site.clone(), done.into_iter().collect());
+            open.push((needs.site.clone(), done.into_iter().collect()));
             first
         };
         let desk = self.clone();
         tokio::spawn(async move {
-            // Waits for the profile, and so for any window open at another site.
+            // One window at a time, in turn: each needs the whole profile.
+            loop {
+                let turn = desk.turns.notified();
+                if lock(&desk.open)
+                    .first()
+                    .is_some_and(|(site, _)| *site == needs.site)
+                {
+                    break;
+                }
+                turn.await;
+            }
             let got = desk.web.sign_in(&needs).await;
-            let waiting = lock(&desk.open).remove(&needs.site).unwrap_or_default();
+            let waiting = {
+                let mut open = lock(&desk.open);
+                let at = open.iter().position(|(site, _)| *site == needs.site);
+                at.map(|at| open.remove(at).1).unwrap_or_default()
+            };
+            desk.turns.notify_waiters();
             for (peer, id) in waiting {
                 let done = CustomNotification::new(
                     "notifications/elicitation/complete",
@@ -291,7 +315,7 @@ impl<B: Browse + 'static> Desk<B> {
                 "No such page: ask your agent to try again.",
             );
         };
-        if a.at.elapsed() >= SIGN_IN_WITHIN {
+        if Instant::now() >= a.until {
             return page(
                 StatusCode::GONE,
                 "This page has expired: ask your agent to try again.",
@@ -325,12 +349,11 @@ impl<B: Browse + 'static> Desk<B> {
         )
     }
 
-    /// Makes every elicitation given so far `by` older.
+    /// Makes every elicitation given so far expire.
     #[cfg(test)]
-    pub(crate) fn age(&self, by: Duration) {
-        for a in lock(&self.asked).values_mut() {
-            a.at = a.at.checked_sub(by).expect("a time after boot");
-        }
+    pub(crate) fn expire(&self) {
+        let now = Instant::now();
+        lock(&self.asked).values_mut().for_each(|a| a.until = now);
     }
 }
 
@@ -491,7 +514,12 @@ mod tests {
             ),
             "{agent}"
         );
-        assert!(user.is_some_and(|u| u.contains("once you are done with the one at first.test")),);
+        assert!(user.is_some_and(|u| u.contains("once you are done with the one at first.test")));
+        // A third names the window that is open, and so does the second, asked again.
+        for site in ["third.test", "second.test"] {
+            let (agent, _) = desk.open_now(needs(site));
+            assert!(agent.contains("the one at first.test is open"), "{agent}");
+        }
         drop(held);
     }
 

@@ -1459,10 +1459,11 @@ pub(crate) mod tests {
     async fn loads_waiting_for_a_sign_in_window_leave_the_tabs_free() {
         let b = Browser::new(BrowserKind::Chrome, None, false);
         let window = b.profile.write().await;
-        let url = Url::parse("http://127.0.0.1:9/").unwrap();
-        let waiting: Vec<_> = (0..TABS + 1)
-            .map(|_| {
-                let (b, url) = (b.clone(), url.clone());
+        // A host each, so pacing holds none of them back.
+        let waiting: Vec<_> = (1..=TABS + 1)
+            .map(|i| {
+                let (b, url) = (b.clone(), format!("http://127.0.0.{i}:9/"));
+                let url = Url::parse(&url).unwrap();
                 tokio::spawn(async move { b.open_once(&url, &Load::default()).await })
             })
             .collect();

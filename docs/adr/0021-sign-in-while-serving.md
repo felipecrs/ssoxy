@@ -44,7 +44,11 @@ process on it and no restart of the server:
 
 1. It takes the profile whole: page loads in ssoxy's profile share a `tokio::sync::RwLock`, the
    window takes it for writing. Loads in flight finish first; loads that come later wait, and tell
-   a host that asked for progress what they wait for. Loads in the user's own browser don't wait.
+   a host that asked for progress what they wait for. Loads in the user's own browser don't wait:
+   a load takes the profile before a tab, so loads waiting for a window hold no tab. The cost: a
+   load that has the profile and waits for a tab counts as in flight, so the window also waits for
+   loads queued behind the user's browser, such as an Allow dialog that holds every tab. Their
+   timeouts bound that wait.
 2. It quits the headless browser (`Browser.close`, so it saves the profile) and starts the same
    browser on the same profile with a window, over the DevTools pipe. Under `SSOXY_NO_OPEN` (tests,
    CI and `mise` tasks) it starts it headless instead: everything else runs the same.
@@ -132,9 +136,10 @@ form, `Content-Security-Policy: default-src 'none'`, `frame-ancestors 'none'`, `
 `Referrer-Policy: no-referrer`. A GET opens the window, without a button: the host already asked
 the user before opening the URL (the spec makes clients get consent first), and the secret and
 owner checks keep everything else out. `Sec-Fetch-Site` decides nothing: a host that runs in a
-browser, as MCP Inspector does, sends `cross-site`, and a web page can't know the secret. A program of the same user can still
-open a page it learned the secret of: it gets a window of ssoxy's browser at a site that asked for
-the user a moment ago, nothing it couldn't do by starting the browser itself.
+browser, as MCP Inspector does, sends `cross-site`, and a web page can't know the secret. A
+program of the same user can still open a page it learned the secret of: it gets a window of
+ssoxy's browser at a site that asked for the user a moment ago, nothing it couldn't do by starting
+the browser itself.
 
 ### `webtools.allow`, from the host
 

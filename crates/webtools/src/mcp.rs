@@ -853,7 +853,7 @@ mod tests {
         };
         // An elicitation that runs out of time.
         let (_, port, path) = ask(&mut host, 1).await;
-        desk.age(crate::browser::SIGN_IN_WITHIN);
+        desk.expire();
         let host_header = format!("Host: 127.0.0.1:{port}\r\n");
         // Nothing but a visit with an elicitation's secret opens the window: not a page under
         // another name (DNS rebinding), not a guess, not a page that ran out of time.
