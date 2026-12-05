@@ -49,7 +49,7 @@ jobs:
           $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
           $eicar = Join-Path $env:RUNNER_TEMP eicar.com
           # In two pieces, so this file is no EICAR file itself.
-          Set-Content -NoNewline $eicar ('X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-' + 'TEST-FILE!$H+H*')
+          Set-Content -NoNewline -LiteralPath $eicar -Value ('X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-' + 'TEST-FILE!$H+H*')
           & $mp -Scan -ScanType 3 -File $eicar -DisableRemediation
           if ($LASTEXITCODE -ne 2) { throw "Defender did not flag the EICAR file (exit $LASTEXITCODE), so its verdict means nothing" }
           & $mp -Scan -ScanType 3 -File "$PWD\target\release\ssoxy.exe" -DisableRemediation
