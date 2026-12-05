@@ -150,7 +150,7 @@ impl Ask for Host {
 async fn run<T: serde::Serialize>(
     cx: RequestContext<RoleServer>,
     call: impl Future<Output = anyhow::Result<T>>,
-) -> Result<CallToolResult, String> {
+) -> CallToolResult {
     // On the heap: in a debug build, `search_site`'s future, moved through the blocks below,
     // overflowed a tokio worker's 2 MiB stack.
     let call = Box::pin(call);
@@ -193,11 +193,11 @@ async fn run<T: serde::Serialize>(
 
 /// What a tool answers for `got`: its JSON as [`crate::tools::netted`] cuts it, or its
 /// `{"error": Failure}`, cut too; the tool's `output_schema` describes both.
-fn answer<T: serde::Serialize>(got: anyhow::Result<T>) -> Result<CallToolResult, String> {
-    Ok(match got.and_then(|got| crate::tools::netted(&got)) {
+fn answer<T: serde::Serialize>(got: anyhow::Result<T>) -> CallToolResult {
+    match got.and_then(|got| crate::tools::netted(&got)) {
         Ok(got) => CallToolResult::structured(got),
         Err(e) => CallToolResult::structured_error(crate::tools::netted_failure(&e)),
-    })
+    }
 }
 
 /// Runs `call` with [`PROGRESS`] sending what it reports through `send`, numbered from 1 and in
@@ -291,10 +291,6 @@ impl<B: Browse + 'static> Server<B> {
             attr.input_schema = Arc::new(lean(attr.input_schema.as_ref()));
             let output = attr.output_schema.take().map(|s| or_failure(&s));
             attr.output_schema = output.map(|s| Arc::new(lean(&s)));
-            attr.icons = TOOL_ICONS
-                .iter()
-                .find(|(name, _)| *name == attr.name)
-                .map(|(_, glyph)| vec![icon(&format!("{SVG_OPEN}{glyph}</svg>"))]);
         }
         Server {
             web: Arc::new(web),
@@ -311,13 +307,15 @@ impl<B: Browse + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<Searched>()
+        output_schema = schema_for_output::<Searched>(),
+        // A magnifier.
+        icons = glyph(r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#)
     )]
     async fn search(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<SearchArgs>,
-    ) -> Result<CallToolResult, String> {
+    ) -> CallToolResult {
         let call = self
             .web
             .search(&a.query, a.engine.as_deref(), a.page.max(1));
@@ -336,13 +334,15 @@ impl<B: Browse + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<Fetched>()
+        output_schema = schema_for_output::<Fetched>(),
+        // A page.
+        icons = glyph(r#"<path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h8"/>"#)
     )]
     async fn fetch(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<FetchArgs>,
-    ) -> Result<CallToolResult, String> {
+    ) -> CallToolResult {
         let call = self
             .web
             .fetch(&a.url, a.extract, a.start_index, a.max_length);
@@ -358,13 +358,15 @@ impl<B: Browse + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<Shopped>()
+        output_schema = schema_for_output::<Shopped>(),
+        // A cart.
+        icons = glyph(r#"<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l3 12h11l2-8H6.5"/>"#)
     )]
     async fn search_products(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<ProductArgs>,
-    ) -> Result<CallToolResult, String> {
+    ) -> CallToolResult {
         let failed = AtomicBool::new(false);
         let call = async {
             let shopped = self
@@ -374,13 +376,13 @@ impl<B: Browse + 'static> Server<B> {
             failed.store(shopped.failed(), Ordering::Relaxed);
             Ok(shopped.at(a.detail))
         };
-        let mut got = run(cx, call).await?;
+        let mut got = run(cx, call).await;
         // Every store failed: still their answers, flagged as an error the agent can act on.
         // MCP 2025-11-25 ("Tools": "Error Handling", "Output Schema") lets a result carry both.
         if failed.into_inner() {
             got.is_error = Some(true);
         }
-        Ok(got)
+        got
     }
 
     #[tool(
@@ -392,13 +394,15 @@ impl<B: Browse + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<SiteSearched>()
+        output_schema = schema_for_output::<SiteSearched>(),
+        // A globe.
+        icons = glyph(r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>"#)
     )]
     async fn search_site(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<SiteArgs>,
-    ) -> Result<CallToolResult, String> {
+    ) -> CallToolResult {
         let call = self.web.search_site(&a.site, &a.query, a.page.max(1));
         run(cx, call).await
     }
@@ -412,13 +416,15 @@ impl<B: Browse + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<Cashback>()
+        output_schema = schema_for_output::<Cashback>(),
+        // A coin.
+        icons = glyph(r#"<circle cx="12" cy="12" r="9"/><path d="M15 9h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9M12 6v2M12 16v2"/>"#)
     )]
     async fn cashback(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<CashbackArgs>,
-    ) -> Result<CallToolResult, String> {
+    ) -> CallToolResult {
         run(cx, self.web.cashback(&a.store)).await
     }
 }
@@ -459,35 +465,11 @@ fn icon(svg: &str) -> Icon {
         .with_sizes(vec!["any".into()])
 }
 
-/// Each tool's icon: a line glyph in the server icon's blue.
-const SVG_OPEN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"##;
-const TOOL_ICONS: [(&str, &str); 5] = [
-    // A magnifier.
-    (
-        "search",
-        r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#,
-    ),
-    // A page.
-    (
-        "fetch",
-        r#"<path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h8"/>"#,
-    ),
-    // A cart.
-    (
-        "search_products",
-        r#"<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l3 12h11l2-8H6.5"/>"#,
-    ),
-    // A globe.
-    (
-        "search_site",
-        r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>"#,
-    ),
-    // A coin.
-    (
-        "cashback",
-        r#"<circle cx="12" cy="12" r="9"/><path d="M15 9h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9M12 6v2M12 16v2"/>"#,
-    ),
-];
+/// A tool's icon: a line glyph of `paths` in the server icon's blue.
+fn glyph(paths: &str) -> Vec<Icon> {
+    let open = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"##;
+    vec![icon(&format!("{open}{paths}</svg>"))]
+}
 
 /// `schema`, a tool's answer, that also takes a failed call's: `{"error": Failure}` instead of
 /// the answer's own required fields.
@@ -609,7 +591,7 @@ mod tests {
     fn a_failure_answers_one_object_the_schemas_describe() {
         use crate::failure::Code;
         let failed = Failure::new(Code::RateLimited, "slow down").site("a.test");
-        let got = answer::<()>(Err(failed.into())).unwrap();
+        let got = answer::<()>(Err(failed.into()));
         assert_eq!(got.is_error, Some(true));
         let json = got.structured_content.unwrap();
         assert_eq!(json["error"]["code"], "rate_limited");
@@ -676,7 +658,7 @@ mod tests {
     fn every_tool_answers_its_result_cut() {
         use crate::tools::tests::{long_results, longest};
         fn check<T: serde::Serialize>(got: T) {
-            let answer = answer(Ok(got)).expect("the result, not an error");
+            let answer = answer(Ok(got));
             assert_eq!(answer.is_error, Some(false));
             let json = answer.structured_content.unwrap();
             // Cut to 4,000 characters and an ellipsis.

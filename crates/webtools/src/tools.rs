@@ -579,7 +579,8 @@ impl<B: Browse> Web<B> {
             given(query)?;
             let named = engine.map(|e| vec![e.to_owned()]);
             let (engines, mut skipped) = self.chosen(Kind::Search, named.as_deref()).await?;
-            let mut last = None;
+            // Each engine's outcome, those left out for want of the user's browser first.
+            let mut codes = vec![Code::BrowserUnreachable; skipped.len()];
             for e in engines {
                 if page > 1 && e.paging.is_none() {
                     if engine.is_some() {
@@ -594,6 +595,7 @@ impl<B: Browse> Web<B> {
                         });
                     }
                     skipped.push(format!("{}: ssoxy can't turn its results pages", e.id));
+                    codes.push(Code::Unsupported);
                     continue;
                 }
                 let url = e.url(query, page)?;
@@ -611,10 +613,13 @@ impl<B: Browse> Web<B> {
                             notice: self.notice(),
                         });
                     }
-                    Ok(_) => skipped.push(format!("{}: no results", e.id)),
+                    Ok(_) => {
+                        skipped.push(format!("{}: no results", e.id));
+                        codes.push(Code::NotFound);
+                    }
                     Err(err) if engine.is_none() => {
                         skipped.push(format!("{}: {err:#}", e.id));
-                        last = Some(Failure::of(&err));
+                        codes.push(Failure::of(&err).code);
                     }
                     // The engine asked for failed: the others may answer.
                     Err(err) => {
@@ -634,11 +639,14 @@ impl<B: Browse> Web<B> {
                     }
                 }
             }
-            // Each engine's failure is in the message: the code is the last one's.
-            let mut f = last.unwrap_or_else(|| Failure::new(Code::NotFound, ""));
-            f.message = format!("no engine answered:\n{}", skipped.join("\n"));
-            f.site = None;
-            Err(f.into())
+            // Each engine's outcome is in the message, with its own advice: one code only when
+            // they all agree.
+            let code = match codes.split_first() {
+                Some((first, rest)) if rest.iter().all(|c| c == first) => *first,
+                _ => Code::Other,
+            };
+            let why = format!("no engine answered:\n{}", skipped.join("\n"));
+            Err(Failure::new(code, why).into())
         })
         .await
     }
@@ -767,7 +775,6 @@ impl<B: Browse> Web<B> {
                     true => format!("{host} turns automated browsers away. "),
                     false => String::new(),
                 };
-                let why = self.unreachable_why(host, isolated, why);
                 failed.push((
                     via,
                     format!(
@@ -927,7 +934,9 @@ impl<B: Browse> Web<B> {
                          the session anywhere."
                     );
                     // Their session wouldn't reach it: nothing for them to do.
-                    f.user = None;
+                    if f.user.take().is_some() {
+                        f.agent = Some("Use another source.".into());
+                    }
                 }
                 // Only where the user's session could change the answer: a sign-in or consent
                 // page, or a 401. A bare 403 from an API host stays one with their session.
@@ -959,32 +968,17 @@ impl<B: Browse> Web<B> {
                     }
                 }
                 (_, Some(why)) => {
-                    f.user = Some(format!(
-                        "ssoxy can load {host} in your own browser instead: {why}"
-                    ));
+                    let instead =
+                        format!("ssoxy can load {host} in your own browser instead: {why}");
+                    f.user = Some(match f.user.take() {
+                        Some(first) => format!("{first} Or: {instead}"),
+                        None => instead,
+                    });
                 }
                 _ => {}
             }
         }
         Err(f.into())
-    }
-
-    /// `why` the user's browser can't be reached, as the method in use tells it: a private tab
-    /// needs DevTools whatever the method, and with the extension method, the advice to turn on
-    /// remote debugging would point the user the wrong way.
-    fn unreachable_why(&self, host: &str, private: bool, why: String) -> String {
-        match private && self.extension_method() {
-            true => format!(
-                "{host} loads there in a private tab, without the user's session, which only \
-                 DevTools opens: the ssoxy extension can't."
-            ),
-            false => why,
-        }
-    }
-
-    /// Whether the config's method is the extension: [`Web::with_cookies`] is set for it.
-    fn extension_method(&self) -> bool {
-        self.cookies.is_some()
     }
 
     /// The page in the held tab `tab` once the user has answered it (`e`: a captcha, a sign-in,
@@ -1116,7 +1110,7 @@ impl<B: Browse> Web<B> {
     fn tell_user(&self, url: &Url, e: &Refusal) {
         if e.page().is_some() && lock(&self.told).insert(url.host_str().unwrap_or_default().into())
         {
-            ssoxy_core::notify::tell("needs you", &format!("{e:#}"));
+            ssoxy_core::notify::tell("needs you", &told(e));
         }
     }
 
@@ -1528,7 +1522,13 @@ impl<B: Browse> Web<B> {
             at_least_one("per_store", per_store)?;
             let (chosen, skipped) = self.chosen(Kind::Shop, Some(stores)).await?;
             if chosen.is_empty() {
-                bail!("no store can be searched now:\n{}", skipped.join("\n"));
+                // Left out, each, because it needs the user's browser.
+                let code = match skipped.is_empty() {
+                    true => Code::Other,
+                    false => Code::BrowserUnreachable,
+                };
+                let why = format!("no store can be searched now:\n{}", skipped.join("\n"));
+                return Err(Failure::new(code, why).into());
             }
             let answers = join_all(chosen.iter().map(|s| async move {
                 let url = s.url(query, 1)?;
@@ -1832,13 +1832,29 @@ impl SiteSearched {
 fn said_once(stores: &mut [StoreAnswer]) {
     for i in 1..stores.len() {
         let (before, rest) = stores.split_at_mut(i);
+        // The site aside: ssoxy's browser that won't start fails every store's site alike.
+        let unsited = |e: &Option<Failure>| e.clone().map(|e| Failure { site: None, ..e });
+        let mine = unsited(&rest[0].error);
         let same = before
             .iter()
-            .find(|t| t.error.is_some() && t.error == rest[0].error);
-        if let Some(first) = same {
-            let code = first.error.as_ref().map_or(Code::Other, |e| e.code);
-            rest[0].error = Some(Failure::new(code, format!("the same as {}", first.store)));
+            .find(|t| mine.is_some() && unsited(&t.error) == mine);
+        if let (Some(first), Some(e)) = (same, &mut rest[0].error) {
+            let site = e.site.take();
+            *e = Failure {
+                site,
+                ..Failure::new(e.code, format!("the same as {}", first.store))
+            };
         }
+    }
+}
+
+/// What the user hears of `e`, in a notification and on stderr: what happened, and what they can
+/// do, never the agent's part.
+fn told(e: &Refusal) -> String {
+    let f = Failure::from(e);
+    match f.user {
+        Some(ask) => format!("{} {}", f.message, crate::failure::sentence(&ask)),
+        None => f.message,
     }
 }
 
@@ -1934,7 +1950,13 @@ fn home(site: &str) -> Result<Url> {
         _ => Url::parse(&format!("https://{site}/"))
             .ok()
             .filter(|u| u.host_str().is_some_and(|h| h.contains('.')))
-            .with_context(|| format!("`{site}` is neither a defined site nor a domain"))?,
+            .ok_or_else(|| {
+                let f = Failure::new(
+                    Code::InvalidInput,
+                    format!("`{site}` is neither a defined site nor a domain"),
+                );
+                f.agent("Pass a domain, such as `en.wikipedia.org`, or a URL.")
+            })?,
     };
     Ok(url.join("/")?)
 }
@@ -2837,7 +2859,8 @@ pub(crate) mod tests {
             found: 0,
             truncated: false,
             pages_read: 1,
-            error: error.map(|e| Failure::new(Code::Other, e)),
+            // Each store's own site, as `visit` sets it: a shared failure is still one.
+            error: error.map(|e| Failure::new(Code::Other, e).site(format!("{store}.test"))),
         };
         let mut stores = vec![
             answer("a", Some("browser down")),
@@ -2849,6 +2872,8 @@ pub(crate) mod tests {
         let errors: Vec<_> = (stores.iter())
             .map(|s| s.error.as_ref().map(|e| e.message.as_str()))
             .collect();
+        let c = stores[2].error.as_ref().unwrap();
+        assert_eq!(c.site.as_deref(), Some("c.test"));
         assert_eq!(
             errors,
             [
@@ -3404,7 +3429,10 @@ pub(crate) mod tests {
         let e = got.stores[0].error.clone().unwrap();
         assert_eq!(e.code, Code::SignIn);
         assert!(e.message.contains("sign-in page"), "{e}");
-        assert!(e.user.unwrap().contains("in your own browser instead"));
+        let user = e.user.unwrap();
+        // The site's own advice, and the other browser.
+        assert!(user.contains("ssoxy-webtools login"), "{user}");
+        assert!(user.contains("in your own browser instead"), "{user}");
         assert!(loads(&w).iter().all(|(_, via)| *via == Via::Dedicated));
     }
 
@@ -4457,11 +4485,9 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_private_tab_needs_devtools_whatever_the_method() {
+    async fn a_private_tab_says_why_the_users_browser_cant_open_it() {
         // DuckDuckGo outside its results pages: a private tab, in the user's browser first.
-        let off = "Chrome is not accepting DevTools connections: remote debugging is off. In \
-                   Chrome, open chrome://inspect/#remote-debugging and allow remote debugging, \
-                   then try again.";
+        let off = "only DevTools opens a private tab";
         let fake = || Fake {
             pages: [(
                 "html.duckduckgo.com",
@@ -4472,19 +4498,19 @@ pub(crate) mod tests {
             ..Fake::default()
         };
         let url = "https://html.duckduckgo.com/about";
-        // The extension method: what needs DevTools, never how to turn it on.
         let w = web_with(Mode::Auto, fake()).with_cookies(Arc::new(Session));
         let e = w.fetch(url, Extract::Auto, 0, 100).await.err().unwrap();
         let f = Failure::of(&e);
+        // The captcha in ssoxy's profile is the answer; why the user's browser didn't try is a
+        // fact of the message, and the advice is said once.
         assert_eq!(f.code, Code::Captcha);
         let text = f.to_string();
-        assert!(!text.contains("inspect"), "{text}");
-        assert!(text.contains("only DevTools opens"), "{text}");
+        assert!(f.message.contains(off), "{text}");
         assert_eq!(text.matches("Don't retry").count(), 1, "{text}");
-        // Any other method: turning DevTools on is the way.
-        let w = web_with(Mode::Auto, fake());
-        let e = w.fetch(url, Extract::Auto, 0, 100).await.err().unwrap();
-        assert!(Failure::of(&e).message.contains("chrome://inspect"));
+        assert_eq!(
+            loads(&w),
+            [("html.duckduckgo.com".to_owned(), Via::Dedicated)]
+        );
     }
 
     #[tokio::test]
@@ -4521,5 +4547,122 @@ pub(crate) mod tests {
         let got = w.shop("ssd", &ml, Sort::Relevance, 100).await.unwrap();
         let s = &got.stores[0];
         assert!(!s.truncated && s.pages_read == 1 && s.found < 100);
+    }
+
+    #[test]
+    fn the_user_hears_only_their_part() {
+        let e = Refusal::SignIn {
+            site: "shop.test".into(),
+            url: "https://shop.test/login".into(),
+        };
+        let text = told(&e);
+        assert!(
+            text.contains("Sign in to shop.test in your own browser"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("`user`") && !text.contains("Ask the user"),
+            "{text}"
+        );
+    }
+
+    /// One engine, or one store, that needs the user's browser, in a catalog of its own.
+    fn only_theirs(kind: &str) -> Web<Fake> {
+        let sites = Sites::parse(&format!(
+            r#"{{"sites": [{{"id": "t", "name": "T", "kind": "{kind}", "items": "li",
+                "url": "https://t.example/s?q={{query}}", "browser": "user"}}]}}"#
+        ))
+        .unwrap();
+        let fake = Fake {
+            unreachable: Some(OFF.into()),
+            ..Fake::default()
+        };
+        Web::new(Arc::new(fake), Mode::Auto, sites, Memory::default(), &[])
+    }
+
+    #[tokio::test]
+    async fn nothing_searchable_without_the_users_browser_says_so() {
+        let e = only_theirs("search")
+            .search("x", None, 1)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(Failure::of(&e).code, Code::BrowserUnreachable);
+        let e = only_theirs("shop")
+            .shop("x", &[], Sort::Relevance, 5)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(Failure::of(&e).code, Code::BrowserUnreachable);
+    }
+
+    /// Two engines of their own, `a.example` and `b.example`, showing `pages`.
+    fn two_engines(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
+        let engine = |id: &str| {
+            format!(
+                r#"{{"id": "{id}", "name": "{id}", "kind": "search", "items": "li",
+                    "url": "https://{id}.example/s?q={{query}}"}}"#
+            )
+        };
+        let catalog = format!(r#"{{"sites": [{}, {}]}}"#, engine("a"), engine("b"));
+        let fake = Fake {
+            pages: pages.into_iter().collect(),
+            ..Fake::default()
+        };
+        let sites = Sites::parse(&catalog).unwrap();
+        Web::new(
+            Arc::new(fake),
+            Mode::Dedicated,
+            sites,
+            Memory::default(),
+            &[],
+        )
+    }
+
+    #[tokio::test]
+    async fn one_engines_wait_never_stands_for_all() {
+        let slow = |host| {
+            let mut p = Page::from_html(&format!("https://{host}/s?q=x"), "");
+            p.status = 429;
+            p
+        };
+        // One asks to slow down, the other fails to load: no one code, no wait, no site.
+        let w = two_engines(vec![("a.example", slow("a.example"))]);
+        let f = Failure::of(&w.search("x", None, 1).await.err().unwrap());
+        assert_eq!(f.code, Code::Other, "{f}");
+        assert_eq!((f.site, f.retry_after_s, f.agent), (None, None, None));
+        // Both do: that code, still without one site's wait.
+        let w = two_engines(vec![
+            ("a.example", slow("a.example")),
+            ("b.example", slow("b.example")),
+        ]);
+        let f = Failure::of(&w.search("x", None, 1).await.err().unwrap());
+        assert_eq!((f.code, f.retry_after_s), (Code::RateLimited, None), "{f}");
+    }
+
+    #[tokio::test]
+    async fn a_site_that_is_no_domain_is_bad_input() {
+        let e = web(Vec::new())
+            .search_site("nodots", "x", 1)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(Failure::of(&e).code, Code::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn no_advice_to_ask_the_user_when_their_session_cant_help() {
+        // A Google page outside its search: private on purpose, whoever's session.
+        let page = Page::from_html("https://www.google.com/login?next=x", "<p>Sign in</p>");
+        let fake = Fake {
+            pages: [("www.google.com", page)].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake).with_cookies(Arc::new(Session));
+        let e = w.fetch("https://www.google.com/preferences", Extract::Auto, 0, 100);
+        let f = Failure::of(&e.await.err().unwrap());
+        assert_eq!(f.code, Code::SignIn, "{f}");
+        assert_eq!(f.user, None, "{f}");
+        assert!(!f.agent.unwrap_or_default().contains("`user`"));
     }
 }

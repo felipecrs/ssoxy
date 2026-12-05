@@ -157,7 +157,7 @@ of `search_products` has its own `error`.
 | `message` | What happened, in each browser that tried. |
 | `status` | The HTTP status, with `http_status`. |
 | `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit, 10 after a page that didn't finish. |
-| `agent` | What the agent can do now, said once even when both browsers failed: another engine, store or tool, by its exact call. |
+| `agent` | What the agent can do now, said once even when both browsers failed: usually another source to try, and for `wrong_tool` the exact call to make. |
 | `user` | What to ask you, when only you can change the answer. |
 
 A page that found nothing is an error as well when it may not have finished loading:
