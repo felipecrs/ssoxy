@@ -1691,7 +1691,7 @@ impl<B: Browse> Web<B> {
             .agent(format!("Call `search` with `site:{host}` in the query."))
             .user(format!(
                 "to search {host} with its own search box, describe it as a `site` in ssoxy's \
-                 sites folder (docs/webtools.md)."
+                 sites folder (https://ssoxy.felipecrs.com/web-tools/sites/)."
             ))
         })?;
         // The page fetches it: a browser tab would download the file, and Wikipedia, for one,
@@ -1913,7 +1913,7 @@ thread_local! {
 }
 
 /// With `SSOXY_WEBTOOLS_DUMP` set to a folder: each page that ends refused or without what was
-/// asked for, as ssoxy judged it, for debugging (docs/webtools.md). `<time>-<n>-<host>.html` holds
+/// asked for, as ssoxy judged it, for debugging (https://ssoxy.felipecrs.com/web-tools/errors/). `<time>-<n>-<host>.html` holds
 /// its HTML and `.json` the rest. Set but empty is unset: not the working folder.
 fn dump(page: &Page, via: Via, found: bool, verdict: &Result<(), Refusal>) {
     if let Some(dir) = std::env::var_os("SSOXY_WEBTOOLS_DUMP").filter(|d| !d.is_empty()) {

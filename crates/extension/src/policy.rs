@@ -6,8 +6,7 @@ use serde_json::{Map, Value};
 use ssoxy_core::policy::Policies;
 
 /// Where the full story and the snippets for IT are.
-pub(crate) const DOC: &str =
-    "https://github.com/felipecrs/ssoxy/blob/master/docs/company-machines.md";
+pub(crate) const DOC: &str = "https://ssoxy.felipecrs.com/guides/company-machines/";
 
 /// The permissions in the embedded extension's manifest, which `blocked_permissions` must spare.
 fn permissions() -> Vec<String> {

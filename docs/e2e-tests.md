@@ -395,7 +395,7 @@ The default scenarios:
 - `argocd-iap` logs in as the local `admin` behind the IAP stand-in.
 - `argocd-iap-own-token` signs in to the IAP stand-in only, and the tools bring the local `admin`'s
   API token. A loopback listener stands in for an `http_proxy` from the user's shell: it records
-  what reaches it and answers 502. `argocd-mcp`, set up as `docs/mcp-servers/argocd.md` says, with
+  what reaches it and answers 502. `argocd-mcp`, set up as [the Argo CD recipe](https://ssoxy.felipecrs.com/recipes/mcp-servers/argocd/) says, with
   ssoxy as its HTTP proxy through `{proxy}` and `http://ssoxy.invalid` as Argo CD's URL, must sync
   as `admin` while the listener gets nothing, and so must a call with `HTTP_PROXY` alone, `NO_PROXY`
   left as it is; without `NODE_USE_ENV_PROXY`, the call must fail at the DNS lookup of
@@ -419,7 +419,7 @@ These run only when named:
   token, then logs out in the browser. Argo CD must then reject the browser's token, and ssoxy's
   calls must keep working, before and after Chromium writes the logout to disk.
 
-[docs/mcp-servers/argocd.md](mcp-servers/argocd.md) has what they found.
+[The Argo CD recipe](https://ssoxy.felipecrs.com/recipes/mcp-servers/argocd/) has what they found.
 
 ### Vault
 
@@ -468,7 +468,7 @@ MCP server do through ssoxy without `VAULT_HEADERS`: with ssoxy's token in `VAUL
 with Vault's token there and ssoxy's unused, with `--allow-anonymous`, and with ssoxy's token in
 `VAULT_ADDR`'s user info, which Go's HTTP client sends as Basic auth.
 
-[docs/mcp-servers/vault.md](mcp-servers/vault.md) has what they found.
+[The Vault recipe](https://ssoxy.felipecrs.com/recipes/mcp-servers/vault/) has what they found.
 
 ### Adding an app
 

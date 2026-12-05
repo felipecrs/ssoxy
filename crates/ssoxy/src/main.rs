@@ -331,6 +331,54 @@ mod tests {
         Cli::command().debug_assert();
     }
 
+    /// The site's CLI reference is every command's `--help`. `SSOXY_WRITE_CLI_REFERENCE=1` writes it.
+    #[test]
+    fn the_cli_reference_is_up_to_date() {
+        fn section(cmd: &mut clap::Command, depth: usize, out: &mut String) {
+            let name = cmd.get_bin_name().unwrap_or(cmd.get_name()).to_owned();
+            let help = cmd.render_long_help().to_string();
+            let heading = "#".repeat(depth);
+            out.push_str(&format!(
+                "\n{heading} `{name}`\n\n```text\n{}\n```\n",
+                help.trim_end()
+            ));
+            for sub in cmd.get_subcommands_mut() {
+                if !sub.is_hide_set() && sub.get_name() != "help" {
+                    section(sub, (depth + 1).min(3), out);
+                }
+            }
+        }
+        // Fixed width and no env values, so the page doesn't depend on the terminal or the shell.
+        fn no_env(cmd: clap::Command) -> clap::Command {
+            cmd.mut_args(|a| a.hide_env_values(true))
+                .mut_subcommands(no_env)
+        }
+        let mut cli = no_env(Cli::command().term_width(100).max_term_width(100));
+        cli.build();
+        let mut page = String::from(
+            "---\ntitle: CLI reference\ndescription: Every ssoxy command and flag, from its --help.\n\
+             sidebar:\n  order: 1\n---\n\n\
+             {/* Generated from the CLI by `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy \
+             cli_reference`: edit the doc comments in the code, not this page. */}\n\n\
+             Each command's `--help`, as `ssoxy <command> --help` prints it. `-h` prints a \
+             shorter summary.\n",
+        );
+        section(&mut cli, 1, &mut page);
+        // The page has its own title: the binary's section starts the page body.
+        let page = page.replacen("\n# `ssoxy`\n", "\n", 1);
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../site/src/content/docs/reference/cli.mdx");
+        if std::env::var_os("SSOXY_WRITE_CLI_REFERENCE").is_some() {
+            std::fs::write(&file, &page).unwrap();
+        }
+        let committed = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(
+            committed.replace("\r\n", "\n") == page,
+            "site/src/content/docs/reference/cli.mdx is out of date: run \
+             `SSOXY_WRITE_CLI_REFERENCE=1 cargo test -p ssoxy cli_reference`"
+        );
+    }
+
     /// Every flag of `run` and `mcp` is a key a site can hold, and none has a short form.
     #[test]
     fn a_site_can_hold_every_flag() {

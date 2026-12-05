@@ -34,7 +34,7 @@ each store give its item an ID of its own:
   ([Edge docs](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging)).
 
 The stores assigned these IDs, which `crates/extension/src/lib.rs` and the table in
-[company-machines.md](company-machines.md#the-extension-method) list:
+[company-machines.md](https://ssoxy.felipecrs.com/guides/company-machines/#the-extension-method) list:
 
 | Store | ID | In `lib.rs` |
 | --- | --- | --- |

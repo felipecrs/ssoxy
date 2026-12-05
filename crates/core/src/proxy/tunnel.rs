@@ -347,7 +347,7 @@ pub(super) async fn pass(
         Some(a) => a,
     };
     // shortcut: connects straight to the host, past any proxy ssoxy's own requests use (see
-    // docs/company-machines.md); go through that proxy too once a company network needs it.
+    // https://ssoxy.felipecrs.com/guides/company-machines/); go through that proxy too once a company network needs it.
     let mut there =
         match tokio::time::timeout(WAIT, tokio::net::TcpStream::connect(&addrs[..])).await {
             Ok(Ok(there)) => there,
