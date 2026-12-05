@@ -1,6 +1,7 @@
 # ADR 0017: Web tools for agents load pages in a real browser and don't hide that it is automated
 
-Status: proposed (2026-12-04)
+Status: proposed (2026-12-04). Its decision not to hide the automation is superseded by
+[ADR 0023](0023-own-browser-looks-regular.md) (2026-12-05).
 
 ## Context
 
@@ -73,6 +74,10 @@ place of the pipe.
 
 ssoxy-webtools, a binary of its own, loads every page in a real browser tab over the DevTools
 protocol and reads the rendered DOM.
+
+> **Superseded** by [ADR 0023](0023-own-browser-looks-regular.md): ssoxy's own browser now
+> drops `navigator.webdriver` and headless mode's marks. Captchas, rotation and the pace stay as
+> below.
 
 **ssoxy does not hide that its browser is automated.** No renamed user agent, no
 `navigator.webdriver` cleared, no stealth flags or fingerprint changes, no proxy or identity
@@ -384,13 +389,13 @@ make it do with the user's browser.
 ## Alternatives
 
 - **Hide the automation** (renamed user agent, `navigator.webdriver` off, a port in place of the
-  pipe). The measurement shows it gets Google and DuckDuckGo to answer the dedicated browser. It is
+  pipe). Superseded: [ADR 0023](0023-own-browser-looks-regular.md) chose it. The measurement shows it gets Google and DuckDuckGo to answer the dedicated browser. It is
   also evading bot detection, which these sites use to decide who they serve; ssoxy acts for one
   person in their own browser, and says so when it is a robot.
 - **A stealth browser stack** (Camoufox, Botasaurus). The same evasion, packaged, plus a second
   browser to install and keep up to date.
 - **TLS impersonation** (wreq and similar): an HTTP client that copies a browser's TLS and HTTP/2
-  fingerprint. It disguises an automated client as a browser, which is what this ADR declines to
+  fingerprint. Superseded: the owner allowed it on 2026-12-05 ([ADR 0023](0023-own-browser-looks-regular.md)). It disguises an automated client as a browser, which is what this ADR declines to
   do with `navigator.webdriver`; the user's real browser already has the real fingerprint.
 - **Servo as the renderer.** The Servo nightly of 2026-12-03 (0.9.0-20389232f), headless and
   signed out, rendered usable results on Google, Bing, Mercado Livre, AliExpress, Amazon Brazil,
