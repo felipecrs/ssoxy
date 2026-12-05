@@ -57,7 +57,8 @@ The store's 0.4.0 lags behind the binary until the next version is approved, and
 first. A host that hears nothing for two seconds, or `null`, serves the shared endpoint of before
 (`host.sock`, the bare pipe name). ssoxy without `--browser` counts it as one more connected
 extension, so a user on 0.4.0 with one browser keeps working; with `--browser` ssoxy says the
-connected extension is too old to say which browser it is. This is the whole of the compatibility:
+connected extension doesn't say which browser it is (a current extension in a browser with none of
+the brands above lands there too). This is the whole of the compatibility:
 two seconds before `{ready}` and one extra endpoint to look at. It can go once the stores carry a
 version that says its browser.
 

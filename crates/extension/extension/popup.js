@@ -10,7 +10,7 @@ chrome.runtime.sendMessage("status", ({ status, browser }) => {
     status !== "ready"
       ? `Not connected to ssoxy: ${status}`
       : browser
-        ? `Connected to ssoxy as ${NAMES[browser]}: --browser ${browser} picks this browser.`
+        ? `Connected to ssoxy as ${NAMES[browser] ?? browser}: --browser ${browser} picks this browser.`
         : "Connected to ssoxy.";
 });
 

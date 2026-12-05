@@ -579,7 +579,8 @@ fn extension_browser(
         .collect();
     HostBrowser::of(kind).map(Some).with_context(|| {
         format!(
-            "the ssoxy extension doesn't run in {}: pass --browser with one of {}, or set              another \"method\" in the config file",
+            "the ssoxy extension doesn't run in {}: pass --browser with one of {}, or set \
+             another \"method\" in the config file",
             kind.name(),
             names.join(", ")
         )

@@ -310,7 +310,7 @@ fn an_extension_that_doesnt_say_its_browser_serves_only_without_browser() {
         .unwrap();
     assert!(
         stderr(&out).contains(
-            "not connected in Chrome, only in a browser whose ssoxy extension is too old"
+            "not connected in Chrome, only in a browser whose ssoxy extension doesn't say which"
         ),
         "{}",
         stderr(&out)

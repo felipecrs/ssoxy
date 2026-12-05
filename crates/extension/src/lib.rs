@@ -394,8 +394,8 @@ fn open() -> Result<Conn> {
     }
 }
 
-/// Each extension that may serve ssoxy: one per browser, then one too old to say its browser
-/// (0.4.0 and before), which serves the endpoint all browsers shared before.
+/// Each extension that may serve ssoxy: one per browser, then one that doesn't say its
+/// browser (0.4.0 and before, or a browser it doesn't recognize), which serves the endpoint all browsers shared before.
 fn serving() -> impl Iterator<Item = Option<HostBrowser>> {
     use clap::ValueEnum;
     let browsers = HostBrowser::value_variants().iter().copied();
@@ -408,8 +408,8 @@ fn list(browsers: &[Option<HostBrowser>]) -> String {
         .iter()
         .map(|b| {
             b.map_or(
-                "a browser whose ssoxy extension is too old to say which browser it is (0.4.0 or \
-                 before: update it)",
+                "a browser whose ssoxy extension doesn't say which browser it is (one at 0.4.0 or \
+                 before, which an update fixes, or a browser ssoxy doesn't recognize)",
                 |b| b.kind().name(),
             )
         })

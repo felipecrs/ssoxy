@@ -720,7 +720,13 @@ jobs:
     # No `id-token`: the job that can change the release must not be able to sign as this workflow.
     permissions:
       contents: write # create the release and upload its assets
+      pull-requests: read # read the release notes in the merged pull requests' bodies
     steps:
+      # The tags and history, to find the previous release for the notes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       # The archives and the packslip bundle (`packslip.sigstore.json`).
       - uses: actions/download-artifact@v8
         with:
@@ -729,35 +735,18 @@ jobs:
         run: test -f packslip.sigstore.json
       - name: Checksum the assets
         run: sha256sum ssoxy-* | tee SHA256SUMS
+      # Each merged pull request's "Release notes" section, grouped by kind. The download checks and
+      # the integrity facts live in SECURITY.md, which the notes link.
+      - name: Write the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXTENSION_CHANGED: ${{ needs.extension.outputs.changed }}
+        shell: bash
+        run: bash .github/release-notes/notes.sh "$GITHUB_REF_NAME" | tee "$RUNNER_TEMP/notes.md"
       - uses: softprops/action-gh-release@v3
         with:
           make_latest: true
-          generate_release_notes: true
-          append_body: true
-          body: |
-            ssoxy lets a local tool use a web service you can already use in your browser. For one
-            site it reads the cookies your browser would send and attaches them to the requests the
-            tool makes, through a `127.0.0.1` proxy. One binary, `ssoxy`; install with mise, as the
-            README shows.
-
-            **Verified.** CI exercises every method against a fake upstream. The experimental on-screen
-            method (`--method capture`) has end-to-end tests in a Windows VM, on a hosted
-            macOS runner and in GNOME and KDE Plasma Wayland containers, run on the pull requests that
-            touch them and after every merge to master that could change them (the Windows and Linux
-            ones also with `mise run e2e` and `mise run e2e:wayland` locally); a tagged release is not
-            re-run through them. Using any method against your own
-            authenticated services is yours to confirm.
-
-            **Integrity.** The release ships a signed packslip (`packslip.sigstore.json`), which
-            mise's packslip backend checks against this repository before it installs the binary.
-            Each archive also carries a build-provenance attestation (Sigstore keyless);
-            verify a download with `gh attestation verify <asset> -R ${{ github.repository }}`.
-            `SHA256SUMS` lists every asset's digest. The binaries are not code-signed: a mise install is not
-            quarantined, so it raises no Gatekeeper or SmartScreen prompt, though a binary downloaded
-            from this page in a browser may be. See SECURITY.md.
-
-            `ssoxy-web-store.zip` is the browser extension `--method extension` works with, as it
-            goes to the Chrome Web Store and Edge Add-ons.
+          body_path: ${{ runner.temp }}/notes.md
           files: |
             ssoxy-*
             SHA256SUMS
