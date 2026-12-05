@@ -27,35 +27,28 @@ pub struct Failure {
     pub user: Option<String>,
 }
 
-/// What kind of failure, to branch on.
+/// What kind of failure, to branch on: `captcha`, `sign_in` or `consent` (a page that needs the
+/// user), `rate_limited`, `http_status` (in `status`), `unfinished` (the page didn't finish
+/// loading), `not_allowed` (ssoxy won't load it), `browser_unreachable` (the user's browser),
+/// `wrong_tool` (`agent` names the call), `invalid_input` (`message` says which), `not_found`,
+/// `unsupported` (ssoxy can't read it) or `other`.
+// The variants carry no doc comments: schemars would list them as `oneOf` choices, whose
+// descriptions `mcp::lean` drops, and this doc says it all in one place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Code {
-    /// A captcha or bot check.
     Captcha,
-    /// A sign-in page.
     SignIn,
-    /// A cookie-consent page.
     Consent,
-    /// The site asked ssoxy to slow down.
     RateLimited,
-    /// An HTTP error status, in `status`.
     HttpStatus,
-    /// The page never showed what ssoxy reads there.
     Unfinished,
-    /// ssoxy won't load it, or isn't allowed to.
     NotAllowed,
-    /// The user's browser can't be reached.
     BrowserUnreachable,
-    /// Another tool answers this: `agent` names the call.
     WrongTool,
-    /// An argument is wrong: `message` says which.
     InvalidInput,
-    /// The site has nothing for it.
     NotFound,
-    /// ssoxy can't read it.
     Unsupported,
-    /// Anything else.
     Other,
 }
 
@@ -110,21 +103,46 @@ impl Failure {
     }
 }
 
-/// The message, what to do and what to ask, as one text: the command line's error.
+/// How `agent` points at `user` in the structured answer, which plain text says in place.
+const SEE_USER: &str = "Ask the user (see `user`)";
+
+/// The message, what to ask and what else to do, as sentences: the command line's error, and
+/// each engine's line in `search`'s.
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)?;
-        if let Some(a) = &self.agent {
-            write!(f, " {a}")?;
-        }
+        f.write_str(&stop(&self.message))?;
+        let agent = self.agent.as_deref();
+        let rest = match (&self.user, agent.and_then(|a| a.strip_prefix(SEE_USER))) {
+            (Some(_), Some(rest)) => rest.trim_start_matches([',', ';', ' ']),
+            _ => agent.unwrap_or_default(),
+        };
         if let Some(u) = &self.user {
-            write!(f, " Ask the user: {u}")?;
+            write!(f, " Ask the user: {}", stop(u))?;
+        }
+        if !rest.is_empty() {
+            write!(f, " {}", stop(&sentence(rest)))?;
         }
         Ok(())
     }
 }
 
+/// `text` ending as a sentence does.
+fn stop(text: &str) -> String {
+    match text.trim_end().ends_with(['.', '?', '!']) {
+        true => text.trim_end().to_owned(),
+        false => format!("{}.", text.trim_end()),
+    }
+}
+
 impl std::error::Error for Failure {}
+
+/// `text` with a capital first letter, as a sentence of its own: a `user` text, told to the user.
+pub(crate) fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
 
 /// How long to leave a site alone after it showed a captcha.
 pub const CAPTCHA_WAIT_S: u64 = 300;
@@ -138,7 +156,7 @@ impl From<&Refusal> for Failure {
         let short = crate::page::short;
         // Signing in or answering a consent page is the user's to do, in their own browser
         // first: ssoxy uses it for sites that need it. `login` signs ssoxy's own profile in.
-        let ask = "Ask the user (see `user`), or use another source.";
+        let ask = format!("{SEE_USER}, or use another source.");
         let site = r.site();
         let mut f = match r {
             Refusal::Challenge { url, by, .. } => Failure {
@@ -164,7 +182,7 @@ impl From<&Refusal> for Failure {
                     short(url)
                 ),
             )
-            .agent(ask)
+            .agent(ask.clone())
             .user(format!(
                 "answer {site}'s cookie-consent page in your own browser, or run `ssoxy-webtools \
                  login https://{site}` to answer it in ssoxy's own profile."
@@ -247,6 +265,23 @@ impl From<&Refusal> for Failure {
 mod tests {
     use super::*;
     use anyhow::Context;
+
+    #[test]
+    fn plain_text_reads_as_sentences() {
+        let f = Failure::new(Code::InvalidInput, "`query` is empty").agent("Call again");
+        assert_eq!(f.to_string(), "`query` is empty. Call again.");
+        let f = Failure::from(&Refusal::SignIn {
+            site: "shop.test".into(),
+            url: "https://shop.test/login".into(),
+        });
+        let text = f.to_string();
+        assert!(!text.contains("`user`"), "{text}");
+        assert_eq!(text.matches("Ask the user").count(), 1, "{text}");
+        assert!(
+            text.ends_with("own profile. Or use another source."),
+            "{text}"
+        );
+    }
 
     #[test]
     fn a_refusal_keeps_its_code_and_site_under_context() {

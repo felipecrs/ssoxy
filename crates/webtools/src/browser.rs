@@ -751,6 +751,11 @@ impl Browse for Browser {
                 "{devtools} Or install the ssoxy browser extension there (`ssoxy-extension \
                  install`) and allow the site in it."
             ),
+            // How to turn remote debugging on would point the extension's user the wrong way.
+            (true, _) if self.extension_method => "the page loads there in a private tab, \
+                without the user's session, which only DevTools opens, and DevTools is off: the \
+                ssoxy extension can't open one."
+                .into(),
             (true, _) => devtools,
         })
     }
@@ -1179,7 +1184,7 @@ impl Tab {
             .eval(&format!(
                 "(() => {{ const h = document.documentElement.outerHTML; return {{ \
                  url: location.href, title: document.title, type: document.contentType, \
-                 status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0, \
+                 status: globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseStatus ?? 0, \
                  state: `${{document.readyState}} ${{document.body?.innerText.length ?? 0}}`, \
                  html: {html}.filter(m => h.includes(m)).join('\\n') }} }})()"
             ))
@@ -1196,7 +1201,7 @@ impl Tab {
         let mut v = self
             .eval(
                 "({url: location.href, title: document.title, html: document.documentElement.outerHTML, \
-                  status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0, \
+                  status: globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.responseStatus ?? 0, \
                   type: document.contentType})",
             )
             .await?;
@@ -1304,21 +1309,33 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn why_the_users_browser_is_out_of_reach_follows_the_method() {
         let devtools = "remote debugging is off: open chrome://inspect/#remote-debugging";
-        let unreachable = async |extension_method: bool, private: bool| {
+        let browser = |extension_method: bool| {
             let b = Browser::new(BrowserKind::Chrome, None, extension_method);
             let reach = Reach {
                 extension: Some("the browser is closed".into()),
                 devtools: Some(devtools.into()),
             };
             *lock(&b.reach) = Some((Instant::now(), reach));
-            b.unreachable(private).await.unwrap()
+            b
+        };
+        let unreachable = async |extension_method: bool, private: bool| {
+            browser(extension_method)
+                .unreachable(private)
+                .await
+                .unwrap()
         };
         // The extension method: what keeps the extension away.
         assert_eq!(unreachable(true, false).await, "the browser is closed");
-        // A private tab opens over DevTools only, whatever the method.
-        assert_eq!(unreachable(true, true).await, devtools);
+        // A private tab opens over DevTools only: with the extension, never how to turn it on.
+        let private = unreachable(true, true).await;
+        assert!(private.contains("only DevTools opens") && !private.contains("inspect"));
+        assert_eq!(unreachable(false, true).await, devtools);
         let other = unreachable(false, false).await;
         assert!(other.starts_with(devtools) && other.contains("ssoxy-extension install"));
+        // The user's recent Deny stands over both.
+        let b = browser(true);
+        *lock(&b.denied) = Some((Instant::now(), "Deny was clicked".into()));
+        assert_eq!(b.unreachable(true).await.unwrap(), "Deny was clicked");
     }
 
     fn cookie(domain: &str) -> Cookie {
