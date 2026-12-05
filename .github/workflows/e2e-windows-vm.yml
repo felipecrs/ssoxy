@@ -8,7 +8,8 @@ name: e2e-windows-vm
 # "experimental, at your own risk", and x64-only (arm64 and macOS runners have no KVM). If GitHub
 # drops it, the `test -w /dev/kvm` gate below fails the job; move it to a self-hosted KVM runner then.
 #
-# ci.yaml calls this on the pull requests that change what it tests (see its changes job).
+# ci.yaml calls this on pull requests and master pushes that change what it tests (see its changes
+# job).
 on:
   workflow_call:
   workflow_dispatch:

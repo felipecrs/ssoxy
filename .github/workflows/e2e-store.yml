@@ -2,7 +2,8 @@ name: e2e-store
 # Checks, in real browsers, that the entry `ssoxy-extension install` writes has the browser add the
 # extension from its store, and that `uninstall` has it removed again. A public extension that is in
 # both stores stands in for ssoxy's. See crates/extension/tests/store.rs.
-# ci.yaml calls this on the pull requests that change what it tests (see its changes job).
+# ci.yaml calls this on pull requests and master pushes that change what it tests (see its changes
+# job).
 on:
   workflow_call:
   # The browsers, the stores and the stand-in change without this repository: check weekly.

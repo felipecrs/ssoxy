@@ -7,7 +7,8 @@ name: e2e-wayland
 # and the request's headers), against the fake upstream with throwaway profiles. The portal's
 # consent dialog is answered inside the container by e2e/linux/user.py, standing in for the user.
 # No VM and no KVM: the desktop is an ordinary container. See docs/e2e-tests.md.
-# ci.yaml calls this on the pull requests that change what it tests (see its changes job).
+# ci.yaml calls this on pull requests and master pushes that change what it tests (see its changes
+# job).
 on:
   workflow_call:
   workflow_dispatch:

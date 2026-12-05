@@ -5,7 +5,8 @@ name: e2e-sso
 # official Grafana MCP server runs through ssoxy-cookies built from this checkout. More jobs do the
 # same with Argo CD and Vault and their MCP servers, and with Firefox. See
 # docs/e2e-tests.md#the-sso-lab.
-# ci.yaml calls this on the pull requests that change what it tests (see its changes job).
+# ci.yaml calls this on pull requests and master pushes that change what it tests (see its changes
+# job).
 on:
   workflow_call:
   workflow_dispatch:
