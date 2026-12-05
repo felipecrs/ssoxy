@@ -60,7 +60,7 @@ aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-
 # HTTPS through {proxy} (src/proxy/tunnel.rs): a per-run CA, limited to the site's host, signs the
 # site's certificate, and tokio-rustls serves it with aws-lc-rs, the provider above. tokio-rustls and
 # time are already in the tree, through reqwest and rcgen.
-rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 
