@@ -407,9 +407,12 @@ jobs:
   #
   # On a pull request the screen-method suites (VM, macOS, Wayland) leave out core, except the three
   # files that drive the methods on screen (takeover.rs: one method at a time, after the user agreed;
-  # ask.rs: that dialog; browser.rs: finding and launching the browser), and Cargo.lock. A push to
-  # master runs them for those too, so a core or dependency change that breaks them fails master's
-  # run right after the merge instead. The trade-off: the VM suite takes ~21 minutes, longer than any
+  # ask.rs: that dialog; browser.rs: finding and launching the browser). They keep Cargo.lock, since
+  # Renovate merges lock file maintenance on its own. A push to master runs every suite for what it
+  # tests that changed since the last master commit whose run passed, the rest of core included, and
+  # for the build setup they all share (mise.toml, the root Cargo.toml, .mbx.toml,
+  # .cargo/config.toml). So a change that breaks a suite fails master's run right after the merge,
+  # and the suite runs again on each push until one passes. The trade-off: the VM suite takes ~21 minutes, longer than any
   # other check, and on a pull request that changed only other core code it held every review round
   # 5 to 10 minutes after ci had finished. e2e-sso keeps core on pull requests: it tests core's proxy
   # itself and finishes before ci.
@@ -444,6 +447,8 @@ jobs:
             # if there is none, or that commit is gone (a force push).
             workflow=${GITHUB_WORKFLOW_REF%@*}
             url="repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?event=push&branch=master&status=success"
+            # Older runs only: a re-run of an earlier push keeps its run ID, and must not diff
+            # against a later commit.
             base=$(gh api "$url" --jq "[.workflow_runs[] | select(.id < $GITHUB_RUN_ID)][0].head_sha // empty")
             echo "Last master commit whose run passed: ${base:-none}"
             if [ -n "$base" ] && git fetch -q --depth=1 origin "$base"; then
