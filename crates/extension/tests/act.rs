@@ -255,7 +255,7 @@ async fn a_run_stays_on_its_sites_and_its_rules_end_with_it() {
 
   // Idle: the client went away without closing.
   const idle = await act({ op: "open", scope: ["127.0.0.1"], idle_ms: 500 });
-  await until(async () => !(await exists(idle.tab)));
+  await until(async () => !(await exists(idle.tab)) && (await rules()).length === 0);
   out.idle = { rules: await rules(), tab: await exists(idle.tab), goto: await act({ op: "goto", ...idle, url: "BASE/page" }) };
 
   // The user closed the run's tab.
