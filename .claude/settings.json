@@ -1,16 +1,7 @@
 {
   "permissions": {
     "allow": [
-      "PowerShell(Select-String *)",
-      "PowerShell(Get-ChildItem *)",
-      "PowerShell(Get-CimInstance *)",
-      "PowerShell(Get-Content *)",
       "PowerShell(Get-Process *)",
-      "PowerShell(Measure-Object *)",
-      "PowerShell(Out-String *)",
-      "PowerShell(Test-Path *)",
-      "PowerShell(Get-PSDrive *)",
-      "mcp__mcpproxy__call_tool_read",
       "mcp__mcpproxy__retrieve_tools",
       "mcp__ccd_pr__get_status"
     ]
