@@ -15,7 +15,6 @@ path = "src/lib.rs"
 [dependencies]
 ssoxy-core = { path = "../core" }
 anyhow = "1.0.105"
-url = "2.5.9"
 
 # On Windows, `enigo` types into the address bar (built-in SendInput backend, so no X11 default
 # feature), `arboard` arms the clipboard sentinel, and `windows` finds and foregrounds the launched
@@ -38,8 +37,10 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Registry",
 ] }
 
-# On macOS, `arboard` arms the clipboard sentinel and the event tap below stops a takeover.
+# On macOS, `arboard` arms the clipboard sentinel and the event tap below stops a takeover. It tells
+# ssoxy's own keys apart by `enigo`'s marker, as on Windows.
 [target.'cfg(target_os = "macos")'.dependencies]
+enigo = { version = "0.6.1", default-features = false }
 arboard = { version = "3.7.0", default-features = false }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFRunLoop", "CFMachPort", "CFDate"] }
 # The event tap that stops a takeover when the user types or clicks.
@@ -57,4 +58,6 @@ libc = "0.2.191"
 # TODO: drop "screencast" once https://github.com/bilelmoussaoui/ashpd/issues/514 is fixed and released
 ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "remote_desktop", "screencast"] }
 zbus = { version = "6.6.0", default-features = false, features = ["tokio", "proxy"] }
+# The URL of the page document AT-SPI reports.
+url = "2.5.9"
 tokio = { version = "1.54.1", features = ["sync", "time"] }
