@@ -4,7 +4,7 @@ use super::{Sort, Web, at_least_one, given, merge, net, noted};
 use crate::browser::Browse;
 use crate::failure::{Code, Failure};
 use crate::items::{self, Stay};
-use crate::sites::{Kind, Trip};
+use crate::sites::{ADULTS_MAX, Kind, Trip};
 use anyhow::Result;
 use futures_util::future::join_all;
 use jiff::civil::Date;
@@ -88,9 +88,6 @@ impl Stayed {
         noted(out, &self.notice)
     }
 }
-
-/// The most adults a trip takes.
-pub const ADULTS_MAX: u8 = 20;
 
 /// The trip `checkin` to `checkout` (`yyyy-mm-dd`) for `adults`, or an
 /// [`Code::InvalidInput`] failure that says what to fix.

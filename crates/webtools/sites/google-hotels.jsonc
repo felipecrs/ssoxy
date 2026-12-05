@@ -27,7 +27,8 @@
           { "select": "a[data-href^='/entity/'][aria-label]", "attr": "aria-label" },
           "a[href*='/aclk'] > div > div > div:first-child"
         ],
-        // An ad and a place with the same name are one: the place, where the place is.
+        // An ad and a place with the same name are one: the place, where the place is. Places
+        // merge by name too, so two places with the same name show as one.
         "id": [
           { "select": "a[data-href^='/entity/'][aria-label]", "attr": "aria-label" },
           "a[href*='/aclk'] > div > div > div:first-child"

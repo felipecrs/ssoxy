@@ -185,6 +185,9 @@ fn ten() -> u32 {
     10
 }
 
+/// The most adults a trip takes.
+pub const ADULTS_MAX: u8 = 20;
+
 /// A stay's dates and guests, for a `stay` site's `url`: `{checkin}` and `{checkout}` write a
 /// date as `yyyy-mm-dd`, or in the format after a colon (`{checkin:dd/mm/yyyy}`, where `yyyy`,
 /// `mm` and `dd` are its year, month and day); `{adults}` is how many adults.
@@ -876,10 +879,21 @@ impl Site {
                 if !(has("checkin") && has("checkout")) {
                     bail!("a `stay`'s `url` needs `{{checkin}}` and `{{checkout}}`");
                 }
+                match self.adults {
+                    Some(n) if !(1..=ADULTS_MAX).contains(&n) => {
+                        bail!("`adults` is 1 to {ADULTS_MAX}, not {n}")
+                    }
+                    Some(_) if self.url.contains("{adults}") => bail!(
+                        "`adults` is for a `url` without `{{adults}}`: this one prices the \
+                         adults asked"
+                    ),
+                    _ => {}
+                }
                 let day = |d: &str| d.parse().expect("a date");
                 let trip = Trip::new(day("2026-12-30"), day("2027-01-02"), 2);
                 self.stay_url("x", &trip)?
             }
+            _ if self.adults.is_some() => bail!("`adults` is for a `stay`"),
             _ => self.url("x", 1)?,
         };
         if !matches!(url.scheme(), "http" | "https") {
@@ -1941,6 +1955,29 @@ mod tests {
         let other = "https://s.example/?q={query}&in={checkinish}&out={checkout}";
         let e = format!("{:#}", site(other).err().unwrap());
         assert!(e.contains("needs `{checkin}` and `{checkout}`"), "{e}");
+    }
+
+    #[test]
+    fn adults_is_for_a_stay_whose_url_cant_say() {
+        let site = |kind: &str, url: &str, adults: &str| {
+            let json = format!(
+                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "{kind}", "url": "{url}", "items": "li", "adults": {adults}}}]}}"#
+            );
+            Sites::parse(&json)
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        };
+        let stay = "https://s.example/?q={query}&in={checkin}&out={checkout}";
+        assert_eq!(site("stay", stay, "2"), Ok(()));
+        assert_eq!(site("stay", stay, "20"), Ok(()));
+        for n in ["0", "21"] {
+            let e = site("stay", stay, n).unwrap_err();
+            assert!(e.contains(&format!("`adults` is 1 to 20, not {n}")), "{e}");
+        }
+        let e = site("stay", &format!("{stay}&a={{adults}}"), "2").unwrap_err();
+        assert!(e.contains("without `{adults}`"), "{e}");
+        let e = site("shop", "https://s.example/?q={query}", "2").unwrap_err();
+        assert!(e.contains("`adults` is for a `stay`"), "{e}");
     }
 
     #[test]

@@ -480,7 +480,8 @@ impl<B: Browse + 'static> Server<B> {
                 "search_stays",
                 format!(
                     "Search hotels and other places to stay for a trip's dates, with each \
-                     night's price, the total, provider, stars and rating: {} by default. \
+                     night's price, the total, stars and rating: {} by default. An ad for a place \
+                     the results don't list comes without a price, and names its provider. \
                      Lodging sites (`sites`): {}. Reads each site's first results page.",
                     sites.names(Kind::Stay),
                     sites.ids(Kind::Stay)

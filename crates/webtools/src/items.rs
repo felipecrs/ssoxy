@@ -126,7 +126,8 @@ pub struct Stay {
     pub currency: Option<String>,
     /// The lodging site searched (`sites` argument id), such as `google_hotels`.
     pub site: String,
-    /// Who sells at that price, when the site names it: a booking site or the hotel itself.
+    /// Who sells it, a booking site or the hotel itself: only on an ad for a place the results
+    /// don't list, which comes without a price.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     pub url: String,
