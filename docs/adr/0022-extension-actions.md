@@ -77,14 +77,14 @@ the measurements allow:
   browsing: a new tab the user opens from one of the run's sites to another site during that
   time.
 
-A hand-off click (`leaves`) is the run's one way to another site. It aims and checks the text
-first; the tab's rule goes right before the click is dispatched, and comes back if the click is
-refused or fails. When the click opens a tab, that tab is the user's and the clicking tab gets
-its rule back and stays the run's. When it opens none, the clicking tab is the user's. A tab handed to the user leaves the run and the ssoxy group, has no rule, and
-every later step on it fails ("ssoxy handed this tab to the user"), but `close`. A run whose last
-tab is handed over ends there, so its tab-less rule doesn't stay up to `idle_ms` and block the
-site's return from a 3-D Secure check; a `close` after that answers `{}`. Every other tab of the
-run keeps its guards (tested).
+A hand-off click (`leaves`) is the run's one way to another site. It aims and checks the text first;
+the tab's rule goes right before the click is dispatched, and comes back if the click is refused or
+fails. When the click opens a tab, that tab is the user's and the clicking tab gets its rule back
+and stays the run's. When it opens none, the clicking tab is the user's. A tab handed to the user
+leaves the run and the ssoxy group, has no rule, and every later step on it fails ("ssoxy handed
+this tab to the user"), but `close`. A run whose last tab is handed over ends there, so its tab-less
+rule doesn't stay up to `idle_ms` and block the site's return from a 3-D Secure check; a `close`
+after that answers `{}`. Every other tab of the run keeps its guards (tested).
 
 A tab the page opens by itself during a click is told apart by the `onCreated` snapshot: its
 `openerTabId` is the clicking tab, a tab of the run, or (Chrome 158, for a background tab) the

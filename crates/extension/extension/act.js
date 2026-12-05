@@ -408,7 +408,10 @@ async function actClick(r, a) {
       }
       // A hand-off whose tab is still on the run's sites once it had time to go (a dialog, a
       // click the page ignored).
-      if (a.leaves) return (await stays(a.tab, r.scope, LEAVES_MS)) ? { opened: null, stayed: true } : { opened: null };
+      if (a.leaves) {
+        const stayed = await stays(a.tab, r.scope, LEAVES_MS);
+        return stayed ? { opened: null, stayed: true } : { opened: null };
+      }
       // The click may have started a load in this tab: let it finish, as a new tab's would.
       if ((await chrome.tabs.get(a.tab)).status === "loading") await loaded(a.tab, null, LOAD_MS, true);
       return { opened: null };
