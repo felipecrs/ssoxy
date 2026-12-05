@@ -10,7 +10,7 @@ so you need no access token:
   "mcpServers": {
     "teamcity": {
       "command": "ssoxy",
-      "args": ["mcp", "https://teamcity.example.org/app/mcp", "--browser", "chrome"]
+      "args": ["mcp", "https://teamcity.example.org/app/mcp"]
     }
   }
 }
@@ -55,7 +55,7 @@ machine and calls that REST API, which works through `ssoxy run` with your login
     "teamcity": {
       "command": "ssoxy",
       "args": [
-        "run", "https://teamcity.example.org", "--mcp", "--browser", "chrome", "--env", "TEAMCITY_TOKEN={token}",
+        "run", "https://teamcity.example.org", "--mcp", "--env", "TEAMCITY_TOKEN={token}",
         "--env", "TEAMCITY_URL={url}", "--env", "MCP_MODE=dev", "--",
         "mise", "x", "npm:@daghis/teamcity-mcp", "--", "teamcity-mcp"
       ]

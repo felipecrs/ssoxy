@@ -10,7 +10,7 @@ projects and issues and change an issue's status.
     "sonarqube": {
       "command": "ssoxy",
       "args": [
-        "run", "https://sonarqube.example.org", "--mcp", "--browser", "chrome", "--allow-anonymous",
+        "run", "https://sonarqube.example.org", "--mcp", "--allow-anonymous",
         "--env", "SONARQUBE_TOKEN={token}", "--env", "SONARQUBE_URL={url}", "--",
         "docker", "run", "--init", "--pull=always", "-i", "--rm", "--network", "host",
         "-e", "SONARQUBE_TOKEN", "-e", "SONARQUBE_URL", "sonarsource/sonarqube-mcp"
