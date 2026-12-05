@@ -144,7 +144,7 @@ async fn steps<T: Tab>(
     let (site, action) = (job.name, job.recipe);
     let halted = |h: Halt, page: &Snapshot| Outcome::NeedsYou {
         cause: matches!(h, Halt::Challenge | Halt::SignIn)
-            .then(|| guard::cause(action, page))
+            .then(|| guard::cause(action, page, &h))
             .flatten(),
         why: match h {
             Halt::SignIn => sign_in(site, &page.url, job.login.as_deref()),

@@ -475,7 +475,7 @@ fn only_a_shown_captcha_is_a_challenge() {
     let shown = seen(hc, &[frame]);
     assert_eq!(guard::check(&epic, &shown), Some(Halt::Challenge));
     // The log says what matched, and where.
-    let cause = guard::cause(&epic, &shown).unwrap();
+    let cause = guard::cause(&epic, &shown, &Halt::Challenge).unwrap();
     assert_eq!(cause, format!("{frame} on {STORE}"));
 
     let invisible = r#"<iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=invisible"></iframe>
@@ -490,7 +490,7 @@ fn only_a_shown_captcha_is_a_challenge() {
     ] {
         let page = snap(STORE, shows);
         assert_eq!(guard::check(&epic, &page), Some(Halt::Challenge), "{shows}");
-        let cause = guard::cause(&epic, &page).unwrap();
+        let cause = guard::cause(&epic, &page, &Halt::Challenge).unwrap();
         assert!(
             cause.starts_with("iframe www.google.com/recaptcha/") || cause.contains("hcaptcha"),
             "{cause}"
@@ -500,7 +500,7 @@ fn only_a_shown_captcha_is_a_challenge() {
     // A sign-in says which path or mark: the store's accounts host, or its own signed-out mark.
     let login = snap("https://www.epicgames.com/id/login?redirect=x", "");
     assert_eq!(
-        guard::cause(&epic, &login).unwrap(),
+        guard::cause(&epic, &login, &Halt::SignIn).unwrap(),
         "sign-in path `/login` at https://www.epicgames.com/id/login"
     );
     let out = snap(
@@ -509,7 +509,7 @@ fn only_a_shown_captcha_is_a_challenge() {
     );
     assert_eq!(guard::check(&epic, &out), Some(Halt::SignIn));
     assert_eq!(
-        guard::cause(&epic, &out).unwrap(),
+        guard::cause(&epic, &out, &Halt::SignIn).unwrap(),
         format!("the `signed_out` mark `egs-navigation[isloggedin=false]` on {STORE}")
     );
 }
@@ -1291,6 +1291,16 @@ async fn indiegala_spins_its_wheel_once() {
 
 /// Signed out, IndieGala's page keeps its "Login" menu, the same page a signed-in user gets
 /// before its script runs: the run says to sign in once its wait runs out, and clicks nothing.
+/// The log names what caused the halt it reports, never another stop on the same page: a
+/// captcha the browser found isn't blamed on a missing `signed_in` mark.
+#[test]
+fn the_log_blames_the_halt_it_reports() {
+    let page = snap(IG_SHOWCASE, "<a href='/login'>Login</a>");
+    assert_eq!(guard::cause(&wheel(), &page, &Halt::Challenge), None);
+    let why = guard::cause(&wheel(), &page, &Halt::SignIn).unwrap();
+    assert!(why.starts_with("no `signed_in` mark"), "{why}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_signed_out_wheel_asks_to_sign_in_after_the_wait() {
     let out = r#"<html><body><li class="main-menu-link" id="main-menu-user"><div class="not-logged"><a href="/login"><span>LOGIN</span></a></div></li></body></html>"#;

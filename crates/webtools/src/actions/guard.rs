@@ -318,10 +318,15 @@ pub fn settled(action: &Action, page: &Snapshot) -> Option<Halt> {
     judge(action, &Parsed::new(page), true).map(|(h, _)| h)
 }
 
-/// What made [`check`] or [`settled`] stop at `page`, for the audit log: the element, path or
-/// title, and the page or frame it was on.
-pub fn cause(action: &Action, page: &Snapshot) -> Option<String> {
-    judge(action, &Parsed::new(page), true).map(|(_, why)| why)
+/// What made [`check`] or [`settled`] stop at `page` with `halt`, for the audit log: the
+/// element, path or title, and the page or frame it was on. None when neither finds that halt
+/// there, as for one the browser found while clicking.
+pub fn cause(action: &Action, page: &Snapshot, halt: &Halt) -> Option<String> {
+    let p = Parsed::new(page);
+    [false, true]
+        .into_iter()
+        .filter_map(|settled| judge(action, &p, settled))
+        .find_map(|(h, why)| (h == *halt).then_some(why))
 }
 
 fn judge(action: &Action, p: &Parsed, settled: bool) -> Option<(Halt, String)> {
