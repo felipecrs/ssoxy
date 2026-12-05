@@ -815,7 +815,8 @@ impl Browser {
         let host = url.host_str().unwrap_or_default();
         let user = match self.extension_method {
             true => format!(
-                "allow {host} in the ssoxy extension: open {host} in your browser, click the                  ssoxy icon in the toolbar (under the puzzle piece) and allow the site."
+                "allow {host} in the ssoxy extension: open {host} in your browser, click the \
+                 ssoxy icon in the toolbar (under the puzzle piece) and allow the site."
             ),
             false => devtools.to_owned(),
         };
@@ -1491,7 +1492,8 @@ pub(crate) mod tests {
             let b = Browser::new(BrowserKind::Chrome, None, method);
             let f = Failure::of(&b.unreached(&url, &extension, devtools));
             assert_eq!(f.code, Code::BrowserUnreachable);
-            assert!(f.user.as_deref().unwrap().contains(ask), "{f:?}");
+            let user = f.user.as_deref().unwrap();
+            assert!(user.contains(ask) && !user.contains("  "), "{f:?}");
             assert!(f.message.contains("remote debugging is off"), "{f:?}");
         }
     }
