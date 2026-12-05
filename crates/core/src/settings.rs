@@ -55,7 +55,7 @@ pub struct Config {
     #[serde(rename = "$schema", default, skip_serializing)]
     pub schema: Option<String>,
     /// How ssoxy reads your session for the sites without a `method` of their own, and for
-    /// `web`: `extension` on Windows and `cookies` elsewhere when not set.
+    /// `web`: `extension` when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<Choice<Method>>,
     /// The browser for the methods that take `--browser`, unless a site names its own.
@@ -381,26 +381,16 @@ impl<T, F: FnOnce(&str) -> Result<T, String>> serde::de::Visitor<'_> for Checked
     }
 }
 
-/// How ssoxy reads your session: `--method`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+/// How ssoxy reads your session: `--method`. The extension by default, on every OS (ADR 0027).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum Method {
     /// Read the browser's cookie store.
     Cookies,
     /// Ask the ssoxy extension in your running browser.
+    #[default]
     Extension,
     /// Copy the session on screen through the browser's DevTools (experimental).
     Capture,
-}
-
-/// The extension on Windows, where Chrome and Edge keep their cookies from other programs, else the
-/// browser's cookie store.
-impl Default for Method {
-    fn default() -> Self {
-        match cfg!(windows) {
-            true => Self::Extension,
-            false => Self::Cookies,
-        }
-    }
 }
 
 impl Method {

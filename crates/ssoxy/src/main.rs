@@ -60,7 +60,7 @@ struct Source {
     /// How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks
     /// the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture`
     /// copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see
-    /// docs/adr/0007-visible-cookie-capture.md). Default: `extension` on Windows, else `cookies`.
+    /// docs/adr/0007-visible-cookie-capture.md).
     #[arg(long, value_enum, default_value_t)]
     method: Method,
     /// The browser to read (`cookies`) or drive (`capture`). The `extension` method reads the
@@ -351,17 +351,9 @@ mod tests {
     }
 
     #[test]
-    fn the_method_defaults_by_platform_and_checks_its_flags() {
+    fn the_method_defaults_to_the_extension_and_checks_its_flags() {
         let default = run_cmd(&["--", "x"]).method.source.method;
-        assert_eq!(default, Method::default());
-        assert_eq!(
-            default,
-            if cfg!(windows) {
-                Method::Extension
-            } else {
-                Method::Cookies
-            }
-        );
+        assert_eq!(default, Method::Extension);
         let check = |rest: &[&str]| {
             let cmd = run_cmd(rest);
             method_source(&cmd.run, cmd.method).map(|_| ())
