@@ -7,7 +7,7 @@
 //!   first request and closed after a few idle minutes. Nothing shows on screen, and nobody
 //!   clicks anything. `ssoxy-webtools login <url>` opens it in a window to sign in to a site once.
 //!   It shows sites what the same browser shows with a window: no `navigator.webdriver`, no
-//!   `HeadlessChrome`, a desktop's screen (docs/adr/0023-own-browser-looks-regular.md). It never
+//!   `HeadlessChrome`, a desktop's screen (docs/adr/0026-own-browser-looks-regular.md). It never
 //!   solves a captcha.
 //! - [`Via::User`]: the user's running browser and everyday profile, in a background tab that
 //!   closes once read. Through the ssoxy browser extension when it runs there, for the sites the
@@ -499,7 +499,17 @@ impl Browser {
             Ok(m) => {
                 let m = Arc::new(m);
                 if via == Via::Dedicated {
-                    *lock(&self.disguise) = Some(Arc::new(disguise(&m, self.kind).await?));
+                    // Without it, the browser still works: it shows sites headless mode's names.
+                    *lock(&self.disguise) = match disguise(&m).await {
+                        Ok(d) => Some(Arc::new(d)),
+                        Err(e) => {
+                            let e = format!("{e:#}");
+                            ssoxy_core::eprintln!(
+                                "ssoxy-webtools: its own browser can't hide that it is headless: {e}"
+                            );
+                            None
+                        }
+                    };
                 }
                 *mux = Some(m.clone());
                 Ok(m)
@@ -591,7 +601,7 @@ impl Browser {
         let exe = cdp::executable(self.kind)?;
         let lang = self.lang.as_ref().map(|l| format!("--lang={l}"));
         // As in `ssoxy-devtools`: restore session cookies. And no `navigator.webdriver`, which
-        // `--headless` and the pipe turn on (ADR 0023).
+        // the pipe turns on (ADR 0026).
         let mut flags = vec![
             "--restore-last-session",
             "--disable-blink-features=AutomationControlled",
@@ -818,7 +828,7 @@ impl Browser {
             Via::Dedicated => lock(&self.disguise).clone(),
             Via::User => None,
         };
-        let tab = Tab::open(mux, load.via, load.isolated, disguise.as_deref()).await?;
+        let tab = Tab::open(mux, load.via, load.isolated, disguise).await?;
         let page = tab.load(url, load).await;
         *lock(&self.last_use) = Instant::now();
         match page {
@@ -1165,19 +1175,28 @@ struct Tab {
     open: Arc<Open>,
 }
 
-/// What closing a tab takes: its target, its session's events, and the browser context it has
+/// What closing a tab takes: its target, its sessions' events, and the browser context it has
 /// to itself, if any.
 struct Open {
     mux: Arc<Mux>,
     target: String,
     session: String,
+    /// The sessions [`disguise_frames`] listens to.
+    frames: Arc<Mutex<Vec<String>>>,
     context: Option<String>,
     closed: std::sync::atomic::AtomicBool,
 }
 
 impl Open {
-    async fn close(&self) {
+    fn unlisten(&self) {
         self.mux.unlisten(&self.session);
+        for s in lock(&self.frames).drain(..) {
+            self.mux.unlisten(&s);
+        }
+    }
+
+    async fn close(&self) {
+        self.unlisten();
         if !self.closed.swap(true, Ordering::Relaxed) {
             close_target(&self.mux, &self.target, self.context.as_deref()).await;
         }
@@ -1186,7 +1205,7 @@ impl Open {
 
 impl Drop for Open {
     fn drop(&mut self) {
-        self.mux.unlisten(&self.session);
+        self.unlisten();
         if !*self.closed.get_mut()
             && let Ok(rt) = tokio::runtime::Handle::try_current()
         {
@@ -1221,7 +1240,7 @@ impl Tab {
         mux: Arc<Mux>,
         via: Via,
         isolated: bool,
-        disguise: Option<&Value>,
+        disguise: Option<Arc<Value>>,
     ) -> Result<Tab> {
         let context = match isolated {
             true => {
@@ -1262,6 +1281,7 @@ impl Tab {
             mux: mux.clone(),
             target: target.clone(),
             session: session.clone(),
+            frames: Default::default(),
             context,
             closed: Default::default(),
         });
@@ -1272,8 +1292,15 @@ impl Tab {
             open,
         };
         if let Some(d) = disguise {
-            tab.call("Emulation.setUserAgentOverride", d.clone())
+            tab.call("Emulation.setUserAgentOverride", (*d).clone())
                 .await?;
+            // A session of its own, as the tab's events are [`Tab::guard`]'s.
+            let params = json!({ "targetId": &tab.target, "flatten": true });
+            let v = (tab.mux)
+                .call("Target.attachToTarget", params, None, COMMAND)
+                .await?;
+            let watch = v["sessionId"].as_str().unwrap_or_default().to_owned();
+            disguise_frames(tab.mux.clone(), watch, d, tab.open.frames.clone()).await?;
         }
         Ok(tab)
     }
@@ -1502,9 +1529,65 @@ impl Tab {
     }
 }
 
+/// Gives the frames and workers that `session`'s target starts, and theirs in turn, its tab's
+/// `disguise`. Another site's frame runs in a process of its own, which the tab's override
+/// doesn't reach: its `navigator.userAgent` would still say `HeadlessChrome`. Each waits, paused,
+/// until it has the disguise. The sessions it listens to go in `watched`.
+fn disguise_frames(
+    mux: Arc<Mux>,
+    session: String,
+    disguise: Arc<Value>,
+    watched: Arc<Mutex<Vec<String>>>,
+) -> futures_util::future::BoxFuture<'static, Result<()>> {
+    Box::pin(async move { watch_frames(mux, session, disguise, watched).await })
+}
+
+async fn watch_frames(
+    mux: Arc<Mux>,
+    session: String,
+    disguise: Arc<Value>,
+    watched: Arc<Mutex<Vec<String>>>,
+) -> Result<()> {
+    let mut events = mux.events(&session);
+    lock(&watched).push(session.clone());
+    let params = json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true });
+    (mux.call("Target.setAutoAttach", params, Some(&session), COMMAND)).await?;
+    tokio::spawn(async move {
+        while let Some(ev) = events.recv().await {
+            let started = ev["params"]["sessionId"].as_str().unwrap_or_default();
+            match ev["method"].as_str() {
+                Some("Target.attachedToTarget") => {
+                    let (mux, disguise, watched) = (mux.clone(), disguise.clone(), watched.clone());
+                    let child = started.to_owned();
+                    tokio::spawn(async move {
+                        let call = |method: &'static str, params: Value| {
+                            mux.call(method, params, Some(&child), COMMAND)
+                        };
+                        // A worker has no Emulation: it takes it through Network.
+                        let set = "Emulation.setUserAgentOverride";
+                        if call(set, (*disguise).clone()).await.is_err() {
+                            let set = "Network.setUserAgentOverride";
+                            let _ = call(set, (*disguise).clone()).await;
+                        }
+                        let nested = disguise_frames(mux.clone(), child.clone(), disguise, watched);
+                        let _ = nested.await;
+                        let _ = call("Runtime.runIfWaitingForDebugger", json!({})).await;
+                    });
+                }
+                Some("Target.detachedFromTarget") => {
+                    mux.unlisten(started);
+                    lock(&watched).retain(|s| s != started);
+                }
+                _ => {}
+            }
+        }
+    });
+    Ok(())
+}
+
 /// What ssoxy's own browser behind `mux` tells sites it is: its own user agent and client hints,
-/// read from it, less the marks of headless mode ([`disguised`]).
-async fn disguise(mux: &Arc<Mux>, kind: BrowserKind) -> Result<Value> {
+/// read from it, without headless mode's name ([`disguised`]).
+async fn disguise(mux: &Arc<Mux>) -> Result<Value> {
     let version = mux
         .call("Browser.getVersion", json!({}), None, COMMAND)
         .await?;
@@ -1512,50 +1595,28 @@ async fn disguise(mux: &Arc<Mux>, kind: BrowserKind) -> Result<Value> {
     // Client hints are for secure contexts only, which a new tab's `about:blank` isn't.
     let tab = Tab::open(mux.clone(), Via::Dedicated, false, None).await?;
     let hints = async {
-        tab.call("Page.navigate", json!({ "url": "chrome://version/" }))
-            .await?;
-        let read = "navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness',                     'formFactors', 'fullVersionList', 'model', 'platformVersion', 'wow64'])";
-        // Until the page commits, the tab is still on `about:blank`.
-        let mut tries = 0;
-        loop {
-            match tab.eval(read).await {
-                Err(_) if tries < 20 => tries += 1,
-                got => break got,
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let nav = (tab.call("Page.navigate", json!({ "url": "chrome://version/" }))).await?;
+        if let Some(err) = nav["errorText"].as_str().filter(|e| !e.is_empty()) {
+            bail!("chrome://version did not load: {err}");
         }
+        let read = "navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', \
+                    'formFactors', 'fullVersionList', 'model', 'platformVersion', 'wow64'])";
+        tab.eval(read).await
     }
     .await;
     tab.close().await;
-    Ok(disguised(ua, &hints?, kind))
+    Ok(disguised(ua, &hints?))
 }
 
 /// `Emulation.setUserAgentOverride`'s parameters for the user agent `ua` and the client hints
-/// `hints` (`navigator.userAgentData`'s high-entropy values) of headless `kind`: as the same
-/// browser shows them with a window. Headless mode names itself `HeadlessChrome` in both.
-fn disguised(ua: &str, hints: &Value, kind: BrowserKind) -> Value {
-    let name = match kind {
-        BrowserKind::Chrome => Some("Google Chrome"),
-        BrowserKind::Edge => Some("Microsoft Edge"),
-        BrowserKind::Brave => Some("Brave"),
-        // They brand themselves as Chromium alone.
-        BrowserKind::Chromium | BrowserKind::Vivaldi => None,
-    };
-    let brands = |list: &Value| -> Vec<Value> {
-        (list.as_array().into_iter().flatten())
-            .filter_map(|b| match b["brand"].as_str() {
-                Some(brand) if brand.starts_with("Headless") => {
-                    name.map(|n| json!({ "brand": n, "version": b["version"] }))
-                }
-                _ => Some(b.clone()),
-            })
-            .collect()
-    };
-    let mut meta = json!({
-        "brands": brands(&hints["brands"]),
-        "fullVersionList": brands(&hints["fullVersionList"]),
-    });
+/// `hints` (`navigator.userAgentData`'s high-entropy values) of a headless browser: as it shows
+/// them with a window. Headless mode names itself `HeadlessChrome` in the user agent.
+fn disguised(ua: &str, hints: &Value) -> Value {
+    let mut meta = json!({});
+    // The ones CDP takes.
     for key in [
+        "brands",
+        "fullVersionList",
         "platform",
         "platformVersion",
         "architecture",
@@ -1853,41 +1914,28 @@ pub(crate) mod tests {
 
     #[test]
     fn the_own_browser_names_itself_as_with_a_window() {
-        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)                   HeadlessChrome/158.0.8127.108 Safari/537.36";
-        let list = |v: &str| {
-            json!([
-                { "brand": "Chromium", "version": v },
-                { "brand": "Not/A)Brand", "version": "24" },
-                { "brand": "HeadlessChrome", "version": v },
-            ])
-        };
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
+                  HeadlessChrome/158.0.0.0 Safari/537.36";
+        let brands = json!([{ "brand": "Google Chrome", "version": "158" }]);
         let hints = json!({
-            "brands": list("158"),
-            "fullVersionList": list("158.0.8127.108"),
+            "brands": brands,
             "platform": "Windows",
             "mobile": false,
             "uaFullVersion": "158.0.8127.108",
         });
-        let d = disguised(ua, &hints, BrowserKind::Chrome);
+        let d = disguised(ua, &hints);
         assert_eq!(
             d["userAgent"],
-            ua.replace("HeadlessChrome/", "Chrome/").as_str()
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
+             Chrome/158.0.0.0 Safari/537.36"
         );
         let meta = &d["userAgentMetadata"];
-        // The brand in its place, with its version; nothing CDP doesn't take.
         assert_eq!(
-            meta["brands"][2],
-            json!({ "brand": "Google Chrome", "version": "158" })
+            (&meta["brands"], &meta["platform"]),
+            (&brands, &json!("Windows"))
         );
-        assert_eq!(meta["fullVersionList"][2]["brand"], "Google Chrome");
-        assert_eq!(meta["platform"], "Windows");
+        // Nothing CDP doesn't take.
         assert!(meta.get("uaFullVersion").is_none());
-        // A browser with no brand of its own drops the headless one.
-        let d = disguised(ua, &hints, BrowserKind::Chromium);
-        assert_eq!(
-            d["userAgentMetadata"]["brands"].as_array().unwrap().len(),
-            2
-        );
     }
 
     #[test]
