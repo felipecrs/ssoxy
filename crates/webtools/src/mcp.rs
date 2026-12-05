@@ -18,13 +18,15 @@ use rmcp::model::{
     ErrorData, Icon, JsonObject, ProgressNotificationParam,
 };
 use rmcp::service::{ElicitationMode, RequestContext};
-use rmcp::{Peer, RoleServer, ServerHandler, tool, tool_handler, tool_router};
+use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+
+mod prompts;
 
 pub struct Server<B: Browse + 'static> {
     web: Arc<Web<B>>,
@@ -536,16 +538,27 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: ssoxy's
     ask the user what its `user` says, and leave its `site` alone for `retry_after_s` seconds.";
 
 #[tool_handler(router = self.tool_router)]
+#[prompt_handler]
 impl<B: Browse + 'static> ServerHandler for Server<B> {
     fn get_info(&self) -> rmcp::model::ServerConfig {
         let tools = rmcp::model::ServerCapabilities::builder()
             .enable_tools()
+            .enable_prompts()
+            .enable_completions()
             .build();
         let server = rmcp::model::Implementation::new("ssoxy-webtools", env!("CARGO_PKG_VERSION"))
             .with_icons(vec![icon(include_str!("../../../docs/web-store/icon.svg"))]);
         rmcp::model::ServerConfig::new(tools)
             .with_server_info(server)
             .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn complete(
+        &self,
+        request: rmcp::model::CompleteRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CompleteResult, rmcp::ErrorData> {
+        Ok(self.completions(&request))
     }
 }
 
