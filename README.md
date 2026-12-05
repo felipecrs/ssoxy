@@ -362,8 +362,9 @@ stops rather than type into it. See [ADR 0008](docs/adr/0008-notifications.md).
 
 `ssoxy-webtools` is an MCP server with tools that load pages in a real browser: web search, a page
 as Markdown, a website's own search, product search across Mercado Livre, Amazon Brazil,
-AliExpress and Google Shopping, cashback rates from CompareMania, and actions such as claiming a
-free game, each one confirmed by you. No API key, no sign-up:
+AliExpress, KaBuM!, Magazine Luiza, Casas Bahia and Google Shopping, hotels for a trip's dates
+from Google Hotels, cashback rates from CompareMania, and actions such as claiming a free game,
+each one confirmed by you. No API key, no sign-up:
 
 ```json
 {

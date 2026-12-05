@@ -22,6 +22,7 @@ use ssoxy_ui::screen::{arm_sentinel, hands};
 // Shared with the screen method, whose browser_pids also handles a browser that updated itself
 // mid-run.
 use ssoxy_ui::screen::macos::{browser_pids, launch};
+use std::cell::RefCell;
 use std::process::Child;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
@@ -49,17 +50,14 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
             // Let the new window come up before bringing it to the front.
             std::thread::sleep(Duration::from_millis(1500));
             focus_launched_app(pid, opts)?;
-            Front { pid, reclaim: true }
+            Front::new(pid, true)
         } else {
             let pid = open_window_in_running_browser(opts, &mut opened)?;
             attached = Some(pid);
-            Front {
-                pid,
-                reclaim: false,
-            }
+            Front::new(pid, false)
         };
         set_web_accessibility(front.pid, true);
-        drive(front, opts)
+        drive(&front, opts)
     })();
     // Attach mode closes the window it opened and turns web accessibility back off in the user's
     // browser; launch mode ends the browser it started.
@@ -78,7 +76,7 @@ pub(crate) fn capture(opts: &CaptureOptions) -> Result<Captured> {
 
 /// Navigate the frontmost window to the capture URL, open DevTools on the Network panel, reload so
 /// the request is recorded with the headers actually sent, and copy that request as cURL.
-fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
+fn drive(front: &Front, opts: &CaptureOptions) -> Result<Captured> {
     let name = opts.browser.name();
     let step = Duration::from_secs(opts.timeout.max(1));
     // The browser was just brought to the front (in launch mode, once its window showed). It once
@@ -97,6 +95,7 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
             windows_seen(front.pid)
         ),
     };
+    front.windows.borrow_mut().push(window.clone());
 
     let before = title(&window).unwrap_or_default();
     front.ensure()?;
@@ -114,17 +113,23 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
     })?;
 
     // Cmd+Option+I opens DevTools. It is found by its web area's `devtools://` URL, docked in this
-    // window or in a window of its own; that also tells ssoxy DevTools is allowed.
+    // window or in a window of its own; that also tells ssoxy DevTools is allowed. A window of its
+    // own must be new: in attach mode the user may have DevTools open for another tab, undocked.
+    let known = windows_of(front.pid);
     front.ensure()?;
     command(&[Key::Meta, Key::Option], 'i')?;
-    let devtools = wait_for(Instant::now() + step, || find_devtools(front.pid, &window))
-        .ok_or_else(|| {
-            anyhow!(
-                "DevTools did not open in {name} within {}s. It may be turned off by policy \
+    let (devtools_window, devtools) = wait_for(Instant::now() + step, || {
+        find_devtools(front.pid, &window, &known)
+    })
+    .ok_or_else(|| {
+        anyhow!(
+            "DevTools did not open in {name} within {}s. It may be turned off by policy \
                  (DeveloperToolsAvailability), which this method needs",
-                opts.timeout
-            )
-        })?;
+            opts.timeout
+        )
+    })?;
+    // Undocked, the keys go to DevTools' window from here on.
+    front.windows.borrow_mut().push(devtools_window);
     // Chrome reports each element's CSS classes as `AXDOMClassList`, so DevTools' parts are found
     // by the classes DevTools gives them, as on Windows. It has loaded once its panel tabs are in.
     wait_for(Instant::now() + step, || {
@@ -177,7 +182,7 @@ fn drive(front: Front, opts: &CaptureOptions) -> Result<Captured> {
 /// command menu runs whichever command is selected when Return arrives, even while it is still
 /// filtering (`FilteredListWidget.onEnter`), so Return waits until "Show Network" is the selected
 /// one. Before this wait, DevTools sometimes stayed on the Elements panel on the runner.
-fn show_network_panel(front: Front, devtools: &AXUIElement, step: Duration) -> Result<()> {
+fn show_network_panel(front: &Front, devtools: &AXUIElement, step: Duration) -> Result<()> {
     front.ensure()?;
     command(&[Key::Meta, Key::Shift], 'p')?;
     wait_for(Instant::now() + step, || {
@@ -214,7 +219,7 @@ fn show_network_panel(front: Front, devtools: &AXUIElement, step: Duration) -> R
 /// reloaded page's request, as cURL. Same decisions as on Windows.
 fn copy_first_row(
     clip: &mut ClipboardGuard,
-    front: Front,
+    front: &Front,
     devtools: &AXUIElement,
     rows: &dyn Fn() -> Vec<CFRetained<AXUIElement>>,
     opts: &CaptureOptions,
@@ -368,7 +373,7 @@ fn copy_first_row(
 /// log"). With the grid focused, ArrowDown selects the first row when nothing is selected, else the
 /// next one, and scrolls to it, so each poll walks one row further down (as on Windows).
 fn row_on_screen(
-    front: Front,
+    front: &Front,
     devtools: &AXUIElement,
     rows: &dyn Fn() -> Vec<CFRetained<AXUIElement>>,
     deadline: Instant,
@@ -433,17 +438,23 @@ fn menu_items(app: &AXUIElement) -> Option<Vec<CFRetained<AXUIElement>>> {
     (!items.is_empty()).then_some(items)
 }
 
-/// DevTools' web area, in the capture window when docked, or in a window titled "DevTools" when
-/// not.
-fn find_devtools(pid: i32, window: &AXUIElement) -> Option<CFRetained<AXUIElement>> {
-    let windows = copy_attr(&app(pid), "AXWindows")
-        .and_then(|v| v.downcast::<CFArray>().ok())
-        .map(|a| unsafe { a.cast_unchecked::<AXUIElement>() }.to_vec())
-        .unwrap_or_default();
-    windows
+/// DevTools' window and web area: the capture window when docked, or else a window titled
+/// "DevTools" that is not one of the `known` windows from before ssoxy opened it.
+fn find_devtools(
+    pid: i32,
+    window: &AXUIElement,
+    known: &[CFRetained<AXUIElement>],
+) -> Option<(CFRetained<AXUIElement>, CFRetained<AXUIElement>)> {
+    windows_of(pid)
         .into_iter()
-        .filter(|w| **w == *window || title(w).is_some_and(|t| t.starts_with("DevTools")))
-        .find_map(|w| web_areas(&w).into_iter().find(is_devtools))
+        .filter(|w| {
+            **w == *window
+                || (!known.contains(w) && title(w).is_some_and(|t| t.starts_with("DevTools")))
+        })
+        .find_map(|w| {
+            let area = web_areas(&w).into_iter().find(is_devtools)?;
+            Some((w, area))
+        })
 }
 
 fn is_devtools(area: &CFRetained<AXUIElement>) -> bool {
@@ -575,37 +586,66 @@ fn windows_of(pid: i32) -> Vec<CFRetained<AXUIElement>> {
         .unwrap_or_default()
 }
 
-/// The browser app the keys go to, and whether ssoxy may bring it back to the front.
-#[derive(Clone, Copy)]
+/// The browser app and windows the keys go to, and whether ssoxy may bring the app back to the
+/// front.
 struct Front {
     pid: i32,
     /// Launch mode owns the browser it opened, so it may take the front back after a transient
     /// focus steal. Attach mode runs on the user's desktop and just stops.
     reclaim: bool,
+    /// The windows ssoxy drives: the capture window, then DevTools' own window if it opens in one.
+    /// Keys go to the browser's focused window, which in attach mode could be one of the user's,
+    /// such as their own undocked DevTools.
+    windows: RefCell<Vec<CFRetained<AXUIElement>>>,
 }
 
 impl Front {
+    fn new(pid: i32, reclaim: bool) -> Self {
+        Self {
+            pid,
+            reclaim,
+            windows: RefCell::default(),
+        }
+    }
+
+    /// Whether the browser is the frontmost app with one of ssoxy's windows focused, the check
+    /// before each burst of keys or clicks. A focused window the AX API can't name (it answers
+    /// within a one-second timeout) is asked for once more, then stops the capture: the keys could
+    /// reach one of the user's windows.
     #[track_caller]
-    fn ensure(self) -> Result<()> {
+    fn ensure(&self) -> Result<()> {
         hands::check()?;
         let at = std::panic::Location::caller().line();
-        if in_front(self.pid) {
-            return Ok(());
+        let app_in_front = in_front(self.pid)
+            || (self.reclaim && {
+                bring_to_front(self.pid);
+                std::thread::sleep(POLL);
+                in_front(self.pid)
+            });
+        if !app_in_front {
+            let (name, pid) = front_app().unwrap_or_else(|| ("another app".to_owned(), 0));
+            bail!(
+                "the browser (pid {}) is no longer the frontmost app, {name} (pid {pid}) is, so \
+                 ssoxy stopped rather than send keys or clicks to another app; leave it alone \
+                 while the capture runs (check at macos.rs:{at})",
+                self.pid,
+            );
         }
-        if self.reclaim {
-            bring_to_front(self.pid);
+        let focused = focused_window(self.pid).or_else(|| {
             std::thread::sleep(POLL);
-            if in_front(self.pid) {
-                return Ok(());
-            }
+            focused_window(self.pid)
+        });
+        match focused {
+            Some(f) if self.windows.borrow().contains(&f) => Ok(()),
+            Some(_) => bail!(
+                "another window of the browser (pid {}) has the focus, not one ssoxy opened, so                  ssoxy stopped rather than send keys or clicks to it; leave the browser alone                  while the capture runs (check at macos.rs:{at})",
+                self.pid,
+            ),
+            None => bail!(
+                "the browser (pid {}) did not say which of its windows has the focus, so ssoxy                  stopped rather than send keys or clicks that could reach another window; try                  again (check at macos.rs:{at})",
+                self.pid,
+            ),
         }
-        let (name, pid) = front_app().unwrap_or_else(|| ("another app".to_owned(), 0));
-        bail!(
-            "the browser (pid {}) is no longer the frontmost app, {name} (pid {pid}) is, so ssoxy \
-             stopped rather than send keys or clicks to another app; leave it alone while the \
-             capture runs (check at macos.rs:{at})",
-            self.pid,
-        );
     }
 }
 

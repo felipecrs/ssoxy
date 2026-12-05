@@ -67,6 +67,7 @@ hyper = { version = "1.13.0", features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 http-body-util = "0.1.5"
 bytes = "1.12.2"
+# A stay's dates: rmcp already builds it with these features.
 
 [dev-dependencies]
 # A host for `run_action`'s confirmation tests, over an in-memory stream.
