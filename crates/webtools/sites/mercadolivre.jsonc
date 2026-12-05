@@ -20,8 +20,9 @@
         "script": "_n\\.ctx\\.s\\[\"nr\"\\]\\.q\\(",
         "path": "optimizedResponse.results"
       },
-      // With nothing that matches the query, it still lists other products, on a page of 0
-      // pages (`page_count` 0, `selected_page` 0). Matches come on page 1 of some.
+      // With nothing or little that matches the query, it lists other products too, on a page
+      // of 0 pages (`page_count` 0, `selected_page` 0); real results come on page 1 of some.
+      // A product whose title holds every word of the query stays a match.
       "page": {
         "related": { "path": "optimizedResponse.pagination.page_count", "matches": "^0$" }
       },

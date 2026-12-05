@@ -450,10 +450,19 @@ mod tests {
 
     #[test]
     fn mercadolivre_marks_what_it_shows_for_no_match_as_related() {
-        // Its results state as a search with no match leaves it: products, on a page of no pages.
-        let search = |pages: u32| {
+        // Its results state with `titles`, on a page of `pages` pages: 0 when nothing, or little,
+        // matches the query.
+        let search = |pages: u32, query: &str, titles: &[&str]| {
+            let cards: Vec<String> = (titles.iter().enumerate())
+                .map(|(i, t)| {
+                    format!(
+                        r#"{{"polycard": {{"metadata": {{"id": "MLB{i}", "url": "www.mercadolivre.com.br/x/up/MLBU{i}"}}, "components": [{{"type": "title", "title": {{"text": "{t}"}}}}]}}}}"#
+                    )
+                })
+                .collect();
             let data = format!(
-                r#"{{"optimizedResponse": {{"results": [{{"polycard": {{"metadata": {{"id": "MLB1", "url": "www.mercadolivre.com.br/x/up/MLBU1"}}, "components": [{{"type": "title", "title": {{"text": "Something else"}}}}]}}}}], "pagination": {{"page_count": {pages}, "first_page": {}, "selected_page": {}}}}}}}"#,
+                r#"{{"optimizedResponse": {{"results": [{}], "pagination": {{"page_count": {pages}, "first_page": {}, "selected_page": {}}}}}}}"#,
+                cards.join(","),
                 pages.min(1),
                 pages.min(1)
             );
@@ -464,11 +473,32 @@ mod tests {
             let sites = Sites::built_in().unwrap();
             let ml = sites.get(Kind::Shop, "mercadolivre").unwrap();
             let page = Page::from_html("https://lista.mercadolivre.com.br/x", &html);
-            products(ml.read(&page, "x").unwrap().0, "mercadolivre", ml.style()).0
+            let got = products(ml.read(&page, query).unwrap().0, "mercadolivre", ml.style()).0;
+            got.iter().map(|p| p.related).collect::<Vec<_>>()
         };
-        assert!(search(0)[0].related);
-        assert!(!search(1)[0].related);
-        assert!(!search(4)[0].related);
+        // Nothing matches: every product is another.
+        assert_eq!(search(0, "qwxz 9183", &["Bastidor de bordado"]), [true]);
+        // One matches, among others: its title holds every word of the query, in any case,
+        // with or without accents.
+        let few = [
+            "Bastidor de bordado",
+            "Matriz AB1234 para bordado",
+            "Linha de bordar",
+        ];
+        assert_eq!(search(0, "ab1234", &few), [true, false, true]);
+        assert_eq!(
+            search(
+                0,
+                "matriz sinalizacao",
+                &["Matriz Sinalização", "Matriz de bordar"]
+            ),
+            [false, true]
+        );
+        // A word inside a longer one is not that word.
+        assert_eq!(search(0, "ab1234", &["Matriz AB12345"]), [true]);
+        // A page of results, however few, is all matches.
+        assert_eq!(search(1, "ab1234", &["Bastidor de bordado"]), [false]);
+        assert_eq!(search(4, "ab1234", &["Bastidor de bordado"]), [false]);
         // A page that says nothing of its pages is a match.
         let plain = shop(
             "mercadolivre",

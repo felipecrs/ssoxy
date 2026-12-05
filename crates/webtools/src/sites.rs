@@ -91,7 +91,8 @@ pub struct Site {
     pub fields: BTreeMap<String, Rules>,
     /// Fields of the whole page, such as the store a cashback page is about, read from the data
     /// the results come from when they come from a script's. A shop's `related` says the store
-    /// found nothing for the query: its results are other products.
+    /// found nothing for the query: its results are other products, but those whose title holds
+    /// every word of the query.
     #[serde(default)]
     pub page: BTreeMap<String, Rules>,
     #[serde(default)]
@@ -1026,13 +1027,19 @@ impl Site {
             }
         };
         let url_rules = self.fields.get("url");
-        // A store that found nothing for the query, showing other products instead.
+        // A store that found nothing for the query, showing other products instead. One whose
+        // title holds every word of the query is a match all the same.
         let related = self.kind == Kind::Shop && about.contains_key("related");
+        let wanted = words(query, true);
+        let matches = |title: &str| {
+            let have = words(title, true);
+            wanted.iter().all(|w| have.contains(w))
+        };
         for item in &mut items {
             if let Some(u) = item.get_mut("url") {
                 *u = link(u, &page.url, url_rules);
             }
-            if related {
+            if related && !item.get("title").is_some_and(|t| matches(t)) {
                 item.insert("related".into(), "true".into());
             }
         }
@@ -1368,18 +1375,23 @@ fn encode(query: &str) -> String {
 /// `cafeteira-el%C3%A9trica`, and letters of any script stay. With `ascii`, accents go first
 /// (`cafeteira-eletrica`); letters that have no ASCII form, such as `ß` or `中`, still stay.
 pub fn slug(query: &str, ascii: bool) -> String {
+    let slug = words(query, ascii).join("-");
+    url::form_urlencoded::byte_serialize(slug.as_bytes()).collect()
+}
+
+/// `text`'s words in lowercase, and with `ascii`, without accents.
+fn words(text: &str, ascii: bool) -> Vec<String> {
     use unicode_normalization::{UnicodeNormalization as _, char::is_combining_mark};
-    let lower = query.to_lowercase();
+    let lower = text.to_lowercase();
     let folded: String = match ascii {
         true => lower.nfd().filter(|c| !is_combining_mark(*c)).collect(),
         false => lower,
     };
-    let words: String = folded
+    let spaced: String = folded
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect();
-    let slug = words.split_whitespace().collect::<Vec<_>>().join("-");
-    url::form_urlencoded::byte_serialize(slug.as_bytes()).collect()
+    spaced.split_whitespace().map(str::to_owned).collect()
 }
 
 #[cfg(test)]
