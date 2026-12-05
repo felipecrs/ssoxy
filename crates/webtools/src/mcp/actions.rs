@@ -169,11 +169,7 @@ impl<B: Acts + 'static> Server<B> {
             .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28);
         // The answer to an `input_required` round: the plan it was asked about, once.
         if let Some(plan) = state.and_then(|id| self.acting.plans.take(&id)) {
-            if (&plan.site, &plan.action, &plan.params) != (&a.site, &a.action, &a.params) {
-                let f = Failure::new(Code::InvalidInput, "this answer is for another request")
-                    .agent("Nothing was done: call `run_action` again as it was asked about.");
-                return Err(f.into());
-            }
+            answers(&plan, &a)?;
             let answered = responses
                 .and_then(|mut r| r.remove(CONFIRM))
                 .and_then(|v| serde_json::from_value::<ElicitResult>(v).ok());
@@ -305,6 +301,17 @@ fn form_params(plan: &Plan) -> serde_json::Value {
     })
 }
 
+/// A failure unless `a`, a call that answers an `input_required` round, asks for what `plan`,
+/// the plan that round asked about, was made for.
+fn answers(plan: &Plan, a: &RunActionArgs) -> anyhow::Result<()> {
+    if (&plan.site, &plan.action, &plan.params) != (&a.site, &a.action, &a.params) {
+        let f = Failure::new(Code::InvalidInput, "this answer is for another request")
+            .agent("Nothing was done: call `run_action` again as it was asked about.");
+        return Err(f.into());
+    }
+    Ok(())
+}
+
 fn declined() -> anyhow::Error {
     Failure::new(Code::Other, "the user didn't confirm, so nothing was done")
         .agent("Don't run it again unless the user asks.")
@@ -341,6 +348,8 @@ mod tests {
         answer: Option<bool>,
         /// The progress the host heard.
         heard: Arc<std::sync::Mutex<Vec<String>>>,
+        /// Whether a yes leaves the box ticked; else the user unticks every item.
+        ticked: bool,
     }
 
     impl Host {
@@ -385,7 +394,7 @@ mod tests {
             );
             Ok(match self.answer == Some(true) {
                 true => ElicitResult::new(ElicitationAction::Accept)
-                    .with_content(json!({ "item_0": true })),
+                    .with_content(json!({ "item_0": self.ticked })),
                 false => ElicitResult::new(ElicitationAction::Decline),
             })
         }
@@ -403,6 +412,7 @@ mod tests {
             version,
             answer,
             heard: Default::default(),
+            ticked: true,
         }
     }
 
@@ -475,6 +485,24 @@ mod tests {
             let (got, log) = run(version.clone(), Some(false)).await;
             assert_eq!(got.is_error, Some(true));
             assert!(text(&got).contains("didn't confirm"), "{}", text(&got));
+            assert_eq!(got.structured_content.unwrap()["error"]["code"], "other");
+            assert!(log.is_empty());
+
+            // Yes with every item left out: nothing runs either.
+            let web = web("meliuz-magazine-luiza.html", Mode::Auto);
+            let unticked = Host {
+                ticked: false,
+                ..host(version.clone(), Some(true))
+            };
+            let (got, log) = run_on(web, unticked, None).await;
+            let failed = &got.structured_content.unwrap()["error"];
+            assert!(
+                failed["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("left every item out")
+            );
+            assert_eq!(failed["code"], "other");
             assert!(log.is_empty());
         }
     }
@@ -511,6 +539,26 @@ mod tests {
         let (got, _) = run_on(web, host, Some(meta)).await;
         assert!(text(&got).contains("didn't confirm"), "{}", text(&got));
         assert_eq!(*heard.lock().unwrap(), ["Waiting for Allow"]);
+    }
+
+    /// An `input_required` answer sent with other arguments than the round asked about.
+    #[tokio::test]
+    async fn an_answer_for_another_request_runs_nothing() {
+        let store = BTreeMap::from([("store".to_owned(), "cupom-magazine-luiza".to_owned())]);
+        let plan = web("meliuz-magazine-luiza.html", Mode::Auto)
+            .plan_action("meliuz", "activate_cashback", &store, &[])
+            .await
+            .unwrap();
+        let mut a = RunActionArgs {
+            site: "meliuz".into(),
+            action: "activate_cashback".into(),
+            params: store,
+            items: Vec::new(),
+        };
+        answers(&plan, &a).unwrap();
+        a.params.insert("store".into(), "cupom-other".into());
+        let e = answers(&plan, &a).unwrap_err();
+        assert_eq!(Failure::of(&e).code, Code::InvalidInput);
     }
 
     #[tokio::test]

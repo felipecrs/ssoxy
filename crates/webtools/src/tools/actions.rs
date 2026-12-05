@@ -1097,6 +1097,11 @@ pub(crate) mod tests {
         )
     }
 
+    /// The code an agent branches on for `e`.
+    fn code(e: &anyhow::Error) -> Code {
+        Failure::of(e).code
+    }
+
     pub(crate) fn store(s: &str) -> BTreeMap<String, String> {
         BTreeMap::from([("store".to_owned(), s.to_owned())])
     }
@@ -1172,6 +1177,7 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains("no_cashback"), "{e:#}");
+        assert_eq!(code(&e), Code::NotFound);
 
         let magalu = web("meliuz-magazine-luiza.html", Mode::Auto);
         let plan = magalu
@@ -1191,20 +1197,39 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains("not in the list"), "{e:#}");
+        assert_eq!(code(&e), Code::NotFound);
 
         // Without its param, the list isn't read and the agent is told what's missing.
         let got = magalu
             .list_actions("meliuz", None, &BTreeMap::new())
             .await
             .unwrap();
-        let error = &got.actions[0].error.as_ref().unwrap().message;
-        assert!(error.contains("store"));
-        assert!(
-            magalu
-                .list_actions("nowhere", None, &BTreeMap::new())
-                .await
-                .is_err()
-        );
+        let error = got.actions[0].error.as_ref().unwrap();
+        assert!(error.message.contains("store"));
+        assert_eq!(error.code, Code::InvalidInput);
+        let none = BTreeMap::new();
+        let e = magalu
+            .list_actions("nowhere", None, &none)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(code(&e), Code::InvalidInput, "{e:#}");
+        let e = magalu
+            .list_actions("meliuz", Some("nope"), &none)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(code(&e), Code::InvalidInput, "{e:#}");
+        let e = magalu
+            .plan_action("meliuz", "nope", &none, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(code(&e), Code::InvalidInput, "{e:#}");
+        let e = magalu
+            .plan_action("meliuz", "activate_cashback", &none, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(code(&e), Code::InvalidInput, "{e:#}");
     }
 
     #[test]
@@ -1786,6 +1811,7 @@ pub(crate) mod tests {
         let listed = vec![item("1"), item("2")];
         let err = pick(listed.clone(), &["https://shop.test/g…".into()]).unwrap_err();
         assert!(err.to_string().contains("more than one item"), "{err}");
+        assert_eq!(code(&err), Code::InvalidInput);
         assert_eq!(pick(listed, &[]).unwrap().len(), 2);
     }
 
@@ -1927,6 +1953,7 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains("Nothing was done"), "{e:#}");
+        assert_eq!(code(&e), Code::BrowserUnreachable);
 
         let dir = tempfile::tempdir().unwrap();
         let acting = Acting::new(dir.path().join("actions.jsonl"));
