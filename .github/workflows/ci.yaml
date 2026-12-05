@@ -517,7 +517,7 @@ jobs:
   # because a job it needs failed is caught by that job, which is here too. Release-only jobs are
   # left out.
   required-checks-passed:
-    needs: [ci, deny, extension, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso, e2e-store, build]
+    needs: [ci, deny, changes, e2e-windows-vm, e2e-macos, e2e-wayland, e2e-sso, e2e-store, build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -689,7 +689,7 @@ jobs:
             if [ "$version" = "${GITHUB_REF_NAME#v}" ]; then
               echo "changed=true" >> "$GITHUB_OUTPUT"
             else
-              echo "::notice title=Extension unchanged::The extension last changed in v$version, which the stores already have, so this release skips the store jobs."
+              echo "::notice title=Extension unchanged::The extension last changed in v$version, so this release skips the store jobs. If a store missed v$version, run its job again from that release."
             fi
           fi
           dir="$RUNNER_TEMP/extension"

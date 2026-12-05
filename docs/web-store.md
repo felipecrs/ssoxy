@@ -22,6 +22,10 @@ copy built into `ssoxy`. So a release that changes the extension gives it the ta
 skips the stores, which refuse a version they already have. The stores started at 0.4.0, below
 every tag from v0.9.0 on, so they take the first version published this way.
 
+If a release fails before its store jobs, run it again from the same tag rather than tagging the
+same commit again: the new tag would compute the failed one's version and skip the stores. Release
+tags are plain `vX.Y.Z`, since Chrome takes only integers, and the script refuses a pre-release tag.
+
 ## Extension IDs
 
 The manifest's `key` gives the unpacked extension the ID `mgdfnbnppokoknjioeopghebffgomfjk`. Let
