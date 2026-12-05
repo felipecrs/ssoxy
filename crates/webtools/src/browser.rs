@@ -22,7 +22,7 @@ use ssoxy_cdp::{self as cdp, mux::Mux};
 use ssoxy_core::config::BrowserKind;
 use ssoxy_core::cookie::Cookie;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -48,6 +48,10 @@ pub const SCROLLS: u8 = 10;
 const REACH_FOR: Duration = Duration::from_secs(5);
 /// The most of a page a plain request reads: more is no page an agent reads.
 const PLAIN_MAX: usize = 10 << 20;
+/// What ssoxy's own browser's throwaway profiles are called, in the system's temp folder.
+const PROFILE_PREFIX: &str = "ssoxy-webtools-";
+/// The file in a profile that its run keeps locked while it lives (see [`sweep`]).
+const IN_USE: &str = "ssoxy-in-use";
 
 /// The browser that loads the pages: the config's `method` picks it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -223,6 +227,9 @@ pub trait Browse: Send + Sync {
     /// Adds `cookies`, the user's session on `host`, to ssoxy's own browser. Cookies that don't
     /// belong to `host` are left out.
     fn seed(&self, host: &str, cookies: Vec<Cookie>) -> impl Future<Output = Result<()>> + Send;
+    /// Deletes the cookies ssoxy's own browser would send to `host`, the ones [`Browse::seed`]
+    /// copied in and those its pages set since.
+    fn forget(&self, host: &str) -> impl Future<Output = Result<()>> + Send;
     /// Brings the held tab `tab` to the front of the user's browser, for them to answer.
     /// [`Gone`] when the tab is no longer there.
     fn front(&self, tab: u64) -> impl Future<Output = Result<()>> + Send;
@@ -291,7 +298,7 @@ pub struct Browser {
     own: tokio::sync::Mutex<Option<Arc<Mux>>>,
     /// The throwaway profile it runs on: made at its first start, deleted at
     /// [`Browser::shutdown`]. It keeps the cookies copied into it across idle restarts.
-    profile: Mutex<Option<tempfile::TempDir>>,
+    profile: Mutex<Option<Profile>>,
     tabs: Semaphore,
     /// When each site's last page load started.
     paced: Mutex<HashMap<String, Instant>>,
@@ -303,6 +310,74 @@ pub struct Browser {
     reach: Mutex<Option<(Instant, Option<String>)>>,
 }
 
+/// The throwaway profile of ssoxy's own browser, with its [`IN_USE`] file, locked while this
+/// run lives.
+struct Profile {
+    dir: tempfile::TempDir,
+    lock: std::fs::File,
+}
+
+impl Profile {
+    fn new() -> Result<Profile> {
+        // A fresh private folder (0700 on Unix), not a name another user could guess and
+        // create first.
+        let dir = tempfile::Builder::new()
+            .prefix(PROFILE_PREFIX)
+            .tempdir()
+            .context("creating a profile for ssoxy's browser")?;
+        let lock = std::fs::File::create(dir.path().join(IN_USE))
+            .context("marking the profile of ssoxy's browser in use")?;
+        lock.try_lock()
+            .context("marking the profile of ssoxy's browser in use")?;
+        Ok(Profile { dir, lock })
+    }
+}
+
+/// Deletes the profiles in `tmp` that runs left behind when they ended without
+/// [`Browser::shutdown`] (a kill, a crash, a power cut), with the user's cookies copied into
+/// them: those whose [`IN_USE`] file no process holds locked. The system lets go of a lock when
+/// its process ends, however it ends, so a live run's profile always stays. A profile with no
+/// such file is one being made, before any cookie went in.
+pub fn sweep(tmp: &Path) {
+    let Ok(entries) = std::fs::read_dir(tmp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(PROFILE_PREFIX);
+        // Not a link to a folder elsewhere.
+        if !ours || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(lock) = std::fs::File::open(dir.join(IN_USE)) else {
+            continue;
+        };
+        if lock.try_lock().is_ok() && clear(&dir).is_ok() {
+            drop(lock);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Deletes everything in the profile `dir` but its [`IN_USE`] file, which goes last: a profile
+/// that could not be cleared keeps it, for a later [`sweep`] to try again.
+fn clear(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == IN_USE {
+            continue;
+        }
+        match entry.file_type()?.is_dir() {
+            true => std::fs::remove_dir_all(entry.path())?,
+            false => std::fs::remove_file(entry.path())?,
+        }
+    }
+    Ok(())
+}
+
 /// A tab the extension keeps open in the user's browser, for the page `url`.
 #[derive(Clone)]
 struct Held {
@@ -312,6 +387,9 @@ struct Held {
 
 impl Browser {
     pub fn new(kind: BrowserKind, lang: Option<String>, via: Via) -> Arc<Browser> {
+        if via == Via::Own {
+            sweep(&std::env::temp_dir());
+        }
         let b = Arc::new(Browser {
             kind,
             via,
@@ -338,16 +416,25 @@ impl Browser {
         }
         self.close_own(CLOSE).await;
         let profile = lock(&self.profile).take();
-        if let Some(dir) = profile {
+        if let Some(Profile { dir, lock }) = profile {
             let dir = dir.keep();
             // The browser may take a moment to let go of its files.
             for _ in 0..20 {
-                if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+                if clear(&dir).is_ok() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
+            drop(lock);
+            let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// The folder of ssoxy's own browser's profile, once it started.
+    pub fn profile_dir(&self) -> Option<PathBuf> {
+        lock(&self.profile)
+            .as_ref()
+            .map(|p| p.dir.path().to_owned())
     }
 
     /// Why the extension's host doesn't listen, if it doesn't: looked at off the async threads
@@ -380,17 +467,11 @@ impl Browser {
         let dir = {
             let mut profile = lock(&self.profile);
             if profile.is_none() {
-                // A fresh private folder (0700 on Unix), not a name another user could guess
-                // and create first.
-                let made = tempfile::Builder::new()
-                    .prefix("ssoxy-webtools-")
-                    .tempdir()
-                    .context("creating a profile for ssoxy's browser")?;
-                *profile = Some(made);
+                *profile = Some(Profile::new()?);
             }
             profile
                 .as_ref()
-                .map(|p| p.path().to_owned())
+                .map(|p| p.dir.path().to_owned())
                 .unwrap_or_default()
         };
         let m = Arc::new(self.launch(&dir).await?);
@@ -593,8 +674,10 @@ async fn plain(url: &Url) -> Result<Page> {
 }
 
 /// What a plain request says it is: the browsers' own string, as sites turn away anything else.
+// shortcut: a fixed stable Chrome (158, December 2026); bump it when Chrome's stable release is a
+// few versions past it, as sites flag an old browser.
 const PLAIN_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, \
-                           like Gecko) Chrome/143.0.0.0 Safari/537.36";
+                           like Gecko) Chrome/158.0.0.0 Safari/537.36";
 
 impl Browse for Browser {
     fn via(&self) -> Via {
@@ -644,6 +727,42 @@ impl Browse for Browser {
             COMMAND,
         )
         .await?;
+        Ok(())
+    }
+
+    async fn forget(&self, host: &str) -> Result<()> {
+        let Some(mux) = self.own.lock().await.clone().filter(|m| !m.is_closed()) else {
+            return Ok(());
+        };
+        let got = mux
+            .call("Storage.getCookies", json!({}), None, COMMAND)
+            .await?;
+        let text = |c: &Value, k: &str| c[k].as_str().unwrap_or_default().to_owned();
+        // Each one set again, already expired, which deletes it.
+        let gone: Vec<Value> = (got["cookies"].as_array().into_iter().flatten())
+            .filter_map(|c| {
+                let expired = Cookie {
+                    name: text(c, "name"),
+                    value: String::new(),
+                    domain: text(c, "domain"),
+                    path: text(c, "path"),
+                    secure: c["secure"].as_bool() == Some(true),
+                    http_only: c["httpOnly"].as_bool() == Some(true),
+                    expires: Some(1),
+                    partition_key: None,
+                };
+                cookie_param(&expired, host)
+            })
+            .collect();
+        if !gone.is_empty() {
+            mux.call(
+                "Storage.setCookies",
+                json!({ "cookies": gone }),
+                None,
+                COMMAND,
+            )
+            .await?;
+        }
         Ok(())
     }
 
@@ -1091,6 +1210,35 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn the_sweep_takes_only_profiles_no_run_holds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = |name: &str| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(dir.join("Default")).unwrap();
+            std::fs::write(dir.join("Default").join("Cookies"), "session").unwrap();
+            dir
+        };
+        let left = profile("ssoxy-webtools-left");
+        std::fs::File::create(left.join(IN_USE)).unwrap();
+        let live = profile("ssoxy-webtools-live");
+        let held = std::fs::File::create(live.join(IN_USE)).unwrap();
+        held.try_lock().unwrap();
+        // Still being made: no cookies in it yet.
+        let new = profile("ssoxy-webtools-new");
+        let other = profile("someone-else");
+        std::fs::File::create(other.join(IN_USE)).unwrap();
+
+        sweep(tmp.path());
+
+        assert!(!left.exists());
+        assert!(live.join("Default").join("Cookies").exists());
+        assert!(new.exists() && other.exists());
+        drop(held);
+        sweep(tmp.path());
+        assert!(!live.exists());
+    }
 
     #[test]
     fn only_a_site_not_allowed_in_the_extension_asks_the_user_to_allow_it() {

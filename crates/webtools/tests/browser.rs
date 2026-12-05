@@ -201,6 +201,14 @@ async fn the_session_stays_on_its_hosts() {
         page.html
     );
 
+    // Forgotten, as a host let in once is after its call: the next load sends none.
+    browser.forget("127.0.0.1").await.unwrap();
+    let page = browser
+        .open(&lab.url("127.0.0.1", "/echo"), load(false, &["127.0.0.1"]))
+        .await
+        .unwrap();
+    assert!(page.html.contains("cookie=[]"), "{}", page.html);
+
     // An isolated tab sends none, though the profile holds one for the host.
     let set_name = lab.url("localhost", "/set");
     browser
@@ -297,7 +305,13 @@ async fn the_session_stays_on_its_hosts() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // The profile, which held the user's cookies, goes with the browser.
+    let profile = browser
+        .profile_dir()
+        .expect("the profile ssoxy's browser ran on");
+    assert!(profile.exists());
     browser.shutdown().await;
+    assert!(!profile.exists(), "{} is still there", profile.display());
 
     // Under the extension, a page outside the session is a plain request: no browser, and no
     // cookie, though the lab set one for the host.
