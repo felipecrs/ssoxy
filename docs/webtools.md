@@ -176,7 +176,7 @@ of `search_products` has its own `error`.
 | `site` | The host that failed. |
 | `message` | What happened, in each browser that tried. |
 | `status` | The HTTP status, with `http_status`. |
-| `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit, 10 after a page that didn't finish. |
+| `retry_after_s` | How long to leave the site alone: 300 after a captcha, 60 after a rate limit or a site-side 5xx, 10 after a page that didn't finish. |
 | `agent` | What the agent can do now, said once even when both browsers failed: usually another source to try, and for `wrong_tool` the exact call to make. |
 | `user` | What to ask you, when only you can change the answer. |
 

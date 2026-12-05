@@ -1034,13 +1034,11 @@ impl<B: Browse> Web<B> {
                 Failure::new(
                     Code::BrowserUnreachable,
                     format!(
-                        "{host} turns automated browsers away. It needs the user's own browser,                          which ssoxy cannot reach."
+                        "{host} turns automated browsers away: it needs the user's own browser."
                     ),
                 )
                 .agent("Ask the user (see `user`), or use another source.")
-                .user(format!(
-                    "ssoxy needs your own browser for {host}, and can't reach it: {why}"
-                ))
+                .user(format!("ssoxy can't reach your own browser: {why}"))
             }
             None => Failure::new(Code::Other, ""),
         };
@@ -1680,14 +1678,17 @@ impl<B: Browse> Web<B> {
     }
 
     /// A [`Code::WrongTool`] failure for a site that `search` or `search_products` reads with
-    /// its definition: an engine or a store at `home`'s host, or at its `www.` host.
+    /// its definition: an engine or a store whose results host is `home`'s host, or whose results
+    /// host's domain is, bare or with `www.`.
     fn searched_elsewhere(&self, home: &Url, query: &str) -> Option<Failure> {
         let host = home.host_str().unwrap_or_default();
         // Its results host, or that host's domain: not every host of the site, as its help
         // pages' or developer docs' have searches of their own.
         let at = |s: &&Site| {
-            s.host()
-                .is_some_and(|h| h == host || psl::domain_str(&h) == Some(host))
+            s.host().is_some_and(|h| {
+                let domain = psl::domain_str(&h).unwrap_or_default();
+                h == host || domain == host || host.strip_prefix("www.") == Some(domain)
+            })
         };
         let query = serde_json::to_string(query).unwrap_or_default();
         let (tool, arg) = match self.sites.of(Kind::Search).find(at) {
@@ -3919,10 +3920,13 @@ pub(crate) mod tests {
         assert!(got.failed());
         let e = got.stores[0].error.clone().unwrap();
         assert_eq!(e.code, Code::BrowserUnreachable);
-        assert!(e.message.contains("turns automated browsers away"), "{e}");
-        // What the user can change, said to them, once.
-        assert!(!e.message.contains(OFF), "{e}");
-        assert!(e.user.as_deref().is_some_and(|u| u.ends_with(OFF)), "{e}");
+        // The fact in the message, what the user can change in `user`, each once.
+        assert_eq!(
+            e.message,
+            "www.google.com turns automated browsers away: it needs the user's own browser."
+        );
+        let user = format!("ssoxy can't reach your own browser: {OFF}");
+        assert_eq!(e.user.as_deref(), Some(user.as_str()));
         assert!(
             e.agent.as_deref().is_some_and(|a| a.contains("`user`")),
             "{e}"
@@ -4944,6 +4948,10 @@ pub(crate) mod tests {
         for (site, call) in [
             (
                 "mercadolivre.com.br",
+                r#"Call `search_products` with `query: "ssd"` and `stores: ["mercadolivre"]`."#,
+            ),
+            (
+                "www.mercadolivre.com.br",
                 r#"Call `search_products` with `query: "ssd"` and `stores: ["mercadolivre"]`."#,
             ),
             (
