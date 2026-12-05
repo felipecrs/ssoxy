@@ -91,7 +91,7 @@ fn read_all(sites: &Sites, page: &Page, threads: usize) {
         for _ in 0..threads {
             scope.spawn(|| {
                 for s in sites.of(Kind::Search) {
-                    std::hint::black_box(s.read(page, "q"));
+                    let _ = std::hint::black_box(s.read(page, "q"));
                 }
             });
         }

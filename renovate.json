@@ -39,6 +39,11 @@
       "groupName": "windows-rs"
     },
     {
+      "description": "ssoxy-webtools parses pages into dom_query's document with dom_query's own html5ever, so the two update together",
+      "matchPackageNames": ["dom_query", "html5ever"],
+      "groupName": "dom_query"
+    },
+    {
       "description": "rusqlite follows rookie-cookies' exact pin: the tests write Firefox cookie databases with the SQLite that rookie-cookies links, and two rusqlite versions can't both link SQLite",
       "matchPackageNames": ["rusqlite"],
       "enabled": false

@@ -31,8 +31,9 @@ struct Lab {
 
 impl Lab {
     /// `/set` sets `secret=<host>`, `/echo` shows the request's cookies, `/redir?to=` redirects,
-    /// `/slow` never answers, `/flip` is a captcha (by its HTML) that moves on by itself, and
-    /// `/stream` sends its second result 2 s after its first.
+    /// `/slow` never answers, `/noperf` replaces `window.performance`, `/flip` is a captcha (by
+    /// its HTML) that moves on by itself, `/stream` sends its second result 2 s after its first,
+    /// and `/stall` sends its shell and its results 5 s later.
     fn start() -> Lab {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -132,6 +133,11 @@ fn answer(mut conn: TcpStream, seen: &Seen, slow_closed: &AtomicUsize) {
              <form id=\"challenge-form\">Checking your browser</form>",
         ),
         "/flip" => page("", "<title>flip</title><main>past the check</main>"),
+        // A page that replaces `window.performance`, where ssoxy reads the answer's status.
+        "/noperf" => page(
+            "",
+            "<title>noperf</title><script>window.performance = undefined</script><main>read without performance</main>",
+        ),
         "/stream" => {
             // No length: the page ends when the connection does.
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n";
@@ -142,6 +148,17 @@ fn answer(mut conn: TcpStream, seen: &Seen, slow_closed: &AtomicUsize) {
             let _ = conn.write_all(first.as_bytes()).and_then(|()| conn.flush());
             std::thread::sleep(Duration::from_secs(2));
             let _ = conn.write_all(b"<h3>second</h3></main>");
+            return;
+        }
+        "/stall" => {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n";
+            let shell = format!(
+                "{head}<title>stall</title><main>Search bar{}",
+                " ".repeat(4096)
+            );
+            let _ = conn.write_all(shell.as_bytes()).and_then(|()| conn.flush());
+            std::thread::sleep(Duration::from_secs(5));
+            let _ = conn.write_all(b"<h3>result</h3></main>");
             return;
         }
         "/slow" => {
@@ -356,6 +373,31 @@ async fn the_session_stays_on_its_hosts() {
         .await
         .unwrap();
     assert!(page.html.contains("<h3>second</h3>"), "{}", page.html);
+
+    // A shell whose results come 5 s later, its text still meanwhile, waits for them.
+    let stall = Load {
+        ready: Some("h3".into()),
+        ..load(Via::Dedicated, false, &["127.0.0.1"])
+    };
+    let page = browser
+        .open(&lab.url("127.0.0.1", "/stall"), stall)
+        .await
+        .unwrap();
+    assert!(page.html.contains("<h3>result</h3>"), "{}", page.html);
+
+    // A page that replaced `window.performance` still reads.
+    let page = browser
+        .open(
+            &lab.url("127.0.0.1", "/noperf"),
+            load(Via::Dedicated, false, &["127.0.0.1"]),
+        )
+        .await
+        .unwrap();
+    assert!(
+        page.html.contains("read without performance"),
+        "{}",
+        page.html
+    );
 
     // A load given up on closes its tab: the browser hangs up on the request.
     let slow = lab.url("127.0.0.1", "/slow");

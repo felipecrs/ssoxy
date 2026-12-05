@@ -30,6 +30,25 @@
           { "select": "h2", "attr": "aria-label", "matches": "^(?:Anúncio patrocinado|Sponsored)" },
           { "select": "a[href*='/sspa/']", "attr": "href" }
         ]
+      },
+      // A product page says nothing in schema.org: read it by its ids.
+      "product": {
+        "paths": ["/dp", "/gp/product"],
+        "fields": {
+          "title": "#productTitle",
+          "url": { "select": "link[rel=canonical]", "attr": "href" },
+          // The hidden price text may be empty; the shown one is split into symbol, whole and cents.
+          "price": [".priceToPay .a-offscreen", ".priceToPay [aria-hidden=true]"],
+          "rating": { "select": "#acrPopover", "attr": "title" },
+          "reviews": { "select": "#acrCustomerReviewText", "attr": "aria-label" },
+          "availability": "#availability",
+          "seller": "#merchantInfoFeature_feature_div .offer-display-feature-text-message",
+          // "Visite a loja Elgin", or "Marca: Elgin".
+          "brand": { "select": "#bylineInfo", "matches": "^(?:Visite a loja |Marca: |Visit the |Brand: )(.+?)(?: Store)?$" },
+          "shipping": { "select": "#mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE", "words": true }
+        },
+        // Its scripts show the product summary's keyboard shortcut box above the product.
+        "drop": [".desktop-ingress", "#pqv-shortcut-desc"]
       }
     }
   ]
