@@ -2,6 +2,8 @@
 
 Status: proposed (2026-12-04). Which browser loads a page, the dedicated profile, `--devtools` and
 `login` are replaced by ADR 0025 (2026-12-05): two backends picked by the config, with no fallback.
+Its decision not to hide the automation is superseded by
+[ADR 0026](0026-own-browser-looks-regular.md) (2026-12-05).
 
 ## Context
 
@@ -74,6 +76,10 @@ place of the pipe.
 
 ssoxy-webtools, a binary of its own, loads every page in a real browser tab over the DevTools
 protocol and reads the rendered DOM.
+
+> **Superseded** by [ADR 0026](0026-own-browser-looks-regular.md): ssoxy's own browser now
+> drops `navigator.webdriver` and headless mode's marks. Captchas, rotation and the pace stay as
+> below.
 
 **ssoxy does not hide that its browser is automated.** No renamed user agent, no
 `navigator.webdriver` cleared, no stealth flags or fingerprint changes, no proxy or identity
@@ -384,8 +390,9 @@ make it do with the user's browser.
 
 ## Alternatives
 
-- **Hide the automation** (renamed user agent, `navigator.webdriver` off, a port in place of the
-  pipe). The measurement shows it gets Google and DuckDuckGo to answer the dedicated browser. It is
+- **Hide the automation** (renamed user agent, `navigator.webdriver` off). Superseded:
+  [ADR 0026](0026-own-browser-looks-regular.md) does it, keeping the pipe. The measurement shows
+  it gets Google and DuckDuckGo to answer the dedicated browser. It is
   also evading bot detection, which these sites use to decide who they serve; ssoxy acts for one
   person in their own browser, and says so when it is a robot.
 - **A stealth browser stack** (Camoufox, Botasaurus). The same evasion, packaged, plus a second
