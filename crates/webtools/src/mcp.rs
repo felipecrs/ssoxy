@@ -383,10 +383,6 @@ impl<B: Browse + 'static> Server<B> {
             attr.input_schema = Arc::new(lean(attr.input_schema.as_ref()));
             let output = attr.output_schema.take().map(|s| or_failure(&s));
             attr.output_schema = output.map(|s| Arc::new(lean(&s)));
-            attr.icons = TOOL_ICONS
-                .iter()
-                .find(|(name, _)| *name == attr.name)
-                .map(|(_, glyph)| vec![icon(&format!("{SVG_OPEN}{glyph}</svg>"))]);
         }
         let web = Arc::new(web);
         Server {
@@ -405,7 +401,9 @@ impl<B: Browse + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<Searched>()
+        output_schema = schema_for_output::<Searched>(),
+        // A magnifier.
+        icons = glyph(r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#)
     )]
     async fn search(
         &self,
@@ -430,7 +428,9 @@ impl<B: Browse + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<Fetched>()
+        output_schema = schema_for_output::<Fetched>(),
+        // A page.
+        icons = glyph(r#"<path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h8"/>"#)
     )]
     async fn fetch(
         &self,
@@ -452,7 +452,9 @@ impl<B: Browse + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<Shopped>()
+        output_schema = schema_for_output::<Shopped>(),
+        // A cart.
+        icons = glyph(r#"<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l3 12h11l2-8H6.5"/>"#)
     )]
     async fn search_products(
         &self,
@@ -480,7 +482,9 @@ impl<B: Browse + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<SiteSearched>()
+        output_schema = schema_for_output::<SiteSearched>(),
+        // A globe.
+        icons = glyph(r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>"#)
     )]
     async fn search_site(
         &self,
@@ -500,7 +504,9 @@ impl<B: Browse + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<Cashback>()
+        output_schema = schema_for_output::<Cashback>(),
+        // A coin.
+        icons = glyph(r#"<circle cx="12" cy="12" r="9"/><path d="M15 9h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9M12 6v2M12 16v2"/>"#)
     )]
     async fn cashback(
         &self,
@@ -547,35 +553,11 @@ fn icon(svg: &str) -> Icon {
         .with_sizes(vec!["any".into()])
 }
 
-/// Each tool's icon: a line glyph in the server icon's blue.
-const SVG_OPEN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"##;
-const TOOL_ICONS: [(&str, &str); 5] = [
-    // A magnifier.
-    (
-        "search",
-        r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#,
-    ),
-    // A page.
-    (
-        "fetch",
-        r#"<path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h8"/>"#,
-    ),
-    // A cart.
-    (
-        "search_products",
-        r#"<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l3 12h11l2-8H6.5"/>"#,
-    ),
-    // A globe.
-    (
-        "search_site",
-        r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>"#,
-    ),
-    // A coin.
-    (
-        "cashback",
-        r#"<circle cx="12" cy="12" r="9"/><path d="M15 9h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9M12 6v2M12 16v2"/>"#,
-    ),
-];
+/// A tool's icon: a line glyph of `paths` in the server icon's blue.
+fn glyph(paths: &str) -> Vec<Icon> {
+    let open = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"##;
+    vec![icon(&format!("{open}{paths}</svg>"))]
+}
 
 /// `schema`, a tool's answer, that also takes a failed call's: `{"error": Failure}` instead of
 /// the answer's own required fields.

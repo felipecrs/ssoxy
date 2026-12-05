@@ -27,35 +27,28 @@ pub struct Failure {
     pub user: Option<String>,
 }
 
-/// What kind of failure, to branch on.
+/// What kind of failure, to branch on: `captcha`, `sign_in` or `consent` (a page that needs the
+/// user), `rate_limited`, `http_status` (in `status`), `unfinished` (the page didn't finish
+/// loading), `not_allowed` (ssoxy won't load it), `browser_unreachable` (the user's browser),
+/// `wrong_tool` (`agent` names the call), `invalid_input` (`message` says which), `not_found`,
+/// `unsupported` (ssoxy can't read it) or `other`.
+// The variants carry no doc comments: schemars would list them as `oneOf` choices, whose
+// descriptions `mcp::lean` drops, and this doc says it all in one place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Code {
-    /// A captcha or bot check.
     Captcha,
-    /// A sign-in page.
     SignIn,
-    /// A cookie-consent page.
     Consent,
-    /// The site asked ssoxy to slow down.
     RateLimited,
-    /// An HTTP error status, in `status`.
     HttpStatus,
-    /// The page never showed what ssoxy reads there.
     Unfinished,
-    /// ssoxy won't load it, or isn't allowed to.
     NotAllowed,
-    /// The user's browser can't be reached.
     BrowserUnreachable,
-    /// Another tool answers this: `agent` names the call.
     WrongTool,
-    /// An argument is wrong: `message` says which.
     InvalidInput,
-    /// The site has nothing for it.
     NotFound,
-    /// ssoxy can't read it.
     Unsupported,
-    /// Anything else.
     Other,
 }
 
@@ -125,6 +118,14 @@ impl std::fmt::Display for Failure {
 }
 
 impl std::error::Error for Failure {}
+
+/// `text` with a capital first letter, as a sentence of its own: a `user` text, told to the user.
+pub(crate) fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
 
 /// How long to leave a site alone after it showed a captcha.
 pub const CAPTCHA_WAIT_S: u64 = 300;
