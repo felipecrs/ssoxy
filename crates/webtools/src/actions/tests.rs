@@ -63,7 +63,12 @@ fn site(id: &str) -> Site {
 
 /// The GOG entry as its site file holds it, for tests that break it.
 fn gog_entry() -> serde_json::Value {
-    let text = BUILT_IN.iter().find(|(n, _)| *n == "gog").unwrap().1;
+    entry("gog")
+}
+
+/// A built-in site's entry as its site file holds it.
+fn entry(id: &str) -> serde_json::Value {
+    let text = BUILT_IN.iter().find(|(n, _)| *n == id).unwrap().1;
     let file: Option<serde_json::Value> =
         jsonc_parser::parse_to_serde_value(text, &Default::default()).unwrap();
     file.unwrap()["sites"][0].clone()
@@ -126,7 +131,10 @@ fn params(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 #[test]
 fn every_builtin_recipe_is_valid() {
     let ids: Vec<String> = builtin().into_iter().map(|s| s.id).collect();
-    assert_eq!(ids, ["epic", "gog", "luna", "meliuz"]);
+    assert_eq!(
+        ids,
+        ["mercadolivre", "epic", "gog", "indiegala", "luna", "meliuz"]
+    );
 }
 
 /// A title from the site that tries to add a line of ssoxy's own to the user's confirmation,
@@ -163,7 +171,7 @@ fn a_page_title_stays_one_line() {
     };
     // Where item titles reach the user: ssoxy's own dialog and the host's form.
     let (_, dialog) = crate::actions::confirm::dialog(&plan);
-    let form = crate::actions::confirm::form(&plan);
+    let form = crate::actions::confirm::form(&plan, true);
     let in_form = form["properties"]["item_0"]["title"].as_str().unwrap();
     assert_eq!(in_form, title);
     assert!(dialog.contains(title.as_str()), "{dialog}");
@@ -171,6 +179,29 @@ fn a_page_title_stays_one_line() {
     for line in dialog.lines() {
         assert!(crate::browser::tests::shown_safely(line), "{line:?}");
         assert!(!line.starts_with("ssoxy:"), "{dialog}");
+    }
+
+    // Two items: the multi-select's options carry the same one-line title, and the form's
+    // message lists them too, for a host that can't draw the field.
+    let mut plan = plan;
+    let mut other = plan.items[0].clone();
+    other.id.push('2');
+    plan.items.push(other);
+    let form = crate::actions::confirm::form(&plan, true);
+    let options = &form["properties"]["items"]["items"]["anyOf"];
+    for o in options.as_array().unwrap() {
+        let shown = o["title"].as_str().unwrap();
+        assert!(shown.starts_with(&format!("{title} (until ")), "{shown}");
+    }
+    let message = crate::actions::confirm::message(&plan);
+    assert_eq!(
+        message.matches(&format!("• {title}")).count(),
+        2,
+        "{message}"
+    );
+    for line in message.lines() {
+        assert!(crate::browser::tests::shown_safely(line), "{line:?}");
+        assert!(!line.starts_with("ssoxy:"), "{message}");
     }
 }
 
@@ -199,6 +230,47 @@ fn card_fields_off_the_origins_stop_as_a_payment() {
         ..snap("https://accounts.example/login", "<form></form>")
     };
     assert_eq!(guard::check(&epic, &frame), Some(Halt::SignIn));
+}
+
+/// A `distinct` list's numbers: never an id another row has, and on the title past its cut.
+#[test]
+fn a_repeats_number_is_its_own() {
+    let shop = parse(
+        "shop",
+        r##"{"name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+            "list": {"page": {"url": "https://shop.test/", "each": "li",
+                "fields": {"id": "b", "title": "b"}, "distinct": true}},
+            "steps": [{"goto": "https://shop.test/"}, {"expect": {"shown": "p"}}]}}}"##,
+    )
+    .unwrap();
+    let a = &shop.actions["claim"];
+    // "X", "X", then a row whose own id is "X #2": the repeat takes "#3", and all three list.
+    let got = listed(
+        a,
+        "https://shop.test/",
+        "<li><b>X</b><li><b>X</b><li><b>X #2</b>",
+    );
+    let ids: Vec<&str> = got.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["X", "X #3", "X #2"]);
+    let List::Page(page) = a.list.as_ref().unwrap() else {
+        panic!("a page list")
+    };
+    let doc = dom_query::Document::from("<li><b>X</b><li><b>X</b><li><b>X #2</b>");
+    let url = "https://shop.test/".parse().unwrap();
+    let at = |id| list::row(page, &doc, &url, id).map(|(r, _)| r.index);
+    assert_eq!((at("X #3"), at("X #2")), (Some(1), Some(2)));
+
+    // A title longer than the cut keeps its number.
+    let long = "t".repeat(300);
+    let html = format!("<li><b>{long}</b><li><b>{long}</b>");
+    let got = listed(a, "https://shop.test/", &html);
+    assert!(
+        got.items[1].title.ends_with("… #2"),
+        "{}",
+        got.items[1].title
+    );
+    assert_ne!(got.items[0].title, got.items[1].title);
 }
 
 /// A list that goes on and on reads as at most [`list::MAX_ITEMS`] items.
@@ -235,6 +307,29 @@ fn a_list_read_has_a_cap() {
         .collect();
     let got = listed(&shop.actions["claim"], "https://shop.test/", &html);
     assert_eq!(got.items.len(), list::MAX_ITEMS);
+
+    // Items done already don't count toward it: open ones past the 50th done still list.
+    let done = parse(
+        "shop",
+        r##"{"name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+            "list": {"page": {"url": "https://shop.test/", "each": "li",
+                "fields": {"id": {"css": "a", "attr": "href"}, "title": "a"},
+                "states": {"done": ".owned"}}},
+            "steps": [{"goto": "{url}"}, {"expect": {"shown": "p"}}]}}}"##,
+    )
+    .unwrap();
+    let html: String = (0..120)
+        .map(|n| match n < 80 {
+            true => {
+                format!("<li class=owned><a href='/g/{n}'>Game {n}</a><b class=owned></b></li>")
+            }
+            false => format!("<li><a href='/g/{n}'>Game {n}</a></li>"),
+        })
+        .collect();
+    let got = listed(&done.actions["claim"], "https://shop.test/", &html);
+    let open = got.items.iter().filter(|i| i.state == OPEN).count();
+    assert_eq!((open, got.items.len()), (40, 40 + list::MAX_ITEMS));
 
     // Two links that differ only past the cut: both stay, though they show alike.
     let long = "g".repeat(600);
@@ -470,7 +565,7 @@ fn only_a_shown_captcha_is_a_challenge() {
     let shown = seen(hc, &[frame]);
     assert_eq!(guard::check(&epic, &shown), Some(Halt::Challenge));
     // The log says what matched, and where.
-    let cause = guard::cause(&epic, &shown).unwrap();
+    let cause = guard::cause(&epic, &shown, &Halt::Challenge).unwrap();
     assert_eq!(cause, format!("{frame} on {STORE}"));
 
     let invisible = r#"<iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=invisible"></iframe>
@@ -485,7 +580,7 @@ fn only_a_shown_captcha_is_a_challenge() {
     ] {
         let page = snap(STORE, shows);
         assert_eq!(guard::check(&epic, &page), Some(Halt::Challenge), "{shows}");
-        let cause = guard::cause(&epic, &page).unwrap();
+        let cause = guard::cause(&epic, &page, &Halt::Challenge).unwrap();
         assert!(
             cause.starts_with("iframe www.google.com/recaptcha/") || cause.contains("hcaptcha"),
             "{cause}"
@@ -495,7 +590,7 @@ fn only_a_shown_captcha_is_a_challenge() {
     // A sign-in says which path or mark: the store's accounts host, or its own signed-out mark.
     let login = snap("https://www.epicgames.com/id/login?redirect=x", "");
     assert_eq!(
-        guard::cause(&epic, &login).unwrap(),
+        guard::cause(&epic, &login, &Halt::SignIn).unwrap(),
         "sign-in path `/login` at https://www.epicgames.com/id/login"
     );
     let out = snap(
@@ -504,7 +599,7 @@ fn only_a_shown_captcha_is_a_challenge() {
     );
     assert_eq!(guard::check(&epic, &out), Some(Halt::SignIn));
     assert_eq!(
-        guard::cause(&epic, &out).unwrap(),
+        guard::cause(&epic, &out, &Halt::SignIn).unwrap(),
         format!("the `signed_out` mark `egs-navigation[isloggedin=false]` on {STORE}")
     );
 }
@@ -669,7 +764,18 @@ impl FakeTab {
         }
         let doc = dom_query::Document::from(page.html.as_str());
         let want = at.target.text.as_deref().map(str::to_lowercase);
-        let found: Vec<_> = doc
+        let mut root = doc.select("html");
+        if let Some((each, r)) = &at.row {
+            let rows = doc.select(each);
+            if rows.length() != r.count {
+                bail!("the list's rows changed before the click");
+            }
+            root = dom_query::Selection::from(rows.nodes()[r.index]);
+            if list::squash(&root.text()) != r.text {
+                bail!("the list's rows changed before the click");
+            }
+        }
+        let found: Vec<_> = root
             .select(&at.target.css)
             .nodes()
             .iter()
@@ -890,6 +996,20 @@ async fn a_claimed_gog_game_is_done() {
     assert!(tab.clicks.is_empty());
 }
 
+/// A `signed_out` mark stops a run as soon as it shows; a missing `signed_in` mark only once
+/// the page has had its time, since a page's script may draw it after the load.
+#[test]
+fn a_missing_signed_in_mark_counts_once_the_page_settled() {
+    let a = wheel();
+    let bare = snap(IG_SHOWCASE, "<html><body>Showcase</body></html>");
+    assert_eq!(guard::check(&a, &bare), None);
+    assert_eq!(guard::settled(&a, &bare), Some(Halt::SignIn));
+    let drawn = snap(IG_SHOWCASE, &ig_page(false, false));
+    assert_eq!(guard::settled(&a, &drawn), None);
+    let gog = snap(GOG_HOME, &fixture("gog-home.html"));
+    assert_eq!(guard::check(&claim("gog"), &gog), Some(Halt::SignIn));
+}
+
 #[tokio::test(start_paused = true)]
 async fn signed_out_hands_over_without_a_click() {
     let mut tab = FakeTab::new(&[(GOG_HOME, fixture("gog-home.html"))], |p| p.to_owned());
@@ -921,6 +1041,385 @@ async fn a_button_that_does_nothing_fails_after_the_wait() {
     let out = run_gog(&mut tab).await;
     assert!(matches!(out, Outcome::Failed { why } if why.contains("to go away")));
     assert_eq!(tab.clicks.len(), 1);
+}
+
+const ML_CUPONS: &str = "https://www.mercadolivre.com.br/cupons";
+const ML_APPLY: &str = "button[aria-label^='Aplicar cupom']";
+
+fn coupons() -> Action {
+    action("mercadolivre", "activate_coupons")
+}
+
+/// The owner's signed-in coupons page on 2026-12-04, cut to four cards: one to activate, one
+/// active, and two titled alike, for different products.
+fn ml_page() -> String {
+    fixture("mercadolivre-cupons.html")
+}
+
+/// The coupon whose title starts with `title` (its own and what it applies to).
+fn ml_item(title: &str) -> Item {
+    let got = listed(&coupons(), ML_CUPONS, &ml_page());
+    let title = format!("{title} · ");
+    got.items
+        .into_iter()
+        .find(|i| i.title.starts_with(&title))
+        .unwrap()
+}
+
+/// The page once the card of the coupon `item` (its title, " · ", what it applies to) is active,
+/// as an active card shows on it.
+fn ml_activated(page: &str, item: &str) -> String {
+    let (title, scope) = item.split_once(" · ").unwrap();
+    let cards: Vec<usize> = page
+        .match_indices("<div class=\"coupon-card")
+        .map(|(i, _)| i)
+        .collect();
+    let (start, end) = (0..cards.len())
+        .map(|n| (cards[n], cards.get(n + 1).copied().unwrap_or(page.len())))
+        .find(|(s, e)| {
+            let c = &page[*s..*e];
+            c.contains(&format!("title=\"{title}\"")) && c.contains(&format!(">{scope}<"))
+        })
+        .unwrap();
+    let card = page[start..end]
+        .replace(
+            &format!(">Cupom {title}<"),
+            &format!(">Cupom ativado de {title}<"),
+        )
+        .replace(
+            "aria-label=\"Aplicar cupom",
+            "aria-label=\"Conferir produtos do cupom",
+        )
+        .replace(">Aplicar<", ">Conferir<");
+    format!("{}{card}{}", &page[..start], &page[end..])
+}
+
+async fn run_ml(tab: &mut FakeTab, item: &Item) -> Outcome {
+    let (a, p) = (coupons(), no_params());
+    run::run(&job("Mercado Livre", &a, &p, true), item, tab, &log_ok).await
+}
+
+#[test]
+fn mercadolivre_lists_its_coupons_once_each() {
+    let got = listed(&coupons(), ML_CUPONS, &ml_page());
+    assert_eq!(got.signed_in, Some(true));
+    let seen: Vec<(&str, &str)> = got
+        .items
+        .iter()
+        .map(|i| (i.title.as_str(), i.state.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · \
+                 Limite de R$ 50",
+                "open"
+            ),
+            (
+                "5% OFF Seguidor · Em produtos de Loja Exemplo · Compra mínima R$ 40 · Limite de \
+                 R$ 2",
+                "done"
+            ),
+            (
+                "8% OFF INTERNACIONAL · Em produtos internacionais · Compra mínima R$ 200 · \
+                 Limite de R$ 50",
+                "open"
+            ),
+            (
+                "8% OFF INTERNACIONAL · Em eletrônicos internacionais · Compra mínima R$ 200 · \
+                 Limite de R$ 50",
+                "open"
+            ),
+        ]
+    );
+    // The id is what the list reads, and what a run finds the card by again: the title and
+    // every subtitle line.
+    assert_eq!(
+        got.items[0].id,
+        "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · Limite \
+         de R$ 50"
+    );
+    assert!(got.items.iter().all(|i| i.id.starts_with(&i.title)));
+    let out = ml_page().replace("nav-header-user-myml", "nav-header-guest");
+    assert_eq!(listed(&coupons(), ML_CUPONS, &out).signed_in, Some(false));
+}
+
+/// Three cards on the page have an "Aplicar" button: the click finds the one in the item's own
+/// card, and the coupon is active once the page, loaded again, says so in that card.
+#[tokio::test(start_paused = true)]
+async fn a_coupon_is_activated_in_its_own_card() {
+    let title = "10% OFF Itens de construção · Em produtos selecionados";
+    let mut tab = FakeTab::new(&[(ML_CUPONS, ml_page())], |p| {
+        ml_activated(p, "10% OFF Itens de construção · Em produtos selecionados")
+    });
+    let out = run_ml(&mut tab, &ml_item(title)).await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            detail: "done".into()
+        }
+    );
+    assert_eq!(tab.clicks, [ML_APPLY]);
+    let after = &tab.pages[ML_CUPONS];
+    assert_eq!(
+        after.matches(">Aplicar<").count(),
+        2,
+        "the other cards are as they were"
+    );
+    // Run again: active, so nothing is clicked.
+    let out = run_ml(&mut tab, &ml_item(title)).await;
+    assert!(matches!(out, Outcome::Done { detail } if detail.contains("already")));
+    assert_eq!(tab.clicks.len(), 1);
+}
+
+/// Two coupons titled alike, for different products, are two items, each activated in its own
+/// card: the second one too.
+#[tokio::test(start_paused = true)]
+async fn coupons_titled_alike_are_each_activated_in_their_own_card() {
+    let second = "8% OFF INTERNACIONAL · Em eletrônicos internacionais";
+    let mut tab = FakeTab::new(&[(ML_CUPONS, ml_page())], |p| {
+        ml_activated(p, "8% OFF INTERNACIONAL · Em eletrônicos internacionais")
+    });
+    let out = run_ml(&mut tab, &ml_item(second)).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    let after = &tab.pages[ML_CUPONS];
+    assert!(!after.contains("Aplicar cupom 8 por cento OFF INTERNACIONAL Em eletrônicos"));
+    assert!(after.contains("Aplicar cupom 8 por cento OFF INTERNACIONAL Em produtos"));
+}
+
+/// An active coupon's card offers "Conferir" (its products): never clicked.
+#[tokio::test(start_paused = true)]
+async fn an_active_coupon_is_done_without_a_click() {
+    let mut tab = FakeTab::new(&[(ML_CUPONS, ml_page())], |p| p.to_owned());
+    let out = run_ml(
+        &mut tab,
+        &ml_item("5% OFF Seguidor · Em produtos de Loja Exemplo"),
+    )
+    .await;
+    assert!(
+        matches!(&out, Outcome::Done { detail } if detail.contains("already")),
+        "{out:?}"
+    );
+    assert!(tab.clicks.is_empty());
+}
+
+/// Signed out, a card that reads "ativado" proves nothing: the run asks to sign in, not "done".
+#[tokio::test(start_paused = true)]
+async fn a_signed_out_page_never_reports_a_coupon_done() {
+    let page = ml_page().replace("nav-header-user-myml", "nav-header-guest");
+    let mut tab = FakeTab::new(&[(ML_CUPONS, page)], |p| p.to_owned());
+    let item = ml_item("5% OFF Seguidor · Em produtos de Loja Exemplo");
+    let out = run_ml(&mut tab, &item).await;
+    assert!(
+        matches!(&out, Outcome::NeedsYou { why, .. } if why.contains("sign in")),
+        "{out:?}"
+    );
+    assert!(tab.clicks.is_empty());
+}
+
+/// A coupon no longer on the page: nothing else is clicked in its place.
+#[tokio::test(start_paused = true)]
+async fn a_coupon_gone_from_the_page_is_not_clicked() {
+    let item = ml_item("10% OFF Itens de construção · Em produtos selecionados");
+    let page = ml_page().replace("10% OFF Itens de construção", "12% OFF Outra coisa");
+    let mut tab = FakeTab::new(&[(ML_CUPONS, page)], |p| p.to_owned());
+    let out = run_ml(&mut tab, &item).await;
+    assert!(
+        matches!(&out, Outcome::Failed { why } if why.contains("never showed")),
+        "{out:?}"
+    );
+    assert!(tab.clicks.is_empty());
+}
+
+/// Two cards that differ only in their limit are two coupons the user tells apart by their
+/// titles, with no "#2" on either.
+#[test]
+fn coupons_that_differ_in_their_limit_read_apart() {
+    let page = ml_page();
+    let start = page.find("<div class=\"coupon-card").unwrap();
+    let end = start + 1 + page[start + 1..].find("<div class=\"coupon-card").unwrap();
+    let card = &page[start..end];
+    let other = card.replacen(
+        "data-andes-money-amount-fraction=\"true\">50<",
+        "data-andes-money-amount-fraction=\"true\">100<",
+        1,
+    );
+    assert_ne!(other, card);
+    let page = format!("{}{other}{}", &page[..end], &page[end..]);
+    let got = listed(&coupons(), ML_CUPONS, &page);
+    let titles: Vec<&str> = got.items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(
+        titles[..2],
+        [
+            "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · \
+             Limite de R$ 50",
+            "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · \
+             Limite de R$ 100"
+        ]
+    );
+}
+
+/// Two cards alike in every line are still two coupons: listed as two, the second as "#2", and
+/// each activated in its own card.
+#[tokio::test(start_paused = true)]
+async fn coupons_alike_in_every_line_are_two() {
+    let page = ml_page();
+    let start = page.find("<div class=\"coupon-card").unwrap();
+    let end = start + 1 + page[start + 1..].find("<div class=\"coupon-card").unwrap();
+    let twin = format!("{}{}{}", &page[..end], &page[start..end], &page[end..]);
+    let got = listed(&coupons(), ML_CUPONS, &twin);
+    let titles: Vec<&str> = got.items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(
+        titles[..2],
+        [
+            "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · \
+             Limite de R$ 50",
+            "10% OFF Itens de construção · Em produtos selecionados · Compra mínima R$ 200 · \
+             Limite de R$ 50 #2"
+        ]
+    );
+    assert_ne!(got.items[0].id, got.items[1].id);
+
+    // The second is activated in the second card; the first card still offers "Aplicar".
+    let mut tab = FakeTab::new(&[(ML_CUPONS, twin)], |p| {
+        let second = 1 + p[1..].find("Cupom 10% OFF Itens").unwrap();
+        let second = second + 1 + p[second + 1..].find("Cupom 10% OFF Itens").unwrap();
+        let (head, tail) = p.split_at(second);
+        let tail = tail
+            .replacen("Cupom 10% OFF", "Cupom ativado de 10% OFF", 1)
+            .replacen(">Aplicar<", ">Conferir<", 1)
+            .replacen(
+                "aria-label=\"Aplicar cupom",
+                "aria-label=\"Conferir produtos do cupom",
+                1,
+            );
+        format!("{head}{tail}")
+    });
+    let out = run_ml(&mut tab, &got.items[1]).await;
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert_eq!(tab.clicks.len(), 1);
+    let after = &tab.pages[ML_CUPONS];
+    assert_eq!(after.matches("Cupom ativado de 10% OFF").count(), 1);
+    let first = after.find("Cupom 10% OFF Itens").unwrap();
+    assert!(first < after.find("Cupom ativado de 10% OFF").unwrap());
+}
+
+const IG_SHOWCASE: &str = "https://www.indiegala.com/showcase";
+const IG_SPIN: &str = ".popup-time-prize:not(.display-none-important) .fortune-wheel-outer button";
+
+fn wheel() -> Action {
+    action("indiegala", "spin_wheel")
+}
+
+/// IndieGala's page once its script has the user's data, as the owner's signed-in page and
+/// IndieGala's public scripts showed on 2026-12-04: the menu's wheel entry, and, while a spin is
+/// due, the wheel's popup (open, unless `open` is false: it was closed unspun today). The
+/// popup's inner markup is synthetic, from the selectors the scripts use.
+fn ig_page(due: bool, open: bool) -> String {
+    let entry = match due {
+        true => {
+            r##"<a href="#"><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune ready!</a><span class="display-none"><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune</span>"##
+        }
+        false => r#"<span><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune</span>"#,
+    };
+    let popup = match (due, open) {
+        (false, _) => "",
+        (true, true) => r#"<div class="popup-time-prize">"#,
+        (true, false) => r#"<div class="popup-time-prize display-none-important">"#,
+    };
+    let wheel = match due {
+        true => {
+            r#"<div class="fortune-wheel-cont"><div class="fortune-wheel-outer"><ul class="fortune-wheel"><li><span>50<br><span>GalaSilver</span></span></li><li><span>10%<br><span>coupon</span></span></li></ul><button>Spin</button></div><div class="fortune-wheel-results display-none opacity-0"><h4><span>You won</span><span></span></h4><p></p><button>Close</button></div><button class="fortune-wheel-dismiss">Not now</button></div></div>"#
+        }
+        false => "",
+    };
+    format!(
+        r#"<html><body><div class="right header-top-user"><ul><li><a class="logout bg-gradient-red" href="/library">My library</a></li><li class="menu-fortune-wheel">{entry}</li><li><a class="logout bg-gradient-grey" href="/logout">Logout</a></li></ul></div>
+        <div class="main-container-fixed-bg">Showcase</div>{popup}{wheel}</body></html>"#
+    )
+}
+
+/// What IndieGala's script does once the wheel stops: the prize shows and the link goes.
+fn ig_spun(page: &str) -> String {
+    page.replace(
+        r##"<a href="#"><i class="fa fa-gift" aria-hidden="true"></i>Wheel of Fortune ready!</a><span class="display-none">"##,
+        "<span>",
+    )
+    .replace(
+        r#"<div class="fortune-wheel-results display-none opacity-0"><h4><span>You won</span><span></span>"#,
+        r#"<div class="fortune-wheel-results"><h4><span>You won</span><span>50 GalaSilver</span>"#,
+    )
+}
+
+async fn run_wheel(tab: &mut FakeTab) -> Outcome {
+    let (a, p) = (wheel(), no_params());
+    let item = listed(&a, IG_SHOWCASE, &ig_page(true, true))
+        .items
+        .remove(0);
+    run::run(&job("IndieGala", &a, &p, true), &item, tab, &log_ok).await
+}
+
+#[test]
+fn indiegala_lists_its_wheel_while_a_spin_is_due() {
+    let due = listed(&wheel(), IG_SHOWCASE, &ig_page(true, true));
+    assert_eq!(due.items.len(), 1);
+    assert_eq!(
+        (due.items[0].title.as_str(), due.items[0].state.as_str()),
+        ("Wheel of Fortune", "open")
+    );
+    let spun = listed(&wheel(), IG_SHOWCASE, &ig_page(false, false));
+    assert_eq!(spun.items[0].state, "done");
+    assert_eq!(spun.items[0].id, due.items[0].id);
+}
+
+/// One click on the open wheel's own button; the menu, loaded again, has no spin left.
+#[tokio::test(start_paused = true)]
+async fn indiegala_spins_its_wheel_once() {
+    let mut tab = FakeTab::new(&[(IG_SHOWCASE, ig_page(true, true))], ig_spun);
+    let out = run_wheel(&mut tab).await;
+    assert_eq!(
+        out,
+        Outcome::Done {
+            detail: "done".into()
+        }
+    );
+    assert_eq!(tab.clicks, [IG_SPIN]);
+    let out = run_wheel(&mut tab).await;
+    assert!(matches!(out, Outcome::Done { detail } if detail.contains("already")));
+    assert_eq!(tab.clicks.len(), 1);
+}
+
+/// The log names what caused the halt it reports, never another stop on the same page: a
+/// captcha the browser found isn't blamed on a missing `signed_in` mark.
+#[test]
+fn the_log_blames_the_halt_it_reports() {
+    let page = snap(IG_SHOWCASE, "<a href='/login'>Login</a>");
+    assert_eq!(guard::cause(&wheel(), &page, &Halt::Challenge), None);
+    let why = guard::cause(&wheel(), &page, &Halt::SignIn).unwrap();
+    assert!(why.starts_with("no `signed_in` mark"), "{why}");
+}
+
+/// Signed out, IndieGala's page keeps its "Login" menu, the same page a signed-in user gets
+/// before its script runs: the run says to sign in once its wait runs out, and clicks nothing.
+#[tokio::test(start_paused = true)]
+async fn a_signed_out_wheel_asks_to_sign_in_after_the_wait() {
+    let out = r#"<html><body><li class="main-menu-link" id="main-menu-user"><div class="not-logged"><a href="/login"><span>LOGIN</span></a></div></li></body></html>"#;
+    let mut tab = FakeTab::new(&[(IG_SHOWCASE, out.to_owned())], ig_spun);
+    match run_wheel(&mut tab).await {
+        Outcome::NeedsYou { why, .. } => assert!(why.contains("sign in"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(tab.clicks.is_empty());
+}
+
+/// A wheel closed unspun today stays closed: the run waits for it and clicks nothing.
+#[tokio::test(start_paused = true)]
+async fn a_closed_wheel_is_not_clicked() {
+    let mut tab = FakeTab::new(&[(IG_SHOWCASE, ig_page(true, false))], ig_spun);
+    let out = run_wheel(&mut tab).await;
+    assert!(matches!(out, Outcome::Failed { .. }), "{out:?}");
+    assert!(tab.clicks.is_empty());
 }
 
 const EPIC_PAGE: &str = "https://store.epicgames.com/p/strange-antiquities-e37660?lang=en-US";
@@ -1424,6 +1923,46 @@ fn recipes_cant_leave_their_origins_or_run_script() {
     assert!(parse("shop", &away_first.to_string()).is_err());
 }
 
+/// `in_item` looks in the item's row of the list page: only a step has an item, and only a list
+/// read from a page has rows.
+#[test]
+fn in_item_is_for_steps_on_a_page_list() {
+    let base = gog_entry();
+    let at = "/actions/claim_free_games";
+    let mut step = base.clone();
+    step.pointer_mut(&format!("{at}/steps/3/click")).unwrap()["in_item"] = true.into();
+    assert!(parse("gog", &step.to_string()).is_ok());
+
+    let mut mark = base.clone();
+    *mark.pointer_mut(&format!("{at}/signed_out")).unwrap() =
+        serde_json::json!({ "css": ".menu-v3__user-header-title", "in_item": true });
+    let err = parse("gog", &mark.to_string()).err().unwrap();
+    assert!(
+        format!("{err:#}").contains("steps' targets only"),
+        "{err:#}"
+    );
+
+    let mut state = base.clone();
+    *state
+        .pointer_mut(&format!("{at}/list/page/states/done"))
+        .unwrap() =
+        serde_json::json!({ "css": "[selenium-id=giveawayHeaderSuccess]", "in_item": true });
+    assert!(parse("gog", &state.to_string()).is_err());
+
+    let mut no_list = step.clone();
+    no_list
+        .pointer_mut(at)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("list");
+    let err = parse("gog", &no_list.to_string()).err().unwrap();
+    assert!(
+        format!("{err:#}").contains("needs a list read from a page"),
+        "{err:#}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn clicks_on_one_site_keep_the_recipes_pace() {
     let paced = Arc::default();
@@ -1558,6 +2097,12 @@ async fn a_cancelled_run_stops_where_it_is() {
 fn what_the_agent_reads_stays_small() {
     let pages = [
         ("gog", "claim_free_games", GOG_HOME, "gog-home.html"),
+        (
+            "mercadolivre",
+            "activate_coupons",
+            ML_CUPONS,
+            "mercadolivre-cupons.html",
+        ),
         (
             "luna",
             "claim_free_games",

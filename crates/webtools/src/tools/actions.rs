@@ -375,7 +375,7 @@ impl<B: Acts> Web<B> {
         }
         let page = tab.read().await.map_err(Unanswered::said)?;
         let name = &site.name;
-        let what = match guard::check(recipe, &page) {
+        let what = match guard::settled(recipe, &page) {
             Some(Halt::Challenge) => format!("{name} shows a captcha or bot check"),
             Some(Halt::SignIn) => format!("{name} wants you to sign in"),
             Some(Halt::Wall(why)) => format!("{name} needs you: {why}"),
@@ -392,7 +392,7 @@ impl<B: Acts> Web<B> {
             .await
             .ok_or_else(Unanswered::untold)?;
         let still = |p: &Snapshot| {
-            let halt = guard::check(recipe, p);
+            let halt = guard::settled(recipe, p);
             matches!(halt, Some(Halt::Challenge | Halt::SignIn | Halt::Wall(_)))
         };
         // Looks at the tab without reloading it: its address and the catalog's markers each
@@ -1074,8 +1074,10 @@ pub(crate) mod tests {
         assert_eq!(
             ids,
             [
+                "mercadolivre/activate_coupons",
                 "epic/claim_free_games",
                 "gog/claim_free_games",
+                "indiegala/spin_wheel",
                 "luna/claim_free_games",
                 "meliuz/activate_cashback"
             ]

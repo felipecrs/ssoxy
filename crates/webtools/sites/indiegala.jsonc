@@ -1,0 +1,76 @@
+// A site definition for `ssoxy web`: docs/webtools.md#add-a-site has the format.
+{
+  "sites": [
+    {
+      "id": "indiegala",
+      "name": "IndieGala",
+      "actions": {
+        "spin_wheel": {
+          "title": "Spin IndieGala's daily Wheel of Fortune",
+          "effect": "Spins the wheel once, which IndieGala allows once a day for free. IndieGala picks the prize (such as GalaSilver or a coupon) and adds it to your account.",
+          "origins": [
+            "https://www.indiegala.com"
+          ],
+          // Every visitor gets the same page, with a "Login" menu; for a user signed in, its
+          // script then swaps that for the account menu, Logout link and all. So the run judges
+          // sign-in once the page has had time to draw it.
+          "signed_in": "a[href='/logout']",
+          // The account menu is filled in by a script once the page has the user's data. While
+          // a spin is due, its wheel entry is a "Wheel of Fortune ready!" link next to a hidden
+          // span; otherwise, and once spun, the span alone.
+          "list": {
+            "page": {
+              "url": "https://www.indiegala.com/showcase",
+              "ready": ".menu-fortune-wheel",
+              "each": ".menu-fortune-wheel",
+              "fields": {
+                "id": "span",
+                "title": "span"
+              },
+              "states": {
+                "done": "span:not(.display-none)"
+              }
+            }
+          },
+          "steps": [
+            {
+              "goto": "https://www.indiegala.com/showcase"
+            },
+            {
+              "wait": ".menu-fortune-wheel"
+            },
+            {
+              "stop_if": {
+                "css": ".menu-fortune-wheel > span:not(.display-none)",
+                "outcome": "done",
+                "why": "already spun today"
+              }
+            },
+            // A spin that is due opens the wheel by itself a second after the page loads,
+            // unless it was closed unspun today.
+            {
+              "wait": ".popup-time-prize:not(.display-none-important) .fortune-wheel-outer button"
+            },
+            {
+              "click": ".popup-time-prize:not(.display-none-important) .fortune-wheel-outer button"
+            },
+            // The wheel turns for about 6 seconds, then shows the prize and takes the link away.
+            {
+              "expect": {
+                "shown": ".menu-fortune-wheel > span:not(.display-none)"
+              }
+            },
+            {
+              "goto": "https://www.indiegala.com/showcase"
+            },
+            {
+              "expect": {
+                "shown": ".menu-fortune-wheel > span:not(.display-none)"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
