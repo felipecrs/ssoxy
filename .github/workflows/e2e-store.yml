@@ -44,6 +44,8 @@ jobs:
       # Chrome and Edge are preinstalled on all three runners, and Chromium on Ubuntu.
       - name: Install Brave
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           case "$RUNNER_OS" in
             Linux)
@@ -58,7 +60,32 @@ jobs:
               sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
               ;;
             macOS) brew install --cask brave-browser ;;
-            Windows) choco install brave -y --no-progress ;;
+            Windows)
+              # Brave's own installer from its latest GitHub release, the one Chocolatey's package
+              # runs, without Chocolatey's feed: on 2026-12-05 it answered 503 and choco still
+              # exited 0 without installing anything. Checked against the release's sha256 and
+              # Brave's code signature before it runs.
+              dir="$RUNNER_TEMP/brave"
+              setup=BraveBrowserStandaloneSilentSetup.exe
+              release=$(gh release view -R brave/brave-browser --json tagName,name --jq '"\(.tagName) \(.name)"')
+              case "$release" in
+                *" Release v"*) ;;
+                *) echo "::error::Brave's latest GitHub release is not a stable one: $release"; exit 1 ;;
+              esac
+              gh release download "${release%% *}" -R brave/brave-browser -p "$setup" -p "$setup.sha256" -D "$dir"
+              [ "$(cut -d' ' -f1 "$dir/$setup.sha256")" = "$(sha256sum < "$dir/$setup" | cut -d' ' -f1)" ] ||
+                { echo "::error::$setup doesn't match its sha256"; exit 1; }
+              SETUP=$(cygpath -w "$dir/$setup") pwsh -NoProfile -Command '
+                $s = Get-AuthenticodeSignature $env:SETUP
+                $by = $s.SignerCertificate.GetNameInfo("SimpleName", $false)
+                if ($s.Status -ne "Valid" -or $by -ne "Brave Software, Inc.") {
+                  Write-Error "the installer is not signed by Brave: $($s.Status), $by"; exit 1
+                }'
+              "$dir/$setup"
+              # It installs for the user, in one of the places ssoxy looks for Brave.
+              exe="$(cygpath -u "$LOCALAPPDATA")/BraveSoftware/Brave-Browser/Application/brave.exe"
+              [ -f "$exe" ] || { echo "::error::Brave's installer finished, but $exe isn't there"; exit 1; }
+              ;;
           esac
       - name: Add and remove the stand-in
         env:
