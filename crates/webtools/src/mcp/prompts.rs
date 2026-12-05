@@ -51,10 +51,12 @@ impl<B: Browse + 'static> Server<B> {
              \"full\"`{args}.\n\
              2. Leave out results that are another product (an accessory, another model or \
              size) and repeated listings.\n\
-             3. Call `fetch` on the cheapest offer left at each store, and use the price its \
-             page shows: a results page can be out of date. Leave out an offer whose page \
-             shows another product or no stock. Skip this for Google Shopping offers: their \
-             link opens Google's own page, so keep their price.\n\
+             3. Call `fetch` on the cheapest offer left at each store, to check it still \
+             stands: leave out an offer whose page shows another product or no stock. A \
+             results page can be out of date, so take the price its page shows, unless that \
+             is the result's `list_price` (the card price; a product page may show only that): \
+             then keep the result's `price`, which a buyer pays by PIX. Skip this for Google \
+             Shopping offers: their link opens Google's own page, so keep their price.\n\
              4. Call `cashback` for the stores of the three cheapest offers left, with each \
              store's id as `store`, or for a Google Shopping offer, its `seller`.\n\
              5. Answer with a table, cheapest first: store, product, price, shipping, seller, \
@@ -180,6 +182,11 @@ mod tests {
         assert!(text.contains("`cashback`"), "{text}");
         assert!(
             text.contains("Call `fetch` on the cheapest offer"),
+            "{text}"
+        );
+        // A product page that shows only the card price doesn't undo the PIX price.
+        assert!(
+            text.contains("unless that is the result's `list_price`"),
             "{text}"
         );
         assert!(
