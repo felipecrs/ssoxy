@@ -460,6 +460,8 @@ pub struct StoreAnswer {
     pub store: String,
     /// The results page searched.
     pub url: String,
+    /// How many of its products match the query: none when it found nothing and shows
+    /// `related` products instead.
     pub found: usize,
     /// The store's results page listed more than `per_store`: these are its first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1640,6 +1642,8 @@ impl<B: Browse> Web<B> {
                     // `total` counts past the ITEMS_MAX kept, so a cap at it shows too.
                     Ok((mut found, total)) => {
                         let truncated = total > per_store;
+                        // A store's matches before the other products it shows, kept in order.
+                        found.sort_by_key(|p| p.related);
                         found.truncate(per_store);
                         (found, truncated, None)
                     }
@@ -1648,7 +1652,7 @@ impl<B: Browse> Web<B> {
                 stores.push(StoreAnswer {
                     store: s.id.clone(),
                     url: url.into(),
-                    found: found.len(),
+                    found: found.iter().filter(|p| !p.related).count(),
                     truncated,
                     pages_read: u32::from(error.is_none()),
                     error,
@@ -2034,6 +2038,9 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         if let Some(s) = &p.seller {
             facts.push(format!("seller {}", net(s)));
         }
+        if let Some(b) = &p.brand {
+            facts.push(format!("brand {}", net(b)));
+        }
         if let Some(r) = p.rating {
             let n = p
                 .reviews
@@ -2048,6 +2055,9 @@ fn products_markdown(products: &[Product], from: usize) -> String {
         facts.extend(p.installments.as_deref().map(net));
         if p.sponsored {
             facts.push("sponsored".into());
+        }
+        if p.related {
+            facts.push("related, not a match".into());
         }
         out += &format!(": {}\n", facts.join(" · "));
     }
@@ -2824,6 +2834,40 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_match_among_other_products_is_kept_and_counted() {
+        // Mercado Livre with little that matches: six other products, then the one match.
+        let mut titles = vec!["Outro produto"; 6];
+        titles.push("Matriz AB1234 para bordado");
+        let cards: Vec<String> = (titles.iter().enumerate())
+            .map(|(i, t)| {
+                format!(
+                    r#"{{"polycard": {{"metadata": {{"id": "MLB{i}", "url": "www.mercadolivre.com.br/x/up/MLBU{i}"}}, "components": [{{"type": "title", "title": {{"text": "{t}"}}}}]}}}}"#
+                )
+            })
+            .collect();
+        let data = format!(
+            r#"{{"optimizedResponse": {{"results": [{}], "pagination": {{"page_count": 0}}}}}}"#,
+            cards.join(",")
+        );
+        let html = format!(
+            "<script>_n.ctx.s[\"nr\"].q({})</script>",
+            serde_json::to_string(&format!("0:{data}")).unwrap()
+        );
+        let url = "https://lista.mercadolivre.com.br/ab1234";
+        let w = web(vec![(
+            "lista.mercadolivre.com.br",
+            Page::from_html(url, &html),
+        )]);
+        let ml = ["mercadolivre".to_owned()];
+        let got = w.shop("ab1234", &ml, Sort::Relevance, 5).await.unwrap();
+        assert_eq!(got.stores[0].found, 1);
+        assert_eq!(got.products.len(), 5);
+        assert_eq!(got.products[0].title, "Matriz AB1234 para bordado");
+        assert!(!got.products[0].related);
+        assert!(got.products[1..].iter().all(|p| p.related));
+    }
+
+    #[tokio::test]
     async fn each_browser_a_page_tried_says_how_it_went_on_stderr() {
         let host = "lista.mercadolivre.com.br";
         let fake = Fake {
@@ -3471,6 +3515,36 @@ pub(crate) mod tests {
         assert_eq!(f.site.as_deref(), Some("example.org"));
         assert_eq!(f.retry_after_s, Some(crate::failure::RATE_LIMIT_WAIT_S));
         assert!(f.agent.unwrap().contains("another source"));
+    }
+
+    #[tokio::test]
+    async fn a_status_past_599_is_no_server_error() {
+        // LinkedIn answers 999 to visitors it doesn't trust.
+        let text = "Some words a page holds. ".repeat(100);
+        let mut odd = Page::from_html(
+            "https://example.org/in/someone",
+            format!("<title>Someone</title><main><p>{text}</p></main>"),
+        );
+        odd.status = 999;
+        let w = web(vec![("example.org", odd)]);
+        let got = w
+            .fetch("https://example.org/in/someone", Extract::Auto, 0, 100)
+            .await;
+        assert!(got.is_ok(), "{:#}", got.err().unwrap());
+    }
+
+    #[test]
+    fn product_lines_name_the_brand() {
+        let p = Product {
+            title: "T".into(),
+            store: "mercadolivre".into(),
+            url: "https://s.test/p".into(),
+            seller: Some("Loja".into()),
+            brand: Some("CLAMPER".into()),
+            ..Product::default()
+        };
+        let line = products_markdown(&[p], 1);
+        assert!(line.contains("seller Loja · brand CLAMPER"), "{line}");
     }
 
     #[tokio::test]

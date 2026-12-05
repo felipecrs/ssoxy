@@ -20,17 +20,28 @@
         "script": "_n\\.ctx\\.s\\[\"nr\"\\]\\.q\\(",
         "path": "optimizedResponse.results"
       },
+      // With nothing or little that matches the query, it lists other products too, on a page
+      // of 0 pages (`page_count` 0, `selected_page` 0); real results come on page 1 of some.
+      // A product whose title holds every word of the query stays a match.
+      "page": {
+        "related": { "path": "optimizedResponse.pagination.page_count", "matches": "^0$" }
+      },
       "fields": {
         "title": "polycard.components.title.text",
         // The listing's own id: an ad and a result for the same listing are one product.
         "id": "polycard.metadata.id",
         // An ad's address is its click counter, whose query names the listing: go to the listing.
-        // Any other comes without its scheme.
+        // An ad that names it some other way keeps its counter and the query that tells it apart.
+        // Any other address comes without its scheme, and without its query.
         "url": [
           {
             "path": "polycard.metadata.url_params",
-            "matches": "pdp_filters=item_id%3AMLB(\\d+)",
+            "matches": "item_id(?:%3[Aa]|:)MLB(\\d+)",
             "prefix": "https://produto.mercadolivre.com.br/MLB-"
+          },
+          {
+            "template": "https://{polycard.metadata.url}{polycard.metadata.url_params}",
+            "matches": "^https://click1\\.mercadolivre\\.com\\.br/"
           },
           { "template": "https://{polycard.metadata.url}" }
         ],

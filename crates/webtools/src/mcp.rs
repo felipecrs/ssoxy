@@ -89,8 +89,8 @@ pub struct ProductArgs {
     #[serde(default = "per_store")]
     #[schemars(range(min = 1))]
     pub per_store: usize,
-    /// `brief`: title, price, store, URL, rating, reviews. `full` adds seller, units sold,
-    /// shipping and installments.
+    /// `brief`: title, price, store, URL, rating, reviews. `full` adds seller, brand, units
+    /// sold, shipping and installments.
     #[serde(default)]
     pub detail: Detail,
 }
