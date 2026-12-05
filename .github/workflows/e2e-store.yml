@@ -44,8 +44,6 @@ jobs:
       # Chrome and Edge are preinstalled on all three runners, and Chromium on Ubuntu.
       - name: Install Brave
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           case "$RUNNER_OS" in
             Linux)
@@ -67,12 +65,13 @@ jobs:
               # Brave's code signature before it runs.
               dir="$RUNNER_TEMP/brave"
               setup=BraveBrowserStandaloneSilentSetup.exe
-              release=$(gh release view -R brave/brave-browser --json tagName,name --jq '"\(.tagName) \(.name)"')
+              # The token goes to `gh` alone, never to the installer.
+              release=$(GH_TOKEN=${{ github.token }} gh release view -R brave/brave-browser --json tagName,name --jq '"\(.tagName) \(.name)"')
               case "$release" in
                 *" Release v"*) ;;
                 *) echo "::error::Brave's latest GitHub release is not a stable one: $release"; exit 1 ;;
               esac
-              gh release download "${release%% *}" -R brave/brave-browser -p "$setup" -p "$setup.sha256" -D "$dir"
+              GH_TOKEN=${{ github.token }} gh release download "${release%% *}" -R brave/brave-browser -p "$setup" -p "$setup.sha256" -D "$dir"
               [ "$(cut -d' ' -f1 "$dir/$setup.sha256")" = "$(sha256sum < "$dir/$setup" | cut -d' ' -f1)" ] ||
                 { echo "::error::$setup doesn't match its sha256"; exit 1; }
               SETUP=$(cygpath -w "$dir/$setup") pwsh -NoProfile -Command '
