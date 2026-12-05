@@ -60,9 +60,9 @@ struct Source {
     /// How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks
     /// the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture`
     /// copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see
-    /// docs/adr/0007-visible-cookie-capture.md). Default: `extension` on Windows, else `cookies`.
-    #[arg(long, value_enum, default_value_t)]
-    method: Method,
+    /// docs/adr/0007-visible-cookie-capture.md). Default: `extension`.
+    #[arg(long, value_enum)]
+    method: Option<Method>,
     /// The browser to read (`cookies`) or drive (`capture`). The `extension` method reads the
     /// browser that runs the extension.
     #[arg(long, value_enum)]
@@ -170,7 +170,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }
         Command::Mcp(McpCmd { mcp, mut method }) => {
             // The endpoint is no page to open, like for the login page: its site's home page is.
-            if method.source.method == Method::Capture {
+            if method.source.method() == Method::Capture {
                 let origin = Url::parse(&mcp.url.origin().ascii_serialization())?;
                 method.more.capture_url.get_or_insert(origin);
             }
@@ -187,7 +187,7 @@ fn dispatch(cli: Cli) -> Result<u8> {
         }
         Command::Cookies(cmd) => {
             fits(&cmd.source, &[])?;
-            match cmd.source.method {
+            match cmd.source.method() {
                 Method::Cookies => {
                     let src = source_args(&cmd.source, &cmd.target)?;
                     ssoxy_cookies::load_for(&cmd.target, &src)?.print_names();
@@ -217,7 +217,7 @@ fn method_source(run: &RunArgs, m: MethodArgs) -> Result<Arc<dyn CookieSource>> 
             ("timeout", m.more.timeout.is_some()),
         ],
     )?;
-    if m.source.method != Method::Capture {
+    if m.source.method() != Method::Capture {
         return source(&m.source, &run.target, "run");
     }
     // Before the checks below, so their failure is shown too.
@@ -258,11 +258,18 @@ fn method_source(run: &RunArgs, m: MethodArgs) -> Result<Arc<dyn CookieSource>> 
 /// The source of the `cookies` or `extension` method for `target`; `sub` refuses `capture`.
 fn source(s: &Source, target: &Url, sub: &str) -> Result<Arc<dyn CookieSource>> {
     fits(s, &[])?;
-    Ok(match s.method {
+    Ok(match s.method() {
         Method::Cookies => Arc::new(RookieSource::new(source_args(s, target)?)),
         Method::Extension => Arc::new(ExtensionSource),
         Method::Capture => bail!(only_run_and_mcp(sub)),
     })
+}
+
+impl Source {
+    /// The method `--method` names, else the default.
+    fn method(&self) -> Method {
+        self.method.unwrap_or_default()
+    }
 }
 
 /// Refuses a flag the method doesn't take, rather than ignore it: of `s`, and of `more`, each
@@ -272,7 +279,7 @@ fn fits(s: &Source, more: &[(&str, bool)]) -> Result<()> {
         ("browser", s.browser.is_some()),
         ("profile", s.profile.is_some()),
     ];
-    let m = s.method;
+    let m = s.method();
     match given
         .iter()
         .chain(more)
@@ -285,8 +292,16 @@ fn fits(s: &Source, more: &[(&str, bool)]) -> Result<()> {
                 .filter(|v| v.takes(flag))
                 .map(|v| v.id())
                 .collect();
+            // Runs written when `cookies` was the default on macOS and Linux.
+            let hint = match s.method {
+                None if Method::Cookies.takes(flag) => {
+                    ". The default method is now extension (ADR 0027): `--method cookies \
+                     --browser <name>` reads the browser's cookie store as before"
+                }
+                _ => "",
+            };
             bail!(
-                "--{flag} is for --method {}, not {}",
+                "--{flag} is for --method {}, not {}{hint}",
                 takes.join(" or "),
                 m.id()
             )
@@ -399,17 +414,9 @@ mod tests {
     }
 
     #[test]
-    fn the_method_defaults_by_platform_and_checks_its_flags() {
-        let default = run_cmd(&["--", "x"]).method.source.method;
-        assert_eq!(default, Method::default());
-        assert_eq!(
-            default,
-            if cfg!(windows) {
-                Method::Extension
-            } else {
-                Method::Cookies
-            }
-        );
+    fn the_method_defaults_to_the_extension_and_checks_its_flags() {
+        let default = run_cmd(&["--", "x"]).method.source.method();
+        assert_eq!(default, Method::Extension);
         let check = |rest: &[&str]| {
             let cmd = run_cmd(rest);
             method_source(&cmd.run, cmd.method).map(|_| ())
@@ -461,7 +468,23 @@ mod tests {
                     .starts_with(&format!("{flag} is for --method ")),
                 "{e:#}"
             );
+            assert!(!e.to_string().contains("default"), "{e:#}");
         }
+        // Without --method, the refusal says the default changed and how to keep the cookies.
+        let e = check(&["--browser", "chrome", "--", "x"]).unwrap_err();
+        assert!(
+            e.to_string().contains(
+                "not extension. The default method is now extension (ADR 0027): `--method \
+                 cookies --browser <name>`"
+            ),
+            "{e:#}"
+        );
+        // A capture-only flag gets no cookies advice: cookies doesn't take it either.
+        let e = check(&["--attach", "--", "x"]).unwrap_err().to_string();
+        assert!(
+            e == "--attach is for --method capture, not extension",
+            "{e}"
+        );
         // `serve` and `cookies` don't take `capture`.
         let serve =
             Cli::try_parse_from(["ssoxy", "cookies", "https://a.test", "--method", "capture"]);

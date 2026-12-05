@@ -100,14 +100,12 @@ Options:
           [default: auto]
 
       --method <METHOD>
-          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension` on Windows, else `cookies`
+          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
           - extension: Ask the ssoxy extension in your running browser
           - capture:   Copy the session on screen through the browser's DevTools (experimental)
-          
-          [default: extension]
 
       --browser <BROWSER>
           The browser to read (`cookies`) or drive (`capture`). The `extension` method reads the browser that runs the extension
@@ -175,14 +173,12 @@ Options:
           [default: auto]
 
       --method <METHOD>
-          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension` on Windows, else `cookies`
+          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
           - extension: Ask the ssoxy extension in your running browser
           - capture:   Copy the session on screen through the browser's DevTools (experimental)
-          
-          [default: extension]
 
       --browser <BROWSER>
           The browser to read (`cookies`) or drive (`capture`). The `extension` method reads the browser that runs the extension
@@ -231,14 +227,12 @@ Options:
           URL the sign-in page opens (default: the server's origin)
 
       --method <METHOD>
-          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension` on Windows, else `cookies`
+          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
           - extension: Ask the ssoxy extension in your running browser
           - capture:   Copy the session on screen through the browser's DevTools (experimental)
-          
-          [default: extension]
 
       --browser <BROWSER>
           The browser to read (`cookies`) or drive (`capture`). The `extension` method reads the browser that runs the extension
@@ -265,14 +259,12 @@ Arguments:
 
 Options:
       --method <METHOD>
-          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension` on Windows, else `cookies`
+          How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture` copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see docs/adr/0007-visible-cookie-capture.md). Default: `extension`
 
           Possible values:
           - cookies:   Read the browser's cookie store
           - extension: Ask the ssoxy extension in your running browser
           - capture:   Copy the session on screen through the browser's DevTools (experimental)
-          
-          [default: extension]
 
       --browser <BROWSER>
           The browser to read (`cookies`) or drive (`capture`). The `extension` method reads the browser that runs the extension
@@ -300,7 +292,7 @@ Commands:
   shop      Search stores for a product
   stay      Search hotels and other places to stay for a trip's dates
   site      Search one website with its own search: a domain or URL, or a site defined in ssoxy's sites folder
-  add       Add a site definition to your catalog, from a file or an https URL, after checking it. See docs/webtools.md for the format
+  add       Add a site definition to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web-tools/sites/ for the format
   cashback  What cashback sites and points programs pay at a store
   help      Print this message or the help of the given subcommand(s)
 
@@ -611,7 +603,7 @@ Options:
 ### `ssoxy web add`
 
 ```text
-Add a site definition to your catalog, from a file or an https URL, after checking it. See docs/webtools.md for the format
+Add a site definition to your catalog, from a file or an https URL, after checking it. See https://ssoxy.felipecrs.com/web-tools/sites/ for the format
 
 Usage: ssoxy web add [OPTIONS] <SOURCE>
 

@@ -33,9 +33,8 @@ so you need no access token:
 - TeamCity's own OAuth sign-in also gives an MCP host access without a token, if the host supports
   it and nothing in front of TeamCity blocks it. ssoxy is for TeamCity behind a login proxy such as
   Google IAP or oauth2-proxy, or for a host without OAuth.
-- Where the cookies method can't read your browser's cookies (Chrome and Edge on Windows, see
-  [Supported browsers](/reference/browsers/)), the extension method takes
-  the same arguments; it was not tested with TeamCity.
+- The tests below used the cookies method (`--method cookies --browser chromium`). The configs
+  above use the extension method, the default, which was not tested with TeamCity.
 
 Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium) and
 TeamCity 2026.2.3 with its own login and a user without admin rights: `teamcity_rest_get` for

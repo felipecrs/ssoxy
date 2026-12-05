@@ -30,6 +30,10 @@ accounts only, and API tokens belong to accounts an admin sets up
 ssoxy puts its local URL in `ARGOCD_BASE_URL`. Add `"env": {"MCP_READ_ONLY": "true"}` to hide the
 tools that change things (sync, create, update, delete, resource actions).
 
+The configs here use the extension method, the default, which hasn't been tried against Argo CD.
+The [SSO lab](https://github.com/felipecrs/ssoxy/blob/master/docs/e2e-tests.md#argo-cd) verified them with the cookies method: add
+`"--method", "cookies", "--browser", "<name>"` to run them that way.
+
 ## With an API token of your own
 
 Behind an identity-aware proxy, you may have an Argo CD API token as well: your browser's session
@@ -118,8 +122,7 @@ For ssoxy, that means:
   [Supported browsers](/reference/browsers/)). Log in, wait 30 seconds, quit the
   browser, then start the MCP server. You can open the browser again afterwards: ssoxy already has
   the session. After each new login, quit the browser once more so ssoxy can read it.
-  The extension method, the default, reads the running browser instead, but it hasn't been tried
-  against Argo CD.
+  The extension method, which the configs above use, reads the running browser instead.
 
 ## When the session ends
 

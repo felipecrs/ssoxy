@@ -6,7 +6,9 @@ sidebar:
   label: "Overview"
 ---
 
-MCP host configs for servers tested through ssoxy's cookies method against a running app:
+MCP host configs for servers tested through ssoxy's cookies method against a running app. The
+configs use the extension method, the default, which takes the same arguments but wasn't tested
+with these servers; to run them as tested, add `"--method", "cookies", "--browser", "<name>"`:
 
 - [Alertmanager](/recipes/mcp-servers/alertmanager/): alertmanager-mcp-server lists alerts and manages silences.
 - [Argo CD](/recipes/mcp-servers/argocd/): argocd-mcp reads and syncs applications, verified in the

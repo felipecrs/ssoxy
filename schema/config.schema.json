@@ -226,7 +226,7 @@
       ]
     },
     "method": {
-      "description": "How ssoxy reads your session for the sites without a `method` of their own, and for `web`: `extension` on Windows and `cookies` elsewhere when not set.",
+      "description": "How ssoxy reads your session for the sites without a `method` of their own, and for `web`: `extension` when not set.",
       "enum": [
         "cookies",
         "extension",
