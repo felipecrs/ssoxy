@@ -114,14 +114,12 @@ fn drive(front: &Front, opts: &CaptureOptions) -> Result<Captured> {
 
     // Cmd+Option+I opens DevTools. It is found by its web area's `devtools://` URL, docked in this
     // window or in a window of its own; that also tells ssoxy DevTools is allowed. A window of its
-    // own must be new and name the page's host: in attach mode the user may have DevTools open for
-    // another tab, undocked.
+    // own must be new: in attach mode the user may have DevTools open for another tab, undocked.
     let known = windows_of(front.pid);
-    let host = page_url(&window).and_then(|u| u.host_str().map(str::to_owned));
     front.ensure()?;
     command(&[Key::Meta, Key::Option], 'i')?;
     let (devtools_window, devtools) = wait_for(Instant::now() + step, || {
-        find_devtools(front.pid, &window, &known, host.as_deref())
+        find_devtools(front.pid, &window, &known)
     })
     .ok_or_else(|| {
         anyhow!(
@@ -441,22 +439,17 @@ fn menu_items(app: &AXUIElement) -> Option<Vec<CFRetained<AXUIElement>>> {
 }
 
 /// DevTools' window and web area: the capture window when docked, or else a window titled
-/// "DevTools - <the page's URL>" (naming `host`, when the page's URL is known) that is not one of
-/// the `known` windows from before ssoxy opened it.
+/// "DevTools" that is not one of the `known` windows from before ssoxy opened it.
 fn find_devtools(
     pid: i32,
     window: &AXUIElement,
     known: &[CFRetained<AXUIElement>],
-    host: Option<&str>,
 ) -> Option<(CFRetained<AXUIElement>, CFRetained<AXUIElement>)> {
     windows_of(pid)
         .into_iter()
         .filter(|w| {
             **w == *window
-                || (!known.contains(w)
-                    && title(w).is_some_and(|t| {
-                        t.starts_with("DevTools") && host.is_none_or(|h| t.contains(h))
-                    }))
+                || (!known.contains(w) && title(w).is_some_and(|t| t.starts_with("DevTools")))
         })
         .find_map(|w| {
             let area = web_areas(&w).into_iter().find(is_devtools)?;
@@ -616,8 +609,9 @@ impl Front {
     }
 
     /// Whether the browser is the frontmost app with one of ssoxy's windows focused, the check
-    /// before each burst of keys or clicks. A focused window the AX API can't name is let through,
-    /// as the app check already passed.
+    /// before each burst of keys or clicks. A focused window the AX API can't name (it answers
+    /// within a one-second timeout) is asked for once more, then stops the capture: the keys could
+    /// reach one of the user's windows.
     #[track_caller]
     fn ensure(&self) -> Result<()> {
         hands::check()?;
@@ -637,15 +631,21 @@ impl Front {
                 self.pid,
             );
         }
-        if focused_window(self.pid).is_some_and(|f| !self.windows.borrow().contains(&f)) {
-            bail!(
-                "another window of the browser (pid {}) has the focus, not one ssoxy opened, so \
-                 ssoxy stopped rather than send keys or clicks to it; leave the browser alone \
-                 while the capture runs (check at macos.rs:{at})",
+        let focused = focused_window(self.pid).or_else(|| {
+            std::thread::sleep(POLL);
+            focused_window(self.pid)
+        });
+        match focused {
+            Some(f) if self.windows.borrow().contains(&f) => Ok(()),
+            Some(_) => bail!(
+                "another window of the browser (pid {}) has the focus, not one ssoxy opened, so                  ssoxy stopped rather than send keys or clicks to it; leave the browser alone                  while the capture runs (check at macos.rs:{at})",
                 self.pid,
-            );
+            ),
+            None => bail!(
+                "the browser (pid {}) did not say which of its windows has the focus, so ssoxy                  stopped rather than send keys or clicks that could reach another window; try                  again (check at macos.rs:{at})",
+                self.pid,
+            ),
         }
-        Ok(())
     }
 }
 

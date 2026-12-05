@@ -480,14 +480,15 @@ with a scripted probe before the backend was written, and it ports with these di
   (`lsappinfo front`). On the runner `AXFrontmost` reported Chrome as not frontmost right after the
   reload, while Launch Services named that same Chrome, pid included, as the app in front; a busy
   browser can miss the one-second AX timeout ssoxy sets.
-- DevTools in a window of its own counts only if that window is new, titled "DevTools - " and the
-  page's host. In attach mode the user may already have DevTools open for another tab in a window
+- DevTools in a window of its own counts only if that window is new and titled "DevTools". In attach
+  mode the user may already have DevTools open for another tab in a window
   of its own; macOS lists windows front to back, and that window's web area can show up before
   ssoxy's DevTools has loaded, so a look at every "DevTools" window could drive the user's.
 - The front check also needs the browser's focused window (`AXFocusedWindow`) to be the capture
   window or DevTools' new window, as Windows checks the foreground window. With only the app checked,
   a click on another of the browser's windows, such as the user's own DevTools, would send the next
-  keys there.
+  keys there. When the AX API doesn't name the focused window, even on a second ask, the capture
+  stops.
 - Attach mode finds the running browser with the screen method's process list (libproc), retried for
   3 seconds. On the runner Chrome updated itself mid-run, and the running browser's executable path
   then was gone or pointed at the moved-away old bundle, so a process also counts when its name is
