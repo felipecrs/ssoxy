@@ -36,6 +36,17 @@ impl ActHost for Fake {
         self.sent.lock().unwrap().push(op);
         Box::pin(async move { Ok(answer) })
     }
+
+    /// Unreachable when the script answers `reachable` with an `error`.
+    fn reachable(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+        let answer = (self.answer)(&json!({ "op": "reachable" }));
+        Box::pin(async move {
+            match answer["error"].as_str() {
+                Some(e) => bail!("{e}"),
+                None => Ok(()),
+            }
+        })
+    }
 }
 
 const SHOP: &str = "https://shop.test/free";
@@ -369,6 +380,10 @@ impl ActHost for Lab {
             Ok(r.await?["result"]["value"].clone())
         })
     }
+
+    fn reachable(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 const LAB_WAIT: Duration = Duration::from_secs(90);
@@ -466,6 +481,11 @@ async fn lab_site(hits: Arc<Mutex<Vec<String>>>) -> u16 {
                          <a id=hand href='{other}/next'>Go to the store</a>\
                          <button id=out onclick=\"window.open('{other}/secret?open')\">Out</button>"
                     ),
+                    // A hand-off link that opens a dialog and goes nowhere.
+                    "/dialog" => "<a id=hand href=# onclick=\"event.preventDefault(); \
+                        document.body.insertAdjacentHTML('beforeend', '<dialog open>Pick</dialog>')\">\
+                        Go to the store</a>"
+                        .into(),
                     "/covered" => "<button id=b>Add</button>\
                         <div id=veil style='position:fixed;inset:0'></div>"
                         .into(),
@@ -586,6 +606,18 @@ async fn runs_through_the_real_extension() {
     }
     assert!(hits.lock().unwrap().iter().any(|h| h == "/next"));
 
+    // A hand-off click that only opens a dialog: the page stayed, so it isn't done.
+    let hand = json!([
+        go("/dialog"),
+        { "click": { "css": "#hand", "text": "store" } },
+        { "expect": "away" },
+    ]);
+    let out = run(hand).await;
+    let Outcome::Failed { why } = &out else {
+        panic!("{out:?}");
+    };
+    assert!(why.contains("didn't take the page on"), "{why}");
+
     // A run that ended under the client: its tab closed, or `idle_ms` passed.
     let scope = Scope::new(["127.0.0.1".to_owned()]);
     let mut tab = ExtTab::open(lab.clone(), &scope, vec![], Arc::default())
@@ -595,4 +627,110 @@ async fn runs_through_the_real_extension() {
     assert_eq!(lab.act(close).await.unwrap(), json!({}));
     let e = tab.goto(&Url::parse(&base).unwrap()).await.err().unwrap();
     assert!(e.to_string().contains("is gone: it was closed"), "{e}");
+}
+
+/// Waits a little for the host to have been sent `close`, from a task of its own.
+async fn closes(sent: impl Fn() -> Vec<Value>) -> Vec<Value> {
+    for _ in 0..100 {
+        let closes: Vec<Value> = sent().into_iter().filter(|v| v["op"] == "close").collect();
+        if !closes.is_empty() {
+            return closes;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Vec::new()
+}
+
+#[tokio::test]
+async fn a_run_dropped_mid_way_ends_and_one_closed_ends_once() {
+    let host = Fake::new(shop);
+    let scope = Scope::new(["shop.test".to_owned()]);
+    let tab = ExtTab::open(host.clone(), &scope, vec![], Arc::default())
+        .await
+        .unwrap();
+    // A cancelled call drops its future, and the tab with it.
+    drop(tab);
+    let sent = || host.sent.lock().unwrap().clone();
+    assert_eq!(closes(sent).await, [json!({ "op": "close", "run": 7 })]);
+
+    let host = Fake::new(shop);
+    let tab = ExtTab::open(host.clone(), &scope, vec![], Arc::default())
+        .await
+        .unwrap();
+    tab.close(false).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(host.ops(), ["open", "close"]);
+}
+
+/// A host whose `open` answers only once `gate` opens.
+#[derive(Default)]
+struct Slow {
+    gate: tokio::sync::Notify,
+    sent: Mutex<Vec<Value>>,
+}
+
+impl ActHost for Slow {
+    fn act(&self, op: Value) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + '_>> {
+        Box::pin(async move {
+            let open = op["op"] == "open";
+            self.sent.lock().unwrap().push(op);
+            if open {
+                self.gate.notified().await;
+                return Ok(json!({ "run": 7, "tab": 3 }));
+            }
+            Ok(json!({}))
+        })
+    }
+
+    fn reachable(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn a_call_cancelled_while_its_run_opens_ends_the_run() {
+    let host = Arc::new(Slow::default());
+    let scope = Scope::new(["shop.test".to_owned()]);
+    let open = ExtTab::open(host.clone(), &scope, vec![], Arc::default());
+    // Cancelled before the extension answers; it opens the run all the same.
+    let cancelled = tokio::time::timeout(Duration::from_millis(50), open).await;
+    assert!(cancelled.is_err());
+    host.gate.notify_one();
+    let sent = || host.sent.lock().unwrap().clone();
+    assert_eq!(closes(sent).await, [json!({ "op": "close", "run": 7 })]);
+}
+
+#[tokio::test]
+async fn a_host_out_of_reach_is_the_answer_for_the_users_browser() {
+    use crate::act::Acts;
+    let b = crate::browser::Browser::new(ssoxy_core::config::BrowserKind::Chrome, None, true);
+    let host = Fake::new(|op| match op["op"].as_str().unwrap() {
+        "reachable" => json!({ "error": "the ssoxy native messaging host is not installed" }),
+        _ => shop(op),
+    });
+    b.act_through(host);
+    let e = b.ready(crate::browser::Via::User).await.unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "the ssoxy native messaging host is not installed"
+    );
+}
+
+#[tokio::test]
+async fn a_hand_off_that_stays_on_the_sites_fails_and_leaves_the_tab_to_the_user() {
+    let host = Fake::new(|op| match op["op"].as_str().unwrap() {
+        "goto" | "read" => page("<a href='#'>Go to the store</a>"),
+        "aim" => json!({ "x": 1, "y": 1, "text": "Go to the store", "totals": [] }),
+        "click" => json!({ "opened": null, "stayed": true }),
+        _ => shop(op),
+    });
+    let out = run(host.clone(), &hand_off()).await;
+    let Outcome::Failed { why } = &out else {
+        panic!("{out:?}");
+    };
+    assert!(why.contains("didn't take the page on"), "{why}");
+    assert_eq!(
+        host.ops(),
+        ["open", "goto", "read", "aim", "click", "close"]
+    );
 }

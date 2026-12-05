@@ -514,7 +514,7 @@ impl<B: Acts> Web<B> {
             Err(_)
                 if via == Via::User
                     && (self.mode, site.browser) == (Mode::Auto, Backend::Auto)
-                    && !self.browser.through_extension() =>
+                    && !self.browser.extension_acts() =>
             {
                 self.browser.ready(Via::Dedicated).await?;
                 Ok(Via::Dedicated)
@@ -1261,6 +1261,92 @@ pub(crate) mod tests {
         assert_eq!(w.action_via(site("epic")), Via::User);
         let w = web("meliuz-amazon.html", Mode::Dedicated);
         assert_eq!(w.action_via(w.action_site("epic").unwrap()), Via::Dedicated);
+    }
+
+    /// A user's browser that won't connect, through the extension or not; each `ready` noted.
+    struct Unready {
+        extension: bool,
+        asked: std::sync::Mutex<Vec<Via>>,
+    }
+
+    impl Browse for Unready {
+        async fn sign_in(
+            &self,
+            _: &Url,
+            _: Arc<crate::page::Marks>,
+        ) -> Result<crate::browser::SignedIn> {
+            unreachable!()
+        }
+        fn notice(&self) -> Option<String> {
+            None
+        }
+        async fn open(&self, _: &Url, _: Load) -> Result<Page> {
+            unreachable!()
+        }
+        async fn unreachable(&self, _: bool) -> Option<String> {
+            None
+        }
+        async fn seed(&self, _: &str, _: Vec<Cookie>) -> Result<()> {
+            Ok(())
+        }
+        async fn front(&self, _: u64) -> Result<()> {
+            Ok(())
+        }
+        async fn peek(&self, _: u64, _: Peek) -> Result<Page> {
+            unreachable!()
+        }
+        fn release(&self, _: u64) {}
+    }
+
+    impl Acts for Unready {
+        type Tab = NoTab;
+        async fn tab(&self, _: Via, _: Scope, _: Vec<String>) -> Result<NoTab> {
+            Ok(NoTab)
+        }
+        async fn close_tab(&self, _: NoTab, _: bool) {}
+        async fn hold(&self, _: &NoTab) -> Option<u64> {
+            None
+        }
+        fn unhold(&self, _: u64) {}
+        fn forget(&self, _: u64) {}
+        async fn ready(&self, via: Via) -> Result<()> {
+            self.asked.lock().unwrap().push(via);
+            match via {
+                Via::User => bail!("the ssoxy native messaging host is not installed"),
+                Via::Dedicated => Ok(()),
+            }
+        }
+        fn no_devtools(&self) -> Option<String> {
+            None
+        }
+        fn extension_acts(&self) -> bool {
+            self.extension
+        }
+    }
+
+    #[tokio::test]
+    async fn through_the_extension_an_unreachable_browser_never_moves_to_ssoxys_own() {
+        let w = |extension| {
+            let b = Unready {
+                extension,
+                asked: Default::default(),
+            };
+            let sites = Sites::built_in().unwrap();
+            Web::new(Arc::new(b), Mode::Auto, sites, Memory::default(), &[])
+        };
+        let ext = w(true);
+        let e = ext.ready_via(ext.action_site("gog").unwrap()).await;
+        let e = format!("{:#}", e.unwrap_err());
+        assert!(e.contains("native messaging host is not installed"), "{e}");
+        assert_eq!(*ext.browser.asked.lock().unwrap(), [Via::User]);
+        // Over DevTools, `auto` still takes ssoxy's own profile.
+        let devtools = w(false);
+        let via = devtools.ready_via(devtools.action_site("gog").unwrap());
+        assert_eq!(via.await.unwrap(), Via::Dedicated);
+        assert_eq!(
+            *devtools.browser.asked.lock().unwrap(),
+            [Via::User, Via::Dedicated]
+        );
     }
 
     /// The user's browser, where the user signs in once ssoxy asks; its tab's page shows a

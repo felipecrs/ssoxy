@@ -381,7 +381,9 @@ async function actClick(r, a) {
       }
       // The click may have started a load in this tab: let it finish, as a new tab's would.
       if ((await chrome.tabs.get(a.tab)).status === "loading") await loaded(a.tab, null, LOAD_MS, true);
-      return { opened: null };
+      // A hand-off whose tab is still on the run's sites (a dialog, a click the page ignored).
+      const at = a.leaves ? await seen(a.tab) : null;
+      return /^https?:/.test(at ?? "") && inScope(r.scope, at) ? { opened: null, stayed: true } : { opened: null };
     }
     // A hand-off that opens a tab hands that tab over, and this one stays the run's.
     if (unguarded) {

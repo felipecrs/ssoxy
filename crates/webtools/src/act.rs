@@ -65,7 +65,7 @@ pub trait Acts: Browse {
     fn no_devtools(&self) -> Option<String>;
     /// Whether actions in the user's browser run through the extension: then one that can't
     /// reach it fails, and never moves to ssoxy's own profile.
-    fn through_extension(&self) -> bool {
+    fn extension_acts(&self) -> bool {
         false
     }
 }
@@ -110,9 +110,9 @@ impl Acts for Browser {
     }
 
     async fn hold(&self, tab: &ActTab) -> Option<u64> {
-        // TODO: wait for the user in an extension run's tab once the act protocol can bring it
-        // to the front and read it while the user works there, which ADR 0022's protocol has no op
-        // for yet: until then the item stops at `needs_you`.
+        // A run through the extension can't wait for the user: ADR 0022's protocol has no op to
+        // bring its tab to the front and read it while they work there, so the item stops at
+        // `needs_you`.
         let ActTab::Cdp(tab) = tab else {
             return None;
         };
@@ -134,13 +134,13 @@ impl Acts for Browser {
     }
 
     async fn ready(&self, via: Via) -> Result<()> {
-        if via == Via::User && self.act_host.get().is_some() {
-            return tokio::task::spawn_blocking(ssoxy_extension::reachable).await?;
+        if let Some(host) = self.act_host.get().filter(|_| via == Via::User) {
+            return host.reachable().await;
         }
         self.mux(via).await.map(drop)
     }
 
-    fn through_extension(&self) -> bool {
+    fn extension_acts(&self) -> bool {
         self.act_host.get().is_some()
     }
 

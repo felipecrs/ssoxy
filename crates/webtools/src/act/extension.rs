@@ -25,6 +25,8 @@ pub trait ActHost: Send + Sync {
     /// Sends `op` (a [`wire::Op`]) and gives the extension's answer: the op's object, or
     /// `{"error": "…"}`.
     fn act(&self, op: Value) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + '_>>;
+    /// Whether the host of a browser with the extension is listening, asking it nothing.
+    fn reachable(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
 }
 
 /// The ssoxy extension in the user's running browser, through its native host.
@@ -35,6 +37,10 @@ impl ActHost for NativeHost {
         Box::pin(
             async move { tokio::task::spawn_blocking(move || ssoxy_extension::act(&op)).await? },
         )
+    }
+
+    fn reachable(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(async { tokio::task::spawn_blocking(ssoxy_extension::reachable).await? })
     }
 }
 
@@ -141,12 +147,15 @@ pub mod wire {
     }
 
     /// `blocked`: the page tried to open `url`, off the run's sites, and nothing opened.
+    /// `stayed`: a hand-off's tab is still on the run's sites, and the user's all the same.
     #[derive(Deserialize)]
     pub struct Clicked {
         pub opened: Option<u64>,
         #[serde(default)]
         pub blocked: bool,
         pub url: Option<String>,
+        #[serde(default)]
+        pub stayed: bool,
     }
 
     /// How an op on a run that has ended fails: its last tab closed, or it sat `idle_ms`
@@ -171,6 +180,27 @@ pub struct ExtTab {
     paced: Arc<Mutex<HashMap<String, Instant>>>,
     /// A hand-off click landed: the page is the user's, and the run reads it no more.
     handed: bool,
+    /// [`ExtTab::close`] ended the run.
+    closed: bool,
+}
+
+/// Ends `run`, its tabs and its rules, unless it already ended.
+async fn end(host: &dyn ActHost, run: u64) {
+    let _ = send::<Value>(host, &wire::Op::Close { run, keep: None }).await;
+}
+
+impl Drop for ExtTab {
+    /// A cancelled call drops its tab mid-run: the run ends now, so its rules last only while
+    /// the action runs (ADR 0022), not until the extension's idle timeout.
+    fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
+        let (host, run) = (self.host.clone(), self.run);
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move { end(&*host, run).await });
+        }
+    }
 }
 
 /// Sends `op` and reads its answer as `T`; an `error` answer is the error, as the extension
@@ -234,10 +264,19 @@ impl ExtTab {
         challenge: Vec<String>,
         paced: Arc<Mutex<HashMap<String, Instant>>>,
     ) -> Result<ExtTab> {
-        let op = wire::Op::Open {
-            scope: scope.patterns(),
-        };
-        let opened: wire::Opened = send(&*host, &op).await?;
+        // In a task of its own, so a call cancelled while the extension opens the run still
+        // hears its id, and ends it.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (h, scope) = (host.clone(), scope.patterns().to_vec());
+        tokio::spawn(async move {
+            let op = wire::Op::Open { scope: &scope };
+            if let Err(Ok(opened)) = tx.send(send::<wire::Opened>(&*h, &op).await) {
+                end(&*h, opened.run).await;
+            }
+        });
+        let opened = rx
+            .await
+            .context("the ssoxy extension's answer was lost")??;
         let challenge = [guard::CHALLENGE.to_owned()].into_iter().chain(challenge);
         Ok(ExtTab {
             host,
@@ -247,17 +286,19 @@ impl ExtTab {
             challenge: challenge.collect::<Vec<_>>().join(", "),
             paced,
             handed: false,
+            closed: false,
         })
     }
 
     /// Ends the run; with `hand_over`, the page it shows stays open for the user.
-    pub async fn close(self, hand_over: bool) {
+    pub async fn close(mut self, hand_over: bool) {
         let keep = hand_over.then_some(self.tab);
         let op = wire::Op::Close {
             run: self.run,
             keep,
         };
         let _ = send::<Value>(&*self.host, &op).await;
+        self.closed = true;
     }
 
     async fn read_in(&self, frame: Option<u64>) -> Result<Snapshot> {
@@ -401,6 +442,12 @@ impl crate::actions::run::Tab for ExtTab {
         }
         // A hand-off's page, the tab it opened or this one, is the user's from here.
         self.handed = leaves;
+        if leaves && clicked.stayed {
+            bail!(
+                "the click didn't take the page on to the next site; it is open in a tab of your \
+                 browser for you to check, and ssoxy no longer drives it"
+            );
+        }
         Ok(None)
     }
 }
