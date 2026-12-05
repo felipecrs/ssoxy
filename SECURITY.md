@@ -297,13 +297,13 @@ keyboard and mouse hook on Windows, an event tap on macOS. It looks only at what
 nothing. The watch starts with ssoxy's first key and ends with the capture. On macOS the tap needs no
 permission beyond the Accessibility one ssoxy already uses to type.
 
-### The clipboard, for the screen methods
+### The clipboard, for `ssoxy-capture`
 
 On Windows and macOS, `ssoxy-capture` reads what the browser copies: DevTools' "Copy as cURL"
 command, which holds the session cookies.
 The browser writes that copy, not ssoxy, so ssoxy cannot mark it the way a password manager marks a
 password. Chrome marks only password and incognito copies that way. On Linux it doesn't use the
-clipboard ([below](#the-screen-methods-on-linux-wayland)). What ssoxy does:
+clipboard ([below](#ssoxy-capture-on-linux-wayland)). What ssoxy does:
 
 - It reads the copy as soon as it lands and clears the clipboard right after, even when the read
   fails. Whatever you had copied before is gone.
@@ -507,7 +507,7 @@ Of the Apple-issued certificates, only Developer ID may sign software distribute
 App Store
 ([ADR 0001](docs/adr/0001-process-model.md#counterpoints-checked-before-deciding) has the terms).
 
-## The screen methods on Linux (Wayland)
+## `ssoxy-capture` on Linux (Wayland)
 
 `ssoxy-capture` on Linux types through the desktop's RemoteDesktop portal and reads the browser
 over the accessibility bus (AT-SPI). See
@@ -521,9 +521,10 @@ over the accessibility bus (AT-SPI). See
   session without the dialog, as the desktop's "remember" option intends. Delete the file to be
   asked again.
 - ssoxy checks over AT-SPI that the browser's window is the active window before every burst of
-  keys, and stops if it is not. A burst is sent whole: if focus moves while the URL is being typed,
-  the rest of it goes to the window that took the focus. Enter is a burst of its own, pressed only
-  once the address bar holds exactly the URL ssoxy typed.
+  keys, and stops if it is not. Its keys are F12 (DevTools), Shift+F5 (reload), Down and Return in
+  the Network log, and the text "Show Network" in DevTools' command menu. A burst is sent whole: if
+  focus moves while "Show Network" is being typed, the rest of it goes to the window that took the
+  focus. Return is pressed only once the menu has that command selected.
 - Nothing goes through the clipboard on Linux: `ssoxy-capture` reads the request's `Cookie` header
   from DevTools' Headers pane over AT-SPI, so no clipboard history or manager (such as KDE's
   Klipper, on by default) ever sees the session. While DevTools shows that header, any program of

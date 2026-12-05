@@ -36,8 +36,12 @@ ssoxy keeps three ways to borrow the session:
 
 It drops `ssoxy-devtools`, `ssoxy-browser` and `ssoxy-ui` with their CI, docs and tests; the
 `app-bound` feature, so `ssoxy-cookies` points at `ssoxy-extension` when it meets v20 cookies; and
-`--token-env`. ssoxy is pre-1.0, so no migration is owed. A config file that names a dropped method
-or the `devtools` key fails to load with the usual unknown-value error.
+`--token-env`. ssoxy is pre-1.0, so no migration is owed. A config file whose `method` names a
+dropped method fails to load with the usual unknown-value error; the `devtools` key is skipped with
+the usual warning for an unknown key.
+
+`ssoxy-extension` gains `serve` (ADR 0014 planned it), so `serve` keeps working on Windows with
+Chrome or Edge, where `ssoxy-cookies` can't read v20 cookies.
 
 ## Webtools backends
 
@@ -86,7 +90,7 @@ browser is left.
 
 ## Consequences
 
-- No ssoxy binary opens a DevTools port of the user's running browser, injects code into a
+- No ssoxy binary connects to the user's running browser over DevTools, injects code into a
   browser, or reads a page off the clipboard.
 - Windows users reading Chrome or Edge need the extension. Firefox and the other Chromium browsers
   still work through `ssoxy-cookies`.
