@@ -308,7 +308,7 @@ async fn assert_policy_refuses(policy: &str) {
     let got = browser
         .open(&lab.url("127.0.0.1", "/echo"), load(true, &[]))
         .await;
-    let e = format!("{:#}", got.err().expect("the policy let the page load"));
+    let e = format!("{:#}", got.expect_err("the policy let the page load"));
     assert!(e.contains(&format!("(the {policy} policy)")), "{e}");
     browser.shutdown().await;
 }

@@ -1086,7 +1086,9 @@ pub(crate) mod tests {
 
     #[test]
     fn only_a_site_not_allowed_in_the_extension_asks_the_user_to_allow_it() {
-        let text = "the ssoxy extension is not allowed to read pages for html.duckduckgo.com.                     Open https://html.duckduckgo.com in the browser, click the ssoxy extension                     icon and click \"Allow *.duckduckgo.com\".";
+        let text = "the ssoxy extension is not allowed to read pages for html.duckduckgo.com. \
+                    Open https://html.duckduckgo.com in the browser, click the ssoxy extension \
+                    icon and click \"Allow *.duckduckgo.com\".";
         let refused = anyhow::Error::from(ssoxy_extension::NotAllowed(text.into()));
         let url = Url::parse("https://html.duckduckgo.com/html/?q=x").unwrap();
         let f = Failure::of(&not_allowed(&url, refused));

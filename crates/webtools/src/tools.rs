@@ -3904,7 +3904,8 @@ pub(crate) mod tests {
         let e = got.stores[0].error.clone().unwrap();
         assert_eq!(e.code, Code::BrowserUnreachable);
         assert!(e.user.unwrap().contains("set `method` to `extension`"));
-        assert!(loads(&w).is_empty());
+        // The other stores loaded; Google Shopping never did.
+        assert!(loads(&w).iter().all(|(host, _)| host != "www.google.com"));
     }
 
     #[tokio::test]
@@ -4175,10 +4176,10 @@ pub(crate) mod tests {
         );
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
-        // Named, it is tried.
+        // Named, it fails without loading.
         assert!(w.search("x", Some("google"), 1).await.is_err());
-        // Bing, three stores, then Google.
-        assert_eq!(loads(&w).len(), 5);
+        // Bing and three stores, never Google.
+        assert_eq!(loads(&w).len(), 4);
     }
 
     #[tokio::test]
