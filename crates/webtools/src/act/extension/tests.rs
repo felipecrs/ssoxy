@@ -490,6 +490,17 @@ async fn lab_site(hits: Arc<Mutex<Vec<String>>>) -> u16 {
                     "/covered" => "<button id=b>Add</button>\
                         <div id=veil style='position:fixed;inset:0'></div>"
                         .into(),
+                    // A hand-off that leaves only after a while, as one that fetches first.
+                    "/later" => format!(
+                        "<a id=hand href=# onclick=\"event.preventDefault(); \
+                         setTimeout(() => location.href = '{other}/later-store', 3000)\">\
+                         Go to the store</a>"
+                    ),
+                    // A hand-off through a page on the site that sends the tab on by script.
+                    "/hop" => "<a id=hand href=/interstitial>Go to the store</a>".into(),
+                    "/interstitial" => format!(
+                        "<script>setTimeout(() => location.href = '{other}/hopped', 2000)</script>"
+                    ),
                     _ => "<h1>Next</h1>".into(),
                 };
                 let head = match path.as_str() {
@@ -617,6 +628,21 @@ async fn runs_through_the_real_extension() {
         panic!("{out:?}");
     };
     assert!(why.contains("didn't take the page on"), "{why}");
+
+    // Hand-offs that leave the site late: after a wait, or through a page on it that redirects.
+    for (page, store) in [("/later", "/later-store"), ("/hop", "/hopped")] {
+        let hand = json!([
+            go(page),
+            { "click": { "css": "#hand", "text": "store" } },
+            { "expect": "away" },
+        ]);
+        let out = run(hand).await;
+        let Outcome::Done { detail } = &out else {
+            panic!("{page}: {out:?}");
+        };
+        assert!(detail.starts_with("handed off:"), "{detail}");
+        assert!(hits.lock().unwrap().iter().any(|h| h == store), "{page}");
+    }
 
     // A run that ended under the client: its tab closed, or `idle_ms` passed.
     let scope = Scope::new(["127.0.0.1".to_owned()]);
