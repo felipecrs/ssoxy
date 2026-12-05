@@ -181,6 +181,29 @@ fn a_page_title_stays_one_line() {
         assert!(crate::browser::tests::shown_safely(line), "{line:?}");
         assert!(!line.starts_with("ssoxy:"), "{dialog}");
     }
+
+    // Two items: the multi-select's options carry the same one-line title, and the form's
+    // message lists them too, for a host that can't draw the field.
+    let mut plan = plan;
+    let mut other = plan.items[0].clone();
+    other.id.push('2');
+    plan.items.push(other);
+    let form = crate::actions::confirm::form(&plan, true);
+    let options = &form["properties"]["items"]["items"]["anyOf"];
+    for o in options.as_array().unwrap() {
+        let shown = o["title"].as_str().unwrap();
+        assert!(shown.starts_with(&format!("{title} (until ")), "{shown}");
+    }
+    let message = crate::actions::confirm::message(&plan);
+    assert_eq!(
+        message.matches(&format!("• {title}")).count(),
+        2,
+        "{message}"
+    );
+    for line in message.lines() {
+        assert!(crate::browser::tests::shown_safely(line), "{line:?}");
+        assert!(!line.starts_with("ssoxy:"), "{message}");
+    }
 }
 
 /// A list that goes on and on reads as at most [`list::MAX_ITEMS`] items.
