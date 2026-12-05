@@ -78,6 +78,9 @@ pub enum Refusal {
         url: String,
         wait: Option<String>,
     },
+    /// Reading the data its results come from stopped at [`crate::embedded::BUDGET`] without
+    /// finding them.
+    TooLong { site: String, url: String },
 }
 
 impl std::fmt::Display for Refusal {
@@ -136,6 +139,14 @@ impl std::fmt::Display for Refusal {
                      stall. Try again in a moment, or use another source."
                 )
             }
+            Refusal::TooLong { site, url } => write!(
+                f,
+                "{site}'s page ({}) holds more script than ssoxy reads looking for the data its \
+                 results come from ({} MB), and the data wasn't in what it read. Use another \
+                 source.",
+                short(url),
+                crate::embedded::BUDGET >> 20
+            ),
         }
     }
 }
@@ -151,7 +162,8 @@ impl Refusal {
             | Refusal::RateLimited { site }
             | Refusal::Denied { site, .. }
             | Refusal::SignIn { site, .. }
-            | Refusal::Unfinished { site, .. } => site,
+            | Refusal::Unfinished { site, .. }
+            | Refusal::TooLong { site, .. } => site,
         }
     }
 
@@ -164,6 +176,7 @@ impl Refusal {
             Refusal::RateLimited { .. } => "a rate limit",
             Refusal::Denied { .. } => "a refusal",
             Refusal::Unfinished { .. } => "a page that didn't finish loading",
+            Refusal::TooLong { .. } => "a page too long to read",
         }
     }
 
@@ -173,9 +186,10 @@ impl Refusal {
             Refusal::Challenge { url, .. }
             | Refusal::Consent { url, .. }
             | Refusal::SignIn { url, .. } => Url::parse(url).ok(),
-            Refusal::RateLimited { .. } | Refusal::Denied { .. } | Refusal::Unfinished { .. } => {
-                None
-            }
+            Refusal::RateLimited { .. }
+            | Refusal::Denied { .. }
+            | Refusal::Unfinished { .. }
+            | Refusal::TooLong { .. } => None,
         }
     }
 }
@@ -279,7 +293,7 @@ fn characters(doc: &dom_query::Document) -> usize {
 
 /// `html` parsed as a browser that runs scripts parses it: what a `noscript` holds stays in it,
 /// even in the head, where a parser without scripts moves its text into the body.
-fn scripted(html: &str) -> dom_query::Document {
+pub(crate) fn scripted(html: &str) -> dom_query::Document {
     use html5ever::tendril::TendrilSink;
     let opts = html5ever::ParseOpts {
         tree_builder: html5ever::tree_builder::TreeBuilderOpts {
@@ -538,6 +552,17 @@ pub fn unfinished(page: &Page, wait: Option<String>) -> Refusal {
         site: page.host().trim_start_matches("www.").to_owned(),
         url: page.url.to_string(),
         wait,
+    }
+}
+
+/// Why `page` gave no list from its scripts' data, as a refusal.
+pub fn unread(page: &Page, why: crate::embedded::Unread) -> Refusal {
+    match why {
+        crate::embedded::Unread::Missing => unfinished(page, None),
+        crate::embedded::Unread::TooLong => Refusal::TooLong {
+            site: page.host().trim_start_matches("www.").to_owned(),
+            url: page.url.to_string(),
+        },
     }
 }
 
