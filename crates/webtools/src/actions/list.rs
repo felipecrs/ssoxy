@@ -7,7 +7,7 @@ use dom_query::{Document, NodeRef, Selection};
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
 /// The state of an item the action can be run on. Recipes name the others (`done`, `none`).
@@ -85,11 +85,11 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
             }
         }
         // A distinct repeat: its number goes on the title too, so the user tells them apart.
+        let mut number = None;
         if let (Some(id), Some(raw)) = (id, fields.get("id"))
             && let Some(n) = id.strip_prefix(raw.as_str()).filter(|n| !n.is_empty())
         {
-            let n = n.to_owned();
-            fields.entry("title".into()).and_modify(|t| t.push_str(&n));
+            number = Some(n.to_owned());
             fields.insert("id".into(), id);
         }
         let here = Selection::from(*node);
@@ -100,11 +100,15 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
             .map_or(OPEN, |(s, _)| s.as_str());
         let count = if state == OPEN { &mut open } else { &mut other };
         if *count < MAX_ITEMS
-            && let Some(item) = item(fields, state)
+            && let Some(mut item) = item(fields, state)
             // The same thing shows in several rows of some pages (Luna's "top" and "all").
             // By the id the page gave, not the one shown: two cut alike are still two.
             && !items.iter().any(|i| i.fields.get("id") == item.fields.get("id"))
         {
+            // After the cut, so a long title keeps its number.
+            if let Some(n) = number {
+                item.title.push_str(&n);
+            }
             *count += 1;
             items.push(item);
         }
@@ -119,20 +123,24 @@ pub fn from_page(action: &Action, list: &PageList, page: &Snapshot) -> Listed {
 }
 
 /// Each row's `id` as the list gives it: with `distinct`, a repeat gets ` #2`, ` #3` in page
-/// order.
+/// order, skipping a number whose id another row has already.
 fn ids(list: &PageList, nodes: &[NodeRef], url: &Url) -> Vec<Option<String>> {
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let field = list.fields.get("id");
-    nodes
-        .iter()
-        .map(|n| {
-            let id = read(n, field?, url)?;
-            let k = seen.entry(id.clone()).or_default();
-            *k += 1;
-            Some(match *k {
-                k if k > 1 && list.distinct => format!("{id} #{k}"),
-                _ => id,
-            })
+    let raw: Vec<Option<String>> = nodes.iter().map(|n| read(n, field?, url)).collect();
+    if !list.distinct {
+        return raw;
+    }
+    let mut taken: BTreeSet<String> = raw.iter().flatten().cloned().collect();
+    let mut seen = BTreeSet::new();
+    raw.into_iter()
+        .map(|id| {
+            let id = id?;
+            if seen.insert(id.clone()) {
+                return Some(id);
+            }
+            (2..)
+                .map(|k| format!("{id} #{k}"))
+                .find(|n| taken.insert(n.clone()))
         })
         .collect()
 }

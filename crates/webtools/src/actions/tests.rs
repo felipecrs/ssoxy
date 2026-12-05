@@ -233,6 +233,47 @@ fn card_fields_off_the_origins_stop_as_a_payment() {
     assert_eq!(guard::check(&epic, &frame), Some(Halt::SignIn));
 }
 
+/// A `distinct` list's numbers: never an id another row has, and on the title past its cut.
+#[test]
+fn a_repeats_number_is_its_own() {
+    let shop = parse(
+        "shop",
+        r##"{"name": "Shop", "actions": {"claim": {
+            "title": "Claim", "effect": "Claims.", "origins": ["https://shop.test"],
+            "list": {"page": {"url": "https://shop.test/", "each": "li",
+                "fields": {"id": "b", "title": "b"}, "distinct": true}},
+            "steps": [{"goto": "https://shop.test/"}, {"expect": {"shown": "p"}}]}}}"##,
+    )
+    .unwrap();
+    let a = &shop.actions["claim"];
+    // "X", "X", then a row whose own id is "X #2": the repeat takes "#3", and all three list.
+    let got = listed(
+        a,
+        "https://shop.test/",
+        "<li><b>X</b><li><b>X</b><li><b>X #2</b>",
+    );
+    let ids: Vec<&str> = got.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["X", "X #3", "X #2"]);
+    let List::Page(page) = a.list.as_ref().unwrap() else {
+        panic!("a page list")
+    };
+    let doc = dom_query::Document::from("<li><b>X</b><li><b>X</b><li><b>X #2</b>");
+    let url = "https://shop.test/".parse().unwrap();
+    let at = |id| list::row(page, &doc, &url, id).map(|(r, _)| r.index);
+    assert_eq!((at("X #3"), at("X #2")), (Some(1), Some(2)));
+
+    // A title longer than the cut keeps its number.
+    let long = "t".repeat(300);
+    let html = format!("<li><b>{long}</b><li><b>{long}</b>");
+    let got = listed(a, "https://shop.test/", &html);
+    assert!(
+        got.items[1].title.ends_with("… #2"),
+        "{}",
+        got.items[1].title
+    );
+    assert_ne!(got.items[0].title, got.items[1].title);
+}
+
 /// A list that goes on and on reads as at most [`list::MAX_ITEMS`] items.
 #[test]
 fn a_list_read_has_a_cap() {
