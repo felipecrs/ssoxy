@@ -7,14 +7,17 @@ use crate::markdown::Extract;
 use crate::mcp::{self, Server};
 use crate::printable;
 use crate::sites::{MAX_FILE, Sites};
-use crate::tools::{Sort, Web, netted, netted_error};
+use crate::tools::actions::{Acting, Actions, Ran, ask_in_dialog};
+use crate::tools::{Sort, Web, netted, netted_error, netted_lines};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use rmcp::ServiceExt;
+use ssoxy_core::ask::Ask;
 use ssoxy_core::config::{Browser as AnyBrowser, BrowserKind};
 use ssoxy_core::cookie::{CookieSource, Found};
 use ssoxy_core::notify::Notify;
 use ssoxy_core::settings::{Config, Method, Paths};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use url::Url;
 
@@ -126,6 +129,54 @@ pub enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Act for yourself on a site, as an agent would through `list_actions` and `run_action`:
+    /// claim a free game, turn on cashback at a store.
+    Actions {
+        #[command(subcommand)]
+        command: ActionsCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ActionsCommand {
+    /// Every site's actions, or what a site's actions could be done to now.
+    List {
+        /// A site with actions, such as gog or meliuz. Without it, every action, and no page loads.
+        site: Option<String>,
+        /// Only this action of the site.
+        action: Option<String>,
+        /// A value for one of the action's params, as NAME=VALUE. Repeatable.
+        #[arg(long = "param", value_parser = param)]
+        params: Vec<(String, String)>,
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Read every action that needs no params, and notify about what is new since the last check.
+    /// Changes nothing: run it from cron or Task Scheduler, then act with `actions run`.
+    Check {
+        #[command(flatten)]
+        out: Out,
+    },
+    /// Run an action after you confirm it here, or in ssoxy's dialog when this is no terminal.
+    Run {
+        site: String,
+        action: String,
+        /// A value for one of the action's params, as NAME=VALUE. Repeatable.
+        #[arg(long = "param", value_parser = param)]
+        params: Vec<(String, String)>,
+        /// The id of an item to act on, from `actions list`. Repeatable. Without it, every item
+        /// that is open now.
+        #[arg(long = "item")]
+        items: Vec<String>,
+        #[command(flatten)]
+        out: Out,
+    },
+}
+
+fn param(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .ok_or_else(|| format!("`{s}` is not NAME=VALUE"))
 }
 
 #[derive(Args, Debug)]
@@ -145,6 +196,10 @@ pub struct BrowserArgs {
     /// `CI` is set.
     #[arg(long, value_enum, env = "SSOXY_NOTIFY", default_value_t = Notify::Auto)]
     notify: Notify,
+    /// Dialogs, such as the one that confirms an action when the MCP host can't ask. `auto` turns
+    /// them off when `CI` is set.
+    #[arg(long, value_enum, env = "SSOXY_ASK", default_value_t = Ask::Auto)]
+    ask: Ask,
 }
 
 #[derive(Args, Debug)]
@@ -218,6 +273,11 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         | Command::Stay { out, .. }
         | Command::Site { out, .. }
         | Command::Cashback { out, .. } => &out.browser,
+        Command::Actions { command } => match command {
+            ActionsCommand::List { out, .. }
+            | ActionsCommand::Check { out }
+            | ActionsCommand::Run { out, .. } => &out.browser,
+        },
         Command::Add { .. } => unreachable!("handled above"),
     };
     let (web, browser) = web(args)?;
@@ -276,7 +336,7 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
         Command::Mcp(_) => {
             // The host keeps stderr as the server's log: say how each page went there.
             (crate::tools::TRACE).store(true, std::sync::atomic::Ordering::Relaxed);
-            let server = Server::new(web);
+            let server = Server::new(web, acting()?);
             server
                 .serve(rmcp::transport::stdio())
                 .await
@@ -370,8 +430,187 @@ async fn serve(command: Command, web: Web<Browser>) -> Result<u8> {
             let got = web.cashback(&store).await?;
             print(&out, &got, got.markdown())
         }
+        Command::Actions { command } => actions(command, web).await,
         Command::Add { .. } => unreachable!("handled before"),
     }
+}
+
+async fn actions(command: ActionsCommand, web: Web<Browser>) -> Result<u8> {
+    match command {
+        ActionsCommand::List {
+            site,
+            action,
+            params,
+            out,
+        } => {
+            let got = match site {
+                None => web.catalog(None)?,
+                Some(site) => {
+                    let params = params.into_iter().collect();
+                    web.list_actions(&site, action.as_deref(), &params).await?
+                }
+            };
+            print(&out, &got, listed(&got))
+        }
+        ActionsCommand::Check { out } => {
+            let (mut all, mut notes) = (Vec::new(), Vec::new());
+            for a in web.catalog(None)?.actions {
+                if a.params.is_empty() {
+                    let got = web
+                        .list_actions(&a.site, Some(&a.action), &BTreeMap::new())
+                        .await?;
+                    all.extend(got.actions);
+                    notes.extend(got.notice);
+                }
+            }
+            let got = Actions {
+                actions: all,
+                notice: (!notes.is_empty()).then(|| notes.join(" ")),
+            };
+            tell_new(&got);
+            print(&out, &got, listed(&got))
+        }
+        ActionsCommand::Run {
+            site,
+            action,
+            params,
+            items,
+            out,
+        } => {
+            let params = params.into_iter().collect();
+            let plan = web.plan_action(&site, &action, &params, &items).await?;
+            let confirmed = match confirm_here(&plan).await? {
+                Some(how) => how,
+                None => {
+                    eprintln!("Nothing was done.");
+                    return Ok(1);
+                }
+            };
+            // Nobody cancels it: Ctrl+C ends the process, and the log has each acting line.
+            let stop = &crate::actions::CancellationToken::new();
+            let ran = web.act(&plan, &acting()?, confirmed, None, stop).await?;
+            print(&out, &ran, outcomes(&ran))?;
+            Ok(ran.exit_code())
+        }
+    }
+}
+
+/// Asks in the terminal when there is one, else in ssoxy's dialog. `None` when the user said no;
+/// an error when nothing can ask.
+async fn confirm_here(
+    plan: &crate::actions::confirm::Plan,
+) -> Result<Option<crate::actions::log::Confirmed>> {
+    use crate::actions::log::Confirmed;
+    use std::io::{BufRead, IsTerminal, Write};
+    // Only a person at a terminal answers here: piped input could be an agent's.
+    if std::io::stdin().is_terminal() {
+        let (heading, text) = crate::actions::confirm::dialog(plan);
+        let shown = printable(&format!("{heading}\n\n{text}"));
+        eprint!("{shown}\n\nType yes to go ahead: ");
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        return Ok((line.trim().eq_ignore_ascii_case("yes")).then_some(Confirmed::Terminal));
+    }
+    match ask_in_dialog(plan).await {
+        Some(yes) => Ok(yes.then_some(Confirmed::Dialog)),
+        None => anyhow::bail!(
+            "no terminal and no dialog to confirm in, so nothing was done: run this in a \
+             terminal, or turn dialogs on (--ask always)"
+        ),
+    }
+}
+
+/// Notifies about open items that weren't open at the last check.
+fn tell_new(got: &Actions) {
+    let Ok(paths) = Paths::get() else { return };
+    let path = paths.data.join("webtools").join("actions-seen.json");
+    let seen: std::collections::BTreeSet<String> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let mut now = std::collections::BTreeSet::new();
+    let mut new = Vec::new();
+    for a in &got.actions {
+        for i in a.items.iter().flatten().filter(|i| i.is_open()) {
+            let key = format!("{}/{}/{}", a.site, a.action, i.id);
+            if !seen.contains(&key) {
+                new.push(format!("{} ({})", i.title, a.site));
+            }
+            now.insert(key);
+        }
+    }
+    if !new.is_empty() {
+        ssoxy_core::notify::tell(
+            "can act for you",
+            &format!(
+                "new: {}. Ask your agent, or run `ssoxy web actions list`.",
+                new.join(", ")
+            ),
+        );
+    }
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path))
+        .and_then(|()| std::fs::write(&path, serde_json::to_string(&now).unwrap_or_default()));
+}
+
+fn listed(got: &Actions) -> String {
+    let mut out = String::new();
+    for a in &got.actions {
+        out += &format!("## {} {}: {}\n{}\n", a.site, a.action, a.title, a.effect);
+        for (k, p) in &a.params {
+            out += &format!("- param `{k}`: {}\n", p.title);
+        }
+        if let Some(e) = &a.error {
+            out += &format!("- error: {e}\n");
+        }
+        if a.signed_in == Some(false) {
+            out += "- you are not signed in there\n";
+        }
+        for i in a.items.iter().flatten() {
+            let until = i
+                .until
+                .as_deref()
+                .map(|u| format!(", until {u}"))
+                .unwrap_or_default();
+            out += &format!("- [{}] {} (`{}`{until})\n", i.state, i.title, i.id);
+        }
+        out.push('\n');
+    }
+    netted_lines(&noted(out, &got.notice))
+}
+
+/// `out`, then the run's notice, if any, as the other commands print it.
+fn noted(mut out: String, notice: &Option<String>) -> String {
+    if let Some(n) = notice {
+        out += &format!("\n\nNote: {n}");
+    }
+    out
+}
+
+fn outcomes(ran: &Ran) -> String {
+    use crate::actions::run::Outcome;
+    let out = ran
+        .results
+        .iter()
+        .map(|r| match &r.outcome {
+            Outcome::Done { detail } => format!("- {}: done ({detail})", r.title),
+            Outcome::NeedsYou { why, page, .. } => {
+                format!("- {}: needs you: {why} ({page})", r.title)
+            }
+            Outcome::Failed { why } => format!("- {}: failed: {why}", r.title),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    netted_lines(&noted(out, &ran.notice))
+}
+
+/// The plans, pace and audit log of this process; the log is `actions.jsonl` in ssoxy's data
+/// folder.
+fn acting() -> Result<Acting> {
+    let paths = Paths::get()?;
+    Ok(Acting::new(
+        paths.data.join("webtools").join("actions.jsonl"),
+    ))
 }
 
 /// The user's own site files: the `sites` folder next to ssoxy's config file.
@@ -426,11 +665,32 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
                 false => format!("{host}, only under {}", paths.join(", ")),
             })
             .collect();
-        eprintln!(
-            "{source} loads these hosts with your signed-in session, in your browser or with \
-             cookies copied from it:\n  {}",
-            hosts.join("\n  ")
-        );
+        if !hosts.is_empty() {
+            eprintln!(
+                "{source} loads these hosts with your signed-in session, in your browser or \
+                 with cookies copied from it:\n  {}",
+                hosts.join("\n  ")
+            );
+        }
+        let mut acts: Vec<String> = sites.action_hosts().collect();
+        acts.sort();
+        acts.dedup();
+        if !acts.is_empty() {
+            // Named here when no session hosts named it above.
+            let whose = match hosts.is_empty() {
+                true => format!("The actions in {source}"),
+                false => "Its actions".to_owned(),
+            };
+            eprintln!(
+                "{whose} act for you on these hosts, with your session, each run once you \
+                 confirm it. Their lists load them without asking you, and what a list picks \
+                 from a page goes back to your agent; in ssoxy's own browser profile, your \
+                 cookies for them are copied there first. The actions aren't built in to ssoxy, \
+                 so nobody reviewed them: one can click any button on these hosts, including \
+                 ones that pay with a saved card:\n  {}",
+                acts.join("\n  ")
+            );
+        }
         for line in sites.replacing() {
             eprintln!("It {line}.");
         }
@@ -463,6 +723,7 @@ async fn add(source: &str, force: bool, yes: bool) -> Result<u8> {
 
 fn web(b: &BrowserArgs) -> Result<(Web<Browser>, Arc<Browser>)> {
     ssoxy_core::notify::init(b.notify);
+    ssoxy_core::ask::init(b.ask);
     let paths = Paths::get()?;
     let config = Config::load(&paths.config)?;
     let settings = config.webtools.clone().unwrap_or_default();

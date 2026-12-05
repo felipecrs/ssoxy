@@ -11,7 +11,7 @@ that says which, and what to do: try another source, wait, or ask you to sign in
 
 Every failure is the same object, in `structuredContent` (each tool's output schema describes
 it) and as the same JSON in the text: a failed call answers `{"error": {...}}`, and each store
-of `search_products` has its own `error`.
+of `search_products` and each action of `list_actions` has its own `error`.
 
 | Field | What it holds |
 |-------|---------------|

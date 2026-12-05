@@ -1,5 +1,7 @@
 //! ssoxy web tools for agents: web search, pages as Markdown, product and cashback search, all
 //! loaded by a real browser. See docs/adr/0017-web-tools.md.
+pub mod act;
+pub mod actions;
 pub mod browser;
 pub mod cli;
 mod dom;

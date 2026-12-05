@@ -193,7 +193,10 @@ impl<B: Browse + 'static> Web<B> {
                 };
                 // Prices for other guests than asked: only a site that can't be told says so,
                 // unless it prices for as many as asked.
-                if adults_named && !s.url.contains("{adults}") && s.adults != Some(trip.adults) {
+                if adults_named
+                    && !s.url.as_deref().is_some_and(|u| u.contains("{adults}"))
+                    && s.adults != Some(trip.adults)
+                {
                     caveats.push(match s.adults {
                         Some(n) => {
                             format!("its address can't say how many adults: its prices are for {n}")

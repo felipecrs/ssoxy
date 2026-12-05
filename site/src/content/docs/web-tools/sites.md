@@ -11,10 +11,14 @@ Your sites go in the `sites` folder next to [ssoxy's config file](/reference/con
 `id` of a built-in one replaces it.
 
 To add a definition someone shared, give its path or https URL (at most 256 KiB). ssoxy checks
-it, shows which hosts will load with your signed-in session, the marks it adds for
+it, shows which hosts will load with your signed-in session, which hosts its actions act on
+when it has any, the marks it adds for
 [pages that need you](#pages-that-need-you) and what a built-in site it replaces had that it
-drops (its `session_paths` and `redirects`), and asks before saving it in the folder (`--yes`
-skips the question; without a terminal to ask in, it's required):
+drops (its `session_paths`, `redirects` and actions), and asks before saving it in the folder.
+An action's list loads its sites with your session without asking you, and what the list picks
+from the page goes to your agent; in ssoxy's own profile, your cookies for those sites are copied
+there first. An action from such a file can click any button on its sites, including one that pays
+with a saved card (`--yes` skips the question; without a terminal to ask in, it's required):
 
 ```sh
 ssoxy web add https://raw.githubusercontent.com/felipecrs/ssoxy/master/crates/webtools/sites/bing.jsonc
@@ -72,6 +76,7 @@ A site file looks like this:
 | `default` | `false` to search it only when named. |
 | `stores` | For a `cashback` site: its names for the catalog's stores, by their id (`{ "amazon": "Amazon" }`), so `cashback` takes a store's id as well as its name. A store's id that isn't listed takes the store's `name`. |
 | `product` | For a `shop` whose product pages say nothing in schema.org: `{ "paths", "fields", "drop" }`. `paths` are path segments that mark a product page anywhere in its path (`["/dp"]` matches `/Some-Name/dp/B0B2K9M1G4`); `fields` read the page's one product, as result fields read a result, under the whole page (its `url` defaults to the page's); `drop` lists CSS selectors of what `fetch` leaves out of the page's text, such as a box its scripts show. |
+| `actions` | What ssoxy can do for you on the site ([Act for you](/web-tools/actions/)). A site can have only `actions`, without `kind`, `url` and `items`. The format is in [ADR 0019](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0019-agent-actions.md#recipes-are-data-in-the-site-catalog); the built-in ones are examples. |
 
 The fields each kind reads: `search` and `site` read `title`, `url` and `snippet` (extra fields
 come along); `shop` reads `title`, `url`, `price`, `list_price`, `original_price`, `currency`,
