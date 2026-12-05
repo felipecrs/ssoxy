@@ -332,8 +332,8 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     }
     assert_eq!(pages(&mut browser), before, "the background tab stays open");
 
-    // A redirect to a site the extension may not see closes the tab as soon as it gets there,
-    // unread: the target got the navigation and at most the first of its page's requests.
+    // A redirect to a site outside the read's scope is blocked before it goes out, and the tab
+    // closes unread.
     let Lab { port, seen, open } = lab();
     let from = |path: &str| url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
     let scope = json!(["127.0.0.1"]);
@@ -358,10 +358,13 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
         .iter()
         .filter(|r| r.as_str() == "localhost /beacon")
         .count();
-    assert!(
-        beacons <= 2,
-        "the tab kept running there: {beacons} beacons"
-    );
+    let landed = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.starts_with("localhost /landing"));
+    assert!(!landed, "the redirect reached the other site");
+    assert_eq!(beacons, 0, "the tab ran there: {beacons} beacons");
     assert_eq!(pages(&mut browser), before, "the escaped tab stays open");
 
     // A tab kept for the user stays while they go through pages the extension may not see.

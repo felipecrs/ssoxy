@@ -687,9 +687,9 @@ impl Browser {
             if let Some(held) = kept {
                 drop_held(held);
             }
-            // The extension read nothing there, but the request already went out with the
-            // user's cookies: the browser follows a redirect before the extension sees it.
-            // What remains loads without them.
+            // The extension read nothing there: its rule on the tab blocked the request, or it
+            // closed the tab on a scope host the user didn't allow. What remains loads without
+            // the user's cookies.
             return Err(Escaped { to: page.url }.into());
         }
         if let Some(held) = kept {

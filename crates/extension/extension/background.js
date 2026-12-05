@@ -4,8 +4,10 @@
 // tab closes ({id, page}). With `read.keep`, a tab whose page is at one of the `read.stop` paths
 // (a captcha, a sign-in) stays open for the user: ssoxy-webtools then brings it to the front,
 // looks at it again, and closes it, by `read.tab` and `read.op`; it closes by itself after
-// KEEP_MS. With `read.scope`, a tab is watched from its first navigation: the moment it is on a
-// host outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
+// KEEP_MS. With `read.scope`, the tab's top-level loads to hosts outside it are blocked, redirect
+// hops included, by a declarativeNetRequest rule on the tab that is in place before the page
+// loads (as act.js guards an action's tabs), and the tab is watched: the moment it is on a host
+// outside the scope, or on one this extension may not see, it closes unread. Its tabs sit in
 // an "ssoxy" tab group at the start of their window's tab strip, apart from the user's tabs and
 // groups, behind a first tab that says what the group is for; a tab kept for the user leaves the
 // group. With `act`, a host request is a step of an action: act.js.
@@ -216,12 +218,15 @@ function closeTab(id) {
 function guard(tabId, scope) {
   const w = { escaped: null, stop() {}, look() {} };
   if (!scope) return w;
-  w.look = (tab) => {
+  const hidden = (tab) => tab.pendingUrl === undefined && tab.url === undefined;
+  w.look = async (tab) => {
     if (w.escaped) return;
-    const seen = [tab.pendingUrl, tab.url];
-    let out = null;
-    if (seen.every((u) => u === undefined)) out = {};
-    for (const u of seen) if (u && !inScope(scope, u)) out = { url: u };
+    // An event can carry an older snapshot (the blank tab's, from grouping it), so a hidden
+    // address counts only if the tab still hides it.
+    if (hidden(tab) && !hidden((tab = await chrome.tabs.get(tabId).catch(() => tab)))) return w.look(tab);
+    if (w.escaped) return;
+    let out = hidden(tab) ? {} : null;
+    for (const u of [tab.pendingUrl, tab.url]) if (u && !inScope(scope, u)) out = { url: u };
     if (!out) return;
     w.escaped = out;
     closeTab(tabId);
@@ -243,13 +248,30 @@ async function readPage(url, read) {
   let tab = null;
   let watch = null;
   let keep = false;
+  let allow = null;
+  await cleanup;
   try {
-    tab = await makeTab({ url: u.href, active: false });
-    watch = guard(tab.id, read.scope);
-    watch.look(tab);
+    const since = Date.now();
+    // Blank first, so its rules are in place before the page's first request. Listed as a run's
+    // tabs are, so a new worker closes it when this one stops mid-read (act.js).
+    tab = await makeTab({ url: "about:blank", active: false });
+    await track(tab.id);
+    if (read.scope && !read.scope.includes("*")) allow = await guardRead(tab.id, read.scope);
     await group(tab);
-    const page = await read_(tab.id, read, true, watch);
+    // A page started while the blank tab still loads can show no address for a moment, as a page
+    // on a host the user didn't allow does: let the blank load end first.
+    await loaded(tab.id, null, 2000, true);
+    // Watched from the moment the page starts loading: a hop to a host the user didn't allow (its
+    // address hidden) closes the tab at once. Not before: a blank tab's address is hidden too.
+    // The read then waits as `read` says, not for the load event.
+    const at = await edit(() => chrome.tabs.update(tab.id, { url: u.href }));
+    watch = guard(tab.id, read.scope);
+    await watch.look(at);
+    const page = await read_(tab.id, read, true, watch, since);
     if (read.keep && !page.escaped && atStop(read.stop ?? [], new URL(page.url).pathname)) {
+      // The user answers there, wherever that takes them: no rule.
+      await dropRead(tab.id, allow);
+      allow = null;
       keepTab(tab.id);
       await edit(() => chrome.tabs.ungroup(tab.id)).catch(() => {});
       page.tab = tab.id;
@@ -258,12 +280,64 @@ async function readPage(url, read) {
     return { page };
   } catch (e) {
     if (watch?.escaped) return { page: { ...watch.escaped, escaped: true } };
+    if (e.gone || /No tab with id/.test(e.message)) return { error: `the tab reading ${u.hostname} was closed` };
     // The tab went to a site the user didn't allow, such as a sign-in page elsewhere.
     return { error: `could not read ${u.hostname} in a background tab: ${e.message}` };
   } finally {
     watch?.stop();
-    if (tab && !keep) closeTab(tab.id);
+    if (tab) {
+      // The tab goes before its rules, so it is never unguarded.
+      if (!keep) await closeTab(tab.id);
+      await dropRead(tab.id, allow);
+      await untrack(tab.id);
+    }
   }
+}
+
+// A page read's rules on tab `tab`: block its top-level loads, but to the exact hosts of `scope`
+// (a host, or `*.domain` with its subdomains), redirect hops included. A rule's domain list would
+// also let every subdomain of a host through, so each host is a regular expression, in an allow
+// rule that outranks the block. One rule per host: Chrome caps a rule's expression at 2 KB of
+// memory, which three or four hosts fill. A host too long even alone (60 characters fit, 120
+// don't) is allowed by domain, subdomains and all; matching case-sensitively saves nothing
+// (measured). Returns the allow rules' ids, for `dropRead`.
+async function guardRead(tab, scope) {
+  const esc = (h) => h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const on = { tabIds: [tab], resourceTypes: ["main_frame"] };
+  const rules = [{ id: ruleOf(tab), priority: 1, action: { type: "block" }, condition: on }];
+  const ids = [];
+  try {
+    for (const p of new Set(scope)) {
+      const host = p.replace(/^\*\./, "");
+      const regex = `^https?://${p === host ? "" : "([a-z0-9_-]+\\.)*"}${esc(host)}(:[0-9]+)?/`;
+      const fits = (await dnr.isRegexSupported({ regex })).isSupported;
+      ids.push(readRuleId());
+      const match = fits ? { regexFilter: regex } : { requestDomains: [host] };
+      rules.push({ id: ids.at(-1), priority: 2, action: { type: "allow" }, condition: { ...on, ...match } });
+    }
+    await dnr.updateSessionRules({ removeRuleIds: rules.map((r) => r.id), addRules: rules });
+  } catch (e) {
+    for (const id of ids) readIds.delete(id);
+    throw e;
+  }
+  return ids;
+}
+
+function dropRead(tab, allow) {
+  for (const id of allow ?? []) readIds.delete(id);
+  return dnr.updateSessionRules({ removeRuleIds: [ruleOf(tab), ...(allow ?? [])] }).catch(() => {});
+}
+
+// The ids of the allow rules of the page reads under way, one per host (500 to 999, act.js).
+const readIds = new Set();
+function readRuleId() {
+  for (let id = 500; id < 1000; id++) {
+    if (!readIds.has(id)) {
+      readIds.add(id);
+      return id;
+    }
+  }
+  throw new Error("the pages being read have more than 500 hosts in their scopes, more than the extension can guard at once");
 }
 
 async function keptTab(read) {
@@ -302,12 +376,12 @@ async function keptTab(read) {
 
 // Reads tab `tabId`, first waiting for its content as `read` says when `wait`. A tab that
 // `watch` saw leave the scope is closed and not read: {url, escaped}.
-async function read_(tabId, read, wait, watch) {
+async function read_(tabId, read, wait, watch, since = Date.now()) {
   const escaped = () => watch.escaped && { ...watch.escaped, escaped: true };
   // Settling takes up to LOAD_MS; the scrolls and the snapshot then share what is left of
   // LOAD_MS + RUN_MS, at least a second each, so a busy page fails the read within the host's own
   // 45 s wait.
-  const end = Date.now() + (wait ? LOAD_MS : 0) + RUN_MS;
+  const end = since + (wait ? LOAD_MS : 0) + RUN_MS;
   const left = () => Math.max(end - Date.now(), 1000);
   try {
     if (wait) {
@@ -326,7 +400,7 @@ async function read_(tabId, read, wait, watch) {
       }
     }
     const tab = await chrome.tabs.get(tabId);
-    watch.look(tab);
+    await watch.look(tab);
     if (watch.escaped) return escaped();
     // A frozen tab would only fail the snapshot when the time runs out.
     if (tab.frozen) throw new Error("the tab is frozen (in a collapsed group, or by Energy Saver)");
@@ -334,7 +408,7 @@ async function read_(tabId, read, wait, watch) {
     const page = await run(tabId, snapshot, [read.linked ?? null, ms / 2], ms);
     // The tab may have left the scope while the snapshot ran: the guard closed it then, and the
     // snapshot shows the page from before.
-    watch.look(await chrome.tabs.get(tabId));
+    await watch.look(await chrome.tabs.get(tabId));
     return escaped() || page;
   } catch (e) {
     if (watch.escaped) return escaped();
@@ -383,7 +457,7 @@ async function settle(tabId, ready, stop, watch, deadline) {
   let stable = 0;
   while (Date.now() < deadline) {
     await sleep(400);
-    watch.look(await chrome.tabs.get(tabId));
+    await watch.look(await chrome.tabs.get(tabId));
     if (watch.escaped) return;
     let p;
     try {

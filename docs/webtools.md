@@ -97,13 +97,12 @@ without your session until its file says `"session_paths": ["/maps"]`.
 A site's own redirect links, such as Google's `/goto` results and Bing's `/ck/a`, could forward
 to any site, so they never load with your session: ssoxy goes straight to the target when the
 link carries it, and otherwise loads the link without your session and lets the redirect follow
-there. Any other redirect or script navigation that leaves the site's hosts is stopped before
-the request goes out, and the target loads without your session. The extension can't stop that
-in time: your browser follows a redirect before the extension sees it. It watches the tab from
-the moment it opens and closes it unread as soon as it leaves the site's hosts, but by then the
-target of a redirect the site's definition doesn't list got the page request with your cookies
-for it, and possibly the first requests of its page. ssoxy then loads the page without your
-session.
+there. Any other redirect, script navigation or meta refresh that leaves the site's hosts is
+stopped before the request goes out: a rule on the extension's reading tab blocks it, and the
+target loads without your session. A hop to one of the site's hosts that you haven't allowed in
+the extension does get the request (it is the site's), and the extension closes the tab as soon
+as it starts; ssoxy then loads the page without your session. Requests other than the tab's
+top-level loads (the page's images, scripts and frames) go out as on any visit.
 
 To let more hosts use your session, list them in ssoxy's config file:
 
