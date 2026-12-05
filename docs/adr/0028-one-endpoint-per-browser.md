@@ -44,6 +44,10 @@ extension's own pages; `navigator.brave` covers that case anyway.
 - `browser` is a key of every method now. For the extension it must be one the extension runs in
   (chrome, edge, brave, chromium). The top-level `browser` applies to an extension site only when
   it is one of those, since a user may set `firefox` there for their cookies-method sites.
+- So a `--browser` with no `--method`, which ADR 0027 refused, now picks the extension's browser. A
+  config or MCP entry written when `cookies` was the default on macOS and Linux keeps running, on
+  the extension. With `firefox` or `vivaldi`, the error says `--method cookies --browser <it>`
+  reads that browser's cookie store.
 - The chosen browser is set once per process (`ssoxy_extension::use_browser`), so the calls that
   reach the extension (cookies, page reads, actions) don't each carry it.
 

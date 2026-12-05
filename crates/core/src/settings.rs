@@ -2115,7 +2115,7 @@ mod tests {
             "{e}"
         );
         // With no method anywhere, the error says the default changed and how to keep cookies.
-        let text = r#"{"sites": {"old": {"url": "https://d.test", "browser": "chrome"}}}"#;
+        let text = r#"{"sites": {"old": {"url": "https://d.test", "profile": "Default"}}}"#;
         let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
         let e = super::expand("ssoxy", &cli(), strings(&["ssoxy", "run", "old"]), &config)
             .unwrap_err()
@@ -2123,7 +2123,7 @@ mod tests {
         assert!(
             e.contains("which the extension method doesn't take. The default method is now")
                 && e.contains("set \"method\": \"cookies\" on the site")
-                && e.ends_with("or remove \"browser\" to use the extension"),
+                && e.ends_with("or remove \"profile\" to use the extension"),
             "{e}"
         );
         // A capture-only key gets no cookies advice: cookies doesn't take it either.
