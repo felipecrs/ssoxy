@@ -279,7 +279,10 @@ impl<B: Acts + 'static> Server<B> {
     ) -> anyhow::Result<CallToolResponse> {
         let call = self.web.act(&plan, &self.acting, confirmed, host, &stop);
         let ran = match peer {
-            Some(peer) => ASK.scope(Arc::new(Host(peer)) as Arc<dyn Ask>, call).await,
+            Some(peer) => {
+                ASK.scope(Arc::new(Host(peer, None)) as Arc<dyn Ask>, call)
+                    .await
+            }
             None => call.await,
         };
         done(&ran?)
