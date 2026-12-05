@@ -157,18 +157,40 @@ pub fn login_at(browser: BrowserKind, dir: &Path, url: &Url) -> Result<()> {
     );
     let status = cmd.status().with_context(|| format!("starting {name}"))?;
     if status.code() == Some(cdp::PROFILE_IN_USE) {
-        bail!(
-            "{name} quit at once: another program holds this profile ({}), most likely ssoxy \
-             using it without a window (ssoxy-webtools closes it 5 minutes after its last \
-             page). Stop that program, or wait for it, then run this again.",
-            dir.display()
-        );
+        return Err(ProfileInUse {
+            browser,
+            dir: dir.to_owned(),
+        }
+        .into());
     }
     if !status.success() {
         bail!("{name} exited with {status}");
     }
     Ok(())
 }
+
+/// [`login_at`]'s browser quit at once (exit 21): another process holds the profile. A caller that
+/// knows who can say so instead.
+#[derive(Debug)]
+pub struct ProfileInUse {
+    pub browser: BrowserKind,
+    pub dir: PathBuf,
+}
+
+impl std::fmt::Display for ProfileInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} quit at once: another program holds this profile ({}), most likely ssoxy using \
+             it without a window (ssoxy-webtools closes it 5 minutes after its last page). Stop \
+             that program, or wait for it, then run this again.",
+            self.browser.name(),
+            self.dir.display()
+        )
+    }
+}
+
+impl std::error::Error for ProfileInUse {}
 
 /// Opens `url` in the dedicated profile without waiting, for when the session has expired. Started
 /// as core starts every login browser, so that it outlives ssoxy: a host that stops ssoxy must not

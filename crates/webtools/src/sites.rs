@@ -89,7 +89,10 @@ pub struct Site {
     /// schema.org items.
     #[serde(default)]
     pub fields: BTreeMap<String, Rules>,
-    /// Fields of the whole page, such as the store a cashback page is about.
+    /// Fields of the whole page, such as the store a cashback page is about, read from the data
+    /// the results come from when they come from a script's. A shop's `related` says the store
+    /// found nothing for the query: its results are other products, but those whose title holds
+    /// every word of the query.
     #[serde(default)]
     pub page: BTreeMap<String, Rules>,
     #[serde(default)]
@@ -864,12 +867,18 @@ impl Site {
                 css(d).context("product.drop")?;
             }
         }
-        // Result fields read elements when the results are elements, else JSON paths; page
-        // and product page fields always read the page's elements.
+        // Result fields read elements when the results are elements, else JSON paths. Page
+        // fields read the data the results come from, when they come from a script's data, else
+        // the page's elements; product page fields always read its elements.
         let element = !self.items.json();
         let fields = self.fields.iter().map(|f| (f, element));
-        let product = self.product.iter().flat_map(|p| &p.fields);
-        let on_pages = self.page.iter().chain(product).map(|f| (f, true));
+        let product = self
+            .product
+            .iter()
+            .flat_map(|p| &p.fields)
+            .map(|f| (f, true));
+        let page = !matches!(self.items, Items::Script { .. });
+        let on_pages = self.page.iter().map(|f| (f, page)).chain(product);
         for ((name, rules), element) in fields.chain(on_pages) {
             for r in &rules.0 {
                 let checked = || -> Result<()> {
@@ -960,10 +969,19 @@ impl Site {
             caches: Default::default(),
         };
         let root = doc.root();
-        let about = self
-            .page
-            .iter()
-            .filter_map(|(k, r)| Some((k.clone(), r.on_node(&root, &ctx)?)))
+        let data = match &self.items {
+            Items::Script { script, path } => Some(embedded::data(&doc, script, path)?),
+            _ => None,
+        };
+        // Page fields read the data the results come from, when they come from data.
+        let about: Item = (self.page.iter())
+            .filter_map(|(k, r)| {
+                let v = match &data {
+                    Some(d) => r.on_json(d, &ctx),
+                    None => r.on_node(&root, &ctx),
+                };
+                Some((k.clone(), v?))
+            })
             .collect();
         // Field by field, so each rule's search cache serves every result before the next.
         let mut items: Vec<Item> = match &self.items {
@@ -981,7 +999,11 @@ impl Site {
             }
             Items::Schema(_) | Items::Script { .. } => {
                 let (objects, defaults): (_, &[(&str, &[&str])]) = match &self.items {
-                    Items::Script { script, path } => (embedded::items(&doc, script, path)?, &[]),
+                    Items::Script { path, .. } => {
+                        let data = data.as_ref().expect("read above");
+                        let list = lookup(data, path).and_then(Value::as_array);
+                        (list.cloned().unwrap_or_default(), &[])
+                    }
                     Items::Schema(ty) => (
                         schema::objects(&doc, ty),
                         match self.kind {
@@ -1005,9 +1027,25 @@ impl Site {
             }
         };
         let url_rules = self.fields.get("url");
+        // A store that found nothing for the query, showing other products instead. One whose
+        // title holds every word of the query is a match all the same.
+        let related = self.kind == Kind::Shop && about.contains_key("related");
+        // A query of no words, such as "???", matches no title.
+        let wanted = if related {
+            words(query, true)
+        } else {
+            Vec::new()
+        };
+        let matches = |title: &str| {
+            let have = words(title, true);
+            !wanted.is_empty() && wanted.iter().all(|w| have.contains(w))
+        };
         for item in &mut items {
             if let Some(u) = item.get_mut("url") {
                 *u = link(u, &page.url, url_rules);
+            }
+            if related && !item.get("title").is_some_and(|t| matches(t)) {
+                item.insert("related".into(), "true".into());
             }
         }
         Ok((items, about))
@@ -1281,14 +1319,17 @@ fn link(href: &str, base: &Url, rules: Option<&Rules>) -> String {
         .flat_map(|r| &r.0)
         .flat_map(|r| &r.strip_params)
         .collect();
-    if !drop.is_empty() && u.query_pairs().any(|(k, _)| drop.iter().any(|d| **d == k)) {
-        let kept: Vec<(String, String)> = (u.query_pairs())
-            .filter(|(k, _)| !drop.iter().any(|d| **d == *k))
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect();
-        u.set_query(None);
-        if !kept.is_empty() {
-            u.query_pairs_mut().extend_pairs(kept);
+    if let Some(query) = u.query().filter(|_| !drop.is_empty()).map(str::to_owned) {
+        // Each pair as it is written: only the key is decoded, to compare.
+        let dropped = |pair: &&str| {
+            let key = pair.split('=').next().unwrap_or_default();
+            let key = url::form_urlencoded::parse(key.as_bytes()).next();
+            key.is_some_and(|(k, _)| drop.iter().any(|d| **d == k))
+        };
+        let (gone, kept): (Vec<&str>, Vec<&str>) = query.split('&').partition(dropped);
+        if !gone.is_empty() {
+            let kept = kept.join("&");
+            u.set_query(Some(&kept).filter(|k| !k.is_empty()).map(String::as_str));
         }
     }
     u.set_fragment(None);
@@ -1339,18 +1380,23 @@ fn encode(query: &str) -> String {
 /// `cafeteira-el%C3%A9trica`, and letters of any script stay. With `ascii`, accents go first
 /// (`cafeteira-eletrica`); letters that have no ASCII form, such as `ß` or `中`, still stay.
 pub fn slug(query: &str, ascii: bool) -> String {
+    let slug = words(query, ascii).join("-");
+    url::form_urlencoded::byte_serialize(slug.as_bytes()).collect()
+}
+
+/// `text`'s words in lowercase, and with `ascii`, without accents.
+fn words(text: &str, ascii: bool) -> Vec<String> {
     use unicode_normalization::{UnicodeNormalization as _, char::is_combining_mark};
-    let lower = query.to_lowercase();
+    let lower = text.to_lowercase();
     let folded: String = match ascii {
         true => lower.nfd().filter(|c| !is_combining_mark(*c)).collect(),
         false => lower,
     };
-    let words: String = folded
+    let spaced: String = folded
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect();
-    let slug = words.split_whitespace().collect::<Vec<_>>().join("-");
-    url::form_urlencoded::byte_serialize(slug.as_bytes()).collect()
+    spaced.split_whitespace().map(str::to_owned).collect()
 }
 
 #[cfg(test)]
@@ -1914,6 +1960,14 @@ mod tests {
         let (items, _) = google.read(&page, "x").unwrap();
         assert_eq!(items[0]["url"], "https://loja.example/air-fryer?cor=preta");
         assert_eq!(items[1]["url"], "https://loja.example/forno");
+        // What stays keeps its spelling: escapes, `+`, reserved characters and bare flags.
+        let query = "srsltid=A&q=air%20fryer&t=a+b&at=12:30/x~y&flag&%73rsltid=B&srsltid";
+        let href = format!("https://loja.example/s?{query}").replace('&', "&amp;");
+        let html = format!(r#"<div id="rso"><a href="{href}"><h3>One</h3></a></div>"#);
+        let page = Page::from_html("https://www.google.com/search?q=x", &html);
+        let (items, _) = google.read(&page, "x").unwrap();
+        let want = "https://loja.example/s?q=air%20fryer&t=a+b&at=12:30/x~y&flag";
+        assert_eq!(items[0]["url"], want);
     }
 
     #[test]
