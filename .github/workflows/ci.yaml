@@ -156,6 +156,9 @@ jobs:
             # The number of tests of that name ($3): a renamed test must not pass unrun.
             test "$(grep -c "^test $2.* ok$" "$RUNNER_TEMP/policy.out")" -eq "$3"
           }
+          # ssoxy-webtools' own browser stops with the policy's name.
+          with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging 1
+          with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools 1
           # The extension's, in ssoxy-extension. Chrome must refuse the unpacked extension even
           # though the allowlist names it. On macOS this one comes from the user's managed
           # preferences, which ssoxy reads as well.
