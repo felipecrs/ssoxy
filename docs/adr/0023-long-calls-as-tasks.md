@@ -27,8 +27,10 @@ Who supports it, on 2026-12-05:
 - Claude Desktop 18.35363 doesn't declare it.
 - MCPProxy calls upstream servers without it. Its spec 138 has merged only the model
   (`internal/mcptasks`, #2099); upstream tasks are a later PR.
-- On 2026-07-28, rmcp refuses requests from the server outside a task ("return
-  InputRequiredResult instead"). In a task, a question goes out as an input request.
+- On 2026-07-28 a plain call asks the user with `input_required` (MRTR, SEP-2322, which rmcp
+  implements): the call ends, and the host calls again with the answer. A call that waits for
+  the user holds a live tab, which it watches until they get past the page, so it can't end and
+  start again. A task keeps the call running while it asks.
 
 ## Decision
 
@@ -43,11 +45,17 @@ Who supports it, on 2026-12-05:
 - In a task, the questions (the page to answer, whether a host may load with the user's
   session) go out through `input_required`, still within five minutes each. Each one is still an
   `elicitation/create`, which the host hands to the same handler that shows the user a plain
-  call's question: only the user answers it, as before.
-- The task lives 15 minutes, past the longest call: those two 5-minute waits and the page loads.
-  rmcp fails a task still running past it at the next task request (it has no timer), and the
-  call's own time limits end it before then. The host polls every two seconds, as often as ssoxy
-  checks a page the user is answering.
+  call's question: only the user answers it, as before. They are form questions only: a URL
+  question on 2026-07-28 also goes through `input_required`, and the `-32042` error ssoxy sends a
+  host that opens URLs no longer exists. So a task host gets the window opened at once, as a host
+  without URL questions does.
+- The task lives past the longest call. Each page the user answers takes up to five minutes, the
+  question included, and a search with no engine named tries the default engines in turn, so it
+  can meet one at each. Add one wait for the question whether a host may load with the user's
+  session and one for the page loads: 25 minutes with the three built-in engines, counted from
+  the catalog. rmcp can't extend a task's TTL, and fails a task still running past it at the
+  next task request (it has no timer). The host polls every two seconds, as often as ssoxy checks
+  a page the user is answering.
 - `tasks/cancel` drops the call, which closes its tab, as cancelling a plain call does.
 - Every tool takes part, with no per-tool flag: a call becomes a task only by waiting.
 
@@ -59,6 +67,7 @@ Who supports it, on 2026-12-05:
   a task stops when it's dropped, not on that token: before the handoff by the request's cancel,
   after it by the task's.
 - A question that times out stays listed in the task's `inputRequests` until the call ends:
-  rmcp 3.12.1 has no way to take one back.
+  rmcp 3.12.1 has no way to take one back, and the spec doesn't say how either. A `TODO` in
+  `mcp.rs` waits on an rmcp issue.
 - Behind MCPProxy nothing changes until MCPProxy passes tasks on, and its two-minute
   `call_tool_timeout` still cuts long waits.

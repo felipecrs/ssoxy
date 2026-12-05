@@ -2,8 +2,14 @@
 //! that declared it: a call that starts to wait (on the user, mostly) answers a task at once and
 //! goes on in it, and the host polls `tasks/get`. Calls that don't wait answer as before, and so
 //! does every call of a host without tasks.
+//!
+//! A call that waits for the user holds a live tab, which it watches until they get past the
+//! page. So it can't end with `input_required` (MRTR, SEP-2322) and start again when the host
+//! comes back with the answer: in a task it keeps the tab and asks through the task.
 use super::Server;
 use crate::browser::Browse;
+use crate::sites::Kind;
+use crate::tools::ANSWER_WITHIN;
 use rmcp::RoleServer;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::model::{
@@ -17,11 +23,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
 
-/// How long a task may run and its answer stays: past the longest call, two 5-minute waits for
-/// the user (whether a host may load with their session, then a page they answer in their
-/// browser) and its page loads. rmcp fails a task still running past it at the next task
-/// request.
-const TTL: Duration = Duration::from_secs(15 * 60);
 /// How often the host should poll: as often as ssoxy looks at a page the user is answering.
 const POLL: Duration = Duration::from_secs(2);
 
@@ -40,7 +41,24 @@ pub(super) struct Handoff {
     asked: AtomicU32,
 }
 
+/// Where a call's [`Handoff`] leads: its first wait, and where to put the task it turns into.
+struct Ends {
+    waits: oneshot::Receiver<String>,
+    started: watch::Sender<Option<TaskContext>>,
+}
+
 impl Handoff {
+    fn new() -> (Arc<Handoff>, Ends) {
+        let (long, waits) = oneshot::channel();
+        let (started, task) = watch::channel(None);
+        let handoff = Handoff {
+            long: Mutex::new(Some(long)),
+            task,
+            asked: AtomicU32::new(0),
+        };
+        (Arc::new(handoff), Ends { waits, started })
+    }
+
     /// The call waits for `what`: the first time, it turns into a task; after that, the task's
     /// status says what it waits for.
     pub(super) fn wait(&self, what: &str) {
@@ -61,13 +79,15 @@ impl Handoff {
         first.is_some_and(|long| long.send(what.to_owned()).is_ok())
     }
 
-    /// Asks the user `params` through the task (`input_required`), turning the call into one if
-    /// it isn't yet, with the question as its status: a 2026-07-28 host takes no request from the
-    /// server outside one. `None` when no answer comes, as when the task is cancelled.
-    pub(super) async fn elicit(&self, params: ElicitRequestParams) -> Option<ElicitResult> {
-        if let ElicitRequestParams::FormElicitationParams { message, .. } = &params {
-            self.start(message);
-        }
+    /// Asks the user `params`, the question `what`, through the task (`input_required`), turning
+    /// the call into one with `what` as its status if it isn't yet. `None` when no answer comes,
+    /// as when the task is cancelled.
+    pub(super) async fn elicit(
+        &self,
+        what: &str,
+        params: ElicitRequestParams,
+    ) -> Option<ElicitResult> {
+        self.start(what);
         let mut task = self.task.clone();
         let task = task.wait_for(Option::is_some).await.ok()?.clone()?;
         let key = format!("ask-{}", self.asked.fetch_add(1, Ordering::Relaxed));
@@ -78,6 +98,16 @@ impl Handoff {
 }
 
 impl<B: Browse + 'static> Server<B> {
+    /// How long a task may run and its answer stays: past the longest call. Each page the user
+    /// answers in their browser takes up to [`ANSWER_WITHIN`], the question included, and a
+    /// search with no engine may meet one at each default engine in turn. One more for the
+    /// question whether a host may load with the user's session, and one for the loads. rmcp
+    /// can't extend a task, and fails one still running past this at the next task request.
+    fn ttl(&self) -> Duration {
+        let engines = self.web.sites().of(Kind::Search).filter(|s| s.default);
+        ANSWER_WITHIN * (engines.count().max(1) as u32 + 2)
+    }
+
     /// `request`'s call for a host that takes tasks: its answer, when it gets there without
     /// waiting; else, from its first wait, a task that runs it to the end.
     pub(super) async fn tasked(
@@ -85,13 +115,7 @@ impl<B: Browse + 'static> Server<B> {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let (long, waits) = oneshot::channel();
-        let (started, task) = watch::channel(None);
-        let handoff = Arc::new(Handoff {
-            long: Mutex::new(Some(long)),
-            task,
-            asked: AtomicU32::new(0),
-        });
+        let (handoff, Ends { waits, started }) = Handoff::new();
         // rmcp cancels the request once it answers, which the task outlives: here, the call
         // stops when it's dropped, by the request's cancel before the task and by the task's
         // after.
@@ -107,7 +131,7 @@ impl<B: Browse + 'static> Server<B> {
             () = cancelled.cancelled() => Err(ErrorData::internal_error("cancelled", None)),
             Ok(what) = waits => {
                 let options = TaskOptions::new()
-                    .with_ttl_ms(TTL.as_millis() as u64)
+                    .with_ttl_ms(self.ttl().as_millis() as u64)
                     .with_poll_interval_ms(POLL.as_millis() as u64)
                     .with_status_message(what);
                 let task = self.tasks.spawn(options, move |task| {
@@ -138,86 +162,32 @@ impl<B: Browse + 'static> Server<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::tests::TestHost;
     use serde_json::{Value, json};
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
-    /// A 2026-07-28 host on the other end of an in-memory stdio: it names its version and
-    /// capabilities in each request, as Claude Code does.
-    struct Host {
-        to: tokio::io::DuplexStream,
-        from: tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
-        meta: Value,
-        id: u64,
-    }
-
-    impl Host {
-        /// Starts `server` for a host that takes form elicitations, and tasks when `tasks`.
-        fn start<B: Browse + 'static>(server: Server<B>, tasks: bool) -> Host {
-            use rmcp::ServiceExt as _;
-            let (to, server_in) = tokio::io::duplex(1 << 20);
-            let (server_out, from) = tokio::io::duplex(1 << 20);
-            tokio::spawn(async move {
-                let running = server.serve((server_in, server_out)).await.unwrap();
-                let _ = running.waiting().await;
-            });
-            let mut capabilities = json!({ "elicitation": { "form": {} } });
-            if tasks {
-                capabilities["extensions"] = json!({ "io.modelcontextprotocol/tasks": {} });
-            }
-            let meta = json!({
-                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
-                "io.modelcontextprotocol/clientCapabilities": capabilities,
-            });
-            Host {
-                to,
-                from: tokio::io::BufReader::new(from).lines(),
-                meta,
-                id: 0,
-            }
-        }
-
-        /// `method` with `params`, and its result, or its error.
-        async fn ask(&mut self, method: &str, mut params: Value) -> Value {
-            self.id += 1;
-            params["_meta"] = self.meta.clone();
-            let request =
-                json!({ "jsonrpc": "2.0", "id": self.id, "method": method, "params": params });
-            self.to
-                .write_all(format!("{request}\n").as_bytes())
-                .await
-                .unwrap();
-            loop {
-                let line = self
-                    .from
-                    .next_line()
-                    .await
-                    .unwrap()
-                    .expect("the server hung up");
-                let v: Value = serde_json::from_str(&line).unwrap();
-                if v["id"] == self.id {
-                    return v.get("result").unwrap_or(&v).clone();
-                }
-            }
-        }
-
-        /// Polls task `id` until its status is one of `statuses`.
-        async fn until(&mut self, id: &str, statuses: &[&str]) -> Value {
-            let mut seen = Vec::new();
-            for _ in 0..100 {
-                let task = self.ask("tasks/get", json!({ "taskId": id })).await;
-                if statuses.iter().any(|s| task["status"] == *s) {
-                    return task;
-                }
-                seen.push(task);
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            panic!("no {statuses:?} in {:#}", seen.last().unwrap());
-        }
+    /// What Claude Code names: form questions and tasks, or `elicitation` as given.
+    fn host_with(elicitation: Value) -> Value {
+        json!({
+            "elicitation": elicitation,
+            "extensions": { "io.modelcontextprotocol/tasks": {} },
+        })
     }
 
     fn google() -> Value {
         json!({ "name": "search", "arguments": { "query": "x", "engine": "google" } })
+    }
+
+    /// Polls task `id` until its status is one of `statuses`.
+    async fn until(host: &mut TestHost, id: &str, statuses: &[&str]) -> Value {
+        let mut seen = Value::Null;
+        for _ in 0..100 {
+            seen = host.ask("tasks/get", json!({ "taskId": id })).await;
+            if statuses.iter().any(|s| seen["status"] == *s) {
+                return seen;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("no {statuses:?} in {seen:#}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -225,18 +195,20 @@ mod tests {
         for answer in [true, false] {
             let server = Server::new(crate::tools::tests::captcha_web());
             let web = server.web.clone();
-            let mut host = Host::start(server, true);
+            let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
             let task = host.ask("tools/call", google()).await;
             assert_eq!(task["resultType"], "task", "{task}");
             assert_eq!(task["status"], "working");
-            let status = task["statusMessage"].as_str().unwrap();
             // The wait or the question about it, whichever came first.
+            let status = task["statusMessage"].as_str().unwrap();
             assert!(status.contains("captcha or bot check") && status.contains("google.com"));
-            assert_eq!(task["ttlMs"], 15 * 60 * 1000);
+            // Google, Bing and DuckDuckGo by default: three pages to answer, the question
+            // whether a host may load with the user's session, and the loads.
+            assert_eq!(task["ttlMs"], 5 * 5 * 60 * 1000);
             assert_eq!(task["pollIntervalMs"], 2000);
             let id = task["taskId"].as_str().unwrap().to_owned();
             // The question about the page reaches the host through the task.
-            let asking = host.until(&id, &["input_required"]).await;
+            let asking = until(&mut host, &id, &["input_required"]).await;
             let requests = asking["inputRequests"].as_object().unwrap();
             assert_eq!(requests.len(), 1, "{asking}");
             let (key, question) = requests.iter().next().unwrap();
@@ -245,7 +217,7 @@ mod tests {
             assert!(text.contains("google.com shows a captcha"), "{text}");
             if !answer {
                 host.ask("tasks/cancel", json!({ "taskId": id })).await;
-                host.until(&id, &["cancelled"]).await;
+                until(&mut host, &id, &["cancelled"]).await;
                 // Its tab let go of: the call stopped.
                 for _ in 0..50 {
                     if !crate::tools::tests::released(&web).is_empty() {
@@ -259,16 +231,11 @@ mod tests {
             let accept = json!({ key: { "action": "accept", "content": {} } });
             let update = json!({ "taskId": id, "inputResponses": accept });
             host.ask("tasks/update", update).await;
-            let done = host.until(&id, &["completed", "failed"]).await;
+            let done = until(&mut host, &id, &["completed", "failed"]).await;
             let result = &done["result"];
             assert_eq!(result["isError"], false, "{done}");
-            assert_eq!(
-                result["structuredContent"]["results"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                10
-            );
+            let results = result["structuredContent"]["results"].as_array().unwrap();
+            assert_eq!(results.len(), 10);
             assert_eq!(crate::tools::tests::released(&web), [1]);
         }
     }
@@ -281,19 +248,88 @@ mod tests {
             "<html><head><title>Example</title></head><body><p>Hello</p></body></html>",
         );
         let server = Server::new(crate::tools::tests::web(vec![("example.com", page)]));
-        let mut host = Host::start(server, true);
+        let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
         let fetch = json!({ "name": "fetch", "arguments": { "url": "https://example.com/" } });
         let got = host.ask("tools/call", fetch).await;
         assert_ne!(got["resultType"], "task", "{got}");
         assert_eq!(got["isError"], false, "{got}");
-        // A call that waits, for a host without tasks: no task, and no question either, which a
-        // 2026-07-28 host only takes within a task.
+        // A call that waits, for a host without tasks: no task.
         let server = Server::new(crate::tools::tests::captcha_web());
-        let mut host = Host::start(server, false);
+        let plain = json!({ "elicitation": { "form": {} } });
+        let mut host = TestHost::current(server, plain);
         let got = host.ask("tools/call", google()).await;
         assert_ne!(got["resultType"], "task", "{got}");
         assert!(got.get("isError").is_some(), "{got}");
         let gone = host.ask("tasks/get", json!({ "taskId": "x" })).await;
         assert!(gone["error"].is_object(), "{gone}");
+    }
+
+    #[tokio::test]
+    async fn a_task_host_that_opens_urls_gets_the_window_and_no_32042() {
+        // 2026-07-28 has no `-32042`: the window opens at once, as for a host without URLs.
+        let server = Server::new(crate::tools::tests::walled_web());
+        let both = json!({ "form": {}, "url": {} });
+        let mut host = TestHost::current(server, host_with(both));
+        let shop = json!({
+            "name": "search_products",
+            "arguments": { "query": "ssd", "stores": ["mercadolivre"] },
+        });
+        let got = host.ask("tools/call", shop).await;
+        assert_eq!(got["isError"], true, "{got}");
+        let notice = got["structuredContent"]["notice"].as_str().unwrap();
+        assert!(
+            notice.starts_with("A window of ssoxy's browser is open"),
+            "{notice}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_that_cancels_before_the_task_stops_the_call() {
+        let server = Server::new(crate::tools::tests::stalled_web());
+        let loading = crate::tools::tests::gate(&server.web);
+        let mut host = TestHost::current(server, host_with(json!({ "form": {} })));
+        let fetch = json!({ "name": "fetch", "arguments": { "url": "https://example.com/" } });
+        let id = host.send("tools/call", fetch).await;
+        let held = async |loads: bool| {
+            for _ in 0..500 {
+                if loading.try_lock().is_err() == loads {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!(
+                "the load is {}",
+                if loads {
+                    "not running"
+                } else {
+                    "still running"
+                }
+            );
+        };
+        held(true).await;
+        let cancel = json!({ "requestId": id, "reason": "test" });
+        host.notify("notifications/cancelled", cancel).await;
+        // The load let go of the gate: the call was dropped.
+        held(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_tasks_status_follows_the_calls_waits() {
+        let (handoff, Ends { waits, started }) = Handoff::new();
+        handoff.wait("loading a.test");
+        assert_eq!(waits.await.unwrap(), "loading a.test");
+        let tasks = rmcp::task_manager::TaskManager::new();
+        let options = TaskOptions::new().with_status_message("loading a.test");
+        let task = tasks.spawn(options, move |task| {
+            started.send(Some(task)).unwrap();
+            Box::pin(std::future::pending())
+        });
+        handoff.wait("Waiting for the user to answer a captcha on a.test");
+        let now = tasks.get_task(&task.task_id).unwrap().task;
+        let status = now.status_message.as_deref();
+        assert_eq!(
+            status,
+            Some("Waiting for the user to answer a captcha on a.test")
+        );
     }
 }

@@ -22,6 +22,7 @@ use rmcp::{Peer, RoleServer, ServerHandler, prompt_handler, tool, tool_handler, 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,9 +140,18 @@ const ASK_WITHIN: Duration = Duration::from_secs(300);
 struct Host(Peer<RoleServer>, Option<Arc<tasks::Handoff>>);
 
 impl Host {
-    async fn elicit(&self, params: ElicitRequestParams) -> Option<ElicitResult> {
+    /// Asks `text` with the form `schema`: the answer, if one comes within [`ASK_WITHIN`].
+    async fn elicit(&self, text: &str, schema: ElicitationSchema) -> Option<ElicitResult> {
+        let params = ElicitRequestParams::FormElicitationParams {
+            meta: None,
+            message: text.to_owned(),
+            requested_schema: schema,
+        };
         match &self.1 {
-            Some(task) => tokio::time::timeout(ASK_WITHIN, task.elicit(params))
+            // TODO: a question that timed out stays in the task's `inputRequests` until the
+            // call ends. Take this note out once
+            // https://github.com/modelcontextprotocol/rust-sdk/issues/TBD is fixed and released.
+            Some(task) => tokio::time::timeout(ASK_WITHIN, task.elicit(text, params))
                 .await
                 .ok()
                 .flatten(),
@@ -157,12 +167,9 @@ impl Host {
 impl Ask for Host {
     fn ask<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async move {
-            let params = ElicitRequestParams::FormElicitationParams {
-                meta: None,
-                message: text.to_owned(),
-                requested_schema: ElicitationSchema::new(Default::default()),
-            };
-            let asked = self.elicit(params).await;
+            let asked = self
+                .elicit(text, ElicitationSchema::new(Default::default()))
+                .await;
             matches!(asked, Some(r) if r.action == ElicitationAction::Accept)
         })
     }
@@ -185,12 +192,7 @@ impl Ask for Host {
             }) else {
                 return Allow::No;
             };
-            let params = ElicitRequestParams::FormElicitationParams {
-                meta: None,
-                message: text.to_owned(),
-                requested_schema: schema,
-            };
-            match self.elicit(params).await {
+            match self.elicit(text, schema).await {
                 Some(r) if r.action == ElicitationAction::Accept => {
                     match r.content.as_ref().and_then(|c| c["answer"].as_str()) {
                         Some("once") => Allow::Once,
@@ -221,9 +223,8 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
     let call = Box::pin(call);
     let task = tasks::TASK.try_with(Arc::clone).ok();
     let cancelled = cx.ct.clone();
-    let may_task = task.is_some();
     let call = async {
-        if may_task {
+        if task.is_some() {
             return call.await;
         }
         tokio::select! {
@@ -233,9 +234,8 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
     };
     let token = cx.meta.get_progress_token();
     let peer = cx.peer.clone();
-    let waits = task.clone();
     let call = async {
-        if let Some(task) = waits {
+        if let Some(task) = task.clone() {
             let wait: Progress = Arc::new(move |what: &str| task.wait(what));
             return PROGRESS.scope(wait, call).await;
         }
@@ -252,15 +252,20 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
         };
         reported(call, send).await
     };
-    // A 2026-07-28 host names them in each request, not once at the start.
+    // In a task, only questions, which go through it: a 2026-07-28 host names its modes in each
+    // request, and takes no `-32042` (URL mode now asks with `input_required`, a change `desk`
+    // doesn't follow). An `elicitation` that names no mode means form.
     let modes = match &task {
-        Some(_) => modes(cx.client_capabilities().and_then(|c| c.elicitation)),
+        Some(_) => (cx.client_capabilities().and_then(|c| c.elicitation))
+            .filter(|e| e.form.is_some() || e.url.is_none())
+            .map(|_| HashSet::from([ElicitationMode::Form]))
+            .unwrap_or_default(),
         None => cx.peer.supported_elicitation_modes(),
     };
     let call = async {
         match modes.contains(&ElicitationMode::Form) {
             true => {
-                let host = Arc::new(Host(cx.peer.clone(), task)) as Arc<dyn Ask>;
+                let host = Arc::new(Host(cx.peer.clone(), task.clone())) as Arc<dyn Ask>;
                 ASK.scope(host, call).await
             }
             false => call.await,
@@ -291,24 +296,6 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
     }
     let (agent, user) = desk.open_now(needs);
     Ok(answer(got, true, Some(Help { site, agent, user })))
-}
-
-/// The elicitation modes a host with `elicitation` takes: form alone when it names none.
-fn modes(
-    elicitation: Option<rmcp::model::ElicitationCapability>,
-) -> std::collections::HashSet<ElicitationMode> {
-    let Some(e) = elicitation else {
-        return Default::default();
-    };
-    let form = e.form.is_some() || e.url.is_none();
-    let both = [
-        (form, ElicitationMode::Form),
-        (e.url.is_some(), ElicitationMode::Url),
-    ];
-    both.into_iter()
-        .filter(|(on, _)| *on)
-        .map(|(_, m)| m)
-        .collect()
 }
 
 /// What to do about a page of `site` in ssoxy's profile that needed the user, and what to ask
@@ -834,14 +821,16 @@ mod tests {
     }
 
     /// A host on the other end of an in-memory stdio: it says `line`s and hears them.
-    struct TestHost {
+    pub(super) struct TestHost {
         to: tokio::io::DuplexStream,
         from: tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+        /// What a 2026-07-28 host names in each request; none for one that initializes.
+        meta: Option<Value>,
+        id: u64,
     }
 
     impl TestHost {
-        /// Starts `server` and initializes it as a host with these elicitation `capabilities`.
-        async fn start<B: Browse + 'static>(server: Server<B>, elicitation: Value) -> TestHost {
+        fn serve<B: Browse + 'static>(server: Server<B>, meta: Option<Value>) -> TestHost {
             use rmcp::ServiceExt as _;
             use tokio::io::AsyncBufReadExt as _;
             let (to, server_in) = tokio::io::duplex(1 << 20);
@@ -850,10 +839,58 @@ mod tests {
                 let running = server.serve((server_in, server_out)).await.unwrap();
                 let _ = running.waiting().await;
             });
-            let mut host = TestHost {
+            let from = tokio::io::BufReader::new(from).lines();
+            TestHost {
                 to,
-                from: tokio::io::BufReader::new(from).lines(),
-            };
+                from,
+                meta,
+                id: 0,
+            }
+        }
+
+        /// Starts `server` for a 2026-07-28 host, which names its version and `capabilities` in
+        /// each request, as Claude Code does.
+        pub(super) fn current<B: Browse + 'static>(
+            server: Server<B>,
+            capabilities: Value,
+        ) -> TestHost {
+            let meta = serde_json::json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+                "io.modelcontextprotocol/clientCapabilities": capabilities,
+            });
+            TestHost::serve(server, Some(meta))
+        }
+
+        /// Sends request `method` with `params`: its id.
+        pub(super) async fn send(&mut self, method: &str, mut params: Value) -> u64 {
+            self.id += 1;
+            if let Some(meta) = &self.meta {
+                params["_meta"] = meta.clone();
+            }
+            let id = self.id;
+            let request = serde_json::json!({
+                "jsonrpc": "2.0", "id": id, "method": method, "params": params
+            });
+            self.say(request).await;
+            id
+        }
+
+        /// Request `method` with `params`: its result, or its error.
+        pub(super) async fn ask(&mut self, method: &str, params: Value) -> Value {
+            let id = self.send(method, params).await;
+            let v = self.hear(|v| v["id"] == id).await;
+            v.get("result").unwrap_or(&v).clone()
+        }
+
+        pub(super) async fn notify(&mut self, method: &str, params: Value) {
+            self.say(serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+                .await;
+        }
+
+        /// Starts `server` and initializes it as a host with these elicitation `capabilities`.
+        async fn start<B: Browse + 'static>(server: Server<B>, elicitation: Value) -> TestHost {
+            let mut host = TestHost::serve(server, None);
             host.say(serde_json::json!({
                 "jsonrpc": "2.0", "id": 0, "method": "initialize",
                 "params": {
