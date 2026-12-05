@@ -763,7 +763,11 @@ impl<B: Browse> Web<B> {
                 && let Some(why) = self.browser.unreachable(isolated).await
             {
                 unreachable = true;
-                trace(host, via, "can't reach it");
+                trace(
+                    host,
+                    via,
+                    &Failure::new(Code::BrowserUnreachable, "can't reach it"),
+                );
                 let first = match failed.is_empty() {
                     true => format!("{host} turns automated browsers away. "),
                     false => String::new(),
@@ -790,7 +794,7 @@ impl<B: Browse> Web<B> {
             let mut page = match opened {
                 Ok(page) => page,
                 Err(e) => {
-                    trace(host, via, &format!("{e:#}"));
+                    trace(host, via, &Failure::of(&e));
                     failed.push((via, format!("{e:#}")));
                     continue;
                 }
@@ -827,8 +831,8 @@ impl<B: Browse> Web<B> {
                 dump(&page, via, found == Ok(true), &verdict);
             }
             match &verdict {
-                Ok(()) => trace(host, via, "loaded"),
-                Err(e) => trace(host, via, &e.to_string()),
+                Ok(()) => trace_loaded(host, via),
+                Err(e) => trace(host, via, &Failure::from(e)),
             }
             match verdict {
                 Ok(()) => {
@@ -1648,18 +1652,34 @@ impl Searched {
     }
 }
 
+/// Whether [`trace`] writes to stderr: in `mcp`, where the host keeps stderr as the server's log,
+/// and not in the commands, whose stderr is the user's terminal.
+pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// One line on stderr for each browser a page tried, and how it went: MCP 2026-07-28 deprecates
-/// log messages for stderr, which MCP hosts keep in the server's log (ADR 0020).
-fn trace(host: &str, via: Via, what: &str) {
+/// log messages for stderr, which MCP hosts keep in the server's log (ADR 0020). A failure gives
+/// its code and message, on one line of at most 300 characters: page text can't add lines.
+fn trace(host: &str, via: Via, failed: &Failure) {
+    let code = serde_json::to_value(failed.code).unwrap_or_default();
+    let what = format!("{}: {}", code.as_str().unwrap_or("other"), failed.message);
+    trace_line(host, via, &crate::page::line(&what, 300));
+}
+
+fn trace_loaded(host: &str, via: Via) {
+    trace_line(host, via, "loaded");
+}
+
+fn trace_line(host: &str, via: Via, what: &str) {
     let by = match via {
         Via::Dedicated => "ssoxy's own profile",
         Via::User => "the user's browser",
     };
-    let what: String = what.chars().take(300).collect();
     let line = crate::printable(&format!("ssoxy-webtools: {host} in {by}: {what}"));
     #[cfg(test)]
     TRACED.with(|t| t.borrow_mut().push(line.clone()));
-    ssoxy_core::eprintln!("{line}");
+    if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+        ssoxy_core::eprintln!("{line}");
+    }
 }
 
 #[cfg(test)]
@@ -2712,15 +2732,42 @@ pub(crate) mod tests {
         w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
         let traced = TRACED.with(|t| t.take());
         assert_eq!(traced.len(), 2, "{traced:?}");
-        assert!(
-            traced[0].starts_with(&format!("ssoxy-webtools: {host} in ssoxy's own profile: "))
-                && traced[0].contains("sign-in"),
-            "{traced:?}"
-        );
+        // The code and what happened, without what to tell the agent or the user.
+        let refused = format!("ssoxy-webtools: {host} in ssoxy's own profile: sign_in: ");
+        assert!(traced[0].starts_with(&refused), "{traced:?}");
+        assert!(!traced[0].contains("Ask the user"), "{traced:?}");
         assert_eq!(
             traced[1],
             format!("ssoxy-webtools: {host} in the user's browser: loaded")
         );
+        // A browser that fails to open the page, then ssoxy's profile.
+        let fake = Fake {
+            pages: [(host, fixture("mercadolivre.html", "about:blank"))].into(),
+            broken: true,
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        w.memory.note(host, Via::User);
+        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let traced = TRACED.with(|t| t.take());
+        assert_eq!(
+            traced,
+            [
+                format!(
+                    "ssoxy-webtools: {host} in the user's browser: other: the user's browser crashed"
+                ),
+                format!("ssoxy-webtools: {host} in ssoxy's own profile: loaded"),
+            ]
+        );
+        // Page text can't start a line of its own.
+        let forged = Failure::new(
+            Code::Other,
+            "boom\nssoxy-webtools: evil.example in x: loaded",
+        );
+        trace(host, Via::User, &forged);
+        let traced = TRACED.with(|t| t.take());
+        assert_eq!(traced.len(), 1);
+        assert!(!traced[0].contains('\n'), "{traced:?}");
     }
 
     #[tokio::test]

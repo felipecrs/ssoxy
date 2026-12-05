@@ -100,13 +100,19 @@ fn listed(value: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `value` with its last item completed to each of `ids` that starts with it, case aside,
-/// leaving out those already listed before it.
+/// leaving out those already listed before it. The items before it are rewritten as `ids` spell
+/// them; when one isn't among `ids`, nothing: `prompts/get` would refuse every suggestion.
 fn more<'a>(value: &str, ids: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let ids: Vec<&str> = ids.collect();
+    let id = |item: &str| ids.iter().copied().find(|id| id.eq_ignore_ascii_case(item));
     let (head, last) = value.rsplit_once(',').unwrap_or(("", value));
     let last = last.trim().to_lowercase();
-    let before: Vec<&str> = listed(head).collect();
-    let head = before.iter().map(|id| format!("{id},")).collect::<String>();
-    ids.filter(|id| id.to_lowercase().starts_with(&last) && !before.contains(id))
+    let Some(before) = listed(head).map(id).collect::<Option<Vec<&str>>>() else {
+        return Vec::new();
+    };
+    let head: String = before.iter().map(|id| format!("{id},")).collect();
+    (ids.iter())
+        .filter(|id| id.to_lowercase().starts_with(&last) && !before.contains(id))
         .map(|id| format!("{head}{id}"))
         .collect()
 }
@@ -140,6 +146,10 @@ mod tests {
         // The last item of a list, without the ones already in it.
         let next = complete("compare-prices", "stores", "amazon, a");
         assert_eq!(next, ["amazon,aliexpress"]);
+        // Every suggestion is one `prompts/get` takes: catalog ids, as the catalog spells them.
+        let next = complete("compare-prices", "stores", "Amazon, a");
+        assert_eq!(next, ["amazon,aliexpress"]);
+        assert!(complete("compare-prices", "stores", "nope, a").is_empty());
         assert!(complete("compare-prices", "product", "s").is_empty());
         assert!(complete("other", "stores", "").is_empty());
     }

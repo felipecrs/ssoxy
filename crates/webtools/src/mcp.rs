@@ -439,7 +439,7 @@ const INSTRUCTIONS: &str = "Web tools that load pages in a real browser: ssoxy's
     ask the user what its `user` says, and leave its `site` alone for `retry_after_s` seconds.";
 
 #[tool_handler(router = self.tool_router)]
-#[prompt_handler(router = Self::prompt_router())]
+#[prompt_handler]
 impl<B: Browse + 'static> ServerHandler for Server<B> {
     fn get_info(&self) -> rmcp::model::ServerConfig {
         let tools = rmcp::model::ServerCapabilities::builder()

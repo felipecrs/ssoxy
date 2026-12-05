@@ -212,10 +212,11 @@ the tab closes.
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.
 
-Each browser a page tried writes one line on stderr with how it went, such as
-`ssoxy-webtools: lista.mercadolivre.com.br in ssoxy's own profile: loaded`. A page that falls back
-to your browser writes a line for each. Your MCP host keeps them in the server's log: MCPProxy in
-`server-<name>.log` (`mcpproxy upstream logs <name>`), Claude Code in its MCP logs.
+As an MCP server, ssoxy-webtools writes one line on stderr for each browser a page tried: `loaded`,
+or the failure's code and message, such as `ssoxy-webtools: lista.mercadolivre.com.br in ssoxy's
+own profile: sign_in: …`. A page that falls back to your browser writes a line for each. Your MCP
+host keeps them in the server's log: MCPProxy in `server-<name>.log` (`mcpproxy upstream logs
+<name>`), Claude Code in its MCP logs. The commands below don't write them.
 
 To see what ssoxy judged when a refusal looks wrong, set `SSOXY_WEBTOOLS_DUMP` to a folder. Each
 page that ends refused, or without what the tool looked for, is written there as it was read:

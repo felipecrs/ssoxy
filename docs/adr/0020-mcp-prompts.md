@@ -36,11 +36,12 @@ commits; the owner runs v0.74.0-dev.
 - Completions for `stores`. They come from the loaded catalog, the user's own stores included,
   never from a list in code. No host the owner uses asks for them yet, but they are core MCP and
   take a few dozen lines.
-- One stderr line per browser a page tried (`ssoxy-webtools: <host> in <browser>: loaded` or
-  why not), in place of MCP log messages, as the spec advises. MCPProxy keeps
-  stderr in `server-<name>.log` and Claude Code keeps it in its MCP logs, so the owner can see which
-  profile served a page and what fell back, with no host support. Page text in a reason is made
-  printable and cut to 300 characters.
+- In `mcp`, one stderr line per browser a page tried (`ssoxy-webtools: <host> in <browser>:
+  loaded`, or the failure's code and message), in place of MCP log messages, as the spec advises.
+  MCPProxy keeps stderr in `server-<name>.log` and Claude Code keeps it in its MCP logs, so the
+  owner can see which profile served a page and what fell back, with no host support. The line
+  folds its white space and stops at 300 characters, so page text in a message can't start a line
+  of its own. The commands write none: their stderr is the user's terminal.
 - No tasks for now. Claude Code would poll a task, but MCPProxy never hands one on: it calls
   ssoxy synchronously and returns one result. Revisit when MCPProxy wires `internal/mcptasks`, or
   when the owner connects ssoxy-webtools to Claude Code directly. A captcha wait can last five
