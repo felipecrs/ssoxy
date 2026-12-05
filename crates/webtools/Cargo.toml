@@ -29,7 +29,7 @@ ssoxy-capture = { path = "../capture" }
 reqwest = { version = "0.13.5", default-features = false }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "net"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "net", "signal"] }
 url = "2.5.9"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

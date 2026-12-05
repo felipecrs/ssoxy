@@ -55,11 +55,18 @@ ssoxy-webtools now has two backends, and the config's `method` picks one:
 
 - `extension`: the user's running browser, through the extension.
 - `cookies` or `capture`: ssoxy's own headless browser on a throwaway profile, a new temporary
-  directory per run, deleted on exit. It starts with no cookies. When a host in the site catalog or
-  in `webtools.allow` shows it a sign-in page, ssoxy reads the user's cookies for that host by the
-  same method the proxy uses, copies them in over CDP and loads the page once more. It reads them
+  directory per run, deleted on exit, on Ctrl-C and on SIGTERM. A run that is killed leaves it, and
+  the next run deletes it: the profile's lock file, which the system frees when its process ends,
+  tells a live run's profile from a left one. It starts with no cookies. When a host in the site
+  catalog or in `webtools.allow` shows it a sign-in page, ssoxy reads the user's cookies for that
+  host by the same method the proxy uses, copies them in over CDP and loads the page once more.
+  Under `cookies` a bare 401 or 403 there counts too, since reading the store is silent. Under
+  `capture` it doesn't: each read asks for the user's screen and opens a browser window with
+  DevTools for a few seconds, which a store's bot block (a 403) is no reason for. It reads them
   again at each wall, so a sign-in in the user's browser counts on the next call. When the wall
-  stays, it opens no window: the answer tells the user to sign in in their own browser.
+  stays, it opens no window: the answer tells the user to sign in in their own browser. When the
+  read fails (a locked keyring, a declined capture), the answer says why instead. A host the user
+  let in once has its cookies deleted from that browser when the call ends.
 
 Nothing falls back, between the backends or inside one. When the extension doesn't answer, the
 tool fails with `browser_unreachable` and says why; a site that turns automated browsers away
@@ -74,7 +81,7 @@ request against Chrome headless on a fresh profile, both through `markdown::conv
 
 | Outcome | Pages |
 |---|---|
-| Same text, within 10% | 20 |
+| Same text, within 10% | 19 |
 | Plain request read more (headless was bot-checked: x.com, openai.com, linkedin.com, nytimes.com) | 4 |
 | Headless read more (crates.io renders in script; theverge.com) | 2 |
 | Both refused (Cloudflare bot checks: stackoverflow.com, npmjs.com, reddit.com, cloudflare.com) | 4 |
@@ -95,6 +102,7 @@ browser is left.
 - Windows users reading Chrome or Edge need the extension. Firefox and the other Chromium browsers
   still work through `ssoxy-cookies`.
 - The windows-vm, macOS and Wayland e2e suites stay, for `ssoxy-capture`.
-- ssoxy-webtools opens no window, and reaches the user's browser only through the extension. Under
-  `cookies` or `capture`, the search engines and stores that turn automated browsers away
-  (Google, DuckDuckGo, Google Shopping) are left out.
+- ssoxy-webtools' own browser opens no window, and ssoxy-webtools reaches the user's browser only
+  through the extension, or under `capture` through a capture at a sign-in page, which shows it on
+  screen. Under `cookies` or `capture`, the search engines and stores that turn automated browsers
+  away (Google, DuckDuckGo, Google Shopping) are left out.

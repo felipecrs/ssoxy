@@ -16,12 +16,22 @@ nothing more. See [SECURITY.md](SECURITY.md).
 
 ## Quick start
 
-ssoxy ships as one binary per method (see [Install](#install)). The cookie-database method,
-`ssoxy-cookies`, is the friendly default. Install it with [mise](https://mise.jdx.dev):
+ssoxy ships as one binary per method (see [Install](#install)). On macOS and Linux the default is
+`ssoxy-cookies`, which reads the browser's cookie store. On Windows it is `ssoxy-extension`, which
+gets the cookies through a browser extension, because ssoxy can't read the store of Chrome or Edge
+there (³ in [Supported browsers](#supported-browsers)). Install yours with
+[mise](https://mise.jdx.dev):
 
 ```sh
+# macOS and Linux
 mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-cookies
+# Windows
+mise use -g packslip:github.com/felipecrs/ssoxy/ssoxy-extension
 ```
+
+On Windows, [set up the extension](#set-up-the-extension-method) once, then run `ssoxy-extension`
+wherever this page runs `ssoxy-cookies`, without `--browser`: it reads the browser the extension
+answers from.
 
 Name the site and the browser to read, then give the command after `--`. Two placeholders wire
 the command to ssoxy: `{url}` where it takes the site's URL, and `{token}` in the variable it
@@ -695,8 +705,8 @@ ssoxy is a gallery of methods for borrowing your browser's session, one per bina
 ships and runs on its own, so you install only the methods you want, and one method's code and
 dependencies never load inside another. That matters because the approaches differ in what they do
 on your machine, and your environment's security software may object to one while leaving the rest
-alone. `ssoxy-cookies` (read the browser's cookie store directly) is the friendly default; the three
-methods are listed [below](#methods).
+alone. `ssoxy-cookies` (read the browser's cookie store directly) is the default on macOS and
+Linux, and `ssoxy-extension` on Windows; the three methods are listed [below](#methods).
 
 [mise](https://mise.jdx.dev) (2026.9.16 or later) is the primary path, through its
 [packslip backend](https://mise.jdx.dev/dev-tools/backends/packslip.html). Every release since
@@ -760,9 +770,10 @@ Each method borrows the session a different way, with different trade-offs in re
 what it does on your machine, and each is its own binary and its own packslip project, so the name
 after `packslip:github.com/felipecrs/ssoxy/` picks the one you want:
 
-- `ssoxy-cookies` (default): read and decrypt the browser's own cookie store. The only method that
-  also reads Firefox.
-- `ssoxy-extension`: a browser extension and a small native helper hand the cookies over.
+- `ssoxy-cookies` (default on macOS and Linux): read and decrypt the browser's own cookie store.
+  The only method that also reads Firefox.
+- `ssoxy-extension` (default on Windows): a browser extension and a small native helper hand the
+  cookies over.
 - `ssoxy-capture` (experimental): copy the session once on screen, in your own browser, through its
   DevTools (the page's request, copied as cURL or, on Linux, read from the Headers pane), then
   replay it for every method, not only GET. It gets `HttpOnly` cookies without reading the cookie

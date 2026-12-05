@@ -9,7 +9,7 @@ use crate::sites::{self, Backend, Item, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use serde::Serialize;
-use ssoxy_core::cookie::CookieSource;
+use ssoxy_core::cookie::{CookieSource, NoCookies};
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -276,10 +276,12 @@ tokio::task_local! {
 
 /// Whether a refused page was a sign-in wall (or a 401 or 403) in ssoxy's browser at a host
 /// that may see the user's session, and whether their cookies went in before the last load.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Walled {
     No,
     Seeded(bool),
+    /// Reading or copying their cookies failed, for this reason.
+    CouldNot(String),
 }
 
 /// The grant for this tool call alone: hosts the user let load with their session once.
@@ -753,7 +755,7 @@ impl<B: Browse> Web<B> {
         read: impl Fn(&Page) -> (T, Result<bool, Refusal>),
     ) -> Result<(T, Page)> {
         let mut once = None;
-        loop {
+        let got = loop {
             let got = self
                 .visit_with(given, load.clone(), backend, &read, once.as_deref())
                 .await;
@@ -761,9 +763,17 @@ impl<B: Browse> Web<B> {
                 Err(e) if once.is_none() && e.is::<Granted>() => {
                     once = e.downcast::<Granted>().ok().map(|g| g.0);
                 }
-                got => return got,
+                got => break got,
             }
+        };
+        // A host let in once keeps no session in ssoxy's browser past this call.
+        if let Some(host) = once
+            && self.browser.via() == Via::Own
+            && let Err(e) = self.browser.forget(&host).await
+        {
+            ssoxy_core::eprintln!("ssoxy: could not delete the session copied for {host}: {e:#}");
         }
+        got
     }
 
     /// [`Web::visit`], with `once` also loading with the user's session for this call. A
@@ -911,18 +921,32 @@ impl<B: Browse> Web<B> {
             };
             trace(host, by, &Failure::from(&e));
             // A sign-in wall in ssoxy's browser: the user's session, read from their browser
-            // on each call that meets one, for one more load.
-            let wall = matches!(e, Refusal::SignIn { .. } | Refusal::Denied { .. });
-            if seeds && wall && !seeded && self.seed(url).await {
-                seeded = true;
-                continue;
-            }
-            self.tell_user(url, &e);
-            let walled = match seeds && wall {
+            // on each call that meets one, for one more load. A bare 401 or 403 counts too,
+            // unless reading the session takes the user's screen (`capture`): a store's bot
+            // block is no reason to take it.
+            let wall = match e {
+                Refusal::SignIn { .. } => true,
+                Refusal::Denied { .. } => !self.seeding_takes_screen(),
+                _ => false,
+            };
+            let mut walled = match seeds && wall {
                 true => Walled::Seeded(seeded),
                 false => Walled::No,
             };
-            return Err(self.refused(e, host, isolated, catalog, walled, waited).await);
+            if seeds && wall && !seeded {
+                match self.seed(url).await {
+                    Ok(true) => {
+                        seeded = true;
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(why) => walled = Walled::CouldNot(format!("{why:#}")),
+                }
+            }
+            self.tell_user(url, &e);
+            return Err(self
+                .refused(e, host, isolated, catalog, walled, waited)
+                .await);
         }
     }
 
@@ -944,6 +968,15 @@ impl<B: Browse> Web<B> {
         f.site = Some(host.to_owned());
         if walled == Walled::Seeded(true) {
             f.message += " The same happened also with the user's session from their browser.";
+        }
+        if let Walled::CouldNot(why) = &walled {
+            // Not a sign-in to ask for: they may well be signed in.
+            f.message +=
+                &format!(" ssoxy could not copy the user's session from their browser: {why}");
+            f.user = Some(format!(
+                "ssoxy could not copy your {host} session from your browser: {why}"
+            ));
+            return f.into();
         }
         if walled != Walled::No && matches!(e, Refusal::SignIn { .. }) {
             // Their browser's session is what ssoxy copies: the next call reads it again.
@@ -1206,18 +1239,43 @@ impl<B: Browse> Web<B> {
         }
     }
 
+    /// Whether reading the user's cookies takes their screen, as `capture` does.
+    fn seeding_takes_screen(&self) -> bool {
+        (self.cookies.as_ref()).is_some_and(|c| c.sign_in().takes_screen)
+    }
+
     /// Copies the user's cookies for `url` into ssoxy's browser, as the config's method reads
-    /// them from their browser. Whether it copied any.
-    async fn seed(&self, url: &Url) -> bool {
+    /// them from their browser. Whether it copied any: none when they are not signed in there,
+    /// and an error when they could not be read (a locked keyring, a declined capture).
+    async fn seed(&self, url: &Url) -> Result<bool> {
         let Some(source) = self.cookies.clone() else {
-            return false;
+            return Ok(false);
         };
         let host = url.host_str().unwrap_or_default().to_owned();
         let target = url.clone();
-        let Ok(Ok(found)) = tokio::task::spawn_blocking(move || source.load(&target)).await else {
-            return false;
+        // A capture waits for the user's answer and then takes a few seconds.
+        let (what, first) = match self.seeding_takes_screen() {
+            true => (
+                format!("Waiting for the user to let ssoxy copy their {host} session on screen"),
+                Duration::ZERO,
+            ),
+            false => (
+                format!("Copying the user's {host} session from their browser"),
+                Duration::from_secs(1),
+            ),
         };
-        !found.cookies.is_empty() && self.browser.seed(&host, found.cookies).await.is_ok()
+        let read = tokio::task::spawn_blocking(move || source.load(&target));
+        let found = match reporting(&what, first, read).await {
+            Ok(Ok(found)) => found,
+            Ok(Err(e)) if e.is::<NoCookies>() => return Ok(false),
+            Ok(Err(e)) => return Err(e),
+            Err(e) => bail!("reading the session stopped unexpectedly: {e}"),
+        };
+        if found.cookies.is_empty() {
+            return Ok(false);
+        }
+        self.browser.seed(&host, found.cookies).await?;
+        Ok(true)
     }
 
     /// The page at `url` as Markdown, `max_length` characters from `start_index`. Its URL and
@@ -2575,6 +2633,8 @@ pub(crate) mod tests {
         seeded: HashMap<&'static str, Page>,
         /// How many cookies were copied into ssoxy's browser.
         cookies: Mutex<usize>,
+        /// The hosts whose cookies ssoxy's browser deleted.
+        forgot: Mutex<Vec<String>>,
         /// What a held tab shows each time it is read again; the last stays.
         answers: HashMap<&'static str, Vec<Page>>,
         held: Mutex<HashMap<u64, (String, usize)>>,
@@ -2655,6 +2715,11 @@ pub(crate) mod tests {
 
         async fn seed(&self, _host: &str, cookies: Vec<ssoxy_core::cookie::Cookie>) -> Result<()> {
             *lock(&self.cookies) += cookies.len();
+            Ok(())
+        }
+
+        async fn forget(&self, host: &str) -> Result<()> {
+            lock(&self.forgot).push(host.to_owned());
             Ok(())
         }
 
@@ -3009,6 +3074,107 @@ pub(crate) mod tests {
         let e = got.stores[0].error.clone().unwrap();
         assert!(e.user.unwrap().starts_with("sign in to lista"));
         assert_eq!(loads(&w).len(), 1);
+    }
+
+    /// A session source that takes the user's screen, as `capture` does, and counts its reads.
+    #[derive(Default)]
+    struct Screen(Mutex<usize>);
+
+    impl CookieSource for Screen {
+        fn load(&self, target: &Url) -> Result<ssoxy_core::cookie::Found> {
+            *lock(&self.0) += 1;
+            Session.load(target)
+        }
+
+        fn sign_in(&self) -> ssoxy_core::expiry::login::SignIn {
+            ssoxy_core::expiry::login::SignIn {
+                takes_screen: true,
+                ..Default::default()
+            }
+        }
+    }
+
+    /// A session source that can't read the user's browser.
+    struct Locked;
+
+    impl CookieSource for Locked {
+        fn load(&self, _: &Url) -> Result<ssoxy_core::cookie::Found> {
+            bail!("the keyring is locked")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_cant_be_read_says_why_not_to_sign_in() {
+        let ml = ["mercadolivre".to_owned()];
+        let walled = Fake {
+            pages: [("lista.mercadolivre.com.br", signin())].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, walled).with_cookies(Arc::new(Locked));
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let e = got.stores[0].error.clone().unwrap();
+        assert_eq!(
+            e.user.as_deref(),
+            Some(
+                "ssoxy could not copy your lista.mercadolivre.com.br session from your browser: \
+                 the keyring is locked"
+            )
+        );
+        assert_eq!(loads(&w).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_source_that_takes_the_screen_copies_only_at_a_sign_in_page() {
+        let ml = ["mercadolivre".to_owned()];
+        let forbidden = || Fake {
+            pages: [(
+                "lista.mercadolivre.com.br",
+                Page {
+                    status: 403,
+                    ..Page::from_html("https://lista.mercadolivre.com.br/ssd", "<p>Forbidden</p>")
+                },
+            )]
+            .into(),
+            ..Fake::default()
+        };
+        // A bare 403: no capture, which would take the screen for a bot block.
+        let screen = Arc::new(Screen::default());
+        let w = web_with(Via::Own, forbidden()).with_cookies(screen.clone());
+        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        assert_eq!(*lock(&screen.0), 0);
+        // The cookie store, read silently, is tried there.
+        let w = web_with(Via::Own, forbidden()).with_cookies(Arc::new(Session));
+        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        assert_eq!(*lock(&w.browser.cookies), 1);
+        // A sign-in page: capture too.
+        let walled = Fake {
+            pages: [("lista.mercadolivre.com.br", signin())].into(),
+            ..Fake::default()
+        };
+        let w = web_with(Via::Own, walled).with_cookies(screen.clone());
+        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        assert_eq!(*lock(&screen.0), 1);
+    }
+
+    #[tokio::test]
+    async fn a_host_let_in_once_keeps_no_session_in_ssoxys_browser() {
+        let fake = Fake {
+            pages: [(
+                "intranet.example",
+                Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>"),
+            )]
+            .into(),
+            ..Fake::default()
+        };
+        let w = Arc::new(web_with(Via::Own, fake).with_cookies(Arc::new(Session)));
+        let once = Arc::new(Allower {
+            answer: Allow::Once,
+            asked: Mutex::default(),
+        }) as Arc<dyn Ask>;
+        let fetch = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
+        let _ = ASK.scope(once, fetch).await;
+        assert_eq!(*lock(&w.browser.cookies), 1);
+        assert_eq!(*lock(&w.browser.forgot), ["intranet.example"]);
     }
 
     /// An MCP host's user who answers whether a host may load with their session.
@@ -3898,7 +4064,9 @@ pub(crate) mod tests {
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
         assert_eq!(
             got.skipped,
-            ["google_shopping: it needs the user's browser. ssoxy's config has its own browser load pages."]
+            [
+                "google_shopping: it needs the user's browser. ssoxy's config has its own browser load pages."
+            ]
         );
         let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();

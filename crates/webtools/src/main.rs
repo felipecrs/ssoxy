@@ -195,10 +195,42 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         Command::Add { .. } => unreachable!("handled above"),
     };
     let (web, browser) = web(args)?;
-    let done = run(command, web).await;
-    // ssoxy's own browser quits and its profile goes, on success and on error alike.
+    // Ctrl-C or a SIGTERM ends the run as its end would. A kill can't be caught: the next run
+    // deletes the profile it left (`browser::sweep`).
+    let done = tokio::select! {
+        done = run(command, web) => done,
+        code = stopped() => Ok(code),
+    };
+    // ssoxy's own browser quits and its profile goes, with the user's cookies copied into it, on
+    // success and on error alike.
     browser.shutdown().await;
     done
+}
+
+/// Waits for Ctrl-C, or on Unix a SIGTERM or SIGHUP, and returns the exit code for it. Never
+/// returns where none can be listened for.
+async fn stopped() -> u8 {
+    let ctrl_c = async {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => 130,
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let (Ok(mut term), Ok(mut hup)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        ) {
+            return tokio::select! {
+                code = ctrl_c => code,
+                _ = term.recv() => 143,
+                _ = hup.recv() => 129,
+            };
+        }
+    }
+    ctrl_c.await
 }
 
 async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
