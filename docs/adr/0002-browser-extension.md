@@ -27,7 +27,7 @@ host that is ssoxy itself. It ships as its own binary, `ssoxy-extension` (ADR 00
 picks it by installing it, and ssoxy never falls back from one source to another.
 
 - The extension asks for `cookies`, `nativeMessaging`, `activeTab`, `alarms`, `scripting`,
-  `tabGroups` and `declarativeNetRequest` (actions' guard, ADR 0022), and declares host access to any site as optional. It reads cookies only for the
+  `tabGroups`, `declarativeNetRequest` (actions' guard, ADR 0022) and `storage` (its own tabs' list, ADR 0022), and declares host access to any site as optional. It reads cookies only for the
   sites the user allowed from its popup, and answers any other site with an error that says how
   to allow it.
 - Its service worker connects to the host `io.github.felipecrs.ssoxy` with

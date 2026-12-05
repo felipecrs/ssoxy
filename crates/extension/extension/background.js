@@ -131,14 +131,21 @@ async function edit(f) {
 // The tabs kept open for the user: each has an alarm, `keep:<tab id>`, that closes it after
 // KEEP_MS. Alarms outlive this service worker, so a restart neither forgets a tab nor leaves it
 // open. Only these tabs can be brought to the front, looked at again or closed.
+// Each kept tab is also in storage.session, `keep:<tab id>`, which is cleared when the browser
+// restarts: alarms may outlive a restart, after which tab ids start over and that id may be one
+// of the user's own tabs, which is never closed or brought up for an old alarm.
 const KEEP = "keep:";
-const isKept = async (id) => !!(await chrome.alarms.get(KEEP + id));
+const isKept = async (id) =>
+  !!(await chrome.alarms.get(KEEP + id)) && KEEP + id in (await chrome.storage.session.get(KEEP + id));
 function keepTab(id) {
+  chrome.storage.session.set({ [KEEP + id]: true });
   chrome.alarms.create(KEEP + id, { when: Date.now() + KEEP_MS });
 }
-function letGo(id) {
+async function letGo(id) {
   chrome.alarms.clear(KEEP + id);
-  closeTab(id);
+  const mine = KEEP + id in (await chrome.storage.session.get(KEEP + id));
+  await chrome.storage.session.remove(KEEP + id);
+  if (mine) closeTab(id);
 }
 
 // The group of ssoxy's tabs in each window: found by its title, so a group the user renames is
@@ -321,7 +328,10 @@ async function read_(tabId, read, wait, watch) {
   }
 }
 
-chrome.tabs.onRemoved.addListener((id) => chrome.alarms.clear(KEEP + id));
+chrome.tabs.onRemoved.addListener((id) => {
+  chrome.alarms.clear(KEEP + id);
+  chrome.storage.session.remove(KEEP + id);
+});
 
 // Whether `url`'s host is one of `scope`'s: a host, `*.domain` (with the domain), or `*`. Only
 // web pages count: an error page, or a tab that has loaded nothing yet (""), sends nothing.
