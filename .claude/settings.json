@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__mcpproxy__retrieve_tools",
+      "mcp__ccd_pr__get_status"
+    ]
+  }
+}

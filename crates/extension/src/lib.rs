@@ -201,6 +201,9 @@ pub fn read_page(target: &Url, read: &serde_json::Value) -> Result<serde_json::V
     let mut reply: serde_json::Value = serde_json::from_slice(&read_answer(conn)?)
         .context("the ssoxy native host sent a malformed answer")?;
     if let Some(e) = reply.get("error").and_then(|e| e.as_str()) {
+        if e.starts_with(NOT_ALLOWED) {
+            return Err(NotAllowed(e.to_owned()).into());
+        }
         bail!("the ssoxy browser extension could not read the page: {e}");
     }
     match reply.get_mut("page").map(serde_json::Value::take) {
@@ -208,6 +211,23 @@ pub fn read_page(target: &Url, read: &serde_json::Value) -> Result<serde_json::V
         _ => bail!("the ssoxy browser extension sent no page"),
     }
 }
+
+/// How the extension's answer starts for a site the user hasn't allowed in it: `allowed()` in
+/// background.js.
+const NOT_ALLOWED: &str = "the ssoxy extension is not allowed to read ";
+
+/// [`read_page`]'s error for a site the user hasn't allowed in the extension: the extension's
+/// own text, which names what to click (the site, or a parent domain).
+#[derive(Debug)]
+pub struct NotAllowed(pub String);
+
+impl std::fmt::Display for NotAllowed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotAllowed {}
 
 #[cfg(unix)]
 fn read_answer(mut conn: std::os::unix::net::UnixStream) -> Result<Vec<u8>> {

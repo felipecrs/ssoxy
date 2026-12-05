@@ -20,7 +20,11 @@
       // what the text looks like.
       "fields": {
         "title": "h3, [class*=titleText]",
-        "url": { "attr": "href", "strip_query": true },
+        // A card of a bundle deal links to the deal's page, which names the item in its query.
+        "url": [
+          { "attr": "href", "matches": "/BundleDeals\\d*\\?(?:.*&)?productIds=(\\d+)", "prefix": "https://www.aliexpress.com/item/", "suffix": ".html" },
+          { "attr": "href", "strip_query": true }
+        ],
         // The price's digits sit in separate spans: the first element whose whole text is one.
         "price": { "select": "div, span", "matches": "^(?:R\\$|US \\$|€) ?[0-9.,]+$" },
         "original_price": "[class*=price--originalText], [style*=line-through]",
