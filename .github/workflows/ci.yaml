@@ -454,7 +454,8 @@ jobs:
             core='crates/core/|Cargo\.lock$'
           else
             changed=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^ HEAD)
-            core='crates/core/src/(takeover|ask|browser)\.rs$'
+            # Cargo.lock too: Renovate merges lock file maintenance on its own.
+            core='crates/core/src/(takeover|ask|browser)\.rs$|Cargo\.lock$'
           fi
           # The screen methods' suites leave the SSO lab out.
           screen=$(grep -v '^e2e/sso/' <<< "$changed" || true)
