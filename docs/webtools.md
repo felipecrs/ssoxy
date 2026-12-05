@@ -64,10 +64,9 @@ There are two, and by default (`--devtools auto`) ssoxy picks one per site:
 
 - **ssoxy's own profile** of your browser, started without a window on the first request and
   closed after five idle minutes. It is ssoxy-webtools' alone (`ssoxy/profiles/<browser>-webtools`
-  in your local app data folder), apart from the one `ssoxy-devtools` uses; with
-  `SSOXY_USER_DATA_DIR` set, both tools use the one folder it names. Nothing shows on screen. It
-  is an automated browser and ssoxy does not hide that, so some sites (Google, DuckDuckGo) answer
-  it with a captcha.
+  in your local app data folder); with `SSOXY_USER_DATA_DIR` set, it uses the folder that names.
+  Nothing shows on screen. It is an automated browser and ssoxy does not hide that, so some sites
+  (Google, DuckDuckGo) answer it with a captcha.
 - **Your running browser**, your everyday profile, in background tabs that close once read.
   Sites work here as they do for you. Two ways in, tried in this order:
   - the [ssoxy browser extension](../README.md), for the sites you allowed in it: nothing to click;

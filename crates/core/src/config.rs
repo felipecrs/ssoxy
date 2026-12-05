@@ -91,13 +91,6 @@ impl ValueEnum for Browser {
     }
 }
 
-/// Which DevTools endpoint `ssoxy-devtools` reads cookies from.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
-pub enum DevtoolsMode {
-    Running,
-    Dedicated,
-}
-
 /// The method-independent `run` arguments: the target, how the child is wired to the proxy, and the
 /// hidden test hooks. A binary flattens this and adds its own method flags (which browser, which
 /// mode, ...) alongside it.
@@ -125,11 +118,6 @@ pub struct RunArgs {
     /// which expand `{...}`.
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = parse_env)]
     pub env: Vec<(String, String)>,
-    /// The removed `--token-env VAR`, kept to say what replaced it. Hidden.
-    // TODO: remove in a release after v0.5.0, which replaced it with `{token}`
-    // (https://github.com/felipecrs/ssoxy/issues/63).
-    #[arg(long = "token-env", value_name = "VAR", hide = true, value_parser = token_env_removed)]
-    pub removed_token_env: Option<std::convert::Infallible>,
     /// Pass on requests that carry no `Authorization` at all, without your session: no cookies, and
     /// the site's `Set-Cookie` is dropped. For a command that calls a public endpoint, such as a
     /// status check, without the token. A wrong token is still refused.
@@ -272,28 +260,10 @@ fn parse_env(s: &str) -> Result<(String, String), String> {
     }
 }
 
-fn token_env_removed(var: &str) -> Result<std::convert::Infallible, String> {
-    Err(format!(
-        "--token-env is gone: write --env '{var}={{token}}' instead"
-    ))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Browser, BrowserKind, RunArgs, parse_target};
-    use clap::{Parser, ValueEnum};
-
-    #[test]
-    fn the_removed_token_env_says_what_replaced_it() {
-        #[derive(Parser)]
-        struct Cli {
-            #[command(flatten)]
-            run: RunArgs,
-        }
-        let argv = ["t", "https://app.test", "--token-env", "X", "--", "x"];
-        let e = Cli::try_parse_from(argv).err().unwrap().to_string();
-        assert!(e.contains("write --env 'X={token}' instead"), "{e}");
-    }
+    use super::{Browser, BrowserKind, parse_target};
+    use clap::ValueEnum;
 
     #[test]
     fn browser_id_is_the_name_browser_takes() {
