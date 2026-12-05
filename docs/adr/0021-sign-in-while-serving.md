@@ -1,4 +1,4 @@
-# ADR 0019: Sign in while ssoxy-webtools serves an MCP host
+# ADR 0021: Sign in while ssoxy-webtools serves an MCP host
 
 Status: accepted (2026-12-04).
 

@@ -153,7 +153,7 @@ the wall, and tries again. Otherwise the page loads in your browser, as above.
 
 When the wall, a captcha or a consent page is still there in ssoxy's own profile, the MCP server
 shows you that profile in a window at the page, for you to answer it
-([ADR 0019](adr/0019-sign-in-while-serving.md)):
+([ADR 0021](adr/0021-sign-in-while-serving.md)):
 
 - An MCP host that opens links for servers (URL elicitation, MCP 2025-11-25) shows you a link to a
   page that ssoxy serves on `127.0.0.1`. Opening it opens the window. Once you're through, the

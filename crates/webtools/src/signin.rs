@@ -1,4 +1,4 @@
-//! Signing in while the MCP server runs (docs/adr/0019-sign-in-while-serving.md). The server's
+//! Signing in while the MCP server runs (docs/adr/0021-sign-in-while-serving.md). The server's
 //! headless browser holds ssoxy's own profile, so `ssoxy-webtools login` can't open it then: the
 //! server shows that profile in a window itself, for the user to sign in, pass a check or answer a
 //! consent page, then goes back to headless.

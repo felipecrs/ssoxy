@@ -678,7 +678,7 @@ nothing.
 When a site shows ssoxy-webtools' own profile a sign-in, a captcha or a consent page while it
 serves an MCP host, the host may get a link to a page that ssoxy-webtools serves on
 `http://127.0.0.1:<port>/sign-in/<secret>`. Opening it shows ssoxy's profile in a window at that
-site ([ADR 0019](docs/adr/0019-sign-in-while-serving.md)). The page reads nothing and returns no
+site ([ADR 0021](docs/adr/0021-sign-in-while-serving.md)). The page reads nothing and returns no
 data; the only thing a request can do is open that window. It does so only when:
 
 - `Host` is `127.0.0.1:<port>`, against DNS rebinding;
