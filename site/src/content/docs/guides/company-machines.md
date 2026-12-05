@@ -1,4 +1,9 @@
-# ssoxy on company machines
+---
+title: "Company machines"
+description: "No administrator rights, managed browsers, security software or a corporate proxy: what works and what IT would change."
+sidebar:
+  order: 7
+---
 
 A company laptop adds rules ssoxy has to live with: no administrator rights, browser policies,
 security software, application control and a corporate proxy. Each section below says which ssoxy
@@ -286,7 +291,7 @@ Before the methods became one binary, the cookies method's own builds went throu
 | Build of the cookies method | Copied to disk | On-demand scan | Reading a v20 cookie from a closed Chrome | Detections after 2 minutes |
 |---|---|---|---|---|
 | Release | Kept | No threat | Fails, naming App-Bound Encryption | None |
-| With the `app-bound` feature, which ssoxy dropped in [ADR 0025](adr/0025-consolidate-the-methods.md) | Kept | No threat | Reads it | None |
+| With the `app-bound` feature, which ssoxy dropped in [ADR 0025](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0025-consolidate-the-methods.md) | Kept | No threat | Reads it | None |
 
 That doesn't cover block at first sight, which needs sample submission and which most companies
 turn on
@@ -380,8 +385,8 @@ keychain, under `Chrome Safe Storage` for Chrome
 The cookies method reads it through macOS' `security` tool, so macOS asks for the login password to
 let `security` use it. **Allow** covers one read; **Always Allow** lasts across ssoxy updates but
 lets any program running as you read that key
-([Supported browsers](../README.md#supported-browsers),
-[SECURITY.md](../SECURITY.md#macos-keychain-prompts)).
+([Supported browsers](/reference/browsers/),
+[SECURITY.md](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#macos-keychain-prompts)).
 
 On a hosted macOS 26.7 runner with Chrome 158, the read brought up that dialog, and with no one to
 answer it the cookies method gave up after its deadline with `cookie extraction stopped because its
@@ -510,7 +515,7 @@ What ssoxy doesn't do:
   proxy's address and the hosts that skip it, or read them from the script, and set `HTTPS_PROXY`
   and `NO_PROXY`.
 - A `CONNECT` through `{proxy}` to a host other than the site
-  ([docs/scrapers.md](scrapers.md)). ssoxy dials those hosts directly, past the company proxy, so
+  ([docs/scrapers.md](/guides/scrapers/)). ssoxy dials those hosts directly, past the company proxy, so
   they fail with `502` where only the proxy reaches the internet. A command that needs them reaches
   them in a run without `{proxy}`.
 - NTLM or Kerberos sign-in to the proxy. A proxy that wants a user name and password in plain

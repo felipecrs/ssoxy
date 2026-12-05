@@ -1,4 +1,7 @@
-# SonarQube
+---
+title: "SonarQube"
+description: "SonarSource's MCP server through ssoxy: search projects and issues and change an issue's status."
+---
 
 SonarSource's [SonarQube MCP server](https://github.com/SonarSource/sonarqube-mcp-server) works
 through ssoxy with your SonarQube login, for writes as well as reads: it can search
@@ -22,7 +25,7 @@ projects and issues and change an issue's status.
 
 - The server checks SonarQube's version without the token when it starts, so it needs
   `--allow-anonymous`: ssoxy passes that call on without your session (see
-  [Calls without the token](../../SECURITY.md#calls-without-the-token)). Without the flag it stops
+  [Calls without the token](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#calls-without-the-token)). Without the flag it stops
   with "SonarQube answered with ssoxy: missing or wrong token".
 - SonarQube refuses a write made with a session unless the `XSRF-TOKEN` cookie is copied into an
   `X-XSRF-TOKEN` header. ssoxy does that for every write.

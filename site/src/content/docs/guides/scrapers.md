@@ -1,4 +1,10 @@
-# Scrapers with your session
+---
+title: "Scrapers with your session"
+description: "Tested recipes for curl, Python, Node.js, Playwright, Crawlee and open-source Apify actors through ssoxy."
+sidebar:
+  order: 5
+  label: "Scrapers"
+---
 
 A scraper you run under `ssoxy-<method> run` can reach the site with your session without ever
 seeing a cookie. It uses ssoxy as its HTTPS proxy, `{proxy}`, and trusts the certificate ssoxy
@@ -16,10 +22,10 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
   shows nothing (Firefox's cookies, the extension), at most once every 10 seconds: sign in and
   retry. With any other method, sign in and run the command again, or switch to one of those. Give the browser `bypass: "ssoxy.invalid"`, as the
   recipes do, so no page can reach ssoxy's own `http://` name. See
-  [SECURITY.md](../SECURITY.md#https-through-the-proxy).
+  [SECURITY.md](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#https-through-the-proxy).
 - ssoxy passes nothing on to a loopback, private or other special-use address. Put an internal host
   the command needs in `NO_PROXY`. ssoxy dials other hosts' `CONNECT` directly, past a company proxy
-  ([company machines](company-machines.md#proxies-and-tls-inspection)): where only that proxy
+  ([company machines](/guides/company-machines/#proxies-and-tls-inspection)): where only that proxy
   reaches the internet, they fail with `502`.
 - WebSockets get `501`, through the tunnel as at `{url}`.
 - ssoxy drops the CA's key once it has signed the site's certificate. A name constraint limits the
@@ -39,7 +45,7 @@ a browser makes a request a page's. Tools that imitate a browser (got-scraping, 
 curl_cffi) can land in any of these, depending on the fingerprint they pick, so check what yours
 sends.
 Each was tested on Windows 11 on 2026-12-04, with httpbin.org standing in for the site. See
-[ADR 0018](adr/0018-open-source-actors.md). `NO_PROXY=` and `no_proxy=` keep an inherited list
+[ADR 0018](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0018-open-source-actors.md). `NO_PROXY=` and `no_proxy=` keep an inherited list
 from sending the command around ssoxy; ssoxy sets `https_proxy` and `HTTPS_PROXY` alike.
 
 ## curl
@@ -115,7 +121,7 @@ ssoxy run https://shop.example.org --env 'PROXY={url}' --env 'TOKEN={token}' --e
 Prefer a way that lasts one process, as in the recipes above: `--cacert`, `NODE_EXTRA_CA_CERTS`,
 `REQUESTS_CA_BUNDLE` or Chromium's SPKI flag. Go and OpenSSL-based tools take `SSL_CERT_FILE={ca}`
 for one process too, which replaces their roots, so other HTTPS hosts fail (tested in
-[ADR 0016](adr/0016-show-the-sites-own-urls.md)).
+[ADR 0016](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0016-show-the-sites-own-urls.md)).
 
 The ways below change trust for a whole profile or machine. Use them only inside a throwaway
 container that goes with the run, never in your desktop browser's profile or your system's store:
@@ -247,11 +253,11 @@ preNavigationHooks: `[async ({ page }) => {
 ```
 
 RAG Web Browser takes no hooks. For what the hooks leave open, run these actors only on sites whose
-`GET`s change nothing, or accept that risk ([SECURITY.md](../SECURITY.md#https-through-the-proxy)).
+`GET`s change nothing, or accept that risk ([SECURITY.md](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#https-through-the-proxy)).
 What the browser sends on its own carries its `User-Agent`, which names a browser or engine, so it
 can't open the login page or notify. Script on the site's own page, in an actor that runs Firefox
 such as RAG Web Browser, can still send another `User-Agent` and act as a command
-([SECURITY.md](../SECURITY.md#https-through-the-proxy)). The hooks were tested with Crawlee 4's
+([SECURITY.md](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#https-through-the-proxy)). The hooks were tested with Crawlee 4's
 `PlaywrightCrawler` and `PuppeteerCrawler` in Apify's `actor-node-playwright-chrome:22` and
 `actor-node-puppeteer-chrome:22` images, with no network, against an `http://` page that sends 11
 requests to `ssoxy.invalid`: a fetch, an image, a frame, a beacon, a Worker's fetch, a window, a

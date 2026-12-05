@@ -1,4 +1,7 @@
-# Alertmanager
+---
+title: "Alertmanager"
+description: "alertmanager-mcp-server through ssoxy: list alerts and manage silences."
+---
 
 [alertmanager-mcp-server](https://github.com/ntk148v/alertmanager-mcp-server) works through
 ssoxy when Alertmanager sits behind a login proxy such as

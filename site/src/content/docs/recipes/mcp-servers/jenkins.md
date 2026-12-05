@@ -1,4 +1,7 @@
-# Jenkins
+---
+title: "Jenkins"
+description: "mcp-jenkins and Jenkins' MCP Server plugin through ssoxy: list jobs and start builds."
+---
 
 [mcp-jenkins](https://github.com/lanbaoshen/mcp-jenkins) works through ssoxy with
 your Jenkins login, for writes as well as reads: it can list jobs and start builds.
@@ -23,7 +26,7 @@ your Jenkins login, for writes as well as reads: it can list jobs and start buil
 - Writes such as `build_item` work because mcp-jenkins gets a CSRF crumb from `/crumbIssuer`
   with your session for each tool call, so they keep working after a Jenkins restart. Should a
   crumb be stale anyway, ssoxy fetches a fresh one and retries (see
-  [CSRF tokens](../../SECURITY.md#csrf-tokens)).
+  [CSRF tokens](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#csrf-tokens)).
 - The tools include `run_groovy_script`, which runs any Groovy script if your account is an
   admin; add `--read-only` to mcp-jenkins' arguments to keep only the tools that read.
 - Jenkins forgets every session when it restarts. If your login page has "Keep me signed in",
@@ -38,7 +41,7 @@ under a running server) and `get_all_queue_items`. Tested again with a developme
 ## The MCP Server plugin
 
 Jenkins' own [MCP Server plugin](https://plugins.jenkins.io/mcp-server/) serves MCP at
-`/mcp-server/mcp`. ssoxy's [`mcp`](../../README.md#remote-mcp-servers) connects an MCP host to
+`/mcp-server/mcp`. ssoxy's [`mcp`](/guides/remote-mcp/) connects an MCP host to
 it with your Jenkins login:
 
 ```json
@@ -55,7 +58,7 @@ it with your Jenkins login:
 The plugin exempts a POST from Jenkins' crumb check only when it carries an `Authorization` header
 ([plugin docs](https://github.com/jenkinsci/mcp-server-plugin#readme)), and ssoxy sends only your
 cookies. So ssoxy gets a crumb from `/crumbIssuer/api/json` with your session after the first
-refusal, and sends it with every later message (see [CSRF tokens](../../SECURITY.md#csrf-tokens)).
+refusal, and sends it with every later message (see [CSRF tokens](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#csrf-tokens)).
 Jenkins logs one "No valid crumb" warning per session for that first refusal.
 
 Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium), Jenkins

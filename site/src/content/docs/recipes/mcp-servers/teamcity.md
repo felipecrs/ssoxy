@@ -1,8 +1,11 @@
-# TeamCity
+---
+title: "TeamCity"
+description: "TeamCity's own MCP server, and teamcity-mcp, through ssoxy: read builds and queue new ones."
+---
 
 TeamCity 2026.1 and later serve their own MCP server at `/app/mcp`
 ([TeamCity docs](https://www.jetbrains.com/help/teamcity/ai-agent-integration.html)). ssoxy's
-[`mcp`](../../README.md#remote-mcp-servers) connects an MCP host to it with your TeamCity login,
+[`mcp`](/guides/remote-mcp/) connects an MCP host to it with your TeamCity login,
 so you need no access token:
 
 ```json
@@ -23,7 +26,7 @@ so you need no access token:
   ([CSRF protection](https://www.jetbrains.com/help/teamcity/csrf-protection.html)), and every MCP
   message is a POST. ssoxy gets the token from `/authenticationTest.html?csrf` after the first
   refusal, as TeamCity's pages do, and sends it with every later message (see
-  [CSRF tokens](../../SECURITY.md#csrf-tokens)). Its stderr says so once.
+  [CSRF tokens](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#csrf-tokens)). Its stderr says so once.
 - `teamcity_rest_post` queued a personal build: TeamCity added `"personal": true` to the request.
 - Commands that call TeamCity's REST API through `ssoxy run` get the same token on their
   writes.
@@ -31,7 +34,7 @@ so you need no access token:
   it and nothing in front of TeamCity blocks it. ssoxy is for TeamCity behind a login proxy such as
   Google IAP or oauth2-proxy, or for a host without OAuth.
 - Where the cookies method can't read your browser's cookies (Chrome and Edge on Windows, see
-  [Supported browsers](../../README.md#supported-browsers)), the extension method takes
+  [Supported browsers](/reference/browsers/)), the extension method takes
   the same arguments; it was not tested with TeamCity.
 
 Tested on 2026-12-02 with a development build of ssoxy after 0.4.1 on Linux (Chromium) and

@@ -1,4 +1,7 @@
-# Grafana CLI
+---
+title: "Grafana CLI"
+description: "A shim for grafanactl, Grafana's CLI, with your browser session."
+---
 
 Grafana's [grafanactl](https://github.com/grafana/grafanactl) works through a shim with a Grafana you
 log in to through single sign-on: behind an identity-aware proxy such as Google IAP, or with Grafana's

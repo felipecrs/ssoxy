@@ -1,4 +1,7 @@
-# Vault CLI
+---
+title: "Vault CLI"
+description: "A shim for the vault CLI, with your browser session."
+---
 
 HashiCorp's `vault` CLI works through a shim with a Vault behind an identity-aware proxy such as Google
 IAP, where the browser's session gets you past the proxy and Vault's own token does the rest:

@@ -1,9 +1,12 @@
-# Grafana
+---
+title: "Grafana"
+description: "mcp-grafana through ssoxy: search dashboards, query datasources and write annotations, verified in the SSO lab."
+---
 
 [mcp-grafana](https://github.com/grafana/mcp-grafana), Grafana's official MCP server, works through
 ssoxy with a Grafana you log in to through single sign-on: behind an identity-aware proxy
 such as Google IAP, or with Grafana's own SSO login. Verified with mcp-grafana 2.4.0 and Grafana
-13.3.2 in the [SSO lab](../e2e-tests.md#the-sso-lab).
+13.3.2 in the [SSO lab](https://github.com/felipecrs/ssoxy/blob/master/docs/e2e-tests.md#the-sso-lab).
 
 ## Configuration
 
@@ -61,12 +64,12 @@ Grafana checks a token before a session cookie, so the calls are the service acc
 Google IAP with Grafana's JWT login, Grafana takes IAP's JWT first and the token makes no
 difference. Tested in the SSO lab with Grafana's own SSO login and mcp-grafana 2.5.0 (scenario
 `sso-own-token`): the annotation mcp-grafana created names the service account, and without ssoxy's
-token ssoxy refuses the call. See [ADR 0013](../adr/0013-proxy-authorization.md).
+token ssoxy refuses the call. See [ADR 0013](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0013-proxy-authorization.md).
 
 ## Which method
 
 The cookies method is the one the lab verified, on Linux. Where it cannot read your browser's cookies
-(Chrome and Edge on Windows, see [Supported browsers](../../README.md#supported-browsers)), the
+(Chrome and Edge on Windows, see [Supported browsers](/reference/browsers/)), the
 extension method takes the same arguments; it was not tested with Grafana.
 
 ## The first 30 seconds after you log in

@@ -1,4 +1,10 @@
-# Run ssoxy under MCPProxy
+---
+title: "Run ssoxy under MCPProxy"
+description: "Keep ssoxy-wrapped MCP servers running in the background under MCPProxy: the settings it needs."
+sidebar:
+  order: 6
+  label: "MCPProxy"
+---
 
 [MCPProxy](https://mcpproxy.app) keeps your MCP servers running in the background and gives your
 agents one endpoint for all of them. ssoxy runs there as a stdio server, but mcpproxy does three
@@ -10,7 +16,7 @@ written need ssoxy 0.5.0 or later.
 
 ## Set it up
 
-1. Install ssoxy with mise, as in [Install](../README.md#install). Use `-g`: mcpproxy doesn't
+1. Install ssoxy with mise, as in [Install](/getting-started/install/). Use `-g`: mcpproxy doesn't
    start servers in your project folders, so a project's `mise.toml` doesn't apply.
 
    ```sh
@@ -18,7 +24,7 @@ written need ssoxy 0.5.0 or later.
    ```
 
    ssoxy uses the extension method, which reads the cookies from the running browser. Set it up
-   once as in [Set up the extension method](../README.md#set-up-the-extension-method).
+   once as in [Set up the extension method](/getting-started/extension/).
 
    The tray starts mcpproxy when you sign in to Windows, usually before your browser. The server
    starts anyway, and its tool calls fail with `could not reach the ssoxy browser extension` until
@@ -32,7 +38,7 @@ written need ssoxy 0.5.0 or later.
 3. Add the server to `mcp_config.json`: `~/.mcpproxy/mcp_config.json`, or
    `%USERPROFILE%\.mcpproxy\mcp_config.json` on Windows. mcpproxy picks up the change without a
    restart. These entries wrap Grafana's MCP server, as in the
-   [Grafana recipe](mcp-servers/grafana.md).
+   [Grafana recipe](/recipes/mcp-servers/grafana/).
 
    On Linux, the `env` block lets ssoxy open the login page on your screen. Keep only the variables
    that `env | grep -E '^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY)='` prints in your desktop session (see
@@ -63,7 +69,7 @@ written need ssoxy 0.5.0 or later.
    }
    ```
 
-   For a [remote MCP server](../README.md#remote-mcp-servers), the arguments are
+   For a [remote MCP server](/guides/remote-mcp/), the arguments are
    `["mcp", "https://app.example.org/mcp"]`. Once mcpproxy handles sign-in requests
    ([smart-mcp-proxy/mcpproxy-go#2134](https://github.com/smart-mcp-proxy/mcpproxy-go/pull/2134)),
    add `"client_features": ["elicitation"]` to its entry, so that mcpproxy shows ssoxy's sign-in
@@ -156,7 +162,7 @@ once.
 
 With the cookies method, Chrome writes a new cookie to disk about 30 seconds after you log in, and
 ssoxy reads it from disk, so calls keep answering "log in" for those 30 seconds (see
-[the Grafana recipe](mcp-servers/grafana.md#the-first-30-seconds-after-you-log-in)).
+[the Grafana recipe](/recipes/mcp-servers/grafana/#the-first-30-seconds-after-you-log-in)).
 The extension method reads the browser's cookies as they are, so the next call works once you've
 logged in.
 
@@ -170,7 +176,7 @@ logged in.
   failed tool listing every 30 seconds. An `mcp` server that started logged out answers those
   itself until you've signed in, so they don't reopen the login page.
 - On macOS, the cookies method reads the browser's cookie key from the Keychain, and macOS asks you
-  to allow it ([macOS Keychain prompts](../SECURITY.md#macos-keychain-prompts)). The prompt also
+  to allow it ([macOS Keychain prompts](https://github.com/felipecrs/ssoxy/blob/master/SECURITY.md#macos-keychain-prompts)). The prompt also
   comes up when mcpproxy starts the server in the background, as it does to list the tools of a
   quarantined server. If you leave it open longer than the 30 seconds mcpproxy gives a server to
   start, the start fails; restart the server once you've answered.
@@ -207,7 +213,7 @@ answer to your agent, which doesn't name the page; sign in from mcpproxy, then c
 
 ## A remote server over HTTP
 
-For a [remote MCP server](../README.md#remote-mcp-servers-over-http), you can also run ssoxy with
+For a [remote MCP server](/guides/remote-mcp/#over-http-ssoxy-serve), you can also run ssoxy with
 `serve` and add it to mcpproxy as an HTTP server. mcpproxy then handles the sign-in itself: a
 signed-out start shows "Sign-in required" instead of failing and retrying.
 

@@ -1,4 +1,7 @@
-# Prometheus
+---
+title: "Prometheus"
+description: "prometheus-mcp-server through ssoxy: run PromQL queries."
+---
 
 [prometheus-mcp-server](https://github.com/pab1it0/prometheus-mcp-server) works through
 ssoxy when Prometheus sits behind a login proxy such as

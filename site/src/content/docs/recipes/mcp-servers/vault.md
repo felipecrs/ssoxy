@@ -1,4 +1,7 @@
-# Vault
+---
+title: "Vault"
+description: "HashiCorp's vault-mcp-server and the vault CLI through ssoxy, for a Vault behind IAP, verified in the SSO lab."
+---
 
 HashiCorp's [Vault MCP server](https://github.com/hashicorp/vault-mcp-server) (`vault-mcp-server`)
 and the `vault` CLI authenticate to Vault with a Vault token, sent in `X-Vault-Token`. When Vault is
@@ -67,7 +70,7 @@ ssoxy, with the IAP session.
 ## A Vault MCP server deployed behind IAP
 
 `vault-mcp-server streamable-http` can also run next to Vault, behind the same IAP. `ssoxy
-mcp` connects to it as to any [remote MCP server](../../README.md#remote-mcp-servers):
+mcp` connects to it as to any [remote MCP server](/guides/remote-mcp/):
 
 ```json
 {
@@ -96,7 +99,7 @@ bridge sends no `Origin`, so the default works.
 ## What was tested
 
 The scenarios below passed with Vault 2.2.2 (a dev server), `vault-mcp-server` 0.2.0 and the
-`vault` CLI 2.2.2, in the [SSO lab](../e2e-tests.md#vault) with Chromium on Linux, behind
+`vault` CLI 2.2.2, in the [SSO lab](https://github.com/felipecrs/ssoxy/blob/master/docs/e2e-tests.md#vault) with Chromium on Linux, behind
 oauth2-proxy standing in for Google IAP. The token's policy reads, writes and lists under
 `secret/lab` and nothing under `secret/admin`.
 
@@ -107,7 +110,7 @@ oauth2-proxy standing in for Google IAP. The token's policy reads, writes and li
 | `vault-cli` | `vault kv get`, `put`, `list` and a denied read through `ssoxy run`; the same read without `VAULT_HEADERS`; `vault login -method=oidc` through ssoxy, against Dex; a read after logging out of IAP | works. Without `VAULT_HEADERS`, the CLI prints ssoxy's refusal. The token from the OIDC login reads the lab's secrets. After the logout, the CLI prints ssoxy's message to log in |
 
 The wait of up to 30 seconds after a new login is Chromium writing the new cookie to disk, as in
-the other labs (see [Grafana](grafana.md#the-first-30-seconds-after-you-log-in)).
+the other labs (see [Grafana](/recipes/mcp-servers/grafana/#the-first-30-seconds-after-you-log-in)).
 
 Without `VAULT_HEADERS`, nothing reaches Vault. The `vault-no-authorization` scenario
 recorded this:

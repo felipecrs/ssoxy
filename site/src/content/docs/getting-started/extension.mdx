@@ -1,0 +1,127 @@
+---
+title: Set up the extension
+description: Add the ssoxy extension to your browser once, so ssoxy can use the sites you allow.
+sidebar:
+  order: 2
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+The extension method, the default, gets the cookies from your running browser through a small
+companion extension. It works while the browser is open, on every OS, including Chrome and Edge on
+Windows, whose cookie store the [cookies method](/concepts/methods/) can't read. You add the
+extension once per browser profile.
+
+<Steps>
+
+1. [Install ssoxy](/getting-started/install/).
+
+2. Register the native messaging host, the part of ssoxy that the browser starts to talk to the
+   extension, and have the browser add the extension. `--browser` takes `chrome`, `edge`, `brave`
+   or `chromium`:
+
+   ```sh
+   ssoxy install --browser chrome
+   ```
+
+   The browser adds the extension from its store: the Chrome Web Store, or Edge Add-ons in Edge.
+   Until the extension is listed there, `install` writes it for you to
+   [load unpacked](#load-it-unpacked) and prints the steps.
+
+   - On Windows the browser adds the extension within a minute, and elsewhere the next time it
+     starts. On Windows and macOS it adds the extension turned off and asks first: open the
+     browser's menu, click "New extension added (ssoxy)" and enable it. On Windows, Chrome, Brave
+     and Chromium read the same entry, so each of them that is installed offers the extension.
+   - Google Chrome on Linux adds extensions only from folders root owns, and a snap browser keeps
+     its profile in `~/snap`, so for those `install` prints the extension's store page, where you
+     click "Add to Chrome".
+   - Edge also runs the extension from the Chrome Web Store. If you added it from there, `install`
+     keeps that copy rather than add a second one from Edge Add-ons. Where your organization allows
+     only the Edge Add-ons copy, remove that one on `edge://extensions` and run `install` again.
+
+   A snap or Flatpak browser starts the host in its sandbox: `install` registers it for Chromium's
+   Flatpak too, and Ubuntu's Chromium snap needs a few more steps, in
+   [Snap and Flatpak browsers](/guides/company-machines/#snap-and-flatpak-browsers).
+
+3. Open the site in that browser, click the ssoxy icon in the toolbar (it starts under the puzzle
+   piece) and allow the site. If the site keeps its session cookie on a parent domain, allow that
+   domain too; the popup lists them.
+
+4. Run your command. `extension` is the default method, so it needs no `--method`:
+
+   ```sh
+   ssoxy run https://app.example.org --mcp --env 'APP_TOKEN={token}' -- some-mcp-server --url '{url}'
+   ```
+
+</Steps>
+
+The popup says whether ssoxy is connected. Only one browser profile can serve ssoxy at a time. When
+the host was missing, or another profile was serving ssoxy, the extension reconnects by itself
+within a minute of the fix.
+
+## When the browser isn't running
+
+If the browser isn't running yet, `ssoxy run` with the extension method starts the command anyway
+and opens nothing. Until the browser is up, the command's requests get `401` with a message to
+start it, and the first request after that reads your session, with no restart. An MCP host that
+starts its servers when you sign in, before your browser, keeps the server.
+
+## Updates and removal
+
+Once the extension comes from its store, the store keeps it up to date. The host keeps working
+across mise upgrades, because the registration points at mise's `global` or `latest` link and not
+at one version's folder. If the program the browser starts is gone, `ssoxy run` says so and prints
+the command that repairs it.
+
+`ssoxy uninstall --browser <browser>` removes the registration, and the entry that adds the store's
+copy, which the browser then removes the next time it starts. If you remove the store's copy in the
+browser instead, the browser won't add it again by itself: add it from its store page, which
+`install` prints.
+
+If you loaded the extension unpacked before, remove that copy on the extensions page once the
+store's copy is there, and allow your sites again in the store's copy. The two copies have
+different IDs, so each keeps its own list of allowed sites. While both are installed, only one
+serves ssoxy at a time, and the other's popup says to close or turn off the copy that is.
+
+## Load it unpacked
+
+Until the extension is in the stores, and later where the browser can't add it from its store, for
+example because IT blocks extensions that other programs add, load it unpacked in Developer mode:
+
+<Steps>
+
+1. Write the extension and register the host:
+
+   ```sh
+   ssoxy install --browser chrome --unpacked
+   ```
+
+   It writes the extension to `%LOCALAPPDATA%\ssoxy\extension` on Windows,
+   `~/Library/Application Support/ssoxy/extension` on macOS and `~/.local/share/ssoxy/extension`
+   on Linux, and prints these steps with the exact folder.
+
+2. Open `chrome://extensions` (`edge://extensions` in Edge, `brave://extensions` in Brave), turn on
+   Developer mode, click "Load unpacked" and choose that folder. The folder picker may hide it:
+   paste the path into its address bar (Cmd+Shift+G on macOS). The extension shows up as ssoxy, ID
+   `mgdfnbnppokoknjioeopghebffgomfjk`.
+
+</Steps>
+
+After an upgrade, run `ssoxy install --browser <browser> --unpacked` again and click the
+extension's reload button on the extensions page. `uninstall` removes the extension's folder once
+no browser is registered.
+
+## Company policies
+
+Companies can turn this method off by policy: extensions that other programs add
+([`BlockExternalExtensions`](https://chromeenterprise.google/policies/#BlockExternalExtensions)),
+Developer mode for unpacked extensions
+([`ExtensionDeveloperModeSettings`](https://chromeenterprise.google/policies/#ExtensionDeveloperModeSettings)),
+user-level native messaging hosts
+([`NativeMessagingUserLevelHosts`](https://chromeenterprise.google/policies/#NativeMessagingUserLevelHosts)),
+or this one host (`NativeMessagingBlocklist`). `ssoxy install` names each policy in force that
+stops it, and what IT would change. Where only machine-wide hosts are allowed, an administrator
+registers the host with `ssoxy install --browser <browser> --system`.
+[Company machines](/guides/company-machines/#the-extension-method) has the details, and
+[ADR 0002](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0002-browser-extension.md) the
+design.

@@ -1,4 +1,7 @@
-# Argo CD
+---
+title: "Argo CD"
+description: "argocd-mcp through ssoxy: read and sync applications, verified in the SSO lab."
+---
 
 The [Argo CD MCP server](https://github.com/argoproj-labs/mcp-for-argocd) (`argocd-mcp`) needs an
 Argo CD API token. Users who log in through SSO often can't get one: `/api/v1/session` accepts local
@@ -57,7 +60,7 @@ through `HTTP_PROXY` only with `NODE_USE_ENV_PROXY=1`, from v22.21.0 and v24.0.0
 can't get `argocd-mcp`'s token. `ARGOCD_BASE_URL` is `http://ssoxy.invalid`, a name that doesn't
 resolve: ssoxy sends the request on to Argo CD over HTTPS, with your session for the proxy and
 `argocd-mcp`'s token for Argo CD, and an `argocd-mcp` that skipped the proxy, such as one on an
-older Node.js, fails at the DNS lookup. See [ADR 0013](../adr/0013-proxy-authorization.md).
+older Node.js, fails at the DNS lookup. See [ADR 0013](https://github.com/felipecrs/ssoxy/blob/master/docs/adr/0013-proxy-authorization.md).
 
 This was tested with oauth2-proxy standing in for the identity-aware proxy, not with Google IAP.
 Google's documentation says that IAP, when it finds no valid credential in `Proxy-Authorization`,
@@ -69,9 +72,9 @@ login page: with the command's own token on the request, the 401 may be Argo CD'
 ## What was tested
 
 The scenarios below passed with Argo CD v3.6.4 and `argocd-mcp` 0.9.0, in the
-[SSO lab](../e2e-tests.md#argo-cd) with Chromium on Linux. The lab's
-[`compose.argocd.yaml`](../../e2e/sso/compose.argocd.yaml) and its client's
-[`package.json`](../../e2e/sso/client/package.json) pin the versions it runs now. Each scenario
+[SSO lab](https://github.com/felipecrs/ssoxy/blob/master/docs/e2e-tests.md#argo-cd) with Chromium on Linux. The lab's
+[`compose.argocd.yaml`](https://github.com/felipecrs/ssoxy/blob/master/e2e/sso/compose.argocd.yaml) and its client's
+[`package.json`](https://github.com/felipecrs/ssoxy/blob/master/e2e/sso/client/package.json) pin the versions it runs now. Each scenario
 logs in through the Argo CD web UI and starts `argocd-mcp` through ssoxy's cookies method. The first five
 list and read an application, and sync it until Argo CD reports the sync as succeeded:
 
@@ -112,7 +115,7 @@ For ssoxy, that means:
   that session ends, logging in again is the only way back.
 - On Windows, the cookies method reads the cookie store only while the browser is closed, and Chrome
   and Edge not at all (see
-  [Supported browsers](../../README.md#supported-browsers)). Log in, wait 30 seconds, quit the
+  [Supported browsers](/reference/browsers/)). Log in, wait 30 seconds, quit the
   browser, then start the MCP server. You can open the browser again afterwards: ssoxy already has
   the session. After each new login, quit the browser once more so ssoxy can read it.
   The extension method, the default, reads the running browser instead, but it hasn't been tried

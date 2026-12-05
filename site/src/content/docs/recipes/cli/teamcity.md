@@ -1,4 +1,7 @@
-# TeamCity CLI
+---
+title: "TeamCity CLI"
+description: "A shim for JetBrains' teamcity CLI, with your browser session."
+---
 
 JetBrains' [TeamCity CLI](https://github.com/JetBrains/teamcity-cli), `teamcity`, works through a
 shim with a TeamCity you log in to in the browser. It reads the server from `TEAMCITY_URL` and sends
