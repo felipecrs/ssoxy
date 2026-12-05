@@ -34,6 +34,10 @@ pub const BUILT_IN: &[(&str, &str)] = &[
         include_str!("../sites/google-shopping.jsonc"),
     ),
     ("comparemania", include_str!("../sites/comparemania.jsonc")),
+    (
+        "google-hotels",
+        include_str!("../sites/google-hotels.jsonc"),
+    ),
 ];
 
 /// The largest site file `add` takes: a definition is a few kilobytes.
@@ -49,6 +53,8 @@ pub enum Kind {
     Shop,
     /// A cashback comparison site, for `cashback`.
     Cashback,
+    /// Where to stay: hotels and the like for some dates, for `search_stays`.
+    Stay,
     /// Any other site's own search, for `search_site`.
     Site,
 }
@@ -75,7 +81,8 @@ pub struct Site {
     pub name: String,
     pub kind: Kind,
     /// The results page. `{query}` is the query URL-encoded; `{query:slug}` its words in
-    /// lowercase, joined by dashes; `{query:ascii-slug}` the same without accents.
+    /// lowercase, joined by dashes; `{query:ascii-slug}` the same without accents. A `stay`'s
+    /// also has the trip's [`Trip`] placeholders.
     pub url: String,
     /// The query parameter that turns the page, for results past the first page.
     #[serde(default)]
@@ -116,6 +123,9 @@ pub struct Site {
     /// Count suffixes and what they multiply by, such as `{"mil": 1000}` for `5,9 mil`.
     #[serde(default)]
     pub units: BTreeMap<String, u64>,
+    /// For a `stay` whose `url` has no `{adults}`: how many adults its prices are for.
+    #[serde(default)]
+    pub adults: Option<u8>,
     /// The hosts that may load with the user's session for this site: hosts or `*.domain`.
     /// Default: the host of `url`.
     #[serde(default)]
@@ -173,6 +183,64 @@ pub struct Paging {
 
 fn ten() -> u32 {
     10
+}
+
+/// The most adults a trip takes.
+pub const ADULTS_MAX: u8 = 20;
+
+/// A stay's dates and guests, for a `stay` site's `url`: `{checkin}` and `{checkout}` write a
+/// date as `yyyy-mm-dd`, or in the format after a colon (`{checkin:dd/mm/yyyy}`, where `yyyy`,
+/// `mm` and `dd` are its year, month and day); `{adults}` is how many adults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trip {
+    pub checkin: jiff::civil::Date,
+    pub checkout: jiff::civil::Date,
+    pub adults: u8,
+}
+
+impl Trip {
+    pub fn new(checkin: jiff::civil::Date, checkout: jiff::civil::Date, adults: u8) -> Self {
+        Trip {
+            checkin,
+            checkout,
+            adults,
+        }
+    }
+
+    /// How many nights.
+    pub fn nights(&self) -> i32 {
+        (self.checkout - self.checkin).get_days()
+    }
+
+    /// `template` with the trip's placeholders filled, each value URL-encoded.
+    fn fill(&self, template: &str) -> String {
+        let mut out = template.replace("{adults}", &self.adults.to_string());
+        for (name, day) in [("{checkin", self.checkin), ("{checkout", self.checkout)] {
+            let mut from = 0;
+            while let Some(at) = out[from..].find(name).map(|i| from + i) {
+                let rest = &out[at + name.len()..];
+                let Some(end) = rest.find('}') else { break };
+                let format = match &rest[..end] {
+                    "" => "yyyy-mm-dd",
+                    f => match f.strip_prefix(':') {
+                        Some(f) => f,
+                        // Another name that starts the same: not ours.
+                        None => {
+                            from = at + 1;
+                            continue;
+                        }
+                    },
+                };
+                let date = (format.replace("yyyy", &format!("{:04}", day.year())))
+                    .replace("mm", &format!("{:02}", day.month()))
+                    .replace("dd", &format!("{:02}", day.day()));
+                let date = encode(&date);
+                out.replace_range(at..at + name.len() + end + 1, &date);
+                from = at + date.len();
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug)]
@@ -789,6 +857,7 @@ impl Kind {
             Kind::Search => "search engine",
             Kind::Shop => "store",
             Kind::Cashback => "cashback site",
+            Kind::Stay => "lodging site",
             Kind::Site => "site",
         }
     }
@@ -801,7 +870,32 @@ impl Site {
     /// terminal unescaped (the name in tool descriptions, the currency on prices) holds no hidden
     /// character either.
     fn check(&self) -> Result<()> {
-        let url = self.url("x", 1)?;
+        let url = match self.kind {
+            Kind::Stay => {
+                let has = |name: &str| {
+                    let url = &self.url;
+                    url.contains(&format!("{{{name}}}")) || url.contains(&format!("{{{name}:"))
+                };
+                if !(has("checkin") && has("checkout")) {
+                    bail!("a `stay`'s `url` needs `{{checkin}}` and `{{checkout}}`");
+                }
+                match self.adults {
+                    Some(n) if !(1..=ADULTS_MAX).contains(&n) => {
+                        bail!("`adults` is 1 to {ADULTS_MAX}, not {n}")
+                    }
+                    Some(_) if self.url.contains("{adults}") => bail!(
+                        "`adults` is for a `url` without `{{adults}}`: this one prices the \
+                         adults asked"
+                    ),
+                    _ => {}
+                }
+                let day = |d: &str| d.parse().expect("a date");
+                let trip = Trip::new(day("2026-12-30"), day("2027-01-02"), 2);
+                self.stay_url("x", &trip)?
+            }
+            _ if self.adults.is_some() => bail!("`adults` is for a `stay`"),
+            _ => self.url("x", 1)?,
+        };
         if !matches!(url.scheme(), "http" | "https") {
             bail!("`url` must be http or https");
         }
@@ -946,8 +1040,16 @@ impl Site {
 
     /// The results page `page` (from 1) for `query`.
     pub fn url(&self, query: &str, page: u32) -> Result<Url> {
-        let filled = self
-            .url
+        self.filled(&self.url, query, page)
+    }
+
+    /// A `stay`'s results page for `query`, the place, on `trip`.
+    pub fn stay_url(&self, query: &str, trip: &Trip) -> Result<Url> {
+        self.filled(&trip.fill(&self.url), query, 1)
+    }
+
+    fn filled(&self, template: &str, query: &str, page: u32) -> Result<Url> {
+        let filled = template
             .replace("{query:slug}", &slug(query, false))
             .replace("{query:ascii-slug}", &slug(query, true))
             .replace("{query}", &encode(query));
@@ -1018,7 +1120,7 @@ impl Site {
                         match self.kind {
                             Kind::Shop => PRODUCT,
                             Kind::Search | Kind::Site => ARTICLE,
-                            Kind::Cashback => &[],
+                            Kind::Cashback | Kind::Stay => &[],
                         },
                     ),
                     Items::Css(_) => unreachable!("read above"),
@@ -1822,6 +1924,63 @@ mod tests {
     }
 
     #[test]
+    fn a_stay_url_writes_the_dates_as_asked() {
+        let site = |url: &str| {
+            let json = format!(
+                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "stay", "url": "{url}", "items": "li"}}]}}"#
+            );
+            Sites::parse(&json)
+        };
+        let day = |d: &str| d.parse().unwrap();
+        let trip = Trip::new(day("2026-12-30"), day("2027-01-02"), 3);
+        assert_eq!(trip.nights(), 3);
+        let s = site("https://s.example/?q={query}+{checkin:dd/mm/yyyy}&in={checkin}&out={checkout}&a={adults}&x={checkinish}").unwrap();
+        let url = s
+            .get(Kind::Stay, "s")
+            .unwrap()
+            .stay_url("Belo Horizonte", &trip)
+            .unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://s.example/?q=Belo+Horizonte+30%2F12%2F2026&in=2026-12-30&out=2027-01-02&a=3&x={checkinish}"
+        );
+        let e = format!(
+            "{:#}",
+            site("https://s.example/?q={query}&in={checkin}")
+                .err()
+                .unwrap()
+        );
+        assert!(e.contains("needs `{checkin}` and `{checkout}`"), "{e}");
+        // A placeholder that only starts like one is none.
+        let other = "https://s.example/?q={query}&in={checkinish}&out={checkout}";
+        let e = format!("{:#}", site(other).err().unwrap());
+        assert!(e.contains("needs `{checkin}` and `{checkout}`"), "{e}");
+    }
+
+    #[test]
+    fn adults_is_for_a_stay_whose_url_cant_say() {
+        let site = |kind: &str, url: &str, adults: &str| {
+            let json = format!(
+                r#"{{"sites": [{{"id": "s", "name": "S", "kind": "{kind}", "url": "{url}", "items": "li", "adults": {adults}}}]}}"#
+            );
+            Sites::parse(&json)
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        };
+        let stay = "https://s.example/?q={query}&in={checkin}&out={checkout}";
+        assert_eq!(site("stay", stay, "2"), Ok(()));
+        assert_eq!(site("stay", stay, "20"), Ok(()));
+        for n in ["0", "21"] {
+            let e = site("stay", stay, n).unwrap_err();
+            assert!(e.contains(&format!("`adults` is 1 to 20, not {n}")), "{e}");
+        }
+        let e = site("stay", &format!("{stay}&a={{adults}}"), "2").unwrap_err();
+        assert!(e.contains("without `{adults}`"), "{e}");
+        let e = site("shop", "https://s.example/?q={query}", "2").unwrap_err();
+        assert!(e.contains("`adults` is for a `stay`"), "{e}");
+    }
+
+    #[test]
     fn the_built_in_sites_load() {
         let s = Sites::built_in().unwrap();
         let ids: Vec<_> = s.0.iter().map(|s| s.id.as_str()).collect();
@@ -1838,7 +1997,8 @@ mod tests {
                 "magalu",
                 "casasbahia",
                 "google_shopping",
-                "comparemania"
+                "comparemania",
+                "google_hotels"
             ]
         );
     }

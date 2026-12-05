@@ -285,6 +285,156 @@ fn attach_captures_from_the_running_browser_in_a_new_window() {
     assert_replayed(&out);
 }
 
+/// The user already has DevTools open in a window of its own, for another tab. Attach mode must
+/// drive the DevTools it opened, docked in its window, not theirs, which shows another tab's
+/// requests.
+#[cfg(target_os = "macos")]
+#[test]
+fn attach_drives_its_own_devtools_not_one_already_open() {
+    use serde_json::json;
+    use ssoxy_cdp::Session;
+    use std::time::{Duration, Instant};
+    if !require_harness() {
+        return;
+    }
+    let _guard = SCREEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let up = upstream::start();
+    let origin = up.origin();
+    let profile = tempfile::tempdir().expect("make a throwaway Chrome profile");
+    let dir = profile.path().to_str().expect("profile path is not UTF-8");
+    let chrome = KillOnDrop(
+        Command::new(CHROME)
+            .arg(format!("--user-data-dir={dir}"))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--remote-debugging-port=0",
+            ])
+            .arg(format!("{origin}/login"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start Chrome"),
+    );
+    // The user opens DevTools on the /login tab and undocks it into a window of its own, titled
+    // "DevTools - <the tab's URL>", over remote debugging, since only keys could do it otherwise.
+    // Undocking it this way leaves the profile's dock setting alone, so ssoxy's DevTools docks.
+    let wait = Duration::from_secs(10);
+    let (port, endpoint) = wait_for_debugging_port(profile.path());
+    let mut browser = Session::connect(port, &endpoint, wait).expect("connect to Chrome");
+    let page = page_id(&mut browser, "/login");
+    let opened = browser
+        .call("Target.openDevTools", json!({ "targetId": page }), wait)
+        .expect("open DevTools");
+    let devtools = opened["targetId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("Chrome did not open DevTools: {opened}"))
+        .to_owned();
+    // DevTools' front end is a target with an endpoint of its own.
+    let mut front = Session::connect(port, &format!("/devtools/page/{devtools}"), wait)
+        .expect("connect to DevTools' front end");
+    let mut window_of = |target: &str| {
+        browser
+            .call(
+                "Browser.getWindowForTarget",
+                json!({ "targetId": target }),
+                wait,
+            )
+            .map(|r| r["windowId"].as_u64())
+    };
+    // DevTools docks itself again as it starts, so undock until it sits in a window of its own.
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let undocked = front.call(
+            "Runtime.evaluate",
+            json!({ "expression": "InspectorFrontendHost.setIsDocked(false, () => {})" }),
+            wait,
+        );
+        std::thread::sleep(Duration::from_secs(1));
+        let (tab, own) = (window_of(&page), window_of(&devtools));
+        if let (Ok(Some(tab)), Ok(Some(own))) = (&tab, &own)
+            && tab != own
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "could not undock the user's DevTools: {undocked:?}, {tab:?}, {own:?}"
+        );
+    }
+    wait_for_login_window();
+    let out = capture_and_post(&origin, "/redirect", &["--attach", "--user-data-dir", dir]);
+    drop(chrome);
+    assert_replayed(&out);
+}
+
+/// A child process that is killed when this drops, so a failing case leaves no browser behind.
+#[cfg(target_os = "macos")]
+struct KillOnDrop(std::process::Child);
+
+#[cfg(target_os = "macos")]
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The port Chrome's remote debugging listens on and its browser endpoint's path, from the file it
+/// writes into the profile.
+#[cfg(target_os = "macos")]
+fn wait_for_debugging_port(profile: &std::path::Path) -> (u16, String) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(found) = std::fs::read_to_string(profile.join("DevToolsActivePort"))
+            .ok()
+            .and_then(|t| {
+                let mut lines = t.lines();
+                let port = lines.next()?.trim().parse().ok()?;
+                Some((port, lines.next()?.trim().to_owned()))
+            })
+        {
+            return found;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "Chrome never wrote DevToolsActivePort"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// The id of the page whose URL contains `path`.
+#[cfg(target_os = "macos")]
+fn page_id(browser: &mut ssoxy_cdp::Session, path: &str) -> String {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let targets = browser
+            .call(
+                "Target.getTargets",
+                serde_json::json!({}),
+                std::time::Duration::from_secs(10),
+            )
+            .expect("list Chrome's targets");
+        let found = targets["targetInfos"].as_array().and_then(|all| {
+            all.iter()
+                .find(|t| {
+                    t["type"] == "page" && t["url"].as_str().is_some_and(|u| u.contains(path))
+                })
+                .and_then(|t| t["targetId"].as_str())
+        });
+        if let Some(id) = found {
+            return id.to_owned();
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "Chrome never listed a page on {path}: {targets}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 #[test]
 fn a_browser_with_no_session_stops_with_a_clear_error() {
     if !require_harness() {

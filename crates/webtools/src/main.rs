@@ -76,6 +76,33 @@ enum Command {
         #[command(flatten)]
         out: Out,
     },
+    /// Search hotels and other places to stay for a trip's dates.
+    Stay {
+        /// Where: a city, a neighborhood or a landmark.
+        place: String,
+        /// The first night, as yyyy-mm-dd.
+        #[arg(long)]
+        checkin: String,
+        /// The day you leave, as yyyy-mm-dd.
+        #[arg(long)]
+        checkout: String,
+        /// How many adults, 1 to 20 (2 without it). A site whose address can't take it prices
+        /// for its own number, and says so when you name another.
+        #[arg(long)]
+        adults: Option<u8>,
+        /// A lodging site to search, by its id in the site catalog. Repeatable. Without it, the
+        /// default ones.
+        #[arg(long = "site")]
+        sites: Vec<String>,
+        /// Sort by the price of a night, cheapest first, instead of each site's own order.
+        #[arg(long)]
+        by_price: bool,
+        /// The most places from each site.
+        #[arg(long, default_value_t = mcp::PER_SITE)]
+        per_site: usize,
+        #[command(flatten)]
+        out: Out,
+    },
     /// Search one website with its own search: a domain or URL, or a site defined in
     /// ssoxy's sites folder.
     Site {
@@ -225,6 +252,7 @@ async fn async_dispatch(command: Command) -> Result<u8> {
         Command::Search { out, .. }
         | Command::Fetch { out, .. }
         | Command::Shop { out, .. }
+        | Command::Stay { out, .. }
         | Command::Site { out, .. }
         | Command::Cashback { out, .. } => &out.browser,
         Command::Add { .. } | Command::Login { .. } => unreachable!("handled above"),
@@ -290,6 +318,36 @@ async fn run(command: Command, web: Web<Browser>) -> Result<u8> {
                 .shop(&query, &stores, sort, per_store.max(1))
                 .await?
                 .at(if full { Detail::Full } else { Detail::Brief });
+            let code = print(&out, &got, got.markdown())?;
+            Ok(if got.failed() { 1 } else { code })
+        }
+        Command::Stay {
+            place,
+            checkin,
+            checkout,
+            adults,
+            sites,
+            by_price,
+            per_site,
+            out,
+        } => {
+            let sort = if by_price {
+                Sort::Price
+            } else {
+                Sort::Relevance
+            };
+            let trip =
+                ssoxy_webtools::tools::trip(&checkin, &checkout, adults.unwrap_or(mcp::ADULTS))?;
+            let got = web
+                .stays(
+                    &place,
+                    &trip,
+                    adults.is_some(),
+                    &sites,
+                    sort,
+                    per_site.max(1),
+                )
+                .await?;
             let code = print(&out, &got, got.markdown())?;
             Ok(if got.failed() { 1 } else { code })
         }
