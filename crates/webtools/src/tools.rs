@@ -367,6 +367,9 @@ pub struct Web<B> {
     save_allow: Option<SaveAllow>,
     /// Hosts the user said no to, this run: not asked again.
     not_allowed: Mutex<HashSet<String>>,
+    /// The allow question about each host while it is asked: calls that hit the same host
+    /// meanwhile share its answer.
+    allowing: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Allow>>>>,
     /// The sites that needed the user's browser.
     memory: Memory,
     /// Where the user's own cookies come from, to sign ssoxy's profile in to a site.
@@ -579,6 +582,7 @@ impl<B: Browse> Web<B> {
             session: Mutex::new(session),
             save_allow: None,
             not_allowed: Mutex::default(),
+            allowing: Mutex::default(),
             memory,
             cookies: None,
             seeded: Mutex::default(),
@@ -1153,8 +1157,8 @@ impl<B: Browse> Web<B> {
 
     /// Asks the user, through the MCP host, whether `host` may load with their session, when a
     /// sign-in, consent or captcha page (`refused`) says it might help and they weren't asked
-    /// yet. `None`
-    /// when not asked; else the hint for their answer, or [`Granted`] to load it again.
+    /// yet. `None` when not asked; else the hint for their answer, or [`Granted`] to load it
+    /// again. Calls that need the same host while it is asked share the one answer.
     async fn ask_allow(&self, host: &str, refused: Option<&Refusal>) -> Option<Result<String>> {
         if !matches!(
             refused,
@@ -1179,29 +1183,44 @@ impl<B: Browse> Web<B> {
              trust {host} with your session.",
             refused.map_or("a sign-in page", Refusal::what)
         );
-        Some(match ask.allow(&text).await {
-            Allow::No => {
-                lock(&self.not_allowed).insert(host.to_owned());
-                Ok(format!(
-                    " The user chose not to let {host} load with their session."
-                ))
-            }
-            Allow::Once => Err(Granted(host.to_owned()).into()),
-            Allow::Always => {
-                let Some(save) = self.save_allow.clone() else {
-                    return Some(Err(Granted(host.to_owned()).into()));
-                };
-                // The config file and its lock: off the async threads.
-                let owned = host.to_owned();
-                let saved = tokio::task::spawn_blocking(move || save(&owned)).await;
-                match saved.unwrap_or_else(|e| Err(e.into())) {
-                    Ok(()) => self.grant(host),
-                    Err(e) => note(format!(
-                        "ssoxy could not add {host} to `webtools.allow`: {e:#}"
-                    )),
+        let cell = lock(&self.allowing)
+            .entry(host.to_owned())
+            .or_default()
+            .clone();
+        let answer = *cell
+            .get_or_init(|| async {
+                let answer = ask.allow(&text).await;
+                match answer {
+                    Allow::No => _ = lock(&self.not_allowed).insert(host.to_owned()),
+                    Allow::Once => {}
+                    Allow::Always => {
+                        if let Some(save) = self.save_allow.clone() {
+                            // The config file and its lock: off the async threads.
+                            let owned = host.to_owned();
+                            let saved = tokio::task::spawn_blocking(move || save(&owned)).await;
+                            match saved.unwrap_or_else(|e| Err(e.into())) {
+                                Ok(()) => self.grant(host),
+                                Err(e) => note(format!(
+                                    "ssoxy could not add {host} to `webtools.allow`: {e:#}"
+                                )),
+                            }
+                        }
+                    }
                 }
-                Err(Granted(host.to_owned()).into())
+                answer
+            })
+            .await;
+        {
+            let mut allowing = lock(&self.allowing);
+            if allowing.get(host).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
+                allowing.remove(host);
             }
+        }
+        Some(match answer {
+            Allow::No => Ok(format!(
+                " The user chose not to let {host} load with their session."
+            )),
+            Allow::Once | Allow::Always => Err(Granted(host.to_owned()).into()),
         })
     }
 
@@ -3253,7 +3272,11 @@ pub(crate) mod tests {
         }
         fn allow<'a>(&'a self, text: &'a str) -> Pin<Box<dyn Future<Output = Allow> + Send + 'a>> {
             lock(&self.asked).push(text.to_owned());
-            Box::pin(async move { self.answer })
+            // The user takes a moment, so calls in parallel overlap the question.
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                self.answer
+            })
         }
     }
 
@@ -3358,16 +3381,24 @@ pub(crate) mod tests {
             ..Fake::default()
         };
         let w = web_with(Mode::Auto, fake);
-        let once = Arc::new(Allower {
+        let asked = Arc::new(Allower {
             answer: Allow::Once,
             asked: Mutex::default(),
-        }) as Arc<dyn Ask>;
+        });
+        let once = asked.clone() as Arc<dyn Ask>;
         let got = ASK
             .scope(once.clone(), w.fetch(url, Extract::Auto, 0, 100))
             .await
             .unwrap();
         assert!(got.content.contains("The forum."), "{}", got.content);
         assert_eq!(*lock(&w.browser.isolated), ["forum.example"]);
+        // Two calls in parallel at the same host, on other pages: one question for both.
+        let calls = ["https://forum.example/a", "https://forum.example/b"]
+            .map(|url| ASK.scope(once.clone(), w.fetch(url, Extract::Auto, 0, 100)));
+        for got in futures_util::future::join_all(calls).await {
+            assert!(got.unwrap().content.contains("The forum."));
+        }
+        assert_eq!(lock(&asked.asked).len(), 2);
     }
 
     #[tokio::test]
