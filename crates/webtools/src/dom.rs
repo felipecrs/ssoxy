@@ -13,7 +13,7 @@ pub fn words(node: &NodeRef) -> String {
     squash(&shown(node).join(" "))
 }
 
-/// The element's text nodes, without those of a script, style or template inside it: a
+/// The element's text nodes, without those of a script or style inside it: a
 /// script's data next to "Em estoque" is no part of what the page shows.
 fn shown(node: &NodeRef) -> Vec<String> {
     let hidden = |n: &NodeRef| {
@@ -21,7 +21,7 @@ fn shown(node: &NodeRef) -> Vec<String> {
             p.id != node.id
                 && matches!(
                     p.node_name().as_deref(),
-                    Some("script" | "style" | "template" | "noscript")
+                    Some("script" | "style" | "noscript")
                 )
         })
     };

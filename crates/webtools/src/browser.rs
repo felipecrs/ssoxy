@@ -781,14 +781,18 @@ impl Browser {
                     Err(e) if e.is::<Escaped>() => return Err(e),
                     // A site not allowed in the extension: DevTools, when the browser takes it.
                     Err(e) => match reach.devtools.or_else(|| self.denied()) {
-                        Some(off) => return Err(self.unreached(url, &e, &off)),
+                        Some(off) => return Err(self.not_allowed(url, &e, &off).unwrap_or(e)),
                         None => by_extension = Some(e),
                     },
                 }
             }
         }
         let mux = match (self.mux(load.via).await, by_extension) {
-            (Err(e), Some(first)) => return Err(self.unreached(url, &first, &format!("{e:#}"))),
+            (Err(e), Some(first)) => {
+                return Err(self
+                    .not_allowed(url, &first, &format!("{e:#}"))
+                    .unwrap_or(e));
+            }
             (mux, _) => mux?,
         };
         let tab = Tab::open(mux, load.via, load.isolated).await?;
@@ -808,23 +812,26 @@ impl Browser {
         }
     }
 
-    /// The user's browser read nothing of `url`: the extension failed (`extension`), and DevTools
-    /// is out of reach (`devtools`). What to ask the user follows the config's method: allowing
-    /// the site in the extension, or turning on remote debugging.
-    fn unreached(&self, url: &Url, extension: &anyhow::Error, devtools: &str) -> anyhow::Error {
+    /// The extension's refusal (`extension`) of a site the user hasn't allowed in it, under the
+    /// extension method, with DevTools out of reach (`devtools`): `browser_unreachable`, with
+    /// the extension's own text as what to ask the user. `None` for any other failure.
+    fn not_allowed(
+        &self,
+        url: &Url,
+        extension: &anyhow::Error,
+        devtools: &str,
+    ) -> Option<anyhow::Error> {
+        let refused = (extension.chain())
+            .find_map(|e| e.downcast_ref::<ssoxy_extension::NotAllowed>())
+            .filter(|_| self.extension_method)?;
         let host = url.host_str().unwrap_or_default();
-        let user = match self.extension_method {
-            true => format!(
-                "allow {host} in the ssoxy extension: open {host} in your browser, click the \
-                 ssoxy icon in the toolbar (under the puzzle piece) and allow the site."
-            ),
-            false => devtools.to_owned(),
-        };
-        let message = format!("{extension:#}. Nor over DevTools: {devtools}");
-        Failure::new(Code::BrowserUnreachable, message)
+        let message = format!(
+            "the user hasn't allowed {host} in the ssoxy extension, and ssoxy can't read it over              DevTools either: {devtools}"
+        );
+        let f = Failure::new(Code::BrowserUnreachable, message)
             .agent("Ask the user (see `user`), or use another source.")
-            .user(user)
-            .into()
+            .user(refused.to_string());
+        Some(f.into())
     }
 
     /// Loads `url` through the ssoxy extension, in a background tab of the user's browser that
@@ -1481,21 +1488,52 @@ pub(crate) mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn what_to_ask_when_the_users_browser_reads_nothing_follows_the_method() {
-        let url = Url::parse("https://html.duckduckgo.com/html/?q=x").unwrap();
-        let extension = anyhow!("the ssoxy browser extension could not read the page");
+    async fn only_a_site_not_allowed_in_the_extension_asks_the_user_to_allow_it() {
         let devtools = "remote debugging is off: open chrome://inspect/#remote-debugging";
-        for (method, ask) in [
-            (true, "allow html.duckduckgo.com in the ssoxy extension"),
-            (false, "chrome://inspect"),
-        ] {
-            let b = Browser::new(BrowserKind::Chrome, None, method);
-            let f = Failure::of(&b.unreached(&url, &extension, devtools));
-            assert_eq!(f.code, Code::BrowserUnreachable);
-            let user = f.user.as_deref().unwrap();
-            assert!(user.contains(ask) && !user.contains("  "), "{f:?}");
-            assert!(f.message.contains("remote debugging is off"), "{f:?}");
-        }
+        let text = "the ssoxy extension is not allowed to read pages for html.duckduckgo.com. \
+                    Open https://html.duckduckgo.com in the browser, click the ssoxy extension \
+                    icon and click \"Allow *.duckduckgo.com\".";
+        let refused = anyhow::Error::from(ssoxy_extension::NotAllowed(text.into()));
+        let url = Url::parse("https://html.duckduckgo.com/html/?q=x").unwrap();
+        let b = Browser::new(BrowserKind::Chrome, None, true);
+        let f = Failure::of(&b.not_allowed(&url, &refused, devtools).unwrap());
+        assert_eq!(f.code, Code::BrowserUnreachable);
+        assert_eq!(f.user.as_deref(), Some(text));
+        assert!(!f.message.contains("Open https"), "{f:?}");
+        assert!(f.message.ends_with("remote-debugging"), "{f:?}");
+        // DevTools is the user's method: what it says stands.
+        let b = Browser::new(BrowserKind::Chrome, None, false);
+        assert!(b.not_allowed(&url, &refused, devtools).is_none());
+    }
+
+    #[tokio::test]
+    async fn any_other_extension_failure_keeps_its_own_text() {
+        // No host listens there, so the extension fails without being asked anything.
+        static NO_HOST: std::sync::Once = std::sync::Once::new();
+        NO_HOST.call_once(|| {
+            #[cfg(not(windows))]
+            let none = std::env::temp_dir().join("ssoxy-webtools-no-host");
+            #[cfg(windows)]
+            let none = format!(r"\\.\pipe\ssoxy-webtools-no-host-{}", std::process::id());
+            // SAFETY: no other test in this binary reads or writes the variable; its only
+            // reader is the extension's connect, which this test alone reaches.
+            unsafe { std::env::set_var("SSOXY_ENDPOINT", none) };
+        });
+        let b = Browser::new(BrowserKind::Chrome, None, true);
+        let reach = Reach {
+            extension: None,
+            devtools: Some("remote debugging is off".into()),
+        };
+        *lock(&b.reach) = Some((Instant::now(), reach));
+        let url = Url::parse("http://127.0.0.1:9/").unwrap();
+        let load = Load {
+            via: Via::User,
+            ..Load::default()
+        };
+        let e = b.open_once(&url, &load).await.unwrap_err();
+        let f = Failure::of(&e);
+        assert_eq!(f.code, Code::Other, "{f:?}");
+        assert!(!format!("{e:#}").contains("Allow"), "{e:#}");
     }
 
     #[tokio::test]

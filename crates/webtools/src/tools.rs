@@ -3941,6 +3941,10 @@ pub(crate) mod tests {
         );
         assert!(!got.offers.is_empty());
         assert_eq!(w.cashback("Mercado Livre").await.unwrap().url, url);
+        // "Amazon.com.br" in the catalog, "Amazon" there.
+        let amazon = "https://www.comparemania.com.br/cashback-amazon";
+        let w = web(vec![(amazon, fixture("comparemania.html", amazon))]);
+        assert_eq!(w.cashback("amazon").await.unwrap().url, amazon);
         // CompareMania down, as on 2026-12-05: its error page is no "no cashback".
         let mut down = fixture("comparemania-500.html", url);
         down.status = 500;

@@ -53,9 +53,10 @@ impl<B: Browse + 'static> Server<B> {
              size) and repeated listings.\n\
              3. Call `fetch` on the cheapest offer left at each store, and use the price its \
              page shows: a results page can be out of date. Leave out an offer whose page \
-             shows another product or no stock.\n\
+             shows another product or no stock. Skip this for Google Shopping offers: their \
+             link opens Google's own page, so keep their price.\n\
              4. Call `cashback` for the stores of the three cheapest offers left, with each \
-             store's id as `store`.\n\
+             store's id as `store`, or for a Google Shopping offer, its `seller`.\n\
              5. Answer with a table, cheapest first: store, product, price, shipping, seller, \
              cashback and link. Then say which stores or pages failed and why.",
             serde_json::json!(product),
@@ -179,6 +180,10 @@ mod tests {
         assert!(text.contains("`cashback`"), "{text}");
         assert!(
             text.contains("Call `fetch` on the cheapest offer"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Google Shopping offer, its `seller`"),
             "{text}"
         );
         let all = server.compare_prices(args(None)).await.unwrap();
