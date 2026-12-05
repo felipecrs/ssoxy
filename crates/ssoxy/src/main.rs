@@ -1,0 +1,401 @@
+//! `ssoxy`: run a command, or serve a remote MCP server, with the session you are signed in to in
+//! your browser; and `ssoxy web`, web tools for agents. `--method` picks how the session is read;
+//! each method is a library crate with its cookie source, and core does the rest.
+use anyhow::{Context, Result, bail};
+use clap::{Args, CommandFactory, Parser, Subcommand};
+use ssoxy_capture::{CaptureOptions, CaptureSource, capture::check_capture_url};
+use ssoxy_cookies::{RookieSource, SourceArgs};
+use ssoxy_core::bridge::McpArgs;
+use ssoxy_core::config::{Browser, BrowserKind, ProbeArgs, RunArgs};
+use ssoxy_core::cookie::CookieSource;
+use ssoxy_core::run::runtime;
+use ssoxy_core::settings::Method;
+use ssoxy_extension::{ExtensionSource, HostArgs, InstallArgs, install, uninstall};
+use std::path::PathBuf;
+use std::sync::Arc;
+use url::Url;
+
+#[derive(Parser, Debug)]
+#[command(name = "ssoxy", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Run a command with a loopback proxy that attaches your browser session for TARGET.
+    Run(RunCmd),
+    /// Serve the remote MCP server at URL on stdio, for any MCP host, with your browser session for
+    /// its site attached to every request.
+    Mcp(McpCmd),
+    /// Serve the remote MCP server at URL over HTTP on 127.0.0.1, for MCP hosts that connect to a
+    /// URL. Hosts sign in through ssoxy's own page, with your browser session for its site.
+    Serve(ServeCmd),
+    /// Print the names (never values) of the cookies ssoxy would send to TARGET.
+    Cookies(CookiesCmd),
+    /// Web search, pages as Markdown, and product, stay and cashback search, all loaded by your own
+    /// browser. `ssoxy web mcp` serves them to an MCP host.
+    #[command(subcommand)]
+    Web(ssoxy_webtools::cli::Command),
+    /// Register the native messaging host a browser starts for the extension method, and add the
+    /// ssoxy extension to that browser: from its store once the extension is listed there, else
+    /// written for you to load unpacked. Run once per browser, and again after an upgrade.
+    Install(InstallArgs),
+    /// Remove a browser's native messaging host registration and the entry that adds the extension
+    /// from its store, and the extension's unpacked files once no browser is registered.
+    Uninstall(HostArgs),
+    /// Answer to another name, such as `teamcity`, and run that command through ssoxy when started
+    /// under it. See `shim add --help`.
+    #[command(subcommand)]
+    Shim(ssoxy_core::shim::Cmd),
+    /// Test/diagnostic client: make one request to a proxy URL and print what it saw. Hidden.
+    #[command(hide = true)]
+    Probe(ProbeArgs),
+}
+
+/// How ssoxy reads your session, for every subcommand that reads it.
+#[derive(Args, Debug)]
+struct Source {
+    /// How ssoxy reads your session: `cookies` reads the browser's cookie store, `extension` asks
+    /// the ssoxy extension in your running browser (see `ssoxy install --help`), and `capture`
+    /// copies it on screen through the browser's DevTools (experimental, `run` and `mcp` only; see
+    /// docs/adr/0007-visible-cookie-capture.md). Default: `extension` on Windows, else `cookies`.
+    #[arg(long, value_enum, default_value_t)]
+    method: Method,
+    /// The browser to read (`cookies`) or drive (`capture`). The `extension` method reads the
+    /// browser that runs the extension.
+    #[arg(long, value_enum)]
+    browser: Option<Browser>,
+    /// `cookies`: the profile to read, by directory name ("Default", "Profile 2"), profile name or
+    /// full path. Without it, ssoxy reads every profile and needs exactly one with cookies for the
+    /// target, except when Firefox's profiles.ini names the profile of exactly one installation (a
+    /// removed one counts): then it reads that profile.
+    #[arg(long)]
+    profile: Option<String>,
+}
+
+/// How the `capture` method drives the browser to copy the session.
+#[derive(Args, Debug)]
+#[group(multiple = false)]
+struct Capture {
+    /// Use your running browser: open a new window in it for the capture, closed again afterwards.
+    #[arg(long)]
+    attach: bool,
+    /// Start the browser for the capture instead. Pass --user-data-dir for a throwaway profile; your
+    /// normal profile only works this way when the browser is not already running.
+    #[arg(long)]
+    launch: bool,
+}
+
+/// The `capture` method's other flags.
+#[derive(Args, Debug)]
+struct CaptureMore {
+    /// The browser's profile directory. With --launch, a throwaway one to start the browser on;
+    /// with --attach, the one the running browser was started with, if it was not the default.
+    #[arg(long)]
+    user_data_dir: Option<PathBuf>,
+    /// The page whose request is copied (default: the target; for `mcp`, the server's origin). Its
+    /// cookies are the ones replayed, so pick a page under the path your session cookie is scoped
+    /// to. Must be on the target's origin.
+    #[arg(long)]
+    capture_url: Option<Url>,
+    /// Seconds to wait for each step of the capture.
+    #[arg(long, default_value_t = 30)]
+    timeout: u64,
+}
+
+/// The flags of `run` and `mcp` that pick and drive the method.
+#[derive(Args, Debug)]
+struct MethodArgs {
+    #[command(flatten)]
+    source: Source,
+    #[command(flatten, next_help_heading = "The capture method")]
+    capture: Capture,
+    #[command(flatten, next_help_heading = "The capture method")]
+    more: CaptureMore,
+}
+
+#[derive(Args, Debug)]
+struct RunCmd {
+    #[command(flatten)]
+    run: RunArgs,
+    #[command(flatten)]
+    method: MethodArgs,
+}
+
+#[derive(Args, Debug)]
+struct McpCmd {
+    #[command(flatten)]
+    mcp: McpArgs,
+    #[command(flatten)]
+    method: MethodArgs,
+}
+
+#[derive(Args, Debug)]
+struct ServeCmd {
+    #[command(flatten)]
+    serve: ssoxy_core::serve::ServeArgs,
+    #[command(flatten)]
+    source: Source,
+}
+
+#[derive(Args, Debug)]
+struct CookiesCmd {
+    /// Target origin, e.g. https://app.example.org
+    target: Url,
+    #[command(flatten)]
+    source: Source,
+}
+
+fn main() -> std::process::ExitCode {
+    // The browser starts a native messaging host as `<path> chrome-extension://<id>/ [...]`.
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|a| a.starts_with("chrome-extension://"))
+    {
+        ssoxy_extension::host::main();
+    }
+    ssoxy_core::bridge::serve_if_child();
+    let args = ssoxy_core::settings::argv(env!("CARGO_BIN_NAME"), Cli::command);
+    ssoxy_core::run::exit(dispatch(Cli::parse_from(args)))
+}
+
+/// Returns the process exit code.
+fn dispatch(cli: Cli) -> Result<u8> {
+    match cli.command {
+        Command::Run(RunCmd { run, method }) => {
+            let source = method_source(&run, method)?;
+            runtime()?.block_on(ssoxy_core::run::run_with_cookie_source(run, source))
+        }
+        Command::Mcp(McpCmd { mcp, mut method }) => {
+            // The endpoint is no page to open, like for the login page: its site's home page is.
+            if method.source.method == Method::Capture {
+                let origin = Url::parse(&mcp.url.origin().ascii_serialization())?;
+                method.more.capture_url.get_or_insert(origin);
+            }
+            dispatch(Cli {
+                command: Command::Run(RunCmd {
+                    run: mcp.into_run()?,
+                    method,
+                }),
+            })
+        }
+        Command::Serve(cmd) => {
+            let source = source(&cmd.source, &cmd.serve.url, "serve")?;
+            runtime()?.block_on(ssoxy_core::serve::serve(cmd.serve, source))
+        }
+        Command::Cookies(cmd) => {
+            match cmd.source.method {
+                Method::Cookies => {
+                    let src = source_args(&cmd.source, &cmd.target)?;
+                    ssoxy_cookies::load_for(&cmd.target, &src)?.print_names();
+                }
+                Method::Extension => ssoxy_extension::load_for(&cmd.target)?.print_names(),
+                Method::Capture => bail!(only_run_and_mcp("cookies")),
+            }
+            Ok(0)
+        }
+        Command::Web(cmd) => ssoxy_webtools::cli::run(cmd),
+        Command::Install(args) => install(args),
+        Command::Uninstall(args) => uninstall(args),
+        Command::Shim(cmd) => ssoxy_core::shim::command(cmd, env!("CARGO_BIN_NAME"), Cli::command),
+        Command::Probe(args) => runtime()?.block_on(ssoxy_core::probe::run(args)),
+    }
+}
+
+/// The source `run` reads the session with, the capture method's included.
+fn method_source(run: &RunArgs, m: MethodArgs) -> Result<Arc<dyn CookieSource>> {
+    if m.source.method != Method::Capture {
+        return source(&m.source, &run.target, "run");
+    }
+    // Before the checks below, so their failure is shown too.
+    ssoxy_core::notify::init(run.notify);
+    let browser = match m.source.browser {
+        Some(Browser::Chromium(kind)) => kind,
+        Some(Browser::Firefox) => bail!(
+            "the capture method drives a Chromium-based browser's DevTools: pass --browser with \
+             one of {}",
+            kinds()
+        ),
+        None => bail!(
+            "the capture method copies the session from one browser: pass --browser with one of \
+             {}, or set \"browser\" in the config file",
+            kinds()
+        ),
+    };
+    if !m.capture.attach && !m.capture.launch {
+        bail!(
+            "the capture method needs --attach, to use your running browser, or --launch, to start \
+             it"
+        );
+    }
+    let capture_url = m.more.capture_url.unwrap_or_else(|| run.target.clone());
+    check_capture_url(&run.target, &capture_url)?;
+    Ok(Arc::new(CaptureSource::new(
+        CaptureOptions {
+            browser,
+            capture_url,
+            timeout: m.more.timeout,
+            launch: m.capture.launch,
+            user_data_dir: m.more.user_data_dir,
+        },
+        run.state_dir.clone(),
+    )))
+}
+
+/// The source of the `cookies` or `extension` method for `target`; `sub` refuses `capture`.
+fn source(s: &Source, target: &Url, sub: &str) -> Result<Arc<dyn CookieSource>> {
+    Ok(match s.method {
+        Method::Cookies => Arc::new(RookieSource::new(source_args(s, target)?)),
+        Method::Extension => Arc::new(ExtensionSource),
+        Method::Capture => bail!(only_run_and_mcp(sub)),
+    })
+}
+
+/// The `cookies` method's settings: it reads one browser, which `--browser` names.
+fn source_args(s: &Source, target: &Url) -> Result<SourceArgs> {
+    let browser = s.browser.context(
+        "the cookies method reads one browser's cookie store: pass --browser, or set \"browser\" in \
+         the config file",
+    )?;
+    Ok(SourceArgs {
+        target: target.clone(),
+        browser,
+        profile: s.profile.clone(),
+    })
+}
+
+fn only_run_and_mcp(sub: &str) -> String {
+    format!("`ssoxy {sub}` takes the cookies or extension method; capture works with run and mcp")
+}
+
+/// The browsers the capture method drives, for messages.
+fn kinds() -> String {
+    use clap::ValueEnum;
+    let names = BrowserKind::value_variants()
+        .iter()
+        .filter_map(|b| b.to_possible_value())
+        .map(|v| v.get_name().to_owned());
+    names.collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cli_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
+    /// Every flag of `run` and `mcp` is a key a site can hold, and none has a short form.
+    #[test]
+    fn a_site_can_hold_every_flag() {
+        ssoxy_core::settings::check_cli(&Cli::command());
+    }
+
+    /// `ssoxy run https://a.test --env T={token} <rest>`
+    fn run_with(rest: &[&str]) -> Result<Cli, clap::Error> {
+        let head = ["ssoxy", "run", "https://a.test", "--env", "T={token}"];
+        Cli::try_parse_from(head.iter().chain(rest))
+    }
+
+    fn run_cmd(rest: &[&str]) -> RunCmd {
+        match run_with(rest).unwrap().command {
+            Command::Run(cmd) => cmd,
+            other => panic!("not run: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_method_defaults_by_platform_and_checks_its_flags() {
+        let default = run_cmd(&["--", "x"]).method.source.method;
+        assert_eq!(default, Method::default());
+        assert_eq!(
+            default,
+            if cfg!(windows) {
+                Method::Extension
+            } else {
+                Method::Cookies
+            }
+        );
+        let check = |rest: &[&str]| {
+            let cmd = run_cmd(rest);
+            method_source(&cmd.run, cmd.method).map(|_| ())
+        };
+        // `cookies` needs the browser to read; `extension` needs nothing.
+        let e = check(&["--method", "cookies", "--", "x"]).unwrap_err();
+        assert!(e.to_string().contains("pass --browser"), "{e:#}");
+        assert!(check(&["--method", "cookies", "--browser", "chrome", "--", "x"]).is_ok());
+        assert!(check(&["--method", "extension", "--", "x"]).is_ok());
+        // `capture` needs a Chromium-based browser and one way to reach it.
+        let capture = ["--method", "capture", "--browser", "chrome"];
+        let e = check(&[&capture[..], &["--", "x"]].concat()).unwrap_err();
+        assert!(e.to_string().contains("--attach"), "{e:#}");
+        assert!(check(&[&capture[..], &["--attach", "--", "x"]].concat()).is_ok());
+        let firefox = ["--method", "capture", "--browser", "firefox", "--launch"];
+        let e = check(&[&firefox[..], &["--", "x"]].concat()).unwrap_err();
+        assert!(e.to_string().contains("Chromium-based"), "{e:#}");
+        assert!(run_with(&["--attach", "--launch", "--", "x"]).is_err());
+        // `serve` and `cookies` don't take `capture`.
+        let serve =
+            Cli::try_parse_from(["ssoxy", "cookies", "https://a.test", "--method", "capture"]);
+        let Command::Cookies(cmd) = serve.unwrap().command else {
+            panic!("not cookies")
+        };
+        assert!(source(&cmd.source, &cmd.target, "cookies").is_err());
+    }
+
+    #[test]
+    fn keeps_nested_double_dash_for_the_child() {
+        // `mise x pkg -- cmd` must reach the child untouched (the README example relies on it).
+        let cli = Cli::try_parse_from([
+            "ssoxy",
+            "run",
+            "https://app.example.org",
+            "--env",
+            "TOKEN={token}",
+            "--env",
+            "URL=https://app.example.org",
+            "--",
+            "mise",
+            "x",
+            "pipx:tool",
+            "--",
+            "tool",
+            "--url",
+            "https://app.example.org",
+        ])
+        .unwrap();
+        let Command::Run(cmd) = cli.command else {
+            panic!("not run")
+        };
+        assert_eq!(
+            cmd.run.env,
+            [
+                ("TOKEN".into(), "{token}".into()),
+                ("URL".into(), "https://app.example.org".into())
+            ]
+        );
+        assert_eq!(
+            cmd.run.command,
+            [
+                "mise",
+                "x",
+                "pipx:tool",
+                "--",
+                "tool",
+                "--url",
+                "https://app.example.org"
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_env_without_equals() {
+        assert!(run_with(&["--env", "K=v", "--", "x"]).is_ok());
+        assert!(run_with(&["--env", "NOPE", "--", "x"]).is_err());
+        assert!(run_with(&["--env", "=v", "--", "x"]).is_err());
+    }
+}

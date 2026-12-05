@@ -1,11 +1,10 @@
 //! Shims: a command-line tool run through ssoxy under its own name. A site in the config file with
-//! `"shim": true` is one: `<shim dir>/<site>` links to the site's method binary, which, started
-//! under that name, runs `run <site>` with the real program found on `PATH` past the shim
+//! `"shim": true` is one: `<shim dir>/<site>` links to ssoxy, which, started under that name, runs `run <site>` with the real program found on `PATH` past the shim
 //! directory. `shim sync` makes on this machine the shims the config file asks for. See
 //! docs/adr/0012-cli-shims.md and docs/adr/0015-config-file.md.
-use crate::settings::{self, Config, Paths, Site};
+use crate::settings::{self, Config, Method, Paths, Site};
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Args, Subcommand};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -34,8 +33,8 @@ pub enum Cmd {
     Add(AddArgs),
     /// List the shims the config file asks for, with what stops any of them from working.
     List,
-    /// Make the shims the config file asks for, point them at this binary for its own sites, and
-    /// remove those it no longer asks for: on a new machine, after editing the file, or after
+    /// Make the shims the config file asks for, point them at this ssoxy, and remove those it no
+    /// longer asks for: on a new machine, after editing the file, or after
     /// moving ssoxy.
     Sync,
     /// Remove a shim, and `"shim": true` from its site.
@@ -59,8 +58,7 @@ pub struct AddArgs {
     pub run: Vec<String>,
 }
 
-/// Where the method binaries that made shims are on this machine, by name: what their shims link
-/// to, and what a copy left behind by an upgrade starts instead of itself. Not in the config file,
+/// Where the ssoxy that made shims is on this machine, by its name: what the shims link to, and what a copy left behind by an upgrade starts instead of itself. Not in the config file,
 /// which other machines share.
 type Binaries = BTreeMap<String, PathBuf>;
 
@@ -173,7 +171,7 @@ fn shim_argv(
         }
         return Ok(None);
     };
-    let source = config.binary(site).and_then(|b| binaries.get(&b));
+    let source = binaries.get(own);
     let guard = std::env::var_os(GUARD).unwrap_or_default();
     let guard = guard.to_string_lossy();
     // A program the shim ran directly carries `!<name>`: met again, it was another copy of the shim.
@@ -401,7 +399,7 @@ fn is_program(p: &Path) -> bool {
     meta.is_file()
 }
 
-/// Run a `shim` command for the method binary `own`, whose parser `cli` gives: `shim add` and
+/// Run a `shim` command for the binary `own`, whose parser `cli` gives: `shim add` and
 /// `shim sync` check a site's `run` with it, so they refuse options its `run` would.
 pub fn command(cmd: Cmd, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
     let paths = Paths::get()?;
@@ -411,12 +409,6 @@ pub fn command(cmd: Cmd, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
         Cmd::Sync => sync(&paths, own, cli),
         Cmd::Remove { name } => remove(&paths, &name),
     }
-}
-
-/// The method `own` runs, as a site's `method` names it.
-fn method_of(own: &str) -> Option<settings::Method> {
-    let name = own.strip_prefix("ssoxy-")?;
-    settings::Method::from_str(name, false).ok()
 }
 
 fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> Result<u8> {
@@ -458,13 +450,6 @@ fn add(paths: &Paths, own: &str, args: AddArgs, cli: fn() -> clap::Command) -> R
                         );
                     }
                     site.shim = true;
-                    // A site that names no method gets this binary's, unless the file's default
-                    // is it.
-                    let default = top.get("method").and_then(|p| p.to_serde_value());
-                    let method = method_of(own)
-                        .map(settings::Choice)
-                        .filter(|m| default.as_ref() != Some(&serde_json::to_value(m).unwrap()));
-                    site.method = site.method.or(method);
                     settings::set(&sites, &name, &serde_json::to_value(&site)?);
                 }
                 None => {
@@ -541,8 +526,8 @@ fn site_of(own: &str, name: &str, run: Vec<String>, cli: fn() -> clap::Command) 
     Ok(site)
 }
 
-/// Why the site `key` can't be a shim of `own`: it is another binary's, or `own` refuses shims, or
-/// `own`'s `run` refuses its settings.
+/// Why the site `key` can't be a shim: its method refuses shims or lacks the browser it reads, or
+/// `run` refuses its settings.
 fn check(
     own: &str,
     cli: fn() -> clap::Command,
@@ -550,29 +535,28 @@ fn check(
     key: &str,
     site: &Site,
 ) -> Result<()> {
-    match config.binary(site) {
-        Some(binary) if binary != own => {
-            bail!("{key} is a site for {binary}: run `{binary} shim add {key}`")
-        }
-        Some(_) => {}
-        None => bail!("{key}: {NO_METHOD}"),
+    let method = Method::of(config, site);
+    if let Some(why) = refused(method) {
+        bail!("{key}: the capture method cannot back a shim: {why}");
+    }
+    if method == Method::Cookies && site.browser.or(config.browser).is_none() {
+        bail!(
+            "{key}: the cookies method reads one browser: give the site a \"browser\" (--browser),              or the file one at the top"
+        );
     }
     let program = site.command(key).swap_remove(0);
     let line: Vec<OsString> = [own, "run", key, "--", &program].map(Into::into).into();
     let line = settings::expand(own, &cli(), line, config)?;
-    if let Some(why) = refused(own) {
-        bail!("{own} cannot back a shim: {why}");
-    }
     cli()
         .try_get_matches_from(&line)
         .map_err(|e| anyhow!("{}", e.render()))?;
     Ok(())
 }
 
-/// Why the method `own` cannot back a shim, which runs once per
-/// command: it takes the keyboard on every read (ADR 0007).
-fn refused(own: &str) -> Option<&'static str> {
-    (own == "ssoxy-capture").then_some("it takes the keyboard on every read")
+/// Why `method` cannot back a shim, which runs once per command: it takes the keyboard on every
+/// read (ADR 0007).
+fn refused(method: Method) -> Option<&'static str> {
+    (method == Method::Capture).then_some("it takes the keyboard on every read")
 }
 
 /// Make `shim` run `target`: a symlink, or on Windows without the right to make one, a hard link,
@@ -649,9 +633,6 @@ fn path_warning(paths: &Paths, name: &str) {
     }
 }
 
-const NO_METHOD: &str =
-    "no method: give the site a \"method\", such as \"extension\", or the file one at the top";
-
 /// The sites with `"shim": true`.
 fn shims(config: &Config) -> impl Iterator<Item = (&String, &Site)> {
     config.sites.iter().filter(|(_, s)| s.shim)
@@ -682,24 +663,14 @@ fn list(paths: &Paths, own: &str) -> Result<u8> {
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let shim_dir = shims_dir(paths);
+    let source = binaries.get(own);
     for (name, site) in shims(&config) {
-        let binary = config.binary(site);
         println!(
-            "{name}: {} run {name} -- {}",
-            binary.as_deref().unwrap_or("?"),
+            "{name}: {own} run {name} -- {}",
             site.command(name).join(" ")
         );
         let shim = shim_file(paths, name);
-        let source = binary.as_ref().and_then(|b| binaries.get(b));
-        for problem in problems(
-            &shim,
-            name,
-            site,
-            binary.as_deref(),
-            source,
-            &shim_dir,
-            &path,
-        ) {
+        for problem in problems(&shim, name, site, own, source, &shim_dir, &path) {
             println!("  ! {problem}");
         }
     }
@@ -720,22 +691,18 @@ fn list(paths: &Paths, own: &str) -> Result<u8> {
     Ok(0)
 }
 
-/// What stops the shim `name` of `site` from working. `binary` is the method binary the site names,
-/// and `source` where that binary was when it last made a shim on this machine.
+/// What stops the shim `name` of `site` from working. `source` is where ssoxy, `binary`, was when it
+/// last made a shim on this machine.
 fn problems(
     shim: &Path,
     name: &str,
     site: &Site,
-    binary: Option<&str>,
+    binary: &str,
     source: Option<&PathBuf>,
     shims: &Path,
     path: &OsStr,
 ) -> Vec<String> {
     let mut out = Vec::new();
-    let Some(binary) = binary else {
-        out.push(NO_METHOD.to_owned());
-        return out;
-    };
     let sync = format!("`{binary} shim sync`");
     let (Ok(meta), Some(source)) = (shim.symlink_metadata(), source) else {
         out.push(format!("{} is missing: run {sync}", shim.display()));
@@ -796,10 +763,8 @@ fn path_hint(dir: &Path) -> String {
     }
 }
 
-/// Make the shims the config file asks for: this binary's sites' link to it, other binaries' to
-/// where they were when they last made one here, and `<binary> shim sync` makes those of a binary
-/// that hasn't. A shim that runs its binary already stays. Files in the shim directory that no site
-/// asks for go.
+/// Make the shims the config file asks for, linked to this ssoxy. A shim that runs it already
+/// stays. Files in the shim directory that no site asks for go.
 fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
     let _lock = paths.lock()?;
     let config = Config::load(&paths.config)?;
@@ -810,18 +775,8 @@ fn sync(paths: &Paths, own: &str, cli: fn() -> clap::Command) -> Result<u8> {
     save_binaries(paths, &binaries)?;
     let mut failed = false;
     for (name, site) in shims(&config) {
-        let made = match config.binary(site) {
-            None => Err(anyhow!(NO_METHOD)),
-            Some(binary) if binary == own => check(own, cli, &config, name, site)
-                .and_then(|()| make(paths, name, &binaries[own])),
-            Some(binary) => match binaries.get(&binary) {
-                Some(source) => make(paths, name, source),
-                None => {
-                    eprintln!("ssoxy: {name} is a site for {binary}: run `{binary} shim sync`");
-                    continue;
-                }
-            },
-        };
+        let made =
+            check(own, cli, &config, name, site).and_then(|()| make(paths, name, &binaries[own]));
         if let Err(e) = made {
             eprintln!("ssoxy: {name}: {e:#}");
             failed = true;
@@ -932,7 +887,7 @@ mod tests {
                 Run {
                     #[command(flatten)]
                     run: crate::config::RunArgs,
-                    /// Required, as ssoxy-cookies' is.
+                    /// Required, to show that `shim add` doesn't require it.
                     #[arg(long, value_enum)]
                     browser: crate::config::Browser,
                 },
@@ -949,13 +904,13 @@ mod tests {
             "teamcity",
         ]);
         // No `--browser`: the file's may do. `check` reads the whole line.
-        let site = site_of("ssoxy-cookies", "teamcity", run, cli).unwrap();
+        let site = site_of("ssoxy", "teamcity", run, cli).unwrap();
         assert!(site.browser.is_none());
         assert_eq!(site.url, "https://tc.test");
         assert_eq!(site.env["T"], "{token}");
         assert_eq!(site.command, strings(&["mise", "x", "--", "teamcity"]));
         let site = site_of(
-            "ssoxy-cookies",
+            "ssoxy",
             "teamcity",
             strings(&["https://tc.test", "--", "teamcity"]),
             cli,
@@ -966,7 +921,7 @@ mod tests {
         );
         assert!(
             site_of(
-                "ssoxy-cookies",
+                "ssoxy",
                 "teamcity",
                 strings(&["https://tc.test", "--nope"]),
                 cli
@@ -977,9 +932,9 @@ mod tests {
 
     #[test]
     fn methods_that_ask_on_every_run_cannot_back_a_shim() {
-        assert_eq!(refused("ssoxy-cookies"), None);
-        assert_eq!(refused("ssoxy-extension"), None);
-        assert!(refused("ssoxy-capture").is_some());
+        assert_eq!(refused(Method::Cookies), None);
+        assert_eq!(refused(Method::Extension), None);
+        assert!(refused(Method::Capture).is_some());
     }
 
     #[test]
@@ -1181,26 +1136,23 @@ mod tests {
     #[test]
     fn prefers_a_mise_link_that_resolves_to_this_binary() {
         let root = tempfile::tempdir().unwrap();
-        let tool = root.path().join("installs").join("ssoxy-extension");
+        let tool = root.path().join("installs").join("ssoxy");
         let version = tool.join("1.2.3");
         std::fs::create_dir_all(&version).unwrap();
-        let exe = version.join("ssoxy-extension");
+        let exe = version.join("ssoxy");
         std::fs::write(&exe, "").unwrap();
         assert_eq!(stable_exe(&exe), exe, "no link: the binary itself");
 
         dir_link(&version, &tool.join("latest"));
-        assert_eq!(
-            stable_exe(&exe),
-            tool.join("latest").join("ssoxy-extension")
-        );
+        assert_eq!(stable_exe(&exe), tool.join("latest").join("ssoxy"));
         dir_link(&version, &tool.join("global"));
-        let global = tool.join("global").join("ssoxy-extension");
+        let global = tool.join("global").join("ssoxy");
         assert_eq!(stable_exe(&exe), global, "`mise use -g` comes first");
         assert_eq!(stable_exe(&global), global, "also when run through it");
 
         let older = tool.join("1.2.2");
         std::fs::create_dir_all(&older).unwrap();
-        let older = older.join("ssoxy-extension");
+        let older = older.join("ssoxy");
         std::fs::write(&older, "").unwrap();
         assert_eq!(
             stable_exe(&older),
@@ -1208,12 +1160,12 @@ mod tests {
             "a link to another version is not this binary"
         );
 
-        // Not mise's: another user could plant /tmp/global next to /tmp/x/ssoxy-extension.
+        // Not mise's: another user could plant /tmp/global next to /tmp/x/ssoxy.
         let loose = root.path().join("x");
         std::fs::create_dir_all(&loose).unwrap();
-        std::fs::write(loose.join("ssoxy-extension"), "").unwrap();
+        std::fs::write(loose.join("ssoxy"), "").unwrap();
         dir_link(&loose, &root.path().join("global"));
-        let exe = loose.join("ssoxy-extension");
+        let exe = loose.join("ssoxy");
         assert_eq!(
             stable_exe(&exe),
             exe,

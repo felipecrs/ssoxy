@@ -1037,7 +1037,7 @@ mod tests {
     }
 
     /// `--login-url` changes where the message says to log in, and no other URL in it: here
-    /// ssoxy-capture's, which names where it looked.
+    /// the capture method's, which names where it looked.
     #[tokio::test]
     async fn a_logged_out_start_keeps_other_urls_in_the_message() {
         use crate::cookie::{CookieSource, Found, NoCookies};

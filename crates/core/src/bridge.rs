@@ -1293,7 +1293,7 @@ mod tests {
         );
     }
 
-    /// A method that reads the session once a minute (ssoxy-capture) gets an
+    /// A method that reads the session once a minute (capture) gets an
     /// answer at once: the bridge waits for 3 seconds at most.
     #[tokio::test]
     async fn passes_a_long_wait_on_at_once() {

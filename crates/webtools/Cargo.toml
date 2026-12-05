@@ -12,10 +12,6 @@ keywords = ["mcp", "search", "scraping", "browser", "markdown"]
 name = "ssoxy_webtools"
 path = "src/lib.rs"
 
-[[bin]]
-name = "ssoxy-webtools"
-path = "src/main.rs"
-
 [dependencies]
 ssoxy-core = { path = "../core" }
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
@@ -65,10 +61,3 @@ jiff = { version = "1.1.0", default-features = false, features = ["std"] }
 [dev-dependencies]
 # A paused clock, for the five-minute wait for the user.
 tokio = { version = "1.54.1", features = ["test-util"] }
-
-# Signalling `ssoxy-webtools mcp` in tests/signals.rs, with the versions ssoxy-cookies' tests use.
-[target.'cfg(unix)'.dev-dependencies]
-libc = "0.2.191"
-
-[target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.101.0", features = ["Win32_System_Console"] }

@@ -1,4 +1,4 @@
-//! Live end-to-end checks for `ssoxy-capture`, the visible-capture method: drive a real Chrome's
+//! Live end-to-end checks for the visible-capture method: drive a real Chrome's
 //! DevTools to copy the session's `Cookie` header, then replay it through the proxy. The guards live
 //! in `tests/screen.rs` (`CI` set, one browser drive at a time). On Windows they run in the VM
 //! through `mise run e2e`; on macOS directly on a hosted runner
@@ -17,11 +17,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
-/// Where xtask put the `ssoxy-capture` binary under test.
+/// Where xtask put the `ssoxy` binary under test.
 fn bin() -> PathBuf {
-    std::env::var_os("SSOXY_CAPTURE_BIN")
+    std::env::var_os("SSOXY_BIN")
         .map(PathBuf::from)
-        .expect("SSOXY_CAPTURE_BIN is not set; run the e2e via `mise run e2e`")
+        .expect("SSOXY_BIN is not set; run the e2e via `mise run e2e`")
 }
 
 /// The Chrome the attach case starts itself: the one the VM image installs, the runner's, or on
@@ -95,22 +95,24 @@ fn wait_for_login_window() {
     std::thread::sleep(std::time::Duration::from_secs(10));
 }
 
-/// Run `ssoxy-capture run <origin>` with `mode` flags, capturing on `capture_path`, and POST
+/// Run `ssoxy run <origin> --method capture` with `mode` flags, capturing on `capture_path`, and POST
 /// through the proxy with the probe so the reply shows the cookies and the method that arrived.
 fn capture_and_post(origin: &str, capture_path: &str, mode: &[&str]) -> Output {
     capture_with(origin, capture_path, mode, &[])
 }
 
-/// [`capture_and_post`], with `env` set for `ssoxy-capture`.
+/// [`capture_and_post`], with `env` set for `ssoxy`.
 fn capture_with(origin: &str, capture_path: &str, mode: &[&str], env: &[(&str, &str)]) -> Output {
     let probe_url = "SSOXY_PROBE_URL={url}".to_owned();
     let capture_url = format!("{origin}{capture_path}");
     let browser = super::browser();
     let bin = bin();
-    let bin_str = bin.to_str().expect("ssoxy-capture path is not UTF-8");
+    let bin_str = bin.to_str().expect("ssoxy path is not UTF-8");
     let mut args = vec![
         "run",
         origin,
+        "--method",
+        "capture",
         "--browser",
         &browser,
         "--capture-url",
@@ -140,9 +142,9 @@ fn capture_with(origin: &str, capture_path: &str, mode: &[&str], env: &[(&str, &
         .envs(env.iter().copied())
         .stdin(Stdio::null())
         .output()
-        .expect("spawn ssoxy-capture");
+        .expect("spawn ssoxy");
     eprintln!(
-        "--- ssoxy-capture stderr ({capture_path}, {:.1}s) ---\n{}",
+        "--- ssoxy stderr ({capture_path}, {:.1}s) ---\n{}",
         started.elapsed().as_secs_f64(),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -568,9 +570,11 @@ fn assert_refused(out: &Output, reason: &str) {
 /// The page the attach refusal cases capture. Another app takes the front only once the capture has
 /// loaded it, so the capture stops at the check it makes between its later steps, the one these
 /// cases are about, and never earlier while it opens its window or loads the page.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const STEAL_AFTER: &str = "/login?from=steal";
 
 /// Whether the capture loaded [`STEAL_AFTER`] from `up`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn loaded(up: &upstream::FakeUpstream) -> impl Fn() -> bool + Send + 'static {
     let requests = up.requests.clone();
     move || {
@@ -634,7 +638,7 @@ fn stops_when_the_user_moves_the_mouse() {
     assert_refused(&out, "used the keyboard or mouse");
 }
 
-/// With dialogs on, `ssoxy-capture` asks "Can ssoxy-capture use your screen?" in a task dialog on
+/// With dialogs on, ssoxy asks "Can ssoxy use your screen?" in a task dialog on
 /// the first request, before it types: Not now (Esc) fails that request with a 503 that says why.
 /// The harness sets `CI`, which turns dialogs off, so the run turns them on.
 #[cfg(windows)]
@@ -654,7 +658,7 @@ fn asks_before_it_takes_the_screen() {
         let dialog = loop {
             // A task dialog's class is #32770; its title is the program's name.
             // SAFETY: plain Win32 lookups.
-            let found = unsafe { FindWindowW(w!("#32770"), w!("ssoxy-capture")) };
+            let found = unsafe { FindWindowW(w!("#32770"), w!("ssoxy")) };
             if let Ok(hwnd) = found
                 && unsafe { IsWindowVisible(hwnd) }.as_bool()
             {
@@ -662,7 +666,7 @@ fn asks_before_it_takes_the_screen() {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "no \"ssoxy-capture\" dialog showed within 30 seconds"
+                "no \"ssoxy\" dialog showed within 30 seconds"
             );
             std::thread::sleep(Duration::from_millis(200));
         };

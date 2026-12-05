@@ -1,6 +1,6 @@
 # The SSO lab: real apps behind a realistic single sign-on, and a client container that logs in through
-# it in Chromium and runs real MCP servers through ssoxy-cookies. `mise run e2e:sso` builds
-# ssoxy-cookies and runs it; see docs/e2e-tests.md#the-sso-lab.
+# it in Chromium and runs real MCP servers through ssoxy. `mise run e2e:sso` builds
+# ssoxy and runs it; see docs/e2e-tests.md#the-sso-lab.
 #
 # Nothing is published on the host: every *.lab.test name resolves only inside the lab's network,
 # to Caddy, which terminates TLS with its internal CA.
@@ -143,7 +143,7 @@ services:
     mem_limit: 320m
     cpus: 0.4
 
-  # The user's machine: Chromium and Firefox, ssoxy-cookies (built from this checkout and mounted in)
+  # The user's machine: Chromium and Firefox, ssoxy (built from this checkout and mounted in)
   # and the MCP servers, driven by client/lab.mjs. Started with `docker compose run`.
   client:
     build:
@@ -158,7 +158,7 @@ services:
       NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/ssoxy-lab.crt
     volumes:
       - caddy-data:/caddy:ro
-      - ${SSOXY_COOKIES_BIN:?set SSOXY_COOKIES_BIN to a Linux ssoxy-cookies}:/usr/local/bin/ssoxy-cookies:ro
+      - ${SSOXY_BIN:?set SSOXY_BIN to a Linux ssoxy}:/usr/local/bin/ssoxy:ro
     shm_size: 256m
     mem_limit: 1200m
     cpus: 0.7

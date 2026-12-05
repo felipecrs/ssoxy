@@ -18,9 +18,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ssoxy-extension");
+const BIN: &str = env!("CARGO_BIN_EXE_ssoxy");
 
-/// `ssoxy-extension <args>`, keeping what it writes in `home` where the OS allows it.
+/// `ssoxy <args>`, keeping what it writes in `home` where the OS allows it.
 fn ssoxy(home: &Path, args: &[&str]) -> Output {
     Command::new(BIN)
         .args(args)
@@ -32,7 +32,7 @@ fn ssoxy(home: &Path, args: &[&str]) -> Output {
         .env("HOME", home) // macOS: both
         .stdin(Stdio::null())
         .output()
-        .expect("spawn ssoxy-extension")
+        .expect("spawn ssoxy")
 }
 
 /// The profile whose `NativeMessagingHosts` directory the browser reads, the host manifest that
@@ -61,7 +61,7 @@ fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
         let used = ["chrome", "edge", "brave", "chromium", "extension"].map(|d| ssoxy.join(d));
         assert!(
             !taken.status.success() && !used.iter().any(|d| d.exists()),
-            "refusing to replace your own ssoxy setup ({key} or {}); run `ssoxy-extension \
+            "refusing to replace your own ssoxy setup ({key} or {}); run `ssoxy \
              uninstall --browser <browser>` for each browser first",
             ssoxy.display()
         );
@@ -225,7 +225,8 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let env = "SSOXY_PROBE_URL={url}".to_owned();
     #[rustfmt::skip]
     let run = [
-        "run", &target, "--no-open", "--env", "SSOXY_TOKEN={token}", "--env", &env,
+        "run", &target, "--method", "extension", "--no-open", "--env", "SSOXY_TOKEN={token}",
+        "--env", &env,
         "--", BIN, "probe", "--bearer-env", "SSOXY_TOKEN", "--path", "/echo",
     ];
     let out = ssoxy(home.path(), &run);
@@ -288,7 +289,7 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let echo: Value = serde_json::from_str(body.trim()).unwrap();
     assert_eq!(echo["cookie"], "session=from-chrome");
 
-    // ssoxy-webtools reads a page of an allowed site in a background tab, with the session, and
+    // ssoxy reads a page of an allowed site in a background tab, with the session, and
     // the tab closes. The tabs counted are web pages: the first read also opens the ssoxy group's
     // explainer tab (group.html), which stays.
     let pages = |browser: &mut cdp::Browser| {
@@ -414,7 +415,7 @@ fn run_gets_the_cookies_from_the_extension_in_chrome() {
     let other = url::Url::parse("http://localhost:9/").unwrap();
     let e = ssoxy_extension::read_page(&other, &json!({})).unwrap_err();
     assert!(format!("{e:#}").contains("not allowed"), "{e:#}");
-    // ssoxy-webtools asks the user to allow the site only on this error.
+    // ssoxy asks the user to allow the site only on this error.
     assert!(e.is::<ssoxy_extension::NotAllowed>(), "{e:#}");
     // It names the parent domain the site's session covers, as the popup offers it.
     let sub = url::Url::parse("http://a.b.localhost:9/").unwrap();

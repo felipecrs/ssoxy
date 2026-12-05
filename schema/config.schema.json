@@ -25,7 +25,7 @@
           ]
         },
         "attach": {
-          "description": "`ssoxy-capture`: use your running browser. See its `--help`.",
+          "description": "The `capture` method: use your running browser. See `ssoxy run --help`.",
           "type": "boolean"
         },
         "browser": {
@@ -45,7 +45,7 @@
           ]
         },
         "capture-url": {
-          "description": "`ssoxy-capture`: the page whose request is copied (default: the URL).",
+          "description": "The `capture` method: the page whose request is copied (default: the URL).",
           "type": "string"
         },
         "command": {
@@ -66,7 +66,7 @@
           "type": "object"
         },
         "launch": {
-          "description": "`ssoxy-capture`: start the browser instead.",
+          "description": "The `capture` method: start the browser instead.",
           "type": "boolean"
         },
         "login-url": {
@@ -78,7 +78,7 @@
           "type": "boolean"
         },
         "method": {
-          "description": "The method binary that runs this site: `extension` for `ssoxy-extension`, and so on. Another binary refuses the site. A shim needs one, here or at the top of the file.",
+          "description": "How ssoxy reads your session for this site; see the top-level `method`.",
           "enum": [
             "cookies",
             "extension",
@@ -122,7 +122,7 @@
           ]
         },
         "profile": {
-          "description": "`ssoxy-cookies`: the browser profile to read, by directory name (\"Default\", \"Profile 2\"), profile name or full path.",
+          "description": "The `cookies` method: the browser profile to read, by directory name (\"Default\", \"Profile 2\"), profile name or full path.",
           "type": [
             "string",
             "null"
@@ -140,7 +140,7 @@
           "type": "boolean"
         },
         "timeout": {
-          "description": "`ssoxy-capture`: seconds to wait for each step.",
+          "description": "The `capture` method: seconds to wait for each step.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -153,7 +153,7 @@
           "type": "string"
         },
         "user-data-dir": {
-          "description": "`ssoxy-capture`: the browser's profile directory.",
+          "description": "The `capture` method: the browser's profile directory.",
           "type": [
             "string",
             "null"
@@ -167,10 +167,10 @@
     },
     "Webtools": {
       "additionalProperties": false,
-      "description": "`ssoxy-webtools`' settings (docs/webtools.md).",
+      "description": "`ssoxy web`'s settings (docs/webtools.md).",
       "properties": {
         "allow": {
-          "description": "Hosts, besides those of the sites in the catalog, whose pages may load with your session: in your running browser, or with your cookies copied into ssoxy's own browser. `www.example.com` or `*.example.com`. Any other page loads without your session: a plain request with the `extension` method, else a private browser context with no cookies. `*` lets every host load with your session. A host is written as a URL writes it: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. ssoxy-webtools refuses a config with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right form; also one with an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com`, `*.com.br`).",
+          "description": "Hosts, besides those of the sites in the catalog, whose pages may load with your session: in your running browser, or with your cookies copied into ssoxy's own browser. `www.example.com` or `*.example.com`. Any other page loads without your session: a plain request with the `extension` method, else a private browser context with no cookies. `*` lets every host load with your session. A host is written as a URL writes it: a name (`wiki`, `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. `ssoxy web` refuses a config with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right form; also one with an empty label (a trailing dot) or a wildcard on an IP address or a public suffix (`*.com`, `*.com.br`).",
           "items": {
             "type": "string"
           },
@@ -226,7 +226,7 @@
       ]
     },
     "method": {
-      "description": "The method binary that runs the sites without a `method` of their own: `extension` for `ssoxy-extension`, and so on.",
+      "description": "How ssoxy reads your session for the sites without a `method` of their own, and for `web`: `extension` on Windows and `cookies` elsewhere when not set.",
       "enum": [
         "cookies",
         "extension",
@@ -262,7 +262,7 @@
       "additionalProperties": {
         "$ref": "#/definitions/Site"
       },
-      "description": "Sites by name. The name stands in for the URL: `ssoxy-extension mcp atlassian`, `ssoxy-cookies run grafana -- grafanactl ...`. A site with `\"shim\": true` is also a command of that name.",
+      "description": "Sites by name. The name stands in for the URL: `ssoxy mcp atlassian`, `ssoxy run grafana -- grafanactl ...`. A site with `\"shim\": true` is also a command of that name.",
       "propertyNames": {
         "pattern": "^(?!ssoxy)[A-Za-z0-9_][A-Za-z0-9._-]*$"
       },
@@ -277,7 +277,7 @@
           "type": "null"
         }
       ],
-      "description": "`ssoxy-webtools`: how its browser loads pages."
+      "description": "`ssoxy web`: how its browser loads pages."
     }
   },
   "title": "ssoxy config file",

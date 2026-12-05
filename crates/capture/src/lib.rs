@@ -63,7 +63,7 @@ impl CookieSource for CaptureSource {
         takeover::consent(
             &what,
             &format!(
-                "To copy your {site} session, ssoxy-capture will open a {name} window with \
+                "To copy your {site} session, ssoxy will open a {name} window with \
                  DevTools and copy the request DevTools shows, for about {CAPTURE_SECS} seconds. \
                  Don't type or click until it says it's done."
             ),
@@ -86,7 +86,7 @@ impl CookieSource for CaptureSource {
             takeover::try_again(
                 &what,
                 &format!(
-                    "ssoxy-capture stopped typing into {name} as soon as you used the keyboard or \
+                    "ssoxy stopped typing into {name} as soon as you used the keyboard or \
                      mouse, so its keys would not land in what you were doing. Try again to copy \
                      your {site} session, about {CAPTURE_SECS} seconds, and don't type or click \
                      until it says it's done."
@@ -114,7 +114,7 @@ impl CookieSource for CaptureSource {
         SignIn {
             browser: self.opts.browser.name().to_owned(),
             after: Some(format!(
-                "ssoxy-capture then uses your screen for about {CAPTURE_SECS} seconds to copy the \
+                "ssoxy then uses your screen for about {CAPTURE_SECS} seconds to copy the \
                  session: don't type or click until it says it's done."
             )),
             takes_screen: true,

@@ -40,7 +40,7 @@ impl BrowserKind {
     }
 }
 
-/// A browser whose cookie store `ssoxy-cookies` reads: a Chromium one, or Firefox. The methods that
+/// A browser whose cookie store the cookies method reads: a Chromium one, or Firefox. The methods that
 /// drive the browser (DevTools, its window, the screen) take [`BrowserKind`] instead, which has no
 /// Firefox, so clap refuses `--browser firefox` there before anything runs.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

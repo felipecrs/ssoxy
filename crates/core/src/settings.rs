@@ -54,8 +54,8 @@ pub struct Config {
     /// The JSON Schema that editors check this file against.
     #[serde(rename = "$schema", default, skip_serializing)]
     pub schema: Option<String>,
-    /// The method binary that runs the sites without a `method` of their own: `extension` for
-    /// `ssoxy-extension`, and so on.
+    /// How ssoxy reads your session for the sites without a `method` of their own, and for
+    /// `web`: `extension` on Windows and `cookies` elsewhere when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<Choice<Method>>,
     /// The browser for the methods that take `--browser`, unless a site names its own.
@@ -73,11 +73,11 @@ pub struct Config {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
-    /// `ssoxy-webtools`: how its browser loads pages.
+    /// `ssoxy web`: how its browser loads pages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webtools: Option<Webtools>,
-    /// Sites by name. The name stands in for the URL: `ssoxy-extension mcp atlassian`,
-    /// `ssoxy-cookies run grafana -- grafanactl ...`. A site with `"shim": true` is also a command of
+    /// Sites by name. The name stands in for the URL: `ssoxy mcp atlassian`,
+    /// `ssoxy run grafana -- grafanactl ...`. A site with `"shim": true` is also a command of
     /// that name.
     #[serde(default, skip_serializing)]
     #[cfg_attr(
@@ -99,7 +99,7 @@ pub struct Config {
     warnings: Vec<String>,
 }
 
-/// `ssoxy-webtools`' settings (docs/webtools.md).
+/// `ssoxy web`'s settings (docs/webtools.md).
 #[derive(Deserialize, Serialize, Default, Debug, Clone)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
@@ -113,7 +113,7 @@ pub struct Webtools {
     /// `www.example.com` or `*.example.com`. Any other page loads without your session: a plain
     /// request with the `extension` method, else a private browser context with no cookies. `*`
     /// lets every host load with your session. A host is written as a URL writes it: a name (`wiki`,
-    /// `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. ssoxy-webtools refuses
+    /// `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. `ssoxy web` refuses
     /// a config with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right
     /// form; also one with an empty label (a trailing dot) or a wildcard on an IP address or a
     /// public suffix (`*.com`, `*.com.br`).
@@ -133,14 +133,13 @@ pub struct Site {
     /// server's endpoint for `mcp`, such as https://mcp.example.org/mcp.
     #[serde(deserialize_with = "http_url")]
     pub url: String,
-    /// The method binary that runs this site: `extension` for `ssoxy-extension`, and so on. Another
-    /// binary refuses the site. A shim needs one, here or at the top of the file.
+    /// How ssoxy reads your session for this site; see the top-level `method`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<Choice<Method>>,
     /// The browser to read or drive, for the methods that take `--browser`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<Choice<Browser>>,
-    /// `ssoxy-cookies`: the browser profile to read, by directory name ("Default", "Profile 2"),
+    /// The `cookies` method: the browser profile to read, by directory name ("Default", "Profile 2"),
     /// profile name or full path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
@@ -194,16 +193,16 @@ pub struct Site {
     /// Print only errors and what needs you; see the top-level `quiet`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
-    /// `ssoxy-capture`: use your running browser. See its `--help`.
+    /// The `capture` method: use your running browser. See `ssoxy run --help`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub attach: bool,
-    /// `ssoxy-capture`: start the browser instead.
+    /// The `capture` method: start the browser instead.
     #[serde(default, skip_serializing_if = "is_false")]
     pub launch: bool,
-    /// `ssoxy-capture`: the browser's profile directory.
+    /// The `capture` method: the browser's profile directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_data_dir: Option<PathBuf>,
-    /// `ssoxy-capture`: the page whose request is copied (default: the URL).
+    /// The `capture` method: the page whose request is copied (default: the URL).
     #[serde(
         default,
         deserialize_with = "url",
@@ -211,7 +210,7 @@ pub struct Site {
     )]
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub capture_url: Option<String>,
-    /// `ssoxy-capture`: seconds to wait for each step.
+    /// The `capture` method: seconds to wait for each step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u64>,
     /// The command `run` and the shim run, with its leading arguments (default: the site's
@@ -381,19 +380,34 @@ impl<T, F: FnOnce(&str) -> Result<T, String>> serde::de::Visitor<'_> for Checked
     }
 }
 
-/// A method binary, `ssoxy-<method>`.
+/// How ssoxy reads your session: `--method`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Method {
+    /// Read the browser's cookie store.
     Cookies,
+    /// Ask the ssoxy extension in your running browser.
     Extension,
+    /// Copy the session on screen through the browser's DevTools (experimental).
     Capture,
 }
 
+/// The extension on Windows, where Chrome and Edge keep their cookies from other programs, else the
+/// browser's cookie store.
+impl Default for Method {
+    fn default() -> Self {
+        match cfg!(windows) {
+            true => Self::Extension,
+            false => Self::Cookies,
+        }
+    }
+}
+
 impl Method {
-    /// The binary's name: `ssoxy-cookies`, ...
-    pub fn binary(self) -> String {
-        let value = self.to_possible_value().expect("no hidden variants");
-        format!("ssoxy-{}", value.get_name())
+    /// The method `site` names, else the config file's, else the default.
+    pub fn of(config: &Config, site: &Site) -> Self {
+        site.method
+            .or(config.method)
+            .map_or_else(Self::default, |m| m.0)
     }
 }
 
@@ -607,16 +621,10 @@ impl Config {
         if let Some(site) = site {
             out.extend(members(site));
         }
-        // By name in every binary: rookie, in ssoxy-cookies alone, turns on serde_json's
+        // By name: rookie turns on serde_json's
         // `preserve_order`, which would keep the types' field order.
         out.sort_keys();
         out
-    }
-
-    /// The method binary for `site`, if the site or the defaults name one.
-    pub fn binary(&self, site: &Site) -> Option<String> {
-        let method = site.method.or(self.method);
-        method.map(|m| m.0.binary())
     }
 }
 
@@ -818,12 +826,6 @@ pub fn expand(
         Some(site)
     };
     let settings = config.settings(site.map(|(_, s)| s));
-    if let Some(method) = settings.get("method").and_then(Value::as_str)
-        && let Some((name, _)) = site
-        && format!("ssoxy-{method}") != own
-    {
-        bail!("{name} is a site for ssoxy-{method}: run `ssoxy-{method} {sub} {name}`");
-    }
     let typed: Vec<&str> = user[..end].iter().filter_map(|a| a.to_str()).collect();
     let given: Vec<&str> = typed
         .iter()
@@ -930,7 +932,7 @@ pub fn expand(
     Ok(out)
 }
 
-/// For each method binary's tests, given its parser: every flag of `run` and `mcp` is a key of a
+/// For ssoxy's tests, given its parser: every flag of `run` and `mcp` is a key of a
 /// site, so the file can hold it (ADR 0015), and no argument has a short flag, which
 /// [`positional`] and [`expand`] read as a value they don't know.
 #[cfg(feature = "schema")]
@@ -946,21 +948,28 @@ pub fn check_cli(cli: &clap::Command) {
         }
     }
     each(cli, &mut |cmd, arg| {
-        let name = cmd.get_name();
         assert!(
             arg.get_short().is_none(),
-            "`{name} --{}` has a short flag",
+            "`{} --{}` has a short flag",
+            cmd.get_name(),
             arg.get_id()
         );
-        if let Some(long) = arg.get_long().filter(|_| !arg.is_hide_set())
-            && ["run", "mcp"].contains(&name)
-        {
+    });
+    for cmd in cli.get_subcommands() {
+        let name = cmd.get_name();
+        if !["run", "mcp"].contains(&name) {
+            continue;
+        }
+        for long in cmd.get_arguments().filter(|a| !a.is_hide_set()) {
+            let Some(long) = long.get_long() else {
+                continue;
+            };
             assert!(
                 keys.contains_key(long),
                 "`{name} --{long}` has no key in a site"
             );
         }
-    });
+    }
 }
 
 /// Where the first positional argument of `cmd` is in `args`, which end before any `--`.
@@ -1777,10 +1786,9 @@ mod tests {
                 *b
             );
         }
-        assert_eq!(Method::Extension.binary(), "ssoxy-extension");
     }
 
-    /// A binary's parser with `run` and `mcp` as the method binaries have them.
+    /// A parser with `run` and `mcp` as ssoxy's.
     fn cli() -> clap::Command {
         #[derive(clap::Parser)]
         struct Cli {
@@ -1792,6 +1800,8 @@ mod tests {
             Run {
                 #[command(flatten)]
                 run: crate::config::RunArgs,
+                #[arg(long, value_enum)]
+                method: Option<Method>,
                 #[arg(long, value_enum)]
                 browser: Option<Browser>,
             },
@@ -1819,7 +1829,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let run = |args: &[&str]| expand("ssoxy-cookies", &cli(), strings(args), &config);
+        let run = |args: &[&str]| expand("ssoxy", &cli(), strings(args), &config);
         // SSOXY_NOTIFY may be set where the tests run; it wins over the file.
         let notify: &[&str] = match std::env::var_os("SSOXY_NOTIFY") {
             Some(_) => &[],
@@ -1827,22 +1837,23 @@ mod tests {
         };
         let want = |rest: &[&str]| {
             // By name, a site's own value in its default's place.
-            let mut w = strings(&["ssoxy-cookies", "run", "--browser", "edge"]);
+            let mut w = strings(&["ssoxy", "run", "--browser", "edge"]);
             w.extend(strings(&["--env", "T={token}", "--env", "U={url}"]));
             w.extend(strings(&["--login-url", "https://tc.test/login"]));
+            w.extend(strings(&["--method", "cookies"]));
             w.extend(strings(notify));
             w.extend(strings(&["--port", "8080"]));
             w.extend(strings(rest));
             w
         };
         assert_eq!(
-            run(&["ssoxy-cookies", "run", "tc"]).unwrap(),
+            run(&["ssoxy", "run", "tc"]).unwrap(),
             want(&["https://tc.test", "--", "teamcity", "--x"])
         );
         // The user's flags win, a variable they set replaces the site's (which `run` would still
         // count as giving the command the token), and their command replaces the site's.
         let user = ["--browser", "chrome", "tc", "--env", "T=x", "--", "other"];
-        let got = run(&[&["ssoxy-cookies", "run"][..], &user].concat()).unwrap();
+        let got = run(&[&["ssoxy", "run"][..], &user].concat()).unwrap();
         let mut w = want(&[
             "--browser",
             "chrome",
@@ -1854,45 +1865,31 @@ mod tests {
         ]);
         w.drain(2..6);
         assert_eq!(got, w);
-        let got = run(&["ssoxy-cookies", "run", "tc", "--env=U=y"]).unwrap();
+        let got = run(&["ssoxy", "run", "tc", "--env=U=y"]).unwrap();
         assert!(got.contains(&"T={token}".into()) && !got.contains(&"U={url}".into()));
         // On Windows, whose variables ignore case, in any case.
-        let got = run(&["ssoxy-cookies", "run", "tc", "--env", "t=x"]).unwrap();
+        let got = run(&["ssoxy", "run", "tc", "--env", "t=x"]).unwrap();
         assert_eq!(got.contains(&"T={token}".into()), !cfg!(windows), "{got:?}");
 
         // `mcp` has no `--env` or `--browser` and takes the rest; a URL gets the defaults.
-        let got = run(&["ssoxy-cookies", "mcp", "mcp"]).unwrap();
-        let mut w = strings(&["ssoxy-cookies", "mcp"]);
+        let got = run(&["ssoxy", "mcp", "mcp"]).unwrap();
+        let mut w = strings(&["ssoxy", "mcp"]);
         w.extend(strings(notify));
         w.extend(strings(&["https://mcp.test/mcp"]));
         assert_eq!(got, w);
-        let got = run(&["ssoxy-cookies", "run", "https://x.test", "--", "c"]).unwrap();
-        let mut w = strings(&["ssoxy-cookies", "run", "--browser", "brave"]);
+        let got = run(&["ssoxy", "run", "https://x.test", "--", "c"]).unwrap();
+        let mut w = strings(&["ssoxy", "run", "--browser", "brave"]);
         w.extend(strings(notify));
         w.extend(strings(&["https://x.test", "--", "c"]));
         assert_eq!(got, w);
 
-        // Other subcommands, and other binaries' sites, are left alone or refused.
-        let shim = strings(&["ssoxy-cookies", "shim", "tc"]);
+        // Other subcommands are left alone.
+        let shim = strings(&["ssoxy", "shim", "tc"]);
         assert_eq!(
-            expand("ssoxy-cookies", &cli(), shim.clone(), &config).unwrap(),
+            expand("ssoxy", &cli(), shim.clone(), &config).unwrap(),
             shim
         );
-        let other = expand(
-            "ssoxy-extension",
-            &cli(),
-            strings(&["x", "run", "tc"]),
-            &config,
-        );
-        assert!(
-            other
-                .unwrap_err()
-                .to_string()
-                .contains("run `ssoxy-cookies run tc`")
-        );
-        let missing = run(&["ssoxy-cookies", "run", "nope"])
-            .unwrap_err()
-            .to_string();
+        let missing = run(&["ssoxy", "run", "nope"]).unwrap_err().to_string();
         assert!(missing.contains("no site named nope"), "{missing}");
     }
 
@@ -1903,10 +1900,10 @@ mod tests {
                           "jira": {"url": "https://jira.test"}}}"#,
         )
         .unwrap();
-        let run = |args: &[&str]| expand("ssoxy-cookies", &cli(), strings(args), &config).unwrap();
+        let run = |args: &[&str]| expand("ssoxy", &cli(), strings(args), &config).unwrap();
         let guard = OsString::from("SSOXY_SHIM=tc");
         // Its command is the shim's name: met again under SSOXY_SHIM, the shim runs the real one.
-        let got = run(&["ssoxy-cookies", "run", "tc"]);
+        let got = run(&["ssoxy", "run", "tc"]);
         let at = got.iter().position(|a| *a == guard).expect("SSOXY_SHIM=tc");
         assert_eq!(got[at - 1], "--env");
         assert!(
@@ -1914,18 +1911,10 @@ mod tests {
             "{got:?}"
         );
         // Not twice for the shim's own run, nor for another site, nor for `mcp`.
-        let own = run(&[
-            "ssoxy-cookies",
-            "run",
-            "tc",
-            "--env",
-            "SSOXY_SHIM=tc",
-            "--",
-            "tc",
-        ]);
+        let own = run(&["ssoxy", "run", "tc", "--env", "SSOXY_SHIM=tc", "--", "tc"]);
         assert_eq!(own.iter().filter(|a| **a == guard).count(), 1, "{own:?}");
-        assert!(!run(&["ssoxy-cookies", "run", "jira"]).contains(&"--env".into()));
-        assert!(!run(&["ssoxy-cookies", "mcp", "tc"]).contains(&guard));
+        assert!(!run(&["ssoxy", "run", "jira"]).contains(&"--env".into()));
+        assert!(!run(&["ssoxy", "mcp", "tc"]).contains(&guard));
     }
 
     #[test]
@@ -1941,20 +1930,18 @@ mod tests {
             .arg(Arg::new("attach").long("attach").action(ArgAction::SetTrue))
             .arg(Arg::new("launch").long("launch").action(ArgAction::SetTrue))
             .arg(Arg::new("command").last(true).num_args(1..));
-        let cli = clap::Command::new("ssoxy-capture").subcommand(run);
+        let cli = clap::Command::new("ssoxy").subcommand(run);
         let text = "{\"browser\": \"firefox\",\n \"sites\": {\"a\": {\"url\": \"https://a.test\", \"attach\": true,\n  \"browser\": \"chrome\"},\n \"b\": {\"url\": \"https://b.test\"}}}";
         let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
-        let expand = |args: &[&str]| expand("ssoxy-capture", &cli, strings(args), &config);
-        let e = expand(&["ssoxy-capture", "run", "b"])
-            .unwrap_err()
-            .to_string();
+        let expand = |args: &[&str]| expand("ssoxy", &cli, strings(args), &config);
+        let e = expand(&["ssoxy", "run", "b"]).unwrap_err().to_string();
         assert_eq!(
             e,
             "config.jsonc: the site b gets \"browser\": \"firefox\" on line 1 column 2 from the top \
-             of the file, but `ssoxy-capture run --browser` takes chrome, edge: give the site its own \
+             of the file, but `ssoxy run --browser` takes chrome, edge: give the site its own \
              \"browser\""
         );
-        let e = expand(&["ssoxy-capture", "run", "https://c.test"])
+        let e = expand(&["ssoxy", "run", "https://c.test"])
             .unwrap_err()
             .to_string();
         assert!(
@@ -1966,23 +1953,18 @@ mod tests {
             text.replace("\"chrome\"", "\"brave\""),
         )
         .unwrap();
-        let e = super::expand(
-            "ssoxy-capture",
-            &cli,
-            strings(&["ssoxy-capture", "run", "a"]),
-            &chrome,
-        );
+        let e = super::expand("ssoxy", &cli, strings(&["ssoxy", "run", "a"]), &chrome);
         assert!(
             e.unwrap_err()
                 .to_string()
                 .contains("\"brave\" on line 3 column 3, but"),
             "the site's own"
         );
-        let got = expand(&["ssoxy-capture", "run", "a", "--browser", "edge"]).unwrap();
+        let got = expand(&["ssoxy", "run", "a", "--browser", "edge"]).unwrap();
         assert_eq!(
             got,
             strings(&[
-                "ssoxy-capture",
+                "ssoxy",
                 "run",
                 "--attach",
                 "https://a.test",
@@ -1992,11 +1974,11 @@ mod tests {
                 "a"
             ])
         );
-        let got = expand(&["ssoxy-capture", "run", "--launch", "a", "--browser", "edge"]).unwrap();
+        let got = expand(&["ssoxy", "run", "--launch", "a", "--browser", "edge"]).unwrap();
         assert_eq!(
             got,
             strings(&[
-                "ssoxy-capture",
+                "ssoxy",
                 "run",
                 "--launch",
                 "https://a.test",

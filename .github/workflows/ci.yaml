@@ -100,13 +100,13 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
           mise run test -- -- --include-ignored --skip policy_disallowing --skip firefox_tab
       # Firefox's test is built first, so the time limit below covers only the test.
-      - run: mise run test -- -p ssoxy-cookies --test firefox --no-run
+      - run: mise run test -- -p ssoxy --test firefox --no-run
       # Firefox's test on its own, with its output: how long Firefox takes to save each cookie where
-      # ssoxy-cookies reads it while Firefox runs, and what it stores for a container tab and a
+      # the cookies method reads it while Firefox runs, and what it stores for a container tab and a
       # frame under another site.
       - name: Read a running Firefox
         timeout-minutes: 5
-        run: mise run test -- -p ssoxy-cookies --test firefox -- --include-ignored --nocapture
+        run: mise run test -- -p ssoxy --test firefox -- --include-ignored --nocapture
       # The browsers' throwaway profiles go to TEMP, which Windows keeps on C:, the runner's slow OS
       # disk (actions/runner-images#8755). There a new profile's first cookie read took up to 8.2 s
       # on probed runners, and over 60 s in the failed runs; in the job's temp directory, on the
@@ -126,7 +126,7 @@ jobs:
         timeout-minutes: 15
         shell: bash
         run: |
-          bin=target/debug/ssoxy-extension
+          bin=target/debug/ssoxy
           if [ "$RUNNER_OS" = Linux ]; then
             dir=/etc/opt/chrome/policies/managed
             system=/etc/opt/chrome/native-messaging-hosts
@@ -156,10 +156,10 @@ jobs:
             # The number of tests of that name ($3): a renamed test must not pass unrun.
             test "$(grep -c "^test $2.* ok$" "$RUNNER_TEMP/policy.out")" -eq "$3"
           }
-          # ssoxy-webtools' own browser stops with the policy's name.
+          # `ssoxy web`'s own browser stops with the policy's name.
           with_policy '{"RemoteDebuggingAllowed": false}' policy_disallowing_remote_debugging 1
           with_policy '{"DeveloperToolsAvailability": 2}' policy_disallowing_devtools 1
-          # The extension's, in ssoxy-extension. Chrome must refuse the unpacked extension even
+          # The extension method's. Chrome must refuse the unpacked extension even
           # though the allowlist names it. On macOS this one comes from the user's managed
           # preferences, which ssoxy reads as well.
           with_policy '{"ExtensionInstallBlocklist": ["*"], "ExtensionInstallAllowlist": ["mgdfnbnppokoknjioeopghebffgomfjk"]}' \
@@ -184,7 +184,7 @@ jobs:
           HOME=$(mktemp -d) XDG_CONFIG_HOME= XDG_DATA_HOME= "$bin" install --browser chrome | tee "$RUNNER_TEMP/install.out"
           sudo rm "$enrollment"
           grep -F 'enrolled in Chrome Enterprise Core' "$RUNNER_TEMP/install.out"
-      # ssoxy-extension reads the policies Group Policy writes to the registry and an MDM profile
+      # The extension method reads the policies Group Policy writes to the registry and an MDM profile
       # writes to /Library/Managed Preferences. Set some for Edge (machine-wide on Windows, for this
       # user on macOS), and `install` must name each. On macOS, Chrome's UserDataDir policy must
       # move the host manifest with the profiles. After the test run, which refuses to replace an
@@ -198,22 +198,22 @@ jobs:
           Set-ItemProperty $key ExtensionDeveloperModeSettings 1 -Type DWord
           Set-ItemProperty $key ExtensionSettings '{"*": {"installation_mode": "blocked"}}'
           Set-ItemProperty "$key\NativeMessagingBlocklist" 1 '*'
-          $out = ./target/debug/ssoxy-extension.exe install --browser edge --unpacked | Out-String
+          $out = ./target/debug/ssoxy.exe install --browser edge --unpacked | Out-String
           $out
-          ./target/debug/ssoxy-extension.exe uninstall --browser edge
+          ./target/debug/ssoxy.exe uninstall --browser edge
           Remove-Item -Recurse $key
           foreach ($want in 'ExtensionDeveloperModeSettings is 1', 'NativeMessagingBlocklist contains "*"', '"installation_mode": "blocked" for "*"') {
             if (-not $out.Contains($want)) { throw "install did not say: $want" }
           }
           # A machine-wide host: a manifest in Program Files that the HKLM key points Edge at.
-          $out = ./target/debug/ssoxy-extension.exe install --browser edge --system | Out-String
+          $out = ./target/debug/ssoxy.exe install --browser edge --system | Out-String
           $out
           $reg = 'HKLM:\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\io.github.felipecrs.ssoxy'
           $manifest = (Get-ItemProperty $reg).'(default)'
           Get-Content $manifest
           if (-not $manifest.StartsWith($env:ProgramFiles)) { throw "the manifest is outside Program Files: $manifest" }
           if (-not $out.Contains('Someone other than an administrator can change')) { throw 'install --system did not warn about a host outside Program Files' }
-          ./target/debug/ssoxy-extension.exe uninstall --browser edge --system
+          ./target/debug/ssoxy.exe uninstall --browser edge --system
           if (Test-Path $reg) { throw 'uninstall --system left the HKLM key' }
           if (Test-Path $manifest) { throw "uninstall --system left $manifest" }
       - name: Test reading enterprise policies (macOS)
@@ -227,7 +227,7 @@ jobs:
           # The machine's value loses to the user's, as CFPreferences, and so Edge, has it.
           echo '{"ExtensionDeveloperModeSettings": 0}' > "$RUNNER_TEMP/edge-machine.json"
           sudo plutil -convert binary1 -o "$prefs/com.microsoft.Edge.plist" "$RUNNER_TEMP/edge-machine.json"
-          bin=target/debug/ssoxy-extension
+          bin=target/debug/ssoxy
           "$bin" install --browser edge --unpacked | tee "$RUNNER_TEMP/install.out"
           "$bin" uninstall --browser edge
           sudo rm "$prefs/$USER/com.microsoft.Edge.plist" "$prefs/com.microsoft.Edge.plist"
@@ -257,7 +257,7 @@ jobs:
         shell: bash
         run: |
           export MSYS_NO_PATHCONV=1
-          bin=$PWD/target/debug/ssoxy-extension
+          bin=$PWD/target/debug/ssoxy
           py=python3
           if [ "$RUNNER_OS" = Windows ]; then py=python; fi
           cd "$RUNNER_TEMP"
@@ -475,10 +475,10 @@ jobs:
           screen=$(grep -v '^e2e/sso/' <<< "$changed" || true)
           # Whether a path on stdin matches the extended regex $2.
           pick() { if grep -qE "$2"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"; }
-          pick windows-vm "^($core|crates/(ui|capture)/|e2e/|xtask/|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)" <<< "$screen"
-          pick macos "^($core|crates/(ui|capture)/|e2e/|\.github/workflows/e2e-macos\.yml$)" <<< "$screen"
-          pick wayland "^($core|crates/(ui|capture)/|e2e/|xtask/|\.github/workflows/e2e-wayland\.yml$)" <<< "$screen"
-          pick sso '^(crates/(core|cookies)/|e2e/sso/|xtask/|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"
+          pick windows-vm "^($core|crates/(ui|capture|ssoxy/src)/|e2e/|xtask/|\.cargo/config\.toml$|\.github/workflows/e2e-windows-vm\.yml$)" <<< "$screen"
+          pick macos "^($core|crates/(ui|capture|ssoxy/src)/|e2e/|\.github/workflows/e2e-macos\.yml$)" <<< "$screen"
+          pick wayland "^($core|crates/(ui|capture|ssoxy/src)/|e2e/|xtask/|\.github/workflows/e2e-wayland\.yml$)" <<< "$screen"
+          pick sso '^(crates/(core|cookies|ssoxy/src)/|e2e/sso/|xtask/|Cargo\.lock$|\.github/workflows/e2e-sso\.yml$)' <<< "$changed"
           # Dependencies, build settings and this workflow, for the build job.
           pick build '(^|/)(Cargo\.(toml|lock)|build\.rs)$|^(\.cargo/|mise\.toml$|\.mbx\.toml$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yaml$)' <<< "$changed"
           # The code that writes and removes the store entries, where it finds the browsers'
@@ -526,11 +526,9 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: jq --exit-status 'map_values(.result) | ., all(. == "success" or . == "skipped")' <<<"$NEEDS"
 
-  # One release asset per method per target, named `ssoxy-<method>-<target>.<ext>`. The packslip job
-  # below signs one manifest per method, from which mise's packslip backend picks the asset for the
-  # user's OS and architecture (packslip reads them from the target triple). Adding a method is one
-  # entry in `METHODS` below and one in the packslip matrix; the target matrix and the release job
-  # stay as they are.
+  # One release asset per target, named `ssoxy-<target>.<ext>`. The packslip job below signs one
+  # manifest of them, from which mise's packslip backend picks the asset for the user's OS and
+  # architecture (packslip reads them from the target triple).
   #
   # Also on pushes to master and on pull requests that change dependencies or build settings: the ci
   # job tests one target per OS, so this is where a dependency that breaks another target's build
@@ -556,9 +554,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
-      # The method binaries. `cargo build` builds the whole workspace, so each is in
-      # target/<triple>/release.
-      METHODS: ssoxy-cookies ssoxy-extension ssoxy-capture ssoxy-webtools
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -581,48 +576,42 @@ jobs:
       # runs natively.
       - if: runner.os == 'Windows'
         shell: bash
-        run: for bin in $METHODS; do "target/${{ matrix.target }}/release/$bin.exe" --version; done
+        run: target/${{ matrix.target }}/release/ssoxy.exe --version
       # Link the Linux binaries against glibc 2.28 (Debian 10, RHEL 8, Ubuntu 20.04 and later) instead of
       # the runner's 2.39 (see the build:linux task). The binaries still land in target/<triple>/release.
       - if: runner.os == 'Linux'
         shell: bash
         run: |
           mise run build:linux --target ${{ matrix.target }}.2.28
-          # Fail if any binary needs a symbol newer than glibc 2.28 or does not start.
-          for bin in $METHODS; do
-            newest=$(objdump -T "target/${{ matrix.target }}/release/$bin" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)
-            echo "$bin needs $newest"
-            printf '%s\n' "$newest" GLIBC_2.28 | sort -VC
-            "target/${{ matrix.target }}/release/$bin" --version
-          done
-      # Ad-hoc sign the macOS method binaries so both architectures are signed the same way: the linker
+          # Fail if the binary needs a symbol newer than glibc 2.28 or does not start.
+          bin=target/${{ matrix.target }}/release/ssoxy
+          newest=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)
+          echo "ssoxy needs $newest"
+          printf '%s\n' "$newest" GLIBC_2.28 | sort -VC
+          "$bin" --version
+      # Ad-hoc sign the macOS binary so both architectures are signed the same way: the linker
       # signs only arm64 output and leaves x86_64 unsigned, which still runs (TCC grants go to the app
       # that starts ssoxy, ADR 0006). A real identity wouldn't change the Keychain prompt (SECURITY.md,
       # "Why signing alone doesn't fix it"). The signature is embedded in the binary and survives the
       # tarball.
-      - name: Ad-hoc sign the macOS binaries
+      - name: Ad-hoc sign the macOS binary
         if: runner.os == 'macOS'
         shell: bash
-        run: |
-          for bin in $METHODS; do
-            codesign --force --sign - "target/${{ matrix.target }}/release/$bin"
-          done
-      - name: Package each method binary
+        run: codesign --force --sign - "target/${{ matrix.target }}/release/ssoxy"
+      - name: Package the binary
         shell: bash
         run: |
           cd "target/${{ matrix.target }}/release"
-          for bin in $METHODS; do
-            asset="${bin}-${{ matrix.target }}"
-            if [ "$RUNNER_OS" = Windows ]; then
-              7z a "$GITHUB_WORKSPACE/${asset}.zip" "${bin}.exe"
-            else
-              tar -czf "$GITHUB_WORKSPACE/${asset}.tar.gz" "$bin"
-            fi
-          done
+          asset="ssoxy-${{ matrix.target }}"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "$GITHUB_WORKSPACE/${asset}.zip" ssoxy.exe
+          else
+            tar -czf "$GITHUB_WORKSPACE/${asset}.tar.gz" ssoxy
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: assets-${{ matrix.target }}
-          path: ssoxy-*-${{ matrix.target }}.*
+          path: ssoxy-${{ matrix.target }}.*
 
   # A release tag doesn't run the ci matrix again: its commit must already have passed it after
   # the merge to master. Running it again on the tag only gave its flaky tests another chance to
@@ -660,8 +649,8 @@ jobs:
   # Add-ons refuses a package with a `key` and assigns its own ID
   # (https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/alternate-distribution-options),
   # and the Chrome Web Store refuses one in a new item's first package; either store signs the
-  # package with the item's own key. Its name contains no method's name, which mise's `matching`
-  # looks for as a substring. docs/web-store.md has the rest.
+  # package with the item's own key. The packslip lists the binary's archives, so mise never takes
+  # this one for them. docs/web-store.md has the rest.
   #
   # It also decides whether this release publishes the extension: only when its version differs
   # from the previous release's, since the stores refuse a version they already have. A release
@@ -728,15 +717,12 @@ jobs:
     permissions:
       contents: write # create the release and upload its assets
     steps:
-      # The archives and the packslip bundles (`packslip.ssoxy-<method>.sigstore.json`).
+      # The archives and the packslip bundle (`packslip.sigstore.json`).
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
-      - name: Check that every method has its packslip
-        run: |
-          for f in ssoxy-*-x86_64-unknown-linux-gnu.tar.gz; do
-            test -f "packslip.${f%-x86_64-unknown-linux-gnu.tar.gz}.sigstore.json"
-          done
+      - name: Check that the packslip is there
+        run: test -f packslip.sigstore.json
       - name: Checksum the assets
         run: sha256sum ssoxy-* | tee SHA256SUMS
       - uses: softprops/action-gh-release@v3
@@ -747,40 +733,40 @@ jobs:
           body: |
             ssoxy lets a local tool use a web service you can already use in your browser. For one
             site it reads the cookies your browser would send and attaches them to the requests the
-            tool makes, through a `127.0.0.1` proxy. One binary per method; install with mise, as the
+            tool makes, through a `127.0.0.1` proxy. One binary, `ssoxy`; install with mise, as the
             README shows.
 
             **Verified.** CI exercises every method against a fake upstream. The experimental on-screen
-            method (`ssoxy-capture`) has end-to-end tests in a Windows VM, on a hosted
+            method (`--method capture`) has end-to-end tests in a Windows VM, on a hosted
             macOS runner and in GNOME and KDE Plasma Wayland containers, run on the pull requests that
             touch them and after every merge to master that could change them (the Windows and Linux
             ones also with `mise run e2e` and `mise run e2e:wayland` locally); a tagged release is not
             re-run through them. Using any method against your own
             authenticated services is yours to confirm.
 
-            **Integrity.** Each method ships a signed packslip (`packslip.ssoxy-<method>.sigstore.json`),
-            which mise's packslip backend checks against this repository before it installs the
-            binary. Each method's archive also carries a build-provenance attestation (Sigstore keyless);
+            **Integrity.** The release ships a signed packslip (`packslip.sigstore.json`), which
+            mise's packslip backend checks against this repository before it installs the binary.
+            Each archive also carries a build-provenance attestation (Sigstore keyless);
             verify a download with `gh attestation verify <asset> -R ${{ github.repository }}`.
             `SHA256SUMS` lists every asset's digest. The binaries are not code-signed: a mise install is not
             quarantined, so it raises no Gatekeeper or SmartScreen prompt, though a binary downloaded
             from this page in a browser may be. See SECURITY.md.
 
-            `ssoxy-web-store.zip` is the browser extension `ssoxy-extension` works with, as it
+            `ssoxy-web-store.zip` is the browser extension `--method extension` works with, as it
             goes to the Chrome Web Store and Edge Add-ons.
           files: |
             ssoxy-*
             SHA256SUMS
-            packslip.*.sigstore.json
+            packslip.sigstore.json
 
-  # A signed packslip per method: a manifest of that method's assets (digest, platform, executable)
-  # signed keylessly with this workflow's identity, which mise's packslip backend verifies against
-  # this repository before it installs anything. Each method is its own packslip project,
-  # `github.com/<owner>/<repo>/<method>`, so one install names one binary.
+  # A signed packslip: a manifest of the binary's archives (digest, platform, executable) signed
+  # keylessly with this workflow's identity, which mise's packslip backend verifies against this
+  # repository before it installs anything. Its project is the repository's,
+  # `github.com/<owner>/<repo>`, the action's default.
   #
   # Only this job holds the workflow's signing identity (`id-token: write`) until the release is up
   # (the chrome-web-store job, after it, holds one only to get a Google token). This job also
-  # attests each method's archive with a build-provenance attestation (Sigstore keyless; verify a download
+  # attests each archive with a build-provenance attestation (Sigstore keyless; verify a download
   # with `gh attestation verify <asset> -R <owner>/<repo>`), and it cannot change the release
   # (`contents: read`); the release job uploads the bundles. Every action here is pinned to a commit,
   # since each one handles the files that get signed. See
@@ -792,11 +778,6 @@ jobs:
   packslip:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [tested, build]
-    strategy:
-      fail-fast: false
-      matrix:
-        # Keep in step with `METHODS` in the build job; the release job checks it.
-        method: [ssoxy-cookies, ssoxy-extension, ssoxy-capture, ssoxy-webtools]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -812,13 +793,12 @@ jobs:
       - uses: jdx/packslip@85105b1b987eb6f1e7c90e8a7bb84ac204370749 # v1.11.6
         id: packslip
         with:
-          project: github.com/${{ github.repository }}/${{ matrix.method }}
-          artifacts: dist/${{ matrix.method }}-*
-          bin: ${{ matrix.method }}
+          artifacts: dist/ssoxy-*
+          bin: ssoxy
           upload: false
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: packslip-${{ matrix.method }}
+          name: packslip
           path: ${{ steps.packslip.outputs.bundle }}
           if-no-files-found: error
 
@@ -943,6 +923,6 @@ jobs:
           # characters at most): docs/web-store.md's test instructions, for Edge and this release.
           notes="Release notes: $RELEASE
 
-          The extension needs the ssoxy-extension program, $GITHUB_REF_NAME or later (https://github.com/felipecrs/ssoxy#install). Run \`ssoxy-extension install --browser edge\`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy-extension run https://en.wikipedia.org --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user \"ssoxy:{{TOKEN}}\" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent."
+          The extension needs the ssoxy program, $GITHUB_REF_NAME or later (https://github.com/felipecrs/ssoxy#install). Run \`ssoxy install --browser edge\`, which registers that program for the extension; skip any steps it prints for loading the extension unpacked. Log in at https://en.wikipedia.org (anyone can create an account), click the ssoxy icon and allow en.wikipedia.org. Then run: ssoxy run https://en.wikipedia.org --method extension --env 'TOKEN={token}' -- curl -s --variable %TOKEN --expand-user \"ssoxy:{{TOKEN}}\" '{url}/w/api.php?action=query&meta=userinfo&format=json'. The answer names the logged-in user, and ssoxy reports the cookies the extension sent."
           operation=$(start -H 'Content-Type: application/json' -d "$(jq -n --arg notes "$notes" '{notes: $notes}')" "$api")
           finish "$api/operations/${operation##*/}" "The submission"

@@ -153,7 +153,7 @@ async fn starts_the_command_when_logged_out_and_stops_on_other_errors() {
 
 #[tokio::test]
 async fn read_on_request_reads_nothing_for_a_command_that_sends_no_request() {
-    /// A source that reads at start, as `ssoxy-cookies` does, unless a shim says to wait.
+    /// A source that reads at start, as the cookies method does, unless a shim says to wait.
     struct Unread;
     impl CookieSource for Unread {
         fn load(&self, _: &Url) -> Result<Found> {
