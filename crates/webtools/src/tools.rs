@@ -717,7 +717,8 @@ impl<B: Browse> Web<B> {
             let f = Failure::new(
                 Code::NotAllowed,
                 format!("ssoxy-webtools loads only http and https pages, not {given}"),
-            );
+            )
+            .agent("Pass an http or https URL.");
             return Err(f.into());
         }
         // A catalog site's own redirect (Google's `/goto`) could take the user's cookies to any

@@ -151,6 +151,9 @@ async fn run<T: serde::Serialize>(
     cx: RequestContext<RoleServer>,
     call: impl Future<Output = anyhow::Result<T>>,
 ) -> Result<CallToolResult, String> {
+    // On the heap: in a debug build, `search_site`'s future, moved through the blocks below,
+    // overflowed a tokio worker's 2 MiB stack.
+    let call = Box::pin(call);
     let cancelled = cx.ct.clone();
     let call = async {
         tokio::select! {
@@ -374,7 +377,9 @@ impl<B: Browse + 'static> Server<B> {
         let mut got = run(cx, call).await?;
         // Every store failed: still their answers, flagged as an error the agent can act on.
         // MCP 2025-11-25 ("Tools": "Error Handling", "Output Schema") lets a result carry both.
-        got.is_error = Some(failed.into_inner());
+        if failed.into_inner() {
+            got.is_error = Some(true);
+        }
         Ok(got)
     }
 
