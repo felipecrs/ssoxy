@@ -295,8 +295,9 @@ impl ExtTab {
             run: self.run,
             keep,
         };
-        let _ = send::<Value>(&*self.host, &op).await;
+        // Before the wait: a close cancelled midway isn't sent again on drop.
         self.closed = true;
+        let _ = send::<Value>(&*self.host, &op).await;
     }
 
     async fn read_in(&self, frame: Option<u64>) -> Result<Snapshot> {
