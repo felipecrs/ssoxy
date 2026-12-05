@@ -3,7 +3,7 @@
 //! dotfiles repository, so ssoxy never writes it on a read, writes only the members a command
 //! changes (comments, order and layout stay), and writes through a link to the file it points to.
 //! See docs/adr/0015-config-file.md.
-use crate::config::{Browser, DevtoolsMode};
+use crate::config::Browser;
 use crate::{ask::Ask, notify::Notify};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
@@ -109,10 +109,10 @@ pub struct Webtools {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
     /// Hosts, besides those of the sites in the catalog, whose pages may load with your session:
-    /// in your running browser, or with your cookies copied into ssoxy's profile. `www.example.com`
-    /// or `*.example.com`. Any other page loads in a private browser context, with no cookies (in
-    /// your browser with `--devtools running`). `*` lets every host load with your session and
-    /// turns that private context off. A host is written as a URL writes it: a name (`wiki`,
+    /// in your running browser, or with your cookies copied into ssoxy's own browser.
+    /// `www.example.com` or `*.example.com`. Any other page loads without your session: a plain
+    /// request with the `extension` method, else a private browser context with no cookies. `*`
+    /// lets every host load with your session. A host is written as a URL writes it: a name (`wiki`,
     /// `xn--caf-dma.com.br` for `café.com.br`), an IPv4 address or `[::1]`. ssoxy-webtools refuses
     /// a config with a port or another spelling (capitals, `0x7f.0.0.1`), and says the right
     /// form; also one with an empty label (a trailing dot) or a wildcard on an IP address or a
@@ -144,10 +144,6 @@ pub struct Site {
     /// profile name or full path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// `ssoxy-devtools`: `running` (your running browser, through its approval dialog) or
-    /// `dedicated` (a separate profile ssoxy starts).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub devtools: Option<Choice<DevtoolsMode>>,
     /// Variables for the command, as `--env KEY=VALUE` sets them, with its placeholders: `{token}`
     /// the per-run secret, `{url}` the local proxy's origin, `{proxy}` ssoxy as the command's
     /// proxy, for a command that reaches the site at `http://ssoxy.invalid` or, as its HTTPS
@@ -198,13 +194,13 @@ pub struct Site {
     /// Print only errors and what needs you; see the top-level `quiet`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet: Option<bool>,
-    /// `ssoxy-ui` and `ssoxy-capture`: drive or open the browser window. See their `--help`.
+    /// `ssoxy-capture`: use your running browser. See its `--help`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub attach: bool,
-    /// `ssoxy-ui` and `ssoxy-capture`: start the browser instead.
+    /// `ssoxy-capture`: start the browser instead.
     #[serde(default, skip_serializing_if = "is_false")]
     pub launch: bool,
-    /// `ssoxy-ui` and `ssoxy-capture`: the browser's profile directory.
+    /// `ssoxy-capture`: the browser's profile directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_data_dir: Option<PathBuf>,
     /// `ssoxy-capture`: the page whose request is copied (default: the URL).
@@ -215,7 +211,7 @@ pub struct Site {
     )]
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub capture_url: Option<String>,
-    /// `ssoxy-ui` and `ssoxy-capture`: seconds to wait for each step.
+    /// `ssoxy-capture`: seconds to wait for each step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u64>,
     /// The command `run` and the shim run, with its leading arguments (default: the site's
@@ -390,9 +386,6 @@ impl<T, F: FnOnce(&str) -> Result<T, String>> serde::de::Visitor<'_> for Checked
 pub enum Method {
     Cookies,
     Extension,
-    Devtools,
-    Browser,
-    Ui,
     Capture,
 }
 
@@ -1948,18 +1941,20 @@ mod tests {
             .arg(Arg::new("attach").long("attach").action(ArgAction::SetTrue))
             .arg(Arg::new("launch").long("launch").action(ArgAction::SetTrue))
             .arg(Arg::new("command").last(true).num_args(1..));
-        let cli = clap::Command::new("ssoxy-ui").subcommand(run);
+        let cli = clap::Command::new("ssoxy-capture").subcommand(run);
         let text = "{\"browser\": \"firefox\",\n \"sites\": {\"a\": {\"url\": \"https://a.test\", \"attach\": true,\n  \"browser\": \"chrome\"},\n \"b\": {\"url\": \"https://b.test\"}}}";
         let config = Config::read(Path::new("config.jsonc"), text.to_owned()).unwrap();
-        let expand = |args: &[&str]| expand("ssoxy-ui", &cli, strings(args), &config);
-        let e = expand(&["ssoxy-ui", "run", "b"]).unwrap_err().to_string();
+        let expand = |args: &[&str]| expand("ssoxy-capture", &cli, strings(args), &config);
+        let e = expand(&["ssoxy-capture", "run", "b"])
+            .unwrap_err()
+            .to_string();
         assert_eq!(
             e,
             "config.jsonc: the site b gets \"browser\": \"firefox\" on line 1 column 2 from the top \
-             of the file, but `ssoxy-ui run --browser` takes chrome, edge: give the site its own \
+             of the file, but `ssoxy-capture run --browser` takes chrome, edge: give the site its own \
              \"browser\""
         );
-        let e = expand(&["ssoxy-ui", "run", "https://c.test"])
+        let e = expand(&["ssoxy-capture", "run", "https://c.test"])
             .unwrap_err()
             .to_string();
         assert!(
@@ -1972,9 +1967,9 @@ mod tests {
         )
         .unwrap();
         let e = super::expand(
-            "ssoxy-ui",
+            "ssoxy-capture",
             &cli,
-            strings(&["ssoxy-ui", "run", "a"]),
+            strings(&["ssoxy-capture", "run", "a"]),
             &chrome,
         );
         assert!(
@@ -1983,11 +1978,11 @@ mod tests {
                 .contains("\"brave\" on line 3 column 3, but"),
             "the site's own"
         );
-        let got = expand(&["ssoxy-ui", "run", "a", "--browser", "edge"]).unwrap();
+        let got = expand(&["ssoxy-capture", "run", "a", "--browser", "edge"]).unwrap();
         assert_eq!(
             got,
             strings(&[
-                "ssoxy-ui",
+                "ssoxy-capture",
                 "run",
                 "--attach",
                 "https://a.test",
@@ -1997,11 +1992,11 @@ mod tests {
                 "a"
             ])
         );
-        let got = expand(&["ssoxy-ui", "run", "--launch", "a", "--browser", "edge"]).unwrap();
+        let got = expand(&["ssoxy-capture", "run", "--launch", "a", "--browser", "edge"]).unwrap();
         assert_eq!(
             got,
             strings(&[
-                "ssoxy-ui",
+                "ssoxy-capture",
                 "run",
                 "--launch",
                 "https://a.test",

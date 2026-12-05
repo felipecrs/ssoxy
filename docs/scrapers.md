@@ -13,10 +13,8 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
   only a command's request (no `Sec-Fetch-Site`, and at `http://ssoxy.invalid` a `User-Agent` that
   names no browser or engine, as PowerShell's) or a page you open yourself (`Sec-Fetch-Site: none`)
   opens the login page or reads the session as usual. Other requests read it again only where that
-  shows nothing (Firefox's cookies, the extension, `ssoxy-browser`), at most once every 10 seconds:
-  sign in and retry. With any other method, sign in and run the command again, or switch to one of
-  those. With `ssoxy-ui`, only a command's requests and pages you open yourself use the screen; the
-  others go to the site without the session. Give the browser `bypass: "ssoxy.invalid"`, as the
+  shows nothing (Firefox's cookies, the extension), at most once every 10 seconds: sign in and
+  retry. With any other method, sign in and run the command again, or switch to one of those. Give the browser `bypass: "ssoxy.invalid"`, as the
   recipes do, so no page can reach ssoxy's own `http://` name. See
   [SECURITY.md](../SECURITY.md#https-through-the-proxy).
 - ssoxy passes nothing on to a loopback, private or other special-use address. Put an internal host
@@ -34,8 +32,8 @@ makes for the site, whose CA's certificate is the file `{ca}`. It keeps the site
   framework sends. (Only ssoxy-webtools' own browser hides its automation marks, ADR 0026.)
 
 The recipes use `https://shop.example.org` and `ssoxy-cookies --browser brave`; any method works,
-though after the session expires, a page's requests read it again only with Firefox's cookies, the
-extension or `ssoxy-browser`. In the tunnel, `Sec-Fetch-Site` decides which requests are a page's;
+though after the session expires, a page's requests read it again only with Firefox's cookies or the
+extension. In the tunnel, `Sec-Fetch-Site` decides which requests are a page's;
 at `http://ssoxy.invalid`, a request with `Sec-Fetch-Site` gets `403`, and a `User-Agent` that names
 a browser makes a request a page's. Tools that imitate a browser (got-scraping, impit, yt-dlp,
 curl_cffi) can land in any of these, depending on the fingerprint they pick, so check what yours

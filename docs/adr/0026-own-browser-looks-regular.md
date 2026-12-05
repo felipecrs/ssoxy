@@ -44,10 +44,10 @@ marks above, by Chrome's own flags first and the DevTools protocol only where a 
   Blink feature, which is `navigator.webdriver`, on for automation
   ([content/child/runtime_features.cc](https://chromium.googlesource.com/chromium/src/+/HEAD/content/child/runtime_features.cc)).
   Here the pipe turns it on: `--headless` alone leaves it off (`--headless --dump-dom` reads
-  `false`). The flag turns it off again, in every frame. With a window, as `ssoxy-webtools
-  login` opens one, Chrome shows its "unsupported command-line flag" bar for it
+  `false`). The flag turns it off again, in every frame. Chrome shows an "unsupported
+  command-line flag" bar for it
   ([bad_flags_prompt.cc](https://chromium.googlesource.com/chromium/src/+/HEAD/chrome/browser/ui/startup/bad_flags_prompt.cc)),
-  which the user can close.
+  but only in a window, which ssoxy's own browser never opens.
 - `--screen-info={1920x1080}` and `--window-size=1920,1040`: a common desktop screen, and a
   window that fills it less a taskbar.
 - The user agent, by `Emulation.setUserAgentOverride` on each tab. A `--user-agent` flag would
@@ -57,8 +57,9 @@ marks above, by Chrome's own flags first and the DevTools protocol only where a 
   (`navigator.userAgentData.getHighEntropyValues`, on `chrome://version`, as an empty tab isn't a
   secure context), changes `HeadlessChrome` to `Chrome`, and gives both to every tab it opens.
   Current headless Chrome already names its own brands in the client hints. If ssoxy can't read
-  them (a policy blocks `chrome://` pages), the browser runs as before, with headless mode's
-  names, and ssoxy says so on stderr.
+  them (a policy blocks `chrome://` pages), it doesn't run the browser as headless mode shows
+  it: the browser quits, and the load fails with an error that says why. A quiet fallback would
+  make what sites see depend on the machine.
 - The same override on each frame and worker a tab starts. It reaches the tab's own frames, its
   dedicated workers and every request, but not another site's frame, which runs in a process of
   its own: there `navigator.userAgent` still said `HeadlessChrome`, a sharper tell than before
@@ -84,17 +85,17 @@ What stays, whatever the browser looks like:
 
 - A captcha or bot check is never solved or worked around: it goes to the user as before
   (ADR 0017's "The user answers a page that needs them").
-- No proxy, no identity or fingerprint rotation: one browser, the user's IP, its real profile.
+- No proxy, no identity or fingerprint rotation: one browser, the user's IP and cookies.
 - One page load per site every 1.5 seconds, and four tabs at a time.
 - ssoxy checks its stealth only against local lab pages that look for the marks
   (`tests/stealth.rs`), never against a real site's bot detection.
 
 ## Consequences
 
-- Sites that turned the dedicated browser away for its marks may now answer it, so fewer pages
-  need the user's browser. The catalog's `"browser": "user"` sites (Google, DuckDuckGo, Google
-  Shopping) keep loading in the user's browser until a live check shows ssoxy's own passes; the
-  owner runs those.
+- Sites that turned ssoxy's own browser away for its marks may now answer it, which matters
+  where the extension isn't allowed and ssoxy's own browser is the only one. The catalog's
+  `"browser": "user"` sites (Google, DuckDuckGo, Google Shopping) stay out of it until a live
+  check shows it passes them; the owner runs those.
 - Pages a page opens in new windows aren't reached by the override and still say
   `HeadlessChrome`. ssoxy reads none, and a check that reads them would see it. Service workers
   aren't measured.

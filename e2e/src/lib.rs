@@ -1,4 +1,4 @@
-//! End-to-end tests for the screen methods: run the real `ssoxy-ui` and `ssoxy-capture` binaries
+//! End-to-end tests for `ssoxy-capture`: run the real binary
 //! against the fake upstream in a Windows, macOS or Wayland desktop session, driving a real Chrome.
 //! The tests live in
 //! `tests/screen.rs`; this lib only exposes the pinned constants (see [`consts`]) that xtask

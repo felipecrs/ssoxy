@@ -19,10 +19,14 @@ path = "src/main.rs"
 [dependencies]
 ssoxy-core = { path = "../core" }
 ssoxy-cdp = { path = "../cdp", features = ["mux"] }
-# The dedicated profile and its `login`, shared with `ssoxy-devtools --devtools dedicated`.
-ssoxy-devtools = { path = "../devtools" }
-# The user's cookies for a site, from their running browser, to sign the dedicated profile in.
+# The user's browser, through the ssoxy extension: `method: extension`.
 ssoxy-extension = { path = "../extension" }
+# The user's cookies, copied into ssoxy's own browser: `method: cookies` and `method: capture`.
+ssoxy-cookies = { path = "../cookies" }
+ssoxy-capture = { path = "../capture" }
+# A page whose host may not see the user's session, under the extension: already in the tree
+# through ssoxy-core, with its features.
+reqwest = { version = "0.13.5", default-features = false }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "net"] }
@@ -53,14 +57,8 @@ regex-automata = { version = "0.4.19", default-features = false, features = ["st
 psl = "2.1.271"
 # Accents off for `{query:ascii-slug}`.
 unicode-normalization = "0.1.26"
-# A private folder for the fallback profile.
+# The throwaway profile of ssoxy's own browser.
 tempfile = "3.27.0"
-# The sign-in page an MCP host opens on 127.0.0.1 (src/signin.rs): already in the tree through
-# ssoxy-core, which serves its own pages with them.
-hyper = { version = "1.13.0", features = ["http1", "server"] }
-hyper-util = { version = "0.1.21", features = ["tokio"] }
-http-body-util = "0.1.5"
-bytes = "1.12.2"
 
 [dev-dependencies]
 # A paused clock, for the five-minute wait for the user.

@@ -28,7 +28,6 @@ Copy-Item "$share\*.exe" C:\e2e\
 $env:CI = 'true'
 $env:RUST_BACKTRACE = '1'
 # The tests launch this; the proxy and the probe client are the same binary.
-$env:SSOXY_UI_BIN = 'C:\e2e\ssoxy-ui.exe'
 $env:SSOXY_CAPTURE_BIN = 'C:\e2e\ssoxy-capture.exe'
 $testArgs = Get-Content "$share\test-args" -TotalCount 1
 # The first Chrome start after a boot reads Chrome from a cold disk: its window took 5 to 6.5 s to

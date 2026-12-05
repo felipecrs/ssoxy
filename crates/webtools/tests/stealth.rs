@@ -108,26 +108,22 @@ fn answer(mut conn: TcpStream, port: u16) {
     let _ = conn.write_all(reply.as_bytes());
 }
 
-/// One test, as the environment it sets is the whole process's.
+/// Each mark, in both kinds of tab ssoxy's own browser opens.
 #[tokio::test(flavor = "multi_thread")]
 async fn ssoxys_own_browser_shows_no_automation_marks() {
     if std::env::var_os("SSOXY_REQUIRE_BROWSER").is_none() {
         eprintln!("skipping: set SSOXY_REQUIRE_BROWSER=1 to run the real-browser tests");
         return;
     }
-    let profile = tempfile::tempdir().unwrap();
-    // SAFETY: set before anything reads them, and this file holds a single test.
-    unsafe { std::env::set_var("SSOXY_USER_DATA_DIR", profile.path()) };
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || serve(listener));
-    let browser = Browser::new(BrowserKind::Chrome, None, false);
+    let browser = Browser::new(BrowserKind::Chrome, None, Via::Own);
     let url = Url::parse(&format!("http://localhost:{port}/probe")).unwrap();
-    // Both kinds of tab: the profile's own, and an isolated one, as a link outside the catalog
-    // gets.
+    // Both kinds of tab: one with the cookies copied in, and an isolated one, as a link outside
+    // the catalog gets.
     for isolated in [false, true] {
         let load = Load {
-            via: Via::Dedicated,
             isolated,
             ready: Some("#done".into()),
             scope: Scope::new(["localhost".to_owned()]),

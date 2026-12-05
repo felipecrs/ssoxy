@@ -1,27 +1,16 @@
-//! Windows implementation of the screen method: drive the address bar with `enigo` to
-//! `view-source:<url>`, then read the raw body with the browser's own select-all + copy and the
-//! clipboard (`arboard`). Chrome does not expose the page body to UI Automation, but its window
-//! title carries the current page's URL, so the title is read to confirm the page and settle the
-//! load. See ADR 0006.
-//!
-//! The title is read from the window ssoxy types into, never found by title: the window it launched,
-//! or in attach mode the window in the foreground when the read starts. So a redirect to a login page
-//! on another host reads as logged out instead of timing out.
-use crate::screen::{
-    Fetched, LEAVE_URL, Read, ScreenOptions, arm_sentinel, interpret, title_shows,
-    uploads_every_copy, view_source_url, wait_for_copy,
-};
+//! Windows helpers for `ssoxy-capture`: type into the browser's address bar with `enigo`, find and
+//! focus the window it launched, and keep its copies out of clipboard history. See ADR 0007.
+use crate::screen::{arm_sentinel, uploads_every_copy, wait_for_copy};
 use anyhow::{Context, Result, anyhow, bail};
 use arboard::Clipboard;
 use ssoxy_core::config::BrowserKind;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
-use url::Url;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
     ShowWindow,
 };
@@ -29,173 +18,6 @@ use windows::core::BOOL;
 
 /// Poll interval while waiting for the page to load and the clipboard to fill.
 const POLL: Duration = Duration::from_millis(300);
-
-/// Fetch `target` through the browser and return its validated body (or a logged-out signal).
-pub(crate) fn fetch(target: &Url, opts: &ScreenOptions) -> Result<Fetched> {
-    let host = target
-        .host_str()
-        .ok_or_else(|| anyhow!("target URL has no host"))?
-        .to_owned();
-
-    // Launch mode opens its own window to drive; attach mode uses whatever window the user focused.
-    // Both then type `view-source:<url>` into the address bar: Chrome ignores `view-source:` passed
-    // as a command-line argument, so it has to go through the omnibox either way.
-    let mut child: Option<Child> = None;
-    let result = (|| -> Result<Fetched> {
-        // Launch mode owns the window it opened: it brings it to the foreground and reclaims the
-        // foreground if something takes it. Attach mode drives the window in the foreground now,
-        // and before each keystroke burst only checks that it still is (see `ScreenOptions::browser`).
-        let front = if opts.launch {
-            let c = child.insert(launch(opts.browser, opts.user_data_dir.as_deref())?);
-            // Let the new window come up before we foreground it.
-            std::thread::sleep(Duration::from_millis(1500));
-            // enigo types into the foreground window, so bring ours there and confirm it, rather
-            // than typing into whatever else had focus (which is why the read timed out on CI).
-            Front {
-                hwnd: focus_launched_window(c, &host, opts.timeout)?,
-                reclaim: true,
-            }
-        } else {
-            // SAFETY: no preconditions; a null handle means no window is in the foreground.
-            let hwnd = unsafe { GetForegroundWindow() };
-            if hwnd.is_invalid() {
-                bail!(
-                    "no window is in the foreground, so ssoxy did not type anything. Focus your \
-                     {} window and keep it focused while ssoxy runs.",
-                    opts.browser.name()
-                );
-            }
-            Front {
-                hwnd,
-                reclaim: false,
-            }
-        };
-        drive_and_read(target, &host, opts, front)
-    })();
-
-    // Launch mode cleans up the window it opened. With a throwaway --user-data-dir this closes only
-    // that profile's window; without one it opened your normal profile, so this closes a window of
-    // your real browser. Attach mode launches nothing and touches no window here.
-    if let Some(mut c) = child {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
-    result
-}
-
-/// Navigate to the view-source page, confirm the browser settled on it, then copy the body.
-fn drive_and_read(target: &Url, host: &str, opts: &ScreenOptions, front: Front) -> Result<Fetched> {
-    let timeout_secs = opts.timeout;
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
-    if !opts.launch {
-        leave_page(target, front, deadline)?;
-    }
-    front.ensure()?;
-    drive_address_bar(&view_source_url(target), front)?;
-
-    // No page-load event is visible from outside, so a title that holds steady across two reads is
-    // the heuristic for "the navigation finished".
-    let Some(settled) = wait_for_stable_title(target, front.hwnd, deadline) else {
-        bail!(
-            "{host}: {} did not show the page in its window title within {timeout_secs}s (the \
-             title is {:?}). Is the browser window focused?",
-            opts.browser.name(),
-            window_title(front.hwnd).unwrap_or_default()
-        );
-    };
-    // Trust the read only if the title shows the exact view-source page requested. A redirect to
-    // another host (a login page) or any other page is a logged-out session, never a stale body.
-    if title_shows(target, &settled) != Some(true) {
-        return Ok(Fetched::LoggedOut);
-    }
-
-    // Copy the raw body off the view-source page. A stable title does not mean the body finished
-    // streaming, and a large body can copy partially, so retry select-all + copy and re-read until
-    // the clipboard parses as a complete body (or a login page), or time runs out.
-    let mut clip = Clipboard::new().map_err(|e| anyhow!("clipboard unavailable: {e}"))?;
-    let mut copied = Vec::new();
-    let since = std::time::SystemTime::now();
-    let read = copy_until_complete(&mut clip, front, deadline, &mut copied);
-    // Don't leave this session-gated body on the clipboard, even when the read failed partway.
-    let _ = clip.clear();
-    // A copy still queued in a slow browser can land after that clear when the read failed, so
-    // clear again once the last attempt's copy has had its time.
-    if !matches!(read, Ok(Read::Body(_) | Read::LoggedOut)) {
-        std::thread::sleep(Duration::from_secs(2));
-        let _ = clip.clear();
-    }
-    // Clearing leaves clipboard history (Win+V), which may have recorded the browser's copy.
-    forget_in_history(&copied, since, "the response body");
-
-    match read? {
-        Read::Body(body) => Ok(Fetched::Body(body)),
-        Read::LoggedOut => Ok(Fetched::LoggedOut),
-        Read::Incomplete => bail!(
-            "{host}: could not read a complete JSON body from {} within {timeout_secs}s. The body may \
-             not be JSON, or the window did not keep focus for the copy.",
-            opts.browser.name()
-        ),
-    }
-}
-
-/// Attach mode: when the tab shows a view-source page, move it to [`LEAVE_URL`] before typing the
-/// view-source URL. The browser keeps a page's title until the next page commits, so on a slow
-/// server the old title could settle first: a false logged-out, or this URL's previous body. A tab
-/// on any other page needs none of this: its title never passes for a view-source page.
-///
-/// The wait for the title to leave the view-source page also tells when this navigation has
-/// committed: a URL typed before that comes out mangled, as the commit resets the address bar.
-fn leave_page(target: &Url, front: Front, deadline: Instant) -> Result<()> {
-    let view_source = |t: &str| title_shows(target, t).is_some();
-    if window_title(front.hwnd).is_some_and(|t| !view_source(&t)) {
-        return Ok(());
-    }
-    front.ensure()?;
-    drive_address_bar(LEAVE_URL, front)?;
-    while window_title(front.hwnd).is_none_or(|t| view_source(&t)) {
-        if Instant::now() >= deadline {
-            bail!("the browser did not leave the view-source page it showed in time for the read");
-        }
-        std::thread::sleep(POLL);
-    }
-    // Let the address bar settle after the commit before the next Ctrl+L.
-    std::thread::sleep(POLL);
-    Ok(())
-}
-
-/// Select-all + copy, then read the clipboard, retrying until the copied text is a complete body or
-/// a login page, or the deadline passes (then the last reading, `Incomplete`, is returned). Each
-/// attempt arms a fresh sentinel so a copy that silently does nothing cannot pass a previous
-/// request's body off as this one, and re-confirms focus so the keystrokes land in the right window.
-/// Every text read is added to `copied`, for [`forget_in_history`].
-fn copy_until_complete(
-    clip: &mut Clipboard,
-    front: Front,
-    deadline: Instant,
-    copied: &mut Vec<String>,
-) -> Result<Read> {
-    loop {
-        let sentinel = arm_sentinel(clip)?;
-        front.ensure()?;
-        select_all_copy()?;
-        // A copy that never lands (a dropped keystroke) is retried after a couple of seconds rather
-        // than waited on until the overall deadline.
-        let attempt = deadline.min(Instant::now() + Duration::from_secs(2));
-        if let Some(text) = wait_for_copy(clip, &sentinel, attempt) {
-            let read = interpret(&text);
-            copied.push(text);
-            match read {
-                // A partial copy mid-stream: let the body finish and try again.
-                Read::Incomplete => {}
-                done => return Ok(done),
-            }
-        }
-        if Instant::now() >= deadline {
-            return Ok(Read::Incomplete);
-        }
-        std::thread::sleep(POLL);
-    }
-}
 
 /// Type `Ctrl+L`, the URL, then Enter into the foreground window. In launch mode that is the window
 /// ssoxy just opened; in attach mode the user must have focused their browser first. The window is
@@ -420,40 +242,6 @@ impl Front {
             "the browser window is no longer in the foreground, so ssoxy stopped rather than send \
              keystrokes to another window"
         );
-    }
-}
-
-/// Window `hwnd`'s title, or `None` if it has none. Chrome titles its window with the tab's title
-/// plus the browser name (`view-source:<host/path> - Google Chrome`), which is what
-/// [`title_shows`] reads. For another process's window this returns the stored caption without
-/// sending it a message, so a busy browser cannot block the poll.
-fn window_title(hwnd: HWND) -> Option<String> {
-    // SAFETY: both calls only read the caption; a stale handle yields 0.
-    let len = unsafe { GetWindowTextLengthW(hwnd) };
-    let mut buf = vec![0u16; usize::try_from(len).ok()? + 1];
-    let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
-    let copied = usize::try_from(copied).ok().filter(|&n| n > 0)?;
-    Some(String::from_utf16_lossy(&buf[..copied]))
-}
-
-/// Poll window `hwnd`'s title until it shows a view-source page and holds steady across two reads,
-/// or time runs out. Returns the last such title seen, so a timed-out poll still lets the caller
-/// judge where the browser ended up. Any view-source page counts, including one on another host, so
-/// a redirect to a login page settles and reads as logged out instead of timing out.
-fn wait_for_stable_title(target: &Url, hwnd: HWND, deadline: Instant) -> Option<String> {
-    let mut prev: Option<String> = None;
-    loop {
-        let shown = window_title(hwnd).filter(|t| title_shows(target, t).is_some());
-        if let Some(title) = shown {
-            if prev.as_deref() == Some(title.as_str()) {
-                return Some(title);
-            }
-            prev = Some(title);
-        }
-        if Instant::now() >= deadline {
-            return prev;
-        }
-        std::thread::sleep(POLL);
     }
 }
 

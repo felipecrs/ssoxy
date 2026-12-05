@@ -3,9 +3,9 @@
 //!
 //! DevTools builds the command from the request headers the network stack actually sent, which is
 //! why the `Cookie` header in it carries `HttpOnly` cookies too: `HttpOnly` hides a cookie from page
-//! script, not from the request or from DevTools. Current DevTools writes `curl --url '<url>'` and
-//! puts the cookies in `-b '<header>'`; older versions wrote `curl '<url>'` and `-H 'cookie: ...'`.
-//! Both forms are accepted. See `NetworkLogView.generateCurlCommand` in the DevTools frontend.
+//! script, not from the request or from DevTools. DevTools writes `curl --url '<url>'` and puts the
+//! cookies in `-b '<header>'`; ssoxy reads only that form, as current browsers write it. See
+//! `NetworkLogView.generateCurlCommand` in the DevTools frontend.
 use anyhow::{Result, bail};
 use ssoxy_core::cookie::Cookie;
 use url::Url;
@@ -58,16 +58,8 @@ pub fn parse(text: &str) -> Result<CopiedRequest> {
             match word.as_str() {
                 "--url" => url = Some(value),
                 "-b" | "--cookie" => cookie = Some(value),
-                "-H" | "--header"
-                    if let Some((name, v)) = value.split_once(':')
-                        && name.trim().eq_ignore_ascii_case("cookie") =>
-                {
-                    cookie = Some(v.trim().to_owned());
-                }
                 _ => {}
             }
-        } else if !word.starts_with('-') && url.is_none() {
-            url = Some(word);
         }
     }
     let Some(url) = url else {
@@ -221,15 +213,6 @@ mod tests {
             got.cookie_header.as_deref(),
             Some("sid=abc.def-ghi_jkl|1%2F; keep=k=v")
         );
-    }
-
-    #[test]
-    fn parses_the_older_positional_url_and_cookie_header() {
-        let text =
-            "curl 'http://127.0.0.1:5000/echo' \\\n  -H 'Cookie: sid=1; keep=2' \\\n  --compressed";
-        let got = parse(text).unwrap();
-        assert_eq!(got.url, url("http://127.0.0.1:5000/echo"));
-        assert_eq!(got.cookie_header.as_deref(), Some("sid=1; keep=2"));
     }
 
     #[test]

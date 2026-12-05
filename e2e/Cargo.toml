@@ -5,39 +5,22 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "ssoxy screen-method end-to-end tests (run in a Windows VM, on a hosted macOS runner, or in Wayland desktop containers; see docs/e2e-tests.md)"
+description = "ssoxy-capture end-to-end tests (run in a Windows VM, on a hosted macOS runner, or in Wayland desktop containers; see docs/e2e-tests.md)"
 
 [lib]
 path = "src/lib.rs"
 
-# The tests only run `ssoxy-ui` as a subprocess and start the fake upstream, so everything they need
+# The tests only run `ssoxy-capture` as a subprocess and start the fake upstream, so everything they need
 # is a dev-dependency. The crate itself has no normal dependencies: xtask compiles `src/consts.rs`
 # directly, and nothing here reaches a shipping binary.
 [dev-dependencies]
 ssoxy-core = { path = "../crates/core", features = ["testkit"] }
 tempfile = "3.27.0"
 
-# The Linux attach-mode cases wait, over AT-SPI with the screen method's own client, for the Chrome
-# they start to be the active window.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-ssoxy-ui = { path = "../crates/ui" }
-tokio = { version = "1.54.1", features = ["rt", "time"] }
-
-# The Windows attach-mode case brings the Chrome it starts to the foreground, as a user would, and
-# every Windows case lists clipboard history (Win+V) afterwards. Another case moves the mouse during
-# a read.
+# Every Windows case lists clipboard history (Win+V) afterwards.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.101.0", features = [
-    "Win32_Foundation",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_System_Threading",
     "ApplicationModel_DataTransfer",
     "Foundation_Collections",
     "Win32_System_Com",
 ] }
-
-# A case moves the mouse during a read, as a user would.
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }

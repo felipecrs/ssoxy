@@ -10,9 +10,9 @@ IT would make.
 |---|---|---|---|
 | Install and run without administrator rights | Yes | Yes | Yes, unless the home folder is mounted `noexec` |
 | [Browser policies](#managed-chrome-and-edge) ssoxy reads | The registry, machine and user | Configuration profiles, device and user | JSON files under `/etc`, the Chromium snap's included |
-| `ssoxy-cookies` with Chrome or Edge | Not the release build: [App-Bound Encryption](#app-bound-encryption) | After you allow it in a [Keychain](#keychain) dialog | In the desktop session that unlocked the [keyring](#the-keyring), or with no keyring at all |
+| `ssoxy-cookies` with Chrome or Edge | No: [App-Bound Encryption](#app-bound-encryption) | After you allow it in a [Keychain](#keychain) dialog | In the desktop session that unlocked the [keyring](#the-keyring), or with no keyring at all |
 | What can stop ssoxy | [AppLocker or App Control](#applocker-and-app-control-for-business), [security software](#remote-debugging-and-security-software) | [Gatekeeper](#downloads-and-gatekeeper), for a download from a browser | [`noexec` mounts](#noexec-mounts), [the Chromium snap's sandbox](#snap-and-flatpak-browsers), [SELinux confined users](#apparmor-and-selinux) |
-| Ask IT for | The policy change `install` prints, ssoxy in Program Files or a hash rule | The policy change `install` prints, [Accessibility](#accessibility-and-other-privacy-permissions) for `ssoxy-ui` and `ssoxy-capture` | The policy change `install` prints, and root once for the [Chromium snap](#snap-and-flatpak-browsers) |
+| Ask IT for | The policy change `install` prints, ssoxy in Program Files or a hash rule | The policy change `install` prints, [Accessibility](#accessibility-and-other-privacy-permissions) for `ssoxy-capture` | The policy change `install` prints, and root once for the [Chromium snap](#snap-and-flatpak-browsers) |
 | [Proxy](#proxies-and-tls-inspection) | The variables, or the manual proxy in Settings | The variables, or the proxy in System Settings | The variables |
 | Company CA for TLS inspection | The Windows certificate store | The System keychain | The CA bundle |
 
@@ -25,18 +25,14 @@ administrator rights to run.
 
 - `ssoxy-cookies` reads the cookie store of any supported browser on Linux and macOS, with the key
   in your [Keychain](#keychain) or [keyring](#the-keyring). On Windows, Chrome and Edge encrypt
-  cookies with App-Bound Encryption, which the release build can't read
+  cookies with App-Bound Encryption, which ssoxy-cookies doesn't read
   (see [App-Bound Encryption](#app-bound-encryption)), so use `ssoxy-extension` with them.
 - `ssoxy-extension install` registers its native messaging host for your user only (`HKCU` on
   Windows, the browser's data folder in your home on macOS and Linux). Until the extension is
   listed in the Chrome Web Store and Edge Add-ons, you load it unpacked, which needs Developer
   mode; once it is listed, `install` has the browser add it from its store, for your user.
   Policies can stop each of these (next section).
-- `ssoxy-browser` and `ssoxy-devtools --devtools running` use your browser's remote debugging,
-  which you turn on yourself at `chrome://inspect/#remote-debugging` unless a policy forbids it.
-  `--devtools dedicated` starts a browser profile of its own.
-- `ssoxy-ui` and `ssoxy-capture` need the Accessibility permission on macOS for the app that runs
-  them. Granting it there takes an administrator, or IT with a profile
+- `ssoxy-capture` needs the Accessibility permission on macOS for the app that runs it. Granting it there takes an administrator, or IT with a profile
   ([below](#accessibility-and-other-privacy-permissions)).
 
 ## Managed Chrome and Edge
@@ -227,11 +223,12 @@ The extension from the store gets past the block once IT allows its store ID
 The unpacked extension stays out. A packed copy of it would need the private key behind its ID,
 which isn't in this repository, and outside the stores Chrome and Edge force-install only on Windows
 machines joined to Active Directory or Microsoft Entra ID or enrolled in Chrome Enterprise Core, and
-on Macs managed by MDM. Where IT allows neither, use `ssoxy-cookies` or `ssoxy-ui`.
+on Macs managed by MDM. Where IT allows neither, use `ssoxy-cookies` or `ssoxy-capture`.
 
-### The DevTools and browser methods
+### DevTools
 
-`ssoxy-devtools` and `ssoxy-browser` check these first and stop with the policy's name:
+`ssoxy-webtools` checks these before it starts its own browser (`method` `cookies` or `capture`),
+and stops with the policy's name:
 
 | Policy | What IT changes |
 |---|---|
@@ -244,16 +241,15 @@ on Macs managed by MDM. Where IT allows neither, use `ssoxy-cookies` or `ssoxy-u
 
 `UserDataDir` moves the browser's profiles on Windows and macOS
 ([definition](https://chromium.googlesource.com/chromium/src/+/main/components/policy/resources/templates/policy_definitions/Miscellaneous/UserDataDir.yaml),
-[variables](https://support.google.com/chrome/a/answer/9866158)). ssoxy follows it to find a
-running browser's DevTools port and, on macOS, to place the extension's host manifest.
+[variables](https://support.google.com/chrome/a/answer/9866158)). On macOS, ssoxy follows it to
+place the extension's host manifest.
 
 Two things don't follow it yet:
 
 - `ssoxy-cookies`: its cookie library looks only in the default folders.
   <!-- TODO: link the rookie-cookies issue once it is filed (upstream issue drafted, to be filed by the owner). -->
-- The policy beats `--user-data-dir`, so the headless browser `ssoxy-devtools` and `ssoxy-browser`
-  start to check the policies, and the profile of `ssoxy-devtools --devtools dedicated`, open the
-  managed profile instead of a throwaway one, as Chrome 158 did on a macOS 26.7 runner.
+- The policy beats `--user-data-dir`, so the headless browser `ssoxy-webtools` starts to check the
+  policies, and its own browser, open the managed profile instead of their throwaway ones, as Chrome 158 did on a macOS 26.7 runner.
 
 Under `UserDataDir`, use `ssoxy-extension`.
 
@@ -264,31 +260,29 @@ Under `UserDataDir`, use `ssoxy-extension`.
 On Windows, Chrome 127 and later, and Edge, encrypt cookies with App-Bound Encryption ("v20"):
 only the browser's elevation service hands out the key
 ([Google](https://security.googleblog.com/2024/07/improving-security-of-chrome-cookies-on.html)).
-The release build of `ssoxy-cookies` leaves out the code that gets that key, so it stops and says
-it can't read those cookies. `ssoxy-extension` gets them from the browser instead.
+`ssoxy-cookies` leaves out the code that gets that key, so it stops and says it can't read those
+cookies. `ssoxy-extension` gets them from the browser instead.
 
-A build with the `app-bound` feature reads them from Chrome. Its cookie library starts a Chrome of
-its own and injects code into it that asks the elevation service for the key, with no
-administrator rights
+That code, the `appbound` feature of ssoxy's cookie library, starts a Chrome of its own and injects
+code into it that asks the elevation service for the key, with no administrator rights
 ([rookie-cookies](https://github.com/teng-lin/rookie-cookies#windows-app-bound-v20)). Infostealers
 do the same, and Microsoft Defender has quarantined that library's Python module as
 `Trojan:Win64/InfoStealer!AMTB`
 ([rookie-cookies#82](https://github.com/teng-lin/rookie-cookies/pull/82)).
 
-ssoxy's own builds went through Microsoft Defender Antivirus in a fresh Windows 11 LTSC VM:
+ssoxy's builds went through Microsoft Defender Antivirus in a fresh Windows 11 LTSC VM:
 product 4.18.23110.3, signatures 1.463.581.0 from 2 December 2026, real-time protection,
 behaviour monitoring and cloud protection on, sample submission off.
 
 | Build of `ssoxy-cookies.exe` | Copied to disk | On-demand scan | Reading a v20 cookie from a closed Chrome | Detections after 2 minutes |
 |---|---|---|---|---|
 | Release | Kept | No threat | Fails, naming App-Bound Encryption | None |
-| `--features app-bound` | Kept | No threat | Reads it | None |
+| With the `app-bound` feature, which ssoxy dropped in [ADR 0025](adr/0025-consolidate-the-methods.md) | Kept | No threat | Reads it | None |
 
 That doesn't cover block at first sight, which needs sample submission and which most companies
 turn on
 ([Microsoft](https://learn.microsoft.com/en-us/defender-endpoint/configure-block-at-first-sight-microsoft-defender-antivirus)),
-Microsoft Defender for Endpoint's detection rules, or other security products. Ask the security team before running the
-`app-bound` build on a company machine, or use `ssoxy-extension`.
+Microsoft Defender for Endpoint's detection rules, or other security products.
 
 ### AppLocker and App Control for Business
 
@@ -346,8 +340,8 @@ stapled to a bare binary, so Gatekeeper would look it up online
 
 ### Accessibility and other privacy permissions
 
-`ssoxy-ui` and `ssoxy-capture` read and drive the browser window through the Accessibility API.
-macOS grants that to the app that starts them, such as Terminal, and only in System Settings
+`ssoxy-capture` reads and drives the browser window through the Accessibility API.
+macOS grants that to the app that starts it, such as Terminal, and only in System Settings
 ([Apple](https://support.apple.com/guide/security/controlling-app-access-to-files-secddd1d86a6/web)),
 which takes an administrator. IT can grant it with a Privacy Preferences Policy Control payload
 ([Apple](https://support.apple.com/guide/deployment/privacy-preferences-policy-control-payload-dep38df53c2a/web)):
@@ -469,8 +463,7 @@ boolean stops that user from running programs in their home folder and `/tmp`, a
 
 ## Remote debugging and security software
 
-`ssoxy-devtools --devtools dedicated` and the policy check of `ssoxy-devtools` and `ssoxy-browser`
-start the browser with `--user-data-dir` and `--remote-debugging-pipe`. Infostealers use the same
+`ssoxy-webtools`' own browser and its policy check start the browser with `--user-data-dir` and `--remote-debugging-pipe`. Infostealers use the same
 switches to take cookies, so Chrome restricts them
 ([Chrome](https://developer.chrome.com/blog/remote-debugging-port)) and endpoint products look for
 them, such as Elastic's

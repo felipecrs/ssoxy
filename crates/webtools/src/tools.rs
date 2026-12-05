@@ -1,17 +1,16 @@
 //! The tools, shared by the MCP server and the command line: each loads pages through a
 //! [`Browse`], reads them with a site's definition, and says why when a site refused.
-use crate::browser::{Browse, Gone, Load, Mode, Peek, Scope, SignedIn, Via};
+use crate::browser::{Browse, Gone, Load, Peek, Scope, Via};
 use crate::failure::{Code, Failure};
 use crate::items::{self, Hit, Offer, Product};
 use crate::markdown::{self, Extract};
-use crate::memory::Memory;
 use crate::page::{Marks, Page, Refusal};
 use crate::sites::{self, Backend, Item, Kind, Site, Sites};
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
 use serde::Serialize;
 use ssoxy_core::cookie::CookieSource;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -262,20 +261,6 @@ pub enum Allow {
 /// Saves a host into `webtools.allow` in the config file: [`Web::saving_allow`].
 pub type SaveAllow = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
-/// A page in ssoxy's own profile that the user can answer in a window of it (a sign-in, a
-/// captcha, a consent page), which kept a tool call from its answer.
-#[derive(Clone, Debug)]
-pub struct NeedsUser {
-    /// The host, as messages name it.
-    pub site: String,
-    /// The page the call asked for, to open in the window.
-    pub url: Url,
-    /// What it showed: [`Refusal::what`].
-    pub what: &'static str,
-    /// A stable name for it: `sign_in`, `captcha` or `consent`.
-    pub code: &'static str,
-}
-
 /// Tells the MCP host that a wait goes on, and what for. The host's count goes up with each
 /// call, across every wait of the request.
 pub type Progress = Arc<dyn Fn(&str) + Send + Sync>;
@@ -287,22 +272,14 @@ tokio::task_local! {
     pub static PROGRESS: Progress;
     /// What the running tool call's answer should tell the agent once: see [`note`].
     static NOTICES: std::cell::RefCell<Vec<String>>;
-    /// Where pages that need the user in ssoxy's own profile go, when the caller can open a
-    /// window for them (the MCP server): see [`needing_user`]. Without it, the error says to run
-    /// `ssoxy-webtools login`.
-    static NEEDS_USER: std::cell::RefCell<Vec<NeedsUser>>;
 }
 
-/// Runs `call`, and the pages in ssoxy's own profile that needed the user while it ran: the
-/// MCP server opens a window for them. Their errors then leave out `ssoxy-webtools login`, which
-/// can't open the profile while the server holds it.
-pub async fn needing_user<T>(call: impl Future<Output = T>) -> (T, Vec<NeedsUser>) {
-    NEEDS_USER
-        .scope(Default::default(), async {
-            let got = call.await;
-            (got, NEEDS_USER.with(|n| n.take()))
-        })
-        .await
+/// Whether a refused page was a sign-in wall (or a 401 or 403) in ssoxy's browser at a host
+/// that may see the user's session, and whether their cookies went in before the last load.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Walled {
+    No,
+    Seeded(bool),
 }
 
 /// The grant for this tool call alone: hosts the user let load with their session once.
@@ -356,7 +333,6 @@ async fn reporting_unless<T>(
 
 pub struct Web<B> {
     browser: Arc<B>,
-    mode: Mode,
     sites: Sites,
     /// The catalog's marks of pages that need the user.
     marks: Arc<Marks>,
@@ -367,12 +343,8 @@ pub struct Web<B> {
     save_allow: Option<SaveAllow>,
     /// Hosts the user said no to, this run: not asked again.
     not_allowed: Mutex<HashSet<String>>,
-    /// The sites that needed the user's browser.
-    memory: Memory,
-    /// Where the user's own cookies come from, to sign ssoxy's profile in to a site.
+    /// Where the user's own cookies come from, to copy into ssoxy's browser.
     cookies: Option<Arc<dyn CookieSource>>,
-    /// Sites whose cookies were copied this run.
-    seeded: Mutex<HashSet<String>>,
     /// Whether a page in the user's browser that needs them comes to the front for them to
     /// answer, when no MCP host asks them first.
     show_challenges: bool,
@@ -563,25 +535,16 @@ impl<B: Browse> Drop for Release<'_, B> {
 impl<B: Browse> Web<B> {
     /// The tools over `browser`, reading `sites`. `allow` adds hosts whose pages may load with
     /// the user's session to those of the catalog.
-    pub fn new(
-        browser: Arc<B>,
-        mode: Mode,
-        sites: Sites,
-        memory: Memory,
-        allow: &[String],
-    ) -> Self {
+    pub fn new(browser: Arc<B>, sites: Sites, allow: &[String]) -> Self {
         let session = Scope::new(sites.hosts().chain(allow.iter().cloned()));
         Web {
             browser,
-            mode,
             marks: Arc::new(sites.marks().clone()),
             sites,
             session: Mutex::new(session),
             save_allow: None,
             not_allowed: Mutex::default(),
-            memory,
             cookies: None,
-            seeded: Mutex::default(),
             show_challenges: false,
             told: Mutex::default(),
             // A page past its ten minutes loads again, even one read a moment ago: it may
@@ -593,8 +556,8 @@ impl<B: Browse> Web<B> {
         }
     }
 
-    /// Signs ssoxy's own profile in to a site that shows it a sign-in wall, with the user's
-    /// cookies from `source` (the extension method: their running browser, with no prompt).
+    /// Copies the user's cookies from `source`, the config's method, into ssoxy's own browser,
+    /// for the hosts that may see their session.
     pub fn with_cookies(mut self, source: Arc<dyn CookieSource>) -> Self {
         self.cookies = Some(source);
         self
@@ -607,12 +570,6 @@ impl<B: Browse> Web<B> {
         self
     }
 
-    /// Shows ssoxy's own profile in a window at the page `needs`, for the user to answer, until
-    /// they are done or close it.
-    pub async fn sign_in(&self, needs: &NeedsUser) -> Result<SignedIn> {
-        self.browser.sign_in(&needs.url, self.marks.clone()).await
-    }
-
     /// Brings a captcha, sign-in or consent page that the user's own browser showed to the
     /// front there, for them to answer, when no MCP host asks them first. Off by default:
     /// nothing appears on their screen unasked.
@@ -621,14 +578,10 @@ impl<B: Browse> Web<B> {
         self
     }
 
-    /// What this answer tells the agent once: the run's notice the browser kept until an
-    /// answer could carry it, then the notes made in this tool call. Taken.
+    /// What this answer tells the agent once: the notes made in this tool call. Taken.
     fn notice(&self) -> Option<String> {
-        let mine = NOTICES.try_with(|n| std::mem::take(&mut *n.borrow_mut()));
-        let all: Vec<String> = (self.browser.notice().into_iter())
-            .chain(mine.unwrap_or_default())
-            .collect();
-        (!all.is_empty()).then(|| all.join(" "))
+        let all = NOTICES.try_with(|n| std::mem::take(&mut *n.borrow_mut()));
+        all.ok().filter(|n| !n.is_empty()).map(|n| n.join(" "))
     }
 
     /// Runs `call` as a tool call of its own: the notes made while it runs go to its answer
@@ -752,10 +705,9 @@ impl<B: Browse> Web<B> {
 
     /// Why pages can't load in the user's browser now, if they can't.
     async fn no_user_browser(&self) -> Option<String> {
-        match self.mode {
-            Mode::Dedicated => Some("ssoxy-webtools runs with `--devtools dedicated`.".into()),
-            Mode::Running => None,
-            Mode::Auto => self.browser.unreachable(false).await,
+        match self.browser.via() {
+            Via::Own => Some("ssoxy's config has its own browser load pages.".into()),
+            Via::User => self.browser.unreachable().await,
         }
     }
 
@@ -789,12 +741,10 @@ impl<B: Browse> Web<B> {
         Ok((items, about, page.url))
     }
 
-    /// Loads `url` in the browsers its plan names, in turn, and reads it with `read`, which also
-    /// says whether the page has what was asked for. ssoxy's own profile goes first, unless the
-    /// site needs the user's browser or needed it before. When one browser is turned away (a
-    /// captcha, a sign-in or consent page, a refusal) or fails, the next one tries, and in `auto`
-    /// the site goes to the one that answered first from then on. A page in the user's browser
-    /// that needs them waits for them: see [`Web::answered`].
+    /// Loads `url` in the browser the config picked and reads it with `read`, which also says
+    /// whether the page has what was asked for. Nothing else is tried: a page that browser can't
+    /// load fails, saying why (ADR 0025). In ssoxy's own browser, a sign-in wall at a host that
+    /// may see the user's session gets their cookies copied in, for one more load. A page in the user's browser that needs them waits for them: see [`Web::answered`].
     async fn visit<T>(
         &self,
         given: &Url,
@@ -855,9 +805,10 @@ impl<B: Browse> Web<B> {
             true => self.sites.backend(host),
             false => backend,
         };
-        // A host outside the catalog and `webtools.allow` never sees the user's session: its
-        // tab gets a browser context of its own, without the profile's cookies. Nor does a
-        // catalog host's page outside its `session_paths`.
+        // A host outside the catalog and `webtools.allow` never sees the user's session: in
+        // ssoxy's browser its tab gets a browser context of its own, without their cookies;
+        // under the extension it loads with a plain request. Nor does a catalog host's page
+        // outside its `session_paths`.
         let scope = {
             let session = lock(&self.session).clone();
             match once {
@@ -874,60 +825,50 @@ impl<B: Browse> Web<B> {
             scope,
             ..load
         };
-        let mut plan: VecDeque<Via> = self.plan(host, backend, !isolated).await.into();
-        // What went wrong in each browser tried, in order: what happened, without what to do
-        // about it, which the last refusal says once.
-        let mut failed: Vec<(Via, String)> = Vec::new();
-        let mut refused = None;
-        // A page in ssoxy's own profile that the user could answer in a window of it.
-        let mut needs_user = None;
-        // Why the user's browser was out of reach, when it was.
-        let mut unreachable = None;
-        // The last browser that failed to load the page with a known cause.
-        let mut broke = None;
-        while let Some(via) = plan.pop_front() {
-            if via == Via::User
-                && let Some(why) = self.browser.unreachable(isolated).await
-            {
-                unreachable = Some(why.clone());
-                trace(
-                    host,
-                    via,
-                    &Failure::new(Code::BrowserUnreachable, "can't reach it"),
-                );
-                let first = match failed.is_empty() {
-                    true => format!("{host} turns automated browsers away. "),
-                    false => String::new(),
-                };
-                failed.push((
-                    via,
-                    format!(
-                        "{first}It needs the user's own browser, which ssoxy cannot reach: {why}"
-                    ),
-                ));
-                continue;
-            }
-            let opened = self
-                .browser
-                .open(
-                    url,
-                    Load {
-                        via,
-                        ..load.clone()
-                    },
-                )
-                .await;
-            let mut page = match opened {
+        let via = self.browser.via();
+        let by = by(via, isolated);
+        let unreachable = |message: String, user: String| {
+            let f = Failure::new(Code::BrowserUnreachable, message)
+                .site(host)
+                .agent("Ask the user (see `user`), or use another source.")
+                .user(user);
+            trace(host, by, &f);
+            Err(f.into())
+        };
+        // Only a site's own pages: its redirects and other pages load without the session anyway.
+        if via == Via::Own && backend == Backend::User && !isolated {
+            return unreachable(
+                format!(
+                    "{host} turns automated browsers away: ssoxy loads it only in the user's own \
+                     browser, through the ssoxy extension, and its config has ssoxy's own \
+                     browser load pages."
+                ),
+                format!(
+                    "to let ssoxy load {host}, install the ssoxy extension (`ssoxy-extension \
+                     install`) and set `method` to `extension` in ssoxy's config file."
+                ),
+            );
+        }
+        if via == Via::User
+            && !isolated
+            && let Some(why) = self.browser.unreachable().await
+        {
+            return unreachable(
+                format!("ssoxy can't reach the user's browser to load {host}."),
+                format!("ssoxy can't reach your browser: {why}"),
+            );
+        }
+        // ssoxy's browser takes the user's session only where a page asks for it.
+        let seeds = via == Via::Own && !isolated;
+        let mut seeded = false;
+        loop {
+            let mut page = match self.browser.open(url, load.clone()).await {
                 Ok(page) => page,
                 Err(e) => {
-                    let f = Failure::of(&e);
-                    trace(host, via, &f);
-                    failed.push((via, f.message.clone()));
-                    // What to do about it, when it says: the user's browser out of reach.
-                    if f.code != Code::Other {
-                        broke = Some(f);
-                    }
-                    continue;
+                    let mut f = Failure::of(&e);
+                    trace(host, by, &f);
+                    f.site = Some(host.to_owned());
+                    return Err(f.into());
                 }
             };
             // A refusal, or a page that never showed what its site waits for.
@@ -961,209 +902,122 @@ impl<B: Browse> Web<B> {
             if found != Ok(true) || verdict.is_err() {
                 dump(&page, via, found == Ok(true), &verdict);
             }
-            match &verdict {
-                Ok(()) => trace_loaded(host, via),
-                Err(e) => trace(host, via, &Failure::from(e)),
-            }
-            match verdict {
+            let e = match verdict {
                 Ok(()) => {
-                    if isolated && catalog && backend == Backend::User && via == Via::Dedicated {
-                        let theirs = failed.iter().find(|(v, _)| *v == Via::User);
-                        let why = match (unreachable.is_some(), theirs) {
-                            (true, _) => {
-                                Some("couldn't be reached over DevTools for a private tab".into())
-                            }
-                            (false, Some((_, why))) => Some(format!(
-                                "was reached, but the private tab there failed or was turned \
-                                 away: {why}"
-                            )),
-                            // Never tried: `--devtools dedicated`, the user's own choice.
-                            (false, None) => None,
-                        };
-                        if let Some(why) = why {
-                            note(format!(
-                                "{host} loaded in ssoxy's own browser, without the user's \
-                                 session: the user's browser, which {host} prefers, {why}"
-                            ));
-                        }
-                    }
-                    // Only where ssoxy picks the browser, and only where it had a choice.
-                    if self.mode == Mode::Auto && backend == Backend::Auto {
-                        self.memory.note(host, via);
-                    }
+                    trace_loaded(host, by);
                     return Ok((got, page));
                 }
-                Err(e) => {
-                    // A sign-in wall in ssoxy's profile: once, the user's session from their own
-                    // browser, then ssoxy's profile again.
-                    let wall = matches!(e, Refusal::SignIn { .. } | Refusal::Denied { .. });
-                    if via == Via::Dedicated && wall && !isolated && self.seed(url).await {
-                        plan.push_front(Via::Dedicated);
-                    }
-                    // A rate limit is the site's answer to any browser: the next would only add
-                    // to it.
-                    if !switches(&e) {
-                        plan.clear();
-                    }
-                    if via == Via::Dedicated && !isolated && e.page().is_some() {
-                        needs_user = Some(e.clone());
-                    }
-                    self.tell_user(url, &e);
-                    let text = Failure::from(&e).message;
-                    let text = match waited {
-                        Some(why) => format!("{text} {why}"),
-                        None => text,
-                    };
-                    // The same browser again, now with the user's session: one entry for both.
-                    match failed.last_mut() {
-                        Some((v, first)) if *v == via && *first == text => {
-                            *first += " The same happened also with the user's session from \
-                                       their browser."
-                        }
-                        Some((v, first)) if *v == via => {
-                            *first = format!(
-                                "{first} Then, also with the user's session from their \
-                                 browser: {text}"
-                            )
-                        }
-                        _ => failed.push((via, text)),
-                    }
-                    refused = Some(e);
-                }
+                Err(e) => e,
+            };
+            trace(host, by, &Failure::from(&e));
+            // A sign-in wall in ssoxy's browser: the user's session, read from their browser
+            // on each call that meets one, for one more load.
+            let wall = matches!(e, Refusal::SignIn { .. } | Refusal::Denied { .. });
+            if seeds && wall && !seeded && self.seed(url).await {
+                seeded = true;
+                continue;
             }
+            self.tell_user(url, &e);
+            let walled = match seeds && wall {
+                true => Walled::Seeded(seeded),
+                false => Walled::No,
+            };
+            return Err(self.refused(e, host, isolated, catalog, walled, waited).await);
         }
-        let text = match failed.as_slice() {
-            [(_, one)] => one.clone(),
-            all => all
-                .iter()
-                .map(|(via, why)| match via {
-                    Via::Dedicated => format!("In ssoxy's own profile: {why}"),
-                    Via::User => format!("In the user's browser: {why}"),
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-        };
-        // What to do about it, said once: the last refusal's.
-        let broken = refused.is_none() && broke.is_some();
-        let mut f = match &refused {
-            Some(e) => Failure::from(e),
-            None if let Some(f) = broke => f,
-            // Only the user's browser could load it: what they can change is the answer.
-            None if let Some(why) = &unreachable
-                && failed.iter().all(|(via, _)| *via == Via::User) =>
-            {
-                Failure::new(
-                    Code::BrowserUnreachable,
-                    format!(
-                        "{host} turns automated browsers away: it needs the user's own browser."
-                    ),
-                )
-                .agent("Ask the user (see `user`), or use another source.")
-                .user(format!("ssoxy can't reach your own browser: {why}"))
-            }
-            None => Failure::new(Code::Other, ""),
-        };
-        if f.code != Code::BrowserUnreachable || broken {
-            f.message = text;
+    }
+
+    /// The error for the refusal `e` at `host`: what happened, and what the agent and the user
+    /// can do about it. `waited`: why the user didn't answer it in their browser, when asked.
+    async fn refused(
+        &self,
+        e: Refusal,
+        host: &str,
+        isolated: bool,
+        catalog: bool,
+        walled: Walled,
+        waited: Option<String>,
+    ) -> anyhow::Error {
+        let mut f = Failure::from(&e);
+        if let Some(why) = waited {
+            f.message = format!("{} {why}", f.message);
         }
         f.site = Some(host.to_owned());
-        // Where else the page might load.
-        let tried_user = failed.iter().any(|(via, _)| *via == Via::User);
-        if (!tried_user || isolated) && refused.as_ref().is_some_and(switches) {
-            match (self.mode, self.browser.unreachable(isolated).await) {
-                (Mode::Dedicated, _) => {
-                    f.message += &format!(
-                        " ssoxy-webtools runs with `--devtools dedicated`, so it does not try \
-                         the user's own browser, where {host} may answer."
-                    );
-                }
-                _ if isolated && catalog => {
-                    f.message += &format!(
-                        " This {host} page loads without the user's session on purpose: it is a \
-                         redirect or a page outside the site's own search, which could forward \
-                         the session anywhere."
-                    );
-                    // Their session wouldn't reach it: nothing for them to do.
-                    if f.user.take().is_some() {
-                        f.agent = Some("Use another source.".into());
-                    }
-                }
-                // Only where the user's session could change the answer: a sign-in or consent
-                // page, a 401, or a bot check, which a browser with its session usually passes.
-                // A bare 403 from an API host stays one with their session.
-                _ if isolated => {
-                    f.message += &format!(
-                        " {host} is not a site in ssoxy's catalog, so it loads in a private \
-                         browser context, without the user's session."
-                    );
-                    let session_helps = matches!(
-                        refused,
-                        Some(
-                            Refusal::SignIn { .. }
-                                | Refusal::Consent { .. }
-                                | Refusal::Challenge { .. }
-                                | Refusal::Denied { status: 401, .. }
-                        )
-                    );
-                    if session_helps
-                        && let Some(answer) = self.ask_allow(host, refused.as_ref()).await
-                    {
-                        f.message += &answer?;
-                        f.user = None;
-                        f.agent = Some("Use another source.".into());
-                        return Err(f.into());
-                    }
-                    f.user = session_helps.then(|| {
-                        format!(
-                            "should ssoxy load {host} with your browser session? If so, add it \
-                             to `webtools.allow` in ssoxy's config file."
-                        )
-                    });
-                    if session_helps {
-                        f.agent = Some(
-                            "Ask the user (see `user`); don't change ssoxy's config yourself. \
-                             Or use another source."
-                                .into(),
-                        );
-                    }
-                }
-                (_, Some(why)) => {
-                    let instead =
-                        format!("ssoxy can load {host} in your own browser instead: {why}");
-                    f.user = Some(match f.user.take() {
-                        Some(first) => format!("{first} Or: {instead}"),
-                        None => instead,
-                    });
-                }
-                _ => {}
-            }
+        if walled == Walled::Seeded(true) {
+            f.message += " The same happened also with the user's session from their browser.";
         }
-        if let Some(e) = needs_user {
-            let code = match &e {
-                Refusal::SignIn { .. } => "sign_in",
-                Refusal::Consent { .. } => "consent",
-                _ => "captcha",
-            };
-            let needs = NeedsUser {
-                site: host.to_owned(),
-                url: url.clone(),
-                what: e.what(),
-                code,
-            };
-            // From the command line, nothing holds ssoxy's profile but `login` itself.
-            if NEEDS_USER.try_with(|n| n.borrow_mut().push(needs)).is_err() {
-                let login = format!(
-                    "run `ssoxy-webtools login {}` to answer {} in ssoxy's own profile.",
-                    url.origin().ascii_serialization(),
-                    e.what()
-                );
-                f.user = Some(match f.user.take() {
-                    Some(u) => format!("{u} Or {login}"),
-                    None => login,
-                });
-            }
+        if walled != Walled::No && matches!(e, Refusal::SignIn { .. }) {
+            // Their browser's session is what ssoxy copies: the next call reads it again.
+            let sign_in = self.cookies.as_ref().map(|c| c.sign_in());
+            let browser = (sign_in.as_ref().map(|s| s.browser.clone()))
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| "your browser".into());
+            let after = (sign_in.and_then(|s| s.after)).map_or(String::new(), |a| format!(" {a}"));
+            f.user = Some(format!(
+                "sign in to {host} in {browser}, then ask again: ssoxy copies your session from \
+                 there on the next try.{after}"
+            ));
+            return f.into();
         }
-        Err(f.into())
+        if walled != Walled::No || !isolated || !switches(&e) {
+            return f.into();
+        }
+        if catalog {
+            f.message += &format!(
+                " This {host} page loads without the user's session on purpose: it is a \
+                 redirect or a page outside the site's own search, which could forward the \
+                 session anywhere."
+            );
+            // Their session wouldn't reach it: nothing for them to do.
+            if f.user.take().is_some() {
+                f.agent = Some("Use another source.".into());
+            }
+            return f.into();
+        }
+        f.message += &match self.browser.via() {
+            Via::Own => format!(
+                " {host} is not a site in ssoxy's catalog, so it loads in a private browser \
+                 context, without the user's session."
+            ),
+            Via::User => format!(
+                " {host} is not a site in ssoxy's catalog, so it loads with a plain request, \
+                 without the user's browser or session."
+            ),
+        };
+        // Only where the user's session could change the answer: a sign-in or consent page, a
+        // 401, or a bot check, which a browser with its session usually passes. A bare 403 from
+        // an API host stays one with their session.
+        let session_helps = matches!(
+            e,
+            Refusal::SignIn { .. }
+                | Refusal::Consent { .. }
+                | Refusal::Challenge { .. }
+                | Refusal::Denied { status: 401, .. }
+        );
+        if session_helps && let Some(answer) = self.ask_allow(host, Some(&e)).await {
+            return match answer {
+                Ok(text) => {
+                    f.message += &text;
+                    f.user = None;
+                    f.agent = Some("Use another source.".into());
+                    f.into()
+                }
+                Err(granted) => granted,
+            };
+        }
+        f.user = session_helps.then(|| {
+            format!(
+                "should ssoxy load {host} with your browser session? If so, add it to \
+                 `webtools.allow` in ssoxy's config file."
+            )
+        });
+        if session_helps {
+            f.agent = Some(
+                "Ask the user (see `user`); don't change ssoxy's config yourself. Or use another \
+                 source."
+                    .into(),
+            );
+        }
+        f.into()
     }
 
     /// Asks the user, through the MCP host, whether `host` may load with their session, when a
@@ -1352,40 +1206,18 @@ impl<B: Browse> Web<B> {
         }
     }
 
-    /// Copies the user's cookies for `url` into ssoxy's profile, from their running browser
-    /// through the cookie method they set up, once per site and run. Whether it copied any.
+    /// Copies the user's cookies for `url` into ssoxy's browser, as the config's method reads
+    /// them from their browser. Whether it copied any.
     async fn seed(&self, url: &Url) -> bool {
         let Some(source) = self.cookies.clone() else {
             return false;
         };
         let host = url.host_str().unwrap_or_default().to_owned();
-        if !lock(&self.seeded).insert(host.clone()) {
-            return false;
-        }
         let target = url.clone();
         let Ok(Ok(found)) = tokio::task::spawn_blocking(move || source.load(&target)).await else {
             return false;
         };
         !found.cookies.is_empty() && self.browser.seed(&host, found.cookies).await.is_ok()
-    }
-
-    /// The browsers to try for `host`, in order, for a load that may carry the user's session or
-    /// not: only the catalog's hosts and those the config allows do (ADR 0017's threat model).
-    async fn plan(&self, host: &str, backend: Backend, session: bool) -> Vec<Via> {
-        let user = session && self.browser.unreachable(false).await.is_none();
-        match (self.mode, backend) {
-            (Mode::Dedicated, _) | (Mode::Auto, Backend::Dedicated) => vec![Via::Dedicated],
-            // A site that turns automated browsers away, without the session: the user's browser
-            // in a private context, over DevTools when it reaches it, else ssoxy's.
-            (Mode::Auto, Backend::User) if !session => vec![Via::User, Via::Dedicated],
-            (Mode::Auto, _) if !session => vec![Via::Dedicated],
-            (Mode::Running, _) | (Mode::Auto, Backend::User) => vec![Via::User],
-            (Mode::Auto, Backend::Auto) if !user => vec![Via::Dedicated],
-            (Mode::Auto, Backend::Auto) if self.memory.get(host) == Some(Via::User) => {
-                vec![Via::User, Via::Dedicated]
-            }
-            (Mode::Auto, Backend::Auto) => vec![Via::Dedicated, Via::User],
-        }
     }
 
     /// The page at `url` as Markdown, `max_length` characters from `start_index`. Its URL and
@@ -1938,21 +1770,27 @@ pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// One line on stderr for each browser a page tried, and how it went: MCP 2026-07-28 deprecates
 /// log messages for stderr, which MCP hosts keep in the server's log (ADR 0020). A failure gives
 /// its code and message, on one line of at most 300 characters: page text can't add lines.
-fn trace(host: &str, via: Via, failed: &Failure) {
+fn trace(host: &str, by: &str, failed: &Failure) {
     let code = serde_json::to_value(failed.code).unwrap_or_default();
     let what = format!("{}: {}", code.as_str().unwrap_or("other"), failed.message);
-    trace_line(host, via, &crate::page::line(&what, 300));
+    trace_line(host, by, &crate::page::line(&what, 300));
 }
 
-fn trace_loaded(host: &str, via: Via) {
-    trace_line(host, via, "loaded");
+fn trace_loaded(host: &str, by: &str) {
+    trace_line(host, by, "loaded");
 }
 
-fn trace_line(host: &str, via: Via, what: &str) {
-    let by = match via {
-        Via::Dedicated => "ssoxy's own profile",
-        Via::User => "the user's browser",
-    };
+/// How a page loads in `via`, as [`trace`] says it: `isolated`, without the user's session.
+fn by(via: Via, isolated: bool) -> &'static str {
+    match (via, isolated) {
+        (Via::Own, false) => "ssoxy's own browser",
+        (Via::Own, true) => "a private context of ssoxy's own browser",
+        (Via::User, false) => "the user's browser",
+        (Via::User, true) => "a plain request",
+    }
+}
+
+fn trace_line(host: &str, by: &str, what: &str) {
     let line = crate::printable(&format!("ssoxy-webtools: {host} in {by}: {what}"));
     #[cfg(test)]
     TRACED.with(|t| t.borrow_mut().push(line.clone()));
@@ -2724,18 +2562,18 @@ pub(crate) mod tests {
         pages: HashMap<&'static str, Page>,
         /// What the user's browser shows, where it differs.
         theirs: HashMap<&'static str, Page>,
+        /// The browser the config picked.
+        via: Via,
         /// Why the user's browser cannot be reached; reachable when `None`.
         unreachable: Option<String>,
-        /// Why it can't open a private tab, as with the extension and no DevTools.
-        private_unreachable: Option<String>,
         /// The user's browser fails to load anything.
         broken: bool,
         /// The user's browser fails with this, as when neither the extension nor DevTools can
         /// read the page.
         fails_with: Option<Failure>,
-        /// What ssoxy's profile shows once the user's cookies are in it.
+        /// What ssoxy's browser shows once the user's cookies are in it.
         seeded: HashMap<&'static str, Page>,
-        /// How many cookies were copied into ssoxy's profile.
+        /// How many cookies were copied into ssoxy's browser.
         cookies: Mutex<usize>,
         /// What a held tab shows each time it is read again; the last stays.
         answers: HashMap<&'static str, Vec<Page>>,
@@ -2747,24 +2585,22 @@ pub(crate) mod tests {
         next: AtomicU64,
         fronted: Mutex<Vec<u64>>,
         released: Mutex<Vec<u64>>,
-        notice: Mutex<Option<String>>,
         loads: Mutex<Vec<(String, Via)>>,
         /// The hosts loaded in a private browser context.
         isolated: Mutex<Vec<String>>,
         /// How many times a held tab's whole page was read while the user answered.
         snapshots: Mutex<usize>,
-        /// What ssoxy's profile shows once the user signed in through its window.
-        signed: HashMap<&'static str, Page>,
-        /// The pages ssoxy's sign-in window opened at, and whether the user got through.
-        windows: Mutex<Vec<String>>,
-        signed_in: Mutex<bool>,
-        /// Held by a test, a window stays open until it lets go.
+        /// Held while a stalled load runs.
         gate: Arc<tokio::sync::Mutex<()>>,
         /// Every load holds `gate` and never ends.
         stall: bool,
     }
 
     impl Browse for Fake {
+        fn via(&self) -> Via {
+            self.via
+        }
+
         async fn open(&self, url: &Url, load: Load) -> Result<Page> {
             // Another call runs meanwhile, as it would while a real page loads.
             tokio::task::yield_now().await;
@@ -2773,21 +2609,22 @@ pub(crate) mod tests {
                 std::future::pending::<()>().await;
             }
             let host = url.host_str().unwrap_or_default();
-            lock(&self.loads).push((host.to_owned(), load.via));
+            lock(&self.loads).push((host.to_owned(), self.via));
             if load.isolated {
                 lock(&self.isolated).push(host.to_owned());
             }
-            if self.broken && load.via == Via::User {
+            // The user's browser: never a plain request.
+            let theirs = self.via == Via::User && !load.isolated;
+            if self.broken && theirs {
                 bail!("the user's browser crashed");
             }
-            if let Some(f) = self.fails_with.clone().filter(|_| load.via == Via::User) {
+            if let Some(f) = self.fails_with.clone().filter(|_| theirs) {
                 return Err(f.into());
             }
-            let theirs = match load.via {
-                Via::User => self.theirs.get(host),
-                Via::Dedicated if *lock(&self.signed_in) => self.signed.get(host),
-                Via::Dedicated if *lock(&self.cookies) > 0 => self.seeded.get(host),
-                Via::Dedicated => None,
+            let theirs = match self.via {
+                Via::User if theirs => self.theirs.get(host),
+                Via::Own if *lock(&self.cookies) > 0 => self.seeded.get(host),
+                _ => None,
             };
             let mut page = theirs
                 .or(self.pages.get(url.as_str()))
@@ -2797,9 +2634,9 @@ pub(crate) mod tests {
             if page.url.as_str() == "about:blank" {
                 page.url = url.clone();
             }
-            // As the real browser: never a private tab.
+            // As the real browser: never a plain request.
             if load.hold
-                && load.via == Via::User
+                && self.via == Via::User
                 && !load.isolated
                 && self.answers.contains_key(host)
             {
@@ -2812,14 +2649,8 @@ pub(crate) mod tests {
             Ok(page)
         }
 
-        async fn unreachable(&self, private: bool) -> Option<String> {
-            match private {
-                true => self
-                    .unreachable
-                    .clone()
-                    .or(self.private_unreachable.clone()),
-                false => self.unreachable.clone(),
-            }
+        async fn unreachable(&self) -> Option<String> {
+            self.unreachable.clone().filter(|_| self.via == Via::User)
         }
 
         async fn seed(&self, _host: &str, cookies: Vec<ssoxy_core::cookie::Cookie>) -> Result<()> {
@@ -2872,26 +2703,9 @@ pub(crate) mod tests {
             lock(&self.held).remove(&tab);
             lock(&self.released).push(tab);
         }
-
-        fn notice(&self) -> Option<String> {
-            lock(&self.notice).take()
-        }
-
-        /// The user signs in when the window has a page for it.
-        async fn sign_in(&self, url: &Url, _marks: Arc<Marks>) -> Result<SignedIn> {
-            lock(&self.windows).push(url.to_string());
-            let _open = self.gate.lock().await;
-            let done = self.signed.contains_key(url.host_str().unwrap_or_default());
-            *lock(&self.signed_in) |= done;
-            Ok(if done {
-                SignedIn::Done
-            } else {
-                SignedIn::Closed
-            })
-        }
     }
 
-    /// The user's session, as the extension method would read it from their browser.
+    /// The user's session, as the cookies method would read it from their browser.
     struct Session;
 
     impl CookieSource for Session {
@@ -2948,25 +2762,20 @@ pub(crate) mod tests {
         )
     }
 
-    const OFF: &str = "Chrome is not accepting DevTools connections: remote debugging is off";
+    const OFF: &str = "the ssoxy extension is not connected in Chrome";
 
-    fn web_with(mode: Mode, fake: Fake) -> Web<Fake> {
-        Web::new(
-            Arc::new(fake),
-            mode,
-            Sites::built_in().unwrap(),
-            Memory::default(),
-            &[],
-        )
+    fn web_with(via: Via, fake: Fake) -> Web<Fake> {
+        let fake = Fake { via, ..fake };
+        Web::new(Arc::new(fake), Sites::built_in().unwrap(), &[])
     }
 
-    /// ssoxy's profile only, as with `--devtools dedicated`.
+    /// ssoxy's own browser.
     pub(crate) fn web(pages: Vec<(&'static str, Page)>) -> Web<Fake> {
         let fake = Fake {
             pages: pages.into_iter().collect(),
             ..Fake::default()
         };
-        web_with(Mode::Dedicated, fake)
+        web_with(Via::Own, fake)
     }
 
     fn loads(w: &Web<Fake>) -> Vec<(String, Via)> {
@@ -2985,7 +2794,7 @@ pub(crate) mod tests {
             answers: [("www.google.com", vec![sorry()])].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Running, fake);
+        let w = web_with(Via::User, fake);
         let s = w.search("rust html to markdown", None, 1).await.unwrap();
         assert_eq!(s.engine, "bing");
         assert!(s.results[0].url.starts_with("https://docs.rs/"));
@@ -3029,33 +2838,8 @@ pub(crate) mod tests {
         assert_eq!((ml.store.as_str(), ml.found), ("mercadolivre", 0));
         let error = ml.error.as_ref().unwrap().to_string();
         assert!(error.contains("sign-in page"), "{error}");
-        assert!(error.contains("--devtools dedicated"), "{error}");
+        assert!(error.contains("then ask again"), "{error}");
         assert!(w.shop("x", &["nope".into()], Sort::Price, 5).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn a_site_that_turns_ssoxy_away_moves_to_the_users_browser() {
-        let fake = Fake {
-            pages: [("lista.mercadolivre.com.br", signin())].into(),
-            theirs: [(
-                "lista.mercadolivre.com.br",
-                fixture("mercadolivre.html", "about:blank"),
-            )]
-            .into(),
-            ..Fake::default()
-        };
-        let w = web_with(Mode::Auto, fake);
-        let ml = ["mercadolivre".to_owned()];
-        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
-        assert_eq!(got.products.len(), 4);
-        let host = "lista.mercadolivre.com.br".to_owned();
-        assert_eq!(
-            loads(&w),
-            [(host.clone(), Via::Dedicated), (host.clone(), Via::User)]
-        );
-        // Remembered: straight to the user's browser.
-        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
-        assert_eq!(loads(&w)[2], (host, Via::User));
     }
 
     #[tokio::test]
@@ -3093,92 +2877,64 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn each_browser_a_page_tried_says_how_it_went_on_stderr() {
+    async fn each_page_says_how_it_went_on_stderr() {
         let host = "lista.mercadolivre.com.br";
         let fake = Fake {
             pages: [(host, signin())].into(),
-            theirs: [(host, fixture("mercadolivre.html", "about:blank"))].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake);
+        let w = web_with(Via::Own, fake);
         TRACED.with(|t| t.borrow_mut().clear());
         let ml = ["mercadolivre".to_owned()];
         w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
         let traced = TRACED.with(|t| t.take());
-        assert_eq!(traced.len(), 2, "{traced:?}");
+        assert_eq!(traced.len(), 1, "{traced:?}");
         // The code and what happened, without what to tell the agent or the user.
-        let refused = format!("ssoxy-webtools: {host} in ssoxy's own profile: sign_in: ");
+        let refused = format!("ssoxy-webtools: {host} in ssoxy's own browser: sign_in: ");
         assert!(traced[0].starts_with(&refused), "{traced:?}");
         assert!(!traced[0].contains("Ask the user"), "{traced:?}");
-        assert_eq!(
-            traced[1],
-            format!("ssoxy-webtools: {host} in the user's browser: loaded")
-        );
-        // A browser that fails to open the page, then ssoxy's profile.
+        // The user's browser fails to open the page: nothing else is tried.
         let fake = Fake {
             pages: [(host, fixture("mercadolivre.html", "about:blank"))].into(),
             broken: true,
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake);
-        w.memory.note(host, Via::User);
-        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let w = web_with(Via::User, fake);
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        assert!(got.products.is_empty());
         let traced = TRACED.with(|t| t.take());
         assert_eq!(
             traced,
-            [
-                format!(
-                    "ssoxy-webtools: {host} in the user's browser: other: the user's browser crashed"
-                ),
-                format!("ssoxy-webtools: {host} in ssoxy's own profile: loaded"),
-            ]
+            [format!(
+                "ssoxy-webtools: {host} in the user's browser: other: the user's browser crashed"
+            )]
         );
+        assert_eq!(loads(&w), [(host.to_owned(), Via::User)]);
         // Page text can't start a line of its own.
         let forged = Failure::new(
             Code::Other,
             "boom\nssoxy-webtools: evil.example in x: loaded",
         );
-        trace(host, Via::User, &forged);
+        trace(host, by(Via::User, false), &forged);
         let traced = TRACED.with(|t| t.take());
         assert_eq!(traced.len(), 1);
         assert!(!traced[0].contains('\n'), "{traced:?}");
     }
 
     #[tokio::test]
-    async fn the_users_browser_failing_or_refusing_falls_back_to_ssoxys_profile() {
+    async fn a_refusal_in_the_users_browser_is_the_answer() {
         let host = "lista.mercadolivre.com.br";
-        let good = || fixture("mercadolivre.html", "about:blank");
         let ml = ["mercadolivre".to_owned()];
-        // Remembered for the user's browser, which crashes, then refuses.
-        for (broken, theirs) in [(true, None), (false, Some(signin()))] {
-            let fake = Fake {
-                pages: [(host, good())].into(),
-                theirs: theirs.map(|p| (host, p)).into_iter().collect(),
-                broken,
-                ..Fake::default()
-            };
-            let w = web_with(Mode::Auto, fake);
-            w.memory.note(host, Via::User);
-            let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
-            assert_eq!(got.products.len(), 4);
-            let h = host.to_owned();
-            assert_eq!(loads(&w), [(h.clone(), Via::User), (h, Via::Dedicated)]);
-            // ssoxy's profile answered, so it goes first again.
-            assert_eq!(w.memory.get(host), None);
-        }
-    }
-
-    #[tokio::test]
-    async fn only_auto_mode_remembers_the_browser() {
-        let host = "lista.mercadolivre.com.br";
+        // ssoxy's own browser would answer, but the config picked the user's: never tried.
         let fake = Fake {
-            theirs: [(host, fixture("mercadolivre.html", "about:blank"))].into(),
+            pages: [(host, fixture("mercadolivre.html", "about:blank"))].into(),
+            theirs: [(host, signin())].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Running, fake);
-        let ml = ["mercadolivre".to_owned()];
-        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
-        assert_eq!(w.memory.get(host), None);
+        let w = web_with(Via::User, fake);
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        assert_eq!(got.stores[0].error.as_ref().unwrap().code, Code::SignIn);
+        assert_eq!(loads(&w), [(host.to_owned(), Via::User)]);
     }
 
     #[tokio::test]
@@ -3190,35 +2946,20 @@ pub(crate) mod tests {
                 fixture("mercadolivre.html", "about:blank"),
             )]
             .into(),
-            unreachable: Some(OFF.into()),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake).with_cookies(Arc::new(Session));
+        let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
         assert_eq!(got.products.len(), 4);
         assert_eq!(*lock(&w.browser.cookies), 1);
         let host = "lista.mercadolivre.com.br".to_owned();
-        assert_eq!(
-            loads(&w),
-            [(host.clone(), Via::Dedicated), (host, Via::Dedicated)]
-        );
-    }
-
-    /// Mercado Livre behind a sign-in wall in ssoxy's profile, until the user signs in through
-    /// its window.
-    pub(crate) fn walled_web() -> Web<Fake> {
-        web_with(Mode::Dedicated, walled())
-    }
-
-    /// The pages ssoxy's sign-in window opened at.
-    pub(crate) fn windows(w: &Web<Fake>) -> Vec<String> {
-        lock(&w.browser.windows).clone()
+        assert_eq!(loads(&w), [(host.clone(), Via::Own), (host, Via::Own)]);
     }
 
     /// Google with a captcha in the user's browser, until they answer it.
     pub(crate) fn captcha_web() -> Web<Fake> {
-        web_with(Mode::Running, captcha_then_results())
+        web_with(Via::User, captcha_then_results())
     }
 
     /// A browser whose loads never end, each holding [`gate`] while it runs.
@@ -3227,7 +2968,7 @@ pub(crate) mod tests {
             stall: true,
             ..Fake::default()
         };
-        web_with(Mode::Dedicated, fake)
+        web_with(Via::Own, fake)
     }
 
     /// The tabs ssoxy let go of.
@@ -3235,77 +2976,39 @@ pub(crate) mod tests {
         lock(&w.browser.released).clone()
     }
 
-    /// What keeps the fake's sign-in windows open while a test holds it.
+    /// What a stalled load holds while it runs.
     pub(crate) fn gate(w: &Web<Fake>) -> Arc<tokio::sync::Mutex<()>> {
         w.browser.gate.clone()
     }
 
-    fn walled() -> Fake {
-        Fake {
-            pages: [("lista.mercadolivre.com.br", signin())].into(),
-            signed: [(
-                "lista.mercadolivre.com.br",
-                fixture("mercadolivre.html", "about:blank"),
-            )]
-            .into(),
-            ..Fake::default()
-        }
-    }
-
     #[tokio::test]
-    async fn a_sign_in_wall_in_ssoxys_profile_goes_to_the_server_or_to_login() {
+    async fn a_sign_in_wall_in_ssoxys_browser_sends_the_user_to_their_own() {
         let ml = ["mercadolivre".to_owned()];
-        // From the shell, nothing holds the profile: `login` signs it in.
-        let w = web_with(Mode::Dedicated, walled());
+        let walled = || Fake {
+            pages: [("lista.mercadolivre.com.br", signin())].into(),
+            ..Fake::default()
+        };
+        // Signed out in their browser too: ssoxy copies their session again on the next call.
+        let w = web_with(Via::Own, walled()).with_cookies(Arc::new(Session));
         let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
         let e = got.stores[0].error.clone().unwrap();
         assert_eq!(e.code, Code::SignIn);
-        assert!(
-            e.user.as_deref().is_some_and(|u| u.ends_with(
-                "Or run `ssoxy-webtools login https://lista.mercadolivre.com.br` to answer a \
-                 sign-in page in ssoxy's own profile."
-            )),
-            "{e:?}"
-        );
-        // The server holds the profile, so `login` can't open it: the server opens a window.
-        let w = web_with(Mode::Dedicated, walled());
-        let (got, needs) = needing_user(w.shop("ssd", &ml, Sort::Relevance, 5)).await;
-        let e = got.unwrap().stores[0].error.clone().unwrap();
-        assert!(!e.to_string().contains("ssoxy-webtools login"), "{e}");
-        let [needs] = needs.as_slice() else {
-            panic!("{needs:?}")
-        };
         assert_eq!(
-            (needs.site.as_str(), needs.code),
-            ("lista.mercadolivre.com.br", "sign_in")
+            e.user.as_deref(),
+            Some(
+                "sign in to lista.mercadolivre.com.br in your browser, then ask again: ssoxy \
+                 copies your session from there on the next try."
+            )
         );
-        assert_eq!(needs.url.host_str(), Some("lista.mercadolivre.com.br"));
-        // Signed in through the window, the next call gets in.
-        assert_eq!(w.sign_in(needs).await.unwrap(), SignedIn::Done);
-        assert_eq!(*lock(&w.browser.windows), [needs.url.to_string()]);
-        let (got, again) = needing_user(w.shop("ssd", &ml, Sort::Relevance, 5)).await;
-        assert_eq!(got.unwrap().products.len(), 4);
-        assert!(again.is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_wall_in_a_private_context_or_the_users_browser_is_no_window() {
-        // Outside the catalog, the page loads without the session: a window can't help it.
-        let page = Page::from_html("https://intranet.example/login?next=x", "<p>Sign in</p>");
-        let fake = Fake {
-            pages: [("intranet.example", page)].into(),
-            ..Fake::default()
-        };
-        let w = web_with(Mode::Dedicated, fake);
-        let (got, needs) =
-            needing_user(w.fetch("https://intranet.example/", Extract::Auto, 0, 100)).await;
-        assert!(got.is_err());
-        assert!(needs.is_empty(), "{needs:?}");
-        // The user's own browser keeps its tab for them instead.
-        let w = web_with(Mode::Running, captcha_then_results());
-        let (got, needs) = needing_user(w.search("x", Some("google"), 1)).await;
-        assert!(got.is_err());
-        assert!(needs.is_empty(), "{needs:?}");
+        assert_eq!(loads(&w).len(), 2);
+        w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        assert_eq!(*lock(&w.browser.cookies), 2);
+        // Without a source of their cookies, the same advice, and one load.
+        let w = web_with(Via::Own, walled());
+        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
+        let e = got.stores[0].error.clone().unwrap();
+        assert!(e.user.unwrap().starts_with("sign in to lista"));
+        assert_eq!(loads(&w).len(), 1);
     }
 
     /// An MCP host's user who answers whether a host may load with their session.
@@ -3362,7 +3065,7 @@ pub(crate) mod tests {
             })
         };
         // Once: this call loads with the session, in the user's browser; the next asks again.
-        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        let w = Arc::new(web_with(Via::User, fake()).saving_allow(save.clone()));
         let once = user(Allow::Once);
         assert!(
             fetch(&w, &once)
@@ -3383,18 +3086,18 @@ pub(crate) mod tests {
         assert!(lock(&saved).is_empty());
         assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
         // (A page read lately comes from memory: a new run asks again.)
-        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        let w = Arc::new(web_with(Via::User, fake()).saving_allow(save.clone()));
         fetch(&w, &once).await.unwrap();
         assert_eq!(lock(&once.asked).len(), 2);
         // Always: written into the config, and no question again in this run.
         let always = user(Allow::Always);
-        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        let w = Arc::new(web_with(Via::User, fake()).saving_allow(save.clone()));
         fetch(&w, &always).await.unwrap();
         assert_eq!(*lock(&saved), ["intranet.example"]);
         assert!(w.session.lock().unwrap().allows("intranet.example"));
         // No: the hint says so, nothing is saved, and the user isn't asked again.
         let no = user(Allow::No);
-        let w = Arc::new(web_with(Mode::Auto, fake()).saving_allow(save.clone()));
+        let w = Arc::new(web_with(Via::User, fake()).saving_allow(save.clone()));
         let e = format!("{:#}", fetch(&w, &no).await.err().unwrap());
         assert!(
             e.contains("The user chose not to let intranet.example"),
@@ -3417,7 +3120,7 @@ pub(crate) mod tests {
                 theirs: [(host, Page::from_html("about:blank", html))].into(),
                 ..Fake::default()
             };
-            let w = web_with(Mode::Running, fake);
+            let w = web_with(Via::User, fake);
             let got = w.shop("dps", ml, Sort::Relevance, 5).await.unwrap();
             got.markdown()
         };
@@ -3444,7 +3147,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_cancelled_load_leaves_nothing_behind() {
-        let w = web_with(Mode::Auto, Fake::default());
+        let w = web_with(Via::Own, Fake::default());
         let load = || {
             let key = ("https://a.test/".to_owned(), Reader::Page(Extract::Auto));
             let never = Box::pin(std::future::pending::<Result<Rendered>>());
@@ -3467,7 +3170,7 @@ pub(crate) mod tests {
                 theirs: [("www.amazon.com.br", Page::from_html("about:blank", html))].into(),
                 ..Fake::default()
             };
-            let w = web_with(Mode::Running, fake);
+            let w = web_with(Via::User, fake);
             let got = w.shop("ssd", amazon, Sort::Relevance, 5).await.unwrap();
             got.markdown()
         };
@@ -3577,10 +3280,9 @@ pub(crate) mod tests {
         refused.status = 403;
         let fake = Fake {
             pages: [("lista.mercadolivre.com.br", refused)].into(),
-            unreachable: Some(OFF.into()),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake).with_cookies(Arc::new(Session));
+        let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
         assert_eq!(loads(&w).len(), 2);
@@ -3604,7 +3306,7 @@ pub(crate) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_captcha_in_the_users_browser_waits_for_them_in_that_tab() {
-        let w = web_with(Mode::Running, captcha_then_results()).showing_challenges(true);
+        let w = web_with(Via::User, captcha_then_results()).showing_challenges(true);
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
         // The same tab, to the front, read again without a new load, then closed.
@@ -3616,7 +3318,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_mcp_host_asks_the_user_first() {
         for yes in [true, false] {
-            let w = web_with(Mode::Running, captcha_then_results());
+            let w = web_with(Via::User, captcha_then_results());
             let user = Arc::new(User {
                 yes,
                 asked: Mutex::default(),
@@ -3662,7 +3364,7 @@ pub(crate) mod tests {
             answers: [(host, answers)].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).showing_challenges(true);
         let heard: Arc<Mutex<Vec<String>>> = Arc::default();
         let into = heard.clone();
         let progress: Progress = Arc::new(move |what: &str| lock(&into).push(what.to_owned()));
@@ -3711,7 +3413,7 @@ pub(crate) mod tests {
             answers: [(host, vec![Page::from_html(url, post)])].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).showing_challenges(true);
         let start = tokio::time::Instant::now();
         let got = w.fetch(url, Extract::Auto, 0, 5000).await.unwrap();
         assert!(got.content.contains("baking bread"), "{}", got.content);
@@ -3770,7 +3472,7 @@ pub(crate) mod tests {
             pages: [("produto.mercadolivre.com.br", landed)].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Dedicated, fake);
+        let w = web_with(Via::Own, fake);
         let got = w.fetch(asked, Extract::Auto, 0, 100).await.unwrap();
         let notice = got.notice.unwrap();
         assert!(
@@ -3786,7 +3488,7 @@ pub(crate) mod tests {
             pages: [("www.shop.test", same)].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Dedicated, fake);
+        let w = web_with(Via::Own, fake);
         let got = w.fetch("https://www.shop.test/p", Extract::Auto, 0, 100);
         assert_eq!(got.await.unwrap().notice, None);
         // Shopee's traffic block is a bot check, not a page.
@@ -3798,7 +3500,7 @@ pub(crate) mod tests {
             pages: [("shopee.com.br", blocked)].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Dedicated, fake);
+        let w = web_with(Via::Own, fake);
         let e = w.fetch("https://shopee.com.br/x-i.1.2", Extract::Auto, 0, 100);
         let e = format!("{:#}", e.await.err().unwrap());
         assert!(e.contains("captcha or bot check"), "{e}");
@@ -3818,7 +3520,7 @@ pub(crate) mod tests {
             answers: [("www.google.com", vec![sorry(), mentions])].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).showing_challenges(true);
         let start = tokio::time::Instant::now();
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
@@ -3846,7 +3548,7 @@ pub(crate) mod tests {
             answers: [("www.google.com", vec![sorry(), partial, full])].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).showing_challenges(true);
         let start = tokio::time::Instant::now();
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
@@ -3868,7 +3570,7 @@ pub(crate) mod tests {
                 answers: [("www.google.com", vec![widget(shown)])].into(),
                 ..Fake::default()
             };
-            let w = web_with(Mode::Running, fake).showing_challenges(true);
+            let w = web_with(Via::User, fake).showing_challenges(true);
             let e = w.search("x", Some("google"), 1).await.err().unwrap();
             assert!(format!("{e:#}").contains("within 5 minutes"), "{e:#}");
             // The same look the whole wait: one read, and none of a page outside the scope.
@@ -3880,7 +3582,7 @@ pub(crate) mod tests {
     async fn a_note_stays_with_its_call() {
         // One call notes, then waits (as `search_site` loads a second page) while another
         // answers.
-        let w = web_with(Mode::Dedicated, Fake::default());
+        let w = web_with(Via::Own, Fake::default());
         let (noted, answered) = tokio::sync::oneshot::channel();
         let first = w.in_call(async {
             note("mine".into());
@@ -3900,22 +3602,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_failed_calls_notes_end_its_error() {
-        let mut gone = Page::from_html("https://example.org/landing", "<main><p>Gone.</p></main>");
-        gone.status = 404;
-        let fake = Fake {
-            pages: [("www.google.com", gone)].into(),
-            broken: true,
-            ..Fake::default()
-        };
-        let w = web_with(Mode::Auto, fake);
-        let goto = "https://www.google.com/goto?url=CAESWAHEIkXX";
-        let e = w.fetch(goto, Extract::Auto, 0, 100).await.err().unwrap();
-        let e = format!("{e:#}");
-        assert!(e.contains("does not exist (HTTP 404)"), "{e}");
-        assert!(
-            e.contains("Note: www.google.com loaded in ssoxy's own browser"),
-            "{e}"
-        );
+        let w = web_with(Via::Own, Fake::default());
+        let failed = w.in_call(async {
+            note("A note.".into());
+            Err::<(), _>(anyhow::anyhow!("It failed."))
+        });
+        let e = failed.await.err().unwrap();
+        assert_eq!(format!("{e:#}"), "It failed. Note: A note.");
     }
 
     #[tokio::test]
@@ -3929,7 +3622,7 @@ pub(crate) mod tests {
             pages: [("example.org", failed)].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Dedicated, fake);
+        let w = web_with(Via::Own, fake);
         let got = w
             .fetch("https://example.org/manual.pdf", Extract::Auto, 0, 100)
             .await;
@@ -3989,7 +3682,7 @@ pub(crate) mod tests {
             fails_with: Some(f),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake);
+        let w = web_with(Via::User, fake);
         let e = w.search("ssd", Some("duckduckgo"), 1).await.err().unwrap();
         let f = Failure::of(&e);
         assert_eq!(f.code, Code::BrowserUnreachable, "{f}");
@@ -4080,7 +3773,7 @@ pub(crate) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_question_counts_in_the_five_minutes() {
-        let w = web_with(Mode::Running, captcha_then_results());
+        let w = web_with(Via::User, captcha_then_results());
         let start = tokio::time::Instant::now();
         let ask: Arc<dyn Ask> = Arc::new(Away);
         let ticks: Arc<Mutex<Vec<(Duration, String)>>> = Arc::default();
@@ -4109,7 +3802,7 @@ pub(crate) mod tests {
             closed: true,
             ..captcha_then_results()
         };
-        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).showing_challenges(true);
         let e = format!(
             "{:#}",
             w.search("x", Some("google"), 1).await.err().unwrap()
@@ -4122,7 +3815,7 @@ pub(crate) mod tests {
     async fn a_look_that_fails_while_the_user_answers_is_tried_again() {
         let fake = captcha_then_results();
         *lock(&fake.peek_errors) = 3;
-        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).showing_challenges(true);
         let got = w.search("x", Some("google"), 1).await.unwrap();
         assert_eq!(got.results.len(), 10);
         assert_eq!(*lock(&w.browser.released), [1]);
@@ -4130,7 +3823,7 @@ pub(crate) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn nothing_comes_to_the_front_unasked() {
-        let w = web_with(Mode::Running, captcha_then_results());
+        let w = web_with(Via::User, captcha_then_results());
         let e = w.search("x", Some("google"), 1).await.err().unwrap();
         assert!(format!("{e:#}").contains("captcha"), "{e:#}");
         assert!(lock(&w.browser.fronted).is_empty());
@@ -4140,7 +3833,7 @@ pub(crate) mod tests {
             pages: [("www.bing.com", fixture("bing.html", "about:blank"))].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).showing_challenges(true);
         w.search("x", Some("bing"), 1).await.unwrap();
         assert!(lock(&w.browser.released).is_empty());
     }
@@ -4153,7 +3846,7 @@ pub(crate) mod tests {
             answers: [("www.google.com", vec![sorry()])].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Running, fake).showing_challenges(true);
+        let w = web_with(Via::User, fake).showing_challenges(true);
         let e = w.search("x", Some("google"), 1).await.err().unwrap();
         let e = Failure::of(&e);
         assert!(
@@ -4171,7 +3864,7 @@ pub(crate) mod tests {
         );
         assert_eq!(*lock(&w.browser.released), [1]);
         // When the tool call is cancelled: the tab closes too.
-        let w = web_with(Mode::Running, captcha_then_results()).showing_challenges(true);
+        let w = web_with(Via::User, captcha_then_results()).showing_challenges(true);
         let cancelled =
             tokio::time::timeout(Duration::from_secs(3), w.search("x", Some("google"), 1)).await;
         assert!(cancelled.is_err());
@@ -4180,7 +3873,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn sites_that_need_the_users_browser_get_it() {
-        let fake = Fake {
+        let fake = || Fake {
             pages: [(
                 "www.google.com",
                 fixture("google-shopping.html", "about:blank"),
@@ -4188,7 +3881,7 @@ pub(crate) mod tests {
             .into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake);
+        let w = web_with(Via::User, fake());
         let gs = ["google_shopping".to_owned()];
         let got = w.shop("air fryer", &gs, Sort::Relevance, 5).await.unwrap();
         assert_eq!(got.products.len(), 5);
@@ -4199,6 +3892,20 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(loads(&w)[1], ("www.google.com".to_owned(), Via::User));
         assert!(lock(&w.browser.isolated).is_empty());
+        // ssoxy's own browser never loads them: left out unless named, and said so.
+        let w = web_with(Via::Own, fake());
+        let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
+        assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
+        assert_eq!(
+            got.skipped,
+            ["google_shopping: it needs the user's browser. ssoxy's config has its own browser load pages."]
+        );
+        let got = w.shop("x", &gs, Sort::Relevance, 5).await.unwrap();
+        let e = got.stores[0].error.clone().unwrap();
+        assert_eq!(e.code, Code::BrowserUnreachable);
+        assert!(e.user.unwrap().contains("set `method` to `extension`"));
+        // The other stores loaded; Google Shopping never did.
+        assert!(loads(&w).iter().all(|(host, _)| host != "www.google.com"));
     }
 
     #[tokio::test]
@@ -4208,8 +3915,8 @@ pub(crate) mod tests {
             unreachable: Some(OFF.into()),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake);
-        // Left out unless named, and said so, and then never loaded in ssoxy's profile.
+        let w = web_with(Via::User, fake);
+        // Left out unless named, and said so.
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
         assert_eq!(
@@ -4226,26 +3933,20 @@ pub(crate) mod tests {
         // The fact in the message, what the user can change in `user`, each once.
         assert_eq!(
             e.message,
-            "www.google.com turns automated browsers away: it needs the user's own browser."
+            "ssoxy can't reach the user's browser to load www.google.com."
         );
-        let user = format!("ssoxy can't reach your own browser: {OFF}");
+        let user = format!("ssoxy can't reach your browser: {OFF}");
         assert_eq!(e.user.as_deref(), Some(user.as_str()));
         assert!(
             e.agent.as_deref().is_some_and(|a| a.contains("`user`")),
             "{e}"
         );
-        // A refusal in ssoxy's profile says how to use the user's browser instead.
+        // Any other site the same, and nothing loads anywhere else.
         let ml = ["mercadolivre".to_owned()];
         let got = w.shop("x", &ml, Sort::Relevance, 5).await.unwrap();
-        assert!(got.failed() && got.products.is_empty());
         let e = got.stores[0].error.clone().unwrap();
-        assert_eq!(e.code, Code::SignIn);
-        assert!(e.message.contains("sign-in page"), "{e}");
-        let user = e.user.unwrap();
-        // The site's own advice, and the other browser.
-        assert!(user.contains("ssoxy-webtools login"), "{user}");
-        assert!(user.contains("in your own browser instead"), "{user}");
-        assert!(loads(&w).iter().all(|(_, via)| *via == Via::Dedicated));
+        assert_eq!(e.code, Code::BrowserUnreachable);
+        assert!(loads(&w).is_empty());
     }
 
     #[tokio::test]
@@ -4256,7 +3957,7 @@ pub(crate) mod tests {
             seeded: [("intranet.example", page())].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake()).with_cookies(Arc::new(Session));
+        let w = web_with(Via::Own, fake()).with_cookies(Arc::new(Session));
         let e = w
             .fetch("https://intranet.example/", Extract::Auto, 0, 100)
             .await
@@ -4264,26 +3965,29 @@ pub(crate) mod tests {
             .unwrap();
         let e = format!("{e:#}");
         assert!(e.contains("Ask the user"), "{e}");
-        assert_eq!(loads(&w), [("intranet.example".to_owned(), Via::Dedicated)]);
+        assert_eq!(loads(&w), [("intranet.example".to_owned(), Via::Own)]);
         // In a private browser context, so cookies copied for another site can't reach it.
         assert_eq!(*lock(&w.browser.isolated), ["intranet.example"]);
         assert_eq!(*lock(&w.browser.cookies), 0);
         // Allowed in the config, it may.
         let w = Web::new(
-            Arc::new(fake()),
-            Mode::Auto,
+            Arc::new(Fake {
+                via: Via::Own,
+                ..fake()
+            }),
             Sites::built_in().unwrap(),
-            Memory::default(),
             &["*.example".to_owned()],
-        );
+        )
+        .with_cookies(Arc::new(Session));
         w.fetch("https://intranet.example/", Extract::Auto, 0, 100)
             .await
             .err()
             .unwrap();
-        assert_eq!(loads(&w)[1], ("intranet.example".to_owned(), Via::User));
+        assert_eq!(loads(&w).len(), 2);
+        assert_eq!(*lock(&w.browser.cookies), 1);
         assert!(lock(&w.browser.isolated).is_empty());
-        // In `running` mode, the user's browser, in a private context: never held for them.
-        let w = web_with(Mode::Running, fake()).showing_challenges(true);
+        // Under the extension, a plain request, never the user's browser: never held for them.
+        let w = web_with(Via::User, fake()).showing_challenges(true);
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
         assert!(format!("{:#}", e.await.err().unwrap()).contains("`webtools.allow`"));
         assert_eq!(loads(&w), [("intranet.example".to_owned(), Via::User)]);
@@ -4306,13 +4010,12 @@ pub(crate) mod tests {
                     pages: [(host, page(target))].into(),
                     ..Fake::default()
                 };
-                let w = web_with(Mode::Auto, fake);
+                let w = web_with(Via::Own, fake);
                 w.fetch(url, Extract::Auto, 0, 100).await.unwrap();
                 seen.push((loads(&w), lock(&w.browser.isolated).clone()));
             }
+            // Not as Google's page, which only the user's browser loads.
             assert_eq!(seen[0], seen[1], "{target}");
-            // Not Google's browser: ssoxy's own, with no Allow dialog in the user's.
-            assert_eq!(seen[1].0, [(host.to_owned(), Via::Dedicated)], "{target}");
         }
     }
 
@@ -4327,7 +4030,7 @@ pub(crate) mod tests {
             .into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake);
+        let w = web_with(Via::User, fake);
         // Bing's target is in the link: straight there, as any page outside the catalog.
         let bing = "https://www.bing.com/ck/a?!&&p=x&u=a1aHR0cHM6Ly9kb2NzLnJzL21hcmtkb3duLw&ntb=1";
         let got = w.fetch(bing, Extract::Auto, 0, 100).await.unwrap();
@@ -4336,14 +4039,7 @@ pub(crate) mod tests {
         let goto = "https://www.google.com/goto?url=CAESWAHEIkXX";
         w.fetch(goto, Extract::Auto, 0, 100).await.unwrap();
         assert_eq!(*lock(&w.browser.isolated), ["docs.rs", "www.google.com"]);
-        // In the user's browser, which Google wants, in a private context.
-        assert_eq!(
-            loads(&w),
-            [
-                ("docs.rs".to_owned(), Via::Dedicated),
-                ("www.google.com".to_owned(), Via::User)
-            ]
-        );
+
         // Wrapped five deep, still a redirect: never with the session.
         let mut deep = "https://www.google.com/goto?url=CAES".to_owned();
         for _ in 0..5 {
@@ -4360,13 +4056,7 @@ pub(crate) mod tests {
             pages: [("www.t.example", page("about:blank"))].into(),
             ..Fake::default()
         };
-        let t = Web::new(
-            Arc::new(fake),
-            Mode::Auto,
-            Sites::parse(site).unwrap(),
-            Memory::default(),
-            &[],
-        );
+        let t = Web::new(Arc::new(fake), Sites::parse(site).unwrap(), &[]);
         let mut deep = "https://www.t.example/private".to_owned();
         for _ in 0..5 {
             let inner: String = url::form_urlencoded::byte_serialize(deep.as_bytes()).collect();
@@ -4401,68 +4091,13 @@ pub(crate) mod tests {
             .unwrap();
             assert_eq!(*lock(&w.browser.isolated), ["www.google.com"], "{path}");
         }
-        // Without the user's browser: ssoxy's, in a private context, and the answer says so.
-        let fake = Fake {
-            pages: [
-                ("www.google.com", page("https://example.org/landing")),
-                ("docs.rs", page("https://docs.rs/")),
-            ]
-            .into(),
-            broken: true,
-            ..Fake::default()
-        };
-        let w = web_with(Mode::Auto, fake);
-        // The note goes to this call's answer only, not to another call's at the same time.
-        let (got, other) = tokio::join!(
-            w.fetch(goto, Extract::Auto, 0, 100),
-            w.fetch("https://docs.rs/", Extract::Auto, 0, 100)
-        );
-        let notice = got.unwrap().notice.unwrap();
-        assert!(notice.contains("without the user's session"), "{notice}");
-        assert!(
-            notice.contains("was reached, but the private tab there failed"),
-            "{notice}"
-        );
-        assert_eq!(other.unwrap().notice, None);
-        assert_eq!(
-            loads(&w)
-                .into_iter()
-                .filter(|(h, _)| h == "www.google.com")
-                .collect::<Vec<_>>(),
-            [
-                ("www.google.com".to_owned(), Via::User),
-                ("www.google.com".to_owned(), Via::Dedicated)
-            ]
-        );
-        // Unreachable, the note says that instead.
-        let fake = Fake {
-            pages: [("www.google.com", page("https://example.org/landing"))].into(),
-            unreachable: Some("remote debugging is off".into()),
-            ..Fake::default()
-        };
-        let w = web_with(Mode::Auto, fake);
-        let got = w.fetch(goto, Extract::Auto, 0, 100).await.unwrap();
-        let notice = got.notice.unwrap();
-        assert!(
-            notice.contains("couldn't be reached over DevTools"),
-            "{notice}"
-        );
-        // With `--devtools dedicated`, the user's own choice, there is nothing to tell.
-        let fake = Fake {
-            pages: [("www.google.com", page("https://example.org/landing"))].into(),
-            ..Fake::default()
-        };
-        let w = web_with(Mode::Dedicated, fake);
-        let got = w.fetch(goto, Extract::Auto, 0, 100).await.unwrap();
-        assert_eq!(got.notice, None);
-        assert_eq!(loads(&w), [("www.google.com".to_owned(), Via::Dedicated)]);
-        // Turned away in both, the hint says why it loads without the session, not to ask for
+        // Turned away, the hint says why it loads without the session, not to ask for
         // `webtools.allow`.
         let fake = Fake {
             pages: [("www.google.com", sorry())].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake);
+        let w = web_with(Via::Own, fake);
         let e = format!(
             "{:#}",
             w.fetch(goto, Extract::Auto, 0, 100).await.err().unwrap()
@@ -4499,7 +4134,7 @@ pub(crate) mod tests {
                 .is_err()
         );
         // Only the home page loaded.
-        assert_eq!(loads(&w), [("evil.test".to_owned(), Via::Dedicated)]);
+        assert_eq!(loads(&w), [("evil.test".to_owned(), Via::Own)]);
     }
 
     #[tokio::test]
@@ -4530,21 +4165,21 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn dedicated_mode_leaves_out_sites_that_need_the_users_browser() {
+    async fn ssoxys_own_browser_leaves_out_sites_that_need_the_users_browser() {
         let w = web(vec![("www.bing.com", fixture("bing.html", "about:blank"))]);
         let s = w.search("rust html to markdown", None, 1).await.unwrap();
         assert_eq!(s.engine, "bing");
-        let why = "it needs the user's browser. ssoxy-webtools runs with `--devtools dedicated`.";
+        let why = "it needs the user's browser. ssoxy's config has its own browser load pages.";
         assert_eq!(
             s.skipped,
             [format!("google: {why}"), format!("duckduckgo: {why}")]
         );
         let got = w.shop("x", &[], Sort::Relevance, 5).await.unwrap();
         assert!(got.stores.iter().all(|s| s.store != "google_shopping"));
-        // Named, it is tried.
+        // Named, it fails without loading.
         assert!(w.search("x", Some("google"), 1).await.is_err());
-        // Bing, three stores, then Google.
-        assert_eq!(loads(&w).len(), 5);
+        // Bing and three stores, never Google.
+        assert_eq!(loads(&w).len(), 4);
     }
 
     #[tokio::test]
@@ -4598,36 +4233,6 @@ pub(crate) mod tests {
             .unwrap();
         assert!(next.products.is_empty());
         assert_eq!(next.products_total, None);
-    }
-
-    #[tokio::test]
-    async fn a_notice_is_said_once() {
-        let fake = Fake {
-            pages: [(
-                "long.test",
-                Page::from_html("https://long.test/", "<p>x</p>"),
-            )]
-            .into(),
-            notice: Mutex::new(Some("A temporary profile.".into())),
-            ..Fake::default()
-        };
-        let w = web_with(Mode::Dedicated, fake);
-        let first = w.fetch("https://long.test/", Extract::Auto, 0, 10).await;
-        assert!(
-            first
-                .unwrap()
-                .markdown()
-                .ends_with("Note: A temporary profile.")
-        );
-        let again = w.fetch("https://long.test/", Extract::Auto, 0, 10).await;
-        assert_eq!(again.unwrap().notice, None);
-        // A call that fails says it too, at the end of its error, and only once.
-        *lock(&w.browser.notice) = Some("A temporary profile.".into());
-        let failed = w.fetch("https://nope.example/", Extract::Auto, 0, 10).await;
-        let failed = format!("{:#}", failed.err().unwrap());
-        assert!(failed.ends_with("Note: A temporary profile."), "{failed}");
-        let next = w.fetch("https://long.test/", Extract::Auto, 0, 10).await;
-        assert_eq!(next.unwrap().notice, None);
     }
 
     #[tokio::test]
@@ -5287,7 +4892,7 @@ pub(crate) mod tests {
             pages: [("api.example", api)].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake).with_cookies(Arc::new(Session));
+        let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let e = w.fetch("https://api.example/items", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!((f.code, f.status), (Code::HttpStatus, Some(403)));
@@ -5298,7 +4903,7 @@ pub(crate) mod tests {
             pages: [("intranet.example", page)].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake).with_cookies(Arc::new(Session));
+        let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let e = w.fetch("https://intranet.example/", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!(f.code, Code::SignIn);
@@ -5312,7 +4917,7 @@ pub(crate) mod tests {
             pages: [("www.reclameaqui.com.br", page)].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake).with_cookies(Arc::new(Session));
+        let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let e = w.fetch(
             "https://www.reclameaqui.com.br/empresa/x/",
             Extract::Auto,
@@ -5329,56 +4934,6 @@ pub(crate) mod tests {
             "{f:?}"
         );
         assert!(!f.agent.unwrap().contains("engine"));
-    }
-
-    #[tokio::test]
-    async fn a_private_tab_says_why_the_users_browser_cant_open_it() {
-        // DuckDuckGo outside its results pages: a private tab, in the user's browser first.
-        let off = "only DevTools opens a private tab";
-        let fake = || Fake {
-            pages: [(
-                "html.duckduckgo.com",
-                Page::from_html("https://html.duckduckgo.com/about", "<p>anomaly.js</p>"),
-            )]
-            .into(),
-            private_unreachable: Some(off.into()),
-            ..Fake::default()
-        };
-        let url = "https://html.duckduckgo.com/about";
-        let w = web_with(Mode::Auto, fake()).with_cookies(Arc::new(Session));
-        let e = w.fetch(url, Extract::Auto, 0, 100).await.err().unwrap();
-        let f = Failure::of(&e);
-        // The captcha in ssoxy's profile is the answer; why the user's browser didn't try is a
-        // fact of the message, and the advice is said once.
-        assert_eq!(f.code, Code::Captcha);
-        let text = f.to_string();
-        assert!(f.message.contains(off), "{text}");
-        assert_eq!(text.matches("Don't retry").count(), 1, "{text}");
-        assert_eq!(
-            loads(&w),
-            [("html.duckduckgo.com".to_owned(), Via::Dedicated)]
-        );
-    }
-
-    #[tokio::test]
-    async fn the_same_advice_is_said_once_for_both_browsers() {
-        // A sign-in page in ssoxy's profile, then in the user's browser.
-        let fake = Fake {
-            pages: [("lista.mercadolivre.com.br", signin())].into(),
-            ..Fake::default()
-        };
-        let w = web_with(Mode::Auto, fake);
-        let ml = ["mercadolivre".to_owned()];
-        let got = w.shop("ssd", &ml, Sort::Relevance, 5).await.unwrap();
-        let e = got.stores[0].error.clone().unwrap();
-        assert_eq!(e.code, Code::SignIn);
-        assert!(e.message.contains("In ssoxy's own profile"), "{e}");
-        assert!(e.message.contains("In the user's browser"), "{e}");
-        assert_eq!(
-            e.to_string().matches("ssoxy-webtools login").count(),
-            1,
-            "{e}"
-        );
     }
 
     #[tokio::test]
@@ -5416,13 +4971,7 @@ pub(crate) mod tests {
             .into(),
             ..Fake::default()
         };
-        let w = Web::new(
-            Arc::new(fake),
-            Mode::Dedicated,
-            sites,
-            Memory::default(),
-            &[],
-        );
+        let w = Web::new(Arc::new(fake), sites, &[]);
         let got = w
             .shop("k", &["s".to_owned()], Sort::Relevance, 100)
             .await
@@ -5456,10 +5005,11 @@ pub(crate) mod tests {
         ))
         .unwrap();
         let fake = Fake {
+            via: Via::User,
             unreachable: Some(OFF.into()),
             ..Fake::default()
         };
-        Web::new(Arc::new(fake), Mode::Auto, sites, Memory::default(), &[])
+        Web::new(Arc::new(fake), sites, &[])
     }
 
     #[tokio::test]
@@ -5492,13 +5042,7 @@ pub(crate) mod tests {
             ..Fake::default()
         };
         let sites = Sites::parse(&catalog).unwrap();
-        Web::new(
-            Arc::new(fake),
-            Mode::Dedicated,
-            sites,
-            Memory::default(),
-            &[],
-        )
+        Web::new(Arc::new(fake), sites, &[])
     }
 
     #[tokio::test]
@@ -5540,7 +5084,7 @@ pub(crate) mod tests {
             pages: [("www.google.com", page)].into(),
             ..Fake::default()
         };
-        let w = web_with(Mode::Auto, fake).with_cookies(Arc::new(Session));
+        let w = web_with(Via::Own, fake).with_cookies(Arc::new(Session));
         let e = w.fetch("https://www.google.com/preferences", Extract::Auto, 0, 100);
         let f = Failure::of(&e.await.err().unwrap());
         assert_eq!(f.code, Code::SignIn, "{f}");

@@ -18,7 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 ssoxy-core = { path = "../core" }
-# Shares the clipboard sentinel and the screen method's helpers that find, launch and drive the browser.
+# Shares the clipboard sentinel and the screen helpers that find, launch and drive the browser.
 ssoxy-ui = { path = "../ui" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
@@ -27,7 +27,7 @@ url = "2.5.9"
 [dev-dependencies]
 ssoxy-core = { path = "../core", features = ["schema"] }
 
-# On Windows, the same input and read stack as ssoxy-ui: `enigo` types, `arboard` reads what
+# On Windows, with ssoxy-ui's screen helpers: `enigo` types, `arboard` reads what
 # DevTools copies, `uiautomation` reads DevTools' content and drives its request row and the
 # context-menu items by name, and `windows` finds the browser and DevTools windows.
 [target."cfg(windows)".dependencies]
@@ -50,7 +50,7 @@ arboard = { version = "3.7.0", default-features = false }
 objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXError", "AXValue", "libc"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFNumber", "CFArray", "CFURL", "CFCGTypes"] }
 
-# Linux, on Wayland: ssoxy-ui's portal keyboard and AT-SPI reader drive the browser and DevTools, so
-# this crate adds nothing of its own beyond a handle to the runtime and its timer.
+# Linux, on Wayland: ssoxy-ui's portal keyboard and AT-SPI reader drive the browser and DevTools,
+# so this crate adds nothing of its own beyond a handle to the runtime and its timer.
 [target.'cfg(target_os = "linux")'.dependencies]
 tokio = { version = "1.54.1", features = ["rt", "time"] }
