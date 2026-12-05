@@ -24,9 +24,9 @@ jobs:
       - run: bash --version | head -1; sysctl -n hw.ncpu
       - name: Build the test
         run: |
-          mise exec -- cargo test --locked -p ssoxy-cookies --test e2e --no-run 2>&1 | tee build.log
-          sed -n 's/.*Executable .*(\(.*\))/\1/p' build.log | tail -1 > bin.txt
-          cat bin.txt
+          mise exec -- cargo test --locked -p ssoxy-cookies --test e2e --no-run --message-format=json | jq -r 'select(.profile.test == true and .target.name == "e2e") | .executable' > bin.txt
+          cat bin.txt; ls -la "$(cat bin.txt)"
+          "$(cat bin.txt)" --list | grep bg_and_fg
       - name: Loop the test
         shell: bash
         env:
