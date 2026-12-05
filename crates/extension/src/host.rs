@@ -55,7 +55,13 @@ fn already_served(browser: Option<HostBrowser>) -> String {
 /// Entry point when the browser starts `ssoxy chrome-extension://<id>/`. Stdout carries
 /// the protocol, so diagnostics go to stderr, which the browser writes to its own log.
 pub fn main() -> ! {
-    let result = ssoxy_core::run::runtime().and_then(|rt| rt.block_on(serve()));
+    let result = ssoxy_core::run::runtime().and_then(|rt| {
+        let r = rt.block_on(serve());
+        // Not a plain drop, which would wait for the stdin reader, blocked in a read until the
+        // browser closes stdin: a host that can't serve would never exit.
+        rt.shutdown_background();
+        r
+    });
     if let Err(e) = &result {
         ssoxy_core::eprintln!("ssoxy native host: {e:#}");
     }
