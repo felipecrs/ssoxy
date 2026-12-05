@@ -120,8 +120,8 @@ To let more hosts use your session, list them in ssoxy's config file:
 
 `"*"` lets every host load with your session and turns the private context off: any page an
 agent opens could then read what you see signed in. An agent can't change the list. When a host
-outside it sends ssoxy to a sign-in or consent page and your MCP host can ask you questions (form
-elicitation), ssoxy asks you whether that host may load with your session: **Allow once** (this
+outside it sends ssoxy to a sign-in page, a consent page or a captcha and your MCP host can ask
+you questions (form elicitation), ssoxy asks you whether that host may load with your session: **Allow once** (this
 tool call), **Always allow** (ssoxy adds it to `allow` in your config file, keeping its comments
 and layout, and uses it at once) or **No** (not asked again until ssoxy-webtools restarts). Only
 your answer in the host counts, never anything the agent passes. Other hosts tell the agent to ask
@@ -158,15 +158,18 @@ shows you that profile in a window at the page, for you to answer it
 - An MCP host that opens links for servers (URL elicitation, MCP 2025-11-25) shows you a link to a
   page that ssoxy serves on `127.0.0.1`. Opening it opens the window. Once you're through, the
   host hears so and can run the tool call again.
-- Any other host: ssoxy opens the window at once, with a desktop notification, and the agent hears
-  that a window is open on your desktop.
+- A host that can ask you questions (form elicitation) asks first: "Open it in a window so you can
+  sign in to <site>?". The window opens only if you say yes. If you say no, ssoxy doesn't ask about
+  that site for 10 minutes.
+- A host that can't ask: no window. The agent gets a link to ssoxy's page for you, which opens the
+  window when you open it.
+
+However many tool calls need the same site at once, you get one question and one window.
 
 The window closes by itself once the site shows its own page again, or when you close it, and in
 10 minutes at the most. Pages for ssoxy's profile wait for it meanwhile, then load without a window
 again, on the same profile; pages in your own browser don't wait. One window shows at a time: a
-second site's opens once you're done with the first, and each message says which comes first. If
-you close a window that opened by itself without getting through, ssoxy opens none for that site
-for 10 minutes.
+second site's opens once you're done with the first, and each message says which comes first.
 
 Without an MCP server running, sign ssoxy's profile in by hand:
 

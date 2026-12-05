@@ -5,10 +5,12 @@
 //!
 //! An MCP host that opens URLs (URL-mode elicitation, MCP 2025-11-25) gets `-32042` pointing at a
 //! page on 127.0.0.1 that only this server answers. Opening it shows the window; once the window
-//! ends, the server sends `notifications/elicitation/complete` and the host can retry. Other hosts
-//! get the window at once, with a desktop notification, and an error that says it is open.
+//! ends, the server sends `notifications/elicitation/complete` and the host can retry. A host with
+//! form elicitation only is asked first, once per site however many calls need it, and the window
+//! opens on a yes. A host that can't ask at all gets the page's link in the error, for the user.
+//! No window opens unasked.
 use crate::browser::{Browse, SIGN_IN_WITHIN, SignedIn};
-use crate::tools::{NeedsUser, Web};
+use crate::tools::{Ask, NeedsUser, Web};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::header::{self, HeaderValue};
@@ -26,9 +28,8 @@ use tokio::net::TcpListener;
 
 /// MCP's `URLElicitationRequiredError` (2025-11-25, client/elicitation).
 pub const URL_ELICITATION_REQUIRED: i32 = -32042;
-/// After the user closed a window that ssoxy opened unasked without getting through, how long it
-/// opens none for that site again.
-const CLOSED_FOR: Duration = Duration::from_secs(600);
+/// After the user said no to a window at a site, how long ssoxy doesn't ask again there.
+const DECLINED_FOR: Duration = Duration::from_secs(600);
 
 /// The server's sign-in windows and the page that opens them.
 pub struct Desk<B: Browse + 'static> {
@@ -42,18 +43,23 @@ pub struct Desk<B: Browse + 'static> {
     open: Mutex<Vec<(String, Vec<Done>)>>,
     /// Told when a window ends, so the next one takes its turn.
     turns: tokio::sync::Notify,
-    /// When the user last closed a window ssoxy opened unasked without getting through, by site.
-    closed: Mutex<HashMap<String, Instant>>,
+    /// The question about a window at each site while it is asked: calls that need the same site
+    /// meanwhile wait for its answer instead of asking again. The answer is where the window
+    /// went, or `None` for a no.
+    asking: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Option<Window>>>>>,
+    /// When the user last said no to a window, by site.
+    declined: Mutex<HashMap<String, Instant>>,
 }
 
 /// The host to tell, and the elicitation it was given: completed when a window ends.
 type Done = (Peer<RoleServer>, String);
 
-/// An elicitation the host was given.
+/// A page the user may open.
 struct Asked {
-    id: String,
     needs: NeedsUser,
-    peer: Peer<RoleServer>,
+    /// The elicitation that gave it, to complete when the window ends; `None` for a link given
+    /// to the user in an error.
+    done: Option<Done>,
     /// When its page expires: with the window it would open.
     until: Instant,
     /// Whether its page was opened: it opens one window, once.
@@ -61,6 +67,7 @@ struct Asked {
 }
 
 /// What became of a request for a window.
+#[derive(Clone)]
 enum Window {
     /// It opens now.
     Opened,
@@ -79,14 +86,16 @@ impl<B: Browse + 'static> Desk<B> {
             asked: Default::default(),
             open: Default::default(),
             turns: Default::default(),
-            closed: Default::default(),
+            asking: Default::default(),
+            declined: Default::default(),
         })
     }
 
     /// The `-32042` error that asks the host to have the user open ssoxy's page for `needs`.
     pub async fn ask(self: &Arc<Self>, needs: NeedsUser, peer: Peer<RoleServer>) -> ErrorData {
-        let at = match self.listen().await {
-            Ok(at) => at,
+        let id = random_secret();
+        let url = match self.page_for(needs.clone(), Some((peer, id.clone()))).await {
+            Ok(url) => url,
             Err(e) => {
                 return ErrorData::internal_error(
                     format!("ssoxy could not start its sign-in page: {e:#}"),
@@ -94,8 +103,6 @@ impl<B: Browse + 'static> Desk<B> {
                 );
             }
         };
-        let (secret, id) = (random_secret(), random_secret());
-        let url = format!("http://{at}/sign-in/{secret}");
         let message = format!(
             "{} showed {} to ssoxy's browser. Open this page to have ssoxy show its browser in a \
              window at {}, where you can {}. Your agent goes on once {} lets ssoxy in.",
@@ -105,7 +112,7 @@ impl<B: Browse + 'static> Desk<B> {
             verb(&needs),
             needs.site
         );
-        let error = ErrorData::new(
+        ErrorData::new(
             ErrorCode(URL_ELICITATION_REQUIRED),
             format!("{} needs the user: {}", needs.site, needs.what),
             Some(json!({
@@ -116,103 +123,145 @@ impl<B: Browse + 'static> Desk<B> {
                     "message": message,
                 }]
             })),
-        );
+        )
+    }
+
+    /// A new one-time address of ssoxy's page that opens the window for `needs`; `done` is the
+    /// elicitation its end completes.
+    async fn page_for(
+        self: &Arc<Self>,
+        needs: NeedsUser,
+        done: Option<Done>,
+    ) -> std::io::Result<String> {
+        let at = self.listen().await?;
+        let secret = random_secret();
+        let url = format!("http://{at}/sign-in/{secret}");
         let mut asked = lock(&self.asked);
         asked.retain(|_, a| a.until > Instant::now());
+        let until = Instant::now() + SIGN_IN_WITHIN;
         asked.insert(
             secret,
             Asked {
-                id,
                 needs,
-                peer,
-                until: Instant::now() + SIGN_IN_WITHIN,
+                done,
+                until,
                 used: false,
             },
         );
-        error
+        Ok(url)
     }
 
-    /// For a host that can't open ssoxy's page: the window at once, with a desktop notification.
+    /// For a host that can't open ssoxy's page: asks the user through `ask` whether to open the
+    /// window, and opens it on a yes; with no way to ask, the link to ssoxy's page, for the user.
     /// What the agent should do, and what to ask the user, if anything.
-    pub fn open_now(self: &Arc<Self>, needs: NeedsUser) -> (String, Option<String>) {
-        let since = lock(&self.closed)
+    pub async fn offer(
+        self: &Arc<Self>,
+        needs: NeedsUser,
+        ask: Option<&dyn Ask>,
+    ) -> (String, Option<String>) {
+        let cell = {
+            let mut asking = lock(&self.asking);
+            // Under `asking`: a question's answer lands in `open` or `declined` before it leaves.
+            if let Some(no) = self.declined(&needs) {
+                return (no, None);
+            }
+            if let Some(window) = ahead(&lock(&self.open), &needs.site) {
+                return told(&needs, &window);
+            }
+            ask.map(|_| asking.entry(needs.site.clone()).or_default().clone())
+        };
+        let (Some(ask), Some(cell)) = (ask, cell) else {
+            return self.link(needs).await;
+        };
+        let text = format!(
+            "{} showed {} to ssoxy's browser, which runs without a window. Open it in a window so \
+             you can {}? It closes by itself once you're through.",
+            needs.site,
+            needs.what,
+            verb_at(&needs)
+        );
+        let window = cell
+            .get_or_init(|| async {
+                match ask.ask(&text).await {
+                    true => Some(self.window(needs.clone(), None)),
+                    false => {
+                        lock(&self.declined).insert(needs.site.clone(), Instant::now());
+                        None
+                    }
+                }
+            })
+            .await
+            .clone();
+        {
+            let mut asking = lock(&self.asking);
+            if asking
+                .get(&needs.site)
+                .is_some_and(|c| Arc::ptr_eq(c, &cell))
+            {
+                asking.remove(&needs.site);
+            }
+        }
+        match window {
+            Some(window) => told(&needs, &window),
+            None => (self.declined(&needs).unwrap_or_default(), None),
+        }
+    }
+
+    /// What the agent hears while the user's no to a window at `needs`' site holds.
+    fn declined(&self, needs: &NeedsUser) -> Option<String> {
+        let since = lock(&self.declined)
             .get(&needs.site)
             .map(Instant::elapsed)
-            .filter(|t| *t < CLOSED_FOR);
-        if let Some(since) = since {
-            let agent = format!(
-                "The user closed ssoxy's window at {} without getting through, so ssoxy opens \
-                 none there for {} more minute(s). Use another source, or ask the user to {} in \
-                 their own browser.",
-                needs.site,
-                (CLOSED_FOR - since).as_secs().div_ceil(60),
-                verb_at(&needs)
-            );
-            return (agent, None);
-        }
-        let (site, verb, within) = (&needs.site, verb(&needs), SIGN_IN_WITHIN.as_secs() / 60);
-        let ends = format!(
-            "It closes by itself once {site} lets ssoxy in, or when they close it (at most \
-             {within} minutes); then call this tool again."
-        );
-        let (agent, user, told) = match self.window(needs.clone(), None) {
-            Window::After(first) => (
+            .filter(|t| *t < DECLINED_FOR)?;
+        Some(format!(
+            "The user chose not to open a window of ssoxy's browser at {}, so ssoxy doesn't ask \
+             again for {} more minute(s). Use another source, or ask the user to {} in their own \
+             browser.",
+            needs.site,
+            (DECLINED_FOR - since).as_secs().div_ceil(60),
+            verb_at(needs)
+        ))
+    }
+
+    /// For a host that can't ask the user: a link to ssoxy's page in `user`, which opens the
+    /// window.
+    async fn link(self: &Arc<Self>, needs: NeedsUser) -> (String, Option<String>) {
+        let (site, verb) = (needs.site.clone(), verb(&needs));
+        let what = needs.what;
+        match self.page_for(needs, None).await {
+            Ok(url) => (
                 format!(
-                    "ssoxy's browser shows one window at a time, and the one at {first} is \
-                     open: once the user is done there, one opens at {site}. Ask them to {verb} \
-                     there (see `user`). {ends}"
-                ),
-                format!(
-                    "{verb} at {site} in a window of ssoxy's browser on your desktop. It opens \
-                     once you are done with the one at {first}, and closes by itself once you're \
-                     through."
+                    "{site} showed {what} to ssoxy's browser, and this MCP host can't ask the \
+                     user. Give them the link in `user`, and call this tool again once they say \
+                     they're through. Don't open it yourself: it opens a window on their desktop."
                 ),
                 Some(format!(
-                    "{site} showed {} to ssoxy's browser: {verb} there in a window ssoxy opens \
-                     once you are done with the one at {first}.",
-                    needs.what
+                    "open {url} to have ssoxy show its browser in a window at {site}, where you \
+                     can {verb}. The link works once, within {} minutes. Then tell your agent.",
+                    SIGN_IN_WITHIN.as_secs() / 60
                 )),
             ),
-            got => (
+            Err(e) => (
                 format!(
-                    "A window of ssoxy's browser is open on the user's desktop at {site}: ask them \
-                     to {verb} there (see `user`). {ends}"
+                    "{site} showed {what} to ssoxy's browser, and ssoxy could not start its \
+                     sign-in page: {e:#}. Use another source."
                 ),
-                format!(
-                    "{verb} at {site} in the window of ssoxy's browser that just opened on your \
-                     desktop. It closes by itself once you're through."
-                ),
-                matches!(got, Window::Opened).then(|| {
-                    format!(
-                        "{site} showed {} to ssoxy's browser: {} in the window ssoxy opened. It \
-                         closes by itself once you're through.",
-                        needs.what,
-                        capital(verb)
-                    )
-                }),
+                None,
             ),
-        };
-        if let Some(told) = told {
-            ssoxy_core::notify::tell("needs you", &told);
         }
-        (agent, Some(user))
     }
 
     /// Opens the window for `needs`, unless one for its site is open or waiting already; `done`
     /// is the elicitation its end completes.
     fn window(self: &Arc<Self>, needs: NeedsUser, done: Option<Done>) -> Window {
-        // Opened from the host's page, not unasked.
-        let asked = done.is_some();
         let first = {
             let mut open = lock(&self.open);
-            let first = open.first().map(|(site, _)| site.clone());
-            if let Some((_, waiting)) = open.iter_mut().find(|(site, _)| *site == needs.site) {
-                waiting.extend(done);
-                return match first {
-                    Some(first) if first != needs.site => Window::After(first),
-                    _ => Window::Joined,
-                };
+            if let Some(window) = ahead(&open, &needs.site) {
+                let at = open.iter_mut().find(|(site, _)| *site == needs.site);
+                at.expect("the site is in line").1.extend(done);
+                return window;
             }
+            let first = open.first().map(|(site, _)| site.clone());
             open.push((needs.site.clone(), done.into_iter().collect()));
             first
         };
@@ -251,9 +300,6 @@ impl<B: Browse + 'static> Desk<B> {
                 Ok(SignedIn::TimedOut) => "nobody got through in time".into(),
                 Err(e) => format!("it failed: {e:#}"),
             };
-            if !asked && !matches!(got, Ok(SignedIn::Done)) {
-                lock(&desk.closed).insert(needs.site.clone(), Instant::now());
-            }
             ssoxy_core::eprintln!("ssoxy: the sign-in window at {} ended: {how}.", needs.site);
         });
         match first {
@@ -328,10 +374,10 @@ impl<B: Browse + 'static> Desk<B> {
                 &format!("ssoxy already opened its window at {site} for this page."),
             );
         }
-        let (needs, done) = (a.needs.clone(), (a.peer.clone(), a.id.clone()));
+        let (needs, done) = (a.needs.clone(), a.done.clone());
         drop(asked);
         let verb = verb(&needs);
-        let opened = match self.window(needs, Some(done)) {
+        let opened = match self.window(needs, done) {
             Window::After(first) => format!(
                 "ssoxy shows its browser in one window at a time, and the one at {} is open: \
                  once you are done there, it opens one at {site}, where you can {verb}.",
@@ -395,6 +441,50 @@ async fn serve<B: Browse + 'static>(
     }
 }
 
+/// Where `site`'s window is in `open`, the line of windows, if it is there.
+fn ahead(open: &[(String, Vec<Done>)], site: &str) -> Option<Window> {
+    open.iter()
+        .any(|(s, _)| s == site)
+        .then(|| match open.first() {
+            Some((first, _)) if first != site => Window::After(first.clone()),
+            _ => Window::Joined,
+        })
+}
+
+/// What the agent should do about `needs` with its site's window `window`, and what to ask the
+/// user.
+fn told(needs: &NeedsUser, window: &Window) -> (String, Option<String>) {
+    let (site, verb, within) = (&needs.site, verb(needs), SIGN_IN_WITHIN.as_secs() / 60);
+    let ends = format!(
+        "It closes by itself once {site} lets ssoxy in, or when they close it (at most {within} \
+         minutes); then call this tool again."
+    );
+    let (agent, user) = match window {
+        Window::After(first) => (
+            format!(
+                "ssoxy's browser shows one window at a time, and the one at {first} is open: once \
+                 the user is done there, one opens at {site}. Ask them to {verb} there (see \
+                 `user`). {ends}"
+            ),
+            format!(
+                "{verb} at {site} in a window of ssoxy's browser on your desktop. It opens once \
+                 you are done with the one at {first}, and closes by itself once you're through."
+            ),
+        ),
+        _ => (
+            format!(
+                "A window of ssoxy's browser is open on the user's desktop at {site}: ask them to \
+                 {verb} there (see `user`). {ends}"
+            ),
+            format!(
+                "{verb} at {site} in the window of ssoxy's browser on your desktop. It closes by \
+                 itself once you're through."
+            ),
+        ),
+    };
+    (agent, Some(user))
+}
+
 /// A page saying `text` (HTML-escaped already), which loads nothing and can't be framed.
 fn page(status: StatusCode, text: &str) -> Response<Full<Bytes>> {
     let body = format!(
@@ -433,13 +523,6 @@ fn verb_at(needs: &NeedsUser) -> String {
     }
 }
 
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map(|f| f.to_uppercase().chain(c).collect())
-        .unwrap_or_default()
-}
-
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -465,40 +548,78 @@ mod tests {
         }
     }
 
+    /// A user who answers every question `yes` or no, after a moment.
+    #[derive(Default)]
+    struct Says {
+        yes: bool,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Ask for Says {
+        fn ask<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+            Box::pin(async {
+                self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                self.yes
+            })
+        }
+    }
+
+    impl Says {
+        fn asked(&self) -> usize {
+            self.asked.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
     #[tokio::test]
-    async fn a_window_the_user_closed_stays_closed_for_ten_minutes() {
+    async fn a_no_holds_for_ten_minutes() {
         let desk = Desk::new(Arc::new(walled_web()));
-        let (agent, user) = desk.open_now(needs("shop.test"));
-        assert!(
-            agent.starts_with("A window of ssoxy's browser is open"),
-            "{agent}"
-        );
-        assert!(user.is_some());
-        // The fake's window ends at once, closed: the site isn't signed in there.
-        for _ in 0..100 {
-            if !lock(&desk.closed).is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        let no = Says::default();
+        for _ in 0..2 {
+            let (agent, user) = desk.offer(needs("shop.test"), Some(&no)).await;
+            assert_eq!(
+                agent,
+                "The user chose not to open a window of ssoxy's browser at shop.test, so ssoxy \
+                 doesn't ask again for 10 more minute(s). Use another source, or ask the user to \
+                 sign in to shop.test in their own browser."
+            );
+            assert_eq!(user, None);
         }
-        let (agent, user) = desk.open_now(needs("shop.test"));
-        assert_eq!(
-            agent,
-            "The user closed ssoxy's window at shop.test without getting through, so ssoxy \
-             opens none there for 10 more minute(s). Use another source, or ask the user to sign \
-             in to shop.test in their own browser."
-        );
-        assert_eq!(user, None);
+        assert_eq!(no.asked(), 1);
+        // Another site is asked about.
+        desk.offer(needs("other.test"), Some(&no)).await;
+        assert_eq!(no.asked(), 2);
+        assert!(windows(&desk.web).is_empty());
+    }
+
+    #[tokio::test]
+    async fn parallel_calls_for_a_site_ask_once_and_open_one_window() {
+        let desk = Desk::new(Arc::new(walled_web()));
+        let gate = crate::tools::tests::gate(&desk.web);
+        let held = gate.lock().await;
+        let yes = Says {
+            yes: true,
+            ..Default::default()
+        };
+        let calls = (0..5).map(|_| desk.offer(needs("shop.test"), Some(&yes)));
+        for (agent, user) in futures_util::future::join_all(calls).await {
+            assert!(
+                agent.starts_with(
+                    "A window of ssoxy's browser is open on the user's desktop at shop.test"
+                ),
+                "{agent}"
+            );
+            assert!(user.is_some_and(|u| u.starts_with("sign in at shop.test")));
+        }
+        // And one more while it is open.
+        desk.offer(needs("shop.test"), Some(&yes)).await;
+        assert_eq!(yes.asked(), 1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(windows(&desk.web).len(), 1);
-        // Another site gets its window.
-        desk.open_now(needs("other.test"));
-        for _ in 0..100 {
-            if windows(&desk.web).len() == 2 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(windows(&desk.web).len(), 2);
+        drop(held);
     }
 
     #[tokio::test]
@@ -506,8 +627,12 @@ mod tests {
         let desk = Desk::new(Arc::new(walled_web()));
         let gate = crate::tools::tests::gate(&desk.web);
         let held = gate.lock().await;
-        desk.open_now(needs("first.test"));
-        let (agent, user) = desk.open_now(needs("second.test"));
+        let yes = Says {
+            yes: true,
+            ..Default::default()
+        };
+        desk.offer(needs("first.test"), Some(&yes)).await;
+        let (agent, user) = desk.offer(needs("second.test"), Some(&yes)).await;
         assert!(
             agent.starts_with(
                 "ssoxy's browser shows one window at a time, and the one at first.test is open"
@@ -517,10 +642,24 @@ mod tests {
         assert!(user.is_some_and(|u| u.contains("once you are done with the one at first.test")));
         // A third names the window that is open, and so does the second, asked again.
         for site in ["third.test", "second.test"] {
-            let (agent, _) = desk.open_now(needs(site));
+            let (agent, _) = desk.offer(needs(site), Some(&yes)).await;
             assert!(agent.contains("the one at first.test is open"), "{agent}");
         }
+        // The second wasn't asked about again while it waits.
+        assert_eq!(yes.asked(), 3);
         drop(held);
+    }
+
+    #[tokio::test]
+    async fn a_host_that_cant_ask_gets_a_link_and_no_window() {
+        let desk = Desk::new(Arc::new(walled_web()));
+        let (agent, user) = desk.offer(needs("shop.test"), None).await;
+        assert!(agent.contains("Don't open it yourself"), "{agent}");
+        let user = user.unwrap();
+        assert!(user.starts_with("open http://127.0.0.1:"), "{user}");
+        assert!(user.contains("/sign-in/"), "{user}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(windows(&desk.web).is_empty());
     }
 
     #[tokio::test]

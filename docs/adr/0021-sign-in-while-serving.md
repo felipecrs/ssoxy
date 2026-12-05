@@ -100,22 +100,33 @@ works there.
   names the site and what it showed. Opening the page opens the window. When the window ends, for
   any reason, the server sends `notifications/elicitation/complete` with that id, so the host can
   retry: the retry's own answer says whether the user got through.
-- **Any other host**, or a proxy that doesn't pass the capability on: the window opens at once,
-  with ssoxy's desktop notification (ADR 0008). The tool's failure keeps its `code` (`sign_in`,
-  `captcha` or `consent`); its `agent` says "A window of ssoxy's browser is open on the user's
-  desktop at <site>: ask them to sign in there … then call this tool again", its `user` says
-  "sign in at <site> in the window of ssoxy's browser that just opened on your desktop", and it
-  drops `retry_after_s`: the window is the way now. A product search where every store failed still
-  answers with each store's failure: the failures at that site get the same `agent` and `user`,
-  and its `notice` says it too. If the user closes such a window without getting through, ssoxy
-  opens none for that site for 10 minutes, and the agent hears how long that lasts and to use
-  another source or have the user sign in in their own browser: an agent that retries in a loop
-  must not keep opening windows the user closed.
+- **A host with form elicitation only**: ssoxy asks first, "<site> showed a sign-in page to
+  ssoxy's browser, which runs without a window. Open it in a window so you can sign in to <site>?",
+  as an empty form the user accepts or declines. On a yes the window opens, and the tool's failure
+  keeps its `code` (`sign_in`, `captcha` or `consent`); its `agent` says "A window of ssoxy's
+  browser is open on the user's desktop at <site>: ask them to sign in there … then call this tool
+  again", its `user` says "sign in at <site> in the window of ssoxy's browser on your desktop", and
+  it drops `retry_after_s`: the window is the way now. A product search where every store failed
+  still answers with each store's failure: the failures at that site get the same `agent` and
+  `user`, and its `notice` says it too. On a no (or a decline, a cancel, a timeout) no window
+  opens, ssoxy doesn't ask about that site for 10 minutes, and the agent hears how long that lasts
+  and to use another source or have the user sign in in their own browser: an agent that retries
+  in a loop must not keep asking.
+- **A host that can't ask at all**, or a proxy that passes neither capability on: no window. The
+  failure's `user` carries a link to ssoxy's page, made for that failure alone ("open
+  http://127.0.0.1:<port>/sign-in/<secret> to have ssoxy show its browser in a window at <site>
+  …"), and its `agent` says to give the user the link and not to open it itself. Opening it opens
+  the window as a URL elicitation's page does, with no host to notify when it ends. `login` is no
+  answer here: the server holds the profile.
+
+No window opens unasked: a test `fetch` opened one on the owner's desktop without warning, and
+parallel or background agents could open more. Calls that need the same site while its question is
+out wait for that one answer; a call for a site whose window is open or waiting joins it without a
+question. So a site gets one question and one window however many calls need it.
 
 The 2026-07-28 shape (`InputRequiredResult`) is not implemented: the rmcp release in use (3.12.1)
 negotiates 2025-11-25 over stdio with today's hosts, and the draft removed the notification this
-design relies on. A host that sends no `initialize`, and so no capabilities, gets the window at
-once.
+design relies on. A host that sends no `initialize`, and so no capabilities, gets the link.
 
 ### The page
 
@@ -129,7 +140,10 @@ by the MCP server process itself. A request opens the window only if all of thes
 - The path holds the elicitation's secret: 256 random bits (core's `random_secret`), compared in
   constant time, and different from its `elicitationId`.
 - The secret is younger than 10 minutes and unused: it opens one window, once. Opening it again
-  shows that the window was opened.
+  shows that the window was opened. A secret comes in a `-32042` elicitation or, for a host that
+  can't ask, in the failure's `user`. The agent reads that one too, and an agent with a shell could
+  open it: it would get the window the user was about to be asked to open, at the site that just
+  needed them. The agent is told not to.
 
 A refused request opens nothing and consumes nothing. Every page is static text: no script, no
 form, `Content-Security-Policy: default-src 'none'`, `frame-ancestors 'none'`, `no-store`,
@@ -143,9 +157,10 @@ the browser itself.
 
 ### `webtools.allow`, from the host
 
-When a host outside the catalog and `webtools.allow` sends ssoxy to a sign-in or consent page (the
-cases where a session could change the answer) and the host has form elicitation, ssoxy asks the
-user: "Let <host> load with your signed-in session? Allow once / Always allow / No".
+When a host outside the catalog and `webtools.allow` sends ssoxy's private context to a sign-in
+page, a consent page or a captcha (the cases where the user's session or browser could change the
+answer; reddit.com shows a private context a reCAPTCHA) and the host has form elicitation, ssoxy
+asks the user: "Let <host> load with your session? Allow once / Always allow / No".
 
 - Allow once: the tool call loads the page again with the session; nothing is written.
 - Always: ssoxy appends the host to `webtools.allow` in the config file through core's CST editor
@@ -171,15 +186,17 @@ without form elicitation the error still tells the agent to ask the user, who ed
   what the spec sets out for "retry after the step".
 - **A button on the page instead of a GET**: it protects against a host that prefetches the URL,
   which the spec forbids, at the cost of a second click.
-- **A form elicitation ("Open a window?") for hosts without URL mode**: one more question before a
-  window the user wants anyway. A host without URL mode gets the window at once, and the cooldown
-  stops one the user closed from coming back.
+- **The window at once, with a desktop notification, for hosts without URL mode** (this ADR's
+  first version): no extra question, but a window the user didn't ask for, while they work in
+  something else, and one per site for every agent that runs in parallel.
+- **`ssoxy-webtools login` advice for hosts that can't ask**: `login` can't open the profile the
+  server holds, so the user would have to stop the server first.
 
 ## Consequences
 
 - The user signs in, passes a check or answers a consent page in ssoxy's profile without leaving
-  their agent: the host's link, or a window that opens by itself, and the retry works on the same
-  server process.
+  their agent: the host's link, their yes to its question, or a link the agent passes on, and the
+  retry works on the same server process.
 - The window's browser is automated (`--remote-debugging-pipe`), like the headless one. A site
   that refuses automated browsers outright refuses the window too.
 - A captcha's clearance cookie may be bound to the user agent, and headless Chrome sends
@@ -199,9 +216,13 @@ in; the three answers to the allow question, and that "No" isn't asked twice; th
 an in-memory stdio as a host with URL elicitation (`-32042`; the page refusing another `Host`, a
 guessed secret and an expired one (410) without opening a window; a host in a browser opening it;
 one window for two visits, and for two elicitations, each of which hears it end; a retry that gets
-in) and as a host without it (a window at once, each store's failure and the notice saying it is
-open). The desk: no second window at a site for 10 minutes after the user closed one, a window at a
-second site saying it waits for the first, and a peer that isn't the user's refused. Loads waiting
+in), as a host with forms only (no window while it asks; on a yes, one window and each store's
+failure and the notice saying it is open; on a no, no window and no second question) and as a host
+that can't ask (a link in `user`, no window until the link is opened, then one). The desk: five
+parallel calls for one site get one question and one window (with the question not shared, the
+test sees five), a no holds for 10 minutes, a window at a second site says it waits for the first,
+and a peer that isn't the user's is refused. A captcha in the private context gets the allow
+question. Loads waiting
 for a window hold no tab, so the user's browser keeps its tabs (that test fails with the old order).
 `login` names a running server only.
 

@@ -260,7 +260,12 @@ async fn run<B: Browse + 'static, T: serde::Serialize>(
     if modes.contains(&ElicitationMode::Url) {
         return Err(desk.ask(needs, cx.peer).await);
     }
-    let (agent, user) = desk.open_now(needs);
+    let host = modes
+        .contains(&ElicitationMode::Form)
+        .then(|| Host(cx.peer.clone()));
+    let (agent, user) = desk
+        .offer(needs, host.as_ref().map(|h| h as &dyn Ask))
+        .await;
     Ok(answer(got, true, Some(Help { site, agent, user })))
 }
 
@@ -811,13 +816,26 @@ mod tests {
 
         /// Searches Mercado Livre, as call `id`, and the answer.
         async fn shop(&mut self, id: u64) -> Value {
+            self.call_shop(id).await;
+            self.hear(|v| v["id"] == id).await
+        }
+
+        /// Searches Mercado Livre, as call `id`, without waiting for the answer.
+        async fn call_shop(&mut self, id: u64) {
             self.say(serde_json::json!({
                 "jsonrpc": "2.0", "id": id, "method": "tools/call",
                 "params": { "name": "search_products",
                             "arguments": { "query": "ssd", "stores": ["mercadolivre"] } }
             }))
             .await;
-            self.hear(|v| v["id"] == id).await
+        }
+
+        /// Answers the server's `request` with the user's `action`.
+        async fn reply(&mut self, request: &Value, action: &str) {
+            self.say(serde_json::json!({
+                "jsonrpc": "2.0", "id": request["id"], "result": { "action": action }
+            }))
+            .await;
         }
     }
 
@@ -926,18 +944,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_host_without_url_elicitation_gets_the_window_at_once() {
+    async fn a_host_with_forms_asks_before_the_window() {
         let server = Server::new(crate::tools::tests::walled_web());
         let web = server.web.clone();
         let mut host = TestHost::start(server, serde_json::json!({ "form": {} })).await;
-        let refused = host.shop(1).await;
+        host.call_shop(1).await;
+        let question = host.hear(|v| v["method"] == "elicitation/create").await;
+        let message = question["params"]["message"].as_str().unwrap();
+        assert!(
+            message
+                .contains("Open it in a window so you can sign in to lista.mercadolivre.com.br?"),
+            "{message}"
+        );
+        // Nothing opens while the user is asked.
+        assert!(crate::tools::tests::windows(&web).is_empty());
+        host.reply(&question, "accept").await;
+        let refused = host.hear(|v| v["id"] == 1).await;
         let result = &refused["result"];
         assert_eq!(result["isError"], true, "{refused}");
         let notice = result["structuredContent"]["notice"].as_str().unwrap();
         assert!(
             notice.starts_with(
                 "A window of ssoxy's browser is open on the user's desktop at \
-                                lista.mercadolivre.com.br"
+                 lista.mercadolivre.com.br"
             ),
             "{notice}"
         );
@@ -960,12 +989,60 @@ mod tests {
             !error.to_string().contains("ssoxy-webtools login"),
             "{error}"
         );
-        for _ in 0..100 {
-            if !crate::tools::tests::windows(&web).is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        assert_eq!(crate::tools::tests::windows(&web).len(), 1);
+        let answer = host.shop(2).await;
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_no_from_a_host_with_forms_opens_nothing() {
+        let server = Server::new(crate::tools::tests::walled_web());
+        let web = server.web.clone();
+        let mut host = TestHost::start(server, serde_json::json!({ "form": {} })).await;
+        host.call_shop(1).await;
+        let question = host.hear(|v| v["method"] == "elicitation/create").await;
+        host.reply(&question, "decline").await;
+        let refused = host.hear(|v| v["id"] == 1).await;
+        let error = &refused["result"]["structuredContent"]["stores"][0]["error"];
+        assert_eq!(error["code"], "sign_in", "{error}");
+        let agent = error["agent"].as_str().unwrap_or_default();
+        assert!(
+            agent.starts_with("The user chose not to open a window"),
+            "{agent}"
+        );
+        assert!(error.get("user").is_none(), "{error}");
+        // The retry isn't asked again.
+        let again = host.shop(2).await;
+        assert_eq!(again["result"]["isError"], true, "{again}");
+        assert!(crate::tools::tests::windows(&web).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_host_that_cant_ask_gets_ssoxys_page_for_the_user() {
+        let server = Server::new(crate::tools::tests::walled_web());
+        let web = server.web.clone();
+        let mut host = TestHost::start(server, Value::Null).await;
+        let refused = host.shop(1).await;
+        let error = &refused["result"]["structuredContent"]["stores"][0]["error"];
+        assert_eq!(error["code"], "sign_in", "{error}");
+        let user = error["user"].as_str().unwrap_or_default();
+        let link = user
+            .strip_prefix("open ")
+            .and_then(|u| u.split_whitespace().next())
+            .unwrap_or_else(|| panic!("{error}"));
+        let page = url::Url::parse(link).unwrap();
+        assert_eq!(page.host_str(), Some("127.0.0.1"));
+        assert!(crate::tools::tests::windows(&web).is_empty());
+        // The user opens it: the window opens, once.
+        let port = page.port().unwrap();
+        let host_header = format!("Host: 127.0.0.1:{port}\r\n");
+        let (status, body) = get(port, page.path(), &host_header).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(
+            body.contains("ssoxy opened that browser in a window"),
+            "{body}"
+        );
+        assert_eq!(get(port, page.path(), &host_header).await.0, 200);
         assert_eq!(crate::tools::tests::windows(&web).len(), 1);
         let answer = host.shop(2).await;
         assert_eq!(answer["result"]["isError"], false, "{answer}");

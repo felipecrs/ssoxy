@@ -1074,7 +1074,8 @@ impl<B: Browse> Web<B> {
                     }
                 }
                 // Only where the user's session could change the answer: a sign-in or consent
-                // page, or a 401. A bare 403 from an API host stays one with their session.
+                // page, a captcha their browser may not get, or a 401. A bare 403 from an API
+                // host stays one with their session.
                 _ if isolated => {
                     f.message += &format!(
                         " {host} is not a site in ssoxy's catalog, so it loads in a private \
@@ -1085,6 +1086,7 @@ impl<B: Browse> Web<B> {
                         Some(
                             Refusal::SignIn { .. }
                                 | Refusal::Consent { .. }
+                                | Refusal::Challenge { .. }
                                 | Refusal::Denied { status: 401, .. }
                         )
                     );
@@ -1150,12 +1152,13 @@ impl<B: Browse> Web<B> {
     }
 
     /// Asks the user, through the MCP host, whether `host` may load with their session, when a
-    /// sign-in or consent page (`refused`) says it might help and they weren't asked yet. `None`
+    /// sign-in, consent or captcha page (`refused`) says it might help and they weren't asked
+    /// yet. `None`
     /// when not asked; else the hint for their answer, or [`Granted`] to load it again.
     async fn ask_allow(&self, host: &str, refused: Option<&Refusal>) -> Option<Result<String>> {
         if !matches!(
             refused,
-            Some(Refusal::SignIn { .. } | Refusal::Consent { .. })
+            Some(Refusal::SignIn { .. } | Refusal::Consent { .. } | Refusal::Challenge { .. })
         ) {
             return None;
         }
@@ -1171,7 +1174,7 @@ impl<B: Browse> Web<B> {
         };
         let text = format!(
             "{host} showed {} to ssoxy, which loads it without your session because it is \
-             not in ssoxy's site catalog. Let {host} load with your signed-in session, in your \
+             not in ssoxy's site catalog. Let {host} load with your session, in your \
              browser or with your cookies copied into ssoxy's browser? {always}Say no unless you \
              trust {host} with your session.",
             refused.map_or("a sign-in page", Refusal::what)
@@ -3335,6 +3338,36 @@ pub(crate) mod tests {
         assert_eq!(lock(&no.asked).len(), 1);
         assert_eq!(*lock(&saved), ["intranet.example"]);
         assert!(!w.session.lock().unwrap().allows("intranet.example"));
+    }
+
+    #[tokio::test]
+    async fn a_captcha_outside_the_catalog_asks_to_use_the_users_session() {
+        // As reddit.com shows a private context: a captcha, where the user's browser gets in.
+        let url = "https://forum.example/r/rust/";
+        let fake = Fake {
+            pages: [(
+                "forum.example",
+                Page::from_html(url, "<main><div class=\"g-recaptcha\"></div></main>"),
+            )]
+            .into(),
+            theirs: [(
+                "forum.example",
+                Page::from_html(url, "<main><p>The forum.</p></main>"),
+            )]
+            .into(),
+            ..Fake::default()
+        };
+        let w = web_with(Mode::Auto, fake);
+        let once = Arc::new(Allower {
+            answer: Allow::Once,
+            asked: Mutex::default(),
+        }) as Arc<dyn Ask>;
+        let got = ASK
+            .scope(once.clone(), w.fetch(url, Extract::Auto, 0, 100))
+            .await
+            .unwrap();
+        assert!(got.content.contains("The forum."), "{}", got.content);
+        assert_eq!(*lock(&w.browser.isolated), ["forum.example"]);
     }
 
     #[tokio::test]
