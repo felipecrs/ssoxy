@@ -133,14 +133,14 @@ impl<B: Acts + 'static> Server<B> {
         RequestState(state): RequestState,
         InputResponses(responses): InputResponses,
         Parameters(a): Parameters<RunActionArgs>,
-    ) -> Result<CallToolResponse, String> {
+    ) -> CallToolResponse {
         // Waits (the browser's Allow dialog, a page the user answers) go out as progress, and
         // none after the answer. Every answer carries the run's notice: a run's own answer
         // has it already, and a no, a timeout or a refusal ends with it.
         // Every error is a `Failure`, cut as any tool's is: a page's words can reach one.
         let call = async {
             let e = match self.running(ctx.clone(), state, responses, a).await {
-                Ok(answer) => return Ok(answer),
+                Ok(answer) => return answer,
                 Err(e) => e,
             };
             let mut failed = Failure::of(&e);
@@ -148,9 +148,8 @@ impl<B: Acts + 'static> Server<B> {
                 let said = failed.message.trim_end_matches('.');
                 failed.message = format!("{said}. Note: {notice}");
             }
-            let failed = json!({ "error": failed });
-            let failed = crate::tools::netted(&failed).unwrap_or(failed);
-            Ok(CallToolResult::structured_error(failed).into())
+            let failed = crate::tools::netted_failure(&failed.into());
+            CallToolResult::structured_error(failed).into()
         };
         super::progressed(&ctx, call).await
     }
