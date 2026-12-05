@@ -94,7 +94,7 @@ const CACHE: Duration = Duration::from_secs(600);
 /// Pages kept in the cache at most.
 const CACHED: usize = 16;
 /// How long ssoxy waits for the user to answer a page in their browser.
-const ANSWER_WITHIN: Duration = Duration::from_secs(300);
+pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(300);
 /// How often it looks at that page meanwhile.
 const POLL: Duration = Duration::from_secs(2);
 /// How often it tells the MCP host it's still waiting, when the host asked to hear.
@@ -2763,12 +2763,18 @@ pub(crate) mod tests {
         signed_in: Mutex<bool>,
         /// Held by a test, a window stays open until it lets go.
         gate: Arc<tokio::sync::Mutex<()>>,
+        /// Every load holds `gate` and never ends.
+        stall: bool,
     }
 
     impl Browse for Fake {
         async fn open(&self, url: &Url, load: Load) -> Result<Page> {
             // Another call runs meanwhile, as it would while a real page loads.
             tokio::task::yield_now().await;
+            if self.stall {
+                let _loading = self.gate.lock().await;
+                std::future::pending::<()>().await;
+            }
             let host = url.host_str().unwrap_or_default();
             lock(&self.loads).push((host.to_owned(), load.via));
             if load.isolated {
@@ -3211,6 +3217,25 @@ pub(crate) mod tests {
     /// The pages ssoxy's sign-in window opened at.
     pub(crate) fn windows(w: &Web<Fake>) -> Vec<String> {
         lock(&w.browser.windows).clone()
+    }
+
+    /// Google with a captcha in the user's browser, until they answer it.
+    pub(crate) fn captcha_web() -> Web<Fake> {
+        web_with(Mode::Running, captcha_then_results())
+    }
+
+    /// A browser whose loads never end, each holding [`gate`] while it runs.
+    pub(crate) fn stalled_web() -> Web<Fake> {
+        let fake = Fake {
+            stall: true,
+            ..Fake::default()
+        };
+        web_with(Mode::Dedicated, fake)
+    }
+
+    /// The tabs ssoxy let go of.
+    pub(crate) fn released(w: &Web<Fake>) -> Vec<u64> {
+        lock(&w.browser.released).clone()
     }
 
     /// What keeps the fake's sign-in windows open while a test holds it.

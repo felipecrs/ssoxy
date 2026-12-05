@@ -232,6 +232,14 @@ Cancelling the tool call closes the tab. From the shell, or with a host that can
 `--show-challenges` does the same without the question. Otherwise nothing comes to the front and
 the tab closes.
 
+A host that takes MCP tasks (the `io.modelcontextprotocol/tasks` extension, such as Claude Code)
+doesn't hold the tool call open meanwhile. When a call starts to wait for you, or for something
+slow such as another call's load of the same page, it answers a task at once and goes on in it:
+the task's status says what it waits for, the question about the page reaches the host through
+the task, and the host polls for the answer. Cancelling the task closes the tab too. A call that
+doesn't wait answers as before, and so does every call from a host without tasks, MCPProxy
+included.
+
 ssoxy loads at most one page per site every 1.5 seconds, four tabs at a time: a person's pace,
 for one person's use. Respect each site's terms; this is not a crawler.
 
