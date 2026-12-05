@@ -341,14 +341,18 @@ fn wait_for_debugging_port(profile: &std::path::Path) -> u16 {
 /// The id of the page whose URL contains `path`, from the remote debugging target list.
 #[cfg(target_os = "macos")]
 fn page_id(port: u16, path: &str) -> String {
-    use std::io::{Read, Write};
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        let mut list = String::new();
-        if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-            let _ = s.write_all(b"GET /json/list HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
-            let _ = s.read_to_string(&mut list);
-        }
+        let out = Command::new("curl")
+            .args(["--silent", "--show-error", "--max-time", "5"])
+            .arg(format!("http://127.0.0.1:{port}/json/list"))
+            .output()
+            .expect("run curl");
+        let list = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
         // Each target is an object with "id" before "url"; take the id of the one on `path`.
         let found = list.split('{').find(|t| t.contains(path)).and_then(|t| {
             let rest = &t[t.find("\"id\": \"")? + 7..];
