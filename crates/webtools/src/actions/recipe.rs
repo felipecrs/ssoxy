@@ -130,8 +130,9 @@ pub struct PageList {
     #[serde(default)]
     pub states: BTreeMap<String, Target>,
     /// Rows whose `id` reads the same are different things, such as two coupons worded alike:
-    /// each after the first gets ` #2`, ` #3` on its id and title, in page order. Without it
-    /// they are one thing shown twice (Luna's "top" and "all" rows), listed once.
+    /// each after the first gets ` #2`, ` #3` on its id and title, in page order, skipping a
+    /// number whose id another row already has; on the title it goes after the title's cut.
+    /// Without it they are one thing shown twice (Luna's "top" and "all" rows), listed once.
     #[serde(default)]
     pub distinct: bool,
 }

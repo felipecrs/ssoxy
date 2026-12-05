@@ -117,10 +117,12 @@ runs or reads its list, and `fetch` loads them in a private context like any oth
   endpoint (JSON pointers, with `when` conditions such as "the price is
   0 and the end date is in the future"). Each item has an id, a title, a URL (left out when it is
   the id), an end date, notes (the site's own words about what acting implies) and a **state**:
-  `open`, or a name the recipe gives (`done`, `no_cashback`) from its `states` mapping. Without a list the action runs once.
-  Rows of a page whose ids read the same are one thing shown twice (Luna's "top" and "all"),
-  listed once, unless the list says they are `distinct`: then each after the first gets ` #2`,
-  ` #3` on its id and title, in page order, and a step finds its row by that number.
+  `open`, or a name the recipe gives (`done`, `no_cashback`) from its `states` mapping. Without
+  a list the action runs once. Rows of a page whose ids read the same are one thing shown twice
+  (Luna's "top" and "all"), listed once, unless the list says they are `distinct`: then each
+  after the first gets ` #2`, ` #3` on its id and title, in page order, skipping a number whose
+  id another row already has, and a step finds its row by that number. The number goes on after
+  the title is cut to its length, so a long title keeps it.
   Whether an item counts is the recipe's call: ssoxy's code has no notion of a price, a claim or
   a library.
 - **`steps`** run once per item, with six kinds: `goto`, `wait` (for a target, or for any of
@@ -405,10 +407,11 @@ in at a sign-in wall as for any read.
     INTERNACIONAL" for products and for electronics), so a coupon is known by its title and
     every subtitle line (what it applies to, its minimum purchase, its limit, with `join`), and
     shown by all of them, so two that differ only in their limit read apart. Cards alike in all
-    of them are still two coupons (`distinct`): the second reads "#2". The page shows about 80 cards, most of them active already; the list keeps
-    50 open coupons, so any past those wait for a later run, within the daily limit like any
-    action. Its aria-labels read "Aplicar cupom 20 reais OFF", so the purchase check takes an
-    amount followed by "OFF" or "de desconto" as a discount, not a price.
+    of them are still two coupons (`distinct`): the second reads "#2". The page shows about 80
+    cards, most of them active already; the list keeps 50 open coupons, so any past those wait
+    for a later run, within the daily limit like any action. Its aria-labels read "Aplicar cupom
+    20 reais OFF", so the purchase check takes an amount followed by "OFF" or "de desconto" as a
+    discount, not a price.
   - **IndieGala**: spin the daily Wheel of Fortune. Its free games need no claim (above), but
     the wheel is free once a day: its one button sends `POST /ajax/fortune-wheel-redeem` with
     nothing in it, and IndieGala picks the prize. The account menu shows whether a spin is due
