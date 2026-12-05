@@ -1,7 +1,7 @@
 //! `list_actions` and `run_action` (ADR 0019). `run_action` never runs on the agent's word: the
 //! user confirms each run in a form from the host (elicitation, or `input_required` on MCP
 //! 2026-07-28), else in ssoxy's own dialog, else the tool refuses and says how to confirm.
-use super::{Host, Server, answer, run};
+use super::{Host, Server, answer, glyph, run};
 use crate::act::Acts;
 use crate::actions::CancellationToken;
 use crate::actions::confirm::{self, Plan};
@@ -87,13 +87,15 @@ impl<B: Acts + 'static> Server<B> {
             idempotent_hint = true,
             open_world_hint = true
         ),
-        output_schema = schema_for_output::<Actions>()
+        output_schema = schema_for_output::<Actions>(),
+        // A checklist.
+        icons = glyph(r#"<path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/>"#)
     )]
     async fn list_actions(
         &self,
         cx: RequestContext<RoleServer>,
         Parameters(a): Parameters<ListActionsArgs>,
-    ) -> Result<CallToolResult, String> {
+    ) -> CallToolResult {
         let Some(site) = a.site.as_deref() else {
             return answer(self.web.catalog(None));
         };
@@ -119,7 +121,9 @@ impl<B: Acts + 'static> Server<B> {
             destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = true
-        )
+        ),
+        // A play button.
+        icons = glyph(r#"<circle cx="12" cy="12" r="9"/><path d="M10 8l6 4-6 4z"/>"#)
     )]
     async fn run_action(
         &self,

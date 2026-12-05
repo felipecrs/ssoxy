@@ -2,7 +2,8 @@ name: e2e-store
 # Checks, in real browsers, that the entry `ssoxy-extension install` writes has the browser add the
 # extension from its store, and that `uninstall` has it removed again. A public extension that is in
 # both stores stands in for ssoxy's. See crates/extension/tests/store.rs.
-# ci.yaml calls this on the pull requests that change what it tests (see its changes job).
+# ci.yaml calls this on pull requests and master pushes that change what it tests (see its changes
+# job).
 on:
   workflow_call:
   # The browsers, the stores and the stand-in change without this repository: check weekly.
@@ -11,11 +12,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-# Named here, not with github.workflow: called from ci.yaml, that is "ci", and the group would be
-# ci's own.
-concurrency:
-  group: e2e-store-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
 jobs:
   store:
     timeout-minutes: 30
@@ -34,10 +30,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
+      # The target in ./target, where rust-cache finds it, as in ci.yaml's ci job.
+      MBX_TARGET_VIEWS: "0"
+      MBX_SHARE_OUT_DIR: "0"
+      MBX_CACHE_LINKS: "0"
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - uses: jdx/mr-boxington-action@v1
+      # Dependencies only, saved by master's pushes and weekly runs, as in ci.yaml's ci job.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # Chrome and Edge are preinstalled on all three runners, and Chromium on Ubuntu.
       - name: Install Brave
         shell: bash

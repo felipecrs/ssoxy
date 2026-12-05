@@ -806,7 +806,7 @@ pub(crate) mod tests {
             }
             Ok(Page::from_html(url.as_str(), self.0.clone()))
         }
-        async fn unreachable(&self) -> Option<String> {
+        async fn unreachable(&self, _: bool) -> Option<String> {
             None
         }
         async fn seed(&self, _: &str, _: Vec<Cookie>) -> Result<()> {
@@ -884,7 +884,7 @@ pub(crate) mod tests {
             page.status = self.1;
             Ok(page)
         }
-        async fn unreachable(&self) -> Option<String> {
+        async fn unreachable(&self, _: bool) -> Option<String> {
             None
         }
         async fn seed(&self, _: &str, _: Vec<Cookie>) -> Result<()> {
@@ -1271,7 +1271,7 @@ pub(crate) mod tests {
         async fn open(&self, _: &Url, _: Load) -> Result<Page> {
             bail!("not used")
         }
-        async fn unreachable(&self) -> Option<String> {
+        async fn unreachable(&self, _: bool) -> Option<String> {
             None
         }
         async fn seed(&self, _: &str, _: Vec<Cookie>) -> Result<()> {
