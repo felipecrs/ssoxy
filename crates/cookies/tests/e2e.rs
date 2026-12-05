@@ -438,8 +438,10 @@ fn kills_a_command_that_ignores_the_signal() {
 fn ctrl_c_in_a_terminal_lets_the_command_clean_up() {
     use std::io::Write;
     let up = common::start();
-    let (mut ssoxy, mut terminal, lines) =
-        in_a_terminal(&up, "trap 'sleep 2; echo CLEANED UP; exit 3' INT");
+    let (mut ssoxy, mut terminal, lines) = in_a_terminal(
+        &up,
+        r#"$SIG{INT} = sub { sleep 2; print "CLEANED UP\n"; exit 3 }"#,
+    );
     // Ctrl-C, typed: the terminal sends SIGINT to its foreground, ssoxy and the command.
     terminal.write_all(b"\x03").unwrap();
     let (status, _) = exits_within_10s(&mut ssoxy, "Ctrl-C");
@@ -459,7 +461,7 @@ fn ctrl_c_in_a_terminal_that_ends_the_command_ends_ssoxy_too() {
     use std::io::Write;
     use std::os::unix::process::ExitStatusExt;
     let up = common::start();
-    let (mut ssoxy, mut terminal, _lines) = in_a_terminal(&up, DIES_OF_SIGINT);
+    let (mut ssoxy, mut terminal, _lines) = in_a_terminal(&up, "");
     terminal.write_all(b"\x03").unwrap();
     let (status, _) = exits_within_10s(&mut ssoxy, "Ctrl-C");
     assert_eq!(status.signal(), Some(libc::SIGINT), "ssoxy {status}");
@@ -472,8 +474,10 @@ fn ctrl_c_in_a_terminal_that_ends_the_command_ends_ssoxy_too() {
 fn sigterm_after_ctrl_c_still_stops_the_command() {
     use std::io::Write;
     let up = common::start();
-    let (mut ssoxy, mut terminal, lines) =
-        in_a_terminal(&up, "trap 'echo GOT INT' INT; trap 'echo GOT TERM' TERM");
+    let (mut ssoxy, mut terminal, lines) = in_a_terminal(
+        &up,
+        r#"$SIG{INT} = sub { print "GOT INT\n" }; $SIG{TERM} = sub { print "GOT TERM\n" }"#,
+    );
     terminal.write_all(b"\x03").unwrap();
     wait_for(&lines, "GOT INT", &mut ssoxy);
     // The command carries on. Give ssoxy, which got the Ctrl-C at the same moment, time to take it
@@ -493,45 +497,36 @@ fn sigterm_after_ctrl_c_still_stops_the_command() {
     );
 }
 
-/// Makes a `sh` that loops on short sleeps die of the first SIGINT it gets. macOS's `/bin/sh`,
-/// bash 3.2, takes a SIGINT that lands as `sleep` exits on its own for one the command handled,
-/// and goes on: a typed Ctrl-C was lost in about 1 in 10 loops on a pseudo-terminal, without ssoxy.
-#[cfg(unix)]
-const DIES_OF_SIGINT: &str = r#"trap 'trap - INT; kill -INT $$' INT"#;
-
 /// A command for the tests that end it with Ctrl-C: prints READY, then CONTINUED on each SIGCONT,
-/// and sleeps until a signal ends it. One process with SIGINT's default action, where a `sh` loop on
-/// short sleeps loses some Ctrl-Cs even under [`DIES_OF_SIGINT`]: on macOS runners, 1 in 400 loops
-/// of `bg_and_fg_on_a_terminal_of_its_own` left bash 3.2 running, with no child, after the Ctrl-C
-/// reached it.
+/// and sleeps until a signal ends it. perl, not a `sh` loop on short sleeps: macOS's bash 3.2 takes
+/// a SIGINT that lands as `sleep` exits on its own for one the command handled, and goes on, even
+/// with an INT trap. On macOS runners that lost the Ctrl-C of 1 in 400 loops of
+/// `bg_and_fg_on_a_terminal_of_its_own`.
 #[cfg(unix)]
 const UNTIL_SIGINT: &str = r#"exec perl -e '$| = 1; $SIG{CONT} = sub { print "CONTINUED\n" }; print "READY\n"; sleep 1 while 1'"#;
 
-/// The shell for the job-control tests' loops, which a test stops, or stops ssoxy around, and ends
-/// with Ctrl-C. dash, Linux's `sh`, starts each command with vfork, and a stop that lands before
-/// the child's exec stops the child alone: dash waits for it where no stop reaches, so the job
-/// never stops. Under load, on a pseudo-terminal without ssoxy, a Ctrl-Z left dash running in 4 of
-/// 150 loops, and bash, which forks, in none.
+/// The shell for the job-control tests' commands, which a test stops, or stops ssoxy around. dash,
+/// Linux's `sh`, starts each command with vfork, and a stop that lands before the child's exec stops
+/// the child alone: dash waits for it where no stop reaches, so the job never stops. Under load, on
+/// a pseudo-terminal without ssoxy, a Ctrl-Z left dash running in 4 of 150 loops, and bash, which
+/// forks, in none.
 #[cfg(unix)]
 const STOPPABLE_SH: &str = "bash";
 
-/// ssoxy running a `sh` command that runs `traps`, prints SLEEPING and sleeps for 30 s, in a
+/// ssoxy running a perl command that runs `handlers`, prints SLEEPING and sleeps for 30 s, in a
 /// terminal of the test's own: ssoxy leads a new session with it as its controlling terminal, so
 /// ssoxy and the command are in its foreground. Returns once the command printed SLEEPING, with
 /// the terminal's other end, to type into, and the command's output.
 #[cfg(unix)]
 fn in_a_terminal(
     up: &common::FakeUpstream,
-    traps: &str,
+    handlers: &str,
 ) -> (Child, std::fs::File, Receiver<String>) {
     use std::os::unix::process::CommandExt;
     let (terminal, command_end) = new_terminal();
-    // Short sleeps: the shell runs a trap only once the command in front of it ends, and a Ctrl-C
-    // can land before it starts `sleep`.
-    let script = format!(
-        "{traps}; echo SLEEPING; n=0; while [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done"
-    );
-    let mut cmd = run_command(up, &["sh", "-c", &script]);
+    // perl, as a `sh` loop can lose a Ctrl-C (see UNTIL_SIGINT). A signal cuts a `sleep` short.
+    let script = format!(r#"$| = 1; {handlers}; print "SLEEPING\n"; sleep 1 for 1..30"#);
+    let mut cmd = run_command(up, &["perl", "-e", &script]);
     // The terminal is the command's stdin, so that it stays open: macOS fails writes to a terminal
     // that no process has open with EIO.
     cmd.stdin(command_end).stdout(Stdio::piped());
