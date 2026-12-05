@@ -21,9 +21,9 @@ use url::Url;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
-    ShowWindow,
+    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
+    SetForegroundWindow, ShowWindow,
 };
 use windows::core::BOOL;
 
@@ -301,21 +301,48 @@ pub fn launch(kind: BrowserKind, user_data_dir: Option<&std::path::Path>) -> Res
 /// title). Fails with a clear error if the window cannot be foregrounded, rather than typing into
 /// the void; a headless or locked desktop session (as on a hosted CI runner) is where that happens.
 pub fn focus_launched_window(browser: &mut Child, host: &str, timeout_secs: u64) -> Result<HWND> {
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(timeout_secs.max(1));
+    // What the browser's process showed while ssoxy waited, for the error if no window came: it
+    // once exited with code 0 and no window in CI, and probes never reproduced it.
+    let mut seen: Vec<String> = Vec::new();
     let hwnd = loop {
-        if let Some(h) = find_window_for_pid(browser.id()) {
-            break h;
+        let windows = windows_of_pid(browser.id());
+        if let Some(w) = windows.iter().find(|w| w.visible && w.titled) {
+            break w.hwnd;
         }
-        if Instant::now() >= deadline {
-            // Tells a slow start from a browser that handed the launch to another process.
-            let state = match browser.try_wait() {
-                Ok(Some(status)) => format!("it exited ({status})"),
-                Ok(None) => "it is still running".to_owned(),
-                Err(e) => format!("its state is unknown ({e})"),
+        let now = windows
+            .iter()
+            .map(|w| format!("{}{}", w.class, if w.visible { "" } else { " (hidden)" }))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !now.is_empty() && !seen.contains(&now) {
+            seen.push(now);
+        }
+        // Tells a slow start from a browser that quit or handed the launch to another process,
+        // which no wait would change.
+        let what = match browser.try_wait() {
+            Ok(Some(status)) => Some(format!(
+                "exited ({status}) {:.1}s after it started, without a window to drive",
+                started.elapsed().as_secs_f64()
+            )),
+            Ok(None) => (Instant::now() >= deadline).then(|| {
+                format!(
+                    "never showed a window to drive within {timeout_secs}s and is still running"
+                )
+            }),
+            Err(e) => Some(format!(
+                "never showed a window to drive; its state is unknown ({e})"
+            )),
+        };
+        if let Some(what) = what {
+            let seen = match seen.as_slice() {
+                [] => "it had no window".to_owned(),
+                seen => format!("its windows: [{}]", seen.join("; ")),
             };
             bail!(
-                "{host}: the launched browser never showed a window to drive within \
-                 {timeout_secs}s; {state}"
+                "{host}: the launched browser {what}; {seen}; in front: {}",
+                foreground_class()
             );
         }
         std::thread::sleep(POLL);
@@ -336,31 +363,63 @@ pub fn focus_launched_window(browser: &mut Child, host: &str, timeout_secs: u64)
     }
 }
 
-/// The first visible, titled top-level window owned by `pid`, or `None`. Chrome's real browser
-/// window is visible and titled; its hidden helper windows are not, so they are skipped.
-fn find_window_for_pid(pid: u32) -> Option<HWND> {
+/// A top-level window, as [`windows_of_pid`] lists it.
+struct TopWindow {
+    hwnd: HWND,
+    class: String,
+    visible: bool,
+    titled: bool,
+}
+
+/// The top-level windows owned by `pid`. Chrome's real browser window is visible and titled; its
+/// helper windows are not.
+fn windows_of_pid(pid: u32) -> Vec<TopWindow> {
     struct Find {
         pid: u32,
-        hwnd: Option<HWND>,
+        found: Vec<TopWindow>,
     }
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: `lparam` carries the &mut Find that `find_window_for_pid` keeps alive across the
-        // whole EnumWindows call.
+        // SAFETY: `lparam` carries the &mut Find that `windows_of_pid` keeps alive across the whole
+        // EnumWindows call.
         let find = unsafe { &mut *(lparam.0 as *mut Find) };
         let mut wpid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut wpid)) };
-        let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
-        let titled = unsafe { GetWindowTextLengthW(hwnd) } > 0;
-        if wpid == find.pid && visible && titled {
-            find.hwnd = Some(hwnd);
-            return BOOL(0); // stop enumerating
+        if wpid == find.pid {
+            find.found.push(TopWindow {
+                hwnd,
+                class: class_name(hwnd),
+                visible: unsafe { IsWindowVisible(hwnd) }.as_bool(),
+                titled: unsafe { GetWindowTextLengthW(hwnd) } > 0,
+            });
         }
         BOOL(1) // keep going
     }
-    let mut find = Find { pid, hwnd: None };
-    // EnumWindows returns Err when the callback stops it early; the answer is read from `find`.
+    let mut find = Find {
+        pid,
+        found: Vec::new(),
+    };
     let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM(&mut find as *mut _ as isize)) };
-    find.hwnd
+    find.found
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    // SAFETY: the buffer outlives the call, which writes at most its length.
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..usize::try_from(n).unwrap_or(0)])
+}
+
+/// The foreground window's class and process, for an error. Never its title, which can name what
+/// the user has open.
+fn foreground_class() -> String {
+    // SAFETY: plain Win32 lookups.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return "no window".into();
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+    format!("{} (process {pid})", class_name(fg))
 }
 
 /// The background-process foreground dance: a process that is not itself in the foreground cannot
